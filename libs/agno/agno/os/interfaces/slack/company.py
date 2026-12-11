@@ -7,7 +7,7 @@ from agno.company.attention import decision_kind
 from agno.db.schemas.tasks import NEEDS_INPUT_KEY
 from agno.os.interfaces.slack.context import SlackContext
 from agno.os.interfaces.slack.delivery import Key, ThreadDelivery, thread_marked
-from agno.os.interfaces.slack.helpers import thread_of_session
+from agno.os.interfaces.slack.helpers import is_slack_session, thread_of_session
 from agno.os.interfaces.slack.results import result_body, result_text
 from agno.os.interfaces.slack.security import resolve_principal_authorization, sender_roles
 from agno.utils.log import log_debug
@@ -115,9 +115,11 @@ class TaskDelivery(ThreadDelivery):
         return f"Task {key[0]} attempt {key[1]}"
 
     async def _post(self, row: Dict[str, Any], key: Key, updated: int) -> bool:
+        from agno.os.manager.proactive import _achannel_has_attempt
+
         latest = [entry for entry in row.get("transitions") or [] if entry.get("attempt")][-1]
         started_from = (latest.get("requested_from") or {}).get("session_id")
-        if thread_of_session(self.ctx.entity_id, started_from) is None:
+        if not is_slack_session(self.ctx.entity_id, started_from):
             return await self._post_under_proposal(row, key, latest)
         app = self.company.app
         accepted = await self._accept(latest)
@@ -132,6 +134,9 @@ class TaskDelivery(ThreadDelivery):
         mark = _mark(key[0], key[1])
         # Never post without a completed check: a failed read is retried, not skipped past
         if await self._marked(client, channel, thread_ts, mark, latest.get("created_at")):
+            return True
+        # A late sweep may follow a fallback in the same channel.
+        if await _achannel_has_attempt(self.company.agent_os, channel, key[0], key[1]):
             return True
         # Access is checked again before a delayed post: a revoked person sees nothing more
         try:

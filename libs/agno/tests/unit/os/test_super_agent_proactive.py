@@ -78,6 +78,7 @@ class FakeSlack:
 
     def __init__(self, team, prefix="/slack"):
         self.team, self.prefix = team, prefix
+        self.bot_user_id = BOT
         self.channels = [{"id": CHANNEL_ID, "name": "agentos", "is_member": True}]
         self.messages: list = []
         self.calls: list = []
@@ -110,7 +111,7 @@ class FakeSlack:
 
     async def auth_test(self):
         self._call("auth.test")
-        return {"ok": True, "user_id": BOT}
+        return {"ok": True, "user_id": self.bot_user_id}
 
     async def conversations_list(self, **kwargs):
         self._call("conversations.list")
@@ -147,7 +148,7 @@ class FakeSlack:
         posted = [m for m in self.messages if m["ts"] == kwargs["ts"]]
         replies = self.replies.get(kwargs["ts"], [])
         if posted:
-            top = {"ts": kwargs["ts"], "metadata": posted[0]["sent"]["metadata"]}
+            top = {"ts": kwargs["ts"], "user": posted[0]["user"], "metadata": posted[0]["sent"]["metadata"]}
             return {"ok": True, "messages": [top, *replies]}
         return {"ok": True, "messages": [{"ts": kwargs["ts"], "text": "lunch?"}, *replies]}
 
@@ -162,7 +163,7 @@ class FakeSlack:
         self.resends = getattr(self, "retry_handlers", ["the client's default"]) != []
         landed = time.time()
         ts = f"{int(landed)}.{len(self.messages) + 1:06d}"
-        self.messages.append({"ts": ts, "sent": message, "landed": landed})
+        self.messages.append({"ts": ts, "sent": message, "landed": landed, "user": self.bot_user_id})
         if self.fails_after_taking is not None:
             raise self.fails_after_taking
         return {"ok": True, "channel": CHANNEL_ID, "ts": ts}
@@ -276,7 +277,7 @@ class System:
             entity=self.os.manager,
             entity_id=self.os._manager.config.id,
             token=token,
-            bot_user_id=BOT,
+            bot_user_id=self.slack.bot_user_id,
             users=None,
             default_role=None,
             authorize_senders=False,
@@ -1457,6 +1458,92 @@ def proposed_and_raised(system):
     task = system.propose()
     system.check(item=1, message=FOUND)
     return task, system.slack.messages[0]["ts"]
+
+
+def test_an_unanswered_question_receipt_does_not_confirm_a_later_attempt(system):
+    task, ts = proposed_and_raised(system)
+    system.finish(task["id"], 1, needs_input="Which guide?")
+    assert len(system.sweep()) == 1
+    system.check()
+    assert system.receipts()[-1]["version"] == {"attempt": 1}
+
+    # No answer yet, so the question keeps its decision key across the retry.
+    system.finish(task["id"], 2, needs_input="Which staging guide?")
+    assert "act on version" not in system.thread(ts)
+    assert len(system.sweep()) == 2
+    assert system.thread(ts)["act on version"] == {"attempt": 2}
+
+
+def test_a_refused_fallback_is_not_retried_after_thread_delivery(system):
+    task, ts = proposed_and_raised(system)
+    system.finish(task["id"], 1, content="Review this patch.")
+    system.put(task["id"], updated_at=int(time.time()) - proactive._DELIVERY_SECONDS - 1)
+    system.slack.refuses["chat.postMessage"] = slack_refusal("ratelimited")
+    system.check(item=1, message="Review this patch?")
+    assert system.receipts()[-1]["state"] == "unsent"
+
+    system.slack.refuses.clear()
+    assert system.sweep()[0]["thread_ts"] == ts
+    assert tally(system.check(), waiting=1)
+    assert system.receipts()[-1]["in_thread"] and len(system.slack.posts) == 1
+    assert tally(system.check(), waiting=1)
+
+
+def test_a_fallback_with_a_lost_acknowledgement_prevents_a_second_delivery(system):
+    task, _ = proposed_and_raised(system)
+    system.finish(task["id"], 1, content="Review this patch.")
+    system.put(task["id"], updated_at=int(time.time()) - proactive._DELIVERY_SECONDS - 1)
+    system.slack.fails_after_taking = TimeoutError("lost acknowledgement")
+    system.check(item=1, message="Review this patch?")
+    assert len(system.slack.posts) == 2 and system.receipts()[-1]["state"] == "sending"
+    assert system.sweep() == []
+    system.check()
+    assert system.receipts()[-1]["state"] == "posted" and system.sweep() == []
+
+
+@pytest.mark.parametrize("channel", [CHANNEL_ID, "D0ALICE", "C0OTHER"])
+def test_a_late_origin_reply_skips_only_a_fallback_in_its_own_channel(system, channel):
+    from tests.unit.os.interfaces.test_slack_company import _save_turn
+
+    task = system.propose()
+    system.finish(task["id"], 1, started_in=(channel, PERSONS_THREAD), content="Review this patch.")
+    system.put(task["id"], updated_at=int(time.time()) - proactive._DELIVERY_SECONDS - 1)
+    message_ts = "1796400001.000200"
+    session_id = f"{system.os._manager.config.id}:{channel}:{PERSONS_THREAD}"
+    _save_turn(system.db, "slack-run", "U_ALICE", session_id=session_id, message_ts=message_ts)
+    system.slack.replies[PERSONS_THREAD] = [{"ts": message_ts, "user": "U_ALICE"}]
+    assert system.check(item=1, message="Review this patch?")["output"]["posted"] == 1
+    assert [post["channel"] for post in system.sweep()] == ([] if channel == CHANNEL_ID else [channel])
+
+
+def test_a_legacy_slack_session_never_redirects_its_result_to_a_proposal(system):
+    from tests.unit.os.interfaces.test_slack_company import _save_turn
+
+    task, _ = proposed_and_raised(system)
+    system.finish(task["id"], 1, started_in=("D0ALICE", PERSONS_THREAD), content="Review this patch.")
+    history = system.db.get_task(task["id"])["transitions"]
+    session_id = f"{system.os._manager.config.id}:{PERSONS_THREAD}"
+    history[0]["requested_from"]["session_id"] = session_id
+    system.put(task["id"], transitions=history, updated_at=int(time.time()))
+    _save_turn(system.db, "slack-run", "U_ALICE", session_id=session_id, message_ts="1796400001.000200")
+    assert system.sweep() == []
+    # There is no addressable thread to wait for.
+    assert system.check(item=1, message="Review this patch?")["output"]["posted"] == 1
+
+
+@pytest.mark.parametrize("old_receipt", [False, True])
+@pytest.mark.parametrize("same_bot", [False, True])
+def test_only_the_proposal_author_can_reply_after_a_token_change(system, old_receipt, same_bot):
+    task, ts = proposed_and_raised(system)
+    assert system.receipts()[0]["bot_user_id"] == BOT
+    if old_receipt:
+        asyncio.run(rewrite_receipts(system, lambda receipts: receipts[0].pop("bot_user_id")))
+    system.finish(task["id"], 1, content="Review this patch.")
+    system.slack.ctx.token = "xoxb-replacement"
+    if not same_bot:
+        system.slack.bot_user_id = "U_REPLACEMENT"
+    posts = system.sweep(token=system.slack.ctx.token)
+    assert [post["thread_ts"] for post in posts] == ([ts] if same_bot else [])
 
 
 def test_late_proposal_delivery_does_not_repeat_a_review_already_raised_in_the_channel(system):

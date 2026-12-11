@@ -204,6 +204,7 @@ class _Destination:
     channel_id: Optional[str] = None
     channel_name: Optional[str] = None
     bot_user_id: Optional[str] = None
+    token_fingerprint: Optional[bytes] = None
     interface: Any = None
     problem: Optional[str] = None
 
@@ -286,9 +287,19 @@ async def _aresolve_destination(agent_os: Any) -> _Destination:
         return _Destination(channel=channel, problem=missing)
     interface = _slack_interfaces(agent_os, config)[0]
     known = getattr(agent_os, "_proactive_destination", None)
-    if known is not None and known.problem is None and known.channel == channel and known.interface is interface:
+    # A rebuilt Slack router can change bots without replacing its interface.
+    token = getattr(interface.ctx, "token", None) or getattr(interface, "token", None)
+    fingerprint = sha256(token.encode()).digest() if token else None
+    if (
+        known is not None
+        and known.problem is None
+        and known.channel == channel
+        and known.interface is interface
+        and known.token_fingerprint == fingerprint
+    ):
         return known
     found = await _alookup_destination(interface, channel)
+    found.token_fingerprint = fingerprint
     agent_os._proactive_destination = found
     return found
 
@@ -629,6 +640,16 @@ def _when(at: Any, timezone: str) -> str:
         return "earlier"
 
 
+async def _athread_root(interface: Any, channel_id: str, thread_ts: str) -> Dict[str, Any]:
+    """Read the original post, including the proactive receipt ID Slack stored on it."""
+    response = await asyncio.wait_for(
+        interface.ctx.web().conversations_replies(channel=channel_id, ts=thread_ts, limit=1, include_all_metadata=True),
+        timeout=_SLACK_SECONDS,
+    )
+    first = next(iter(response.get("messages") or []), None) or {}
+    return first if str(first.get("ts")) == thread_ts else {}
+
+
 async def _aconfirmed_here(
     agent_os: Any, config: Proactive, receipts: List[Dict[str, Any]], channel_id: str, thread_ts: str
 ) -> Optional[Dict[str, Any]]:
@@ -651,16 +672,8 @@ async def _aconfirmed_here(
     if not interfaces:
         return None
     try:
-        response = await asyncio.wait_for(
-            interfaces[0]
-            .ctx.web()
-            .conversations_replies(channel=channel_id, ts=thread_ts, limit=1, include_all_metadata=True),
-            timeout=_SLACK_SECONDS,
-        )
+        first = await _athread_root(interfaces[0], channel_id, thread_ts)
     except Exception:
-        return None
-    first = next(iter(response.get("messages") or []), None) or {}
-    if str(first.get("ts")) != thread_ts:
         return None
     mark = _marked(first)
     for receipt in unsure:
@@ -670,7 +683,7 @@ async def _aconfirmed_here(
     return None
 
 
-def _proposal_post(receipts: List[Dict[str, Any]], destination: _Destination, task_id: str) -> Optional[str]:
+async def _aproposal_post(receipts: List[Dict[str, Any]], destination: _Destination, task_id: str) -> Optional[str]:
     """The post in the proactive channel, as it is now, in which Super Agent proposed this Task, or None."""
     for receipt in reversed(receipts):
         if (
@@ -680,8 +693,39 @@ def _proposal_post(receipts: List[Dict[str, Any]], destination: _Destination, ta
             and receipt.get("ts")
             and receipt.get("channel_id") == destination.channel_id
         ):
-            return str(receipt["ts"])
+            if not destination.bot_user_id:
+                return None
+            author = receipt.get("bot_user_id")
+            if not author:
+                # Receipts written before the bot ID was recorded must be verified against Slack.
+                root = await _athread_root(destination.interface, receipt["channel_id"], receipt["ts"])
+                if not receipt.get("id") or _marked(root) != receipt["id"]:
+                    return None
+                author = root.get("user")
+            return str(receipt["ts"]) if author == destination.bot_user_id else None
     return None
+
+
+def _channel_has_attempt(receipts: List[Dict[str, Any]], channel: str, task_id: str, attempt: int) -> bool:
+    # A lost acknowledgement leaves a post at "sending" until the check finds it in Slack.
+    # As in the check itself, never send a second copy while the first may have landed.
+    return any(
+        receipt.get("state") in ("sending", "posted")
+        and receipt.get("channel_id") == channel
+        and receipt.get("item_type") == "task"
+        and receipt.get("item_id") == task_id
+        and receipt.get("kind") in _ATTEMPT_KINDS
+        and (receipt.get("version") or {}).get("attempt") == attempt
+        for receipt in receipts
+    )
+
+
+async def _achannel_has_attempt(agent_os: Any, channel: str, task_id: str, attempt: int) -> bool:
+    """Whether this channel already received, or may have received, the attempt's decision."""
+    if _setting(agent_os) is None:
+        return False
+    receipts, _ = await _ProactiveReceipts(agent_os._company_db).aload()
+    return _channel_has_attempt(receipts, channel, task_id, attempt)
 
 
 async def _aproposal_thread(agent_os: Any, task: Dict[str, Any]) -> Optional[Tuple[_Destination, str]]:
@@ -699,7 +743,7 @@ async def _aproposal_thread(agent_os: Any, task: Dict[str, Any]) -> Optional[Tup
         return None
     db = agent_os._company_db
     receipts, _ = await _ProactiveReceipts(db).aload()
-    post = _proposal_post(receipts, destination, task["id"])
+    post = await _aproposal_post(receipts, destination, task["id"])
     if post is None or not task.get("goal_id"):
         return None
     goal = await _call(db, "get_goal", task["goal_id"])
@@ -708,17 +752,8 @@ async def _aproposal_thread(agent_os: Any, task: Dict[str, Any]) -> Optional[Tup
     kind = _kind(task)
     if await _aproject_stops(db, task, kind or "closed") is not None:
         return None
-    # A delayed delivery can wake up after the check has already posted a fallback.
-    # Only the same attempt in this channel counts. A later attempt gets its own reply.
-    if any(
-        receipt.get("state") == "posted"
-        and receipt.get("channel_id") == destination.channel_id
-        and receipt.get("item_type") == "task"
-        and receipt.get("item_id") == task["id"]
-        and receipt.get("kind") in _ATTEMPT_KINDS
-        and (receipt.get("version") or {}).get("attempt") == _attempt(task)
-        for receipt in receipts
-    ):
+    attempt = _attempt(task)
+    if attempt is None or _channel_has_attempt(receipts, str(destination.channel_id), task["id"], attempt):
         return None
     return destination, post
 
@@ -747,20 +782,22 @@ async def _aresult_thread(
     while the result may still be on its way the check raises nothing for it.
     """
     from agno.company.execution import _call
-    from agno.os.interfaces.slack.helpers import thread_of_session
+    from agno.os.interfaces.slack.helpers import is_slack_session, thread_of_session
 
     task = await _call(agent_os._company_db, "get_task", decision["item_id"])
     attempts = [entry for entry in (task or {}).get("transitions") or [] if entry.get("attempt")]
     if task is None or not attempts or attempts[-1]["attempt"] != decision["version"].get("attempt"):
         return None, False
     started_from = (attempts[-1].get("requested_from") or {}).get("session_id")
-    thread = thread_of_session(agent_os._manager.config.id, started_from)
-    if thread is None:
-        post = _proposal_post(receipts, destination, task["id"])
-        thread = (str(destination.channel_id), post) if post is not None else None
-    if thread is None or thread[0] != destination.channel_id:
-        return None, False
+    entity_id = agent_os._manager.config.id
     try:
+        if is_slack_session(entity_id, started_from):
+            thread = thread_of_session(entity_id, started_from)
+        else:
+            post = await _aproposal_post(receipts, destination, task["id"])
+            thread = (str(destination.channel_id), post) if post is not None else None
+        if thread is None or thread[0] != destination.channel_id:
+            return None, False
         posted = await _aresult_posted(
             destination.interface,
             thread[0],
@@ -769,10 +806,11 @@ async def _aresult_thread(
             attempts[-1]["attempt"],
             attempts[-1].get("created_at"),
         )
+        if posted:
+            return thread[1], False
     except Exception:
-        posted = False
-    if posted:
-        return thread[1], False
+        # Slack may temporarily be unable to confirm the proposal author or the result.
+        pass
     return None, time.time() - (task.get("updated_at") or 0) < _DELIVERY_SECONDS
 
 
@@ -784,6 +822,8 @@ async def _aresult_here(
         other.get("in_thread")
         and other.get("state") == "posted"
         and other.get("key") == now.get("key")
+        # An unanswered question keeps its key when a later attempt asks it again.
+        and other.get("version") == now.get("version")
         and (other.get("channel_id"), other.get("ts")) == (receipt.get("channel_id"), receipt.get("ts"))
         for other in receipts
     )
@@ -1456,6 +1496,31 @@ async def _acheck(
     errors: List[str] = []
     ids: Dict[str, Any] = {}
 
+    async def in_thread(decision: Dict[str, Any]) -> bool:
+        """Remember a delivered result or wait for a pending one, including before a retry."""
+        nonlocal changed
+        if decision["kind"] not in _ATTEMPT_KINDS:
+            return False
+        thread_ts, coming = await _aresult_thread(agent_os, destination, receipts, decision)
+        if thread_ts is None:
+            return coming
+        fields = {name: value for name, value in decision.items() if name not in _SHOWN_ONLY}
+        receipts[:] = [receipt for receipt in receipts if receipt.get("key") != decision["key"]]
+        receipts.append(
+            {
+                **fields,
+                "id": uuid4().hex,
+                "channel": destination.channel,
+                "channel_id": destination.channel_id,
+                "state": "posted",
+                "in_thread": True,
+                "ts": thread_ts,
+                "at": int(time.time()),
+            }
+        )
+        changed = True
+        return True
+
     async def send(receipt: Dict[str, Any]) -> None:
         nonlocal version
         # The item is read again right before the post: a person may have settled it in the meantime.
@@ -1464,10 +1529,17 @@ async def _acheck(
             counts["dropped"] += 1
             version = await store.asave(receipts, version)
             return
+        if receipt.get("state") == "unsent" and await in_thread(current.get(receipt["key"], receipt)):
+            return
         if not await store.aholds(_SLACK_SECONDS):
             raise _LeaseLost()
         # The receipt is saved before Slack is called, so a stop in between is found by a later check.
-        receipt.update(state="sending", claimed_at=int(time.time()), channel_id=destination.channel_id)
+        receipt.update(
+            state="sending",
+            claimed_at=int(time.time()),
+            channel_id=destination.channel_id,
+            bot_user_id=destination.bot_user_id,
+        )
         version = await store.asave(receipts, version)
         error = await _asend(destination, receipt, store)
         version = await store.asave(receipts, version)
@@ -1491,27 +1563,8 @@ async def _acheck(
             break
         if _considered(decision, known.get(decision["key"])):
             continue
-        if decision["kind"] in _ATTEMPT_KINDS:
-            thread_ts, coming = await _aresult_thread(agent_os, destination, receipts, decision)
-            if thread_ts is not None:
-                # The result is in a thread of this channel, where a reply acts on it: that is its one place.
-                fields = {name: value for name, value in decision.items() if name not in _SHOWN_ONLY}
-                receipts[:] = [receipt for receipt in receipts if receipt.get("key") != decision["key"]]
-                receipts.append(
-                    {
-                        **fields,
-                        "id": uuid4().hex,
-                        "channel": destination.channel,
-                        "channel_id": destination.channel_id,
-                        "state": "posted",
-                        "in_thread": True,
-                        "ts": thread_ts,
-                        "at": int(time.time()),
-                    }
-                )
-                changed = True
-            if thread_ts is not None or coming:
-                continue
+        if await in_thread(decision):
+            continue
         shown.append(decision)
     counts["new"] = len(shown)
     if shown and not errors and not counts["posted"]:
