@@ -63,6 +63,7 @@ from agno.os.job_queue import (
     araise_if_ticket_owns_continue,
     get_active_queue_worker,
 )
+from agno.os.manager.linked_work import _checked_slack_results, _SlackReceipts
 from agno.os.manager.proactive import PROACTIVE_THREAD_DEPENDENCY
 from agno.os.services.runs import cancel_component_run
 from agno.os.utils import (
@@ -80,7 +81,7 @@ from agno.run.background import (
 )
 from agno.run.base import RunErrorCause, RunStatus
 from agno.team import RemoteTeam, Team
-from agno.utils.log import log_error
+from agno.utils.log import log_error, log_warning
 from agno.workflow import RemoteWorkflow, Workflow
 
 if TYPE_CHECKING:
@@ -395,8 +396,14 @@ async def _render(
                 state.paused_event = chunk
                 state.terminal_status = "paused"
             continue
+        kind = _normalize_event(str(ev or ""))
+        if (
+            kind == RunEvent.run_completed.value
+            and getattr(chunk, "run_id", None) == event_context.run_id
+            and str(getattr(chunk, "content", None) or "").strip()
+        ):
+            state.checked_results = _checked_slack_results(chunk, event_context.thread_ts)
         if event_context.thread_context is not None:
-            kind = _normalize_event(str(ev or ""))
             tool = getattr(chunk, "tool", None)
             if tool is not None and tool.tool_name == "skip_reply":
                 # Even a tool's start event would create a visible Slack card.
@@ -450,6 +457,18 @@ async def _render(
         run = await ctx.entity.aget_run_output(run_id=event_context.run_id, session_id=event_context.session_id)
         if run is not None:
             state.skipped = skipped_reply(run)
+
+
+async def _record_checked_results(event: "EventContext", ctx: "SlackContext", results: List[str]) -> None:
+    # Only a successfully delivered answer can replace the background notification.
+    if not results or not getattr(ctx.company, "report_background_runs", False):
+        return
+    try:
+        receipts = _SlackReceipts(ctx.entity.db, event.session_id, event.thread_ts)
+        for run_id in results:
+            await receipts.arecord(run_id)
+    except Exception as exc:
+        log_warning(f"Could not record background results already sent to Slack: {exc}")
 
 
 async def _finish(
@@ -520,6 +539,8 @@ async def _finish(
         metadata=mark,
     )
     ctx.runs.record_reply(mark)
+    if stream.delivered and not state.terminal_status:
+        await _record_checked_results(event_context, ctx, state.checked_results)
     if not stream.ended or state.terminal_status == "workflow_paused":
         await clear_status(client, event_context.channel, event_context.thread_ts)
     if state.terminal_status != "cancelled":
@@ -791,6 +812,8 @@ async def post_response(
         await _reply(client, ctx, event_context, "*Reasoning:*\n> " + rc.replace("\n", "\n> "))
     await _reply(client, ctx, event_context, content, metadata)
     ctx.runs.record_reply(metadata)
+    if content.strip() and status == RunStatus.completed:
+        await _record_checked_results(event_context, ctx, _checked_slack_results(response, event_context.thread_ts))
     await upload_response_media_async(client, response, event_context.channel, event_context.thread_ts)
     return False
 

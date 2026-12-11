@@ -500,6 +500,18 @@ def _read_pauses(queue: Any, job_ids: List[str]) -> Dict[str, Optional[bool]]:
     return dict.fromkeys(job_ids)
 
 
+def _checked_slack_results(run: Any, thread_ts: str) -> List[str]:
+    """Terminal results explicitly read by this turn, excluding changes merely offered to the model."""
+    return [
+        entry["id"]
+        for entry in _entries(run)
+        if entry.get("kind") == "run"
+        and entry.get("slack_thread_ts") == thread_ts
+        and entry.get("receipt_in") == run.run_id
+        and entry.get("shown") in ("COMPLETED", "ERROR", "CANCELLED")
+    ]
+
+
 class _SlackReceipts:
     """Keep delivery acknowledgements separate from session state, which a running turn can overwrite."""
 
@@ -508,6 +520,13 @@ class _SlackReceipts:
 
         self.files = FileSystem(db, namespace="slack-background-results", user_scoped=False)
         self.path = hashlib.sha256(json.dumps([session_id, thread_ts]).encode()).hexdigest()
+
+    async def aread(self) -> List[str]:
+        try:
+            return json.loads(await self.files.aread(self.path) or "[]")
+        except Exception as exc:
+            log_warning(f"Could not check Slack delivery receipts: {exc}")
+            return []
 
     async def arecord(self, run_id: str) -> None:
         # A concurrent post may win this write. The sweep retries from the marker already in Slack.
@@ -807,7 +826,7 @@ class LinkedWork:
             try:
                 receipts = self._receipts(run_context, read)
                 if receipts:
-                    delivered = json.loads(await receipts.files.aread(receipts.path) or "[]")
+                    delivered = await receipts.aread()
             except Exception as exc:
                 log_warning(f"Could not check Slack delivery receipts: {exc}")
             return self._block(run_context, read, session, pauses, delivered)

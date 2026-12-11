@@ -485,6 +485,110 @@ def test_slack_background_run_returns_to_its_thread(system, monkeypatch, outcome
             assert "The patch is ready." in post["markdown_text"]
 
 
+@pytest.mark.parametrize("case", ["approval", "plain", "stream", "failed_reply"])
+def test_slack_background_notices_and_status_replies(system, monkeypatch, case):
+    pytest.importorskip("slack_bolt")
+    from agno.models.response import ModelResponse
+    from agno.os.interfaces.slack.background import BackgroundDelivery
+    from agno.os.interfaces.slack.executor import _finish, _render, post_response
+    from agno.os.interfaces.slack.helpers import slack_run_id
+    from agno.os.interfaces.slack.state import StreamState
+    from agno.os.interfaces.slack.stream import SlackStream
+    from agno.utils.events import create_team_run_completed_event
+    from tests.unit.os.interfaces.conftest import make_client, make_ctx, make_event_context
+    from tests.unit.os.interfaces.test_slack_company import SESSION_ID, THREAD, FakeSlack, _delivery
+
+    slack = FakeSlack()
+    ctx = make_ctx(agent=None, team=system.os.manager)
+    ctx.company = _delivery(system.os, system.db, slack).ctx.company
+    ctx.web = lambda: slack
+    delivery = BackgroundDelivery(ctx)
+    url = "https://github.com/example/site/pull/42"
+    if case == "approval":
+        system.writer.tools = confirmations()
+        system.writer.model.script = [("publish", {}), ("announce", {})]
+    else:
+        monkeypatch.setattr(Gated, "invoke", lambda *a, **kw: ModelResponse(content="Opened " + url))
+
+    async def turn(text, ts):
+        return await system.os.manager.arun(
+            text,
+            run_id=slack_run_id("T1", "superagent", "C123", ts),
+            user_id="U_ALICE",
+            session_id=SESSION_ID,
+            metadata={"slack_message_ts": ts, "slack_team_id": "T1", "slack_thread_ts": THREAD},
+        )
+
+    async def steps():
+        # Control the order of the Slack reply and the next sweep.
+        run_background._requester_listeners.append(delivery._notice)
+        try:
+            system.chat.scripts.append(
+                [("start_background_run", {"component_type": "agent", "component_id": "writer", "message": "Go"})]
+            )
+            parent = await turn("Start it", THREAD)
+            run_id = json.loads(parent.tools[0].result)["run_id"]
+            await system.finish()
+            if case == "approval":
+                for count in (1, 2):
+                    assert system.row(run_id)["status"] == "PAUSED"
+                    await delivery.sweep()
+                    await delivery.sweep()
+                    if system.queue:
+                        await BackgroundDelivery(ctx).sweep()
+                    assert len(slack.thread) == count
+                    assert "AgentOS" in slack.thread[-1]["text"]
+                    assert "published" not in slack.thread[-1]["text"]
+                    await approve(system, run_id)
+                    await system.settle()
+                await delivery.sweep()
+                assert len(slack.thread) == 3 and "finished" in slack.thread[-1]["text"]
+                return
+
+            system.chat.scripts.append([("check_background_run", {"run_id": run_id})])
+            ts = "1708123456.000200"
+            reply = await turn("Any update? Send me the PR link", ts)
+            assert url in reply.content
+            event = make_event_context(
+                run_id=reply.run_id,
+                session_id=SESSION_ID,
+                channel="C123",
+                thread_ts=THREAD,
+                message_ts=ts,
+                user_id="U_ALICE",
+                owner="U_ALICE",
+                entity_id="superagent",
+            )
+            if case == "stream":
+                # A worker on another replica may send only the stored completion.
+                async def events():
+                    yield create_team_run_completed_event(reply)
+
+                client = make_client()
+                stream = SlackStream(client, event, ctx)
+                state = StreamState(entity_type="team")
+                await _render(events(), event, client, ctx, state, stream, set_thread_title=False)
+                await _finish(event, client, ctx, state, stream)
+                assert stream.ended
+            elif case == "failed_reply":
+                with monkeypatch.context() as patch:
+                    patch.setattr(slack.chat_postMessage, "side_effect", RuntimeError("Slack unavailable"))
+                    with pytest.raises(RuntimeError):
+                        await post_response(event, slack, ctx, reply)
+            else:
+                await post_response(event, slack, ctx, reply)
+            await delivery.sweep()
+            if system.queue:
+                await BackgroundDelivery(ctx).sweep()
+            assert sum(url in message["text"] for message in slack.thread) == (0 if case == "stream" else 1)
+            if case == "failed_reply":
+                assert slack.thread[0]["metadata"]["event_type"] == "agno_background_result"
+        finally:
+            await delivery.stop()
+
+    scenario(steps)
+
+
 def test_skipped_slack_turn_preserves_an_undelivered_background_result(system, monkeypatch):
     pytest.importorskip("slack_bolt")
     from agno.os.interfaces.slack.background import BackgroundDelivery

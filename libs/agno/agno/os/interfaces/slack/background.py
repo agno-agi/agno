@@ -14,7 +14,7 @@ from agno.os.manager.linked_work import RUN_STATUS_MEANING, _SlackReceipts, aget
 from agno.run.background import _requester_listeners
 from agno.run.base import RunContext
 
-_TERMINAL = {"completed": "COMPLETED", "failed": "ERROR", "cancelled": "CANCELLED"}
+_OUTCOMES = {"completed": "COMPLETED", "failed": "ERROR", "cancelled": "CANCELLED", "paused": "PAUSED"}
 # Give the parent turn and its linked-work receipt time to reach storage.
 _RECEIPT_WAIT_SECONDS = 300
 
@@ -48,8 +48,14 @@ class BackgroundDelivery(_WorkDelivery):
         )
 
     async def _notice(self, requested: Dict[str, Any], work: Dict[str, Any], authority: Any = None) -> None:
-        if work.get("kind") == "run" and work.get("status") in _TERMINAL.values() and self._from_slack(requested):
-            self._pending[work["id"]] = {"id": work["id"], "requested": requested, "updated_at": int(time.time())}
+        if work.get("kind") == "run" and work.get("status") in _OUTCOMES.values() and self._from_slack(requested):
+            self._pending[work["id"]] = {
+                "id": work["id"],
+                "requested": requested,
+                "updated_at": int(time.time()),
+                # Local continuations have no queue attempt. Each pause must check its own Slack marker.
+                "pause": time.time_ns() if work["status"] == "PAUSED" else 0,
+            }
 
     async def _rows(self, limit: int) -> Optional[List[Dict[str, Any]]]:
         app = getattr(self.company.agent_os, "_manager_app", None)
@@ -59,7 +65,7 @@ class BackgroundDelivery(_WorkDelivery):
         rows = list(self._pending.values())
         if worker is not None:
             jobs, _ = await worker.store.list_jobs(
-                status=list(_TERMINAL),
+                status=list(_OUTCOMES),
                 limit=limit,
                 page=1,
                 sort_by="updated_at",
@@ -76,13 +82,20 @@ class BackgroundDelivery(_WorkDelivery):
         requested = row.get("requested") or QueueWorker._requested_from(row)
         if not requested or not self._from_slack(requested):
             return None
-        key = (row["id"], 0)
+        pause = int(row.get("attempt") or 1) if row.get("status") == "paused" else row.get("pause", 0)
+        key = (row["id"], pause)
         if key in self._done:
-            self._pending.pop(key[0], None)
+            self._discard_notice(key)
         return key
 
+    def _discard_notice(self, key: Key) -> None:
+        # A continuation can finish while the previous pause is being posted.
+        pending = self._pending.get(key[0])
+        if pending is not None and pending["pause"] == key[1]:
+            self._pending.pop(key[0])
+
     def _finish(self, key: Key, updated: int) -> None:
-        self._pending.pop(key[0], None)
+        self._discard_notice(key)
         super()._finish(key, updated)
 
     def _label(self, key: Key) -> str:
@@ -142,10 +155,6 @@ class BackgroundDelivery(_WorkDelivery):
         client = self.ctx.web()
         if await self._message_author(client, channel, thread_ts, message_ts) != user_id:
             return True
-        mark = {"run_id": key[0]}
-        if await self._marked(client, channel, thread_ts, mark, message_ts):
-            await _SlackReceipts(self.ctx.entity.db, session_id, thread_ts).arecord(key[0])
-            return True
         agent_os = self.company.agent_os
         try:
             authority = await self._authority(agent_os._manager_app, user_id)
@@ -160,11 +169,32 @@ class BackgroundDelivery(_WorkDelivery):
         if not isinstance(result, dict):
             return True
         status = str(getattr(result["status"], "value", result["status"]))
-        if status not in _TERMINAL.values():
+        if status not in _OUTCOMES.values():
             return await self._expired(requested["run_id"], updated)
+        paused = status == "PAUSED"
+        if key[1] and not paused:
+            # The run resumed while the pause notice was waiting. Its result has a separate key.
+            return True
+        if not key[1] and paused:
+            return await self._expired(requested["run_id"], updated)
+        receipts = _SlackReceipts(self.ctx.entity.db, session_id, thread_ts)
+        mark = {"run_id": key[0]}
+        if paused:
+            # Never let a pause suppress a later pause or the final result, even after a restart.
+            requirements = result["run_data"].get("requirements") or []
+            requirement = requirements[-1].get("id") if requirements else None
+            mark = {"paused_run_id": key[0], "requirement": requirement or str(result.get("updated_at"))}
+        elif key[0] in await receipts.aread():
+            return True
+        if await self._marked(client, channel, thread_ts, mark, message_ts):
+            if not paused:
+                await receipts.arecord(key[0])
+            return True
         # Errors can contain raw exceptions and a cancelled run can hold an unfinished draft.
         content = result["run_data"].get("content") if status == "COMPLETED" else None
-        if status == "ERROR":
+        if paused:
+            content = "Open the run in AgentOS to review the request and continue."
+        elif status == "ERROR":
             content = "Check the run in AgentOS for details."
         elif content is not None and not isinstance(content, str):
             content = json.dumps(content, ensure_ascii=False, default=str)
@@ -180,5 +210,6 @@ class BackgroundDelivery(_WorkDelivery):
             metadata={"event_type": self.event_type, "event_payload": mark},
             **result_body(self.ctx, text),
         )
-        await _SlackReceipts(self.ctx.entity.db, session_id, thread_ts).arecord(key[0])
+        if not paused:
+            await receipts.arecord(key[0])
         return True
