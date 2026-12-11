@@ -208,6 +208,8 @@ class _Destination:
     interface: Any = None
     problem: Optional[str] = None
     retry_at: Optional[float] = None
+    # The failed lookup's own error, so delivery can read its Slack code
+    error: Optional[BaseException] = None
 
     @property
     def label(self) -> str:
@@ -272,6 +274,7 @@ async def _alookup_destination(interface: Any, channel: str) -> _Destination:
         ):
             # Share a failed lookup across the backfill instead of asking Slack for every Task.
             found.retry_at = time.monotonic() + 5
+        found.error = exc
         found.problem = (
             f"Slack refused the lookup of {channel}: {code}."
             if code
@@ -767,8 +770,8 @@ async def _aproposal_thread(agent_os: Any, task: Dict[str, Any]) -> Optional[Tup
         return None
     destination = await _aresolve_destination(agent_os, for_delivery=True)
     if destination.retry_at is not None:
-        # ThreadDelivery backs off and retries this attempt on the next eligible sweep.
-        raise RuntimeError(destination.problem)
+        # ThreadDelivery backs off and retries; the Slack error keeps a rate limit off the retry limit.
+        raise destination.error or RuntimeError(destination.problem)
     if destination.problem is not None:
         return None
     post = await _aproposal_post(proposals, destination)

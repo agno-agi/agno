@@ -1850,6 +1850,29 @@ def test_a_failed_destination_lookup_is_shared_and_retried_after_backoff(system,
     assert not worker._retry and system.slack.calls.count(method) == 2
 
 
+def test_a_rate_limited_destination_lookup_never_uses_up_the_retry_limit(system, monkeypatch):
+    from agno.os.interfaces.slack import delivery
+
+    task, ts = proposed_and_raised(system)
+    system.finish(task["id"], 1, content="Ready.")
+    system.os._proactive_destination = None
+    system.slack.refuses["auth.test"] = slack_refusal("ratelimited")
+    offset = [0.0]
+    later = SimpleNamespace(time=time.time, monotonic=lambda: time.monotonic() + offset[0])
+    monkeypatch.setattr(proactive, "time", later)
+    monkeypatch.setattr(delivery, "time", later)
+    worker = system.delivery()
+    # Past every backoff and the shared lookup's retry time, so each sweep asks Slack again.
+    for _ in range(delivery._RETRY_LIMIT + 2):
+        asyncio.run(worker.sweep())
+        offset[0] += delivery._RETRY_MAX + 10
+    assert (task["id"], 1) not in worker._done and worker._retry[(task["id"], 1)][2] == 0
+    assert not system.slack.replies.get(ts)
+    system.slack.refuses.clear()
+    asyncio.run(worker.sweep())
+    assert len(system.slack.replies[ts]) == 1 and not worker._retry
+
+
 def test_an_edit_does_not_restart_the_delivery_window(system):
     task, _ = proposed_and_raised(system)
     system.finish(task["id"], 1, content="Review this patch.")
