@@ -286,31 +286,34 @@ halves and record both observations.
 ### 33_msteams
 
 - Verify all seven examples expose their status and POST message routes;
-  `multiple_bots.py` uses `/basic` and `/research` with separate app credentials.
-- Run the five `test_msteams_*.py` unit files offline, including real-signature JWT
-  tests, Teams channel and tenant checks, conversation-scoped deduplication and
-  reset selection, personal-only alerts past 60 newer sessions, attachment
-  token/size/type rules, safe failure logs, mentions, paused runs and Connector retries.
+  `multiple_bots.py` uses `/basic` and `/research` with separate app
+  credentials.
+- Run the five `test_msteams_*.py` unit files offline, including real-signature
+  JWT tests, Teams channel and tenant checks, conversation-scoped deduplication
+  and reset selection, personal-only alerts past 60 newer sessions, attachment
+  token/size/type rules, safe failure logs, mentions, paused runs and Connector
+  retries.
 - With owner-provided Azure/Teams credentials and a public HTTPS callback, check
-  that `/new` starts a fresh personal-chat session, that a group chat and a channel
-  thread get the personal-chats-only reply without a run, and that an alert reaches
-  the personal chat.
-- Use `basic.py` to test pasted/paperclip images, PDF, zip, octet-stream and oversized attachments;
-  confirm skipped files preserve text. Verify mention-only and other-user mentions,
-  reasoning output, agent/team/workflow responses, two instances and paused-run notices.
-- Confirm `supportsFiles: true`, required tenant id, 1 GB cap, the lack of
-  HITL approval, image replies, and that streaming is on by default, are documented. Do not claim live
-  delivery or cookbook execution without the real credentials and observed results.
-- Use `authorize_senders.py` to test sender authorization in a personal chat: a `users=`-mapped
-  owner runs as that principal (one roster lookup for two messages); an unmapped member runs
-  with `default_role`; a guest is refused until enabled, with the reason and no typing; a
-  generated image arrives with the reply (after a streamed reply, in one follow-up message);
-  logs carry no principal, UPN, ids or message text.
-- Run the pattern check and record observed live results in `33_msteams/TEST_LOG.md`.
-
-```bash
-python cookbook/scripts/check_cookbook_pattern.py --base-dir cookbook/05_agent_os/33_msteams
-```
+  that `/new` starts a fresh personal-chat session, that a group chat and a
+  channel thread get the personal-chats-only reply without a run, and that an
+  alert reaches the personal chat.
+- Use `basic.py` to test pasted and uploaded images, PDF, zip and octet-stream
+  attachments; confirm skipped files preserve text. Cover the 1 GB cap with the
+  unit tests or a small `max_file_size`. Verify mention-only and other-user
+  mentions, reasoning output, agent/team/workflow responses, the two bots of
+  `multiple_bots.py` and paused-run notices.
+- Use `authorize_senders.py` to test sender authorization in a personal chat: a
+  `users=`-mapped owner runs as that principal (one roster lookup for two
+  messages); an unmapped member runs with `default_role`; a guest is refused
+  until enabled, with the reason and no typing; a generated image arrives with
+  the reply (after a streamed reply, in one follow-up message); logs carry no
+  principal, UPN, ids or message text.
+- Confirm `supportsFiles: true`, the required tenant ID, the 1 GB cap, the lack
+  of HITL approval, image replies, and that streaming is on by default are
+  documented. Do not claim live delivery or cookbook execution without the real
+  credentials and observed results.
+- Run the pattern check and record observed live results in
+  `33_msteams/TEST_LOG.md`.
 
 ## Required validation
 
@@ -365,6 +368,8 @@ python cookbook/scripts/check_cookbook_pattern.py --base-dir cookbook/05_agent_o
   --base-dir cookbook/05_agent_os/23_skills --recursive
 .venvs/demo/bin/python cookbook/scripts/check_cookbook_pattern.py \
   --base-dir cookbook/05_agent_os/24_showcase --recursive
+.venvs/demo/bin/python cookbook/scripts/check_cookbook_pattern.py \
+  --base-dir cookbook/05_agent_os/33_msteams --recursive
 .venvs/demo/bin/python cookbook/scripts/check_cookbook_pattern.py \
   --base-dir cookbook/05_agent_os --recursive
 
