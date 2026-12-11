@@ -168,6 +168,8 @@ class TaskDelivery(ThreadDelivery):
 
     async def _post_under_proposal(self, row: Dict[str, Any], key: Key, attempt: Dict[str, Any]) -> bool:
         """Post the result of an attempt no Slack thread started under Super Agent's post proposing the Task."""
+        from agno.company.execution import _call
+
         # No person asked there, so the place is checked: the proactive channel as it is now, and a Task it may show
         thread = await self.company._proposal_thread(row, self.ctx.token)
         if thread is None:
@@ -177,6 +179,14 @@ class TaskDelivery(ThreadDelivery):
         mark = _mark(key[0], key[1])
         if await self._marked(client, channel, thread_ts, mark, attempt.get("created_at")):
             return True
+        body = result_body(self.ctx, await self._message(row, channel, calm=True))
+        # The Task may have been deleted or changed while we read Slack and the run.
+        # Let the next sweep check a changed Task again with its current outcome and destination.
+        current = await _call(self.company.db, "get_task", key[0])
+        if current is None or current.get("deleted_at") is not None:
+            return True
+        if current != row:
+            return False
         await client.chat_postMessage(
             channel=channel,
             thread_ts=thread_ts,
@@ -184,7 +194,7 @@ class TaskDelivery(ThreadDelivery):
             # A proposal started outside Slack may have no followers. Surface decisions
             # in the channel while keeping the conversation under the original proposal.
             reply_broadcast=_outcome(row) in ("in_review", "needs_input", "failed"),
-            **result_body(self.ctx, await self._message(row, channel, calm=True)),
+            **body,
         )
         return True
 

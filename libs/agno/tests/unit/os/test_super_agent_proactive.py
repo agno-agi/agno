@@ -1485,6 +1485,52 @@ def test_an_unanswered_question_receipt_does_not_confirm_a_later_attempt(system)
     assert system.thread(ts)["act on version"] == {"attempt": 2}
 
 
+def test_a_task_deleted_while_reading_the_proposal_thread_is_not_broadcast(system, monkeypatch):
+    task, _ = proposed_and_raised(system)
+    system.finish(task["id"], 1, content="Review this patch.")
+    read = system.slack.conversations_replies
+
+    async def delete_during_read(**kwargs):
+        response = await read(**kwargs)
+        system.company.delete_task(task["id"])
+        return response
+
+    monkeypatch.setattr(system.slack, "conversations_replies", delete_during_read)
+    posts = system.sweep()
+    assert system.db.get_task(task["id"]) is None
+    assert posts == []
+
+
+def test_a_changed_task_is_checked_again_on_the_next_sweep(system):
+    task, ts = proposed_and_raised(system)
+    system.finish(task["id"], 1, content="Review this patch.")
+    delivery = system.delivery()
+    row = system.db.get_task(task["id"])
+    system.put(task["id"], title="Updated title")
+
+    assert not asyncio.run(delivery._deliver(row, row["created_at"]))
+    assert not system.slack.replies.get(ts)
+    asyncio.run(delivery.sweep())
+    (reply,) = system.slack.replies[ts]
+    assert "Updated title" in reply["sent"]["markdown_text"]
+
+
+def test_a_result_delivered_while_the_model_is_choosing_skips_the_fallback(system):
+    task, ts = proposed_and_raised(system)
+    system.finish(task["id"], 1, content="Review this patch.")
+    system.age_attempt(task["id"])
+    judge, _ = proactive._judge(system.os)
+    judge.model.meanwhile = lambda: system.deliver(task["id"], 1, ts)
+
+    result = system.check(item=1, message="Review this patch?")
+    assert len(system.slack.replies[ts]) == 1
+    assert tally(result, waiting=1, new=1, model_runs=1)
+    assert len(system.slack.posts) == 1
+    _, review = system.receipts()
+    assert (review["state"], review["in_thread"], review["ts"]) == ("posted", True, ts)
+    assert tally(system.check(), waiting=1)
+
+
 def test_a_refused_fallback_is_not_retried_after_thread_delivery(system):
     task, ts = proposed_and_raised(system)
     system.finish(task["id"], 1, content="Review this patch.")

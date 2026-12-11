@@ -1629,6 +1629,9 @@ async def _acheck(
                     # A question is never passed over: it is shown at each check until it is raised or answered.
                     continue
                 if index == raised:
+                    # Delivery may have posted the result in its thread while the model was choosing.
+                    if await in_thread(decision):
+                        continue
                     fields = {name: value for name, value in decision.items() if name not in _SHOWN_ONLY}
                     chosen = {
                         **fields,
