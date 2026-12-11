@@ -213,6 +213,7 @@ class TaskDelivery(_WorkDelivery):
     async def _post_under_proposal(self, row: Dict[str, Any], key: Key, attempt: Dict[str, Any]) -> bool:
         """Post the result of an attempt no Slack thread started under Super Agent's post proposing the Task."""
         from agno.company.execution import _call
+        from agno.os.manager.proactive import _aproject_stops
 
         # No person asked there, so the place is checked: the proactive channel as it is now, and a Task it may show
         thread = await self.company._proposal_thread(row, self.ctx.token)
@@ -231,6 +232,9 @@ class TaskDelivery(_WorkDelivery):
             return True
         if current != row:
             return False
+        # Cancelling the Project leaves its Tasks unchanged.
+        if await _aproject_stops(self.company.db, current, decision_kind(current) or "closed") is not None:
+            return True
         await client.chat_postMessage(
             channel=channel,
             thread_ts=thread_ts,
