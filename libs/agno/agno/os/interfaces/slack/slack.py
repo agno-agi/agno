@@ -1,7 +1,10 @@
+import asyncio
 from dataclasses import fields
+from os import getenv
 from ssl import SSLContext
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
+from fastapi import FastAPI
 from fastapi.routing import APIRouter
 
 from agno.agent import Agent, RemoteAgent
@@ -82,7 +85,7 @@ class Slack(BaseInterface):
             reply_to_mentions_only: In channels, answer only messages that mention the bot; DMs are always answered
             reply_to_thread_after_mention: Also answer untagged replies in threads the bot was mentioned or posted in
             token: The Slack bot token (defaults to SLACK_TOKEN)
-            signing_secret: The Slack signing secret (defaults to SLACK_SIGNING_SECRET)
+            signing_secret: The Slack signing secret for HTTP routes (defaults to SLACK_SIGNING_SECRET)
             streaming: Stream the reply as it is generated
             loading_messages: Rotating status texts shown while the run works
             task_display_mode: How tool calls show in a streamed reply, "plan" or "timeline"
@@ -139,6 +142,8 @@ class Slack(BaseInterface):
         self.ctx: SlackContext = self._build_context()
         self._task_delivery: Optional["TaskDelivery"] = None
         self._reply_delivery: Optional["ReplyDelivery"] = None
+        self._socket_mode_task: Optional[asyncio.Task[Any]] = None
+        self._socket_mode_closing = False
 
     @property
     def company(self) -> Any:
@@ -176,15 +181,17 @@ class Slack(BaseInterface):
             authorize_senders=self.authorize_senders,
         )
 
-    def get_router(self, use_async: bool = True, **kwargs) -> APIRouter:
+    def _sync_context(self, settings: SlackContext) -> None:
         # Settings are read when the router is built; the runs, caches and Bolt app are kept
-        settings = self._build_context()
         # Bolt and the bot ids were built from the old credentials, so attach_routes rebuilds them
         if any(getattr(settings, name) != getattr(self.ctx, name) for name in ("token", "signing_secret", "ssl")):
             self.ctx.bolt_app = self.ctx.bot_id = self.ctx.bot_user_id = None
         for setting in fields(SlackContext):
             if setting.name not in _RUNTIME_FIELDS:
                 setattr(self.ctx, setting.name, getattr(settings, setting.name))
+
+    def get_router(self, use_async: bool = True, **kwargs) -> APIRouter:
+        self._sync_context(self._build_context())
         self.router = attach_routes(
             router=APIRouter(prefix=self.prefix, tags=self.tags),  # type: ignore
             context=self.ctx,
@@ -193,6 +200,56 @@ class Slack(BaseInterface):
         self.router.add_event_handler("shutdown", self.aclose)
 
         return self.router
+
+    async def astart_socket_mode(self, app_token: Optional[str] = None, *, app: Optional[FastAPI] = None) -> None:
+        """Run standalone Socket Mode until cancelled or closed with ``aclose``.
+
+        ``app_token`` takes precedence over ``SLACK_APP_TOKEN`` (an empty argument falls
+        back to the environment). The bot token and settings come from this interface.
+        No signing secret or HTTP server is required. Supply ``app`` when using a host's
+        authorization/user directory; a configured Company's app is used otherwise.
+        Shutdown uses the same bounded drain as the HTTP interface.
+        """
+        if self._socket_mode_task is not None:
+            raise RuntimeError("Slack Socket Mode is already running on this interface")
+        app_token = app_token or getenv("SLACK_APP_TOKEN")
+        if not app_token:
+            raise ValueError("Slack Socket Mode requires app_token or SLACK_APP_TOKEN")
+        host = app if app is not None else getattr(self.ctx.company, "app", None)
+        if host is None and (self.authorize_senders or self.ctx.company is not None):
+            raise ValueError("Slack Socket Mode requires app= for the configured host authorization")
+
+        from agno.os.interfaces.slack.socket_mode import run_socket_mode
+
+        previous_app = self.ctx.app
+        self._socket_mode_task = asyncio.current_task()
+        try:
+            # Reading a remote entity's name can synchronously refresh its configuration.
+            settings = await asyncio.to_thread(self._build_context)
+            self._sync_context(settings)
+            self.ctx.app = host
+            auth = await self.ctx.web().auth_test()
+            self.ctx.bot_id, self.ctx.bot_user_id = auth.get("bot_id"), auth.get("user_id")
+            await self.astart()
+            await run_socket_mode(app_token, self.ctx)
+        finally:
+            self._socket_mode_closing = True
+            try:
+                await self.aclose()
+            finally:
+                self.ctx.app = previous_app
+                self._socket_mode_task = None
+                self._socket_mode_closing = False
+
+    def start_socket_mode(self, app_token: Optional[str] = None, *, app: Optional[FastAPI] = None) -> None:
+        """Blocking Socket Mode startup for scripts without a running event loop."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        else:
+            raise RuntimeError("start_socket_mode() cannot run in an event loop; await astart_socket_mode() instead")
+        asyncio.run(self.astart_socket_mode(app_token, app=app))
 
     async def astart(self) -> None:
         if self.ctx.company is None or not self.ctx.company.deliver or self._task_delivery is not None:
@@ -209,6 +266,17 @@ class Slack(BaseInterface):
             await self._reply_delivery.start()
 
     async def aclose(self) -> None:
+        socket_task = self._socket_mode_task
+        if socket_task is not None and socket_task is not asyncio.current_task():
+            if not self._socket_mode_closing:
+                self._socket_mode_closing = True
+                socket_task.cancel()
+            try:
+                await asyncio.shield(socket_task)
+            except asyncio.CancelledError:
+                if not socket_task.done():
+                    raise
+            return
         for delivery in (self._task_delivery, self._reply_delivery):
             if delivery is not None:
                 await delivery.stop()

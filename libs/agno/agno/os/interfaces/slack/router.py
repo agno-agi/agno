@@ -31,6 +31,7 @@ from agno.os.interfaces.slack.handlers import (
     handle_session_stopped,
 )
 from agno.os.interfaces.slack.ids import ACTION_CHECK_STATUS, ACTION_ROW_APPROVE, ACTION_ROW_REJECT, ACTION_SUBMIT
+from agno.os.interfaces.slack.security import resolve_signing_secret
 from agno.team import RemoteTeam, Team
 from agno.utils.log import log_error, log_warning
 from agno.workflow import RemoteWorkflow, Workflow
@@ -80,7 +81,8 @@ def _build_bolt_app(ctx: SlackContext) -> AsyncApp:
         authorize=_authorize,
         # Token-less: each listener gets a client with the token from _authorize
         client=AsyncWebClient(token=None, ssl=ctx.ssl),
-        process_before_response=False,
+        # Await only the short listener stub, so its tracked task exists before dispatch returns.
+        process_before_response=True,
         ignoring_self_events_enabled=True,
         raise_error_for_unhandled_request=False,
         attaching_conversation_kwargs_enabled=False,
@@ -100,9 +102,15 @@ def _build_bolt_app(ctx: SlackContext) -> AsyncApp:
     app.use(_dedupe_events)
 
     def _listener(handler: _Handler) -> Callable[..., Awaitable[None]]:
+        async def _run_handler(body: Dict[str, Any], client: Any, context: Any) -> None:
+            try:
+                await handler(body, client, ctx.bind(context.get("app")))
+            except Exception as e:
+                log_error(f"Slack handler failed: {type(e).__name__}: {e}")
+
         async def listener(ack: Any, body: Dict[str, Any], client: Any, context: Any) -> None:
             await ack()
-            ctx.runs.spawn(handler(body, client, ctx.bind(context.get("app"))))
+            ctx.runs.spawn(_run_handler(body, client, context))
 
         return listener
 
@@ -174,6 +182,8 @@ def attach_routes(
         workflow: The workflow to expose via Slack
         context: A SlackContext to reuse; built from the other arguments when None
     """
+    # Validate before building a context, registering cleanup or constructing a Bolt app.
+    resolve_signing_secret(context.signing_secret if context is not None else signing_secret)
     # The context holds the runs, caches and Bolt app, so routes built again reuse them
     if context is None:
         context = build_context(

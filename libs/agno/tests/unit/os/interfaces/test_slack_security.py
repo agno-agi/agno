@@ -57,10 +57,12 @@ class TestCredentials:
             resolve_token("")
 
     @pytest.mark.parametrize("signing_secret", [None, ""])
-    def test_slack_raises_without_a_signing_secret(self, monkeypatch, signing_secret):
+    def test_slack_requires_a_signing_secret_only_when_mounting_http(self, monkeypatch, signing_secret):
         monkeypatch.delenv("SLACK_SIGNING_SECRET", raising=False)
+        slack = Slack(agent=make_agent_mock(), token=TOKEN, signing_secret=signing_secret)
         with pytest.raises(ValueError, match="signing secret"):
-            Slack(agent=make_agent_mock(), token=TOKEN, signing_secret=signing_secret)
+            slack.get_router()
+        assert slack.ctx.bolt_app is None
 
     def test_slack_reads_the_secret_at_construction_not_import(self, monkeypatch):
         monkeypatch.setenv("SLACK_SIGNING_SECRET", "set-after-import")

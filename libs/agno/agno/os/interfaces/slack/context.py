@@ -1,5 +1,6 @@
 import html
 from dataclasses import dataclass, field, replace
+from os import getenv
 from ssl import SSLContext
 from typing import Any, Dict, List, Literal, Optional, Set
 
@@ -18,7 +19,7 @@ from agno.os.interfaces.slack.helpers import (
     strip_bot_mention,
 )
 from agno.os.interfaces.slack.runs import SlackRuns
-from agno.os.interfaces.slack.security import resolve_signing_secret, resolve_token
+from agno.os.interfaces.slack.security import resolve_token
 from agno.team import RemoteTeam
 from agno.utils.log import log_warning
 
@@ -103,7 +104,8 @@ def build_context(
 ) -> SlackContext:
     """Build the SlackContext from the Slack(...) arguments; see Slack.__init__ for each one.
 
-    Raises when no agent, team or workflow is given, or the token or the signing secret is missing.
+    Raises when no agent, team or workflow is given, or the bot token is missing.
+    The HTTP router validates the signing secret; Socket Mode does not need one.
     """
     entity = agent or team or workflow
     if entity is None:
@@ -123,7 +125,7 @@ def build_context(
         entity_name=entity_name,
         entity_type=entity_type,
         token=resolve_token(token),
-        signing_secret=resolve_signing_secret(signing_secret),
+        signing_secret=signing_secret if signing_secret is not None else getenv("SLACK_SIGNING_SECRET", ""),
         runs=SlackRuns(),
         ssl=ssl,
         reply_to_mentions_only=reply_to_mentions_only,
