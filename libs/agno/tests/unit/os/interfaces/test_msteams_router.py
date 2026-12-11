@@ -1529,7 +1529,7 @@ def _lookups(http):
 
 
 _ADMISSION = {
-    # mode: (state, roster change, first outcome, transition, second outcome)
+    # mode: (state, roster change, first outcome, transition, second outcome); state["options"] go to the interface
     "revoked": ({"authorization": True, "roles": ["operator"]}, {}, "tenant:sentinel-oid", "revoke", _NO_ACCESS),
     "no-role": ({"authorization": True}, {}, _NO_ACCESS, None, None),
     "directory-only": ({"directory": True}, {}, "tenant:sentinel-oid", None, None),
@@ -1542,10 +1542,17 @@ _ADMISSION = {
         None,
     ),
     "neither": ({}, {}, "tenant:sentinel-oid", None, None),
+    "resolved-identity": ({"options": {"resolve_user_identity": True}}, {}, _UPN, None, None),
     "lookup-fails": ({"directory": True}, None, _ROSTER_UNAVAILABLE, None, None),
     "reserved": ({"directory": True}, {"tenantId": "sa"}, None, None, None),
     "bot-sender": ({"directory": True}, {}, None, None, None),
-    "guest": ({"directory": True}, {"userRole": "guest"}, _OUTSIDER, "enable", "tenant:sentinel-oid"),
+    "guest": (
+        {"directory": True, "options": {"resolve_user_identity": True}},
+        {"userRole": "guest"},
+        _OUTSIDER,
+        "enable",
+        "tenant:sentinel-oid",
+    ),
     "other-tenant": ({"directory": True}, {"tenantId": "other"}, _OUTSIDER, "enable", "other:sentinel-oid"),
     "guest-without-directory": ({}, {"userRole": "guest"}, _OUTSIDER, None, None),
     "guest-directory-down": ({"directory": "down"}, {"userRole": "guest"}, _DIRECTORY_UNAVAILABLE, None, None),
@@ -1600,7 +1607,7 @@ def test_sender_admission(mode, caplog):
 
     with (
         debug_logs(caplog),
-        _checked(entity) as (app, client),
+        _checked(entity, **policy.get("options", {})) as (app, client),
         teams_http(fallback=_roster(*([account] if account else []))) as http,
     ):
         app.state.authorization_enabled = bool(policy.get("authorization"))

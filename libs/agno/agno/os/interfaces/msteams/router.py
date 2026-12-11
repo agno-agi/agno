@@ -245,6 +245,7 @@ def attach_routes(
     config: Optional[MSTeamsConfig] = None,
     max_file_size: int = 1_073_741_824,
     authorize_senders: bool = True,
+    resolve_user_identity: bool = False,
 ) -> APIRouter:
     if agent is None and team is None and workflow is None:
         raise ValueError("Either agent, team, or workflow must be provided.")
@@ -518,15 +519,15 @@ def attach_routes(
             # Only the roster account is kept; the object id is bound to each activity again
             member_cache.set(key, account)
 
-        # The immutable pair Microsoft names for access decisions; a UPN can change
-        principal = f"{tenant_id}:{object_id}"
+        outsider = account.user_role != "user" or tenant_id.strip().casefold() != config.tenant_id.strip().casefold()
+        upn = account.user_principal_name
+        # The UPN is vouched for only for members of the configured tenant
+        email = upn.strip() if not outsider and isinstance(upn, str) and upn.strip() else None
+        # The immutable pair Microsoft names for access decisions; the UPN, which can change, only on request
+        principal = email if resolve_user_identity and email else f"{tenant_id}:{object_id}"
         if is_reserved_principal(principal):
             log_warning("MSTeams: sender refused: the principal is reserved")
             return None
-        outsider = account.user_role != "user" or tenant_id.strip().casefold() != config.tenant_id.strip().casefold()
-        upn = account.user_principal_name
-        # The UPN labels the user in the directory, and only for members of the configured tenant
-        email = upn.strip() if not outsider and isinstance(upn, str) and upn.strip() else None
 
         try:
             row = await get_or_provision_sender(app, principal, email=email, name=account.name, outsider=outsider)

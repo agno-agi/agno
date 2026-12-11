@@ -159,7 +159,7 @@ Only one standalone example should bind to port 7777 at a time.
 
 Each personal chat's session is keyed `msteams:<entity_id>:<conversation.id>`.
 Each run passes the sender's `user_id`: with app credentials, the checked
-sender's principal (`<tenant-id>:<object-id>`, see [Sender
+sender's principal (`<tenant-id>:<object-id>` by default, see [Sender
 Authorization](#sender-authorization)); without them, or with
 `authorize_senders=False`, the Entra `aadObjectId` when available, or the Teams
 user ID otherwise. The model also receives the sender's display name, Teams user
@@ -201,8 +201,12 @@ and the account's tenant decides whether the sender is a member or an outsider. 
 sender Teams cannot vouch for is not run. Group chats and channels still get the
 "personal chats only" reply, with no check.
 
-- **Identity.** A sender runs as `<tenant-id>:<object-id>`. The model is told the
-  Teams ids, never the principal.
+- **Identity.** A sender runs as `<tenant-id>:<object-id>`. With
+  `resolve_user_identity=True`, a member of your tenant runs as their user principal
+  name (UPN) instead, so a sign-in on the web whose token carries the same UPN in its
+  user id claim (`sub` by default) is the same user. Guests and users of other
+  tenants keep `<tenant-id>:<object-id>`. The model is told the Teams ids, never the
+  principal.
 - **Members and outsiders.** A member has the Teams role `user` in the configured
   tenant. Anyone else (a guest, another tenant's user) is created disabled on their
   first message and runs only once an admin enables them. Messages from bots are
@@ -250,7 +254,7 @@ Code with a reference to the `MSTeams` instance can then send an alert without
 an inbound message:
 
 ```python
-# user_id is the run's user_id: "<tenant-id>:<object-id>" with credentials (see below)
+# user_id is the run's user_id: "<tenant-id>:<object-id>" by default (see below)
 # Inside a coroutine (scheduled job, background task, another handler)
 await teams.asend_alert(
     user_id="00000000-0000-0000-0000-000000000000", text="Analysis complete."
@@ -274,7 +278,7 @@ loop; await `asend_alert` there instead.
 ### Finding a Recipient's `user_id`
 
 `proactive_alert.py` reads the target from `ALERT_USER_ID`. With app credentials
-it is the sender's principal (`<tenant-id>:<object-id>`, see [Sender
+it is the sender's principal (`<tenant-id>:<object-id>` by default, see [Sender
 Authorization](#sender-authorization)):
 
 1. Start `proactive_alert.py` and send the bot one personal-chat message.
