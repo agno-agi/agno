@@ -187,10 +187,8 @@ def task_transition_fields(
     elif executor_type is not None or executor_id is not None:
         raise ValueError("Only Ready can set an executor")
     if target == "backlog":
+        # The acceptance is withdrawn. The Task keeps its executor, as the one it suggests.
         fields.update(accepted_by=None, accepted_at=None)
-        # A proposal that was cancelled comes back with the executor it suggests. Nothing was accepted.
-        if not _cancelled_proposal(existing):
-            fields.update(executor_type=None, executor_id=None)
     asked = task_needs_input(existing)
     if target == "ready" and asked is not None and "worker_changed" not in entry:
         # The reason of this return is a person's answer, kept with the question and the attempt it answers.
