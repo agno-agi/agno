@@ -16,6 +16,7 @@ from agno.models.response import ModelResponse
 from agno.os import AgentOS, CompanyConfig, OSManager, Proactive
 from agno.os.authz import Authorization
 from agno.os.interfaces.slack.company import CompanyBridge, TaskDelivery
+from agno.os.interfaces.slack.context import resolve_proactive_thread
 from agno.os.interfaces.slack.helpers import LookupCache
 from agno.os.manager import finished_work, linked_work, proactive
 from agno.registry import Registry
@@ -1037,6 +1038,41 @@ def test_a_repeated_question_targets_the_new_attempt_only_after_it_lands_in_this
     assert "The result of attempt 2 is posted in this thread" in told["state now"]
     assert tally(system.check(), waiting=1)
     assert len(system.slack.posts) == 1
+
+
+@pytest.mark.parametrize("root", ["question", "proposal", "recorded", "legacy"])
+def test_a_delayed_reply_cannot_answer_a_question_posted_after_it(system, root):
+    if root == "question":
+        task = system.in_review("Write the deploy checklist", needs_input="Which guide?")
+        system.check(item=1, message="Which guide?")
+        ts = system.slack.messages[0]["ts"]
+    else:
+        task, ts = proposed_and_raised(system)
+    system.finish(task["id"], 2, started_in=(CHANNEL_ID, ts), needs_input="Which region?")
+    system.deliver(task["id"], 2, ts)
+    second = ts.split(".")[0]
+    system.slack.replies[ts][-1]["ts"] = f"{second}.000003"
+    if root in ("recorded", "legacy"):
+        system.check()
+        assert system.receipts()[-1]["in_thread"]
+        if root == "legacy":
+            asyncio.run(rewrite_receipts(system, lambda receipts: receipts[-1].pop("result_ts", None)))
+
+    def reply_at(message_ts):
+        event = SimpleNamespace(channel=CHANNEL_ID, thread_ts=ts, message_ts=message_ts, proactive_thread=None)
+        asyncio.run(resolve_proactive_thread(event, system.slack.ctx))
+        return event.proactive_thread
+
+    # Both replies reach AgentOS after the result. Only the second could have seen it.
+    reads = system.slack.calls.count("conversations.replies")
+    early = reply_at(f"{second}.000002")
+    if root == "question":
+        assert early["act on version"] == {"attempt": 1}
+    else:
+        assert "act on version" not in early
+    assert reply_at(f"{second}.000004")["act on version"] == {"attempt": 2}
+    if root == "recorded":
+        assert system.slack.calls.count("conversations.replies") == reads
 
 
 def test_a_question_nobody_raised_is_raised_once_whatever_attempt_asks_it(system):
