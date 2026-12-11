@@ -6,6 +6,7 @@ from typing import Any, Dict, Literal, Mapping, Optional, Type, Union, get_args,
 
 from pydantic import BaseModel
 from pydantic.fields import FieldInfo
+from typing_extensions import Annotated
 
 from agno.models.decision.types import (
     BinaryAnswer,
@@ -31,6 +32,8 @@ class FieldQuestion:
     question: QuestionType
     kind: _Kind
     optional: bool
+    # The key pydantic reads this field from: its alias when it has one, else its name
+    input_key: str
     enum_type: Optional[Type[Enum]] = None
 
 
@@ -59,46 +62,56 @@ def build_output(schema: Type[BaseModel], answers: Mapping[str, Any]) -> BaseMod
     values: Dict[str, Any] = {}
     for name, plan in plan_schema(schema).items():
         answer = answers[name]
+        key = plan.input_key
         if isinstance(answer, RefusalAnswer):
             if not plan.optional:
                 raise ValueError(f"The decision model declined to answer '{name}', which is not Optional")
-            values[name] = None
+            values[key] = None
         elif plan.kind == "bool" and isinstance(answer, BinaryAnswer):
-            values[name] = answer.value
+            values[key] = answer.value
         elif plan.kind == "literal" and isinstance(answer, ChoiceAnswer):
-            values[name] = answer.value
+            values[key] = answer.value
         elif plan.kind == "enum" and isinstance(answer, ChoiceAnswer) and plan.enum_type is not None:
-            values[name] = plan.enum_type(answer.value)
+            values[key] = plan.enum_type(answer.value)
         elif plan.kind == "int" and isinstance(answer, ScoreAnswer):
-            values[name] = answer.level
+            values[key] = answer.level
         elif plan.kind == "float" and isinstance(answer, ScoreAnswer):
-            values[name] = answer.value
+            values[key] = answer.value
         else:
             raise ValueError(f"Answer for '{name}' does not match its field type: {answer}")
-    return schema(**values)
+    return schema.model_validate(values)
 
 
 def _plan_field(schema_name: str, name: str, field: FieldInfo, goal: Optional[str]) -> FieldQuestion:
     where = f"{schema_name}.{name}"
     annotation, optional = _unwrap_optional(field.annotation)
-    markers = [m for m in field.metadata if isinstance(m, (BinaryQuestion, Choice, Score))]
+    metadata = list(field.metadata)
+    # Optional[Annotated[int, Score(...)]] keeps its metadata inside the union member
+    if get_origin(annotation) is Annotated:
+        annotation, *inner = get_args(annotation)
+        metadata.extend(inner)
+    markers = [m for m in metadata if isinstance(m, (BinaryQuestion, Choice, Score))]
     if len(markers) > 1:
         raise ValueError(f"{where} has more than one question annotation")
     marker = markers[0] if markers else None
     instructions = _instructions(name, field, marker, goal)
+    input_key = _input_key(where, name, field)
 
     if annotation is bool:
         if marker is not None and not isinstance(marker, BinaryQuestion):
             raise ValueError(f"{where} is a bool, so it takes Noul or Predicate, not {type(marker).__name__}")
         question = _rebuild(marker or Noul(), instructions=instructions)
-        return FieldQuestion(question=question, kind="bool", optional=optional)
+        return FieldQuestion(question=question, kind="bool", optional=optional, input_key=input_key)
 
     if get_origin(annotation) is Literal:
         literal_values = list(get_args(annotation))
         if not all(isinstance(v, str) for v in literal_values):
             raise ValueError(f"{where} must be a Literal of strings")
         return FieldQuestion(
-            question=_choice(where, marker, instructions, literal_values), kind="literal", optional=optional
+            question=_choice(where, marker, instructions, literal_values),
+            kind="literal",
+            optional=optional,
+            input_key=input_key,
         )
 
     if isinstance(annotation, type) and issubclass(annotation, Enum):
@@ -109,6 +122,7 @@ def _plan_field(schema_name: str, name: str, field: FieldInfo, goal: Optional[st
             question=_choice(where, marker, instructions, values),
             kind="enum",
             optional=optional,
+            input_key=input_key,
             enum_type=annotation,
         )
 
@@ -116,7 +130,8 @@ def _plan_field(schema_name: str, name: str, field: FieldInfo, goal: Optional[st
         if not isinstance(marker, Score) or marker.levels is None:
             raise ValueError(f"{where} is a number, so it needs Annotated[..., Score(levels=[...])]")
         question = _rebuild(marker, instructions=instructions)
-        return FieldQuestion(question=question, kind="int" if annotation is int else "float", optional=optional)
+        kind: _Kind = "int" if annotation is int else "float"
+        return FieldQuestion(question=question, kind=kind, optional=optional, input_key=input_key)
 
     raise ValueError(
         f"{where} has type {annotation!r}, which a decision model cannot fill. "
@@ -124,7 +139,18 @@ def _plan_field(schema_name: str, name: str, field: FieldInfo, goal: Optional[st
     )
 
 
+def _input_key(where: str, name: str, field: FieldInfo) -> str:
+    alias = field.validation_alias if field.validation_alias is not None else field.alias
+    if alias is None:
+        return name
+    if not isinstance(alias, str):
+        raise ValueError(f"{where} has a validation alias that is not a plain string, which is not supported")
+    return alias
+
+
 def _choice(where: str, marker: Optional[QuestionType], instructions: str, values: list) -> Choice:
+    if len(values) < 2:
+        raise ValueError(f"{where} needs at least 2 options for a decision model to choose between")
     if marker is not None and not isinstance(marker, Choice):
         raise ValueError(f"{where} has fixed options, so it takes Choice, not {type(marker).__name__}")
     if marker is not None and marker.options is not None:

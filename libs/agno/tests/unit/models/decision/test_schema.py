@@ -143,3 +143,35 @@ def test_unsupported_fields_are_rejected(schema, message):
 def test_dict_schema_is_rejected():
     with pytest.raises(ValueError, match="pydantic BaseModel class"):
         questions_from_schema({"type": "object"})  # type: ignore[arg-type]
+
+
+def test_aliased_field_is_filled():
+    class Aliased(BaseModel):
+        urgent: bool = Field(alias="isUrgent", description="Needs action today")
+        area: Literal["a", "b"] = Field(validation_alias="team", description="Owner")
+
+    assert set(questions_from_schema(Aliased)) == {"urgent", "area"}
+    answers = {
+        "urgent": NoulAnswer(probability=0.9, value=True),
+        "area": ChoiceAnswer(value="b", probabilities={"a": 0.1, "b": 0.9}),
+    }
+    output = build_output(Aliased, answers)
+    assert (output.urgent, output.area) == (True, "b")  # type: ignore[attr-defined]
+
+
+def test_single_value_literal_error_names_the_field():
+    class OneOption(BaseModel):
+        kind: Literal["only"] = Field(description="Kind")
+
+    with pytest.raises(ValueError, match="OneOption.kind needs at least 2 options"):
+        questions_from_schema(OneOption)
+
+
+def test_optional_annotated_score_field():
+    class Rated(BaseModel):
+        rating: Optional[Annotated[int, Score(levels=["low", "high"])]] = Field(default=None, description="Rating")
+
+    assert isinstance(questions_from_schema(Rated)["rating"], Score)
+    high = ScoreAnswer(value=0.9, level=1, label="high", probabilities={"low": 0.1, "high": 0.9})
+    assert build_output(Rated, {"rating": high}).rating == 1  # type: ignore[attr-defined]
+    assert build_output(Rated, {"rating": RefusalAnswer()}).rating is None  # type: ignore[attr-defined]

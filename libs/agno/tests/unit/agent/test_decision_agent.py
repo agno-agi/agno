@@ -13,6 +13,7 @@ from agno.media import File, Image
 from agno.memory import MemoryManager
 from agno.models.base import Model
 from agno.models.decision import ChoiceAnswer, DecisionModel, NoulAnswer, Score, ScoreAnswer
+from agno.models.message import Message
 from agno.models.openai import OpenAIResponses
 from agno.models.response import ModelResponse
 from agno.models.typesafe import Jev
@@ -111,6 +112,37 @@ def test_structured_input_becomes_dict_state():
     agent = Agent(model=model, output_schema=Ticket, input_schema=TicketInput)
     agent.run(TicketInput(subject="Down", body="Checkout fails"))
     assert model.requests[0]["state"] == {"subject": "Down", "body": "Checkout fails"}
+
+
+def test_message_input_is_sent_as_its_text():
+    model = FakeDecisionModel()
+    Agent(model=model, output_schema=Ticket).run(Message(role="user", content="Checkout fails"))
+    assert model.requests[0]["state"] == "Checkout fails"
+
+
+def test_refusal_on_a_required_field_still_reports_answers_and_usage():
+    response = {**RESPONSE, "answers": {**RESPONSE["answers"], "urgent": {"type": "refusal"}}}
+    result = Agent(model=FakeDecisionModel(response=response), output_schema=Ticket).run("x")
+    assert result.status == RunStatus.error
+    assert "declined to answer 'urgent'" in str(result.content)
+    assert isinstance(result.decisions["area"], ChoiceAnswer)
+    assert result.metrics is not None and result.metrics.input_tokens == 120
+
+
+@pytest.mark.parametrize(
+    "option", ["add_history_to_context", "add_dependencies_to_context", "add_session_state_to_context"]
+)
+def test_run_options_that_add_to_a_prompt_are_rejected(option):
+    agent = Agent(model=FakeDecisionModel(), output_schema=Ticket)
+    with pytest.raises(ValueError, match=f"`{option}`"):
+        agent.run("x", **{option: True})
+
+
+@pytest.mark.asyncio
+async def test_async_run_options_that_add_to_a_prompt_are_rejected():
+    agent = Agent(model=FakeDecisionModel(), output_schema=Ticket)
+    with pytest.raises(ValueError, match="`add_history_to_context`"):
+        await agent.arun("x", add_history_to_context=True)
 
 
 def test_per_run_output_schema():
@@ -236,6 +268,12 @@ def lookup(query: str) -> str:
         ({"compaction": True}, "`compaction`"),
         ({"add_history_to_context": True}, "`add_history_to_context`"),
         ({"introduction": "Hi"}, "`introduction`"),
+        ({"instructions": "Be strict"}, "`instructions`"),
+        ({"system_message": "You triage"}, "`system_message`"),
+        ({"additional_context": "Context"}, "`additional_context`"),
+        ({"add_datetime_to_context": True}, "`add_datetime_to_context`"),
+        ({"read_chat_history": True}, "`read_chat_history`"),
+        ({"add_memories_to_context": True}, "`add_memories_to_context`"),
     ],
 )
 def test_construction_rejects_chat_only_settings(settings, message):

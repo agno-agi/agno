@@ -65,7 +65,7 @@ def validate_decision_agent(agent: "Agent", output_schema: Optional[Any], requir
 
     unsupported = {
         "tools": bool(agent.tools),
-        "knowledge": agent.knowledge is not None and agent.search_knowledge,
+        "knowledge": agent.knowledge is not None,
         "skills": agent.skills is not None,
         "reasoning_model": agent.reasoning_model is not None or agent.reasoning_agent is not None,
         "parser_model": agent.parser_model is not None,
@@ -79,6 +79,22 @@ def validate_decision_agent(agent: "Agent", output_schema: Optional[Any], requir
         "followups": bool(agent.followups),
         "compaction": bool(agent.compaction),
         "add_history_to_context": agent.add_history_to_context,
+        # Prompt settings: a decision model has no prompt, only the input and the schema's questions
+        "instructions": agent.instructions is not None,
+        "system_message": agent.system_message is not None,
+        "expected_output": agent.expected_output is not None,
+        "additional_context": agent.additional_context is not None,
+        "additional_input": bool(agent.additional_input),
+        "add_name_to_context": agent.add_name_to_context,
+        "add_datetime_to_context": agent.add_datetime_to_context,
+        "add_location_to_context": agent.add_location_to_context,
+        "add_session_state_to_context": agent.add_session_state_to_context,
+        "add_dependencies_to_context": agent.add_dependencies_to_context,
+        "add_knowledge_to_context": agent.add_knowledge_to_context,
+        "add_memories_to_context": bool(agent.add_memories_to_context),
+        "add_session_summary_to_context": bool(agent.add_session_summary_to_context),
+        "read_chat_history": agent.read_chat_history,
+        "read_tool_call_history": agent.read_tool_call_history,
     }
     for setting, used in unsupported.items():
         if used:
@@ -90,6 +106,13 @@ def reject_media(**media: Any) -> None:
     attached = [kind for kind, value in media.items() if value]
     if attached:
         raise ValueError(f"Decision models do not accept {', '.join(attached)}; pass the content as text instead")
+
+
+def reject_context_options(**options: Any) -> None:
+    """Run options that add to a chat prompt have nothing to add to on a decision model."""
+    used = [name for name, value in options.items() if value]
+    if used:
+        raise ValueError(f"Decision models do not support {', '.join(f'`{name}`' for name in used)}")
 
 
 # ---------------------------------------------------------------------------
@@ -474,12 +497,13 @@ def state_from_input(run_input: RunInput) -> State:
     content = run_input.input_content
     if isinstance(content, str):
         return content
+    # Message is itself a BaseModel, so it is checked first
+    if isinstance(content, Message):
+        return content.get_content_string()
     if isinstance(content, BaseModel):
         return content.model_dump(mode="json")
     if isinstance(content, dict):
         return content
-    if isinstance(content, Message):
-        return content.get_content_string()
     if isinstance(content, list) and all(isinstance(item, str) for item in content):
         return list(content)
     return run_input.input_content_string()
@@ -499,18 +523,19 @@ def _apply_result(
     schema: Type[BaseModel],
     result: DecisionResult,
 ) -> None:
-    content = build_output(schema, result)
-    run_response.content = content
-    run_response.content_type = schema.__name__
+    # Answers and usage are recorded first, so a run that fails to build its output still reports them
     run_response.decisions = dict(result.answers)
-    run_response.messages = [
-        Message(role="user", content=run_input.input_content_string()),
-        Message(role="assistant", content=content.model_dump_json(), metrics=result.metrics or MessageMetrics()),
-    ]
     if result.metrics is not None:
         accumulate_model_metrics(
             ModelResponse(response_usage=result.metrics), model, ModelType.MODEL, run_response.metrics
         )
+    content = build_output(schema, result)
+    run_response.content = content
+    run_response.content_type = schema.__name__
+    run_response.messages = [
+        Message(role="user", content=run_input.input_content_string()),
+        Message(role="assistant", content=content.model_dump_json(), metrics=result.metrics or MessageMetrics()),
+    ]
 
 
 def _event(agent: "Agent", run_response: RunOutput, event: RunOutputEvent) -> RunOutputEvent:
