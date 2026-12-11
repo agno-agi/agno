@@ -1,0 +1,691 @@
+"""AgentOS runs an agent as an MCP task: the call returns a task id, and any worker reports on the run."""
+
+import asyncio
+from contextlib import asynccontextmanager
+from typing import Any, AsyncIterator, Callable, Iterator, Optional
+
+import pytest
+
+pytest.importorskip("fastmcp")
+pytest.importorskip("fastmcp_tasks")
+
+from fastmcp import Client  # noqa: E402
+from fastmcp_tasks import ToolTask, call_tool_task  # noqa: E402
+
+from agno.agent import Agent  # noqa: E402
+from agno.db.sqlite import SqliteDb  # noqa: E402
+from agno.job_queue.config import QueueConfig  # noqa: E402
+from agno.job_queue.store import InMemoryQueueStore  # noqa: E402
+from agno.metrics import MessageMetrics  # noqa: E402
+from agno.models.base import Model  # noqa: E402
+from agno.models.response import ModelResponse  # noqa: E402
+from agno.os import AgentOS  # noqa: E402
+from agno.os.config import MCPConfig  # noqa: E402
+from agno.os.job_queue import QueueWorker, set_active_queue_worker  # noqa: E402
+from agno.os.mcp import build_mcp_server  # noqa: E402
+from agno.os.mcp_tasks import TaskHandle  # noqa: E402
+from agno.run.base import RunStatus  # noqa: E402
+from agno.tools.decorator import tool  # noqa: E402
+
+
+class WaitingModel(Model):
+    """An offline model that answers once ``release`` is set, so a test can see the run working."""
+
+    def __init__(self, release: Optional[asyncio.Event] = None):
+        super().__init__(id="waiting", name="waiting", provider="test")
+        self.release = release
+
+    async def _answer(self, messages: Any) -> ModelResponse:
+        if self.release is not None:
+            await self.release.wait()
+        user = next((m for m in reversed(messages or []) if getattr(m, "role", None) == "user"), None)
+        return ModelResponse(role="assistant", content=f"answer to {user.content}", response_usage=MessageMetrics())
+
+    def invoke(self, *args: Any, **kwargs: Any) -> ModelResponse:
+        raise NotImplementedError
+
+    async def ainvoke(self, *args: Any, **kwargs: Any) -> ModelResponse:
+        return await self._answer(kwargs.get("messages"))
+
+    def invoke_stream(self, *args: Any, **kwargs: Any) -> Iterator[ModelResponse]:
+        raise NotImplementedError
+
+    async def ainvoke_stream(self, *args: Any, **kwargs: Any) -> AsyncIterator[ModelResponse]:
+        yield await self._answer(kwargs.get("messages"))
+
+    def parse_args(self, *args: Any, **kwargs: Any) -> dict:
+        return {}
+
+    def _parse_provider_response(self, response: Any, **kwargs: Any) -> ModelResponse:
+        return response
+
+    def _parse_provider_response_delta(self, response: Any) -> ModelResponse:
+        return response
+
+
+def _worker(db: Any, release: Optional[asyncio.Event] = None, enable_tasks: bool = True) -> AgentOS:
+    """One AgentOS worker: its own agent instance and MCP server, the shared database."""
+    agent = Agent(id="writer", model=WaitingModel(release), db=db, telemetry=False)
+    return AgentOS(agents=[agent], mcp=MCPConfig(default_tools=True, enable_tasks=enable_tasks), telemetry=False)
+
+
+class PlainClient(Client):
+    """A client without the tasks extension, which importing fastmcp_tasks adds to every Client."""
+
+    _auto_internal_extensions = False
+
+
+@pytest.fixture
+def started_tasks(monkeypatch) -> list:
+    """The runs a tool call started as tasks."""
+    import agno.os.mcp as mcp_mod
+
+    started: list = []
+    start = mcp_mod._start_agent_task
+
+    async def recording_start(*args: Any, **kwargs: Any) -> Any:
+        created = await start(*args, **kwargs)
+        started.append(created)
+        return created
+
+    monkeypatch.setattr(mcp_mod, "_start_agent_task", recording_start)
+    return started
+
+
+def _text(result: Any) -> str:
+    return result.content[0].text
+
+
+async def _wait_for(task: ToolTask, status: str, timeout: float = 5.0) -> Any:
+    async def poll() -> Any:
+        while True:
+            current = await task.status()
+            if current.status == status:
+                return current
+            await asyncio.sleep(0.05)
+
+    return await asyncio.wait_for(poll(), timeout)
+
+
+@pytest.fixture
+def db(tmp_path):
+    return SqliteDb(db_file=str(tmp_path / "runs.db"))
+
+
+async def test_a_task_started_on_one_worker_is_followed_on_another(db):
+    release = asyncio.Event()
+    worker_a, worker_b = _worker(db, release), _worker(db)
+    async with Client(build_mcp_server(worker_a), mode="auto") as client_a:
+        async with Client(build_mcp_server(worker_b), mode="auto") as client_b:
+            started = await call_tool_task(client_a, "run_agent", {"agent_id": "writer", "message": "hello"})
+            followed = ToolTask(client_b, "run_agent", started.create_result)
+
+            assert (await followed.status()).status == "working"
+            release.set()
+            await _wait_for(followed, "completed")
+            assert "answer to hello" in _text(await followed.result())
+
+
+async def test_a_queued_task_runs_on_whichever_worker_claims_it(db):
+    store = InMemoryQueueStore()
+    worker_a, worker_b = _worker(db), _worker(db)
+
+    def resolver(agent_os: AgentOS) -> Any:
+        return lambda component_type, component_id, scope=None: agent_os.agents[0]
+
+    queue_a = QueueWorker(store, resolver(worker_a), QueueConfig(durable=True), worker_id="a")
+    queue_b = QueueWorker(store, resolver(worker_b), QueueConfig(durable=True), worker_id="b")
+    set_active_queue_worker(queue_a)
+    try:
+        async with Client(build_mcp_server(worker_a), mode="auto") as client_a:
+            async with Client(build_mcp_server(worker_b), mode="auto") as client_b:
+                started = await call_tool_task(client_a, "run_agent", {"agent_id": "writer", "message": "queued"})
+                followed = ToolTask(client_b, "run_agent", started.create_result)
+
+                # Accepted as a ticket, and nothing runs it until a worker claims it
+                [job] = store._jobs.values()
+                assert job["status"] == "queued"
+                assert (await followed.status()).status == "working"
+
+                # Worker B claims the ticket worker A accepted, and runs it
+                queue_b._running = True
+                await queue_b._claim_burst()
+                await asyncio.gather(*queue_b._in_flight.values())
+
+                await _wait_for(followed, "completed")
+                assert "answer to queued" in _text(await followed.result())
+    finally:
+        set_active_queue_worker(None)
+
+
+async def test_cancel_on_another_worker_stops_the_run(db):
+    release = asyncio.Event()
+    worker_a, worker_b = _worker(db, release), _worker(db)
+    async with Client(build_mcp_server(worker_a), mode="auto") as client_a:
+        async with Client(build_mcp_server(worker_b), mode="auto") as client_b:
+            started = await call_tool_task(client_a, "run_agent", {"agent_id": "writer", "message": "stop me"})
+            followed = ToolTask(client_b, "run_agent", started.create_result)
+            await _wait_for(followed, "working")
+
+            await followed.cancel()
+            release.set()
+            await _wait_for(followed, "cancelled")
+            handle = TaskHandle.decode(started.task_id)
+            run = await worker_b.agents[0].aget_run_output(run_id=handle.run_id, session_id=handle.session_id)
+            assert run.status == RunStatus.cancelled
+
+
+async def test_a_finished_task_keeps_its_result_after_cancel(db):
+    worker = _worker(db)
+    async with Client(build_mcp_server(worker), mode="auto") as client:
+        task = await call_tool_task(client, "run_agent", {"agent_id": "writer", "message": "done"})
+        await _wait_for(task, "completed")
+        await task.cancel()
+        assert (await task.status()).status == "completed"
+
+
+async def test_a_client_that_does_not_ask_for_a_task_gets_the_answer(db, started_tasks):
+    worker = _worker(db)
+    async with PlainClient(build_mcp_server(worker), mode="auto") as client:
+        result = await client.call_tool("run_agent", {"agent_id": "writer", "message": "inline"})
+    assert "answer to inline" in _text(result)
+    assert started_tasks == []
+
+
+async def test_a_tasks_client_making_a_plain_call_gets_the_answer_through_the_task(db, started_tasks):
+    # fastmcp's tasks client polls the task to its end, so call_tool reads as an ordinary call
+    worker = _worker(db)
+    async with Client(build_mcp_server(worker), mode="auto") as client:
+        result = await client.call_tool("run_agent", {"agent_id": "writer", "message": "polled"})
+    assert "answer to polled" in _text(result)
+    assert len(started_tasks) == 1
+
+
+async def test_tasks_are_off_unless_enabled(db, started_tasks):
+    worker = _worker(db, enable_tasks=False)
+    server = build_mcp_server(worker)
+    assert not (await server.get_tool("run_agent")).task_config.supports_tasks()
+    assert (await build_mcp_server(_worker(db)).get_tool("run_agent")).task_config.mode == "optional"
+    async with Client(server, mode="auto") as client:
+        result = await client.call_tool("run_agent", {"agent_id": "writer", "message": "inline"})
+    assert "answer to inline" in _text(result)
+    assert started_tasks == []
+
+
+async def test_an_agent_without_storage_answers_inline(started_tasks):
+    agent = Agent(id="writer", model=WaitingModel(), telemetry=False)
+    worker = AgentOS(agents=[agent], mcp=MCPConfig(default_tools=True, enable_tasks=True), telemetry=False)
+    async with Client(build_mcp_server(worker), mode="auto") as client:
+        result = await client.call_tool("run_agent", {"agent_id": "writer", "message": "unstored"})
+    assert "answer to unstored" in _text(result)
+    # Asked for a task, but no later tasks/get could read an unstored run
+    assert started_tasks == [None]
+
+
+async def test_an_unknown_or_malformed_task_id_is_not_found(db):
+    from fastmcp_tasks.client import _send_get
+    from mcp.shared.exceptions import MCPError
+
+    worker = _worker(db)
+    async with Client(build_mcp_server(worker), mode="auto") as client:
+        for task_id in ("not-a-task", TaskHandle("agents", "writer", "s1", "missing").encode()):
+            with pytest.raises(MCPError, match="not found"):
+                await _send_get(client.session, task_id)
+
+
+def test_task_handles_round_trip():
+    handle = TaskHandle("agents", "id/with:odd chars", "session", "run")
+    assert TaskHandle.decode(handle.encode()) == handle
+
+
+@pytest.mark.parametrize(
+    "decoded",
+    ["[]", '["agents"]', '"text"', "1", "null", '{"v": 1}', '{"v": 1, "type": "agents", "id": 1}', "not json"],
+)
+def test_any_other_task_id_is_not_found(decoded):
+    import base64
+
+    from mcp.shared.exceptions import MCPError
+
+    task_id = base64.urlsafe_b64encode(decoded.encode()).decode().rstrip("=")
+    with pytest.raises(MCPError, match="not found"):
+        TaskHandle.decode(task_id)
+
+
+# ---------------------------------------------------------------------------
+# A paused run asks through its task (input_required) and tasks/update answers
+# ---------------------------------------------------------------------------
+
+DELETED: list = []
+
+
+@tool(requires_confirmation=True)
+def delete_file(path: str) -> str:
+    """Delete a file.
+
+    Args:
+        path (str): The file to delete.
+    """
+    DELETED.append(path)
+    return f"deleted {path}"
+
+
+class ScriptedModel(Model):
+    """An offline model that calls delete_file once, then answers with the tool's result."""
+
+    def __init__(self):
+        super().__init__(id="scripted", name="scripted", provider="test")
+
+    def _next(self, messages: Any) -> ModelResponse:
+        response = ModelResponse(role="assistant", response_usage=MessageMetrics())
+        last_tool = next((m for m in reversed(messages or []) if getattr(m, "role", None) == "tool"), None)
+        if last_tool is None:
+            response.tool_calls = [
+                {"id": "call-1", "type": "function", "function": {"name": "delete_file", "arguments": '{"path": "a.txt"}'}}
+            ]
+        else:
+            response.content = f"done: {last_tool.content}"
+        return response
+
+    def invoke(self, *args: Any, **kwargs: Any) -> ModelResponse:
+        return self._next(kwargs.get("messages"))
+
+    async def ainvoke(self, *args: Any, **kwargs: Any) -> ModelResponse:
+        return self._next(kwargs.get("messages"))
+
+    def invoke_stream(self, *args: Any, **kwargs: Any) -> Iterator[ModelResponse]:
+        yield self._next(kwargs.get("messages"))
+
+    async def ainvoke_stream(self, *args: Any, **kwargs: Any) -> AsyncIterator[ModelResponse]:
+        yield self._next(kwargs.get("messages"))
+
+    def parse_args(self, *args: Any, **kwargs: Any) -> dict:
+        return {}
+
+    def _parse_provider_response(self, response: Any, **kwargs: Any) -> ModelResponse:
+        return response
+
+    def _parse_provider_response_delta(self, response: Any) -> ModelResponse:
+        return response
+
+
+@pytest.fixture(autouse=True)
+def _clear_deleted():
+    DELETED.clear()
+
+
+def _hitl_worker(db: Any) -> AgentOS:
+    agent = Agent(id="writer", model=ScriptedModel(), tools=[delete_file], db=db, telemetry=False)
+    return AgentOS(agents=[agent], mcp=MCPConfig(default_tools=True, enable_tasks=True), telemetry=False)
+
+
+async def _approve(message, response_type, params, context):
+    return {"confirm": True}
+
+
+async def test_a_paused_run_asks_through_its_task_and_continues_on_another_worker(db):
+    worker_a, worker_b = _hitl_worker(db), _hitl_worker(db)
+    async with Client(build_mcp_server(worker_a), mode="auto") as client_a:
+        async with Client(build_mcp_server(worker_b), mode="auto", elicitation_handler=_approve) as client_b:
+            started = await call_tool_task(client_a, "run_agent", {"agent_id": "writer", "message": "clean up"})
+            followed = ToolTask(client_b, "run_agent", started.create_result)
+
+            asking = await _wait_for(followed, "input_required")
+            [question] = asking.input_requests.values()
+            assert 'Allow delete_file to run with {"path": "a.txt"}?' in str(question)
+
+            # result() answers through worker B's elicitation handler, then waits for the end
+            assert "done: deleted a.txt" in _text(await followed.result())
+    assert DELETED == ["a.txt"]
+
+
+async def _answer_twice(client: Client, task_id: str, key: str) -> None:
+    from fastmcp_tasks.client import _send_update
+
+    answer = {key: {"action": "accept", "content": {"confirm": True}}}
+    await asyncio.gather(_send_update(client.session, task_id, answer), _send_update(client.session, task_id, answer))
+
+
+async def test_the_same_answer_twice_continues_the_run_once(db):
+    worker_a, worker_b = _hitl_worker(db), _hitl_worker(db)
+    async with Client(build_mcp_server(worker_a), mode="auto") as client_a:
+        async with Client(build_mcp_server(worker_b), mode="auto") as client_b:
+            started = await call_tool_task(client_a, "run_agent", {"agent_id": "writer", "message": "clean up"})
+            asking = await _wait_for(started, "input_required")
+            [key] = asking.input_requests
+
+            # One answer through each worker, at the same time: one claim wins
+            from fastmcp_tasks.client import _send_update
+
+            answer = {key: {"action": "accept", "content": {"confirm": True}}}
+            await asyncio.gather(
+                _send_update(client_a.session, started.task_id, answer),
+                _send_update(client_b.session, started.task_id, answer),
+            )
+            await _wait_for(started, "completed")
+            # A late repeat of the answer changes nothing
+            await _answer_twice(client_b, started.task_id, key)
+    assert DELETED == ["a.txt"]
+
+
+async def test_a_cancelled_answer_leaves_the_run_asking(db):
+    from fastmcp_tasks.client import _send_update
+
+    worker = _hitl_worker(db)
+    async with Client(build_mcp_server(worker), mode="auto") as client:
+        started = await call_tool_task(client, "run_agent", {"agent_id": "writer", "message": "clean up"})
+        asking = await _wait_for(started, "input_required")
+        [key] = asking.input_requests
+        await _send_update(client.session, started.task_id, {key: {"action": "cancel"}})
+        assert (await started.status()).status == "input_required"
+        # An answer to a question that was never asked changes nothing either
+        await _send_update(client.session, started.task_id, {"unknown": {"action": "accept", "content": {"confirm": True}}})
+        assert (await started.status()).status == "input_required"
+    assert DELETED == []
+
+
+async def test_a_queued_paused_run_continues_through_its_ticket(db):
+    from fastmcp_tasks.client import _send_update
+
+    store = InMemoryQueueStore()
+    worker_a, worker_b = _hitl_worker(db), _hitl_worker(db)
+    queue_b = QueueWorker(store, lambda *a, **k: worker_b.agents[0], QueueConfig(durable=True), worker_id="b")
+    queue_b._running = True
+
+    async def drain() -> None:
+        await queue_b._claim_burst()
+        await asyncio.gather(*queue_b._in_flight.values())
+
+    set_active_queue_worker(queue_b)
+    try:
+        async with Client(build_mcp_server(worker_a), mode="auto") as client_a:
+            async with Client(build_mcp_server(worker_b), mode="auto") as client_b:
+                started = await call_tool_task(client_a, "run_agent", {"agent_id": "writer", "message": "clean up"})
+                await drain()  # runs to the pause; the ticket parks as paused
+                followed = ToolTask(client_b, "run_agent", started.create_result)
+                asking = await _wait_for(followed, "input_required")
+                [key] = asking.input_requests
+                assert store._jobs[TaskHandle.decode(started.task_id).run_id]["status"] == "paused"
+
+                answer = {key: {"action": "accept", "content": {"confirm": True}}}
+                await _send_update(client_b.session, started.task_id, answer)
+                await _send_update(client_a.session, started.task_id, answer)  # attaches, runs nothing
+                # Accepted on the ticket: the task stops asking before any worker claims it
+                assert (await followed.status()).status == "working"
+
+                await drain()
+                await _wait_for(followed, "completed")
+                assert "done: deleted a.txt" in _text(await followed.result())
+    finally:
+        set_active_queue_worker(None)
+    assert DELETED == ["a.txt"]
+
+
+async def test_an_agent_exposed_as_its_own_tool_runs_as_a_task(db, started_tasks):
+    agent = Agent(id="writer", model=WaitingModel(), db=db, telemetry=False)
+    worker = AgentOS(agents=[agent], mcp=MCPConfig(tools=[agent], enable_tasks=True), telemetry=False)
+    async with Client(build_mcp_server(worker), mode="auto") as client:
+        task = await call_tool_task(client, "writer", {"message": "exposed"})
+        await _wait_for(task, "completed")
+        assert "answer to exposed" in _text(await task.result())
+    assert len(started_tasks) == 1
+
+
+# ---------------------------------------------------------------------------
+# Callers with real tokens: scopes, ownership and the approval gate
+# ---------------------------------------------------------------------------
+
+_JWT_SECRET = "test-jwt-secret-of-at-least-32-bytes"
+_RUN_AND_READ = ["agents:run", "agents:read"]
+
+
+def _token(sub: str, scopes: list) -> str:
+    import time
+
+    import jwt
+
+    return jwt.encode({"sub": sub, "scopes": scopes, "exp": int(time.time()) + 3600}, _JWT_SECRET, algorithm="HS256")
+
+
+def _authorized_worker(db: Any, agent: Agent) -> AgentOS:
+    from agno.os.authz import Authorization
+
+    return AgentOS(
+        agents=[agent],
+        db=db,
+        mcp=MCPConfig(default_tools=True, enable_tasks=True),
+        authorization=Authorization(verification_keys=[_JWT_SECRET], algorithm="HS256"),
+        user_isolation=True,
+        telemetry=False,
+    )
+
+
+@asynccontextmanager
+async def _serving(agent_os: AgentOS) -> AsyncIterator[Callable[[str], Client]]:
+    """The app served in process; yields a function making an MCP client for a token's bearer."""
+    import httpx
+    from fastmcp.client.transports import StreamableHttpTransport
+
+    app = agent_os.get_app()
+
+    def http_client(headers: Any = None, timeout: Any = None, auth: Any = None, **kwargs: Any) -> httpx.AsyncClient:
+        transport = httpx.ASGITransport(app=app)
+        return httpx.AsyncClient(
+            transport=transport, base_url="http://localhost", headers=headers, timeout=timeout, auth=auth
+        )
+
+    def client_for(token: str, **kwargs: Any) -> Client:
+        transport = StreamableHttpTransport(
+            "http://localhost/mcp", headers={"Authorization": f"Bearer {token}"}, httpx_client_factory=http_client
+        )
+        return Client(transport, mode="auto", **kwargs)
+
+    async with app.router.lifespan_context(app):
+        yield client_for
+
+
+async def test_a_caller_who_cannot_read_runs_gets_the_answer_inline(db, started_tasks):
+    # A task is handed out only to a caller who may poll it: tasks/get reads the run, as REST does
+    async with _serving(_authorized_worker(db, Agent(id="writer", model=WaitingModel(), db=db))) as client_for:
+        async with client_for(_token("alice", ["agents:run"])) as client:
+            result = await client.call_tool("run_agent", {"agent_id": "writer", "message": "run only"})
+            assert "answer to run only" in _text(result)
+        assert started_tasks == []
+        async with client_for(_token("alice", _RUN_AND_READ)) as client:
+            task = await call_tool_task(client, "run_agent", {"agent_id": "writer", "message": "run and read"})
+            await _wait_for(task, "completed")
+        assert len(started_tasks) == 1
+
+
+async def test_another_user_cannot_reach_a_task(db):
+    from fastmcp_tasks.client import _send_cancel, _send_get, _send_update
+    from mcp.shared.exceptions import MCPError
+
+    agent = Agent(id="writer", model=ScriptedModel(), tools=[delete_file], db=db)
+    async with _serving(_authorized_worker(db, agent)) as client_for:
+        async with client_for(_token("alice", _RUN_AND_READ)) as alice:
+            task = await call_tool_task(alice, "run_agent", {"agent_id": "writer", "message": "clean up"})
+            asking = await _wait_for(task, "input_required")
+            [key] = asking.input_requests
+            # The run belongs to the token's user, whatever user_id an argument names
+            handle = TaskHandle.decode(task.task_id)
+            stored = await agent.aget_run_output(run_id=handle.run_id, session_id=handle.session_id)
+            assert stored.user_id == "alice"
+
+        # Bob holds the same scopes and alice's task id: every tasks method reads as not found
+        async with client_for(_token("bob", _RUN_AND_READ)) as bob:
+            answer = {key: {"action": "accept", "content": {"confirm": True}}}
+            for attempt in (
+                _send_get(bob.session, task.task_id),
+                _send_update(bob.session, task.task_id, answer),
+                _send_cancel(bob.session, task.task_id),
+            ):
+                with pytest.raises(MCPError, match="not found"):
+                    await attempt
+
+        async with client_for(_token("alice", _RUN_AND_READ)) as alice:
+            assert (await ToolTask(alice, "run_agent", task.create_result).status()).status == "input_required"
+    assert DELETED == []
+
+
+async def test_an_answer_waits_for_an_admin_approval_the_run_still_needs(db, monkeypatch):
+    from fastmcp_tasks.client import _send_update
+    from mcp.shared.exceptions import MCPError
+
+    agent = Agent(id="writer", model=ScriptedModel(), tools=[delete_file], db=db)
+    async with _serving(_authorized_worker(db, agent)) as client_for:
+        async with client_for(_token("alice", _RUN_AND_READ)) as alice:
+            task = await call_tool_task(alice, "run_agent", {"agent_id": "writer", "message": "clean up"})
+            asking = await _wait_for(task, "input_required")
+            [key] = asking.input_requests
+
+            async def awaiting_approval(*args: Any, **kwargs: Any) -> str:
+                return "Run is awaiting admin approval"
+
+            # The gate continue_run applies, here reporting a pending approval in storage
+            monkeypatch.setattr("agno.os.auth.run_continuation_blocked_reason", awaiting_approval)
+            with pytest.raises(MCPError, match="awaiting admin approval"):
+                await _send_update(alice.session, task.task_id, {key: {"action": "accept", "content": {"confirm": True}}})
+            assert (await task.status()).status == "input_required"
+    assert DELETED == []
+
+
+# ---------------------------------------------------------------------------
+# A pause the task cannot ask about
+# ---------------------------------------------------------------------------
+
+
+@tool(external_execution=True)
+def send_invoice(customer: str) -> str:
+    """Send an invoice. The caller's own system sends it and reports back.
+
+    Args:
+        customer (str): Who to invoice.
+    """
+    return ""
+
+
+class InvoiceModel(ScriptedModel):
+    def _next(self, messages: Any) -> ModelResponse:
+        response = ModelResponse(role="assistant", response_usage=MessageMetrics())
+        last_tool = next((m for m in reversed(messages or []) if getattr(m, "role", None) == "tool"), None)
+        if last_tool is None:
+            response.tool_calls = [
+                {"id": "call-1", "type": "function", "function": {"name": "send_invoice", "arguments": '{"customer": "acme"}'}}
+            ]
+        else:
+            response.content = f"done: {last_tool.content}"
+        return response
+
+
+async def test_a_pause_the_task_cannot_ask_about_keeps_it_working_until_continued(db):
+    agent = Agent(id="writer", model=InvoiceModel(), tools=[send_invoice], db=db, telemetry=False)
+    worker = AgentOS(agents=[agent], mcp=MCPConfig(default_tools=True, enable_tasks=True), telemetry=False)
+    async with Client(build_mcp_server(worker), mode="auto") as client:
+        task = await call_tool_task(client, "run_agent", {"agent_id": "writer", "message": "invoice acme"})
+        handle = TaskHandle.decode(task.task_id)
+
+        async def paused() -> None:
+            while (await agent.aget_run_output(run_id=handle.run_id, session_id=handle.session_id)).status != RunStatus.paused:
+                await asyncio.sleep(0.05)
+
+        await asyncio.wait_for(paused(), 5)
+        # Not finished, so never a stale terminal result: it names the run for continue_run
+        status = await task.status()
+        assert status.status == "working"
+        assert handle.run_id in status.status_message
+
+        # Someone continues the run elsewhere; the task then completes with the run's real result
+        run = await agent.aget_run_output(run_id=handle.run_id, session_id=handle.session_id)
+        [requirement] = run.active_requirements
+        requirement.set_external_execution_result("invoice sent")
+        await agent.acontinue_run(run_id=handle.run_id, session_id=handle.session_id, requirements=run.requirements)
+        await _wait_for(task, "completed")
+        assert "done: invoice sent" in _text(await task.result())
+
+
+async def test_an_answer_that_fails_before_its_claim_is_reported(db, monkeypatch):
+    from fastmcp_tasks.client import _send_update
+    from mcp.shared.exceptions import MCPError
+
+    from agno.agents import _hitl
+
+    worker = _hitl_worker(db)
+    async with Client(build_mcp_server(worker), mode="auto") as client:
+        task = await call_tool_task(client, "run_agent", {"agent_id": "writer", "message": "clean up"})
+        asking = await _wait_for(task, "input_required")
+        [key] = asking.input_requests
+        answer = {key: {"action": "accept", "content": {"confirm": True}}}
+
+        # The claim's write fails: the answer is not taken, and the caller is told so
+        claim = _hitl.claim_run
+
+        async def failing_claim(agent: Any, data: Any, owner: Any) -> Any:
+            raise RuntimeError("database unavailable")
+
+        monkeypatch.setattr(_hitl, "claim_run", failing_claim)
+        with pytest.raises(MCPError, match="could not take this answer"):
+            await _send_update(client.session, task.task_id, answer)
+        assert (await task.status()).status == "input_required"
+        assert DELETED == []
+
+        # Once the write works again, the same answer continues the run, once
+        monkeypatch.setattr(_hitl, "claim_run", claim)
+        await _send_update(client.session, task.task_id, answer)
+        await _wait_for(task, "completed")
+    assert DELETED == ["a.txt"]
+
+
+async def test_a_task_whose_continuation_stopped_is_recovered_as_its_message_says(db, monkeypatch):
+    from fastmcp_tasks.client import _send_update
+
+    from agno.agents import _hitl
+    from agno.os import mcp_tasks
+    from agno.os.services import runs as run_service
+
+    worker = _hitl_worker(db)
+    agent = worker.agents[0]
+    async with Client(build_mcp_server(worker), mode="auto") as client:
+        task = await call_tool_task(client, "run_agent", {"agent_id": "writer", "message": "clean up"})
+        asking = await _wait_for(task, "input_required")
+        [key] = asking.input_requests
+        handle = mcp_tasks.TaskHandle.decode(task.task_id)
+
+        # A worker claimed the run to continue it and stopped: its lease runs out
+        _, data = await run_service.read_paused_run(agent, handle.run_id, handle.session_id, None)
+        assert await _hitl.claim_run(agent, data, None) is not None
+        live = await task.status()
+        assert live.status == "working" and live.status_message is None
+        monkeypatch.setattr(_hitl, "CLAIM_LEASE_SECONDS", 0.0)
+
+        stopped = await task.status()
+        assert stopped.status == "working"
+        message = stopped.status_message
+        for part in ("continue_run", "agent_id writer", f"run_id {handle.run_id}", f"session_id {handle.session_id}", "recover=true"):
+            assert part in message
+
+        # The call the message describes: the run goes back to its pause, and the task asks again
+        await client.call_tool(
+            "continue_run",
+            {"agent_id": "writer", "run_id": handle.run_id, "session_id": handle.session_id, "recover": True},
+        )
+        await _wait_for(task, "input_required")
+        assert DELETED == []
+
+        # Answering it completes the task, running the approved tool once
+        await _send_update(client.session, task.task_id, {key: {"action": "accept", "content": {"confirm": True}}})
+        await _wait_for(task, "completed")
+    assert DELETED == ["a.txt"]
+
+
+async def test_polling_an_unchanged_task_keeps_its_last_update_time(db):
+    worker = _hitl_worker(db)
+    async with Client(build_mcp_server(worker), mode="auto") as client:
+        task = await call_tool_task(client, "run_agent", {"agent_id": "writer", "message": "clean up"})
+        first = await _wait_for(task, "input_required")
+        await asyncio.sleep(1.1)
+        again = await task.status()
+    # Nothing changed between the two reads, so neither does the time
+    assert again.status == "input_required"
+    assert again.last_updated_at == first.last_updated_at
+

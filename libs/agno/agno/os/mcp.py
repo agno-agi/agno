@@ -35,7 +35,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from agno.db.base import SessionType
-from agno.os import mcp_elicitation
+from agno.os import mcp_elicitation, mcp_tasks
 from agno.os.mcp_results import build_custom_tool_result, build_run_tool_result, trim_session_run
 from agno.os.schema import (
     AgentSummaryResponse,
@@ -59,6 +59,7 @@ from agno.os.utils import (
 from agno.registry._reserved import _listed
 from agno.remote.base import BaseRemote, RemoteDb
 from agno.run.agent import RunEvent, RunOutput
+from agno.run.base import RunStatus
 from agno.run.team import TeamRunEvent, TeamRunOutput
 from agno.run.workflow import WorkflowRunEvent, WorkflowRunOutput
 from agno.tools.annotations import tool_presentation
@@ -886,8 +887,10 @@ _MISSING_BRIDGE_DETAIL = (
 )
 
 
-async def _require_tool_scopes(method: str, path: str) -> None:
+async def _require_tool_scopes(method: str, path: str, *, check_only: bool = False) -> bool:
     """Enforce the caller's scopes against the REST route this tool call is equivalent to.
+
+    ``check_only`` asks without enforcing: no audit row, no raise, just whether the caller may.
 
     Awaits the provider's async decision and audit write (mirroring the REST/WS gates) so a
     managed-role/ReBAC gate does its DB or network I/O off the event loop and works against
@@ -917,7 +920,7 @@ async def _require_tool_scopes(method: str, path: str) -> None:
     try:
         request = get_http_request()
     except RuntimeError:
-        return
+        return True
 
     state = request.state
     is_service_account = getattr(state, "service_account_name", None) is not None
@@ -930,12 +933,14 @@ async def _require_tool_scopes(method: str, path: str) -> None:
         # scope enforcement, exactly as on a non-mcp_auth deployment. Without mcp_auth the
         # skip is the intended open/security-key behavior.
         if _mcp_auth_enabled(request) and not getattr(state, "authenticated", False):
+            if check_only:
+                return False
             raise Exception(_MISSING_BRIDGE_DETAIL)
-        return
+        return True
 
     required_scopes = get_required_scopes_for_route(_tool_scope_mappings(), method, path)
     if not required_scopes:
-        return
+        return True
 
     admin_scope_raw = getattr(state, "admin_scope", None)
     admin_scope = admin_scope_raw if isinstance(admin_scope_raw, str) else None
@@ -972,6 +977,8 @@ async def _require_tool_scopes(method: str, path: str) -> None:
     from agno.os.authz.audit import arecord_decision
 
     allowed = await provider.aauthorize_route(ctx, required_scopes)
+    if check_only:
+        return bool(allowed)
     # Record the decision on the SAME trail the REST gate writes to, so an access audit
     # covers the MCP transport too (the tools are an alternate front door to the same
     # surface). The sink is mirrored onto this sub-app's state; no sink -> no-op.
@@ -1014,6 +1021,7 @@ async def _require_tool_scopes(method: str, path: str) -> None:
                 "agno-format scopes in the token 'scope' claim."
             )
         raise Exception(build_insufficient_permissions_detail(required_scopes))
+    return True
 
 
 async def _enforce_run_continuation_allowed(db: Any, run_id: str) -> None:
@@ -1434,6 +1442,7 @@ async def _claim_and_continue(
     data: Optional[Dict[str, Any]],
     answering: bool = True,
     recover: bool = False,
+    on_claimed: Optional[Callable[[], None]] = None,
 ) -> Tuple[Any, bool]:
     """Continue a paused run once. Returns the run and whether this call continued it.
 
@@ -1452,6 +1461,7 @@ async def _claim_and_continue(
                 expected=data,
                 answering=answering,
                 recover=recover,
+                on_claimed=on_claimed,
             )
     except run_service.RunContinuationStale:
         # continue_run reports it, so the caller can recover the run; an answer finds the run elsewhere
@@ -1616,6 +1626,358 @@ async def _answer_paused_agent_run(
         continue_run_available,
         round_number=answered["round"] + 1,
     )
+
+
+def _request_state() -> Any:
+    """The verified request state of the current HTTP call, or None off HTTP."""
+    from fastmcp.server.dependencies import get_http_request
+
+    try:
+        return get_http_request().state
+    except RuntimeError:
+        return None
+
+
+async def _start_agent_task(
+    os: "AgentOS", agent_id: str, agent: Any, message: str, user_id: Optional[str], session_id: str
+) -> "Optional[mcp_tasks.CreateTaskResult]":
+    """Start the run as a background run and name it as a task, or None when it cannot be one.
+
+    The run takes the path a REST background run takes: a ticket on the durable queue when one is
+    configured and can re-resolve the agent, else the accepting process. The queue stamps the
+    caller's authorization on the ticket, so the worker that runs it acts for the same caller.
+    """
+    from agno.agent.agent import Agent
+    from agno.os.job_queue import (
+        _new_queued_run_id,
+        aaccept_queued_run,
+        component_is_queueable,
+        get_active_queue_worker,
+        payload_is_queueable,
+        resolve_queue_scope,
+    )
+
+    # Only a stored run can be read by a later tasks/get
+    if not isinstance(agent, Agent) or not _run_is_stored(agent):
+        return None
+    queue_worker = get_active_queue_worker()
+    payload: Dict[str, Any] = {"input": message, "kwargs": {}}
+    if (
+        queue_worker is not None
+        and component_is_queueable(agent, agent_id, os.agents, os.db)
+        and payload_is_queueable(payload)
+    ):
+        run_id = _new_queued_run_id()
+        payload["scope"] = resolve_queue_scope(
+            agent_id,
+            os.agents,
+            os.db,
+            _scoped_caller_user_id(),
+            None,
+            state=_request_state(),
+            context_user_id=user_id,
+            session_id=session_id,
+        )
+        # The task id is handed out only for an accepted ticket
+        accepted = await aaccept_queued_run(
+            queue_worker,
+            agent,
+            "agent",
+            getattr(agent, "id", None) or agent_id,
+            run_id=run_id,
+            session_id=session_id,
+            user_id=user_id,
+            payload=payload,
+        )
+        if not accepted["accepted"]:
+            reason = "the job queue is full" if accepted["reason"] == "queue_full" else accepted["reason"]
+            raise ToolError(f"The run was not accepted: {reason}. Try again later.")
+    else:
+        run = await agent.arun(input=message, session_id=session_id, user_id=user_id, stream=False, background=True)
+        # A background run is created with its id
+        run_id = str(run.run_id)  # type: ignore[union-attr]
+    now = mcp_tasks.iso_time(None)
+    return mcp_tasks.CreateTaskResult(
+        task_id=mcp_tasks.TaskHandle("agents", agent_id, session_id, run_id).encode(),
+        status="working",
+        created_at=now,
+        last_updated_at=now,
+        ttl_ms=None,
+    )
+
+
+def _call_tool_result(tool_result: Any) -> Dict[str, Any]:
+    """A run tool's ToolResult as the CallToolResult a task reports when it completes."""
+    import mcp_types
+
+    mcp_result = tool_result.to_mcp_result()
+    if isinstance(mcp_result, mcp_types.CallToolResult):
+        call_result = mcp_result
+    elif isinstance(mcp_result, tuple):
+        content, structured_content = mcp_result
+        call_result = mcp_types.CallToolResult(content=content, structured_content=structured_content)
+    else:
+        call_result = mcp_types.CallToolResult(content=mcp_result)
+    return call_result.model_dump(by_alias=True, mode="json", exclude_none=True)
+
+
+async def _task_last_updated(component: Any, handle: "mcp_tasks.TaskHandle", run: Any) -> str:
+    """When the run last changed, from its stored row: a poll that finds nothing new reports the same time."""
+    from agno.agents._hitl import db_call
+
+    row = None
+    if callable(getattr(getattr(component, "db", None), "get_run", None)):
+        try:
+            row = await db_call(component.db, "get_run", handle.run_id, deserialize=False)
+        except Exception:
+            row = None
+    stamp = row.get("updated_at") if isinstance(row, dict) else None
+    return mcp_tasks.iso_time(stamp or getattr(run, "created_at", None))
+
+
+async def _stopped_continuation_message(component: Any, handle: "mcp_tasks.TaskHandle") -> Optional[str]:
+    """How to resume a running task whose continuation stopped renewing its claim (its worker likely died)."""
+    from agno.agents import _hitl
+
+    if not run_service._claims_atomically(component):
+        return None
+    # The claim is not part of the loaded run, so read the stored row
+    _, data = await run_service.read_paused_run(component, handle.run_id, handle.session_id, None)
+    if data is None or not _hitl.claim_is_stale(data):
+        return None
+    return (
+        "The run's continuation stopped responding, so its worker likely stopped. Recover it with continue_run, "
+        f"agent_id {handle.component_id}, run_id {handle.run_id}, session_id {handle.session_id} and recover=true, "
+        "and no requirements: the run goes back to its pause and this task asks its questions again. A tool it "
+        "already ran may run again."
+    )
+
+
+def _handed_off_message(handle: "mcp_tasks.TaskHandle") -> str:
+    return (
+        "The run is paused for something this task cannot ask about, such as an admin approval or an "
+        f"external tool result. It goes on once continued: continue_run with run_id {handle.run_id} and "
+        f"session_id {handle.session_id}."
+    )
+
+
+async def _ticket_status(run_id: str) -> Optional[str]:
+    """The status of the run's durable queue ticket, or None when it has none."""
+    from agno.os.job_queue import get_active_queue_worker
+
+    queue_worker = get_active_queue_worker()
+    if queue_worker is None:
+        return None
+    try:
+        job = await queue_worker.store.get_job(run_id)
+    except Exception:
+        return None
+    return job.get("status") if isinstance(job, dict) else None
+
+
+def _task_questions(os: "AgentOS", component: Any, run: Any) -> Optional[List[Any]]:
+    """The questions a paused agent run asks through its task, or None when it is not asked there."""
+    from agno.agent.agent import Agent
+
+    if not isinstance(component, Agent) or not _elicits_paused_runs(os):
+        return None
+    return mcp_elicitation.questions(run)
+
+
+def _input_requests(asked: List[Any]) -> Dict[str, Any]:
+    """The questions as a task's inputRequests, keyed by requirement id: the task id already names the run."""
+    from mcp_types import ElicitRequest, ElicitRequestFormParams
+
+    return {
+        requirement.id: ElicitRequest(
+            params=ElicitRequestFormParams(message=message, requested_schema=schema)
+        ).model_dump(by_alias=True, mode="json", exclude_none=True)
+        for requirement, message, schema in asked
+    }
+
+
+def _make_task_methods(os: "AgentOS", result_mode: str, verify_run_ownership: Any) -> Dict[str, Any]:
+    """tasks/get, tasks/update and tasks/cancel, served from the stored run each task id names."""
+
+    async def reach(task_id: str, method: str, suffix: str) -> Tuple[mcp_tasks.TaskHandle, Any, Any]:
+        """The run a task names, after the checks cancel_run makes. Any failure reads as not found."""
+        handle = mcp_tasks.TaskHandle.decode(task_id)
+        try:
+            await _require_tool_scopes(
+                method, f"/{handle.component_type}/{handle.component_id}/runs/{handle.run_id}{suffix}"
+            )
+            component = await _resolve_run_component(
+                os,
+                handle.component_type,
+                handle.component_id,
+                user_id=None,
+                session_id=handle.session_id,
+                strict=False,
+                published_only=False,
+            )
+            await verify_run_ownership(
+                component, handle.component_type, handle.component_id, handle.session_id, handle.run_id
+            )
+            run = await component.aget_run_output(run_id=handle.run_id, session_id=handle.session_id)
+        except Exception as e:
+            logger.debug("Task %s is not reachable: %s", task_id, e)
+            raise mcp_tasks.task_not_found(task_id) from None
+        if run is None:
+            raise mcp_tasks.task_not_found(task_id)
+        return handle, component, run
+
+    async def get(ctx: Any, params: mcp_tasks.GetTaskParams) -> mcp_tasks.GetTaskResult:
+        handle, component, run = await reach(params.task_id, "GET", "")
+        status = run.status
+        fields: Dict[str, Any] = {
+            "task_id": params.task_id,
+            "created_at": mcp_tasks.iso_time(getattr(run, "created_at", None)),
+            "last_updated_at": await _task_last_updated(component, handle, run),
+            "ttl_ms": None,
+        }
+        if status in (RunStatus.pending, RunStatus.running):
+            stopped = await _stopped_continuation_message(component, handle) if status == RunStatus.running else None
+            return mcp_tasks.GetTaskResult(status="working", status_message=stopped, **fields)
+        if status == RunStatus.cancelled:
+            return mcp_tasks.GetTaskResult(status="cancelled", **fields)
+        if status == RunStatus.error:
+            from mcp_types import INTERNAL_ERROR
+
+            message = str(run.content or "The run failed")
+            return mcp_tasks.GetTaskResult(
+                status="failed", status_message=message, error={"code": INTERNAL_ERROR, "message": message}, **fields
+            )
+        if status == RunStatus.paused:
+            # An accepted answer is already queued, though the run has not left its pause yet
+            if await _ticket_status(handle.run_id) in ("queued", "running"):
+                return mcp_tasks.GetTaskResult(status="working", **fields)
+            asked = _task_questions(os, component, run)
+            if asked is not None:
+                return mcp_tasks.GetTaskResult(status="input_required", input_requests=_input_requests(asked), **fields)
+            # Not this client's to answer (an admin approval, say): the run, and so the task, goes on
+            # once it is continued, so the task is not finished and never reports a stale result
+            return mcp_tasks.GetTaskResult(status="working", status_message=_handed_off_message(handle), **fields)
+        result = _call_tool_result(build_run_tool_result(run, result_mode))
+        return mcp_tasks.GetTaskResult(status="completed", result=result, **fields)
+
+    async def update(ctx: Any, params: mcp_tasks.UpdateTaskParams) -> mcp_tasks.UpdateTaskResult:
+        """Answer a paused run's questions and continue it, once: a stale or repeated answer changes nothing."""
+        import mcp_types
+
+        handle, component, run = await reach(params.task_id, "POST", "/continue")
+        if run.status != RunStatus.paused:
+            return mcp_tasks.UpdateTaskResult()
+        # The gate continue_run applies: a run awaiting an admin's approval is not the caller's to resume
+        try:
+            await _enforce_run_continuation_allowed(os.db, handle.run_id)
+        except Exception as e:
+            from mcp.shared.exceptions import MCPError
+            from mcp_types import INVALID_REQUEST
+
+            raise MCPError(code=INVALID_REQUEST, message=str(e)) from None
+        # Ask and claim from the same stored read, so the answer applies only to the pause it answers
+        stored, data = await _read_paused_run(component, handle.run_id, handle.session_id, run.user_id)
+        asked = _task_questions(os, component, stored or run)
+        if asked is None:
+            return mcp_tasks.UpdateTaskResult()
+        responses = {}
+        for key, value in params.input_responses.items():
+            try:
+                responses[key] = mcp_types.ElicitResult.model_validate(value)
+            except Exception:
+                continue
+        # Every question is answered in one update; until then the run stays paused
+        if not mcp_elicitation.apply_responses(asked, responses):
+            return mcp_tasks.UpdateTaskResult()
+        with _caller_authorization():
+            if await _continue_through_queue(component, handle, asked):
+                return mcp_tasks.UpdateTaskResult()
+            user_id = getattr(stored or run, "user_id", None)
+            claimed = asyncio.Event()
+            continuation = asyncio.ensure_future(
+                _claim_and_continue(
+                    component,
+                    handle.run_id,
+                    handle.session_id,
+                    user_id,
+                    mcp_elicitation.answered_requirements(asked),
+                    data,
+                    on_claimed=claimed.set,
+                )
+            )
+        # The run goes on after this reply, and tasks/get reports it, whatever happens to this call
+        _keep_until_done(continuation)
+        # Reply once the claim has landed, so the next tasks/get no longer asks. A repeated answer loses
+        # the claim and ends at once, which is acknowledged like the first one
+        claim_landed = asyncio.ensure_future(claimed.wait())
+        try:
+            await asyncio.wait({continuation, claim_landed}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            claim_landed.cancel()
+        if not claimed.is_set() and continuation.done() and continuation.exception() is not None:
+            # It failed before the claim landed: the run still waits on its questions, so say so
+            from mcp.shared.exceptions import MCPError
+            from mcp_types import INTERNAL_ERROR
+
+            logger.warning("Could not continue run %s: %s", handle.run_id, continuation.exception())
+            raise MCPError(code=INTERNAL_ERROR, message=f"Run {handle.run_id} could not take this answer; retry it.")
+        return mcp_tasks.UpdateTaskResult()
+
+    async def cancel(ctx: Any, params: mcp_tasks.GetTaskParams) -> mcp_tasks.CancelTaskResult:
+        handle, component, run = await reach(params.task_id, "POST", "/cancel")
+        # A finished task keeps its final status
+        if run.status in (RunStatus.pending, RunStatus.running, RunStatus.paused):
+            await run_service.cancel_component_run(component, handle.run_id, auth_token=_forwarded_auth_token())
+        return mcp_tasks.CancelTaskResult()
+
+    return {"get": get, "update": update, "cancel": cancel}
+
+
+@contextmanager
+def _caller_authorization() -> Iterator[None]:
+    """Act for the caller of a tasks method, as a tool call does: tasks methods do not pass the tool middleware."""
+    from agno.os.authz.run_context import request_authorization
+    from agno.run.authorization import authorization_scope
+
+    from fastmcp.server.dependencies import get_http_request
+
+    try:
+        request = get_http_request()
+    except RuntimeError:
+        request = None
+    authority = request_authorization(request) if request is not None else None
+    with authorization_scope(lambda: authority):
+        yield
+
+
+async def _continue_through_queue(component: Any, handle: "mcp_tasks.TaskHandle", asked: List[Any]) -> bool:
+    """Continue a run that rode the durable queue through its ticket. False when it has no ticket.
+
+    The ticket moves from paused to queued in one atomic step, so a second answer attaches to the
+    continuation already accepted instead of running the run again.
+    """
+    from agno.os.job_queue import acontinue_via_queue, get_active_queue_worker
+
+    queue_worker = get_active_queue_worker()
+    if queue_worker is None:
+        return False
+    payload = {"updated_tools": [requirement.tool_execution.to_dict() for requirement, _, _ in asked], "kwargs": {}}
+    outcome = await acontinue_via_queue(
+        queue_worker,
+        handle.run_id,
+        payload,
+        component_type="agent",
+        component_id=getattr(component, "id", None) or handle.component_id,
+    )
+    if outcome is None:
+        return False
+    # A ticket between two legs takes the answer a moment later; one that ended (a cancel) takes none
+    if outcome["outcome"] == "settling":
+        from mcp.shared.exceptions import MCPError
+        from mcp_types import INTERNAL_ERROR
+
+        raise MCPError(code=INTERNAL_ERROR, message=f"Run {handle.run_id} cannot take this answer now; retry it.")
+    return True
 
 
 async def _consume_workflow_stream(
@@ -2328,6 +2690,10 @@ def _make_exposed_run_tool(
         # published version may carry a different name than the roster instance. Safe
         # read: on a remote component the name is a network-backed property.
         resolved_name, _ = _safe_component_metadata(component)
+        if kind == "agents" and await _started_as_task(
+            os, component_id, component, message, resolved_user_id, new_session_id
+        ):
+            return ToolResult(content="")
         run_output = await _run_agentic_component(
             ctx,
             component,
@@ -2529,6 +2895,7 @@ def _register_exposed_components(
             title=title,
             description=f"{description} {cut_short}" if cut_short else description,
             annotations=annotations,
+            **_task_support(kind == "agents" and _tasks_enabled(os)),
         )(fn)
 
 
@@ -2977,6 +3344,38 @@ def _add_browser_redirect_middleware(mcp_app: StarletteWithLifespan) -> None:
     mcp_app.add_middleware(_BrowserRedirectMiddleware)
 
 
+# A run id for a scope check made before the run exists: only the route's shape matters
+_TASK_RUN_PLACEHOLDER = "new"
+
+
+def _tasks_enabled(os: "AgentOS") -> bool:
+    mcp_config = getattr(os, "mcp_config", None)
+    return bool(mcp_config is not None and mcp_config.enable_tasks)
+
+
+def _task_support(enabled: bool) -> Dict[str, Any]:
+    """The tool option that advertises a run tool as one a client may run as a task."""
+    if not enabled:
+        return {}
+    from fastmcp.utilities.tasks import TaskConfig
+
+    return {"task": TaskConfig(mode="optional")}
+
+
+async def _started_as_task(
+    os: "AgentOS", agent_id: str, agent: Any, message: str, user_id: Optional[str], session_id: str
+) -> bool:
+    """Start the run as a task when the client asked for one and the agent stores its runs."""
+    slot = mcp_tasks.requested_task()
+    if slot is None:
+        return False
+    # tasks/get reads the run as REST does (agents:read): a caller who could not poll answers inline
+    if not await _require_tool_scopes("GET", f"/agents/{agent_id}/runs/{_TASK_RUN_PLACEHOLDER}", check_only=True):
+        return False
+    slot.created = await _start_agent_task(os, agent_id, agent, message, user_id, session_id)
+    return slot.created is not None
+
+
 def build_mcp_server(
     os: "AgentOS",
 ) -> FastMCP:
@@ -3072,6 +3471,14 @@ def build_mcp_server(
 
     # Component resolution + ownership gate shared by continue_run and cancel_run.
     _verify_run_ownership = _make_run_ownership_verifier(os)
+
+    # Agent runs as MCP tasks: AgentOS serves the tasks extension from the runs it stores
+    tasks_enabled = _tasks_enabled(os)
+    if tasks_enabled:
+        task_methods = _make_task_methods(os, result_mode, _verify_run_ownership)
+        mcp.add_extension(
+            mcp_tasks.AgentOSTasks(get=task_methods["get"], cancel=task_methods["cancel"], update=task_methods["update"])
+        )
 
     # The ride-along pair is bounded to the publication list. When continue_run/
     # cancel_run would not register at all without exposures -- neither "core" (whose
@@ -3208,6 +3615,7 @@ def build_mcp_server(
         description=f"Run an agent with a message and get its response. {_PAUSED_SENTENCE}",
         tags={"core"},
         annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True},
+        **_task_support(tasks_enabled),
     )  # type: ignore
     async def run_agent(
         agent_id: Annotated[str, Field(description="ID of the agent to run, returned by get_agentos_config.")],
@@ -3226,6 +3634,8 @@ def build_mcp_server(
         # Mint a fresh session per call when omitted (matches REST), never the sticky default.
         session_id = _session_id_or_new(session_id)
         await _assert_session_writable_mcp(os, agent, session_id, user_id, SessionType.AGENT)
+        if await _started_as_task(os, agent_id, agent, message, user_id, session_id):
+            return ToolResult(content="")
         run_output = await _run_agentic_component(
             ctx, agent, message, user_id, session_id, label=f"Agent {agent.name or agent_id}"
         )
@@ -3318,8 +3728,9 @@ def build_mcp_server(
             bool,
             Field(
                 description=(
-                    "Set true only to resume a run whose continuation stopped, as a refusal of this tool "
-                    "says. A tool the run already ran may run again."
+                    "Set true only to recover a run whose continuation stopped, as a refusal of this tool "
+                    "says. With no requirements the run goes back to its pause and asks again; with the answered "
+                    "requirements it resumes with them. A tool the run already ran may run again."
                 )
             ),
         ] = False,

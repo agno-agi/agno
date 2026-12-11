@@ -1163,3 +1163,63 @@ def test_the_per_run_lock_admits_one_holder_at_a_time():
     assert most == 1
     # Released and removed together: nothing is left behind
     assert "r1" not in _hitl._local_continuations
+
+
+@pytest.mark.asyncio
+async def test_recovering_without_answers_reopens_the_pause(tmp_path, monkeypatch):
+    from agno.agents import _hitl
+    from agno.os.services import runs as run_service
+    from agno.run.base import RunStatus
+
+    agent = _confirmed_agent(tmp_path)
+    paused, answer = await _confirmed_pause(agent)
+    _, data = await run_service.read_paused_run(agent, paused.run_id, "s1", None)
+    assert await _hitl.claim_run(agent, data, None) is not None
+    monkeypatch.setattr(_hitl, "CLAIM_LEASE_SECONDS", 0.0)
+
+    # No answers: the run is not continued, which would treat its question as unanswered
+    reopened = await run_service.continue_paused_run(agent, run_id=paused.run_id, session_id="s1", recover=True)
+    assert reopened.status == RunStatus.paused
+    assert [req.id for req in reopened.active_requirements] == [req["id"] for req in answer]
+    assert DELETED == []
+
+    # The pause is an ordinary one again: the answer continues it
+    run = await run_service.continue_paused_run(agent, run_id=paused.run_id, session_id="s1", requirements=answer)
+    assert run.status == RunStatus.completed
+    assert DELETED == ["a.txt"]
+
+
+@pytest.mark.asyncio
+async def test_a_continuation_whose_pause_was_reopened_stops(tmp_path, monkeypatch):
+    from agno.agents import _hitl
+    from agno.os.services import runs as run_service
+    from agno.run.base import RunStatus
+
+    agent = _confirmed_agent(tmp_path)
+    paused, answer = await _confirmed_pause(agent)
+    # The holder's first renewal is due in 0.2s: until then it stays silent, as a stalled worker would
+    monkeypatch.setattr(_hitl, "CLAIM_LEASE_SECONDS", 0.8)
+    started = asyncio.Event()
+
+    async def stalls(**kwargs: Any) -> Any:
+        started.set()
+        await asyncio.sleep(5)
+        DELETED.append("late")
+
+    agent.acontinue_run = stalls  # type: ignore[method-assign]
+    stalled = asyncio.ensure_future(
+        run_service.continue_paused_run(agent, run_id=paused.run_id, session_id="s1", requirements=answer)
+    )
+    await asyncio.wait_for(started.wait(), 5)
+
+    # Its lease reads as run out, and a recovery without answers reopens the pause
+    monkeypatch.setattr(_hitl, "CLAIM_LEASE_SECONDS", 0.0)
+    reopened = await run_service.continue_paused_run(agent, run_id=paused.run_id, session_id="s1", recover=True)
+    assert reopened.status == RunStatus.paused
+
+    # Its next renewal finds the claim revoked, not saved, and it stops instead of running on
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(stalled, 5)
+    assert "late" not in DELETED
+    assert (await agent.aget_run_output(run_id=paused.run_id, session_id="s1")).status == RunStatus.paused
+
