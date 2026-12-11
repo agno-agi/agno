@@ -551,12 +551,12 @@ async def test_a_retry_cleans_up_after_an_execution_that_died_in_another_process
 
 def test_an_execution_keeps_its_id():
     from agno.run.agent import RunOutput
-    from agno.run.cancel import execution_id_of
+    from agno.run.cancel import _execution_id_of
 
     run, another = RunOutput(run_id="r1"), RunOutput(run_id="r1")
 
-    assert execution_id_of(run) == execution_id_of(run)
-    assert execution_id_of(run) != execution_id_of(another)
+    assert _execution_id_of(run) == _execution_id_of(run)
+    assert _execution_id_of(run) != _execution_id_of(another)
     assert "_execution_id" not in run.to_dict()
 
 
