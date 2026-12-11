@@ -46,7 +46,7 @@ from agno.utils.agent import (
     execute_system_message,
 )
 from agno.utils.common import is_typed_dict
-from agno.utils.knowledge import get_run_response_kwarg, get_user_id_kwarg
+from agno.utils.knowledge import build_knowledge_retriever_kwargs, get_run_response_kwarg, get_user_id_kwarg
 from agno.utils.log import log_debug, log_warning
 from agno.utils.message import (
     copy_history_message,
@@ -2054,27 +2054,18 @@ def get_relevant_docs_from_knowledge(
                 filters = None
 
     if agent.knowledge_retriever is not None and callable(agent.knowledge_retriever):
-        from inspect import signature
-
         try:
-            sig = signature(agent.knowledge_retriever)
-            knowledge_retriever_kwargs: Dict[str, Any] = {}
-            if "agent" in sig.parameters:
-                knowledge_retriever_kwargs = {"agent": agent}
-            if "filters" in sig.parameters:
-                knowledge_retriever_kwargs["filters"] = filters
-            if "run_context" in sig.parameters:
-                knowledge_retriever_kwargs["run_context"] = run_context
-            elif "dependencies" in sig.parameters:
-                # Backward compatibility: support dependencies parameter
-                knowledge_retriever_kwargs["dependencies"] = dependencies
-            knowledge_retriever_kwargs.update({"query": query, "num_documents": num_documents, **kwargs})
-            # After the **kwargs merge so caller kwargs cannot override the run context owner
-            knowledge_retriever_kwargs.update(
-                get_user_id_kwarg(
-                    agent.knowledge_retriever,
-                    run_context.user_id if run_context else agent.user_id,
-                )
+            knowledge_retriever_kwargs = build_knowledge_retriever_kwargs(
+                agent.knowledge_retriever,
+                owner_name="agent",
+                owner=agent,
+                query=query,
+                num_documents=num_documents,
+                filters=filters,
+                run_context=run_context,
+                dependencies=dependencies,
+                caller_kwargs=kwargs,
+                user_id=run_context.user_id if run_context else agent.user_id,
             )
             return agent.knowledge_retriever(**knowledge_retriever_kwargs)
         except Exception as e:
@@ -2162,27 +2153,20 @@ async def aget_relevant_docs_from_knowledge(
                 filters = None
 
     if agent.knowledge_retriever is not None and callable(agent.knowledge_retriever):
-        from inspect import isawaitable, signature
+        from inspect import isawaitable
 
         try:
-            sig = signature(agent.knowledge_retriever)
-            knowledge_retriever_kwargs: Dict[str, Any] = {}
-            if "agent" in sig.parameters:
-                knowledge_retriever_kwargs = {"agent": agent}
-            if "filters" in sig.parameters:
-                knowledge_retriever_kwargs["filters"] = filters
-            if "run_context" in sig.parameters:
-                knowledge_retriever_kwargs["run_context"] = run_context
-            elif "dependencies" in sig.parameters:
-                # Backward compatibility: support dependencies parameter
-                knowledge_retriever_kwargs["dependencies"] = dependencies
-            knowledge_retriever_kwargs.update({"query": query, "num_documents": num_documents, **kwargs})
-            # After the **kwargs merge so caller kwargs cannot override the run context owner
-            knowledge_retriever_kwargs.update(
-                get_user_id_kwarg(
-                    agent.knowledge_retriever,
-                    run_context.user_id if run_context else agent.user_id,
-                )
+            knowledge_retriever_kwargs = build_knowledge_retriever_kwargs(
+                agent.knowledge_retriever,
+                owner_name="agent",
+                owner=agent,
+                query=query,
+                num_documents=num_documents,
+                filters=filters,
+                run_context=run_context,
+                dependencies=dependencies,
+                caller_kwargs=kwargs,
+                user_id=run_context.user_id if run_context else agent.user_id,
             )
             result = agent.knowledge_retriever(**knowledge_retriever_kwargs)
 

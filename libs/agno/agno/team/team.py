@@ -986,7 +986,7 @@ class Team:
             debug_mode=debug_mode,
             yield_run_output=yield_run_output,
             output_schema=output_schema,
-            **kwargs,
+            extra_kwargs=kwargs,
         )
 
     @overload
@@ -1096,7 +1096,7 @@ class Team:
             yield_run_output=yield_run_output,
             output_schema=output_schema,
             background=background,
-            **kwargs,
+            extra_kwargs=kwargs,
         )
 
     ###########################################################################
@@ -1160,6 +1160,8 @@ class Team:
         knowledge_filters: Optional[Union[Dict[str, Any], List[FilterExpr]]] = None,
         dependencies: Optional[Dict[str, Any]] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        add_history_to_context: Optional[bool] = None,
+        output_schema: Optional[Union[Type[BaseModel], Dict[str, Any]]] = None,
         debug_mode: Optional[bool] = None,
         yield_run_output: bool = False,
         **kwargs,
@@ -1183,9 +1185,11 @@ class Team:
             knowledge_filters=knowledge_filters,
             dependencies=dependencies,
             metadata=metadata,
+            add_history_to_context=add_history_to_context,
+            output_schema=output_schema,
             debug_mode=debug_mode,
             yield_run_output=yield_run_output,
-            **kwargs,
+            extra_kwargs=kwargs,
         )
 
     @overload
@@ -1245,6 +1249,8 @@ class Team:
         knowledge_filters: Optional[Union[Dict[str, Any], List[FilterExpr]]] = None,
         dependencies: Optional[Dict[str, Any]] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        add_history_to_context: Optional[bool] = None,
+        output_schema: Optional[Union[Type[BaseModel], Dict[str, Any]]] = None,
         debug_mode: Optional[bool] = None,
         yield_run_output: bool = False,
         background: bool = False,
@@ -1269,10 +1275,12 @@ class Team:
             knowledge_filters=knowledge_filters,
             dependencies=dependencies,
             metadata=metadata,
+            add_history_to_context=add_history_to_context,
+            output_schema=output_schema,
             debug_mode=debug_mode,
             yield_run_output=yield_run_output,
             background=background,
-            **kwargs,
+            extra_kwargs=kwargs,
         )
 
     def _handle_model_response_chunk(
