@@ -33,10 +33,10 @@ from agno.models.openai import OpenAIResponses
 from agno.models.response import ModelResponse, ToolExecution
 from agno.os.interfaces.msteams import MSTeams, helpers
 from agno.os.interfaces.msteams import router as router_module
-from agno.os.interfaces.msteams.formatting import _format_reasoning
+from agno.os.interfaces.msteams.formatting import format_reasoning
 from agno.os.interfaces.msteams.router import attach_routes
 from agno.os.interfaces.msteams.security import _VerifiedToken
-from agno.os.interfaces.msteams.state import _resolve_session_config
+from agno.os.interfaces.msteams.state import resolve_session_config
 from agno.remote.base import RemoteDb
 from agno.run.agent import RunContentEvent, RunErrorEvent, RunOutput, ToolCallStartedEvent
 from agno.run.base import RunStatus
@@ -65,6 +65,7 @@ _SEND = "agno.os.interfaces.msteams.router.send_teams_message_async"
 _ERROR = "Sorry, there was an error processing your message. Please try again later."
 _APPROVAL = "This request needs an approval step, which isn't available in Microsoft Teams yet."
 _UNREADABLE = "I couldn't read that file. Please attach a fresh copy from your device in this chat."
+_ARCHIVE = "I can't read ZIP or other archive files. Please send the files inside instead."
 _SECRET_URL = "https://example.com/doc?sig=SECRET123"
 
 
@@ -332,7 +333,11 @@ def test_a_team_streams_its_leaders_answer_and_shows_members_tools_as_status():
         TeamRunContentEvent(team_id="team", content="Answer"),
         TeamRunOutput(run_id="run", content="Answer"),
     ]
-    assert _run_streamed(team, events) == [
+    # Statuses a second apart, as a member's first tool follows the hand-off
+    with patch("agno.os.interfaces.msteams.stream._STREAM_INTERVAL_SECONDS", 0):
+        sent_requests = _run_streamed(team, events)
+    assert sent_requests == [
+        ("informative", "Running delegate_task_to_member"),
         ("informative", "Running Researcher: search_web"),
         ("streaming", "Answer"),
         ("final", "Answer"),
@@ -359,16 +364,17 @@ def test_a_streamed_reply_that_does_not_complete_keeps_its_text_and_ends_with_a_
         assert "SECRET123" not in caplog.text
 
 
-def test_a_run_that_writes_nothing_after_a_tool_never_ends_with_the_status():
-    events = [
-        ToolCallStartedEvent(tool=ToolExecution(tool_name="search_web")),
-        RunOutput(run_id="run", content=None),
-    ]
-    assert _run_streamed(Agent(id="agent", telemetry=False), events) == [
-        ("informative", "Running search_web"),
-        ("streaming", _ERROR),
-        ("final", _ERROR),
-    ]
+@pytest.mark.parametrize("content", [None, "", " \n"], ids=["none", "empty", "blank"])
+@pytest.mark.parametrize("tool", [True, False], ids=["status", "nothing-shown"])
+def test_a_run_with_no_answer_ends_with_one_error_notice_never_the_status(tool, content):
+    events: list = [ToolCallStartedEvent(tool=ToolExecution(tool_name="search_web"))] if tool else []
+    events.append(RunOutput(run_id="run", content=content))
+    expected = (
+        [("informative", "Running search_web"), ("streaming", _ERROR), ("final", _ERROR)]
+        if tool
+        else [("message", _ERROR)]
+    )
+    assert _run_streamed(Agent(id="agent", telemetry=False), events) == expected
 
 
 def test_a_streamed_reply_tags_the_sender():
@@ -536,8 +542,8 @@ def test_every_run_tells_the_model_who_is_speaking(name):
     assert kwargs["user_id"] == "user-1"
     assert kwargs["dependencies"] == {
         **({"Teams user": name} if name else {}),
-        "Teams user id": "user-1",
-        "Teams conversation id": "c",
+        "Teams user_id": "user-1",
+        "Teams conversation_id": "c",
     }
     assert kwargs["add_dependencies_to_context"] is True
 
@@ -730,8 +736,10 @@ def test_activity_logs_never_include_content_or_exception_text(mode, caplog):
     db.get_sessions.return_value = ([], 0)
     if mode == "lookup":
         db.get_sessions.side_effect = RuntimeError(_SECRET_URL)
-    if mode == "reset":
+    if mode in ("reset", "save"):
         db.upsert_session.side_effect = RuntimeError(_SECRET_URL)
+    if mode == "save":
+        db.get_session.return_value = AgentSession(session_id="s", session_data={})
     output = RunOutput(
         run_id="failed-run",
         content=_SECRET_URL if mode == "error" else "ok",
@@ -740,8 +748,6 @@ def test_activity_logs_never_include_content_or_exception_text(mode, caplog):
     agent = _entity(
         db=db,
         arun=AsyncMock(return_value=output, side_effect=RuntimeError(_SECRET_URL) if mode == "raise" else None),
-        aget_session=AsyncMock(return_value=SimpleNamespace(session_data={})),
-        asave_session=AsyncMock(side_effect=RuntimeError(_SECRET_URL) if mode == "save" else None),
     )
     activity = _activity(
         type=_SECRET_URL if mode == "unsupported" else "message",
@@ -804,9 +810,9 @@ def test_a_rejected_token_does_not_mark_the_activity_and_each_interface_tracks_i
             side_effect=[None, _VerifiedToken({}, None), _VerifiedToken({}, None)],
         ):
             assert first.post("/messages", json=activity).status_code == 403
-            assert first.post("/messages", json=activity).json() == {"status": "processing"}
+            assert first.post("/messages", json=activity).json() == {"status": "ignored"}
             assert first.post("/messages", json=activity).json() == {"status": "duplicate"}
-        assert second.post("/messages", json=activity).json() == {"status": "processing"}
+        assert second.post("/messages", json=activity).json() == {"status": "ignored"}
 
 
 @pytest.mark.parametrize("field", ["conversation", "from", "recipient", "attachments", "entities"])
@@ -822,7 +828,7 @@ def test_webhook_treats_wrong_nested_types_as_missing(field, value):
         assert replies == ["final reply"]
 
 
-def test_remote_entity_replies_without_local_session_features(caplog):
+def test_remote_entity_replies_without_local_session_features():
     remote_db = RemoteDb(id="remote-db", client=MagicMock())
     entity = RemoteAgent(base_url="https://remote.example", agent_id="remote-agent")
     with (
@@ -836,9 +842,8 @@ def test_remote_entity_replies_without_local_session_features(caplog):
         assert client.post("/messages", json=_activity(id="normal")).status_code == 200
         assert send.call_args.args[2] == "remote reply"
         assert client.post("/messages", json=_activity(id="reset", text="/new")).status_code == 200
-        # The reader cannot add storage, so the reply is neutral and the cause goes to the log
+        # The reader cannot add storage, so the reply is neutral
         assert send.call_args.args[2] == "Starting a new conversation isn't available for this bot."
-        assert "MSTeams: /new needs a local session store on the entity" in caplog.text
         entity.arun.assert_awaited_once()
         assert entity.arun.call_args.kwargs["stream"] is False
     assert remote_db.client.mock_calls == []
@@ -857,7 +862,7 @@ def test_remote_entity_replies_without_local_session_features(caplog):
 )
 def test_resolve_session_config(kind, db, expected):
     db = MagicMock(spec=AsyncBaseDb) if db == "async" else db
-    cfg = _resolve_session_config(SimpleNamespace(id="entity-1", name="Stub", db=db), kind)
+    cfg = resolve_session_config(SimpleNamespace(id="entity-1", name="Stub", db=db), kind)
     assert (cfg.session_type, cfg.id_field, cfg.has_db, cfg.is_async_db) == expected
 
 
@@ -879,7 +884,7 @@ def test_resolve_session_config(kind, db, expected):
     ids=["action-lines", "dividers", "empty", "code-kept"],
 )
 def test_format_reasoning(raw, expected):
-    assert _format_reasoning(raw) == expected
+    assert format_reasoning(raw) == expected
 
 
 class _ThinkingModel(_ReplyModel):
@@ -915,7 +920,7 @@ def test_reasoning_cookbook_sends_its_reasoning_steps_before_the_answer(tmp_path
     ):
         assert client.post("/messages", json=_activity(text="Compare two options")).status_code == 200
     reasoning, answer = [body["text"] for body in post.bodies]
-    assert "Caching removes the repeated work." in reasoning and reasoning.startswith("**Compare**")
+    assert "Caching removes the repeated work." in reasoning and reasoning.startswith("## Compare")
     assert answer == "Use caching."
 
 
@@ -1011,6 +1016,56 @@ def test_the_undelivered_notice_follows_only_a_reply_that_surely_did_not_arrive(
     assert "MSTeams: final reply failed: " in caplog.text
 
 
+@pytest.mark.parametrize("answer", [_server_error, _late_timeout], ids=["server-error", "late-timeout"])
+@pytest.mark.parametrize(
+    "text,status,notice",
+    [
+        ("", RunStatus.completed, "Sorry, that message type isn't supported yet."),
+        ("/new", RunStatus.completed, "Starting a new conversation isn't available for this bot."),
+        ("hello", RunStatus.error, _ERROR),
+    ],
+    ids=["unsupported", "new", "run-error"],
+)
+def test_a_notice_that_may_have_arrived_is_not_followed_by_the_error_notice(text, status, notice, answer):
+    entity = _entity(arun=AsyncMock(return_value=RunOutput(run_id="run", content="", status=status)))
+    posts = []
+
+    def handle(request):
+        posts.append(json.loads(request.content)["text"])
+        return answer(request)
+
+    with _webhook(agent=entity) as client, teams_http(*[handle] * 3), patch(_TYPING, new_callable=AsyncMock):
+        assert client.post("/messages", json=_activity(text=text)).status_code == 200
+    assert posts == [notice]
+
+
+@pytest.mark.parametrize("answer", [_server_error, _late_timeout], ids=["server-error", "late-timeout"])
+def test_a_streamed_run_error_notice_that_may_have_arrived_is_sent_once(answer):
+    posts = []
+
+    def handle(request):
+        posts.append(json.loads(request.content).get("text"))
+        return answer(request)
+
+    async def events():
+        yield RunErrorEvent(run_id="run", content="boom")
+
+    entity = Agent(id="agent", telemetry=False)
+    with (
+        _webhook(agent=entity) as client,
+        patch.object(entity, "arun", side_effect=lambda *args, **kwargs: events()),
+        patch(_TYPING, new_callable=AsyncMock),
+        streaming_http(*[handle] * 3),
+    ):
+        assert client.post("/messages", json=_activity()).status_code == 200
+    assert posts.count(_ERROR) == 1
+
+
+@pytest.mark.parametrize("content", [None, "", " \n"], ids=["none", "empty", "blank"])
+def test_a_run_with_no_answer_sent_whole_ends_with_the_error_notice(content):
+    assert _post(_entity(content)) == [_ERROR]
+
+
 @pytest.mark.parametrize("mode", ["multipart", "model-error"])
 def test_final_reply_retries_only_its_failed_part_and_sends_at_most_one_notice(mode):
     first = "a" * 39997 + "\n" if mode == "multipart" else "first"
@@ -1071,8 +1126,7 @@ def test_the_later_of_two_same_second_resets_wins_over_a_same_second_save_on_the
     with (
         _chat(agent) as (client, _),
         patch(
-            "agno.os.interfaces.msteams.state.time_ns",
-            create=True,
+            "agno.os.interfaces.msteams.state.time.time_ns",
             side_effect=[1_700_000_060_000_000_000, 1_700_000_060_001_000_000],
         ),
         patch(
@@ -1104,7 +1158,7 @@ def _too_large(limit: str) -> str:
 @pytest.mark.parametrize(
     "attachments,expected_input,expected_notices",
     [
-        ([("archive.zip", "application/zip", b"zip")], "[Skipped files: archive.zip]\nkeep my text", [_UNREADABLE]),
+        ([("archive.zip", "application/zip", b"zip")], "[Skipped files: archive.zip]\nkeep my text", [_ARCHIVE]),
         (
             [("report.pdf", "application/pdf", b"%PDF-1.4")],
             "[Skipped files: report.pdf (too large)]\nkeep my text",
@@ -1113,7 +1167,7 @@ def _too_large(limit: str) -> str:
         (
             [("archive.zip", "application/zip", b"zip"), ("report.pdf", "application/pdf", b"%PDF-1.4")],
             "[Skipped files: archive.zip, report.pdf (too large)]\nkeep my text",
-            [_too_large("4 bytes"), _UNREADABLE],
+            [_too_large("4 bytes"), _ARCHIVE],
         ),
     ],
     ids=["unreadable", "too-large", "both"],
@@ -1620,7 +1674,7 @@ def test_sender_admission(mode, caplog):
     for user_id, authority_principal, dependencies in runs:
         assert authority_principal == (user_id if policy.get("authorization") else None)
         # The model is told the Teams id, never the principal or the UPN
-        assert dependencies["Teams user id"] == "sentinel-oid"
+        assert dependencies["Teams user_id"] == "sentinel-oid"
         assert _UPN not in json.dumps(dependencies)
     if mode in {"reserved", "bot-sender"}:
         # Silence: a reserved principal is looked up and refused without a word; a bot is never looked up
@@ -1764,3 +1818,21 @@ def test_a_channel_sender_is_looked_up_in_the_channel_once_for_all_its_threads()
     assert [call.kwargs["user_id"] for call in entity.arun.await_args_list] == ["tenant:sentinel-oid"] * 2
     # Each thread keeps its own session
     assert len({call.kwargs["session_id"] for call in entity.arun.await_args_list}) == 2
+
+
+def test_an_interface_requires_an_entity():
+    with pytest.raises(ValueError, match="requires an agent, team, or workflow"):
+        MSTeams()
+    with teams_credentials(), pytest.raises(ValueError, match="agent, team, or workflow"):
+        attach_routes(APIRouter())
+
+
+def test_multiple_bots_cookbook_names_a_missing_variable():
+    cookbook = Path(__file__).resolve().parents[6] / "cookbook/05_agent_os/33_msteams/multiple_bots.py"
+    with (
+        patch.dict("os.environ", {}, clear=True),
+        patch("agno.os.AgentOS"),
+        patch("agno.db.sqlite.SqliteDb"),
+        pytest.raises(ValueError, match="^BASIC_MICROSOFT_APP_ID is required for this example$"),
+    ):
+        runpy.run_path(str(cookbook))

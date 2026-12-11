@@ -17,10 +17,12 @@ from dataclasses import dataclass, field
 from datetime import timezone
 from email.utils import parsedate_to_datetime
 from functools import partial
+from itertools import accumulate
 from typing import Any, AsyncIterator, Callable, Dict, Iterator, List, Optional, Set, Tuple, Union
 from urllib.parse import urlparse
 
 import httpx
+from pydantic import BaseModel
 
 try:
     import httpx2
@@ -42,13 +44,22 @@ except ImportError as e:
         raise ImportError("The Microsoft Teams interface requires Python 3.11 or newer.") from e
     raise ImportError("`microsoft-teams-apps` not installed. Please install using `pip install 'agno[msteams]'`") from e
 
-from agno.os.interfaces.msteams.formatting import _format_markdown, _render_mentions, _split_message
-from agno.utils.log import log_error, log_warning
+from agno.media import File, Image
+from agno.os.interfaces.msteams.formatting import (
+    FENCE_CLOSE,
+    FENCE_OPEN,
+    MESSAGE_LIMIT_BYTES,
+    fence_open,
+    format_markdown,
+    render_mentions,
+    split_message,
+)
+from agno.utils.log import log_warning
 from agno.utils.media import get_image_type
 
 _LOGIN_BASE = "https://login.microsoftonline.com"
 _BOT_SCOPE = "https://api.botframework.com/.default"
-
+# Refresh a cached bot token this many seconds before it expires.
 _EXPIRY_MARGIN = 60
 
 
@@ -62,6 +73,10 @@ class _MissingBotToken(RuntimeError):
 
     def __init__(self) -> None:
         super().__init__("Bot Framework token response missing access_token")
+
+
+class PartDelivered(Exception):
+    """A message sent in parts failed after an earlier part arrived; its message is the cause's safe summary."""
 
 
 # These loggers can write message text, URLs, ids or tokens, so they stay quiet while Agno talks to Teams.
@@ -88,7 +103,7 @@ class _QuietTeamsLogs(logging.Filter):
         return not self._drop(record)
 
 
-def _quiet_logger(name: str, drop: Callable[[logging.LogRecord], bool]) -> None:
+def quiet_logger(name: str, drop: Callable[[logging.LogRecord], bool]) -> None:
     logger = logging.getLogger(name)
     if not any(isinstance(existing, _QuietTeamsLogs) for existing in logger.filters):
         logger.addFilter(_QuietTeamsLogs(drop))
@@ -98,13 +113,13 @@ _filters_installed = False
 
 
 @contextmanager
-def _teams_io() -> Iterator[None]:
+def teams_io() -> Iterator[None]:
     global _filters_installed
     if not _filters_installed:
         # Installed by the first Teams call rather than the import, and scoped to Agno's Teams calls: model providers
         # log through httpx and httpx2 in the same process
         for name in _QUIET_LOGGERS:
-            _quiet_logger(name, lambda record: _TEAMS_IO.get())
+            quiet_logger(name, lambda record: _TEAMS_IO.get())
         _filters_installed = True
     token = _TEAMS_IO.set(True)
     try:
@@ -113,7 +128,7 @@ def _teams_io() -> Iterator[None]:
         _TEAMS_IO.reset(token)
 
 
-def _plain_code(value: Any) -> str:
+def plain_code(value: Any) -> str:
     """`value` when it is a plain code such as `BadArgument`; other text can carry ids or URLs."""
     return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", value) else "unknown"
 
@@ -125,10 +140,11 @@ def _error_code(response: Union[httpx.Response, httpx2.Response]) -> str:
     except (ValueError, RecursionError, httpx.ResponseNotRead, httpx2.ResponseNotRead):
         return "unknown"
     error = body.get("error") if isinstance(body, dict) else None
-    return _plain_code(error.get("code") if isinstance(error, dict) else None)
+    # The Bot Connector nests its code; the token endpoint sends a bare OAuth code such as `invalid_client`
+    return plain_code(error.get("code") if isinstance(error, dict) else error)
 
 
-def _format_exception(error: Exception) -> str:
+def format_exception(error: Exception) -> str:
     kind = type(error).__name__
     if isinstance(error, (httpx.HTTPStatusError, httpx.RequestError, httpx2.HTTPStatusError, httpx2.RequestError)):
         try:
@@ -141,7 +157,7 @@ def _format_exception(error: Exception) -> str:
             details += f" status={error.response.status_code}, code={_error_code(error.response)}"
         return details
     # URL-free exception text can still carry a token, user ID or model input.
-    if isinstance(error, _MissingBotToken):
+    if isinstance(error, (_MissingBotToken, PartDelivered)):
         return str(error)
     if isinstance(error, json.JSONDecodeError):
         return f"{kind}: invalid JSON at line {error.lineno}, column {error.colno}"
@@ -190,7 +206,7 @@ class MSTeamsConfig:
         # Both must be missing, not either: half-configured would leave app_id
         # empty, which the validator reads as "no credentials" and waves past.
         if dev_bypass_enabled() and not aid and not secret:
-            log_warning("MSTeams: MICROSOFT_APP_SKIP_JWT_VALIDATION=true — Bot Framework JWT check disabled")
+            log_warning("MSTeams: bypassing Bot Framework JWT validation (MICROSOFT_APP_SKIP_JWT_VALIDATION=true)")
             return cls(app_id="", app_password="", tenant_id=tid, request_timeout=request_timeout)
 
         if not aid:
@@ -237,7 +253,7 @@ async def _fetch_bot_token(config: MSTeamsConfig, now: float) -> str:
         "scope": _BOT_SCOPE,
     }
 
-    with _teams_io():
+    with teams_io():
         async with httpx.AsyncClient(timeout=config.request_timeout) as client:
             resp = await client.post(config.token_url(), data=data)
             resp.raise_for_status()
@@ -267,6 +283,8 @@ _HTML_TYPES = {"text/html", "application/xhtml+xml"}
 _GENERIC_FILE_TYPES = {None, "application/octet-stream", "binary/octet-stream"}
 _PDF_TYPE = "application/pdf"
 _TEAMS_FILE_TYPE = "application/vnd.microsoft.teams.file.download.info"
+# Archives are not readable model inputs; do not lose the accompanying text.
+_ARCHIVE_TYPES = {"application/zip", "application/x-zip-compressed", "application/x-zip"}
 
 _MENTION_TAG_RE = re.compile(r"<at>(.*?)</at>", flags=re.IGNORECASE | re.DOTALL)
 _HTML_ATTACHMENT_RE = re.compile(r"<attachment\s+[^>]*\bid\s*=", re.IGNORECASE)
@@ -331,7 +349,8 @@ def _clean_mention_text(
             trailing += 1
     parts = []
     for index, gap in enumerate(gaps):
-        gap = re.sub(rf"^{space}+|{space}+$", "", gap, flags=re.IGNORECASE)
+        # A line break next to a removed or kept mention stays, as in Slack
+        gap = re.sub(r"^(?:[^\S\n]|&nbsp;)+|(?:[^\S\n]|&nbsp;)+$", "", gap, flags=re.IGNORECASE)
         if leading and index == leading:
             # The comma after an address goes with it
             gap = gap.removeprefix(",").removeprefix(":").lstrip()
@@ -342,7 +361,10 @@ def _clean_mention_text(
             left, right = remove[index]
             name = " ".join(_MENTION_TAG_RE.findall(text[left:right]))
             parts.append(" ".join(re.sub("&nbsp;", " ", name, flags=re.IGNORECASE).split()))
-    cleaned = " ".join(part for part in parts if part)
+    cleaned = ""
+    for part in parts:
+        if part:
+            cleaned += part if cleaned[-1:] in ("", "\n") or part[0] == "\n" else " " + part
     if trailing:
         # A closing mention's sentence punctuation stays on the sentence
         cleaned = re.sub(r" ([.!?]+)$", r"\1", cleaned)
@@ -445,9 +467,8 @@ class _AttachmentTooLarge(ValueError):
     pass
 
 
-# Archives are not readable model inputs; do not lose the accompanying text.
-_ARCHIVE_TYPES = {"application/zip", "application/x-zip-compressed", "application/x-zip"}
 _HTML_DOCUMENT_RE = re.compile(rb"(?:\xef\xbb\xbf)?\s*<(?:!doctype\s+html|html|head|body)(?=[\s>])", re.IGNORECASE)
+_CONCRETE_IMAGE_MIME_RE = re.compile(r"image/[a-z0-9][a-z0-9!#$%&'+.^_`|~-]*")
 
 
 def _resolved_path(path: str) -> str:
@@ -490,12 +511,9 @@ def _under_service_url(url: str, service_url: Optional[str]) -> bool:
 async def _download_attachment(
     url: str,
     config: MSTeamsConfig,
-    use_bot_token: bool = False,
-    max_file_size: int = 1_073_741_824,
+    use_bot_token: bool,
+    max_file_size: int,
 ) -> Tuple[Optional[bytes], Optional[str]]:
-    if not url.lower().startswith("https://"):
-        return None, None
-
     async def require_https(request: httpx.Request) -> None:
         if request.url.scheme != "https":
             raise httpx.UnsupportedProtocol("Attachment URLs must use HTTPS", request=request)
@@ -507,10 +525,10 @@ async def _download_attachment(
             if token:
                 headers["Authorization"] = f"Bearer {token}"
         except Exception as e:
-            log_warning(f"MSTeams: attachment token failed: {_format_exception(e)}", exc_info=False)
+            log_warning(f"MSTeams: attachment token failed: {format_exception(e)}")
 
     try:
-        with _teams_io():
+        with teams_io():
             async with httpx.AsyncClient(
                 timeout=config.request_timeout, event_hooks={"request": [require_https]}
             ) as client:
@@ -518,7 +536,7 @@ async def _download_attachment(
                     try:
                         resp.raise_for_status()
                     except httpx.HTTPStatusError as e:
-                        log_warning(f"MSTeams: attachment download failed: {_format_exception(e)}", exc_info=False)
+                        log_warning(f"MSTeams: attachment download failed: {format_exception(e)}")
                         return None, None
                     mime = resp.headers.get("content-type", "").split(";", 1)[0].strip().lower() or None
                     if mime in _HTML_TYPES:
@@ -535,7 +553,7 @@ async def _download_attachment(
     except _AttachmentTooLarge:
         raise
     except Exception as e:
-        log_warning(f"MSTeams: attachment download failed: {_format_exception(e)}", exc_info=False)
+        log_warning(f"MSTeams: attachment download failed: {format_exception(e)}")
         return None, None
 
 
@@ -543,49 +561,47 @@ async def download_attachments_async(
     parsed: ActivityContent,
     config: MSTeamsConfig,
     service_url: Optional[str] = None,
-    max_file_size: int = 1_073_741_824,
+    max_file_size: int = 1_073_741_824,  # 1GB
 ) -> Tuple[dict, List[str], List[str]]:
     """Returns (run_kwargs, skipped_labels, too_large_labels); run_kwargs splats into ``entity.arun``.
 
     Every skipped attachment has a label; the ones over ``max_file_size`` are also in ``too_large_labels``.
     """
-    from agno.media import File, Image
-
     run_kwargs: dict = {}
     skipped: List[str] = []
     too_large: List[str] = []
 
-    concrete_image_mime = re.compile(r"image/[a-z0-9][a-z0-9!#$%&'+.^_`|~-]*")
+    async def fetch(att: dict, label: str, name: str) -> Optional[Tuple[bytes, Optional[str]]]:
+        """The attachment's bytes and served type; None when it is skipped as `label`, or as `name` when too large."""
+        url, preauthorized = _attachment_download_url(att)
+        if url:
+            try:
+                use_token = not preauthorized and _under_service_url(url, service_url)
+                content, mime = await _download_attachment(
+                    url, config, use_bot_token=use_token, max_file_size=max_file_size
+                )
+            except _AttachmentTooLarge:
+                too_large.append(f"{name} (too large)")
+                skipped.append(too_large[-1])
+                return None
+            if content and not _HTML_DOCUMENT_RE.match(content):
+                return content, mime
+        skipped.append(label)
+        return None
+
     images: List[Image] = []
     for att in parsed.image_attachments:
-        url, preauthorized = _attachment_download_url(att)
-        if not url:
-            skipped.append("image")
+        fetched = await fetch(att, "image", att.get("name") or "image")
+        if fetched is None:
             continue
-        try:
-            use_token = not preauthorized and _under_service_url(url, service_url)
-            content, mime = await _download_attachment(
-                url, config, use_bot_token=use_token, max_file_size=max_file_size
-            )
-        except _AttachmentTooLarge:
-            too_large.append(f"{att.get('name') or 'image'} (too large)")
-            skipped.append(too_large[-1])
-            continue
-        except ValueError:
-            skipped.append("image")
-            continue
-        if not content or mime in _HTML_TYPES or _HTML_DOCUMENT_RE.match(content):
-            skipped.append("image")
-            continue
-        # The activity's own contentType first, not the download's: it is what
-        # classified this attachment as an image, while Teams serves its
-        # attachment CDN as application/octet-stream, which the model rejects.
+        content, mime = fetched
+        # The activity's own contentType first: Teams serves its attachment CDN as octet-stream, which the model rejects
         declared = att.get("contentType")
         resolved = declared.split(";", 1)[0].strip().lower() if isinstance(declared, str) else ""
-        if not concrete_image_mime.fullmatch(resolved):
+        if not _CONCRETE_IMAGE_MIME_RE.fullmatch(resolved):
             image_type = get_image_type(content)
             resolved = f"image/{image_type}" if image_type else mime or ""
-        if not concrete_image_mime.fullmatch(resolved):
+        if not _CONCRETE_IMAGE_MIME_RE.fullmatch(resolved):
             skipped.append("image")
             continue
         images.append(Image(content=content, mime_type=resolved))
@@ -594,25 +610,10 @@ async def download_attachments_async(
     for att in parsed.file_attachments:
         name = att.get("name")
         name = name if isinstance(name, str) else None
-        url, preauthorized = _attachment_download_url(att)
-        if not url:
-            skipped.append(name or "file")
+        fetched = await fetch(att, name or "file", name or "file")
+        if fetched is None:
             continue
-        try:
-            use_token = not preauthorized and _under_service_url(url, service_url)
-            content, mime = await _download_attachment(
-                url, config, use_bot_token=use_token, max_file_size=max_file_size
-            )
-        except _AttachmentTooLarge:
-            too_large.append(f"{name or 'file'} (too large)")
-            skipped.append(too_large[-1])
-            continue
-        except ValueError:
-            skipped.append(name or "file")
-            continue
-        if not content or mime in _HTML_TYPES or _HTML_DOCUMENT_RE.match(content):
-            skipped.append(name or "file")
-            continue
+        content, mime = fetched
         resolved_mime = mime
         if mime in _GENERIC_FILE_TYPES:
             info = att.get("content")
@@ -629,11 +630,8 @@ async def download_attachments_async(
                 continue
             if not name or not name.lower().endswith(".pdf") or not re.fullmatch(r"[^/\\:\x00-\x1f\x7f]+", name):
                 name = "document.pdf"
-        # An image uploaded from the paperclip arrives here rather than above:
-        # Teams marks it as a file attachment, and only a pasted image carries an
-        # image/* contentType. File's allowlist holds no image types at all, so
-        # measuring one against it would drop the photo as unreadable.
-        if concrete_image_mime.fullmatch(resolved_mime or ""):
+        # An image uploaded from the paperclip is a file attachment, and File's allowlist holds no image types
+        if _CONCRETE_IMAGE_MIME_RE.fullmatch(resolved_mime or ""):
             images.append(Image(content=content, mime_type=resolved_mime))
             continue
         if (
@@ -654,14 +652,16 @@ async def download_attachments_async(
 
 
 # A throttled request, or one whose precondition changed, is sent again at most this many times
-_MAX_RETRIES = 3
+MAX_RETRIES = 3
 # A longer Retry-After stops the retries instead of holding the reply back
 _MAX_RETRY_AFTER_SECONDS = 30
-_RETRY_STATUSES = (429, 412)
+RETRY_STATUSES = (429, 412)
+# Up to this many seconds are added to an exponential backoff, so throttled requests don't retry together
+_RETRY_JITTER_SECONDS = 0.25
 
 
-def _retry_delay(response: httpx2.Response, attempt: int) -> Optional[float]:
-    """Seconds to wait before retrying a throttled request; None when Teams asks for more than 30."""
+def retry_delay(response: httpx2.Response, attempt: int) -> Optional[float]:
+    """Seconds to wait before retrying a throttled request; None past `_MAX_RETRY_AFTER_SECONDS`."""
     retry_after = response.headers.get("Retry-After", "").strip()
     delay: Optional[float] = None
     if retry_after.isascii() and retry_after.isdecimal():
@@ -675,12 +675,12 @@ def _retry_delay(response: httpx2.Response, attempt: int) -> Optional[float]:
         except (ValueError, OverflowError, OSError):
             pass
     if delay is None:
-        return 2**attempt + random.uniform(0, 0.25)
+        return 2**attempt + random.uniform(0, _RETRY_JITTER_SECONDS)
     return None if delay > _MAX_RETRY_AFTER_SECONDS else delay
 
 
 # Raised before a request reaches Teams (the bot-token fetch uses httpx), so sending it again never posts twice
-_NEVER_SENT = (
+NEVER_SENT = (
     httpx2.ConnectError,
     httpx2.ConnectTimeout,
     httpx2.PoolTimeout,
@@ -691,18 +691,20 @@ _NEVER_SENT = (
 _RECONNECT_DELAY_SECONDS = 0.5
 
 
-def _maybe_delivered(error: BaseException) -> bool:
+def maybe_delivered(error: BaseException) -> bool:
     """Whether a failed post may still have reached Teams: it was sent, and the answer was lost or a server error.
 
-    Teams documents no way to read a sent activity back, so such a post is neither repeated nor reported as lost.
+    Teams documents no way to read a sent activity back, so such a post is not reported as lost.
     """
+    if isinstance(error, PartDelivered):
+        return True
     if isinstance(error, httpx2.HTTPStatusError):
         return error.response.status_code >= 500
-    return isinstance(error, httpx2.TransportError) and not isinstance(error, _NEVER_SENT)
+    return isinstance(error, httpx2.TransportError) and not isinstance(error, NEVER_SENT)
 
 
 class _RetryMiddleware:
-    """Retries the given Bot Connector statuses at most three times, and a request that never left once.
+    """Retries the given Bot Connector statuses at most `MAX_RETRIES` times, and a request that never left once.
 
     A delivered reply never fails on its body.
     """
@@ -716,16 +718,16 @@ class _RetryMiddleware:
         while True:
             try:
                 response = await next()
-            except _NEVER_SENT:
+            except NEVER_SENT:
                 if reconnected:
                     raise
                 reconnected = True
                 await asyncio.sleep(_RECONNECT_DELAY_SECONDS)
                 continue
             except httpx2.HTTPStatusError as e:
-                if attempt == _MAX_RETRIES or e.response.status_code not in self._statuses:
+                if attempt == MAX_RETRIES or e.response.status_code not in self._statuses:
                     raise
-                delay = _retry_delay(e.response, attempt)
+                delay = retry_delay(e.response, attempt)
                 if delay is None:
                     raise
                 await asyncio.sleep(delay)
@@ -735,28 +737,33 @@ class _RetryMiddleware:
 
             def safe_json(**kwargs: Any) -> Any:
                 try:
-                    return read_json(**kwargs)
+                    body = read_json(**kwargs)
                 except (ValueError, RecursionError):
                     return {}
+                return body if isinstance(body, dict) else {}
 
             response.json = safe_json  # type: ignore[method-assign]
             return response
 
 
-def _sdk_client(config: MSTeamsConfig) -> Client:
+def sdk_client(config: MSTeamsConfig) -> Client:
     # The cached Agno token, resolved per request; none in the credential-free dev mode, so no Authorization header.
     token = partial(_get_bot_token, config) if config.app_id else None
-    return Client(ClientOptions(timeout=config.request_timeout, token=token))
+    # The SDK sets the httpx2 logger's level on every client it builds; the application's level is kept
+    level = logging.getLogger("httpx2").level
+    client = Client(ClientOptions(timeout=config.request_timeout, token=token))
+    logging.getLogger("httpx2").setLevel(level)
+    return client
 
 
 @asynccontextmanager
 async def _connector(service_url: str, config: MSTeamsConfig, *, retry: bool) -> AsyncIterator[ApiClient]:
-    client = _sdk_client(config)
-    statuses = _RETRY_STATUSES if retry else ()
+    client = sdk_client(config)
+    statuses = RETRY_STATUSES if retry else ()
     # Even without status retries, a request that never left is sent again once
     client.use(_RetryMiddleware(statuses))
     try:
-        with _teams_io():
+        with teams_io():
             yield ApiClient(service_url, client)
     finally:
         await client.http.aclose()
@@ -775,17 +782,13 @@ async def _post_activity(
     retry: bool = True,
     recipient: Optional[dict] = None,
 ) -> None:
-    try:
-        async with _connector(service_url, config, retry=retry) as api:
-            if recipient is None:
-                await api.conversations.create_activity(conversation_id, activity)
-            else:
-                # A targeted message is shown only to the recipient, inside the conversation
-                targeted = activity.with_recipient(Account.model_validate(recipient), is_targeted=True)
-                await api.conversations.create_targeted_activity(conversation_id, targeted)
-    except Exception as e:
-        log_error(f"MSTeams: activity post failed: {_format_exception(e)}", exc_info=False)
-        raise
+    async with _connector(service_url, config, retry=retry) as api:
+        if recipient is None:
+            await api.conversations.create_activity(conversation_id, activity)
+        else:
+            # A targeted message is shown only to the recipient, inside the conversation
+            targeted = activity.with_recipient(Account.model_validate(recipient), is_targeted=True)
+            await api.conversations.create_targeted_activity(conversation_id, targeted)
 
 
 async def get_member(
@@ -796,7 +799,7 @@ async def get_member(
         async with _connector(service_url, config, retry=True) as api:
             return await api.conversations.get_member_by_id(conversation_id, member_id)
     except Exception as e:
-        log_warning(f"MSTeams: member lookup failed: {_format_exception(e)}", exc_info=False)
+        log_warning(f"MSTeams: member lookup failed: {format_exception(e)}")
         return None
 
 
@@ -809,11 +812,16 @@ async def typing_indicator_async(
 ) -> None:
     try:
         activity = TypingActivityInput(reply_to_id=reply_to_activity_id or None, from_=_account(bot_identity))
-        # Not through _post_activity, which logs a failure as an error before this warning would log it again
-        async with _connector(service_url, config, retry=False) as api:
-            await api.conversations.create_activity(conversation_id, activity)
+        await _post_activity(service_url, conversation_id, activity, config, retry=False)
     except Exception as e:
-        log_warning(f"MSTeams: typing indicator failed (non-fatal): {_format_exception(e)}", exc_info=False)
+        log_warning(f"MSTeams: typing indicator failed (non-fatal): {format_exception(e)}")
+
+
+def content_to_text(content: Any) -> Optional[str]:
+    """A run's content as text: a pydantic model (an output schema) as JSON."""
+    if content is None or isinstance(content, str):
+        return content
+    return content.model_dump_json(indent=2) if isinstance(content, BaseModel) else str(content)
 
 
 async def send_teams_message_async(
@@ -829,44 +837,57 @@ async def send_teams_message_async(
     mention_ids: Optional[Dict[str, str]] = None,
     recipient: Optional[dict] = None,
 ) -> None:
-    """Post a markdown message, serialising a pydantic model if given one; with ``recipient``, only they see it.
-
-    Empty payloads are skipped: the Bot Connector rejects them. ``bot_identity``
-    becomes the outbound ``from``, and omitting it is not a safe degradation --
-    the Connector answers a proactive send with no ``from`` as
-    ``400 MissingProperty: The 'Activity.From' field is required`` (measured
-    against Web Chat).
-    """
-    if message is not None and not isinstance(message, str):
-        from pydantic import BaseModel
-
-        message = message.model_dump_json(indent=2) if isinstance(message, BaseModel) else str(message)
+    """Post a markdown message in parts, a pydantic model as JSON; only ``recipient`` sees it if set."""
+    message = content_to_text(message)
     if not message or not message.strip():
         return
 
-    message = _format_markdown(message, reasoning=italics)
-    if not message.strip():
-        return
+    # The streamed reply's format, so a reply reads the same whether it was streamed or not
+    message = format_markdown(message, reasoning=italics)
     mentions: List[Tuple[int, int, dict]] = []
     if mention_ids and not italics:
-        message, mentions = _render_mentions(message, mention_ids)
+        message, mentions = render_mentions(message, mention_ids)
 
     sender = _account(bot_identity)
     pending = iter(mentions)
     mention = next(pending, None)
     end = 0
-    for part in _split_message(message, protected=[(start, stop) for start, stop, _ in mentions]):
+    sent = False
+    protected = [(start, stop) for start, stop, _ in mentions]
+    parts = split_message(message, protected=protected)
+    if any(fence_open(message[:cut]) for cut in accumulate(len(part) for part in parts[:-1])):
+        # Room for the fences that close and reopen a code block cut between two parts
+        parts = split_message(message, MESSAGE_LIMIT_BYTES - 2 * len(FENCE_CLOSE + FENCE_OPEN), protected=protected)
+    prefix = ""
+    for index, part in enumerate(parts):
         end += len(part)
+        if not part.strip():
+            continue
         entities = []
         while mention is not None and mention[1] <= end:
             if mention[2] not in entities:
                 entities.append(mention[2])
             mention = next(pending, None)
+        reopen = index < len(parts) - 1 and fence_open(prefix + part)
+        if reopen:
+            line, newline, rest = parts[index + 1].partition("\n")
+            if not fence_open(prefix + part + line):
+                # The block closes right at the cut, so its fence ends this part instead of an empty block
+                part, parts[index + 1], reopen = part + line + newline, rest, False
+                end += len(line + newline)
         activity = MessageActivityInput(
-            text=part,
-            text_format="markdown",
+            text=prefix + part + FENCE_CLOSE if reopen else prefix + part,
+            text_format="extendedmarkdown",
             reply_to_id=reply_to_activity_id or None,
             from_=sender,
             entities=[MentionEntity.model_validate(entity) for entity in entities] or None,
         )
-        await _post_activity(service_url, conversation_id, activity, config, retry=retry, recipient=recipient)
+        try:
+            await _post_activity(service_url, conversation_id, activity, config, retry=retry, recipient=recipient)
+        except Exception as e:
+            if sent:
+                # An earlier part is in the chat, so the message may not be reported as lost
+                raise PartDelivered(f"{format_exception(e)} after an earlier part was sent") from e
+            raise
+        sent = True
+        prefix = FENCE_OPEN if reopen else ""

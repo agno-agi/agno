@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -9,23 +10,30 @@ from microsoft_teams.api.activities import MessageActivityInput
 from microsoft_teams.api.models import ConversationAccount, ConversationReference, Entity, MentionEntity
 from microsoft_teams.common.http import MiddlewareContext, MiddlewareNext
 
-from agno.os.interfaces.msteams.formatting import _format_markdown, _render_mentions, _split_message
+from agno.os.interfaces.msteams.formatting import (
+    FENCE_CLOSE,
+    FENCE_OPEN,
+    fence_open,
+    format_markdown,
+    render_mentions,
+    split_message,
+)
 
 # The SDK's stream types come through helpers, whose import guard explains a missing or partial install
 from agno.os.interfaces.msteams.helpers import (
-    _MAX_RETRIES,
-    _MAX_RETRY_AFTER_SECONDS,
-    _NEVER_SENT,
-    _RETRY_STATUSES,
+    MAX_RETRIES,
+    NEVER_SENT,
+    RETRY_STATUSES,
     HttpStream,
     MSTeamsConfig,
+    PartDelivered,
     TerminalStreamError,
-    _format_exception,
-    _quiet_logger,
-    _retry_delay,
-    _sdk_client,
-    _teams_io,
+    format_exception,
+    quiet_logger,
+    retry_delay,
+    sdk_client,
     send_teams_message_async,
+    teams_io,
 )
 from agno.utils.log import log_error, log_warning
 
@@ -40,14 +48,12 @@ _INFORMATIVE_BYTE_LIMIT = 1024
 _CONTINUED_PREFIX = "_(continued)_\n"
 # The mark as sent above a paragraph line, with the hard break formatting gives it
 _CONTINUED_LINE = "_(continued)_  \n"
-# A code block cut by a rotation closes in the old message and reopens in the new one
-_FENCE_CLOSE = "\n```"
-_FENCE_OPEN = "```\n"
 # A streamed message waits at most this long in total on throttling before its updates are given up; the SDK's close
 # waits 30 s for its queue, and the reply must not take that long to finish
 _STREAM_THROTTLE_BUDGET_SECONDS = 10.0
 # Teams' 403 text when a stream reaches its 10-minute limit
 _STREAM_TIME_LIMIT_ERROR = "exceeded streaming time"
+_TAG = re.compile(r"<at>[^<]*</at>")
 
 
 class _StreamStopped(TerminalStreamError):
@@ -68,7 +74,7 @@ class _StreamGuard:
     def __init__(self) -> None:
         # The SDK sends stream updates from tasks nobody awaits, so asyncio reports the stops this guard raises when
         # those tasks are collected
-        _quiet_logger(
+        quiet_logger(
             "asyncio", lambda record: record.exc_info is not None and isinstance(record.exc_info[1], _StreamStopped)
         )
         # Set once the opening request has an outcome
@@ -82,10 +88,20 @@ class _StreamGuard:
         self.timed_out = False
         # Set once Teams takes the final request, or an edit, so the message is finished
         self.finished = False
+        # Clear while a request is on its way
+        self.idle = asyncio.Event()
+        self.idle.set()
         self._started_at: Optional[float] = None
         self._throttled_for = 0.0
 
     async def send(self, context: MiddlewareContext, next: MiddlewareNext) -> httpx2.Response:
+        self.idle.clear()
+        try:
+            return await self._send(context, next)
+        finally:
+            self.idle.set()
+
+    async def _send(self, context: MiddlewareContext, next: MiddlewareNext) -> httpx2.Response:
         opener = self.stream_id is None
         if self.failed and opener:
             raise _StreamStopped()
@@ -102,40 +118,39 @@ class _StreamGuard:
                 response = await next()
             except httpx2.HTTPStatusError as e:
                 status = e.response.status_code
-                if status == 403 and _STREAM_TIME_LIMIT_ERROR in e.response.text.lower():
-                    # The SDK finishes a timed-out message by editing it in place
+                if status == 403 and not opener and _STREAM_TIME_LIMIT_ERROR in _error_message(e.response).lower():
+                    # The SDK finishes a timed-out message by editing it in place; an opener has no message to edit
                     self.timed_out = True
                     raise
-                delay = (
-                    _retry_delay(e.response, attempt) if status in _RETRY_STATUSES and attempt < _MAX_RETRIES else None
-                )
+                delay = retry_delay(e.response, attempt) if status in RETRY_STATUSES and attempt < MAX_RETRIES else None
                 if delay is not None and self._throttled_for + delay > _STREAM_THROTTLE_BUDGET_SECONDS:
                     delay = None
                 if delay is None:
-                    self._fail(opener, _format_exception(e))
+                    self._fail(opener, format_exception(e))
                     raise _StreamStopped() from None
                 self._throttled_for += delay
                 await asyncio.sleep(delay)
                 attempt += 1
                 continue
-            except _NEVER_SENT as e:
+            except NEVER_SENT as e:
                 # The request never left, so even the opening one can be sent again without opening a second message
                 if reconnected:
-                    self._fail(opener, _format_exception(e))
+                    self._fail(opener, format_exception(e))
                     raise _StreamStopped() from None
                 reconnected = True
                 continue
             except Exception as e:
-                self._fail(opener, _format_exception(e))
+                self._fail(opener, format_exception(e))
                 raise _StreamStopped() from None
             break
         body = context.json if isinstance(context.json, dict) else {}
+        try:
+            data = response.json()
+        except (ValueError, RecursionError):
+            data = None
+        data = data if isinstance(data, dict) else {}
         if opener:
-            try:
-                data = response.json()
-            except (ValueError, RecursionError):
-                data = None
-            stream_id = data.get("id") if isinstance(data, dict) else None
+            stream_id = data.get("id")
             if not isinstance(stream_id, str) or not stream_id:
                 self._fail(opener, "response without the message id")
                 raise _StreamStopped()
@@ -145,6 +160,12 @@ class _StreamGuard:
         if stream_type != "informative":
             self.confirmed = body.get("text") or ""
         self.finished = self.finished or stream_type == "final" or context.method == "PUT"
+
+        def read_json(**kwargs: Any) -> Any:
+            # The SDK reads the message id from every answer, and sends a request Teams took again when it can't
+            return {"id": self.stream_id, **data}
+
+        response.json = read_json  # type: ignore[method-assign]
         return response
 
     def _fail(self, opener: bool, error: str) -> None:
@@ -154,7 +175,15 @@ class _StreamGuard:
             self.opened.set()
 
 
-_TAG = re.compile(r"<at>[^<]*</at>")
+def _error_message(response: httpx2.Response) -> str:
+    """Teams' error text, read from the body as the SDK reads it."""
+    try:
+        data = response.json()
+    except (ValueError, RecursionError):
+        return ""
+    error = data.get("error") if isinstance(data, dict) else None
+    message = error.get("message") if isinstance(error, dict) else None
+    return message if isinstance(message, str) else ""
 
 
 def _settled_length(text: str, names: Dict[str, str]) -> int:
@@ -174,11 +203,6 @@ def _tag_spans(text: str) -> List[Tuple[int, int]]:
     return [match.span() for match in _TAG.finditer(text)]
 
 
-def _fence_open(text: str) -> bool:
-    # An odd number of ``` lines leaves a code block open
-    return sum(line.startswith("```") for line in text.split("\n")) % 2 == 1
-
-
 def _source_length(source: str, shown: str) -> int:
     """How much of a message's source text `shown` holds: formatting only adds spaces before line breaks."""
     shown_lines, source_lines = shown.split("\n"), source.split("\n")
@@ -186,7 +210,7 @@ def _source_length(source: str, shown: str) -> int:
     return sum(len(line) + 1 for line in source_lines[:whole]) + min(len(shown_lines[-1]), len(source_lines[whole]))
 
 
-class _MSTeamsStream:
+class MSTeamsStream:
     """One reply in Teams, streamed through the SDK's HttpStream across as many messages as Teams' limits need.
 
     A message opens lazily on the first update and is given new text at most once a second; a guard paces its
@@ -222,7 +246,7 @@ class _MSTeamsStream:
             activity_id=reply_to_activity_id,
         )
         # One connection pool for the whole reply, closed by aclose()
-        self._client = _sdk_client(config)
+        self._client = sdk_client(config)
         self._lock = asyncio.Lock()
         self._timer: Optional["asyncio.Task[Any]"] = None
         # The current message's SDK stream and its guard
@@ -253,11 +277,9 @@ class _MSTeamsStream:
         self._fallback = False
         # The status a message shows before the reply's first words
         self._status = ""
+        # Set when the 9-minute rotation waits for the word on screen to end
+        self._rotate_due = False
         self._closed = False
-
-    @property
-    def opened(self) -> bool:
-        return self._guard is not None and self._guard.stream_id is not None
 
     @property
     def closed(self) -> bool:
@@ -271,7 +293,7 @@ class _MSTeamsStream:
             if self._closed or self._fallback or self._text or not self._due():
                 return
             self._status = text[:_INFORMATIVE_CHAR_LIMIT].encode()[:_INFORMATIVE_BYTE_LIMIT].decode(errors="ignore")
-            with _teams_io():
+            with teams_io():
                 self._stream().update(self._status, text_format="plain")
             self._sent_at = time.monotonic()
 
@@ -331,14 +353,18 @@ class _MSTeamsStream:
                 final = self._shown or notice or ""
                 notice = None if final == notice else notice
                 more = ""
-            fenced = bool(more.strip()) and _fence_open(final)
-            if await self._finish(final + _FENCE_CLOSE if fenced else final):
-                rest = (_CONTINUED_PREFIX + _FENCE_OPEN if fenced else _CONTINUED_PREFIX) + more if more.strip() else ""
+            fenced = bool(more.strip()) and fence_open(final)
+            if await self._finish(final + FENCE_CLOSE if fenced else final):
+                rest = (_CONTINUED_PREFIX + FENCE_OPEN if fenced else _CONTINUED_PREFIX) + more if more.strip() else ""
             else:
                 # The rest of the message after what Teams took continues below it
-                taken = _source_length(source, self._guard.confirmed) if self._guard else 0
+                confirmed = self._guard.confirmed if self._guard else ""
+                # The fence that closed a cut code block is not part of the message's source
+                confirmed = confirmed.removesuffix(FENCE_CLOSE) if fenced else confirmed
+                taken = _source_length(source, confirmed)
                 rest = source[taken:] if taken else source
-                rest = _CONTINUED_PREFIX + rest if taken and rest.strip() else rest
+                if taken and rest.strip():
+                    rest = (_CONTINUED_PREFIX + FENCE_OPEN if fence_open(confirmed) else _CONTINUED_PREFIX) + rest
             await self._send(rest)
             await self._send(notice)
 
@@ -354,30 +380,43 @@ class _MSTeamsStream:
             return
         # Formatted, and each part measured with its continued mark, before it is cut: hard breaks lengthen the text,
         # and a part cut again when sent would go out unmarked
-        text = _format_markdown(text, reasoning=False)
+        text = format_markdown(text, reasoning=False)
         prefix = ""
         while text.strip():
             measured = prefix + text
-            part = _split_message(measured, protected=_tag_spans(measured))[0]
+            part = split_message(measured, protected=_tag_spans(measured))[0]
             if part != measured and len(part) <= len(prefix):
                 # A line too long for the room left is cut at the size limit, not before it
-                part = measured[: len(_split_message(measured.replace("\n", " "))[0])]
+                part = measured[: len(split_message(measured.replace("\n", " "))[0])]
             text = measured[len(part) :]
-            reopen = bool(text.strip()) and _fence_open(part)
+            reopen = bool(text.strip()) and fence_open(part)
+            while reopen and len(split_message(part + FENCE_CLOSE)) > 1:
+                # The closing fence must fit in the same message, so the part's last line moves to the next one
+                cut = part.rstrip("\n").rfind("\n") + 1
+                if cut <= len(prefix):
+                    break
+                part, text = part[:cut], part[cut:] + text
+                reopen = fence_open(part)
             for name in self._mention_ids:
                 # Back to the form the message sender tags, with its mention entity
                 part = part.replace(f"<at>{name}</at>", f"@{name}")
-            await send_teams_message_async(
-                self._service_url,
-                self._conversation_id,
-                part + _FENCE_CLOSE if reopen else part,
-                self._config,
-                reply_to_activity_id=self._reply_to_activity_id,
-                bot_identity=self._bot_identity,
-                mention_ids=self._mention_ids or None,
-            )
+            try:
+                await send_teams_message_async(
+                    self._service_url,
+                    self._conversation_id,
+                    part + FENCE_CLOSE if reopen else part,
+                    self._config,
+                    reply_to_activity_id=self._reply_to_activity_id,
+                    bot_identity=self._bot_identity,
+                    mention_ids=self._mention_ids or None,
+                )
+            except Exception as e:
+                if prefix or self._done or (self._guard is not None and self._guard.confirmed):
+                    # Teams took an earlier part, so the reply may not be reported as lost
+                    raise PartDelivered(f"{format_exception(e)} after an earlier part was sent") from e
+                raise
             # Every part after the first is marked as a continuation, reopening a cut code block
-            prefix = _CONTINUED_PREFIX + _FENCE_OPEN if reopen else _CONTINUED_LINE
+            prefix = _CONTINUED_PREFIX + FENCE_OPEN if reopen else _CONTINUED_LINE
 
     def _take(self, final: bool) -> None:
         """Move the model's settled text into the reply text, with the names of people it tags as Teams tags.
@@ -389,7 +428,7 @@ class _MSTeamsStream:
         if settled <= self._raw_done:
             return
         if self._tagging and "@" in self._raw[self._raw_done : settled]:
-            tagged = _render_mentions(self._raw[:settled], self._mention_ids)[0]
+            tagged = render_mentions(self._raw[:settled], self._mention_ids)[0]
             if tagged.startswith(self._text):
                 self._text, self._raw_done = tagged, settled
                 return
@@ -422,10 +461,13 @@ class _MSTeamsStream:
         """The current message's SDK stream, opened on first use."""
         if self._http is None:
             self._guard = _StreamGuard()
+            # The SDK sets the httpx2 logger's level on every client it builds; the application's level is kept
+            level = logging.getLogger("httpx2").level
             client = self._client.clone(share_http=True)
             client.use(self._guard)
             self._api = ApiClient(self._service_url, client)
             self._http = HttpStream(self._api, self._ref)
+            logging.getLogger("httpx2").setLevel(level)
             self._timer = asyncio.create_task(self._expire_after(_STREAM_ROTATE_SECONDS))
         return self._http
 
@@ -437,9 +479,7 @@ class _MSTeamsStream:
     def _fall_back(self) -> None:
         self._fallback = True
         reason = (self._guard.error if self._guard is not None else "") or "no reply"
-        log_warning(
-            f"MSTeams: streaming update failed, sending the rest of the reply at the end: {reason}", exc_info=False
-        )
+        log_warning(f"MSTeams: streaming update failed, sending the rest of the reply at the end: {reason}")
 
     def _grow(self, source: str, final: bool) -> Tuple[str, int, int]:
         """Text to add to what the current message shows, for its whole text `source`, and the new position.
@@ -452,7 +492,7 @@ class _MSTeamsStream:
         if final or ended > self._lines:
             # The line still being written stands in as a paragraph line ("x") until it ends
             head = source if final else "\n".join(lines[:ended]) + "\nx"
-            formatted = _format_markdown(head, reasoning=False, headings=False).split("\n")
+            formatted = format_markdown(head, reasoning=False).split("\n")
         parts = []
         partial = self._partial
         for index in range(self._lines, ended):
@@ -466,17 +506,17 @@ class _MSTeamsStream:
     def _fit(self, text: str, source: str) -> str:
         """The start of `text`, the current message's text for `source`, that fits one message and keeps what it shows."""
         tags = _tag_spans(text)
-        first = (_split_message(text, protected=tags) or [""])[0]
+        first = (split_message(text, protected=tags) or [""])[0]
         if first != text and _source_length(source, first) <= len(self._prefix):
             # A line (or a tag) too long for the room left is cut at the size limit, not before it, which would leave a
             # continuation holding only its prefix
-            first = text[: len(_split_message(text.replace("\n", " "))[0])]
+            first = text[: len(split_message(text.replace("\n", " "))[0])]
         return first if first.startswith(self._shown) else self._shown
 
     def _emit(self, text: str, lines: int, partial: int, entities: Optional[List[Entity]] = None) -> None:
         if text:
             self._last_emit = MessageActivityInput(text=text, text_format="extendedmarkdown", entities=entities)
-            with _teams_io():
+            with teams_io():
                 self._stream().emit(self._last_emit)
             self._shown += text
         self._lines, self._partial = lines, partial
@@ -490,7 +530,7 @@ class _MSTeamsStream:
 
     def _drop_empty_reopen(self) -> None:
         # A cut code block that closes right away would reopen as an empty block, so neither fence is kept
-        if self._http is not None or not self._prefix.endswith(_FENCE_OPEN):
+        if self._http is not None or not self._prefix.endswith(FENCE_OPEN):
             return
         own = self._text[self._done :]
         start = len(own) - len(own.lstrip("\n"))
@@ -508,11 +548,20 @@ class _MSTeamsStream:
         if self._guard is not None and self._guard.timed_out:
             # Teams ended this message at 10 minutes; the SDK finishes it in place and the reply continues below
             await self._rotate(self._shown)
+        if self._rotate_due and self._http is not None:
+            source = self._message_text()
+            grown, _, _ = self._grow(source, final=False)
+            end = next((index for index, char in enumerate(grown) if char.isspace()), None)
+            if end is None:
+                # The word waits for its end; Teams' 10-minute limit stays the backstop
+                return
+            whole = self._fit(self._shown + grown, source)
+            await self._rotate(whole[: len(self._shown) + end])
         self._drop_empty_reopen()
         self._skip_leading_space()
         own = self._text[self._done :]
         if not own.strip() or (
-            self._prefix.endswith(_FENCE_OPEN)
+            self._prefix.endswith(FENCE_OPEN)
             and self._http is None
             and own.lstrip("\n").startswith("`")
             and "\n" not in own.lstrip("\n")
@@ -538,11 +587,11 @@ class _MSTeamsStream:
             shown = self._shown
         grown, _, _ = self._grow(source, final=False)
         after = (self._shown + grown)[len(shown) :]
-        fenced = _fence_open(shown)
+        fenced = fence_open(shown)
         if fenced and after.lstrip("\n").startswith("```"):
             # The block closes right after the cut, so its fence ends this message instead of an empty block
             shown, fenced = shown + after[: after.index("```") + 3], False
-        closing = shown + _FENCE_CLOSE if fenced else shown
+        closing = shown + FENCE_CLOSE if fenced else shown
         if self._http is not None:
             if not await self._finish(closing):
                 self._fallback = True
@@ -551,7 +600,7 @@ class _MSTeamsStream:
             # Nothing streamed yet, so this part goes as an ordinary message
             await self._send(closing)
         self._done += max(_source_length(source, shown) - len(self._prefix), 0)
-        self._prefix = _CONTINUED_PREFIX + _FENCE_OPEN if fenced else _CONTINUED_PREFIX
+        self._prefix = _CONTINUED_PREFIX + FENCE_OPEN if fenced else _CONTINUED_PREFIX
         self._new_message()
 
     def _new_message(self) -> None:
@@ -559,14 +608,18 @@ class _MSTeamsStream:
         self._http = self._guard = self._api = self._last_emit = None
         self._shown = ""
         self._lines = self._partial = 0
+        self._rotate_due = False
 
     async def _confirmed(self) -> bool:
         """Whether Teams confirmed the current message's first update, waiting for its outcome."""
         if self._guard is None:
             return False
         try:
-            # Up to four attempts, each within the request timeout and a 30-second Retry-After
-            timeout = (_MAX_RETRIES + 1) * (self._config.request_timeout + _MAX_RETRY_AFTER_SECONDS)
+            # Every attempt and the one reconnect, each paced a second apart within the request timeout, plus throttling
+            attempts = MAX_RETRIES + 2
+            timeout = (
+                attempts * (self._config.request_timeout + _STREAM_INTERVAL_SECONDS) + _STREAM_THROTTLE_BUDGET_SECONDS
+            )
             await asyncio.wait_for(self._guard.opened.wait(), timeout=timeout)
         except asyncio.TimeoutError:
             return False
@@ -576,35 +629,37 @@ class _MSTeamsStream:
         """Finish the current message showing `text`, which extends what it shows; True if Teams took it."""
         if self._http is None or self._guard is None or not await self._confirmed():
             return False
+        # A request Teams refuses ends the SDK's flush with newer text still queued, and only a new emit sends it
+        while not self._guard.idle.is_set():
+            await self._guard.idle.wait()
         entities = self._entities(text)
         if len(text) > len(self._shown):
             self._emit(text[len(self._shown) :], self._lines, self._partial, entities)
         elif self._http.count:
             # A refused update leaves the SDK's queue with no flush scheduled, and close waits 30 s for it to empty
             self._last_emit = MessageActivityInput(text="", text_format="extendedmarkdown", entities=entities)
-            with _teams_io():
+            with teams_io():
                 self._http.emit(self._last_emit)
         elif entities and self._last_emit is not None:
             # The SDK finishes the message with the last emitted activity's entities, so no request is added for them
             self._last_emit.entities = entities
         reason = ""
         try:
-            with _teams_io():
+            with teams_io():
                 await self._http.close()
         except Exception as e:
             # The guard's stop carries no detail of its own; the guard kept why Teams refused
-            reason = self._guard.error if isinstance(e, _StreamStopped) else _format_exception(e)
+            reason = self._guard.error if isinstance(e, _StreamStopped) else format_exception(e)
         if self._guard.finished and self._guard.confirmed == text:
             return True
         # Teams did not take the final request, so the message would stay unfinished; an edit finishes it in place
         # without sending text the user already sees again
         log_warning(
-            f"MSTeams: streamed reply could not be finished, editing it in place: {reason or self._guard.error or 'no reply'}",
-            exc_info=False,
+            f"MSTeams: streamed reply could not be finished, editing it in place: {reason or self._guard.error or 'no reply'}"
         )
         if await self._edit(text):
             return True
-        log_warning(f"MSTeams: streamed reply could not be edited either: {self._guard.error}", exc_info=False)
+        log_warning(f"MSTeams: streamed reply could not be edited either: {self._guard.error}")
         return False
 
     async def _edit(self, text: str) -> bool:
@@ -621,10 +676,9 @@ class _MSTeamsStream:
             entities=self._entities(text),
         )
         try:
-            with _teams_io():
+            with teams_io():
                 await self._api.conversations.update_activity(self._conversation_id, self._guard.stream_id, activity)
-        except (_StreamStopped, KeyError):
-            # KeyError: Teams took the edit but answered without an id, which the SDK reads
+        except _StreamStopped:
             pass
         return self._guard.finished and self._guard.confirmed == text
 
@@ -648,9 +702,14 @@ class _MSTeamsStream:
                     source = self._message_text()
                     grown, _, _ = self._grow(source, final=False)
                     whole = self._fit(self._shown + grown, source)
-                    await self._rotate(whole[: max(whole.rfind("\n") + 1, len(self._shown))] or whole)
+                    cut = whole.rfind("\n") + 1
+                    if cut <= len(self._shown) and self._shown[-1:].strip():
+                        # The word on screen may still be growing, so the message ends once it ends
+                        self._rotate_due = True
+                        return
+                    await self._rotate(whole[: max(cut, len(self._shown))] or whole)
             except Exception as e:
-                log_error(f"MSTeams: stream rotation failed: {_format_exception(e)}", exc_info=False)
+                log_error(f"MSTeams: stream rotation failed: {format_exception(e)}")
 
     def _cancel_timer(self) -> None:
         timer, self._timer = self._timer, None

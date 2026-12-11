@@ -53,7 +53,7 @@ searches returned no results; the Workflow still completed.
 **Description:** Asked for a comparison of response caching and request batching
 with `show_reasoning=True`.
 
-**Result:** A bold step title and the italic reasoning steps arrived first,
+**Result:** A `##` step heading and the italic reasoning steps arrived first,
 followed by the answer with a table and code blocks.
 
 ---

@@ -21,7 +21,7 @@ raises an `ImportError` that names the required version.
 
 Importing the Teams SDK loads the nearest `.env` file into the environment
 without overriding variables already set. Set `PYTHON_DOTENV_DISABLED=1` in the
-process environment to turn this off (python-dotenv 1.2 or newer).
+process environment to turn this off (needs python-dotenv 1.2 or newer).
 
 ## Files
 
@@ -214,14 +214,15 @@ user ID otherwise. The model also receives the sender's display name, Teams user
 ID (the `aadObjectId`, never the principal), and conversation ID, so it knows who
 is speaking.
 
-Teams delivers group chat and channel messages to the bot only when they
-@mention it, so the bot answers only those.
+Without the resource-specific permission to read all messages, Teams delivers
+group chat and channel messages to the bot only when they @mention it.
 
 In a channel thread or group chat everyone shares one session, which belongs to
 the person who wrote first. Until Agno supports shared sessions
 ([agno-agi/agno#10952](https://github.com/agno-agi/agno/issues/10952)), that
-person's runs see every earlier turn in the thread, while everyone else's runs
-see none, not even their own, as in Slack.
+person's runs see the thread's earlier turns, everyone's included, up to the
+entity's history settings, while everyone else's runs see none, not even their
+own, as in Slack.
 
 `/new` in a personal chat starts a fresh session with a suffixed key; the
 previous one is kept. An entity without a local session store answers "Starting
@@ -314,10 +315,12 @@ it off where that is not acceptable.
 
 Pasted images and uploaded files are downloaded and passed to the entity, up to
 `max_file_size` (default 1 GB) each. A file over the cap gets "That file is too
-large for me to read (limit: 1 GB)...", and any other unreadable file gets "I
-couldn't read that file...". If the message also had text, the entity still
-answers it, and its input starts with `[Skipped files: ...]`. Archives and HTML
-files are skipped. The model provider may impose a lower upload limit.
+large for me to read (limit: 1 GB)...", a ZIP or other archive gets "I can't
+read ZIP or other archive files. Please send the files inside instead.", and any
+other unreadable file gets "I couldn't read that file...". If the message also
+had text or a readable file, the entity still answers it, and its input starts
+with `[Skipped files: ...]`. HTML files are skipped. The model provider may
+impose a lower upload limit.
 
 Teams gives bots no file content in group chats and channels, so a file attached
 there gets "I can't read files attached in channels or group chats. Please

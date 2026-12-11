@@ -1,4 +1,5 @@
 import asyncio
+import time
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 import httpx
@@ -12,32 +13,40 @@ from agno.os.auth import (
     resolve_authorization_provider,
 )
 from agno.os.authz.provider import AuthorizationContext
-from agno.os.interfaces.msteams.helpers import TeamsChannelAccount, _format_exception, dev_bypass_enabled
+from agno.os.interfaces.msteams.helpers import TeamsChannelAccount, dev_bypass_enabled, format_exception
 from agno.run.authorization import RunAuthorization
-from agno.utils.log import log_warning
+from agno.utils.log import log_debug, log_warning
+
+_MISSING_CRYPTO_DETAIL = "`pyjwt[crypto]` not installed. Please install using `pip install 'agno[msteams]'`"
 
 try:
     import jwt
     from jwt import PyJWKClient
 except ImportError as e:
-    raise ImportError("`pyjwt[crypto]` not installed. Please install using `pip install 'agno[msteams]'`.") from e
+    raise ImportError(_MISSING_CRYPTO_DETAIL) from e
 
 _OPENID_METADATA_URL = "https://login.botframework.com/v1/.well-known/openidconfiguration"
 _EXPECTED_ISSUER = "https://api.botframework.com"
-_MISSING_CRYPTO_DETAIL = "`pyjwt[crypto]` not installed. Please install using `pip install 'agno[msteams]'`."
+# Microsoft allows 5 minutes of clock skew
+_JWT_LEEWAY_SECONDS = 300
 
 
 class _BotFrameworkJWKClient(PyJWKClient):
     def fetch_data(self) -> Any:
-        # get_signing_key holds PyJWT's lock and runs off the event loop.
-        if self.uri == _OPENID_METADATA_URL:
+        # Runs under PyJWT's lock, off the event loop; the metadata is reread with every key refresh
+        try:
             self.uri = _fetch_openid_metadata()["jwks_uri"]
-        data = super().fetch_data()
+            data = super().fetch_data()
+        except Exception:
+            # A failed refresh starts PyJWT's cooldown too, so tokens with unknown kids can't queue one fetch each
+            self._last_successful_fetch = time.monotonic()
+            raise
         self.endorsements = {key["kid"]: key.get("endorsements") for key in data.get("keys", []) if key.get("kid")}
         return data
 
 
-_jwk_client = _BotFrameworkJWKClient(_OPENID_METADATA_URL, timeout=10)
+# Signing keys change rarely; an unknown kid still refreshes them
+_jwk_client = _BotFrameworkJWKClient(_OPENID_METADATA_URL, lifespan=86400, timeout=10)
 
 
 def _fetch_openid_metadata() -> Dict[str, Any]:
@@ -47,7 +56,7 @@ def _fetch_openid_metadata() -> Dict[str, Any]:
         return resp.json()
 
 
-def _matches_teams_tenant(activity: dict, tenant_id: str) -> bool:
+def matches_teams_tenant(activity: Dict[str, Any], tenant_id: str) -> bool:
     channel_data = activity.get("channelData")
     tenant = channel_data.get("tenant") if isinstance(channel_data, dict) else None
     activity_tenant = tenant.get("id") if isinstance(tenant, dict) else None
@@ -55,7 +64,7 @@ def _matches_teams_tenant(activity: dict, tenant_id: str) -> bool:
         activity.get("channelId") == "msteams"
         and isinstance(activity_tenant, str)
         and bool(activity_tenant.strip())
-        and activity_tenant.strip().casefold() == tenant_id.strip().casefold()
+        and activity_tenant.strip().casefold() == tenant_id.casefold()
     )
 
 
@@ -66,10 +75,7 @@ class _VerifiedToken(NamedTuple):
 
 
 async def verify_bot_framework_token(auth_header: Optional[str], app_id: str) -> Optional[_VerifiedToken]:
-    """Check what a token proves on its own, before the request body is read; None for an invalid token.
-
-    The serviceUrl and channel checks need the activity, so `token_matches_activity` runs them once it is parsed.
-    """
+    """Check a token before the request body is read; None if invalid. `token_matches_activity` checks the rest."""
     if not app_id:
         if dev_bypass_enabled():
             return _VerifiedToken({}, None)
@@ -84,20 +90,19 @@ async def verify_bot_framework_token(auth_header: Optional[str], app_id: str) ->
         kid = jwt.get_unverified_header(token).get("kid")
         if not kid:
             return None
-        client = _jwk_client
-        signing_key = await asyncio.to_thread(client.get_signing_key, kid)
+        signing_key = await asyncio.to_thread(_jwk_client.get_signing_key, kid)
         claims = jwt.decode(
             token,
             key=signing_key.key,
             algorithms=["RS256"],
             audience=app_id,
             issuer=_EXPECTED_ISSUER,
-            leeway=300,
+            leeway=_JWT_LEEWAY_SECONDS,
             options={"require": ["exp", "iss", "aud", "serviceurl"]},
         )
-        return _VerifiedToken(claims, client.endorsements.get(kid))
+        return _VerifiedToken(claims, _jwk_client.endorsements.get(kid))
     except Exception as e:
-        log_warning(f"MSTeams: Bot Framework JWT validation failed: {_format_exception(e)}", exc_info=False)
+        log_debug(f"MSTeams: Bot Framework JWT validation failed: {format_exception(e)}")
         return None
 
 
@@ -160,7 +165,7 @@ async def resolve_principal_authorization(
         try:
             disabled = await user_store.ais_disabled(principal_id)
         except Exception as e:
-            log_warning(f"MSTeams: user directory check failed: {_format_exception(e)}", exc_info=False)
+            log_warning(f"MSTeams: user directory check failed: {format_exception(e)}")
             if getattr(state, "user_directory_fail_closed", False):
                 raise UserDirectoryUnavailableError from e
         else:
@@ -207,7 +212,5 @@ async def get_or_provision_sender(
                 else:
                     await asyncio.to_thread(role_store.assign, principal, role, actor="system:jit")
             except Exception as e:
-                log_warning(
-                    f"MSTeams: could not grant the default role to a sender: {_format_exception(e)}", exc_info=False
-                )
+                log_warning(f"MSTeams: could not grant the default role to a sender: {format_exception(e)}")
     return user

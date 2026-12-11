@@ -73,8 +73,11 @@ def jwks(signing_key, monkeypatch):
 
     # Stub the network fetch, not token decoding or the subclass's endorsement capture.
     def fetch_data(client):
+        data = {"keys": [key]}
+        # PyJWT < 2.15 fills the cache inside fetch_data
+        client.jwk_set_cache.put(data)
         client._last_successful_fetch = time.monotonic()
-        return {"keys": [key]}
+        return data
 
     with patch("jwt.PyJWKClient.fetch_data", autospec=True, side_effect=fetch_data) as fetch:
         yield key, fetch
@@ -260,7 +263,7 @@ def test_the_token_is_checked_before_the_body_is_read(signing_key, claims, jwks,
 def test_webhook_requires_teams_and_configured_tenant(signing_key, claims, jwks, channel, channel_data):
     with patch.object(BackgroundTasks, "add_task") as schedule:
         activity = {
-            "type": "conversationUpdate",
+            "type": "message",
             "id": "same",
             "conversation": {"id": "chat"},
             "serviceUrl": SERVICE_URL,

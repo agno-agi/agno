@@ -29,6 +29,7 @@ from agno.os.interfaces.msteams.helpers import (
     MSTeamsConfig,
     _get_bot_token,
     download_attachments_async,
+    format_exception,
     send_teams_message_async,
     typing_indicator_async,
 )
@@ -157,15 +158,15 @@ def debug_logs(caplog: pytest.LogCaptureFixture) -> Iterator[None]:
 
 
 @pytest.mark.asyncio
-async def test_a_token_response_without_a_token_fails_the_post_with_a_fixed_reason(caplog):
+async def test_a_token_response_without_a_token_fails_the_post_with_a_fixed_reason():
     async def fake_post(self, url, data=None):
         return httpx.Response(200, request=httpx.Request("POST", url), json={"error": "unauthorized_client"})
 
     with patch("httpx.AsyncClient.post", new=fake_post), teams_http(real_token=True) as http:
-        with pytest.raises(RuntimeError):
+        with pytest.raises(RuntimeError) as exc:
             await send_teams_message_async("https://svc", "conv", "hello", _make_config())
     assert http.requests == []
-    assert "MSTeams: activity post failed: Bot Framework token response missing access_token" in caplog.text
+    assert format_exception(exc.value) == "Bot Framework token response missing access_token"
 
 
 @pytest.mark.asyncio
@@ -231,9 +232,9 @@ def test_log_filters_are_installed_by_the_first_teams_call_not_by_the_import():
     script = (
         "import logging\n"
         "import agno.os.interfaces.msteams\n"
-        "from agno.os.interfaces.msteams.helpers import _teams_io\n"
+        "from agno.os.interfaces.msteams.helpers import teams_io\n"
         "print(len(logging.getLogger('httpx2').filters))\n"
-        "with _teams_io():\n"
+        "with teams_io():\n"
         "    pass\n"
         "print(len(logging.getLogger('httpx2').filters))\n"
     )
@@ -255,12 +256,12 @@ def test_interface_import_hides_only_the_sdk_import_time_preview_warning():
 
 
 def test_activity_deduplication_expires_without_refreshing_and_is_bounded():
-    tracker = state._ActivityDeduplicator()
+    tracker = state.ActivityDeduplicator()
     with patch("agno.os.interfaces.msteams.state.time.monotonic", side_effect=[0, 599, 601]):
         assert tracker.is_duplicate("chat", "activity") is False
         assert tracker.is_duplicate("chat", "activity") is True
         assert tracker.is_duplicate("chat", "activity") is False
-    tracker = state._ActivityDeduplicator()
+    tracker = state.ActivityDeduplicator()
     with patch("agno.os.interfaces.msteams.state.time.monotonic", return_value=0):
         for i in range(4097):
             assert tracker.is_duplicate("chat", str(i)) is False
@@ -386,7 +387,7 @@ async def test_long_reply_parts_are_sent_in_order_with_reply_metadata(bot):
     activities = http.bodies
     assert [activity["text"] for activity in activities] == ["a" * 40000, "b" * 40000, "c" * 20001]
     assert all(
-        (activity["type"], activity["textFormat"], activity["replyToId"]) == ("message", "markdown", "incoming")
+        (activity["type"], activity["textFormat"], activity["replyToId"]) == ("message", "extendedmarkdown", "incoming")
         for activity in activities
     )
     # Without the bot's identity the post carries no `from` at all
@@ -396,6 +397,39 @@ async def test_long_reply_parts_are_sent_in_order_with_reply_metadata(bot):
             "https://svc", "conv-1", _make_config(), reply_to_activity_id="incoming", bot_identity=bot
         )
     assert http.bodies == [{"type": "typing", "replyToId": "incoming", **({"from": bot} if bot else {})}]
+
+
+_PROSE = "".join(f"prose line {i} with some words\n" for i in range(3000))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "head,reopened",
+    [
+        ("```\n", True),
+        ("```inline``` starts this line\n", False),
+        ("~~~md\n```python\nprint(1)\n~~~\n", False),
+    ],
+    ids=["open-block", "inline-code", "tilde-block-showing-backticks"],
+)
+async def test_only_a_code_block_open_at_the_cut_closes_and_reopens(head, reopened):
+    with teams_http() as http:
+        await send_teams_message_async("https://svc", "conv", head + _PROSE, _make_config())
+    parts = [body["text"] for body in http.bodies]
+    assert len(parts) > 1
+    assert parts[0].endswith("\n```") is reopened
+    assert parts[1].startswith("```\n") is reopened
+
+
+@pytest.mark.asyncio
+async def test_a_code_block_that_closes_at_the_cut_is_not_reopened_empty():
+    block = "```\n" + "z" * 86 + "\n" + ("z" * 99 + "\n") * 399 + "```\n"
+    text = block + "Prose between the blocks.\n\n```\n" + "".join(f"y{i:05d}\n" for i in range(8000)) + "```\n"
+    with teams_http() as http:
+        await send_teams_message_async("https://svc", "conv", text, _make_config())
+    parts = [body["text"] for body in http.bodies]
+    assert parts[0].endswith("z\n```\n")
+    assert parts[1].startswith("Prose between the blocks.")
 
 
 def _make_config(**overrides) -> MSTeamsConfig:
@@ -478,7 +512,7 @@ async def test_bypass_posts_without_auth_or_token_fetch(caplog):
     http.token.assert_not_called()
     assert len(http.requests) == 2
     assert all("Authorization" not in request.headers for request in http.requests)
-    assert caplog.text.count("Bot Framework JWT check disabled") == 1
+    assert caplog.text.count("bypassing Bot Framework JWT validation") == 1
 
 
 @pytest.mark.asyncio
@@ -516,10 +550,10 @@ async def test_get_bot_token_is_cached_until_it_expires(cached, expires_in, expe
     [
         # Two trailing spaces, not a bare newline: markdown welds single-newline lines into one paragraph
         ("line1\nline2", "_line1_  \n_line2_"),
-        *[(f"{'#' * level} Choose the default database", "**Choose the default database**") for level in range(1, 7)],
+        *[(f"{'#' * level} Choose the default database",) * 2 for level in range(1, 7)],
         (
             "## Choose the default database\nUse SQLite\nKeep # in text",
-            "**Choose the default database**  \n_Use SQLite_  \n_Keep # in text_",
+            "## Choose the default database\n_Use SQLite_  \n_Keep # in text_",
         ),
         ("#hashtag\n####### Not a heading\n\nDone", "_#hashtag_  \n_####### Not a heading_\n\n_Done_"),
         (
@@ -540,7 +574,7 @@ async def test_get_bot_token_is_cached_until_it_expires(cached, expires_in, expe
     ],
 )
 @pytest.mark.asyncio
-async def test_send_message_italics_formats_headings(message, expected):
+async def test_send_message_italics_keeps_headings(message, expected):
     with teams_http() as mock_post:
         await send_teams_message_async("https://svc", "conv", message, _make_config(), italics=True)
     assert len(mock_post.requests) == 1
@@ -559,11 +593,7 @@ async def test_teams_headings_and_structured_markdown(reasoning):
         "Summary## Title\r\nA field like __init__ or _private_value\r\n\r\n"
         "`code\r\n## still code`\r\n\r\nnext\r\nline"
     )
-    expected = (
-        original.replace("##\tTitle ###", "**Title**")
-        .replace("### Quote #", "**Quote**")
-        .replace("#### **Existing** ##", "**Existing**")
-    )
+    expected = original
     if reasoning:
         expected = expected.replace(
             "Summary## Title\r\nA field like __init__ or _private_value",
@@ -588,23 +618,21 @@ async def test_teams_headings_and_structured_markdown(reasoning):
     )
     with teams_http() as post:
         await send_teams_message_async("https://svc", "conv", markdown, _make_config())
-    assert [body["text"] for body in post.bodies] == [
-        markdown.replace("# Results #", "**Results**  ").replace("first\nsecond", "first  \nsecond")
-    ]
+    assert [body["text"] for body in post.bodies] == [markdown.replace("first\nsecond", "first  \nsecond")]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "reasoning,text,expected",
     [
-        (False, "beta\n## Next\ngamma", "beta  \n**Next**  \ngamma"),
-        (False, "# Title\n## Next\ngamma", "**Title**  \n**Next**  \ngamma"),
-        (True, "beta\n## Next\ngamma", "_beta_  \n**Next**  \n_gamma_"),
+        (False, "beta\n## Next\ngamma", "beta\n## Next\ngamma"),
+        (False, "# Title\n## Next\ngamma", "# Title\n## Next\ngamma"),
+        (True, "beta\n## Next\ngamma", "_beta_\n## Next\n_gamma_"),
     ],
     ids=["paragraph", "heading", "reasoning"],
 )
-async def test_a_line_above_a_bolded_heading_keeps_its_own_line(reasoning, text, expected):
-    # A heading sent as bold text no longer starts its own block, so the line above needs a hard break
+async def test_a_heading_below_a_line_is_sent_as_written(reasoning, text, expected):
+    # A heading starts its own block, so the line above it needs no hard break
     with teams_http() as http:
         await send_teams_message_async("https://svc", "conv", text, _make_config(), italics=reasoning)
     assert [body["text"] for body in http.bodies] == [expected]
@@ -847,7 +875,7 @@ async def test_pasted_image_gets_a_concrete_mime_or_is_skipped(declared, content
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["json", "unsafe-code", "text", "transport", "unauthorized"])
-async def test_connector_errors_surface_and_log_safe_diagnostics(failure, caplog):
+async def test_connector_errors_surface_with_safe_diagnostics(failure):
     secret_url = "https://example.com/doc?tempauth=SECRET123"
     user_id = "user@example.com"
 
@@ -861,22 +889,22 @@ async def test_connector_errors_surface_and_log_safe_diagnostics(failure, caplog
 
     with teams_http(handle) as http:
         http.token.return_value = "TOKEN123"
-        with pytest.raises(httpx2.HTTPError):
+        with pytest.raises(httpx2.HTTPError) as exc:
             await send_teams_message_async(f"https://svc/{user_id}", "c", secret_url, _make_config())
     assert len(http.requests) == 1
-    assert "POST" in caplog.text and "host=svc" not in caplog.text
-    assert user_id not in caplog.text
-    assert "tempauth" not in caplog.text
-    assert all(not record.exc_info for record in caplog.records)
-    assert secret_url not in caplog.text
-    assert "SECRET123" not in caplog.text
-    assert "TOKEN123" not in caplog.text
+    text = format_exception(exc.value)
+    assert "POST" in text and "host=svc" not in text
+    assert user_id not in text
+    assert "tempauth" not in text
+    assert secret_url not in text
+    assert "SECRET123" not in text
+    assert "TOKEN123" not in text
     if failure == "transport":
-        assert "ReadError" in caplog.text
+        assert "ReadError" in text
     else:
         # Teams' own error code says why, when it is a plain code and not free text
         code = "BadArgument" if failure == "json" else "unknown"
-        assert f"status={401 if failure == 'unauthorized' else 403}, code={code}" in caplog.text
+        assert f"status={401 if failure == 'unauthorized' else 403}, code={code}" in text
 
 
 @pytest.mark.asyncio
@@ -1039,7 +1067,7 @@ def test_member_cache_expires_and_evicts_oldest():
     from microsoft_teams.api.models import TeamsChannelAccount
 
     member = TeamsChannelAccount.model_validate(ROSTER)
-    cache = state._MemberCache()
+    cache = state.MemberCache()
     key = ("https://svc", "conv", "29:sender")
     with patch("agno.os.interfaces.msteams.state.time.monotonic", side_effect=[0, 599, 600]):
         cache.set(key, member)

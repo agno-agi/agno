@@ -11,12 +11,10 @@ from agno.workflow import RemoteWorkflow, Workflow
 
 
 class MSTeams(BaseInterface):
-    """Microsoft Teams interface with conversation-scoped sessions."""
-
     type = "msteams"
 
-    # JWT validation happens inside the webhook — the base AgentOS auth
-    # layer must NOT re-validate the request.
+    # Verifies the Bot Framework JWT in its router, so it is excluded from the
+    # central auth layer.
     authenticates_own_requests = True
 
     agent: Optional[Union[Agent, RemoteAgent]]
@@ -35,10 +33,29 @@ class MSTeams(BaseInterface):
         app_password: Optional[str] = None,
         tenant_id: Optional[str] = None,
         request_timeout: int = 30,
-        max_file_size: int = 1_073_741_824,
+        max_file_size: int = 1_073_741_824,  # 1GB
         authorize_senders: bool = True,
         resolve_user_identity: bool = False,
     ):
+        """
+        Initialize the Microsoft Teams interface.
+
+        Args:
+            agent: The agent to expose via Microsoft Teams
+            team: The team to expose via Microsoft Teams
+            workflow: The workflow to expose via Microsoft Teams
+            prefix: Custom prefix for the router (e.g., "/msteams/v1", defaults to "/msteams")
+            tags: Custom tags for the router (defaults to ["Microsoft Teams"])
+            show_reasoning: Send the run's reasoning before the final reply
+            streaming: Stream the reply as it is generated
+            app_id: The bot's app ID (defaults to MICROSOFT_APP_ID)
+            app_password: The bot's client secret (defaults to MICROSOFT_APP_PASSWORD)
+            tenant_id: The bot's Entra tenant ID (defaults to MICROSOFT_APP_TENANT_ID)
+            request_timeout: Seconds to wait for each request to Teams
+            max_file_size: Largest attached file downloaded, in bytes
+            authorize_senders: Run each message as its sender's own user, checked against the user directory and roles
+            resolve_user_identity: Use the sender's Microsoft sign-in name (UPN) as the run's user_id
+        """
         self.agent = agent
         self.team = team
         self.workflow = workflow

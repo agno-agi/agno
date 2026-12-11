@@ -20,9 +20,9 @@ from microsoft_teams.api.activities import MessageActivityInput
 from microsoft_teams.api.models import ConversationAccount, ConversationReference
 from microsoft_teams.apps import HttpStream
 
-from agno.os.interfaces.msteams.formatting import _split_message
-from agno.os.interfaces.msteams.helpers import MSTeamsConfig, _sdk_client
-from agno.os.interfaces.msteams.stream import _MSTeamsStream, _StreamGuard
+from agno.os.interfaces.msteams.formatting import split_message
+from agno.os.interfaces.msteams.helpers import MSTeamsConfig, maybe_delivered, sdk_client
+from agno.os.interfaces.msteams.stream import MSTeamsStream, _StreamGuard
 
 from .test_msteams_helpers import TeamsHttp, real_sleep, sent, streaming
 
@@ -58,8 +58,8 @@ def config() -> MSTeamsConfig:
     return MSTeamsConfig(app_id="app-id", app_password="secret", tenant_id="tenant-123")
 
 
-def make_stream() -> _MSTeamsStream:
-    return _MSTeamsStream("https://svc", "conv-1", config(), reply_to_activity_id="act-1", bot_identity=_BOT)
+def make_stream() -> MSTeamsStream:
+    return MSTeamsStream("https://svc", "conv-1", config(), reply_to_activity_id="act-1", bot_identity=_BOT)
 
 
 def paced(http: TeamsHttp) -> bool:
@@ -75,7 +75,7 @@ def paced(http: TeamsHttp) -> bool:
 
 
 def guarded_stream(guard: _StreamGuard) -> HttpStream:
-    client = _sdk_client(config())
+    client = sdk_client(config())
     client.use(guard)
     ref = ConversationReference(
         bot=Account(**_BOT),
@@ -406,7 +406,7 @@ async def test_teams_ten_minute_limit_edits_the_message_and_the_reply_continues_
 async def test_a_reply_past_one_message_continues_and_reopens_its_code_block():
     with (
         streaming() as (clock, http),
-        patch("agno.os.interfaces.msteams.stream._split_message", partial(_split_message, limit_bytes=80)),
+        patch("agno.os.interfaces.msteams.stream.split_message", partial(split_message, limit_bytes=80)),
     ):
         stream = make_stream()
         await stream.append("```\nline one\n")
@@ -424,7 +424,7 @@ async def test_a_reply_past_one_message_continues_and_reopens_its_code_block():
 async def test_a_line_longer_than_a_message_after_a_cut_is_split_at_the_size_limit():
     with (
         streaming() as (clock, http),
-        patch("agno.os.interfaces.msteams.stream._split_message", partial(_split_message, limit_bytes=80)),
+        patch("agno.os.interfaces.msteams.stream.split_message", partial(split_message, limit_bytes=80)),
     ):
         stream = make_stream()
         await stream.append("Intro line\n")
@@ -577,7 +577,7 @@ async def test_overflow_sent_at_the_end_is_marked_continued_and_keeps_its_code_b
     with (
         streaming() as (_, http),
         # 40 characters a message, room for a reopened code block's mark and a line
-        patch("agno.os.interfaces.msteams.stream._split_message", partial(_split_message, limit_bytes=80)),
+        patch("agno.os.interfaces.msteams.stream.split_message", partial(split_message, limit_bytes=80)),
     ):
         stream = make_stream()
         if streamed:
@@ -592,6 +592,46 @@ async def test_overflow_sent_at_the_end_is_marked_continued_and_keeps_its_code_b
         assert len(messages) == len(sent(http)) and not messages[0].startswith("_(continued)_")
     for message in messages:
         assert sum(line.startswith("```") for line in message.split("\n")) % 2 == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streamed", [True, False], ids=["after-streamed-text", "nothing-streamed"])
+async def test_a_refused_continuation_may_be_reported_lost_only_when_no_part_arrived(streamed):
+    reply = "Intro\nFirst paragraph here.\nSecond paragraph here.\nThird paragraph here.\n"
+
+    def refuse_messages(request):
+        # Stream updates are taken; every ordinary message is refused
+        return httpx2.Response(201, json={"id": "sent"}) if b'"streaminfo"' in request.content else httpx2.Response(400)
+
+    with (
+        streaming(*[refuse_messages] * 10),
+        # 40 characters a message, so the reply continues in a second one
+        patch("agno.os.interfaces.msteams.stream.split_message", partial(split_message, limit_bytes=80)),
+    ):
+        stream = make_stream()
+        if streamed:
+            await stream.append("Intro\n")
+        with pytest.raises(Exception) as error:
+            await stream.stop(reply)
+        await stream.aclose()
+    assert maybe_delivered(error.value) is streamed
+
+
+@pytest.mark.asyncio
+async def test_a_streamed_reply_keeps_the_applications_httpx2_log_level():
+    logger = logging.getLogger("httpx2")
+    level = logger.level
+    logger.setLevel(logging.WARNING)
+    try:
+        with streaming():
+            stream = make_stream()
+            await stream.append("Hello")
+            assert logger.level == logging.WARNING
+            await stream.stop("Hello")
+            await stream.aclose()
+        assert logger.level == logging.WARNING
+    finally:
+        logger.setLevel(level)
 
 
 @pytest.mark.asyncio
@@ -649,8 +689,8 @@ _HARSH_ENTITY = {
 }
 
 
-def tagging_stream() -> _MSTeamsStream:
-    return _MSTeamsStream(
+def tagging_stream() -> MSTeamsStream:
+    return MSTeamsStream(
         "https://svc", "conv-1", config(), reply_to_activity_id="act-1", bot_identity=_BOT, mention_ids=_HARSH
     )
 
@@ -690,7 +730,7 @@ async def test_a_tag_is_never_cut_between_two_messages():
     with (
         streaming() as (clock, http),
         # 40 characters a message: the cut would land inside the tag that starts at character 29
-        patch("agno.os.interfaces.msteams.stream._split_message", partial(_split_message, limit_bytes=80)),
+        patch("agno.os.interfaces.msteams.stream.split_message", partial(split_message, limit_bytes=80)),
     ):
         stream = tagging_stream()
         await stream.append("Twenty-eight characters here @Harsh Sinha and more words after the tag")
@@ -719,7 +759,7 @@ async def test_close_releases_the_reply_connections_without_a_stop():
 async def test_streaming_keeps_ids_text_and_urls_out_of_logs(caplog):
     caplog.set_level(logging.DEBUG)
     with streaming(201, _EXPIRED, 500, 500) as (clock, http):
-        stream = _MSTeamsStream(
+        stream = MSTeamsStream(
             "https://SENTINEL-HOST.example",
             "19:SENTINEL-CONV",
             config(),
