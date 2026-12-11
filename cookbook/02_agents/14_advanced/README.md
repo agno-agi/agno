@@ -20,6 +20,7 @@ Advanced examples covering caching, compression, concurrency, events, retries, d
 - `reasoning_agent_events.py` - Events during reasoning steps.
 - `retries.py` - Retry configuration with exponential backoff.
 - `steer_run.py` - Send a message to an agent while it is working.
+- `steer_run_now.py` - Stop what an agent is doing and give it a new message.
 - `tool_call_compression.py` - Compress tool call results in context.
 
 ## Prerequisites

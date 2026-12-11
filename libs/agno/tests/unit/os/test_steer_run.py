@@ -154,6 +154,19 @@ def test_steer_is_accepted_and_held_for_the_run(app: _App, manager, executing, c
     assert [(s.id, s.content) for s in _pending(manager)] == [(body["steer_id"], STEER)]
 
 
+@pytest.mark.parametrize("component", ["agents/agent-1", "teams/team-1"])
+@pytest.mark.parametrize("sent, held", [(None, False), ("false", False), ("true", True)])
+def test_steer_carries_whether_it_interrupts(
+    app: _App, manager, executing, component: str, sent: Optional[str], held: bool
+):
+    data = {"input": STEER} if sent is None else {"input": STEER, "interrupt": sent}
+
+    response = app.client.post(f"/{component}/runs/{RUN_ID}/steer", data=data)
+
+    assert response.status_code == 202
+    assert [steer.interrupt for steer in _pending(manager)] == [held]
+
+
 def test_a_steer_held_in_this_process_needs_a_run_that_executes_in_it(app: _App, manager, executing_elsewhere):
     # The in-memory steering manager is read by this process only: the run would never take the steer in.
     response = app.steer("agents/agent-1", RUN_ID)

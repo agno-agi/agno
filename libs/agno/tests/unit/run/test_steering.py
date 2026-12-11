@@ -216,7 +216,11 @@ class _AsyncDb(_Db):
 
 
 def _stored_run(*message_ids: str) -> SimpleNamespace:
-    return SimpleNamespace(run_id=RUN_ID, messages=[Message(role="user", content="x", id=i) for i in message_ids])
+    """A stored run that finished a tool batch and then holds these messages."""
+    messages = [Message(role="tool", content="done", id="t")]
+    return SimpleNamespace(
+        run_id=RUN_ID, messages=messages + [Message(role="user", content="x", id=i) for i in message_ids]
+    )
 
 
 def test_only_the_steers_the_stored_run_holds_are_confirmed():
@@ -226,7 +230,7 @@ def test_only_the_steers_the_stored_run_holds_are_confirmed():
 
 
 def test_a_run_stored_as_a_dict_is_read_too():
-    db = _Db(run={"run_id": RUN_ID, "messages": [{"id": "s1", "role": "user"}]})
+    db = _Db(run={"run_id": RUN_ID, "messages": [{"id": "t", "role": "tool"}, {"id": "s1", "role": "user"}]})
 
     assert stored_steers(db, RUN_ID, "session", ["s1", "s2"]) == ["s1"]
 
@@ -234,7 +238,10 @@ def test_a_run_stored_as_a_dict_is_read_too():
 @pytest.mark.parametrize("run_error", [None, NotImplementedError()])
 def test_a_run_kept_inside_its_session_row_is_found(run_error):
     session = {
-        "runs": [{"run_id": "another", "messages": [{"id": "s2"}]}, {"run_id": RUN_ID, "messages": [{"id": "s1"}]}]
+        "runs": [
+            {"run_id": "another", "messages": [{"id": "s2"}]},
+            {"run_id": RUN_ID, "messages": [{"role": "tool"}, {"id": "s1"}]},
+        ]
     }
     db = _Db(run=None, session=session, run_error=run_error)
 
@@ -266,7 +273,7 @@ def test_nothing_to_confirm_reads_nothing():
 @pytest.mark.asyncio
 async def test_async_confirmation_reads_a_sync_or_an_async_database(db_type):
     assert await astored_steers(db_type(run=_stored_run("s1")), RUN_ID, "session", ["s1", "s2"]) == ["s1"]
-    in_session = db_type(run=None, session={"runs": [{"run_id": RUN_ID, "messages": [{"id": "s2"}]}]})
+    in_session = db_type(run=None, session={"runs": [{"run_id": RUN_ID, "messages": [{"role": "tool"}, {"id": "s2"}]}]})
     assert await astored_steers(in_session, RUN_ID, "session", ["s1", "s2"]) == ["s2"]
     assert await astored_steers(db_type(run_error=ConnectionError("down")), RUN_ID, "session", ["s1"]) == []
 

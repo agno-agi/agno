@@ -859,19 +859,23 @@ class Team:
         return await _run.acancel_run(run_id=run_id)
 
     @staticmethod
-    def steer_run(run_id: str, input: str) -> RunSteer:
+    def steer_run(run_id: str, input: str, interrupt: bool = False) -> RunSteer:
         """Send a message to a team run while it executes.
 
         The leader takes it in after its current tool batch, as a user message its next
         model call sees. A member that is working is not interrupted. A run that makes
         no further tool call never takes it in.
+
+        With ``interrupt=True`` an async run does not wait for the batch: the leader stops
+        the model call or the tool calls it is in, a member that is working included, is
+        told which calls were interrupted, and takes the message in at once.
         """
-        return _run.steer_run(run_id, input)
+        return _run.steer_run(run_id, input, interrupt=interrupt)
 
     @staticmethod
-    async def asteer_run(run_id: str, input: str) -> RunSteer:
+    async def asteer_run(run_id: str, input: str, interrupt: bool = False) -> RunSteer:
         """Send a message to a team run while it executes (async version)."""
-        return await _run.asteer_run(run_id, input)
+        return await _run.asteer_run(run_id, input, interrupt=interrupt)
 
     def fork_session(
         self,

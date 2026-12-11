@@ -155,6 +155,7 @@ async def asteer_component_run(
     run_id: str,
     session_id: Optional[str],
     input: str,
+    interrupt: bool = False,
     is_factory: bool = False,
 ) -> JSONResponse:
     """Check the caller may act on the run, then hold the steer for it.
@@ -248,7 +249,7 @@ async def asteer_component_run(
         )
 
     try:
-        steer = await asteer_run(run_id, input)
+        steer = await asteer_run(run_id, input, interrupt=interrupt)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:

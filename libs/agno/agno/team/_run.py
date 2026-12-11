@@ -73,6 +73,7 @@ from agno.run.cancel import (
     cleanup_run,
     _execution_id_of,
     get_member_run_ids,
+    keep_stopped_run,
     raise_if_cancelled,
     register_member_run,
     register_run,
@@ -84,7 +85,15 @@ from agno.run.cancellation_management.base import RunOwner
 from agno.run.concurrency import SSE_KEEPALIVE_INTERVAL_SECONDS, background_run_slot
 from agno.run.messages import RunMessages
 from agno.run.status_persist import apersist_run_transition
-from agno.run.steer import aack_steers, ack_steers, astored_steers, atake_steers, stored_steers, take_steers
+from agno.run.steer import (
+    RunInterrupt,
+    aack_steers,
+    ack_steers,
+    astored_steers,
+    atake_steers,
+    stored_steers,
+    take_steers,
+)
 from agno.run.steer import asteer_run as asteer_run_global
 from agno.run.steer import steer_run as steer_run_global
 from agno.run.steering_management.base import RunSteer
@@ -2346,6 +2355,7 @@ async def _arun_tasks(
                 after_tool_results=abuild_team_after_tool_results_callback(
                     team, run_response, team_session, run_messages, run_context
                 ),
+                interrupt=RunInterrupt(run_response.run_id, run_messages.messages),
             )  # type: ignore
 
             await araise_if_cancelled(run_response.run_id)  # type: ignore
@@ -2506,6 +2516,7 @@ async def _arun_tasks(
                 )
         # Re-raise on disconnect to propagate it; return the partial on Ctrl-C
         if isinstance(cancel_exc, asyncio.CancelledError):
+            keep_stopped_run(cancel_exc, run_response)
             raise
         return run_response
 
@@ -3063,6 +3074,7 @@ async def _arun_tasks_stream(
                 )
         # Re-raise on disconnect (client gone); yield the terminal events on Ctrl-C
         if isinstance(cancel_exc, (asyncio.CancelledError, GeneratorExit)):
+            keep_stopped_run(cancel_exc, run_response)
             raise
         yield cancelled_event  # type: ignore
         yield completed_event  # type: ignore
@@ -3318,6 +3330,7 @@ async def _arun(
                     after_tool_results=abuild_team_after_tool_results_callback(
                         team, run_response, team_session, run_messages, run_context
                     ),
+                    interrupt=RunInterrupt(run_response.run_id, run_messages.messages),
                 )  # type: ignore
 
                 # Check for cancellation after model call
@@ -3459,6 +3472,7 @@ async def _arun(
                         )
                 # Re-raise on disconnect to propagate it; return the partial on Ctrl-C
                 if isinstance(cancel_exc, asyncio.CancelledError):
+                    keep_stopped_run(cancel_exc, run_response)
                     raise
                 return run_response
 
@@ -4147,6 +4161,7 @@ async def _arun_stream(
                         )
                 # Re-raise on disconnect (client gone); yield the terminal events on Ctrl-C
                 if isinstance(cancel_exc, (asyncio.CancelledError, GeneratorExit)):
+                    keep_stopped_run(cancel_exc, run_response)
                     raise
                 yield cancelled_event  # type: ignore
                 yield completed_event  # type: ignore
@@ -7133,6 +7148,7 @@ async def _ahandle_model_response_for_continue(
         after_tool_results=abuild_team_after_tool_results_callback(
             team, run_response, team_session, run_messages, run_context
         ),
+        interrupt=RunInterrupt(run_response.run_id, run_messages.messages),
     )
 
     await araise_if_cancelled(run_response.run_id)  # type: ignore
@@ -10202,6 +10218,7 @@ async def _acontinue_run(
                         )
                 # Re-raise on disconnect to propagate it; return the partial on Ctrl-C
                 if isinstance(cancel_exc, asyncio.CancelledError):
+                    keep_stopped_run(cancel_exc, run_response)
                     raise
                 return run_response
 
@@ -10970,6 +10987,7 @@ async def _acontinue_run_stream(
                         )
                 # Re-raise on disconnect (client gone); yield the terminal events on Ctrl-C
                 if isinstance(cancel_exc, (asyncio.CancelledError, GeneratorExit)):
+                    keep_stopped_run(cancel_exc, run_response)
                     raise
                 yield cancelled_event  # type: ignore
                 yield completed_event  # type: ignore

@@ -1,7 +1,8 @@
+import asyncio
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from time import time
-from typing import Iterable, List
+from typing import Collection, Iterable, List
 from uuid import uuid4
 
 
@@ -10,12 +11,14 @@ class RunSteer:
     """A message sent to a run while it executes.
 
     The run takes it in at its next tool-batch boundary, as a user message whose
-    ``id`` is the steer's ``id``.
+    ``id`` is the steer's ``id``. With ``interrupt`` the run does not wait for that
+    boundary: it stops the model call or the tool batch it is in and takes the steer in.
     """
 
     content: str
     id: str = field(default_factory=lambda: str(uuid4()))
     created_at: float = field(default_factory=time)
+    interrupt: bool = False
 
 
 class BaseRunSteeringManager(ABC):
@@ -28,6 +31,8 @@ class BaseRunSteeringManager(ABC):
 
     # Whether a steer held here can be read by a run executing in another process.
     reaches_other_processes: bool = True
+    # How often await_interrupt() looks for an interrupting steer, in a manager that cannot be notified.
+    interrupt_poll_seconds: float = 0.5
 
     @abstractmethod
     def add_steer(self, run_id: str, steer: RunSteer) -> None:
@@ -58,3 +63,17 @@ class BaseRunSteeringManager(ABC):
     async def aack_steers(self, run_id: str, steer_ids: Iterable[str]) -> None:
         """Drop the steers a run has stored (async version)."""
         pass
+
+    async def await_interrupt(self, run_id: str, seen: Collection[str] = ()) -> List[str]:
+        """Wait until a run has pending steers that ask it to stop now, and return their ids.
+
+        ``seen`` holds the ids the run already acted on. This default looks every
+        ``interrupt_poll_seconds``; a manager that is told when a steer arrives overrides it.
+        """
+        while True:
+            ids = [
+                steer.id for steer in await self.aget_pending_steers(run_id) if steer.interrupt and steer.id not in seen
+            ]
+            if ids:
+                return ids
+            await asyncio.sleep(self.interrupt_poll_seconds)

@@ -32,6 +32,7 @@ from agno.run import RunContext
 from agno.run.agent import RUN_OUTPUT_EVENT_TYPES, RunOutput, RunOutputEvent
 from agno.run.messages import RunMessages
 from agno.run.requirement import RunRequirement
+from agno.run.steer import RunInterrupt
 from agno.run.steering_management.base import RunSteer
 from agno.run.team import (
     TEAM_RUN_OUTPUT_EVENT_TYPES,
@@ -1218,6 +1219,7 @@ async def _ahandle_model_response_stream(
         after_tool_results=abuild_team_after_tool_results_callback(
             team, run_response, session, run_messages, run_context, steered=steered
         ),
+        interrupt=RunInterrupt(run_response.run_id, run_messages.messages),
     )  # type: ignore
     async for model_response_event in model_stream:
         # A steer the leader took in after the last tool batch, reported before the model call it steers.
@@ -1412,6 +1414,21 @@ def _handle_model_response_chunk(
             full_model_response.reasoning_content = None
             run_response.content = None
             run_response.reasoning_content = None
+            return
+        # A steer stopped the model call: its text is not part of the run's content
+        if model_response_event.event == ModelResponseEvent.model_request_interrupted.value:
+            from agno.run.steer import without_interrupted_text
+
+            full_model_response.content = without_interrupted_text(
+                full_model_response.content, model_response_event.content
+            )
+            full_model_response.reasoning_content = without_interrupted_text(
+                full_model_response.reasoning_content, model_response_event.reasoning_content
+            )
+            run_response.content = without_interrupted_text(run_response.content, model_response_event.content)
+            run_response.reasoning_content = without_interrupted_text(
+                run_response.reasoning_content, model_response_event.reasoning_content
+            )
             return
         # If the model response is an assistant_response, yield a RunOutput
         if model_response_event.event == ModelResponseEvent.assistant_response.value:

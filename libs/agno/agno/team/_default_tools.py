@@ -53,6 +53,7 @@ from agno.run.cancel import (
     raise_if_cancelled,
     register_member_drain_task,
     register_member_run,
+    stopped_run,
 )
 from agno.run.team import (
     RunCancelledEvent as TeamMemberRunCancelledEvent,
@@ -1026,10 +1027,12 @@ def _get_delegate_task_function(
                 # Also check if the parent team's run was cancelled while the member was executing
                 if run_response.run_id is not None:
                     await araise_if_cancelled(run_response.run_id)
-        except RunCancelledException:
+        except (RunCancelledException, asyncio.CancelledError) as stopped:
+            # A cancelled run hands back what it has. A member stopped with its task (a steer stopped
+            # the leader's tool batch, or the team's own task ended) hands it over on the cancellation.
             use_team_logger()
             await _aprocess_delegate_task_to_member(
-                member_agent_run_response,
+                member_agent_run_response or stopped_run(stopped),
                 member_agent,
                 task,  # type: ignore
                 member_session_state_copy,  # type: ignore
@@ -1348,6 +1351,10 @@ def _get_delegate_task_function(
                                 continue
                         if draining_after_cancel:
                             raise RunCancelledException("")
+                    except asyncio.CancelledError as stopped:
+                        # Stopped with its task: the member hands its run over on the cancellation
+                        member_agent_run_response = member_agent_run_response or stopped_run(stopped)
+                        raise
                     finally:
                         # Check if the member run is paused (HITL)
                         if member_agent_run_response is not None and member_agent_run_response.is_paused:
@@ -1417,6 +1424,7 @@ def _get_delegate_task_function(
                     member_agent_index=member_agent_index,
                 ) -> tuple[str, Optional[Union[Agent, "Team"]], Optional[Union[RunOutput, TeamRunOutput]]]:
                     member_session_state_copy = copy(run_context.session_state)
+                    member_agent_run_response: Any = None
 
                     try:
                         member_run_id = str(uuid4())
@@ -1446,9 +1454,10 @@ def _get_delegate_task_function(
                         check_if_run_cancelled(member_agent_run_response)
                         if run_response.run_id is not None:
                             await araise_if_cancelled(run_response.run_id)
-                    except RunCancelledException:
+                    except (RunCancelledException, asyncio.CancelledError) as stopped:
+                        # Stopped with its task: the member hands its run over on the cancellation
                         await _aprocess_delegate_task_to_member(
-                            member_agent_run_response,
+                            member_agent_run_response or stopped_run(stopped),
                             member_agent,
                             task,  # type: ignore
                             member_session_state_copy,  # type: ignore
