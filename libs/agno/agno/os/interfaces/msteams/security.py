@@ -1,5 +1,5 @@
 import asyncio
-from typing import Any, Dict, List, NamedTuple, Optional
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 import httpx
 from fastapi import HTTPException
@@ -12,7 +12,7 @@ from agno.os.auth import (
     resolve_authorization_provider,
 )
 from agno.os.authz.provider import AuthorizationContext
-from agno.os.interfaces.msteams.helpers import _format_exception, dev_bypass_enabled
+from agno.os.interfaces.msteams.helpers import TeamsChannelAccount, _format_exception, dev_bypass_enabled
 from agno.run.authorization import RunAuthorization
 from agno.utils.log import log_warning
 
@@ -109,6 +109,27 @@ def token_matches_activity(token: _VerifiedToken, service_url: Optional[str], ch
     if not service_url or token.claims["serviceurl"] != service_url:
         return False
     return not (channel_id and token.endorsements and channel_id not in token.endorsements)
+
+
+def validate_member(
+    member: Optional[TeamsChannelAccount], from_id: str, activity_oid: object
+) -> Optional[Tuple[str, str, TeamsChannelAccount]]:
+    """Bind a roster account to the activity's sender: (tenant id, object id, account), or None."""
+    if member is None or member.id != from_id:
+        return None
+    tenant_id = member.tenant_id
+    if not isinstance(tenant_id, str) or not tenant_id.strip():
+        return None
+    # The SDK reads aadObjectId, else objectId; a second, disagreeing one stays in the model's extra fields
+    object_ids = [oid for oid in (member.aad_object_id, (member.model_extra or {}).get("objectId")) if oid is not None]
+    if any(not isinstance(oid, str) or not oid.strip() for oid in object_ids) or len(set(object_ids)) > 1:
+        return None
+    roster_oid = object_ids[0] if object_ids else None
+    if activity_oid is not None:
+        if not isinstance(activity_oid, str) or not activity_oid.strip() or roster_oid not in (None, activity_oid):
+            return None
+        return tenant_id, activity_oid, member
+    return (tenant_id, roster_oid, member) if roster_oid else None
 
 
 # Teams-local copies of the Slack interface's sender helpers; their logs carry the error type, never the principal

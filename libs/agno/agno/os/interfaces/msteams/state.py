@@ -8,7 +8,7 @@ from typing import Any, AsyncGenerator, Dict, List, NamedTuple, Optional, Tuple,
 from uuid import uuid4
 
 from agno.db.base import AsyncBaseDb, BaseDb, SessionType
-from agno.os.interfaces.msteams.helpers import _format_exception
+from agno.os.interfaces.msteams.helpers import TeamsChannelAccount, _format_exception
 from agno.session.agent import AgentSession
 from agno.session.team import TeamSession
 from agno.session.workflow import WorkflowSession
@@ -37,6 +37,35 @@ class _ActivityDeduplicator:
         while len(self._seen) > self.DEDUP_MAX_ENTRIES:
             self._seen.popitem(last=False)
         return False
+
+
+_MemberKey = Tuple[str, str, str]  # service URL, conversation id, sender id
+
+
+class _MemberCache:
+    """Validated roster accounts per mount, bounded; each hit is bound to the current activity again."""
+
+    TTL_SECONDS = 600.0
+    MAX_ENTRIES = 4096
+
+    def __init__(self) -> None:
+        self._entries: OrderedDict[_MemberKey, Tuple[float, TeamsChannelAccount]] = OrderedDict()
+
+    def get(self, key: _MemberKey) -> Optional[TeamsChannelAccount]:
+        entry = self._entries.get(key)
+        if entry is None:
+            return None
+        expires_at, member = entry
+        if time.monotonic() >= expires_at:
+            del self._entries[key]
+            return None
+        return member
+
+    def set(self, key: _MemberKey, member: TeamsChannelAccount) -> None:
+        self._entries[key] = (time.monotonic() + self.TTL_SECONDS, member)
+        self._entries.move_to_end(key)
+        while len(self._entries) > self.MAX_ENTRIES:
+            self._entries.popitem(last=False)
 
 
 class _SessionConfig(NamedTuple):

@@ -21,7 +21,7 @@ from fastapi.testclient import TestClient
 from agno.os.interfaces.msteams import security
 from agno.os.interfaces.msteams.router import attach_routes
 
-from .test_msteams_helpers import debug_logs, teams_credentials
+from .test_msteams_helpers import ROSTER, debug_logs, teams_credentials
 
 APP_ID = "test-app-id"
 SERVICE_URL = "https://svc/"
@@ -416,3 +416,47 @@ def test_security_imports_without_slack():
         "from agno.os.interfaces.msteams.security import get_or_provision_sender, resolve_principal_authorization\n"
     )
     subprocess.run([sys.executable, "-c", script], check=True, env={**os.environ, "PYTHON_DOTENV_DISABLED": "1"})
+
+
+@pytest.mark.parametrize(
+    "roster,activity_oid,expected",
+    [
+        ({}, None, ("tenant-123", "object-1")),
+        ({"aadObjectId": None, "objectId": "object-1"}, None, ("tenant-123", "object-1")),
+        ({"objectId": "object-1"}, None, ("tenant-123", "object-1")),
+        ({"objectId": "object-2"}, None, None),
+        ({}, "object-1", ("tenant-123", "object-1")),
+        ({}, "object-2", None),
+        ({}, " ", None),
+        ({"aadObjectId": None}, "object-9", ("tenant-123", "object-9")),
+        ({"aadObjectId": None}, None, None),
+        ({"aadObjectId": " "}, None, None),
+        ({"id": "29:someone-else"}, None, None),
+        ({"tenantId": " "}, None, None),
+        ({"tenantId": None}, None, None),
+    ],
+    ids=[
+        "aad",
+        "object-only",
+        "both-agree",
+        "both-disagree",
+        "activity-oid-matches",
+        "activity-oid-differs",
+        "activity-oid-blank",
+        "activity-oid-without-roster-oid",
+        "no-oid",
+        "blank-oid",
+        "other-account",
+        "blank-tenant",
+        "no-tenant",
+    ],
+)
+def test_validate_member(roster, activity_oid, expected):
+    from microsoft_teams.api.models import TeamsChannelAccount
+
+    member = TeamsChannelAccount.model_validate({**ROSTER, **roster})
+    validated = security.validate_member(member, "29:sender", activity_oid)
+    assert (validated[:2] if validated else None) == expected
+    if validated:
+        assert validated[2] is member
+    assert security.validate_member(None, "29:sender", activity_oid) is None

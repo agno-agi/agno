@@ -1,5 +1,5 @@
 import asyncio
-from typing import List, Optional, Union
+from typing import Dict, List, Optional, Union
 
 from fastapi.routing import APIRouter
 
@@ -60,6 +60,10 @@ class MSTeams(BaseInterface):
         tenant_id: Optional[str] = None,
         request_timeout: int = 30,
         max_file_size: int = 1_073_741_824,
+        authorize_senders: bool = True,
+        default_role: Optional[str] = None,
+        users: Optional[Dict[str, str]] = None,
+        resolve_user_identity: bool = False,
     ):
         self.agent = agent
         self.team = team
@@ -73,6 +77,10 @@ class MSTeams(BaseInterface):
         self.tenant_id = tenant_id
         self.request_timeout = request_timeout
         self.max_file_size = max_file_size
+        self.authorize_senders = authorize_senders
+        self.default_role = default_role
+        self.users = users
+        self.resolve_user_identity = resolve_user_identity
         # Built once and shared with the router: the cached bot access token
         # lives on it, so a per-call config would re-authenticate every time.
         self._config: Optional[MSTeamsConfig] = None
@@ -102,6 +110,10 @@ class MSTeams(BaseInterface):
             streaming=self.streaming,
             config=self._get_config(),
             max_file_size=self.max_file_size,
+            authorize_senders=self.authorize_senders,
+            default_role=self.default_role,
+            users=self.users,
+            resolve_user_identity=self.resolve_user_identity,
         )
 
         return self.router
