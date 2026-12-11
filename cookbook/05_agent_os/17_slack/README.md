@@ -470,13 +470,18 @@ app = agent_os.get_app()
 
 - Starting a Task ends the turn with a receipt in the thread. The Task runs in
   its own session on the durable queue.
-- When the Task has a result (in review, done, or cancelled, or its run ended in
-  an error), the result is posted once into the thread that started it, with its
-  recorded evidence count. The posted message carries the Task and attempt in
-  its message metadata, so a restart does not post it again.
-- A result is posted only to the thread whose run started the Task, and only
-  when the run's user wrote the Slack message that started it (read back from
-  Slack). Anyone who asks in a thread gets their own Task's result there.
+- Super Agent replies in the thread that started a Task after checking the sender
+  and their current access. The result shows the outcome and how to respond.
+  Slack metadata identifies the Task and attempt across restarts.
+- When work starts outside Slack, Super Agent can return the result to its
+  original proposal in the configured proactive channel. Everyone in the channel
+  can read the result. Slack also shows the reply in the channel when the Task
+  needs review, asks a question or fails. Other outcomes stay in the thread.
+  The Goal and Project must still allow the post.
+- The proactive check skips a review, retry or question already delivered in that
+  channel. If a thread is eligible, the check allows 15 minutes for delivery
+  before considering a separate channel post. A reply to the result refers
+  to the current attempt.
 - On a durable queue, when a restart cuts a turn off, the thread is told its
   message was not answered, and the reply left streaming is closed.
 
@@ -508,9 +513,10 @@ list replaces the defaults, so keep `/health` and `/docs` in it.
   is posted only into a thread holding a real Slack message by that user, but
   the user id itself is not checked. For shared workspaces, turn on
   `authorization=` with `users=`.
-- **A Task result can be posted twice.** Slack interfaces that share a bot token
-  but differ in `users=` or `resolve_user_identity` each post Task results, so a
-  Task both accept can be posted twice.
+- **A Slack-started Task can get two replies.** Interfaces that share a bot token
+  but use different sender mappings may both accept the same starting message.
+  Only the configured proactive interface handles replies under proposals for
+  work started outside Slack.
 - **An approval decided outside Slack does not post into the thread.** When a
   Claude Code or Codex approval is decided through the AgentOS API or UI, the run
   finishes, but nothing is posted into the Slack thread; the next click on the
