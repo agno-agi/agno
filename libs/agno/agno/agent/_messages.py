@@ -1863,6 +1863,8 @@ def _build_continue_run_messages(
     for msg in input:
         if msg is not system_message:
             run_messages.messages.append(msg)
+    # What the run produced before it stopped is context for the continuation, not its response
+    run_messages.context_messages = list(input)
 
     # Set messages on run_context so tool hooks can access the current message history
     if run_context is not None:

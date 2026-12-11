@@ -993,6 +993,10 @@ def run_tool(
                 yield call_result  # type: ignore
 
     if len(function_call_results) > 0:
+        # A tool run after a pause streams nothing, so its result is not shown content
+        for function_call_result in function_call_results:
+            function_call_result.show_result = False
+            function_call_result.shown_content = None
         run_messages.messages.extend(function_call_results)
 
 
@@ -1121,6 +1125,10 @@ async def arun_tool(
                 yield call_result  # type: ignore
 
     if len(function_call_results) > 0:
+        # A tool run after a pause streams nothing, so its result is not shown content
+        for function_call_result in function_call_results:
+            function_call_result.show_result = False
+            function_call_result.shown_content = None
         run_messages.messages.extend(function_call_results)
 
 

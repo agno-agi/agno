@@ -5457,6 +5457,8 @@ def _build_continue_run_messages(
     for msg in input:
         if msg is not system_message:
             run_messages.messages.append(msg)
+    # What the run produced before it stopped is context for the continuation, not its response
+    run_messages.context_messages = list(input)
 
     # Set messages on run_context so tool hooks can access the current message history
     if run_context is not None:
@@ -8056,8 +8058,7 @@ def continue_run_dispatch(
 
         # Reset run state for continuation
         run_response.status = RunStatus.running
-        # Reset content before re-running the model; _update_run_response appends
-        # to existing content, so stale content from the paused run must be cleared.
+        # Clear the paused run's content before re-running the model.
         run_response.content = None
 
         log_debug(f"Team Continue Run Start: {run_response.run_id}", center=True)
@@ -9725,8 +9726,7 @@ async def _acontinue_run(
                 # parameter must be provided" for forked runs that have no
                 # surviving requirements.
                 if _did_snapshot_dispatch:
-                    # Reset content so update_run_response doesn't append to
-                    # stale content from the source run.
+                    # Clear the source run's content before re-running the model.
                     run_response.content = None
                 # Normalize and apply requirements
                 elif requirements:
@@ -10250,8 +10250,7 @@ async def _acontinue_run_stream(
                 # parameter must be provided" for forked runs that have no
                 # surviving requirements.
                 if _did_snapshot_dispatch:
-                    # Reset content so update_run_response doesn't append to
-                    # stale content from the source run.
+                    # Clear the source run's content before re-running the model.
                     run_response.content = None
                 # Normalize and apply requirements
                 elif requirements:
