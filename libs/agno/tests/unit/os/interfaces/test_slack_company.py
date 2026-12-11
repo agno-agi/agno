@@ -417,6 +417,25 @@ def test_task_preview_preserves_the_conclusion_and_pr_link(company):
     assert task["id"] not in body
 
 
+@pytest.mark.asyncio
+async def test_markdown_results_preserve_quotes_and_code_without_enabling_worker_mentions(company):
+    db, agent_os, task = company
+    content = "> Review this line.\n\n```python\na -> b\nif x < y:\n    return x\n```"
+    result = {
+        "run_id": task_run_id(task["id"], 1),
+        "status": "COMPLETED",
+        "content": content + "\n\n<@U123> <!channel> <!subteam^S123|team> @here @@channel",
+    }
+    _set_task(db, task, title="Check x < y <@U456>", result=result)
+    slack = FakeSlack()
+    await _delivery(agent_os, db, slack).sweep()
+    [post] = slack.posted()
+    text = post["markdown_text"]
+    assert "Check x < y" in text and content in text
+    assert "<!" not in text and "@here" not in text and "@channel" not in text
+    assert text.count("<@") == 1 and f"with <@{BOT}>" in text
+
+
 def test_worker_output_cannot_notify_the_channel(company):
     db, agent_os, task = company
     result = {
