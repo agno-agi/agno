@@ -63,11 +63,11 @@ def test_routine_scheduler_wrappers(system):
     assert len(client.get("/company/routines").json()["data"]) == 1
 
 
-def test_routine_skills_are_listed_for_selection(system):
+def test_config_lists_routine_skills_for_selection(system):
     client, _, _ = system
-    response = client.get("/company/routines/skills")
+    response = client.get("/config")
     assert response.status_code == 200, response.text
-    skills = response.json()
+    skills = response.json()["company"]["routine_skills"]
     # Templates are skills too, but a Routine cannot select them.
     assert [skill["name"] for skill in skills] == ["scan-sources", "propose-task"]
     library = load_routine_skills()
