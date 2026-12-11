@@ -6772,14 +6772,91 @@ def abuild_after_tool_results_callback(
 # ---------------------------------------------------------------------------
 
 
-def _build_forked_session(source_session: AgentSession, new_user_id: Optional[str]) -> AgentSession:
+def _select_runs_for_fork(
+    runs: Sequence[Any],
+    source_session_id: str,
+    until_run_id: Optional[str],
+) -> Tuple[List[Any], Optional[Any], bool]:
+    """Slice ``runs`` up to ``until_run_id`` (inclusive) for a session fork.
+
+    Returns ``(selected_runs, cutoff_run, truncated)``. When ``until_run_id`` is
+    provided, also retains any trailing descendant runs whose ``parent_run_id``
+    chains back to a kept run (such as team member runs appended after their
+    parent team run).
+    """
+    all_runs = list(runs)
+    if until_run_id is None:
+        return all_runs, None, False
+
+    cutoff_idx: Optional[int] = None
+    for idx, run in enumerate(all_runs):
+        if getattr(run, "run_id", None) == until_run_id:
+            cutoff_idx = idx
+            break
+    if cutoff_idx is None:
+        raise RunNotFoundError(f"No run found with run_id '{until_run_id}' in session '{source_session_id}'.")
+
+    cutoff_run = all_runs[cutoff_idx]
+    selected = list(all_runs[: cutoff_idx + 1])
+    kept_ids = {rid for r in selected if (rid := getattr(r, "run_id", None)) is not None}
+
+    for run in all_runs[cutoff_idx + 1 :]:
+        parent_id = getattr(run, "parent_run_id", None)
+        if parent_id is not None and parent_id in kept_ids:
+            selected.append(run)
+            rid = getattr(run, "run_id", None)
+            if rid is not None:
+                kept_ids.add(rid)
+
+    return selected, cutoff_run, len(selected) < len(all_runs)
+
+
+def _rewrite_forked_runs(
+    forked_runs: Sequence[Any],
+    *,
+    source_session_id: str,
+    new_session_id: str,
+) -> None:
+    """Assign fresh ``run_id``s, point runs at ``new_session_id``, preserve root lineage,
+    and remap ``parent_run_id`` links within the forked session."""
+    run_id_map: Dict[str, str] = {}
+    for run in forked_runs:
+        old_run_id = getattr(run, "run_id", None)
+        new_run_id = str(uuid4())
+        if old_run_id is not None:
+            run_id_map[old_run_id] = new_run_id
+        run.run_id = new_run_id
+        run.session_id = new_session_id
+        if not getattr(run, "forked_from_session_id", None):
+            run.forked_from_session_id = source_session_id
+
+    if run_id_map:
+        for run in forked_runs:
+            parent_id = getattr(run, "parent_run_id", None)
+            if parent_id is not None and parent_id in run_id_map:
+                run.parent_run_id = run_id_map[parent_id]
+
+
+def _build_forked_session(
+    source_session: AgentSession,
+    new_user_id: Optional[str],
+    *,
+    until_run_id: Optional[str] = None,
+) -> AgentSession:
     """Deep-copy ``source_session`` into a brand-new ``AgentSession`` with fresh
     ``session_id`` and ``run_id``s, recording lineage on both the session and
     each copied run.
 
+    When ``until_run_id`` is provided, only runs up through ``until_run_id``
+    (inclusive) are copied. If later runs are truncated, ``summary`` is cleared
+    to avoid leaking discarded future runs and ``session_state`` is restored from
+    the cutoff run when available.
+
     Lineage shape:
     - ``session.session_data["forked_from_session_id"]`` is the **immediate** parent
       session_id, overwritten on each re-fork.
+    - ``session.session_data["forked_from_run_id"]`` is set to ``until_run_id`` when
+      forking from a specific run (removed on full-session re-forks).
     - ``run.forked_from_session_id`` records each run's **original** session_id, set
       only-if-empty so nested forks keep pointing at the root.
 
@@ -6791,18 +6868,28 @@ def _build_forked_session(source_session: AgentSession, new_user_id: Optional[st
 
     now = int(_time.time())
     new_session_id = str(uuid4())
-    forked_runs = copy.deepcopy(source_session.runs or [])
-
-    for run in forked_runs:
-        run.run_id = str(uuid4())
-        run.session_id = new_session_id
-        if not run.forked_from_session_id:
-            run.forked_from_session_id = source_session.session_id
+    selected_runs, cutoff_run, truncated = _select_runs_for_fork(
+        source_session.runs or [],
+        source_session.session_id,
+        until_run_id,
+    )
+    forked_runs = copy.deepcopy(selected_runs)
+    _rewrite_forked_runs(
+        forked_runs,
+        source_session_id=source_session.session_id,
+        new_session_id=new_session_id,
+    )
 
     new_session_data = copy.deepcopy(source_session.session_data) or {}
     new_session_data["forked_from_session_id"] = source_session.session_id
+    if until_run_id is not None:
+        new_session_data["forked_from_run_id"] = until_run_id
+    else:
+        new_session_data.pop("forked_from_run_id", None)
     # A compaction's usage stays counted in the session it was made in, like the runs this session copied
     new_session_data.pop("compaction_metrics", None)
+    if truncated and cutoff_run is not None and getattr(cutoff_run, "session_state", None) is not None:
+        new_session_data["session_state"] = copy.deepcopy(cutoff_run.session_state)
 
     return AgentSession(
         session_id=new_session_id,
@@ -6814,7 +6901,7 @@ def _build_forked_session(source_session: AgentSession, new_user_id: Optional[st
         metadata=copy.deepcopy(source_session.metadata),
         agent_data=copy.deepcopy(source_session.agent_data),
         runs=forked_runs,
-        summary=copy.deepcopy(source_session.summary),
+        summary=None if truncated else copy.deepcopy(source_session.summary),
         created_at=now,
         updated_at=now,
     )
@@ -6825,21 +6912,28 @@ def fork_session_dispatch(
     *,
     source_session_id: Optional[str] = None,
     user_id: Optional[str] = None,
+    until_run_id: Optional[str] = None,
 ) -> str:
     """Branch a session into a new independent session.
 
-    Deep-copies every run from the source session into a new session with a
-    fresh ``session_id`` and fresh ``run_id``s, so the new session can diverge
-    without affecting the original. The source is read scoped to the caller's
-    ``user_id`` to prevent cross-user access.
+    Deep-copies runs from the source session (all runs by default, or up through
+    ``until_run_id`` inclusive) into a new session with a fresh ``session_id`` and
+    fresh ``run_id``s, so the new session can diverge without affecting the original.
+    The source is read scoped to the caller's ``user_id`` to prevent cross-user access.
 
     Args:
         source_session_id: The session to fork. Defaults to ``agent.session_id``.
         user_id: Caller user_id. Must own the source session. The new session
             inherits this user_id.
+        until_run_id: Optional ``run_id`` in the source session to fork at
+            (inclusive). Runs after this point are excluded from the forked session.
 
     Returns:
         The new ``session_id``.
+
+    Raises:
+        RunNotFoundError: If ``until_run_id`` is provided and does not exist in the
+            source session.
     """
     from agno.agent._init import has_async_db
     from agno.agent._session import save_session
@@ -6859,7 +6953,7 @@ def fork_session_dispatch(
     if not source_session.runs:
         raise ValueError("Source session has no runs to fork.")
 
-    new_session = _build_forked_session(source_session, new_user_id=user_id)
+    new_session = _build_forked_session(source_session, new_user_id=user_id, until_run_id=until_run_id)
     save_session(agent, session=new_session)
 
     # Under v3 storage, save_session no longer writes runs — persist each
@@ -6887,6 +6981,7 @@ async def afork_session_dispatch(
     *,
     source_session_id: Optional[str] = None,
     user_id: Optional[str] = None,
+    until_run_id: Optional[str] = None,
 ) -> str:
     """Async variant of :func:`fork_session_dispatch`."""
     from agno.agent._init import has_async_db
@@ -6907,7 +7002,7 @@ async def afork_session_dispatch(
     if not source_session.runs:
         raise ValueError("Source session has no runs to fork.")
 
-    new_session = _build_forked_session(source_session, new_user_id=user_id)
+    new_session = _build_forked_session(source_session, new_user_id=user_id, until_run_id=until_run_id)
 
     if has_async_db(agent):
         await asave_session(agent, session=new_session)
