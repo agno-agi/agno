@@ -1353,6 +1353,8 @@ class Function(BaseModel):
     show_result: bool = False
     # If True, the agent will stop after the function call.
     stop_after_tool_call: bool = False
+    # A terminal opt-out must take precedence over other calls in the same model response.
+    skip_other_tool_calls: bool = Field(default=False, exclude=True, repr=False)
     # Hook that runs before the function is executed.
     # If defined, can accept the FunctionCall instance as a parameter.
     pre_hook: Optional[Callable] = None

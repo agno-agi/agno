@@ -3,8 +3,8 @@ Answer Thread Follow-ups in Slack
 =================================
 
 Mount one persistent Agent on the Slack interface. In channels it answers a message
-that mentions it, and then every reply in that thread, mentioned or not. Threads
-the bot was never mentioned in and never posted in are left alone.
+that mentions it. In that thread the agent can answer an untagged follow-up
+or call skip_reply to stay silent. Both choices use the normal agent run.
 
 Prerequisites: SLACK_TOKEN, SLACK_SIGNING_SECRET, OPENAI_API_KEY
 Run: .venvs/demo/bin/python cookbook/05_agent_os/17_slack/thread_followups.py

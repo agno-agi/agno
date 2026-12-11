@@ -113,6 +113,44 @@ def _thread_reply(ts: str = "100.9", **event):
     )
 
 
+def test_thread_followups_require_a_boolean():
+    with pytest.raises(TypeError, match="reply_to_thread_after_mention"):
+        make_ctx(reply_to_thread_after_mention="yes")
+
+
+@pytest.mark.asyncio
+async def test_untagged_turn_gets_fresh_context_without_a_classifier():
+    from agno.agent import Agent
+
+    from .test_slack_executor import FakeModel
+
+    model = FakeModel()
+    ctx = _thread_ctx(agent=Agent(id="assistant", model=model))
+    client = make_async_client_mock()
+    messages = [
+        {"user": "U456", "text": "Can the cards fill the row?", "ts": "100.0"},
+        {"user": BOT_USER_ID, "text": "May I open the PR?", "ts": "100.1"},
+    ]
+    client.conversations_replies.return_value = {"messages": messages}
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
+        await handle_message(_thread_reply(ts="100.2", text="yes"), client, ctx)
+        followup = run.await_args.args[0]
+        assert followup.text == "yes"
+        assert followup.thread_context[-1] == {"speaker": "assistant", "text": "May I open the PR?"}
+        messages.extend({"user": "U123", "text": str(i)} for i in range(12))
+        await handle_message(_thread_reply(ts="100.3", text="thanks"), client, ctx)
+        recent = run.await_args.args[0].thread_context
+        assert len(recent) == 9 and recent[0]["text"] == messages[0]["text"] and recent[-1]["text"] == "11"
+        await handle_message(
+            _thread_reply(ts="101.1", event_type="app_mention", text=f"<@{BOT_USER_ID}> status?"), client, ctx
+        )
+        assert run.await_args.args[0].thread_context is None
+        await handle_message(make_event_body(text="hi"), client, ctx)
+        assert run.await_args.args[0].thread_context is None
+        assert run.await_count == 4 and model.calls == 0
+        assert client.conversations_replies.await_count == 2
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("channel_type", ["channel", "group", "mpim"])
 async def test_untagged_followup_uses_same_thread_and_reply_senders_permissions(channel_type):
@@ -230,6 +268,27 @@ async def test_thread_found_closed_is_asked_again_once_that_answer_ends():
         await handle_message(_thread_reply("100.4"), client, ctx)
     assert [call.args[0].message_ts for call in run.await_args_list] == ["100.3", "100.4"]
     assert client.conversations_replies.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_known_thread_still_offers_skip_when_slack_cannot_refresh_it():
+    from agno.agent import Agent
+
+    ctx, client = _thread_ctx(agent=Agent(id="assistant")), make_async_client_mock()
+    client.conversations_replies.side_effect = [
+        slack_error("ratelimited"),
+        {"messages": [{"ts": "100.0", "user": "U1", "text": "Project Cedar"}]},
+    ]
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
+        await handle_message(
+            _thread_reply("100.1", event_type="app_mention", text=f"<@{BOT_USER_ID}> help"), client, ctx
+        )
+        await handle_message(_thread_reply("100.2", text="And Friday?"), client, ctx)
+        await handle_message(_thread_reply("100.3", text="And Monday?"), client, ctx)
+    mention, unavailable, refreshed = [call.args[0] for call in run.await_args_list]
+    assert mention.thread_context is None
+    assert unavailable.thread_context == []
+    assert refreshed.thread_context == [{"speaker": "U1", "text": "Project Cedar"}]
 
 
 @pytest.mark.asyncio

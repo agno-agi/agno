@@ -343,6 +343,315 @@ def sent(row):
 # ----------------------------------------------------------------- it fires
 
 
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        "success",
+        "slow_parent",
+        "post_failed",
+        "structured",
+        "error",
+        "revoked",
+        "wrong_sender",
+        "legacy",
+        "legacy_session",
+        "wrong_channel",
+    ],
+)
+def test_slack_background_run_returns_to_its_thread(system, monkeypatch, outcome):
+    pytest.importorskip("slack_bolt")
+    from unittest.mock import AsyncMock
+
+    from pydantic import BaseModel
+
+    from agno.models.response import ModelResponse
+    from agno.os.interfaces.slack.background import BackgroundDelivery
+    from agno.os.interfaces.slack.executor import _run_kwargs
+    from agno.os.interfaces.slack.helpers import resolve_session_id, slack_run_id
+    from tests.unit.os.interfaces.conftest import make_event_context
+    from tests.unit.os.interfaces.test_slack_company import SESSION_ID, THREAD, FakeSlack, _delivery
+
+    url = "https://github.com/example/site/pull/42"
+    slack = FakeSlack(root_user="U_OTHER" if outcome == "wrong_sender" else "U_ALICE")
+    ctx = _delivery(system.os, system.db, slack).ctx
+    delivery = BackgroundDelivery(ctx)
+    if outcome == "revoked":
+        ctx.company.authorize = AsyncMock(side_effect=PermissionError)
+    if outcome == "error":
+        SEEN["writer_fails"] = True
+    elif outcome == "structured":
+
+        class Report(BaseModel):
+            summary: str
+            pull_request: str
+
+        system.writer.output_schema = Report
+        report = Report(summary="The patch is ready.", pull_request=url)
+        monkeypatch.setattr(Gated, "invoke", lambda *a, **kw: ModelResponse(content=report.model_dump_json()))
+    else:
+        monkeypatch.setattr(Gated, "invoke", lambda *a, **kw: ModelResponse(content="Report " * 500 + url))
+
+    async def steps():
+        await delivery.start()
+        try:
+            session_id = SESSION_ID
+            metadata = {"slack_message_ts": THREAD, "slack_team_id": "T1"}
+            if outcome in ("legacy_session", "wrong_channel"):
+                # An upgraded interface continues the original session, which has no channel in its ID.
+                await system.os.manager.arun("Hello", user_id="U_ALICE", session_id=f"superagent:{THREAD}")
+                session_id = await resolve_session_id(ctx.entity, "superagent", "C123", THREAD)
+                assert session_id == f"superagent:{THREAD}"
+                event = make_event_context(channel="C123", thread_ts=THREAD, message_ts=THREAD, session_id=session_id)
+                metadata = _run_kwargs(event, ctx, ([], [], [], []))["metadata"]
+                if outcome == "wrong_channel":
+                    metadata["slack_channel_id"] = "C456"
+            elif outcome != "legacy":
+                metadata["slack_thread_ts"] = THREAD
+            system.chat.scripts.append(
+                [
+                    (
+                        "start_background_run",
+                        {"component_type": "agent", "component_id": "writer", "message": "Open the PR"},
+                    )
+                ]
+            )
+            run = await system.os.manager.arun(
+                "Yes, open it",
+                user_id="U_ALICE",
+                session_id=session_id,
+                run_id=slack_run_id("T1", "superagent", "C123", THREAD),
+                metadata=metadata,
+            )
+            receipt = json.loads(run.tools[0].result)
+            assert receipt.get("started"), receipt
+            assert not slack.posted()
+            assert ("reports the outcome" in system.chat.runs[-1]["system"]) == (outcome != "legacy")
+            await system.finish()
+            if outcome == "slow_parent":
+                # The child finished over five minutes ago. A sibling still holds the parent turn open.
+                from unittest.mock import patch
+
+                with (
+                    patch.object(ctx.entity, "aget_session", return_value=None),
+                    patch("agno.os.interfaces.slack.background._RECEIPT_WAIT_SECONDS", -1),
+                    patch("agno.run.cancel.aget_active_runs", return_value={} if system.queue else {run.run_id: False}),
+                ):
+                    if system.queue:
+                        with patch.object(system.queue.store, "get_job", return_value={"status": "running"}):
+                            await delivery.sweep()
+                    else:
+                        await delivery.sweep()
+                    assert (receipt["run_id"], 0) not in delivery._done
+                    assert not slack.posted()
+            if outcome == "post_failed":
+                slack.chat_postMessage.side_effect = RuntimeError("Slack unavailable")
+                monkeypatch.setattr("agno.os.interfaces.slack.delivery._RETRY_LIMIT", 0)
+                await delivery.sweep()
+                assert (receipt["run_id"], 0) in delivery._done
+                return receipt["run_id"]
+            if system.queue:
+                # Recover from the queue alone after the process that got the notification exits.
+                await delivery.stop()
+                recovered = BackgroundDelivery(ctx)
+                await recovered.sweep()
+                await BackgroundDelivery(ctx).sweep()
+            else:
+                await delivery.sweep()
+                await delivery.sweep()
+            return receipt["run_id"]
+        finally:
+            await delivery.stop()
+
+    run_id = scenario(steps)
+    if outcome in ("wrong_sender", "revoked", "legacy", "wrong_channel"):
+        assert slack.posted() == []
+        return
+    session_id = f"superagent:{THREAD}" if outcome == "legacy_session" else SESSION_ID
+    receipts = linked_work._SlackReceipts(system.db, session_id, THREAD)
+    recorded = json.loads(receipts.files.read(receipts.path) or "[]")
+    if outcome == "post_failed":
+        assert not recorded and not slack.thread
+        return
+    assert recorded == [run_id]
+    (post,) = slack.posted()
+    assert (post["channel"], post["thread_ts"]) == ("C123", THREAD)
+    assert post["metadata"]["event_payload"] == {"run_id": run_id}
+    if outcome == "error":
+        assert "failed" in post["markdown_text"]
+        assert "the writer broke" not in post["markdown_text"]
+    else:
+        assert url in post["markdown_text"]
+        if outcome == "structured":
+            assert "The patch is ready." in post["markdown_text"]
+
+
+@pytest.mark.parametrize("case", ["approval", "plain", "stream", "failed_reply", "stop_plain", "stop_stream"])
+def test_slack_background_notices_and_status_replies(system, monkeypatch, case):
+    pytest.importorskip("slack_bolt")
+    from agno.models.response import ModelResponse
+    from agno.os.interfaces.slack.background import BackgroundDelivery
+    from agno.os.interfaces.slack.executor import _finish, _render, post_response
+    from agno.os.interfaces.slack.helpers import slack_run_id
+    from agno.os.interfaces.slack.state import StreamState
+    from agno.os.interfaces.slack.stream import SlackStream
+    from agno.utils.events import create_team_run_completed_event
+    from tests.unit.os.interfaces.conftest import make_client, make_ctx, make_event_context
+    from tests.unit.os.interfaces.test_slack_company import SESSION_ID, THREAD, FakeSlack, _delivery
+
+    slack = FakeSlack()
+    ctx = make_ctx(agent=None, team=system.os.manager)
+    ctx.company = _delivery(system.os, system.db, slack).ctx.company
+    ctx.web = lambda: slack
+    delivery = BackgroundDelivery(ctx)
+    url = "https://github.com/example/site/pull/42"
+    if case == "approval":
+        system.writer.tools = confirmations()
+        system.writer.model.script = [("publish", {}), ("announce", {})]
+    else:
+        monkeypatch.setattr(Gated, "invoke", lambda *a, **kw: ModelResponse(content="Opened " + url))
+
+    async def turn(text, ts):
+        return await system.os.manager.arun(
+            text,
+            run_id=slack_run_id("T1", "superagent", "C123", ts),
+            user_id="U_ALICE",
+            session_id=SESSION_ID,
+            metadata={"slack_message_ts": ts, "slack_team_id": "T1", "slack_thread_ts": THREAD},
+        )
+
+    async def steps():
+        # Control the order of the Slack reply and the next sweep.
+        run_background._requester_listeners.append(delivery._notice)
+        try:
+            system.chat.scripts.append(
+                [("start_background_run", {"component_type": "agent", "component_id": "writer", "message": "Go"})]
+            )
+            parent = await turn("Start it", THREAD)
+            run_id = json.loads(parent.tools[0].result)["run_id"]
+            await system.finish()
+            if case == "approval":
+                for count in (1, 2):
+                    assert system.row(run_id)["status"] == "PAUSED"
+                    await delivery.sweep()
+                    await delivery.sweep()
+                    if system.queue:
+                        await BackgroundDelivery(ctx).sweep()
+                    assert len(slack.thread) == count
+                    assert "AgentOS" in slack.thread[-1]["text"]
+                    assert "published" not in slack.thread[-1]["text"]
+                    await approve(system, run_id)
+                    await system.settle()
+                await delivery.sweep()
+                assert len(slack.thread) == 3 and "finished" in slack.thread[-1]["text"]
+                return
+
+            # A stop that lost the race with completion reports the status but never reads the result.
+            stopping = case in ("stop_plain", "stop_stream")
+            tool = "stop_background_run" if stopping else "check_background_run"
+            system.chat.scripts.append([(tool, {"run_id": run_id})])
+            ts = "1708123456.000200"
+            reply = await turn("Stop that run" if stopping else "Any update? Send me the PR link", ts)
+            if stopping:
+                outcome = json.loads(reply.tools[0].result)
+                assert outcome["stopped"] is False and outcome["status"] == "COMPLETED"
+                assert url not in reply.content
+            else:
+                assert url in reply.content
+            event = make_event_context(
+                run_id=reply.run_id,
+                session_id=SESSION_ID,
+                channel="C123",
+                thread_ts=THREAD,
+                message_ts=ts,
+                user_id="U_ALICE",
+                owner="U_ALICE",
+                entity_id="superagent",
+            )
+            if case in ("stream", "stop_stream"):
+                # A worker on another replica may send only the stored completion.
+                async def events():
+                    yield create_team_run_completed_event(reply)
+
+                client = make_client()
+                stream = SlackStream(client, event, ctx)
+                state = StreamState(entity_type="team")
+                await _render(events(), event, client, ctx, state, stream, set_thread_title=False)
+                await _finish(event, client, ctx, state, stream)
+                assert stream.ended
+            elif case == "failed_reply":
+                with monkeypatch.context() as patch:
+                    patch.setattr(slack.chat_postMessage, "side_effect", RuntimeError("Slack unavailable"))
+                    with pytest.raises(RuntimeError):
+                        await post_response(event, slack, ctx, reply)
+            else:
+                await post_response(event, slack, ctx, reply)
+            await delivery.sweep()
+            if system.queue:
+                await BackgroundDelivery(ctx).sweep()
+            assert sum(url in message["text"] for message in slack.thread) == (0 if case == "stream" else 1)
+            if stopping or case == "failed_reply":
+                assert slack.thread[-1]["metadata"]["event_type"] == "agno_background_result"
+                assert url in slack.thread[-1]["text"]
+        finally:
+            await delivery.stop()
+
+    scenario(steps)
+
+
+def test_skipped_slack_turn_preserves_an_undelivered_background_result(system, monkeypatch):
+    pytest.importorskip("slack_bolt")
+    from agno.os.interfaces.slack.background import BackgroundDelivery
+    from agno.os.interfaces.slack.followups import followup_context, skipped_reply
+    from agno.os.interfaces.slack.helpers import slack_run_id
+    from tests.unit.os.interfaces.test_slack_company import SESSION_ID, THREAD, FakeSlack, _delivery
+
+    slack = FakeSlack(root_user="U_ALICE")
+    slack.chat_postMessage.side_effect = RuntimeError("Slack unavailable")
+    monkeypatch.setattr("agno.os.interfaces.slack.delivery._RETRY_LIMIT", 0)
+    delivery = BackgroundDelivery(_delivery(system.os, system.db, slack).ctx)
+
+    async def turn(message, ts, followup=False):
+        run_id = slack_run_id("T1", "superagent", "C123", ts)
+        return await system.os.manager.arun(
+            message,
+            run_id=run_id,
+            user_id="U_ALICE",
+            session_id=SESSION_ID,
+            metadata={"slack_message_ts": ts, "slack_team_id": "T1", "slack_thread_ts": THREAD},
+            run_context=followup_context(run_id, SESSION_ID, "U_ALICE") if followup else None,
+        )
+
+    async def steps():
+        await delivery.start()
+        try:
+            system.chat.scripts.append(
+                [("start_background_run", {"component_type": "agent", "component_id": "writer", "message": "Go"})]
+            )
+            parent = await turn("Start it", THREAD)
+            run_id = json.loads(parent.tools[0].result)["run_id"]
+            await system.finish()
+            await delivery.sweep()
+            assert (run_id, 0) in delivery._done and not slack.thread
+        finally:
+            await delivery.stop()
+
+        def shown():
+            return any(
+                f"run {run_id}): finished" in message and "Changed since your last turn." in message
+                for message in system.chat.runs[-1]["sent"]
+            )
+
+        system.chat.scripts.append([("skip_reply", {})])
+        skipped = await turn("Thanks Alice", "1708123456.000200", followup=True)
+        assert skipped_reply(skipped) and shown()
+        await turn("What else is on my list?", "1708123456.000300")
+        assert shown()
+        await turn("Anything else?", "1708123456.000400")
+        assert not shown()
+
+    scenario(steps)
+
+
 def test_a_finished_background_run_gives_the_conversation_a_finished_work_report(system):
     async def steps():
         run_id = await system.start()

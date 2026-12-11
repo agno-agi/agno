@@ -336,6 +336,18 @@ def lock_child(
         )
 
 
+def checked_task_transition(row: Any, expected_revision: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Check the row returned by UPDATE inside the transaction. Raising rolls back a raced edit."""
+    from agno.db.schemas.tasks import task_revision
+
+    if row is None:
+        return None
+    task = dict(row._mapping)
+    if expected_revision is not None and task_revision(task) != expected_revision:
+        raise ValueError("The Task changed while it was being accepted. Show it again before approval.")
+    return task
+
+
 def change_task_context(
     sess: Any,
     goals: Any,
