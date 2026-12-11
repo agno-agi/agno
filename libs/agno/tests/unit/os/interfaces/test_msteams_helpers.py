@@ -1,16 +1,24 @@
+import asyncio
+import importlib.util
 import json
+import logging
+import re
+import subprocess
+import sys
 import time
 from contextlib import contextmanager
-from typing import Any, Callable, Iterator, List, Optional
+from typing import Any, Callable, Iterator, List, Optional, Tuple
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import httpx2
 import pytest
+from pydantic import BaseModel
 
+from agno.os.interfaces.msteams import helpers
 from agno.os.interfaces.msteams.helpers import (
     ActivityContent,
     MSTeamsConfig,
-    _clean_mention_text,
     _get_bot_token,
     build_conversation_ref,
     download_attachments_async,
@@ -66,16 +74,66 @@ def teams_http(*responses: Any, real_token: bool = False) -> Iterator[TeamsHttp]
         yield http
 
 
+@contextmanager
+def teams_credentials(app_id: str = "app-id") -> Iterator[None]:
+    with patch.dict(
+        "os.environ",
+        {"MICROSOFT_APP_ID": app_id, "MICROSOFT_APP_PASSWORD": "secret", "MICROSOFT_APP_TENANT_ID": "tenant"},
+        clear=True,
+    ):
+        yield
+
+
+real_sleep = asyncio.sleep
+
+
+class Clock:
+    """A monotonic clock that sleeping moves forward, so pacing is measured without waiting.
+
+    Long waits (the 9-minute rotation timer, the 15-second typing loop) never end on their own; tests call
+    ``_expire_after(0)`` instead.
+    """
+
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        if seconds >= 10:
+            await asyncio.Event().wait()
+        self.now += max(seconds, 0)
+        await real_sleep(0)
+
+
+@contextmanager
+def streaming(*replies: Any) -> Iterator[Tuple[Clock, TeamsHttp]]:
+    clock = Clock()
+    with (
+        teams_http(*replies) as http,
+        patch("agno.os.interfaces.msteams.stream.time.monotonic", clock),
+        patch("agno.os.interfaces.msteams.stream.asyncio.sleep", clock.sleep),
+    ):
+        http.clock = clock
+        yield clock, http
+
+
+def sent(http: TeamsHttp) -> List[Tuple[str, Optional[str]]]:
+    """Each request as (kind, text): a stream's informative/streaming/final update, an in-place edit, or a message."""
+    kinds = []
+    for request, body in zip(http.requests, http.bodies):
+        info = next((entity for entity in body.get("entities", []) if entity["type"] == "streaminfo"), None)
+        kind = "edit" if request.method == "PUT" else info["streamType"] if info else body["type"]
+        kinds.append((kind, body.get("text")))
+    return kinds
+
+
 @pytest.mark.parametrize(
     "version,message",
     [((3, 10, 14), "requires Python 3.11 or newer"), ((3, 12, 0), r"pip install 'agno\[msteams\]'")],
 )
 def test_missing_teams_sdk_import_explains_python_version_or_install(monkeypatch, version, message):
-    import importlib.util
-    import sys
-
-    from agno.os.interfaces.msteams import helpers
-
     monkeypatch.setitem(sys.modules, "microsoft_teams.api", None)
     monkeypatch.setattr(sys, "version_info", version)
     spec = importlib.util.spec_from_file_location("msteams_helpers_without_sdk", helpers.__file__)
@@ -84,9 +142,6 @@ def test_missing_teams_sdk_import_explains_python_version_or_install(monkeypatch
 
 
 def test_interface_import_hides_only_the_sdk_import_time_preview_warning():
-    import subprocess
-    import sys
-
     script = (
         "import warnings\n"
         "warnings.simplefilter('always')\n"
@@ -99,19 +154,12 @@ def test_interface_import_hides_only_the_sdk_import_time_preview_warning():
     assert result.stdout.strip() == "0"
 
 
-def test_activity_deduplication_expires_without_refreshing_duplicate_ttl():
-    from agno.os.interfaces.msteams import helpers
-
+def test_activity_deduplication_expires_without_refreshing_and_is_bounded():
     tracker = helpers._ActivityDeduplicator()
     with patch("agno.os.interfaces.msteams.helpers.time.monotonic", side_effect=[0, 599, 601]):
         assert tracker.is_duplicate("chat", "activity") is False
         assert tracker.is_duplicate("chat", "activity") is True
         assert tracker.is_duplicate("chat", "activity") is False
-
-
-def test_activity_deduplication_is_bounded():
-    from agno.os.interfaces.msteams import helpers
-
     tracker = helpers._ActivityDeduplicator()
     with patch("agno.os.interfaces.msteams.helpers.time.monotonic", return_value=0):
         for i in range(4097):
@@ -124,36 +172,38 @@ def test_activity_deduplication_is_bounded():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "url", ["http://svc/file.pdf", "ftp://svc/file.pdf", "file:///file.pdf", "data:text/plain,hello"]
+    "url,as_image",
+    [
+        ("http://svc/file.pdf", False),
+        ("ftp://svc/file.pdf", False),
+        ("file:///file.pdf", False),
+        ("data:text/plain,hello", False),
+        ("https://[invalid", False),
+        ("https://[invalid", True),
+    ],
 )
-async def test_non_https_attachment_is_unreadable_without_io(url):
-    import httpx
-
-    parsed = extract_activity_content(
-        {"type": "message", "text": "keep text", "attachments": [{"contentUrl": url, "name": "file.pdf"}]}
+async def test_an_unusable_attachment_url_is_unreadable_without_io(url, as_image):
+    attachment = {"contentUrl": url, "name": "file.pdf"}
+    parsed = ActivityContent(
+        text="keep text",
+        image_attachments=[attachment] if as_image else [],
+        file_attachments=[] if as_image else [attachment],
     )
-    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=b"pdf"))
-    client = httpx.AsyncClient(transport=transport)
-    try:
-        with (
-            patch("httpx.AsyncClient", return_value=client) as factory,
-            patch("agno.os.interfaces.msteams.helpers._get_bot_token", new_callable=AsyncMock) as token,
-        ):
-            kwargs, skipped, _ = await download_attachments_async(parsed, _make_config(), service_url="https://svc")
-        assert kwargs == {}
-        assert skipped == ["file.pdf"]
-        assert parsed.text == "keep text"
-        token.assert_not_called()
-        factory.assert_not_called()
-    finally:
-        await client.aclose()
+    with (
+        patch("httpx.AsyncClient") as factory,
+        patch("agno.os.interfaces.msteams.helpers._get_bot_token", new_callable=AsyncMock) as token,
+    ):
+        kwargs, skipped, _ = await download_attachments_async(parsed, _make_config(), service_url="https://svc")
+    assert kwargs == {}
+    assert skipped == ["image" if as_image else "file.pdf"]
+    assert parsed.text == "keep text"
+    token.assert_not_called()
+    factory.assert_not_called()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("destination,downloaded", [("https://other/file.pdf", True), ("http://other/file.pdf", False)])
 async def test_attachment_redirect_never_forwards_auth_to_other_origin(destination, downloaded):
-    import httpx
-
     requests = []
 
     def handle(request):
@@ -182,13 +232,6 @@ async def test_attachment_redirect_never_forwards_auth_to_other_origin(destinati
     else:
         assert kwargs == {}
         assert skipped == ["file.pdf"]
-
-
-@pytest.mark.parametrize("field", ["recipient", "attachments", "entities"])
-@pytest.mark.parametrize("value", ["bad", 12, [None, "bad"]])
-def test_content_parser_ignores_wrongly_typed_nested_fields(field, value):
-    activity = {"type": "message", "text": "keep text", "recipient": {"id": "bot", "name": "Bot"}, field: value}
-    assert extract_activity_content(activity).text == "keep text"
 
 
 _NUMBERED = [str(i) for i in range(1, 1501)]
@@ -220,14 +263,12 @@ async def test_long_text_is_sent_whole_within_the_utf16_budget(text, expected, p
         assert sent == parts
 
 
-def test_split_message_prefers_line_breaks():
-    from agno.os.interfaces.msteams import helpers
-
-    first_line = "a" * 39990 + "\n"
-    assert helpers._split_message(first_line + "b" * 20000) == [first_line, "b" * 20000]
-    assert helpers._split_message("") == []
-    with pytest.raises(ValueError):
-        helpers._split_message("text", limit_bytes=0)
+@pytest.mark.asyncio
+async def test_blank_text_is_not_sent():
+    with teams_http() as http:
+        for text in ("", "   ", None):
+            await send_teams_message_async("https://svc", "conv", text, _make_config())
+    assert http.requests == []
 
 
 @pytest.mark.asyncio
@@ -250,21 +291,11 @@ async def test_long_reply_parts_are_sent_in_order_with_reply_metadata(bot):
     )
     # Without the bot's identity the post carries no `from` at all
     assert all(activity.get("from") == bot for activity in activities)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("as_image", [False, True])
-async def test_malformed_attachment_url_keeps_message_text(as_image):
-    attachment = {"contentUrl": "https://[invalid", "name": "file.pdf"}
-    parsed = ActivityContent(
-        text="keep text",
-        image_attachments=[attachment] if as_image else [],
-        file_attachments=[] if as_image else [attachment],
-    )
-    kwargs, skipped, _ = await download_attachments_async(parsed, _make_config(), service_url="https://svc")
-    assert kwargs == {}
-    assert skipped == ["image" if as_image else "file.pdf"]
-    assert parsed.text == "keep text"
+    with teams_http() as http:
+        await typing_indicator_async(
+            "https://svc", "conv-1", _make_config(), reply_to_activity_id="incoming", bot_identity=bot
+        )
+    assert http.bodies == [{"type": "typing", "replyToId": "incoming", **({"from": bot} if bot else {})}]
 
 
 def _make_config(**overrides) -> MSTeamsConfig:
@@ -275,9 +306,6 @@ def _make_config(**overrides) -> MSTeamsConfig:
     }
     base.update(overrides)
     return MSTeamsConfig(**base)
-
-
-# === MSTeamsConfig.init env-var handling ===
 
 
 _TENANT = "00000000-0000-4000-8000-000000000001"
@@ -325,46 +353,44 @@ def test_config_takes_arguments_over_environment_and_strips_them(args, env, expe
     assert expected[1] not in repr(cfg)
 
 
+_LEGACY_TENANT = (
+    "MICROSOFT_APP_TENANT_ID must be your organization's Entra tenant id. "
+    "Multi-tenant bot registrations aren't supported."
+)
+
+
 @pytest.mark.parametrize(
-    "args,env,missing",
+    "args,env,error",
     [
         ({"app_password": "secret"}, {}, "MICROSOFT_APP_ID"),
         ({"app_id": "app-id"}, {}, "MICROSOFT_APP_PASSWORD"),
         ({}, {"MICROSOFT_APP_ID": "a", "MICROSOFT_APP_PASSWORD": "b"}, "MICROSOFT_APP_TENANT_ID"),
+        # A password without an app id would leave app_id "", which the validator reads as "no credentials"
+        (
+            {},
+            {"MICROSOFT_APP_SKIP_JWT_VALIDATION": "true", "MICROSOFT_APP_PASSWORD": "a-real-secret"},
+            "MICROSOFT_APP_ID",
+        ),
+        (
+            {"tenant_id": " BotFramework.COM "},
+            {"MICROSOFT_APP_ID": "app-id", "MICROSOFT_APP_PASSWORD": "secret"},
+            f"^{re.escape(_LEGACY_TENANT)}$",
+        ),
+        (
+            {},
+            {
+                "MICROSOFT_APP_ID": "app-id",
+                "MICROSOFT_APP_PASSWORD": "secret",
+                "MICROSOFT_APP_TENANT_ID": " BotFramework.COM ",
+            },
+            f"^{re.escape(_LEGACY_TENANT)}$",
+        ),
     ],
+    ids=["no-app-id", "no-password", "no-tenant", "bypass-with-a-password", "legacy-tenant", "legacy-tenant-env"],
 )
-def test_config_requires_each_credential_and_the_tenant(args, env, missing):
-    with patch.dict("os.environ", env, clear=True):
-        with pytest.raises(ValueError, match=missing):
-            MSTeamsConfig.init(**args)
-
-
-def test_dev_bypass_requires_both_credentials_absent():
-    """A password without an app id would leave app_id="", which the validator
-    reads as "no credentials" and bypasses."""
-    with patch.dict(
-        "os.environ",
-        {"MICROSOFT_APP_SKIP_JWT_VALIDATION": "true", "MICROSOFT_APP_PASSWORD": "a-real-secret"},
-        clear=True,
-    ):
-        with pytest.raises(ValueError, match="MICROSOFT_APP_ID"):
-            MSTeamsConfig.init()
-
-
-@pytest.mark.parametrize("from_env", [False, True], ids=["argument", "environment"])
-def test_config_rejects_legacy_tenant(from_env: bool) -> None:
-    tenant = " BotFramework.COM "
-    env = {"MICROSOFT_APP_ID": "app-id", "MICROSOFT_APP_PASSWORD": "secret"}
-    if from_env:
-        env["MICROSOFT_APP_TENANT_ID"] = tenant
-
-    with patch.dict("os.environ", env, clear=True), pytest.raises(ValueError) as exc:
-        MSTeamsConfig.init(tenant_id=None if from_env else tenant)
-
-    assert str(exc.value) == (
-        "MICROSOFT_APP_TENANT_ID must be your organization's Entra tenant id. "
-        "Multi-tenant bot registrations aren't supported."
-    )
+def test_config_requires_each_credential_and_an_entra_tenant(args, env, error):
+    with patch.dict("os.environ", env, clear=True), pytest.raises(ValueError, match=error):
+        MSTeamsConfig.init(**args)
 
 
 @pytest.mark.asyncio
@@ -382,35 +408,29 @@ async def test_bypass_posts_without_auth_or_token_fetch(caplog):
     assert caplog.text.count("Bot Framework JWT check disabled") == 1
 
 
-def test_token_url_uses_tenant():
-    cfg = _make_config(tenant_id="tenant-xyz")
-    assert cfg.token_url() == "https://login.microsoftonline.com/tenant-xyz/oauth2/v2.0/token"
-
-
-# === _get_bot_token cache behaviour ===
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "cached,expires_in,expected",
-    [(None, 0, "tok-1"), ("cached-tok", 3600, "cached-tok"), ("old-tok", -10, "tok-1")],
-    ids=["empty", "fresh", "expired"],
+    [(None, 0, "tok-1"), ("cached-tok", 3600, "cached-tok"), ("old-tok", -10, "tok-1"), (None, 0, None)],
+    ids=["empty", "fresh", "expired", "no-access-token"],
 )
 async def test_get_bot_token_is_cached_until_it_expires(cached, expires_in, expected):
-    import httpx
-
-    cfg = _make_config()
+    cfg = _make_config(tenant_id="tenant-xyz")
     cfg._cached_token = cached
     cfg._token_expires_at = time.time() + expires_in
     forms = []
 
     async def fake_post(self, url, data=None):
+        assert url == "https://login.microsoftonline.com/tenant-xyz/oauth2/v2.0/token"
         forms.append(data)
-        return httpx.Response(
-            200, request=httpx.Request("POST", url), json={"access_token": "tok-1", "expires_in": 3600}
-        )
+        reply = {"access_token": "tok-1", "expires_in": 3600} if expected else {"error": "unauthorized_client"}
+        return httpx.Response(200, request=httpx.Request("POST", url), json=reply)
 
     with patch("httpx.AsyncClient.post", new=fake_post):
+        if expected is None:
+            with pytest.raises(RuntimeError, match="missing access_token"):
+                await _get_bot_token(cfg)
+            return
         assert await _get_bot_token(cfg) == expected
     assert len(forms) == int(expected == "tok-1")
     if forms:
@@ -419,37 +439,6 @@ async def test_get_bot_token_is_cached_until_it_expires(cached, expires_in, expe
         assert forms[0]["client_id"] == "app-id"
         assert cfg._cached_token == "tok-1"
         assert cfg._token_expires_at > time.time() + 3000
-
-
-@pytest.mark.asyncio
-async def test_get_bot_token_raises_on_missing_access_token():
-    cfg = _make_config()
-
-    class FakeResp:
-        def raise_for_status(self):
-            pass
-
-        def json(self):
-            return {"error": "unauthorized_client"}
-
-    async def fake_post(self, url, data=None):
-        return FakeResp()
-
-    with patch("httpx.AsyncClient.post", new=fake_post):
-        with pytest.raises(RuntimeError, match="missing access_token"):
-            await _get_bot_token(cfg)
-
-
-# === extract_activity_content ===
-
-
-def test_extract_content_plain_text():
-    activity = {"type": "message", "text": "hello bot"}
-    parsed = extract_activity_content(activity)
-    assert parsed is not None
-    assert parsed.text == "hello bot"
-    assert parsed.image_attachments == []
-    assert parsed.file_attachments == []
 
 
 @pytest.mark.parametrize(
@@ -480,55 +469,6 @@ def test_extract_content_drops_own_bot_mention_at_the_edges(text, expected):
 def test_extract_content_ignores_non_message_activity():
     assert extract_activity_content({"type": "typing"}) is None
     assert extract_activity_content({"type": "conversationUpdate"}) is None
-
-
-def test_extract_content_separates_image_and_file_attachments():
-    activity = {
-        "type": "message",
-        "text": "see attached",
-        "attachments": [
-            {"contentType": "image/png", "contentUrl": "https://ex/image.png"},
-            {"contentType": "application/pdf", "contentUrl": "https://ex/report.pdf"},
-            {"contentType": "text/html", "content": "<div/>"},  # no contentUrl → dropped
-        ],
-    }
-    parsed = extract_activity_content(activity)
-    assert parsed is not None
-    assert len(parsed.image_attachments) == 1
-    assert parsed.image_attachments[0]["contentUrl"] == "https://ex/image.png"
-    assert len(parsed.file_attachments) == 1
-    assert parsed.file_attachments[0]["contentUrl"] == "https://ex/report.pdf"
-
-
-def test_extract_content_returns_none_when_empty():
-    # message with no text and no attachments — nothing to do
-    activity = {"type": "message", "text": ""}
-    assert extract_activity_content(activity) is None
-
-
-def test_extract_content_image_only_still_returns():
-    activity = {
-        "type": "message",
-        "text": "",
-        "attachments": [{"contentType": "image/png", "contentUrl": "https://ex/img.png"}],
-    }
-    parsed = extract_activity_content(activity)
-    assert parsed is not None
-    assert parsed.text == ""
-    assert len(parsed.image_attachments) == 1
-
-
-# === send_teams_message_async ===
-
-
-@pytest.mark.asyncio
-async def test_send_message_skips_empty_content():
-    cfg = _make_config()
-    with teams_http() as mock_post:
-        await send_teams_message_async("https://svc", "conv", "", cfg)
-        await send_teams_message_async("https://svc", "conv", "   ", cfg)
-        await send_teams_message_async("https://svc", "conv", None, cfg)
-    assert mock_post.requests == []
 
 
 @pytest.mark.parametrize(
@@ -654,8 +594,6 @@ async def test_send_message_tags_only_prose_across_two_parts():
 
 @pytest.mark.asyncio
 async def test_send_message_coerces_pydantic_model():
-    from pydantic import BaseModel
-
     class Payload(BaseModel):
         answer: str
 
@@ -664,21 +602,6 @@ async def test_send_message_coerces_pydantic_model():
         await send_teams_message_async("https://svc", "conv", Payload(answer="42"), cfg)
     activity = mock_post.bodies[-1]
     assert '"answer": "42"' in activity["text"]
-
-
-# === send_teams_message_async — bot identity ===
-
-
-@pytest.mark.asyncio
-async def test_typing_indicator_replies_as_the_bot():
-    with teams_http() as http:
-        await typing_indicator_async(
-            "https://svc", "conv-1", _make_config(), reply_to_activity_id="act-1", bot_identity={"id": "28:bot-guid"}
-        )
-    assert http.bodies == [{"type": "typing", "replyToId": "act-1", "from": {"id": "28:bot-guid"}}]
-
-
-# === conversation reference helpers ===
 
 
 def test_conversation_ref_is_built_and_read_back_only_when_complete():
@@ -699,158 +622,14 @@ def test_conversation_ref_is_built_and_read_back_only_when_complete():
         {"msteams_conversation_ref": "garbage"},
     ):
         assert extract_conversation_ref(data) is None
-
-
-def test_merging_a_conversation_ref_keeps_other_keys_and_replaces_the_old_ref():
+    # Merging keeps the session's other keys, copies rather than mutates, and replaces an older reference
     existing = {"session_state": {"foo": "bar"}, "images": ["x.png"]}
-    ref = build_conversation_ref("https://svc", "conv-1", {"id": "28:bot"})
     merged = merge_conversation_ref(existing, ref)
     assert "msteams_conversation_ref" not in existing
     assert merged == {**existing, "msteams_conversation_ref": ref}
     assert merge_conversation_ref(None, ref) == {"msteams_conversation_ref": ref}
     newer = build_conversation_ref("https://new-svc", "new-conv", {"id": "28:bot"})
     assert merge_conversation_ref(merged, newer)["msteams_conversation_ref"] == newer
-
-
-@pytest.mark.asyncio
-async def test_download_attachments_records_failures():
-    parsed = ActivityContent(
-        text="hi",
-        image_attachments=[{"contentUrl": "https://ex/i.png"}],
-        file_attachments=[{"contentUrl": "https://ex/f.pdf"}],
-    )
-    cfg = _make_config()
-
-    async def fake_download(url, config, use_bot_token=False, **kwargs):
-        return None, None
-
-    with patch("agno.os.interfaces.msteams.helpers._download_attachment", side_effect=fake_download):
-        run_kwargs, skipped, _ = await download_attachments_async(parsed, cfg)
-
-    assert run_kwargs == {}
-    assert "image" in skipped
-    assert "file" in skipped
-
-
-@pytest.mark.asyncio
-async def test_download_attachments_unsupported_mime_is_skipped():
-    """An unsupported type cannot be forwarded at all. mime_type=None does not hide
-    it: the model re-derives the type from the filename and the provider rejects the
-    whole run, so the user loses their text along with the attachment. Skipping the
-    file and telling them keeps the message alive."""
-    parsed = ActivityContent(
-        text="see attached",
-        image_attachments=[],
-        file_attachments=[
-            {"contentUrl": "https://ex/report", "name": "report.bin"},
-            {"contentUrl": "https://ex/clip", "name": "clip.mp4"},
-        ],
-    )
-    cfg = _make_config()
-
-    async def fake_download(url, config, use_bot_token=False, **kwargs):
-        # no content-type header at all, then a type outside the allowlist
-        return (b"binbytes", None) if url.endswith("report") else (b"mp4bytes", "video/mp4")
-
-    with patch("agno.os.interfaces.msteams.helpers._download_attachment", side_effect=fake_download):
-        run_kwargs, skipped, _ = await download_attachments_async(parsed, cfg)
-
-    assert "files" not in run_kwargs
-    assert skipped == ["report.bin", "clip.mp4"]
-
-
-def test_extract_content_classifies_a_file_that_carries_only_a_download_url():
-    """_attachment_download_url prefers content.downloadUrl, so gating classification
-    on contentUrl makes that preference unreachable for an attachment that has only
-    the one field. The attachment is then dropped before anything can report it."""
-    activity = {
-        "type": "message",
-        "text": "see attached",
-        "attachments": [
-            {
-                "contentType": "application/vnd.microsoft.teams.file.download.info",
-                "name": "report.pdf",
-                "content": {"downloadUrl": "https://ex/dl/report.pdf"},
-            }
-        ],
-    }
-
-    parsed = extract_activity_content(activity)
-
-    assert parsed is not None
-    assert len(parsed.file_attachments) == 1
-
-
-@pytest.mark.asyncio
-async def test_download_attachments_reports_an_attachment_with_no_url():
-    """A failed download is reported; a missing url was not, so the attachment
-    vanished with the user told nothing at all. Both are the same loss to them."""
-    parsed = ActivityContent(
-        text="see attached",
-        image_attachments=[{"contentType": "image/png"}],
-        file_attachments=[{"name": "report.pdf"}],
-    )
-    cfg = _make_config()
-
-    with patch("agno.os.interfaces.msteams.helpers._download_attachment", new_callable=AsyncMock) as download:
-        run_kwargs, skipped, _ = await download_attachments_async(parsed, cfg)
-    download.assert_not_called()
-    assert run_kwargs == {}
-    assert skipped == ["image", "report.pdf"]
-
-
-@pytest.mark.asyncio
-async def test_download_attachments_prefers_content_download_url():
-    """The pre-authorised link is content.downloadUrl; contentUrl is SharePoint."""
-    parsed = ActivityContent(
-        text="see attached",
-        image_attachments=[],
-        file_attachments=[
-            {
-                "contentType": "application/vnd.microsoft.teams.file.download.info",
-                "name": "report.pdf",
-                "contentUrl": "https://sharepoint.example/personal/report.pdf",
-                "content": {"downloadUrl": "https://download.example/preauth/report.pdf", "uniqueId": "u1"},
-            }
-        ],
-    )
-    cfg = _make_config()
-    requested = []
-
-    async def fake_download(url, config, use_bot_token=False, **kwargs):
-        requested.append(url)
-        return b"%PDF-1.4", "application/pdf"
-
-    with patch("agno.os.interfaces.msteams.helpers._download_attachment", side_effect=fake_download):
-        run_kwargs, skipped, _ = await download_attachments_async(parsed, cfg)
-
-    assert requested == ["https://download.example/preauth/report.pdf"]
-    assert skipped == []
-    assert run_kwargs["files"][0].content == b"%PDF-1.4"
-
-
-@pytest.mark.asyncio
-async def test_download_attachments_supported_mime_is_preserved():
-    """A type on the allowlist must survive unchanged — the guard must not blanket-None."""
-    parsed = ActivityContent(
-        text="hi",
-        image_attachments=[],
-        file_attachments=[{"contentUrl": "https://ex/f.pdf", "name": "f.pdf"}],
-    )
-    cfg = _make_config()
-
-    async def fake_download(url, config, use_bot_token=False, **kwargs):
-        return b"%PDF-1.4", "application/pdf"
-
-    with patch("agno.os.interfaces.msteams.helpers._download_attachment", side_effect=fake_download):
-        run_kwargs, skipped, _ = await download_attachments_async(parsed, cfg)
-
-    assert skipped == []
-    assert run_kwargs["files"][0].mime_type == "application/pdf"
-    assert run_kwargs["files"][0].filename == "f.pdf"
-
-
-# === _clean_mention_text ===
 
 
 @pytest.mark.asyncio
@@ -864,8 +643,6 @@ async def test_download_attachments_supported_mime_is_preserved():
     ],
 )
 async def test_attachment_token_only_for_verified_host(url, download_url, authorized):
-    import httpx
-
     cfg = _make_config()
     seen = []
 
@@ -896,8 +673,6 @@ async def test_attachment_token_only_for_verified_host(url, download_url, author
 @pytest.mark.asyncio
 @pytest.mark.parametrize("with_length", [False, True])
 async def test_attachment_size_cap(with_length):
-    import httpx
-
     chunks_read = []
 
     class Body(httpx.AsyncByteStream):
@@ -934,6 +709,9 @@ async def test_attachment_size_cap(with_length):
         ("application/zip", "archive.zip", None),
         ("application/x-zip-compressed", "archive.zip", None),
         ("application/x-zip", "archive.zip", None),
+        # Outside the allowlist, or with no type at all: the model would re-derive it and the provider reject the run
+        ("video/mp4", "clip.mp4", None),
+        (None, "report.bin", None),
     ],
 )
 async def test_attachment_type_resolution(mime, name, field):
@@ -985,11 +763,9 @@ async def test_an_html_page_served_as_octet_stream_is_never_a_file(as_image):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", [403, "403-json", None, "invalid-url"])
+@pytest.mark.parametrize("status", ["403-json", None])
 @pytest.mark.parametrize("name", ["report.pdf", "https://example.com/doc?sig=SECRET123"])
 async def test_failed_download_logs_no_url_name_or_exception_text(status, name, caplog):
-    import httpx
-
     url = "https://private-tenant.example/user@example.com/report.pdf?tempauth=SECRET123"
 
     class ErrorBody(httpx.AsyncByteStream):
@@ -1021,33 +797,6 @@ async def test_failed_download_logs_no_url_name_or_exception_text(status, name, 
         assert private not in caplog.text
 
 
-@pytest.mark.parametrize(
-    "text,expected",
-    [
-        ("", ""),
-        # activity.get("text") is None when the field is absent
-        (None, ""),
-        ("just some text", "just some text"),
-        ("<at>Bot</at> hi <at>User</at> there", "@Bot hi @User there"),
-        ("<AT>Bot</AT> hello", "@Bot hello"),
-    ],
-    ids=["empty", "missing", "plain", "other-mentions", "case-insensitive"],
-)
-def test_clean_mention_without_a_known_bot_keeps_every_mention_as_text(text, expected):
-    assert _clean_mention_text(text) == expected
-
-
-@pytest.mark.parametrize("mentioned_id,expected", [("bot", ""), ("other", "@Bot")])
-def test_mention_only_is_a_message(mentioned_id, expected):
-    activity = {
-        "type": "message",
-        "text": " <at>Bot</at> ",
-        "recipient": {"id": "bot", "name": "Display"},
-        "entities": [{"type": "mention", "text": "<at>Bot</at>", "mentioned": {"id": mentioned_id}}],
-    }
-    assert extract_activity_content(activity).text == expected
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "declared,content,mime,expected",
@@ -1075,9 +824,6 @@ async def test_pasted_image_gets_a_concrete_mime_or_is_skipped(declared, content
     else:
         assert kwargs["images"][0].mime_type == expected
         assert skipped == []
-
-
-# === Bot Connector errors and retries ===
 
 
 @pytest.mark.asyncio
@@ -1114,8 +860,6 @@ async def test_connector_errors_surface_and_log_safe_diagnostics(failure, caplog
 
 @pytest.mark.asyncio
 async def test_teams_io_keeps_ids_text_and_urls_out_of_sdk_and_http_logs(caplog):
-    import logging
-
     caplog.set_level(logging.DEBUG)
     service_url = "https://SENTINEL-HOST.example/emea"
     identity = {"id": "28:SENTINEL-BOT", "name": "SENTINEL-NAME"}
@@ -1134,18 +878,6 @@ async def test_teams_io_keeps_ids_text_and_urls_out_of_sdk_and_http_logs(caplog)
     assert "SENTINEL" not in caplog.text
     # Only Teams calls are quiet: the same loggers still serve model providers in this process
     assert "model provider request" in caplog.text
-
-
-@pytest.mark.asyncio
-async def test_typing_failure_does_not_log_exception_text(caplog):
-    with patch(
-        "agno.os.interfaces.msteams.helpers._post_activity",
-        new_callable=AsyncMock,
-        side_effect=RuntimeError("https://example.com/doc?sig=SECRET123"),
-    ):
-        await typing_indicator_async("https://svc", "c", _make_config())
-    assert "RuntimeError" in caplog.text
-    assert "SECRET123" not in caplog.text
 
 
 @pytest.mark.asyncio

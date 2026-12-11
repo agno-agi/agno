@@ -8,11 +8,13 @@ from unittest.mock import MagicMock, patch
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
-from fastapi import APIRouter, FastAPI, HTTPException
+from fastapi import APIRouter, BackgroundTasks, FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from agno.os.interfaces.msteams import security
 from agno.os.interfaces.msteams.router import attach_routes
+
+from .test_msteams_helpers import teams_credentials
 
 APP_ID = "test-app-id"
 SERVICE_URL = "https://svc/"
@@ -35,6 +37,15 @@ def claims():
 
 def _token(key, claims, kid="test-kid"):
     return jwt.encode(claims, key, algorithm="RS256", headers={"kid": kid})
+
+
+def _app() -> FastAPI:
+    router = APIRouter()
+    with teams_credentials(APP_ID):
+        attach_routes(router, agent=SimpleNamespace(id="agent", name="Agent", db=None))
+    app = FastAPI()
+    app.include_router(router)
+    return app
 
 
 @pytest.fixture
@@ -72,26 +83,21 @@ async def test_valid_signature_returns_claims(signing_key, claims, jwks):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "change", [{"aud": "wrong"}, {"iss": "wrong"}, {"exp": 1}, {"serviceurl": None}, {"serviceurl": "https://other/"}]
+    "change",
+    [
+        {"aud": "wrong"},
+        {"iss": "wrong"},
+        {"exp": 1},
+        {"serviceurl": "https://other/"},
+        *({field: None} for field in ["exp", "aud", "iss", "serviceurl"]),
+    ],
 )
-async def test_invalid_claims_rejected(signing_key, claims, jwks, change):
+async def test_invalid_or_missing_claims_rejected(signing_key, claims, jwks, change):
+    # None removes the claim: every one of them is required
     claims.update(change)
-    if claims["serviceurl"] is None:
-        del claims["serviceurl"]
+    claims = {name: value for name, value in claims.items() if value is not None}
     token = _token(signing_key, claims)
     assert await security.validate_bot_framework_jwt(f"Bearer {token}", APP_ID, SERVICE_URL, "msteams") is None
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("field", ["exp", "aud", "iss", "serviceurl"])
-async def test_required_claims(signing_key, claims, jwks, field):
-    del claims[field]
-    assert (
-        await security.validate_bot_framework_jwt(
-            f"Bearer {_token(signing_key, claims)}", APP_ID, SERVICE_URL, "msteams"
-        )
-        is None
-    )
 
 
 @pytest.mark.asyncio
@@ -175,40 +181,30 @@ async def test_unknown_kids_use_client_cooldown(signing_key, claims, jwks):
 
 
 @pytest.mark.asyncio
-async def test_concurrent_first_requests_discover_metadata_once(signing_key, claims, jwks):
+async def test_concurrent_first_requests_discover_metadata_once_off_the_loop(signing_key, claims, jwks):
     metadata = security._fetch_openid_metadata
+    main_thread = threading.get_ident()
+    key_threads = []
+    get_signing_key = security._jwk_client.get_signing_key
 
     def discover():
         assert threading.get_ident() != main_thread
         return {"jwks_uri": "https://example.com/keys"}
 
-    main_thread = threading.get_ident()
+    def get_key(kid):
+        key_threads.append(threading.get_ident())
+        return get_signing_key(kid)
 
     metadata.side_effect = discover
     token = _token(signing_key, claims)
-    results = await asyncio.gather(
-        *(security.validate_bot_framework_jwt(f"Bearer {token}", APP_ID, SERVICE_URL, "msteams") for _ in range(2))
-    )
+    with patch.object(security._jwk_client, "get_signing_key", side_effect=get_key):
+        results = await asyncio.gather(
+            *(security.validate_bot_framework_jwt(f"Bearer {token}", APP_ID, SERVICE_URL, "msteams") for _ in range(2))
+        )
     assert results == [claims, claims]
     assert metadata.call_count == 1
     jwks[1].assert_called_once()
-
-
-@pytest.mark.asyncio
-async def test_signing_key_lookup_runs_off_loop(signing_key, claims, jwks):
-    token = _token(signing_key, claims)
-    await security.validate_bot_framework_jwt(f"Bearer {token}", APP_ID, SERVICE_URL, "msteams")
-    client = security._jwk_client
-    original = client.get_signing_key
-    threads = []
-
-    def get_key(kid):
-        threads.append(threading.get_ident())
-        return original(kid)
-
-    with patch.object(client, "get_signing_key", side_effect=get_key):
-        assert await security.validate_bot_framework_jwt(f"Bearer {token}", APP_ID, SERVICE_URL, "msteams") == claims
-    assert threads and threads[0] != threading.get_ident()
+    assert key_threads and main_thread not in key_threads
 
 
 @pytest.mark.asyncio
@@ -231,15 +227,11 @@ async def test_bypass_only_without_app_id():
         assert exc.value.status_code == 500
 
 
-@pytest.mark.parametrize("body", [[], [1], "text", 12, True, None])
+@pytest.mark.parametrize("body", [[], [1], "text", 12, True, None, "{not valid json"])
 def test_webhook_rejects_non_object_before_auth(body):
-    router = APIRouter()
-    with patch.dict("os.environ", {"MICROSOFT_APP_SKIP_JWT_VALIDATION": "true"}, clear=True):
-        attach_routes(router, agent=SimpleNamespace(id="agent", name="Agent", db=None))
-        app = FastAPI()
-        app.include_router(router)
-        with TestClient(app) as client:
-            response = client.post("/messages", content=json.dumps(body), headers={"Content-Type": "application/json"})
+    content = body if body == "{not valid json" else json.dumps(body)
+    with TestClient(_app()) as client:
+        response = client.post("/messages", content=content, headers={"Content-Type": "application/json"})
     assert response.status_code == 400
 
 
@@ -253,20 +245,7 @@ def test_webhook_rejects_non_object_before_auth(body):
     ],
 )
 def test_webhook_requires_teams_and_configured_tenant(signing_key, claims, jwks, channel, channel_data):
-    from fastapi import BackgroundTasks
-
-    router = APIRouter()
-    with (
-        patch.dict(
-            "os.environ",
-            {"MICROSOFT_APP_ID": APP_ID, "MICROSOFT_APP_PASSWORD": "secret", "MICROSOFT_APP_TENANT_ID": "tenant"},
-            clear=True,
-        ),
-        patch.object(BackgroundTasks, "add_task") as schedule,
-    ):
-        attach_routes(router, agent=SimpleNamespace(id="agent", name="Agent", db=None))
-        app = FastAPI()
-        app.include_router(router)
+    with patch.object(BackgroundTasks, "add_task") as schedule:
         activity = {
             "type": "conversationUpdate",
             "id": "same",
@@ -274,7 +253,7 @@ def test_webhook_requires_teams_and_configured_tenant(signing_key, claims, jwks,
             "serviceUrl": SERVICE_URL,
         }
         headers = {"Authorization": f"Bearer {_token(signing_key, claims)}"}
-        with TestClient(app) as client:
+        with TestClient(_app()) as client:
             response = client.post(
                 "/messages", json={**activity, "channelId": channel, "channelData": channel_data}, headers=headers
             )
@@ -286,26 +265,29 @@ def test_webhook_requires_teams_and_configured_tenant(signing_key, claims, jwks,
             schedule.assert_called_once()
 
 
-def test_webhook_enforces_serviceurl(signing_key, claims, jwks):
-    router = APIRouter()
-    with patch.dict(
-        "os.environ",
-        {"MICROSOFT_APP_ID": APP_ID, "MICROSOFT_APP_PASSWORD": "secret", "MICROSOFT_APP_TENANT_ID": "tenant"},
-        clear=True,
-    ):
-        attach_routes(router, agent=SimpleNamespace(id="agent", name="Agent", db=None))
-        app = FastAPI()
-        app.include_router(router)
-        with TestClient(app) as client:
-            for url, status in [(SERVICE_URL, 200), ("https://other/", 403), (None, 403)]:
-                response = client.post(
-                    "/messages",
-                    json={
-                        "type": "conversationUpdate",
-                        "serviceUrl": url,
-                        "channelId": "msteams",
-                        "channelData": {"tenant": {"id": "tenant"}},
-                    },
-                    headers={"Authorization": f"Bearer {_token(signing_key, claims)}"},
-                )
-                assert response.status_code == status
+def test_webhook_enforces_token_and_serviceurl(signing_key, claims, jwks, caplog):
+    secret_url = "https://example.com/doc?sig=SECRET123"
+    tokens = []
+    with TestClient(_app()) as client:
+        for url, kid, status in [
+            (SERVICE_URL, "test-kid", 200),
+            ("https://other/", "test-kid", 403),
+            (None, "test-kid", 403),
+            # A key id is untrusted input, so a rejected token never logs it
+            (SERVICE_URL, secret_url, 403),
+            (SERVICE_URL, None, 403),
+        ]:
+            tokens.append(_token(signing_key, claims, kid) if kid else "")
+            response = client.post(
+                "/messages",
+                json={
+                    "type": "conversationUpdate",
+                    "serviceUrl": url,
+                    "channelId": "msteams",
+                    "channelData": {"tenant": {"id": "tenant"}},
+                },
+                headers={"Authorization": f"Bearer {tokens[-1]}"} if kid else {},
+            )
+            assert response.status_code == status
+    assert "SECRET123" not in caplog.text
+    assert not any(token and token in caplog.text for token in tokens)

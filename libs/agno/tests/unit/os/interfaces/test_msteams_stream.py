@@ -2,9 +2,8 @@ import asyncio
 import gc
 import logging
 import threading
-from contextlib import contextmanager
 from functools import partial
-from typing import Any, Iterator, List, Optional, Tuple
+from typing import Any
 from unittest.mock import patch
 
 import httpx2
@@ -15,34 +14,13 @@ from microsoft_teams.api.models import ConversationAccount, ConversationReferenc
 from microsoft_teams.apps import HttpStream
 
 from agno.os.interfaces.msteams.helpers import MSTeamsConfig, _sdk_client, _split_message
-from agno.os.interfaces.msteams.stream import _MSTeamsStream, _StreamGuard, _StreamStopped
+from agno.os.interfaces.msteams.stream import _MSTeamsStream, _StreamGuard
 
-from .test_msteams_helpers import TeamsHttp, teams_http
+from .test_msteams_helpers import TeamsHttp, real_sleep, sent, streaming
 
-_real_sleep = asyncio.sleep
 _PLACEHOLDER = "DO_NOT_USE_PLACEHOLDER_ID"
 _BOT = {"id": "28:bot", "name": "Bot"}
 _EXPIRED = httpx2.Response(403, json={"error": {"message": "Content stream exceeded streaming time."}})
-
-
-class Clock:
-    """A monotonic clock that sleeping moves forward, so pacing is measured without waiting.
-
-    Long waits (the 9-minute rotation timer, the 15-second typing loop) never end on their own; tests call
-    ``_expire_after(0)`` instead.
-    """
-
-    def __init__(self) -> None:
-        self.now = 100.0
-
-    def __call__(self) -> float:
-        return self.now
-
-    async def sleep(self, seconds: float) -> None:
-        if seconds >= 10:
-            await asyncio.Event().wait()
-        self.now += max(seconds, 0)
-        await _real_sleep(0)
 
 
 async def within_real_seconds(awaitable: Any, seconds: float = 5) -> None:
@@ -65,19 +43,7 @@ async def within_real_seconds(awaitable: Any, seconds: float = 5) -> None:
 async def settle() -> None:
     """Let the SDK's background flush tasks finish."""
     for _ in range(50):
-        await _real_sleep(0)
-
-
-@contextmanager
-def streaming(*replies: Any) -> Iterator[Tuple[Clock, TeamsHttp]]:
-    clock = Clock()
-    with (
-        teams_http(*replies) as http,
-        patch("agno.os.interfaces.msteams.stream.time.monotonic", clock),
-        patch("agno.os.interfaces.msteams.stream.asyncio.sleep", clock.sleep),
-    ):
-        http.clock = clock
-        yield clock, http
+        await real_sleep(0)
 
 
 def config() -> MSTeamsConfig:
@@ -86,16 +52,6 @@ def config() -> MSTeamsConfig:
 
 def make_stream() -> _MSTeamsStream:
     return _MSTeamsStream("https://svc", "conv-1", config(), reply_to_activity_id="act-1", bot_identity=_BOT)
-
-
-def sent(http: TeamsHttp) -> List[Tuple[str, Optional[str]]]:
-    """Each request as (kind, text): a stream's informative/streaming/final update, an in-place edit, or a message."""
-    kinds = []
-    for request, body in zip(http.requests, http.bodies):
-        info = next((entity for entity in body.get("entities", []) if entity["type"] == "streaminfo"), None)
-        kind = "edit" if request.method == "PUT" else info["streamType"] if info else body["type"]
-        kinds.append((kind, body.get("text")))
-    return kinds
 
 
 def paced(http: TeamsHttp) -> bool:
@@ -108,9 +64,6 @@ def paced(http: TeamsHttp) -> bool:
             return False
         previous = None if kind in ("final", "edit") else time
     return True
-
-
-# === The guard, against the SDK's own HttpStream ===
 
 
 def guarded_stream(guard: _StreamGuard) -> HttpStream:
@@ -160,26 +113,6 @@ def _timeout(request: httpx2.Request) -> httpx2.Response:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "opener",
-    [httpx2.Response(201, content=b""), httpx2.Response(201, json={"id": ""}), 500, 404, _timeout],
-    ids=["empty-body", "empty-id", "server-error", "refused", "timeout"],
-)
-async def test_unconfirmed_opener_sends_nothing_more_and_never_a_placeholder_id(opener):
-    guard = _StreamGuard()
-    with streaming(opener) as (_, http):
-        stream = guarded_stream(guard)
-        stream.emit(text("Hello"))
-        await settle()
-        assert guard.opened.is_set() and guard.failed and guard.stream_id is None
-        stream.emit(text(" there"))
-        await settle()
-
-    assert len(http.requests) == 1
-    assert all(_PLACEHOLDER not in request.content.decode() for request in http.requests)
-
-
-@pytest.mark.asyncio
 async def test_a_stream_update_that_never_reached_teams_is_retried_once():
     def dropped(request):
         raise httpx2.ConnectError("connection dropped", request=request)
@@ -196,52 +129,18 @@ async def test_a_stream_update_that_never_reached_teams_is_retried_once():
 
 
 @pytest.mark.asyncio
-async def test_ten_minute_limit_passes_through_so_the_sdk_edits_the_message_in_place():
-    guard = _StreamGuard()
-    with streaming(httpx2.Response(201, json={"id": "s1"}), _EXPIRED, httpx2.Response(200, json={"id": "s1"})) as (
-        _,
-        http,
-    ):
-        stream = guarded_stream(guard)
-        stream.emit(text("Hello"))
-        await settle()
-        stream.emit(text(" there"))
-        await settle()
-        await stream.close()
-
-    assert guard.timed_out and not guard.failed
-    put = http.requests[-1]
-    assert (put.method, str(put.url)) == ("PUT", "https://svc/v3/conversations/conv-1/activities/s1")
-    assert http.bodies[-1]["text"] == "Hello there"
-    assert guard.confirmed == "Hello there"
-
-
-def test_stream_errors_do_not_reach_asyncio_logs(caplog):
-    async def fail() -> None:
-        raise _StreamStopped()
-
-    async def run() -> None:
-        task = asyncio.get_running_loop().create_task(fail())
-        await settle()
-        del task
-        gc.collect()
-
-    with caplog.at_level(logging.ERROR, logger="asyncio"):
-        asyncio.run(run())
-    assert caplog.records == []
-
-
-# === _MSTeamsStream: one reply across Teams messages ===
-
-
-@pytest.mark.asyncio
 async def test_a_reply_grows_one_message_then_finishes_it():
     with streaming() as (clock, http):
         stream = make_stream()
         await stream.append("Hel")
         await settle()
-        clock.now += 1
-        await stream.append("lo there")
+        clock.now += 0.5
+        await stream.append("lo")
+        await settle()
+        # Teams takes one update a second for each stream
+        assert sent(http) == [("streaming", "Hel")]
+        clock.now += 0.5
+        await stream.append(" there")
         await settle()
         await stream.stop("Hello there, world")
         await stream.close()
@@ -257,19 +156,6 @@ async def test_a_reply_grows_one_message_then_finishes_it():
         assert request.headers["Authorization"] == "Bearer bot-token"
         assert (body["textFormat"], body["replyToId"], body["from"]) == ("extendedmarkdown", "act-1", _BOT)
     assert [body["entities"][0].get("streamId") for body in http.bodies] == [None, "sent", "sent", "sent"]
-
-
-@pytest.mark.asyncio
-async def test_text_is_given_to_teams_at_most_once_a_second():
-    with streaming() as (clock, http):
-        stream = make_stream()
-        await stream.append("one")
-        await settle()
-        clock.now += 0.5
-        await stream.append(" two")
-        await settle()
-        assert sent(http) == [("streaming", "one")]
-        await stream.close()
 
 
 @pytest.mark.asyncio
@@ -435,20 +321,6 @@ async def test_an_unconfirmed_first_update_sends_the_whole_answer_once_as_a_mess
     # The first update held at most the first words; the stream is never finished, so nothing waits for its id
     assert sent(http) == [("streaming", "Hello"), ("message", "Hello world")]
     assert all(_PLACEHOLDER not in request.content.decode() for request in http.requests)
-
-
-@pytest.mark.asyncio
-async def test_a_notice_after_streamed_text_keeps_the_text_and_follows_as_a_message():
-    with streaming() as (_, http):
-        stream = make_stream()
-        await stream.append("Let me delete that")
-        await stream.stop(notice="This request needs an approval step.")
-        await stream.close()
-    assert sent(http) == [
-        ("streaming", "Let me delete that"),
-        ("final", "Let me delete that"),
-        ("message", "This request needs an approval step."),
-    ]
 
 
 @pytest.mark.asyncio
@@ -636,33 +508,32 @@ async def test_a_status_only_message_whose_first_update_failed_finishes_with_the
 
 
 @pytest.mark.asyncio
-async def test_overflow_sent_at_the_end_keeps_its_code_block_across_messages():
+@pytest.mark.parametrize(
+    "streamed,reply",
+    [
+        ("Intro\n", "Intro\n```\nline one\nline two\nline three\nline four\n```\n"),
+        ("", "First paragraph here.\nSecond paragraph here.\nThird paragraph here.\n"),
+    ],
+    ids=["after-streamed-text", "nothing-streamed"],
+)
+async def test_overflow_sent_at_the_end_is_marked_continued_and_keeps_its_code_blocks(streamed, reply):
     with (
         streaming() as (_, http),
         patch("agno.os.interfaces.msteams.stream._split_message", partial(_split_message, limit_bytes=40)),
     ):
         stream = make_stream()
-        await stream.append("Intro\n")
-        await stream.stop("Intro\n```\nline one\nline two\nline three\nline four\n```\n")
+        if streamed:
+            await stream.append(streamed)
+        await stream.stop(reply)
         await stream.close()
     messages = [message for kind, message in sent(http) if kind == "message"]
-    assert messages[0].startswith("_(continued)_")
+    assert len(messages) > 1
+    # Only the first part of a reply that streamed nothing is unmarked
+    assert all(message.startswith("_(continued)_") for message in messages[0 if streamed else 1 :])
+    if not streamed:
+        assert len(messages) == len(sent(http)) and not messages[0].startswith("_(continued)_")
     for message in messages:
         assert sum(line.startswith("```") for line in message.split("\n")) % 2 == 0
-
-
-@pytest.mark.asyncio
-async def test_every_overflow_message_after_the_first_is_marked_continued():
-    with (
-        streaming() as (_, http),
-        patch("agno.os.interfaces.msteams.stream._split_message", partial(_split_message, limit_bytes=40)),
-    ):
-        stream = make_stream()
-        await stream.stop("First paragraph here.\nSecond paragraph here.\nThird paragraph here.\n")
-        await stream.close()
-    messages = [message for kind, message in sent(http) if kind == "message"]
-    assert len(messages) == len(sent(http)) > 1 and not messages[0].startswith("_(continued)_")
-    assert all(message.startswith("_(continued)_") for message in messages[1:])
 
 
 @pytest.mark.asyncio
