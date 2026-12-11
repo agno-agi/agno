@@ -32,7 +32,6 @@ from agno.os.interfaces.msteams.helpers import (
     send_teams_message_async,
     typing_indicator_async,
 )
-from agno.os.interfaces.msteams.state import build_conversation_ref, extract_conversation_ref, merge_conversation_ref
 
 
 class TeamsHttp:
@@ -189,7 +188,6 @@ def test_missing_teams_sdk_import_explains_python_version_or_install(monkeypatch
 @pytest.mark.parametrize(
     "module",
     [
-        "test_msteams_alerts",
         "test_msteams_helpers",
         "test_msteams_router",
         "test_msteams_security",
@@ -631,34 +629,6 @@ async def test_send_message_coerces_pydantic_model():
     assert '"answer": "42"' in activity["text"]
 
 
-def test_conversation_ref_is_built_and_read_back_only_when_complete():
-    ref = build_conversation_ref("https://svc", "conv-1", {"id": "28:bot", "name": "Bot"})
-    assert ref == {
-        "service_url": "https://svc",
-        "conversation_id": "conv-1",
-        "bot_identity": {"id": "28:bot", "name": "Bot"},
-    }
-    assert build_conversation_ref("https://svc", "conv-1", None)["bot_identity"] is None
-    assert extract_conversation_ref({"session_state": {"foo": "bar"}, "msteams_conversation_ref": ref}) == ref
-    for data in (
-        None,
-        {},
-        {"unrelated": "value"},
-        {"msteams_conversation_ref": {"conversation_id": "conv-1"}},
-        {"msteams_conversation_ref": {"service_url": "https://svc"}},
-        {"msteams_conversation_ref": "garbage"},
-    ):
-        assert extract_conversation_ref(data) is None
-    # Merging keeps the session's other keys, copies rather than mutates, and replaces an older reference
-    existing = {"session_state": {"foo": "bar"}, "images": ["x.png"]}
-    merged = merge_conversation_ref(existing, ref)
-    assert "msteams_conversation_ref" not in existing
-    assert merged == {**existing, "msteams_conversation_ref": ref}
-    assert merge_conversation_ref(None, ref) == {"msteams_conversation_ref": ref}
-    newer = build_conversation_ref("https://new-svc", "new-conv", {"id": "28:bot"})
-    assert merge_conversation_ref(merged, newer)["msteams_conversation_ref"] == newer
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "url,download_url,authorized",
@@ -920,20 +890,17 @@ async def test_teams_io_keeps_ids_text_and_urls_out_of_sdk_and_http_logs(caplog)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "proactive,statuses,retry_after,delays",
+    "statuses,retry_after,delays",
     [
-        (False, [429, 200], "2", [2]),
-        (False, [412, 200], "Thu, 01 Jan 1970 00:16:44 GMT", [4]),
-        (False, [429], "31", []),
-        (False, [429, 429, 429, 429], "invalid", [1, 2, 4]),
-        (False, [502], "2", []),
-        (False, [None], None, []),
-        (True, [502, 504, 200], None, [1, 2]),
-        (True, [504, 502, 504, 502], None, [1, 2, 4]),
-        (True, [503], None, []),
+        ([429, 200], "2", [2]),
+        ([412, 200], "Thu, 01 Jan 1970 00:16:44 GMT", [4]),
+        ([429], "31", []),
+        ([429, 429, 429, 429], "invalid", [1, 2, 4]),
+        ([502], "2", []),
+        ([None], None, []),
     ],
 )
-async def test_connector_retry_is_bounded(proactive, statuses, retry_after, delays):
+async def test_connector_retry_is_bounded(statuses, retry_after, delays):
     def reply(status):
         def handle(request):
             if status is None:
@@ -950,10 +917,10 @@ async def test_connector_retry_is_bounded(proactive, statuses, retry_after, dela
     ):
         cfg = MSTeamsConfig(app_id="", app_password="", tenant_id="")
         if statuses[-1] == 200:
-            await send_teams_message_async("https://svc", "chat", "hello", cfg, proactive=proactive)
+            await send_teams_message_async("https://svc", "chat", "hello", cfg)
         else:
             with pytest.raises(httpx2.HTTPError):
-                await send_teams_message_async("https://svc", "chat", "hello", cfg, proactive=proactive)
+                await send_teams_message_async("https://svc", "chat", "hello", cfg)
     assert len(http.requests) == len(statuses)
     assert [call.args[0] for call in sleep.await_args_list] == delays
 

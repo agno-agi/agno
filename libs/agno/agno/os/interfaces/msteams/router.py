@@ -1,5 +1,6 @@
 import asyncio
-from typing import Any, Awaitable, Callable, Dict, Literal, Optional, Union
+from dataclasses import replace
+from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Union
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -26,9 +27,7 @@ from agno.os.interfaces.msteams.state import (
     _ActivityDeduplicator,
     _entity_id,
     _resolve_session_config,
-    build_conversation_ref,
     find_chat_session,
-    save_conversation_ref,
     start_new_session,
 )
 from agno.os.interfaces.msteams.stream import _MSTeamsStream
@@ -45,8 +44,13 @@ _ERROR_MESSAGE = "Sorry, there was an error processing your message. Please try 
 _APPROVAL_MESSAGE = "This request needs an approval step, which isn't available in Microsoft Teams yet."
 _SESSION_RESET_MESSAGE = "New conversation started!"
 _NEW_UNAVAILABLE_MESSAGE = "Starting a new conversation isn't available for this bot."
-_PERSONAL_CHAT_ONLY_MESSAGE = "I only work in personal chats for now. Please message me directly."
+_NEW_THREAD_MESSAGE = "Start a new thread to begin a fresh conversation."
+_NEW_IN_GROUP_MESSAGE = "Starting a new conversation isn't available in group chats."
 _UNREADABLE_FILE_MESSAGE = "I couldn't read that file. Please attach a fresh copy from your device in this chat."
+_SHARED_FILE_MESSAGE = (
+    "I can't read files attached in channels or group chats. "
+    "Please attach the file from your device in a private chat with me, or paste the text here."
+)
 _TOO_LARGE_FILE_MESSAGE = (
     "That file is too large for me to read (limit: {limit}). Please send a smaller file, or paste the part you need."
 )
@@ -242,8 +246,8 @@ def attach_routes(
     session_config = _resolve_session_config(entity, entity_type)
     deduplicator = _ActivityDeduplicator()
 
-    # The interface passes its own config so the cached bot token is shared with
-    # the proactive-alert path; built here only when the router is used directly.
+    # The interface passes its own config, which holds the cached bot token;
+    # built here only when the router is used directly.
     if config is None:
         config = MSTeamsConfig.init(
             app_id=app_id,
@@ -341,14 +345,6 @@ def attach_routes(
         reply = _Reply(service_url, conversation_id, config, activity_id, bot_identity)
         # A local emulator, which the credential-free mode is for, sends no conversation type
         personal = conversation_type == "personal" or (conversation_type is None and not config.app_id)
-        if not personal:
-            # Agno sessions belong to one user, so a conversation shared by several people would lose or mix their
-            # history; shared conversations wait for explicit session sharing
-            try:
-                await reply.send(_PERSONAL_CHAT_ONLY_MESSAGE)
-            except Exception as e:
-                log_error(f"MSTeams: error notice failed: {_format_exception(e)}", exc_info=False)
-            return
 
         typing = _Typing(
             lambda: typing_indicator_async(service_url, conversation_id, config, activity_id, bot_identity=bot_identity)
@@ -356,32 +352,53 @@ def attach_routes(
         stream: Optional[_MSTeamsStream] = None
         try:
             parsed = extract_activity_content(activity)
-            if parsed is None or not (parsed.text or parsed.image_attachments or parsed.file_attachments):
+            if parsed is None or not (
+                parsed.text or parsed.image_attachments or parsed.file_attachments or parsed.has_html_attachment
+            ):
                 await reply.send(
                     "Sorry, that message type isn't supported yet." if parsed is None else "Hi! How can I help?",
                     mention_ids=parsed.mention_ids if parsed else None,
                 )
                 return
 
+            # Like Slack, everyone in a channel thread or group chat shares its session; a channel thread's
+            # conversation id carries its root message, so each thread has its own
             session_scope = f"msteams:{entity_id}:{conversation_id}"
             if parsed.text.lower() == "/new":
-                await _start_new_conversation(reply, session_scope, user_id)
+                if personal:
+                    await _start_new_conversation(reply, session_scope, user_id)
+                else:
+                    # A shared session must not move under the other participants
+                    await reply.send(_NEW_THREAD_MESSAGE if conversation_type == "channel" else _NEW_IN_GROUP_MESSAGE)
                 return
 
             log_info("MSTeams: processing message")
             # Typing shows only while a run writes the reply: an instant reply would be followed by it
             typing.start()
-            session_id = await find_chat_session(session_config, entity_id, user_id, session_scope)
+            session_id = (
+                await find_chat_session(session_config, entity_id, user_id, session_scope)
+                if personal
+                else session_scope
+            )
 
+            shared_files: List[str] = []
+            if not personal and (parsed.file_attachments or parsed.has_html_attachment):
+                # Teams gives bots no file content in channels or group chats; pasted images still arrive
+                names = [att.get("name") for att in parsed.file_attachments]
+                shared_files = [name if isinstance(name, str) and name else "file" for name in names] or ["file"]
+                parsed = replace(parsed, file_attachments=[])
             media_kwargs, skipped_media, too_large_media = await download_attachments_async(
                 parsed, config, service_url=service_url, max_file_size=max_file_size
             )
-            if skipped_media and not parsed.text:
-                # Only the notices follow, without a run
-                typing.stop()
             notices = [_TOO_LARGE_FILE_MESSAGE.format(limit=_format_size(max_file_size))] if too_large_media else []
             if len(skipped_media) > len(too_large_media):
                 notices.append(_UNREADABLE_FILE_MESSAGE)
+            if shared_files:
+                notices.append(_SHARED_FILE_MESSAGE)
+                skipped_media = shared_files + skipped_media
+            if skipped_media and not parsed.text:
+                # Only the notices follow, without a run
+                typing.stop()
             for notice in notices:
                 await reply.send(notice)
             if skipped_media and not parsed.text:
@@ -434,11 +451,6 @@ def attach_routes(
                 typing.stop()
             if response is None:
                 return
-
-            if conversation_type == "personal":
-                # Use the run's exact session, not a newer concurrent session.
-                ref = build_conversation_ref(service_url, conversation_id, bot_identity)
-                await save_conversation_ref(entity, session_config, response.session_id or session_id, user_id, ref)
 
             await _finish_reply(reply, stream, response, parsed.mention_ids)
 

@@ -281,7 +281,7 @@ def test_a_streamed_workflow_shows_its_steps_hides_its_agents_and_ends_once(endi
     assert all("inner notes" not in (text or "") for _, text in kinds)
 
 
-def test_a_streamed_workflow_saves_its_session_and_alert_reference(tmp_path):
+def test_a_streamed_workflow_saves_its_session(tmp_path):
     db = SqliteDb(db_file=str(tmp_path / "teams.db"))
     step = Step(name="Reply", executor=lambda step_input: StepOutput(content="Done"))
     workflow = Workflow(id="workflow", db=db, steps=[step], telemetry=False)
@@ -290,7 +290,6 @@ def test_a_streamed_workflow_saves_its_session_and_alert_reference(tmp_path):
     assert sent(http)[-1] == ("final", "Done")
     (session,) = db.get_sessions(session_type=SessionType.WORKFLOW, deserialize=False)[0]
     assert [run["status"] for run in session["runs"]] == [RunStatus.completed.value]
-    assert session["session_data"]["msteams_conversation_ref"]["conversation_id"] == "c"
 
 
 def test_a_streamed_workflow_answers_with_its_own_result_not_a_nested_workflows():
@@ -543,32 +542,118 @@ def test_every_run_tells_the_model_who_is_speaking(name):
     assert kwargs["add_dependencies_to_context"] is True
 
 
-@pytest.mark.parametrize("kind", ["groupChat", "channel", "meeting"])
-@pytest.mark.parametrize("text", ["hello", "/new"])
-def test_group_chats_and_channels_get_a_personal_chat_only_reply(kind, text):
-    # Agno sessions belong to one user, so a shared conversation would lose or mix people's history
+_CHANNEL_THREAD = "19:team@thread.tacv2;messageid=1700000000000"
+_GROUP_CHAT = "19:group@thread.v2"
+_SHARED_FILE = (
+    "I can't read files attached in channels or group chats. "
+    "Please attach the file from your device in a private chat with me, or paste the text here."
+)
+
+
+def _shared(kind, sender="user-1", **overrides):
+    """A message that @mentions the bot in a channel thread or group chat, the only kind Teams delivers there."""
+    conversation = _CHANNEL_THREAD if kind == "channel" else _GROUP_CHAT
+    return _activity(
+        **{
+            "text": "<at>Bot</at> hello",
+            "from": {"id": f"29:{sender}", "aadObjectId": sender},
+            "recipient": {"id": "bot", "name": "Display"},
+            "conversation": {"id": conversation, "conversationType": kind},
+            "entities": _mentions(("bot", "Bot")),
+            **overrides,
+        }
+    )
+
+
+@pytest.mark.parametrize("kind", ["channel", "groupChat"])
+def test_channel_threads_and_group_chats_run_on_one_session_as_each_sender(kind):
     db = MagicMock(spec=BaseDb)
     entity = _entity(db=db)
-    with (
-        _webhook(agent=entity) as client,
-        patch(_TYPING, new_callable=AsyncMock) as typing,
-        patch(_SEND, new_callable=AsyncMock) as send,
-    ):
-        activity = _activity(text=text, conversation={"id": "c", "conversationType": kind})
-        assert client.post("/messages", json=activity).status_code == 200
-    entity.arun.assert_not_called()
-    typing.assert_not_called()
+    with _chat(entity) as (client, send):
+        for index, sender in enumerate(["user-1", "user-2"]):
+            assert client.post("/messages", json=_shared(kind, sender, id=f"m-{index}")).status_code == 200
+    conversation = _CHANNEL_THREAD if kind == "channel" else _GROUP_CHAT
+    runs = [(call.args[0], call.kwargs["session_id"], call.kwargs["user_id"]) for call in entity.arun.call_args_list]
+    assert runs == [("hello", f"msteams:agent:{conversation}", sender) for sender in ("user-1", "user-2")]
+    # Shared conversations read or write no session of their own beyond the run
     assert db.mock_calls == []
-    assert [call.args[2] for call in send.call_args_list] == [
-        "I only work in personal chats for now. Please message me directly."
-    ]
+    assert [call.args[2] for call in send.call_args_list] == ["ok", "ok"]
+
+
+@pytest.mark.parametrize(
+    "kind,notice",
+    [
+        ("channel", "Start a new thread to begin a fresh conversation."),
+        ("groupChat", "Starting a new conversation isn't available in group chats."),
+    ],
+)
+def test_new_in_a_channel_or_group_chat_touches_no_session(kind, notice):
+    db = MagicMock(spec=BaseDb)
+    entity = _entity(db=db)
+    replies = _post(entity, _shared(kind, text="<at>Bot</at> /new"))
+    entity.arun.assert_not_called()
+    assert db.mock_calls == []
+    assert replies == [notice]
+
+
+@pytest.mark.parametrize("kind", ["channel", "groupChat"])
+@pytest.mark.parametrize(
+    "text,attachments,expected_input",
+    [
+        (
+            "<at>Bot</at> summarize",
+            [
+                {
+                    "contentType": "application/vnd.microsoft.teams.file.download.info",
+                    "name": "report.pdf",
+                    "content": {"downloadUrl": "https://files.example/report.pdf"},
+                },
+            ],
+            "[Skipped files: report.pdf]\nsummarize",
+        ),
+        (
+            "<at>Bot</at> summarize",
+            [{"contentType": "text/html", "content": '<p>summarize</p><attachment id="a1"></attachment>'}],
+            "[Skipped files: file]\nsummarize",
+        ),
+        ("<at>Bot</at>", [{"contentType": "text/html", "content": '<attachment id="a1"></attachment>'}], None),
+    ],
+    ids=["file-card", "html-reference", "file-only"],
+)
+def test_files_in_a_channel_or_group_chat_get_the_shared_file_notice(kind, text, attachments, expected_input):
+    entity = _entity()
+    with patch("agno.os.interfaces.msteams.helpers._download_attachment", new_callable=AsyncMock) as download:
+        replies = _post(entity, _shared(kind, text=text, attachments=attachments))
+    download.assert_not_awaited()
+    if expected_input is None:
+        entity.arun.assert_not_called()
+        assert replies == [_SHARED_FILE]
+    else:
+        assert entity.arun.call_args.args[0] == expected_input
+        assert replies == [_SHARED_FILE, "ok"]
+
+
+def test_a_pasted_image_in_a_channel_still_reaches_the_model():
+    entity = _entity()
+    image = {"contentType": "image/png", "contentUrl": "https://svc/image"}
+    with patch(
+        "agno.os.interfaces.msteams.helpers._download_attachment",
+        new_callable=AsyncMock,
+        return_value=(b"image", "image/png"),
+    ):
+        replies = _post(entity, _shared("channel", attachments=[image]))
+    assert entity.arun.call_args.kwargs["images"][0].content == b"image"
+    assert replies == ["ok"]
 
 
 @pytest.mark.parametrize("configured", [True, False])
-def test_a_conversation_without_a_type_runs_only_in_the_credential_free_mode(configured):
+def test_a_conversation_without_a_type_is_a_personal_chat_only_in_the_credential_free_mode(configured):
     # Teams always names the type; a local emulator, which the credential-free mode is for, does not
-    entity = _entity()
-    activity = _activity(conversation={"id": "c"}, channelId="msteams", channelData={"tenant": {"id": "tenant"}})
+    db = MagicMock(spec=BaseDb)
+    entity = _entity(db=db)
+    activity = _activity(
+        text="/new", conversation={"id": "c"}, channelId="msteams", channelData={"tenant": {"id": "tenant"}}
+    )
     environment = (
         teams_credentials()
         if configured
@@ -588,10 +673,14 @@ def test_a_conversation_without_a_type_runs_only_in_the_credential_free_mode(con
             patch(_TYPING, new_callable=AsyncMock),
             patch(_SEND, new_callable=AsyncMock) as send,
         ):
-            assert TestClient(app).post("/messages", json=activity).status_code == 200
-    assert entity.arun.await_count == (0 if configured else 1)
+            client = TestClient(app)
+            assert client.post("/messages", json=activity).status_code == 200
+            assert client.post("/messages", json={**activity, "id": "m-2", "text": "hello"}).status_code == 200
+    # Either way the message runs; only a personal chat can start a new session
+    assert entity.arun.await_count == 1
     assert [call.args[2] for call in send.call_args_list] == [
-        "I only work in personal chats for now. Please message me directly." if configured else "ok"
+        "Starting a new conversation isn't available in group chats." if configured else "New conversation started!",
+        "ok",
     ]
 
 
@@ -732,43 +821,6 @@ def test_webhook_treats_wrong_nested_types_as_missing(field, value):
         assert replies == ["final reply"]
 
 
-def test_failed_reference_save_still_replies_and_next_personal_message_repairs_it(tmp_path):
-    db = SqliteDb(db_file=str(tmp_path / "repair.db"))
-    scope = "msteams:agent:c"
-    saves = []
-
-    async def arun(text, **kwargs):
-        if db.get_session(session_id=kwargs["session_id"], session_type=SessionType.AGENT) is None:
-            db.upsert_session(
-                AgentSession(
-                    session_id=kwargs["session_id"], user_id="u", agent_id="agent", session_data={"keep": "value"}
-                )
-            )
-        return RunOutput(run_id="run", session_id=kwargs["session_id"], content="reply")
-
-    async def get_session(session_id):
-        assert session_id == scope
-        return db.get_session(session_id=session_id, session_type=SessionType.AGENT)
-
-    async def save_session(session):
-        saves.append(session.session_id)
-        if len(saves) == 1:
-            raise RuntimeError("storage unavailable")
-        db.upsert_session(session)
-
-    entity = _entity(db=db, arun=arun, aget_session=get_session, asave_session=save_session)
-    with _chat(entity) as (client, send):
-        assert client.post("/messages", json=_activity(id="first")).status_code == 200
-        stored = db.get_session(session_id=scope, session_type=SessionType.AGENT)
-        assert stored.session_data == {"keep": "value"}
-        assert client.post("/messages", json=_activity(id="second")).status_code == 200
-    stored = db.get_session(session_id=scope, session_type=SessionType.AGENT)
-    assert stored.session_data["keep"] == "value"
-    assert stored.session_data["msteams_conversation_ref"]["conversation_id"] == "c"
-    assert [call.args[2] for call in send.call_args_list] == ["reply", "reply"]
-    assert saves == [scope, scope]
-
-
 def test_remote_entity_replies_without_local_session_features(caplog):
     remote_db = RemoteDb(id="remote-db", client=MagicMock())
     entity = RemoteAgent(base_url="https://remote.example", agent_id="remote-agent")
@@ -786,7 +838,6 @@ def test_remote_entity_replies_without_local_session_features(caplog):
         # The reader cannot add storage, so the reply is neutral and the cause goes to the log
         assert send.call_args.args[2] == "Starting a new conversation isn't available for this bot."
         assert "MSTeams: /new needs a local session store on the entity" in caplog.text
-        assert asyncio.run(MSTeams(agent=entity).asend_alert("u", "alert")) is False
         entity.arun.assert_awaited_once()
         assert entity.arun.call_args.kwargs["stream"] is False
     assert remote_db.client.mock_calls == []
@@ -980,17 +1031,6 @@ def test_final_reply_retries_only_its_failed_part_and_sends_at_most_one_notice(m
         assert posts == [_ERROR]
 
 
-@pytest.mark.parametrize("name", ["", 7, None])
-def test_alerts_look_up_the_session_scope_the_router_writes(tmp_path, name):
-    db = SqliteDb(db_file=str(tmp_path / "scope.db"))
-    entity = _entity(id=None, name=name, db=db)
-    _post(entity)
-    chat_scope = entity.arun.call_args.kwargs["session_id"]
-    with teams_credentials(), patch.object(db, "get_sessions", wraps=db.get_sessions) as lookup:
-        assert asyncio.run(MSTeams(agent=entity).asend_alert("u", "hello")) is False
-    assert chat_scope.startswith(lookup.call_args.kwargs["filter_expr"]["value"])
-
-
 def test_session_lookup_keeps_what_it_found_when_a_later_page_comes_back_empty():
     # Sessions deleted while the lookup pages: the store said there was more, then returned nothing
     db = MagicMock(spec=BaseDb)
@@ -1054,68 +1094,6 @@ def test_the_later_of_two_same_second_resets_wins_over_a_same_second_save_on_the
         f"{scope}:1700000060000ffff",
         f"{scope}:17000000600010000",
     }
-
-
-@pytest.mark.parametrize("has_session_methods", [True, False])
-@pytest.mark.parametrize("unchanged", [True, False])
-def test_conversation_ref_is_written_to_the_run_session_not_the_newest(has_session_methods, unchanged):
-    """A concurrent message from the same user can make a newer session exist by
-    the time this run finishes, so the two are not the same row."""
-    session_data = {"existing": "kept"}
-    if unchanged:
-        session_data["msteams_conversation_ref"] = {
-            "service_url": "https://svc/",
-            "conversation_id": "conv-1",
-            "bot_identity": {"id": "28:bot"},
-        }
-    run_session = AgentSession(session_id="msteams:agent-1:conv-1:OLD", user_id="user-1", session_data=session_data)
-    newer_session = SimpleNamespace(session_id="msteams:agent-1:conv-1:NEW", session_data={})
-    seen = {}
-
-    async def get_session(session_id=None):
-        seen["requested"] = session_id
-        return run_session if session_id == run_session.session_id else newer_session
-
-    async def save_session(session):
-        seen["saved"] = session
-
-    db = MagicMock(spec=BaseDb)
-    # Only OLD exists when the run starts; NEW is created while it is in flight.
-    db.get_sessions.return_value = ([{"session_id": run_session.session_id, "created_at": 1}], 1)
-    db.get_session.side_effect = lambda session_id, **_: (
-        run_session if session_id == run_session.session_id else newer_session
-    )
-    output = RunOutput(run_id="run", content="ok", session_id=run_session.session_id)
-    agent = _entity(id="agent-1", db=db, arun=AsyncMock(return_value=output))
-    if has_session_methods:
-        agent.aget_session = get_session
-        agent.asave_session = save_session
-    _post(
-        agent,
-        _activity(
-            serviceUrl="https://svc/",
-            channelId="msteams",
-            recipient={"id": "28:bot"},
-            conversation={"id": "conv-1", "conversationType": "personal"},
-            **{"from": {"id": "29:u", "aadObjectId": "user-1"}},
-        ),
-    )
-    # The ref belongs on the run's session and nowhere else; a latest-by-user re-read would put it on the newer one
-    assert run_session.session_data["msteams_conversation_ref"]["conversation_id"] == "conv-1"
-    assert newer_session.session_data == {}
-    assert run_session.session_data["existing"] == "kept"
-    if has_session_methods:
-        assert seen["requested"] == run_session.session_id
-        assert seen.get("saved") is (None if unchanged else run_session)
-        db.upsert_session.assert_not_called()
-    else:
-        db.get_session.assert_called_once_with(
-            session_id=run_session.session_id, session_type=SessionType.AGENT, user_id="user-1"
-        )
-        if unchanged:
-            db.upsert_session.assert_not_called()
-        else:
-            db.upsert_session.assert_called_once_with(run_session)
 
 
 def _too_large(limit: str) -> str:
@@ -1396,7 +1374,7 @@ def test_noncompleted_run_sends_only_safe_notice(kind, ending, caplog):
 
 
 @pytest.mark.parametrize("reset_text", ["/new", "<at>Bot</at> /new", "  <at>Bot</at> \n /NeW  "])
-def test_personal_chat_sessions_reset_and_keep_the_alert_reference(tmp_path, reset_text):
+def test_personal_chat_sessions_reset(tmp_path, reset_text):
     db = SqliteDb(db_file=str(tmp_path / "scope.db"))
     seen = []
     read_session = db.get_session
@@ -1410,12 +1388,7 @@ def test_personal_chat_sessions_reset_and_keep_the_alert_reference(tmp_path, res
             write_session(AgentSession(session_id=sid, agent_id="agent-1", user_id=sender, session_data={"kept": True}))
         return RunOutput(run_id="run", content="ok", session_id=sid)
 
-    async def get_session(session_id):
-        return db.get_session(session_id=session_id, session_type=SessionType.AGENT)
-
-    agent = _entity(
-        id="agent-1", db=db, arun=arun, aget_session=get_session, asave_session=AsyncMock(side_effect=write_session)
-    )
+    agent = _entity(id="agent-1", db=db, arun=arun)
     own_scope, other_scope = "msteams:agent-1:personal", "msteams:agent-1:other"
 
     def message(activity_id, conversation, text="<at>Bot</at> hello <at>Other</at>"):
@@ -1450,4 +1423,3 @@ def test_personal_chat_sessions_reset_and_keep_the_alert_reference(tmp_path, res
     assert {row["session_id"] for row in rows} == {own_scope, other_scope, reset_scope}
     session = read_session(session_id=own_scope, session_type=SessionType.AGENT)
     assert session.session_data["kept"] is True
-    assert session.session_data["msteams_conversation_ref"]["conversation_id"] == "personal"
