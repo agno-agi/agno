@@ -24,6 +24,7 @@ from agno.agent import Agent
 from agno.agent._storage import (
     _followups_from_config,
     _followups_to_config,
+    _warn_client_function_schemas,
     is_auto_generated_memory_manager_id,
     resolve_learning_reference,
     resolve_memory_manager_reference,
@@ -1209,6 +1210,7 @@ def from_dict(
             if unresolved_tools:
                 log_warning(f"No registry provided; these tools cannot execute: {unresolved_tools}")
             config["tools"] = rehydrated_tools
+        _warn_client_function_schemas(config["tools"], component_label, warn_fn=log_warning)
 
     # --- Handle DB reconstruction ---
     if "db" in config and isinstance(config["db"], dict):

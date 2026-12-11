@@ -1943,3 +1943,81 @@ class TestAgentFollowupConfigRoundtrip:
             assert secret not in serialized
             for forbidden in ("api_key", "base_url", "client", "http://"):
                 assert forbidden not in serialized
+
+
+class TestToolDictTaxonomyLoad:
+    """Strict and lenient loads must follow the three-way tool-dict taxonomy."""
+
+    def test_strict_refuses_partial_function_references_with_serialized_fields(self):
+        from agno.exceptions import ComponentRehydrationError
+
+        for partial in (
+            {"name": "search", "strict": True},
+            {"name": "search", "requires_confirmation": True},
+            {"name": "search", "external_execution": True},
+            {"name": "search", "approval_type": "required"},
+        ):
+            config = {"id": "partial-ref-agent", "tools": [partial]}
+            with pytest.raises(ComponentRehydrationError, match="search"):
+                Agent.from_dict(config, registry=Registry(), strict=True)
+            with pytest.raises(ComponentRehydrationError, match="search"):
+                Agent.from_dict(config, registry=None, strict=True)
+
+            with patch("agno.agent._storage.log_warning") as mock_warn:
+                loaded = Agent.from_dict(config, registry=None, strict=False)
+            assert loaded.tools == [partial]
+            assert any("search" in str(call) for call in mock_warn.call_args_list)
+
+    def test_client_function_schemas_pass_strict_and_warn(self):
+        client_schemas = [
+            (
+                "get_weather",
+                {"function": {"name": "get_weather", "description": "W", "parameters": {"type": "object"}}},
+            ),
+            ("get_weather", {"toolSpec": {"name": "get_weather", "inputSchema": {"json": {"type": "object"}}}}),
+            ("get_weather", {"name": "get_weather", "description": "W", "input_schema": {"type": "object"}}),
+            ("get_news", {"type": "function", "name": "get_news", "parameters": {"type": "object"}}),
+            ("get_weather", {"function_declarations": [{"name": "get_weather"}]}),
+        ]
+
+        for expected_name, schema in client_schemas:
+            config = {"id": "client-schema-agent", "tools": [schema]}
+
+            with patch("agno.agent._storage.log_warning") as mock_warn:
+                with_registry = Agent.from_dict(config, registry=Registry(), strict=True)
+            assert with_registry.tools == [schema]
+            assert any(
+                expected_name in str(call) and "runtime entrypoint" in str(call).lower()
+                for call in mock_warn.call_args_list
+            )
+
+            with patch("agno.agent._storage.log_warning") as mock_warn:
+                without_registry = Agent.from_dict(config, registry=None, strict=True)
+            assert without_registry.tools == [schema]
+            assert any(
+                expected_name in str(call) and "runtime entrypoint" in str(call).lower()
+                for call in mock_warn.call_args_list
+            )
+
+            with patch("agno.agent._storage.log_warning") as mock_warn:
+                lenient = Agent.from_dict(config, registry=None, strict=False)
+            assert lenient.tools == [schema]
+            assert any(expected_name in str(call) for call in mock_warn.call_args_list)
+
+    def test_provider_builtins_pass_strict_without_warnings(self):
+        builtins = [
+            {"type": "web_search"},
+            {"type": "web_search_20250305", "name": "web_search", "max_uses": 3},
+            {"google_search": {}},
+            {"type": "google_search"},
+            {"provider_native": {"enabled": True}},
+        ]
+        config = {"id": "builtin-agent", "tools": builtins}
+
+        with patch("agno.agent._storage.log_warning") as mock_warn:
+            loaded = Agent.from_dict(config, registry=Registry(), strict=True)
+            loaded_no_reg = Agent.from_dict(config, registry=None, strict=True)
+
+        assert loaded.tools == builtins
+        assert loaded_no_reg.tools == builtins
+        mock_warn.assert_not_called()
