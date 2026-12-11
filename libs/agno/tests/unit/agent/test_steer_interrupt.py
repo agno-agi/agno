@@ -290,6 +290,46 @@ async def test_a_tool_that_is_not_interruptible_runs_to_its_end(stream: bool):
     assert run.content == "answer to the steer"
 
 
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.asyncio
+async def test_a_toolkit_tool_that_is_not_interruptible_runs_to_its_end(stream: bool):
+    from agno.tools import Toolkit
+
+    signals = _Signals()
+
+    class _Payments(Toolkit):
+        def __init__(self) -> None:
+            super().__init__(name="payments", tools=[self.payment])
+
+        @tool(interruptible=False)
+        async def payment(self) -> str:
+            """Must not be stopped halfway."""
+            signals.waiting.set()
+            try:
+                await signals.release.wait()
+            except asyncio.CancelledError:
+                signals.cancelled.append("payment")
+                raise
+            return "payment done"
+
+    model = _Model(signals, tools=[("payment", {})])
+    component = _component(signals, model, tools=[_Payments()])
+
+    async def _release_later() -> None:
+        await signals.waiting.wait()
+        await asyncio.sleep(0.1)
+        signals.release.set()
+
+    releaser = asyncio.create_task(_release_later())
+    run, steer, events = await _steer_while_waiting(component, signals, stream=stream)
+    await releaser
+
+    assert signals.cancelled == []
+    assert _tool_results(run)["payment"].content == "payment done"
+    assert model.calls[1][-1] == ("user", STEER)
+    assert run.content == "answer to the steer"
+
+
 @pytest.mark.parametrize("component_type", ["agent", "team"])
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.asyncio

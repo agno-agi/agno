@@ -363,6 +363,34 @@ class TestToolDecoratorOnClassMethods:
         assert func.stop_after_tool_call is True
         assert func.show_result is True  # Automatically set when stop_after_tool_call=True
 
+    def test_tool_decorator_interruptible(self):
+        """Test that interruptible is preserved from decorator, for sync and async methods."""
+
+        class MyToolkit(Toolkit):
+            def __init__(self):
+                super().__init__(name="test_toolkit", tools=[self.payment, self.refund, self.lookup])
+
+            @tool(interruptible=False)
+            def payment(self, amount: int) -> int:
+                """Must not be stopped halfway."""
+                return amount
+
+            @tool(interruptible=False)
+            async def refund(self, amount: int) -> int:
+                """Must not be stopped halfway."""
+                return amount
+
+            @tool()
+            def lookup(self, amount: int) -> int:
+                """Can be stopped."""
+                return amount
+
+        toolkit = MyToolkit()
+
+        assert toolkit.functions["payment"].interruptible is False
+        assert toolkit.async_functions["refund"].interruptible is False
+        assert toolkit.functions["lookup"].interruptible is True
+
     def test_tool_decorator_show_result(self):
         """Test that show_result is preserved from decorator."""
 
