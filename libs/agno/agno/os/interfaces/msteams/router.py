@@ -48,7 +48,7 @@ from agno.run.team import TeamRunEvent, TeamRunOutput
 from agno.run.workflow import WorkflowRunEvent, WorkflowRunOutput
 from agno.team.remote import RemoteTeam
 from agno.team.team import Team
-from agno.utils.log import log_debug, log_error, log_info, log_warning
+from agno.utils.log import log_debug, log_error, log_warning
 from agno.workflow import RemoteWorkflow, Workflow
 
 _ERROR_MESSAGE = "Sorry, there was an error processing your message. Please try again later."
@@ -404,7 +404,7 @@ def attach_routes(
                 await _start_new_conversation(reply, session_scope, user_id)
                 return
 
-            log_info("MSTeams: processing message")
+            log_debug("MSTeams: processing message")
             # Typing shows only while a run writes the reply: an instant reply would be followed by it
             typing.start()
             session_id = await find_chat_session(session_config, entity_id, user_id, session_scope)
