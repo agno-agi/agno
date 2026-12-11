@@ -63,7 +63,7 @@ if TYPE_CHECKING:
     from agno.offload.store import ResultStore
     from agno.sandbox import Sandbox
 from agno.registry.registry import Registry
-from agno.run import RunContext, RunStatus
+from agno.run import RunContext, RunStatus, validate_retries
 from agno.run.agent import (
     RunEvent,
     RunOutput,
@@ -682,7 +682,7 @@ class Agent:
         self.user_message_role = user_message_role
         self.build_user_context = build_user_context
 
-        self.retries = retries
+        self.retries = validate_retries(retries)
         self.delay_between_retries = delay_between_retries
         self.exponential_backoff = exponential_backoff
         self.parser_model = parser_model  # type: ignore[assignment]

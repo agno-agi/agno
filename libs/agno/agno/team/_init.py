@@ -44,6 +44,7 @@ from agno.models.base import Model
 from agno.models.fallback import FallbackConfig
 from agno.models.message import Message
 from agno.models.utils import get_model
+from agno.run import validate_retries
 from agno.run.agent import RunEvent
 from agno.run.team import (
     TeamRunEvent,
@@ -394,7 +395,7 @@ def __init__(
     team.debug_level = debug_level
     team.show_members_responses = show_members_responses
 
-    team.retries = retries
+    team.retries = validate_retries(retries)
     team.delay_between_retries = delay_between_retries
     team.exponential_backoff = exponential_backoff
 
