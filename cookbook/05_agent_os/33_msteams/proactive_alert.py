@@ -50,7 +50,8 @@ teams = MSTeams(agent=assistant)
 
 
 async def _send_demo_alert() -> None:
-    target_user_id = getenv("ALERT_USER_ID")  # aadObjectId, or the Teams from.id
+    # The run's user_id: "<tenant-id>:<object-id>" with credentials (see README.md)
+    target_user_id = getenv("ALERT_USER_ID")
     if not target_user_id:
         print(
             "ALERT_USER_ID not set, skipping the proactive alert. Message the bot, "

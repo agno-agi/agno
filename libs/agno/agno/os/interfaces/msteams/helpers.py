@@ -26,7 +26,7 @@ try:
     import httpx2
     from microsoft_teams.api import Account, ApiClient
     from microsoft_teams.api.activities import MessageActivityInput, TypingActivityInput
-    from microsoft_teams.api.models import MentionEntity
+    from microsoft_teams.api.models import MentionEntity, TeamsChannelAccount
     from microsoft_teams.common import Client, ClientOptions, ExperimentalWarning
     from microsoft_teams.common.http import MiddlewareContext, MiddlewareNext
 
@@ -771,6 +771,18 @@ async def _post_activity(
     except Exception as e:
         log_error(f"MSTeams: activity post failed: {_format_exception(e)}", exc_info=False)
         raise
+
+
+async def get_member(
+    service_url: str, conversation_id: str, member_id: str, config: MSTeamsConfig
+) -> Optional[TeamsChannelAccount]:
+    """The sender's roster account from the Bot Connector; None when Teams cannot say."""
+    try:
+        async with _connector(service_url, config, retry=True) as api:
+            return await api.conversations.get_member_by_id(conversation_id, member_id)
+    except Exception as e:
+        log_warning(f"MSTeams: member lookup failed: {_format_exception(e)}", exc_info=False)
+        return None
 
 
 async def typing_indicator_async(

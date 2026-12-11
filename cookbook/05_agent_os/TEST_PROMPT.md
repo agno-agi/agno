@@ -285,7 +285,7 @@ halves and record both observations.
 
 ### 33_msteams
 
-- Verify all six examples expose their status and POST message routes;
+- Verify all seven examples expose their status and POST message routes;
   `multiple_bots.py` uses `/basic` and `/research` with separate app
   credentials.
 - Run the five `test_msteams_*.py` unit files offline, including real-signature
@@ -302,6 +302,12 @@ halves and record both observations.
   unit tests or a small `max_file_size`. Verify mention-only and other-user
   mentions, reasoning output, agent/team/workflow responses, the two bots of
   `multiple_bots.py` and paused-run notices.
+- Use `authorize_senders.py` to test sender authorization in a personal chat: a
+  member runs as `<tenant-id>:<object-id>` with the directory's default role (one
+  roster lookup for two messages); a member whose role is removed, or whose user
+  is disabled, is refused on the next message; a guest is refused until enabled,
+  with the reason and no typing; logs carry no principal, UPN, ids or message
+  text.
 - Confirm `supportsFiles: true`, the required tenant ID, the 1 GB cap, the lack
   of HITL approval and outbound media, and that streaming is on by default are
   documented. Do not claim live delivery or cookbook execution without the real
