@@ -398,6 +398,8 @@ class MistralChat(Model):
                     {
                         "id": tool_call.id,  # type: ignore
                         "type": "function",
+                        # Kept so the streamed fragments can be merged back into one call.
+                        "index": tool_call.index,  # type: ignore
                         "function": {
                             "name": tool_call.function.name,  # type: ignore
                             "arguments": tool_call.function.arguments,  # type: ignore
@@ -409,6 +411,54 @@ class MistralChat(Model):
             model_response.response_usage = self._get_metrics(response_delta.data.usage)
 
         return model_response
+
+    @staticmethod
+    def parse_tool_calls(tool_calls_data: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Merge streamed tool call fragments into complete tool calls.
+
+        Mistral streams a single call across several deltas: the first one carries
+        the id and the function name, the following ones only append argument
+        fragments. Grouping the fragments by their tool call index keeps one entry
+        per call, which is what the Mistral SDK's own accumulator does. Returning
+        the fragments as they arrive would hand the agent one broken call per
+        delta.
+        """
+        tool_calls: List[Dict[str, Any]] = []
+        for fragment in tool_calls_data:
+            index = fragment.get("index")
+            if not isinstance(index, int):
+                # No index: the fragment continues the call it followed.
+                index = len(tool_calls) - 1 if tool_calls else 0
+            if index >= len(tool_calls):
+                tool_calls.extend({} for _ in range(index - len(tool_calls) + 1))
+
+            fragment_function = fragment.get("function") or {}
+            fragment_name = fragment_function.get("name")
+            fragment_arguments = fragment_function.get("arguments")
+            fragment_id = fragment.get("id")
+
+            entry = tool_calls[index]
+            if not entry:
+                tool_calls[index] = {
+                    "id": fragment_id if fragment_id and fragment_id != "null" else "",
+                    "type": fragment.get("type") or "function",
+                    "function": {
+                        "name": fragment_name or "",
+                        "arguments": fragment_arguments or "",
+                    },
+                }
+                continue
+
+            if fragment_name:
+                entry["function"]["name"] = fragment_name
+            if fragment_arguments:
+                entry["function"]["arguments"] += fragment_arguments
+            if fragment_id and fragment_id != "null":
+                entry["id"] = fragment_id
+
+        # `index` only exists to merge the fragments; a completed call has the same
+        # shape as one returned without streaming.
+        return [{key: value for key, value in call.items() if key != "index"} for call in tool_calls]
 
     def _get_metrics(self, response_usage: Any) -> MessageMetrics:
         """
