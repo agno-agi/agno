@@ -907,8 +907,9 @@ async def _aproactive_thread(agent_os: Any, channel_id: str, thread_ts: str) -> 
     now = await _anow(db, receipt)
     landed = (
         now is not None
-        and now.get("key") != receipt.get("key")
         and now.get("kind") in _ATTEMPT_KINDS
+        # A later attempt can ask the same unanswered question without changing its decision key.
+        and (now.get("key") != receipt.get("key") or now.get("version") != receipt.get("version"))
         and await _aresult_here(agent_os, config, receipts, receipt, now)
     )
     if now is not None and landed:

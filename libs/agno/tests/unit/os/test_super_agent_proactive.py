@@ -1022,6 +1022,23 @@ def test_an_open_question_is_asked_once_whatever_attempt_asks_it_and_in_whatever
     assert tally(system.check(item=1, message="x"), waiting=1)
 
 
+def test_a_repeated_question_targets_the_new_attempt_only_after_it_lands_in_this_thread(system):
+    task = system.in_review("Write the deploy checklist", needs_input="Which staging guide?")
+    system.check(item=1, message="Which staging guide?")
+    ts = system.slack.messages[0]["ts"]
+    system.finish(task["id"], 2, started_in=(CHANNEL_ID, ts), needs_input="Can you link the staging guide?")
+
+    # The unanswered question keeps the original decision key. Only a result in this thread supersedes it.
+    system.deliver(task["id"], 2, PERSONS_THREAD)
+    assert system.thread(ts)["act on version"] == {"attempt": 1}
+    system.deliver(task["id"], 2, ts)
+    told = system.thread(ts)
+    assert told["act on version"] == {"attempt": 2}
+    assert "The result of attempt 2 is posted in this thread" in told["state now"]
+    assert tally(system.check(), waiting=1)
+    assert len(system.slack.posts) == 1
+
+
 def test_a_question_nobody_raised_is_raised_once_whatever_attempt_asks_it(system):
     task = system.in_review("Write the deploy checklist", needs_input="Which staging guide?")
     assert system.check(item=None)["output"]["model_runs"] == 1 and system.receipts() == []
@@ -1746,6 +1763,25 @@ def test_a_task_its_project_stops_gets_no_result_under_its_proposal(system):
     system.finish(task["id"], 1, content="Rewritten.")
     set_project(system, project["id"], "cancelled")
     assert system.sweep() == []
+
+
+def test_a_project_cancelled_while_reading_the_proposal_thread_prevents_the_broadcast(system, monkeypatch):
+    project = system.company.create_project(name="Docs refresh", goal_id=GOAL)
+    task = system.propose("Rewrite the quickstart", project_id=project["id"])
+    set_project(system, project["id"], "active")
+    system.check(item=1, message=FOUND)
+    system.finish(task["id"], 1, content="Rewritten.")
+    read = system.slack.conversations_replies
+
+    async def cancel_during_read(**kwargs):
+        response = await read(**kwargs)
+        set_project(system, project["id"], "cancelled")
+        return response
+
+    monkeypatch.setattr(system.slack, "conversations_replies", cancel_during_read)
+    posts = system.sweep()
+    assert system.db.get_project(project["id"])["status"] == "cancelled"
+    assert posts == []
 
 
 def test_only_the_bot_that_wrote_the_proposal_posts_under_it(system):
