@@ -608,6 +608,12 @@ class LinkedWork:
             if getattr(run, "run_id", None) == run_id:
                 status = getattr(run, "status", None)
                 completed = str(getattr(status, "value", status)).upper() == "COMPLETED"
+                if completed and (getattr(run, "metadata", None) or {}).get("slack_message_ts"):
+                    from agno.os.interfaces.slack.followups import skipped_reply
+
+                    # A silent Slack turn saw the change, but the person is still waiting for it.
+                    if skipped_reply(run):
+                        return False
                 # The continuation includes its confirmed tool result in the messages used to reply.
                 return completed and (tool_receipt or not getattr(run, "requirements", None))
         return False

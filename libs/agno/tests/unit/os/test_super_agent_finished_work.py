@@ -485,6 +485,60 @@ def test_slack_background_run_returns_to_its_thread(system, monkeypatch, outcome
             assert "The patch is ready." in post["markdown_text"]
 
 
+def test_skipped_slack_turn_preserves_an_undelivered_background_result(system, monkeypatch):
+    pytest.importorskip("slack_bolt")
+    from agno.os.interfaces.slack.background import BackgroundDelivery
+    from agno.os.interfaces.slack.followups import followup_context, skipped_reply
+    from agno.os.interfaces.slack.helpers import slack_run_id
+    from tests.unit.os.interfaces.test_slack_company import SESSION_ID, THREAD, FakeSlack, _delivery
+
+    slack = FakeSlack(root_user="U_ALICE")
+    slack.chat_postMessage.side_effect = RuntimeError("Slack unavailable")
+    monkeypatch.setattr("agno.os.interfaces.slack.delivery._RETRY_LIMIT", 0)
+    delivery = BackgroundDelivery(_delivery(system.os, system.db, slack).ctx)
+
+    async def turn(message, ts, followup=False):
+        run_id = slack_run_id("T1", "superagent", "C123", ts)
+        return await system.os.manager.arun(
+            message,
+            run_id=run_id,
+            user_id="U_ALICE",
+            session_id=SESSION_ID,
+            metadata={"slack_message_ts": ts, "slack_team_id": "T1", "slack_thread_ts": THREAD},
+            run_context=followup_context(run_id, SESSION_ID, "U_ALICE") if followup else None,
+        )
+
+    async def steps():
+        await delivery.start()
+        try:
+            system.chat.scripts.append(
+                [("start_background_run", {"component_type": "agent", "component_id": "writer", "message": "Go"})]
+            )
+            parent = await turn("Start it", THREAD)
+            run_id = json.loads(parent.tools[0].result)["run_id"]
+            await system.finish()
+            await delivery.sweep()
+            assert (run_id, 0) in delivery._done and not slack.thread
+        finally:
+            await delivery.stop()
+
+        def shown():
+            return any(
+                f"run {run_id}): finished" in message and "Changed since your last turn." in message
+                for message in system.chat.runs[-1]["sent"]
+            )
+
+        system.chat.scripts.append([("skip_reply", {})])
+        skipped = await turn("Thanks Alice", "1708123456.000200", followup=True)
+        assert skipped_reply(skipped) and shown()
+        await turn("What else is on my list?", "1708123456.000300")
+        assert shown()
+        await turn("Anything else?", "1708123456.000400")
+        assert not shown()
+
+    scenario(steps)
+
+
 def test_a_finished_background_run_gives_the_conversation_a_finished_work_report(system):
     async def steps():
         run_id = await system.start()
