@@ -26,6 +26,7 @@ from fastapi.testclient import TestClient
 from agno.agent import Agent, RemoteAgent
 from agno.db.base import AsyncBaseDb, BaseDb, SessionType
 from agno.db.sqlite import SqliteDb
+from agno.exceptions import RunCancelledException
 from agno.models.base import Model
 from agno.models.message import MessageMetrics
 from agno.models.openai import OpenAIResponses
@@ -278,6 +279,48 @@ def test_a_streamed_workflow_shows_its_steps_hides_its_agents_and_ends_once(endi
     assert kinds[0] == ("informative", "Running Research")
     assert kinds[-1:] == expected
     assert all("inner notes" not in (text or "") for _, text in kinds)
+
+
+def test_a_streamed_workflow_saves_its_session_and_alert_reference(tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "teams.db"))
+    step = Step(name="Reply", executor=lambda step_input: StepOutput(content="Done"))
+    workflow = Workflow(id="workflow", db=db, steps=[step], telemetry=False)
+    with _webhook(workflow=workflow) as client, patch(_TYPING, new_callable=AsyncMock), streaming_http() as (_, http):
+        assert client.post("/messages", json=_activity()).status_code == 200
+    assert sent(http)[-1] == ("final", "Done")
+    (session,) = db.get_sessions(session_type=SessionType.WORKFLOW, deserialize=False)[0]
+    assert [run["status"] for run in session["runs"]] == [RunStatus.completed.value]
+    assert session["session_data"]["msteams_conversation_ref"]["conversation_id"] == "c"
+
+
+def test_a_streamed_workflow_answers_with_its_own_result_not_a_nested_workflows():
+    ran = []
+
+    def last(step_input):
+        ran.append("last")
+        return StepOutput(content="Outer answer")
+
+    inner = Workflow(
+        id="inner", steps=[Step(name="Inner", executor=lambda step_input: StepOutput(content="Inner answer"))]
+    )
+    outer = Workflow(
+        id="outer", steps=[Step(name="Nested", workflow=inner), Step(name="Last", executor=last)], telemetry=False
+    )
+    with _webhook(workflow=outer) as client, patch(_TYPING, new_callable=AsyncMock), streaming_http() as (_, http):
+        assert client.post("/messages", json=_activity()).status_code == 200
+    assert ran == ["last"]
+    assert sent(http)[-1] == ("final", "Outer answer")
+
+
+def test_a_cancelled_streamed_workflow_ends_with_the_error_notice():
+    def cancel(step_input):
+        raise RunCancelledException("stopped")
+
+    first = Step(name="First", executor=lambda step_input: StepOutput(content="Partial work"))
+    workflow = Workflow(id="workflow", steps=[first, Step(name="Cancel", executor=cancel)], telemetry=False)
+    with _webhook(workflow=workflow) as client, patch(_TYPING, new_callable=AsyncMock), streaming_http() as (_, http):
+        assert client.post("/messages", json=_activity()).status_code == 200
+    assert sent(http)[-1] == ("final", _ERROR)
 
 
 def test_a_team_streams_its_leaders_answer_and_shows_members_tools_as_status():

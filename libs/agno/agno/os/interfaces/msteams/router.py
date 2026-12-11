@@ -178,11 +178,14 @@ async def _stream_workflow(
 
     The text and tools of the workflow's own agents stay hidden: the answer is the workflow's result, not their notes.
     """
+    ended: Optional[WorkflowRunOutput] = None
+    # Read to the end: the workflow saves its session after its closing event
     async for event in workflow.arun(message, stream=True, stream_events=True, **run_kwargs):
         step_name = getattr(event, "step_name", None)
         if event.event in _WORKFLOW_STATUS_EVENTS and isinstance(step_name, str) and step_name:
             await stream.inform(f"Running {step_name}")
-        elif event.event in _WORKFLOW_ENDINGS:
+        # The workflow's own first closing event: nested workflows close too, and a cancelled run closes twice
+        elif ended is None and event.event in _WORKFLOW_ENDINGS and not getattr(event, "nested_depth", 0):
             typing.stop()
             content = getattr(event, "content", None)
             results = getattr(event, "step_results", None)
@@ -190,13 +193,15 @@ async def _stream_workflow(
                 # Without a workflow-level answer, the last step's output is the answer
                 content = results[-1].content
             status = _WORKFLOW_ENDINGS[event.event]
-            return WorkflowRunOutput(
+            ended = WorkflowRunOutput(
                 run_id=event.run_id,
                 session_id=event.session_id,
                 content=content if status == RunStatus.completed else None,
                 status=status,
             )
-    raise RuntimeError("Streamed workflow ended without a closing event")
+    if ended is None:
+        raise RuntimeError("Streamed workflow ended without a closing event")
+    return ended
 
 
 def _format_size(size: int) -> str:
