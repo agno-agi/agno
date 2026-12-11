@@ -1292,8 +1292,8 @@ class AgentOS:
                 interface.ctx.authorize_senders,  # type: ignore[attr-defined]
             )
 
-        delivery_keys = {
-            delivery_key(interface)
+        delivery_owners = {
+            delivery_key(interface): getattr(interface, "company")
             for interface in self.interfaces
             if getattr(getattr(interface, "company", None), "deliver", False)
         }
@@ -1314,8 +1314,9 @@ class AgentOS:
                     from agno.os.interfaces.slack.company import CompanyBridge
 
                     key = delivery_key(interface)
-                    interface.company = CompanyBridge(self, deliver=key not in delivery_keys)  # type: ignore[attr-defined]
-                    delivery_keys.add(key)
+                    bridge = CompanyBridge(self, delivery_owner=delivery_owners.get(key))
+                    interface.company = bridge  # type: ignore[attr-defined]
+                    delivery_owners.setdefault(key, bridge)
             interface_router = interface.get_router()
             if getattr(interface, "authenticates_own_requests", False):
                 self._public_interface_routes.extend(
