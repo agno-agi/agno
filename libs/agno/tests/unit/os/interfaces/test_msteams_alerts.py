@@ -208,39 +208,28 @@ async def test_alert_uses_the_newest_created_session_that_carries_a_ref(tmp_path
     user's next message the only reference that can be delivered to sits on the
     session before it."""
     db = SqliteDb(db_file=str(tmp_path / "alerts.db"))
-    send_target = _SEND
+
+    async def alert(user_id="user-1"):
+        """Whether the alert was sent, and to which chat."""
+        with patch(_SEND, new_callable=AsyncMock) as send:
+            delivered = await teams.asend_alert(user_id=user_id, text="hello")
+        return delivered, send.call_args.kwargs["conversation_id"] if send.called else None
 
     with teams_credentials():
         teams = MSTeams(agent=_stub(db))
-
         _write_session(db, "msteams:agent-1:conv-A", 1_700_000_000, conv_id="conv-A")
-        with patch(send_target, new_callable=AsyncMock) as mock_send:
-            assert await teams.asend_alert(user_id="user-1", text="one") is True
-        assert mock_send.call_args.kwargs["conversation_id"] == "conv-A"
-
+        assert await alert() == (True, "conv-A")
         # `/new`: newest session, and it carries no reference yet
         _write_session(db, "msteams:agent-1:conv-A:0a1b2c3d", 1_700_000_060)
-        with patch(send_target, new_callable=AsyncMock) as mock_send:
-            assert await teams.asend_alert(user_id="user-1", text="two") is True
-        assert mock_send.call_args.kwargs["conversation_id"] == "conv-A"
-
-        # the user's next inbound message lands a reference on the new session
+        assert await alert() == (True, "conv-A")
+        # The user's next inbound message lands a reference on the new session, and the alert follows it
         _write_session(db, "msteams:agent-1:conv-A:0a1b2c3d", 1_700_000_060, conv_id="conv-B")
-        with patch(send_target, new_callable=AsyncMock) as mock_send:
-            assert await teams.asend_alert(user_id="user-1", text="three") is True
-        # the ref moved with the conversation; it did not stay pinned to the old one
-        assert mock_send.call_args.kwargs["conversation_id"] == "conv-B"
-
-        # any save rewrites updated_at, so a later save on the old session must not resurrect its reference
+        assert await alert() == (True, "conv-B")
+        # Any save rewrites updated_at, so a later save on the old session must not resurrect its reference
         _write_session(db, "msteams:agent-1:conv-A", 1_700_000_000, conv_id="conv-A", updated_at=1_700_000_900)
-        with patch(send_target, new_callable=AsyncMock) as mock_send:
-            assert await teams.asend_alert(user_id="user-1", text="again") is True
-        assert mock_send.call_args.kwargs["conversation_id"] == "conv-B"
-
-        # a user with no reference anywhere is still False, with nothing sent
-        with patch(send_target, new_callable=AsyncMock) as mock_send:
-            assert await teams.asend_alert(user_id="user-2", text="four") is False
-        mock_send.assert_not_called()
+        assert await alert() == (True, "conv-B")
+        # A user with no reference anywhere is still False, with nothing sent
+        assert await alert("user-2") == (False, None)
 
 
 def _alert_failure(failure):

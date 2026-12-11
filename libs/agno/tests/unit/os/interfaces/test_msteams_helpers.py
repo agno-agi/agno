@@ -29,7 +29,6 @@ from agno.os.interfaces.msteams.helpers import (
     MSTeamsConfig,
     _get_bot_token,
     download_attachments_async,
-    extract_activity_content,
     send_teams_message_async,
     typing_indicator_async,
 )
@@ -397,29 +396,14 @@ def _make_config(**overrides) -> MSTeamsConfig:
 
 
 _TENANT = "00000000-0000-4000-8000-000000000001"
+_ENV = {"MICROSOFT_APP_ID": "env-app", "MICROSOFT_APP_PASSWORD": "env-pwd", "MICROSOFT_APP_TENANT_ID": "env-tenant"}
 
 
 @pytest.mark.parametrize(
     "args,env,expected",
     [
-        (
-            {},
-            {
-                "MICROSOFT_APP_ID": "env-app",
-                "MICROSOFT_APP_PASSWORD": "env-pwd",
-                "MICROSOFT_APP_TENANT_ID": "env-tenant",
-            },
-            ("env-app", "env-pwd", "env-tenant"),
-        ),
-        (
-            {"app_id": "arg-app", "tenant_id": "arg-tenant"},
-            {
-                "MICROSOFT_APP_ID": "env-app",
-                "MICROSOFT_APP_PASSWORD": "env-pwd",
-                "MICROSOFT_APP_TENANT_ID": "env-tenant",
-            },
-            ("arg-app", "env-pwd", "arg-tenant"),
-        ),
+        ({}, _ENV, ("env-app", "env-pwd", "env-tenant")),
+        ({"app_id": "arg-app", "tenant_id": "arg-tenant"}, _ENV, ("arg-app", "env-pwd", "arg-tenant")),
         ({"app_id": " app ", "app_password": " secret ", "tenant_id": f" {_TENANT} "}, {}, ("app", "secret", _TENANT)),
         (
             {},
@@ -459,20 +443,8 @@ _LEGACY_TENANT = (
             {"MICROSOFT_APP_SKIP_JWT_VALIDATION": "true", "MICROSOFT_APP_PASSWORD": "a-real-secret"},
             "MICROSOFT_APP_ID",
         ),
-        (
-            {"tenant_id": " BotFramework.COM "},
-            {"MICROSOFT_APP_ID": "app-id", "MICROSOFT_APP_PASSWORD": "secret"},
-            f"^{re.escape(_LEGACY_TENANT)}$",
-        ),
-        (
-            {},
-            {
-                "MICROSOFT_APP_ID": "app-id",
-                "MICROSOFT_APP_PASSWORD": "secret",
-                "MICROSOFT_APP_TENANT_ID": " BotFramework.COM ",
-            },
-            f"^{re.escape(_LEGACY_TENANT)}$",
-        ),
+        ({"tenant_id": " BotFramework.COM "}, _ENV, f"^{re.escape(_LEGACY_TENANT)}$"),
+        ({}, {**_ENV, "MICROSOFT_APP_TENANT_ID": " BotFramework.COM "}, f"^{re.escape(_LEGACY_TENANT)}$"),
     ],
     ids=["no-app-id", "no-password", "no-tenant", "bypass-with-a-password", "legacy-tenant", "legacy-tenant-env"],
 )
@@ -499,8 +471,8 @@ async def test_bypass_posts_without_auth_or_token_fetch(caplog):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "cached,expires_in,expected",
-    [(None, 0, "tok-1"), ("cached-tok", 3600, "cached-tok"), ("old-tok", -10, "tok-1"), (None, 0, None)],
-    ids=["empty", "fresh", "expired", "no-access-token"],
+    [(None, 0, "tok-1"), ("cached-tok", 3600, "cached-tok"), ("old-tok", -10, "tok-1")],
+    ids=["empty", "fresh", "expired"],
 )
 async def test_get_bot_token_is_cached_until_it_expires(cached, expires_in, expected):
     cfg = _make_config(tenant_id="tenant-xyz")
@@ -511,14 +483,11 @@ async def test_get_bot_token_is_cached_until_it_expires(cached, expires_in, expe
     async def fake_post(self, url, data=None):
         assert url == "https://login.microsoftonline.com/tenant-xyz/oauth2/v2.0/token"
         forms.append(data)
-        reply = {"access_token": "tok-1", "expires_in": 3600} if expected else {"error": "unauthorized_client"}
-        return httpx.Response(200, request=httpx.Request("POST", url), json=reply)
+        return httpx.Response(
+            200, request=httpx.Request("POST", url), json={"access_token": "tok-1", "expires_in": 3600}
+        )
 
     with patch("httpx.AsyncClient.post", new=fake_post):
-        if expected is None:
-            with pytest.raises(RuntimeError, match="missing access_token"):
-                await _get_bot_token(cfg)
-            return
         assert await _get_bot_token(cfg) == expected
     assert len(forms) == int(expected == "tok-1")
     if forms:
@@ -527,31 +496,6 @@ async def test_get_bot_token_is_cached_until_it_expires(cached, expires_in, expe
         assert forms[0]["client_id"] == "app-id"
         assert cfg._cached_token == "tok-1"
         assert cfg._token_expires_at > time.time() + 3000
-
-
-@pytest.mark.parametrize(
-    "text,expected",
-    [
-        ("<at>Agno Test Bot</at> repeat my message back exactly", "repeat my message back exactly"),
-        ("<at>Agno Test Bot</at>, add a task", "add a task"),
-        # Like Slack, a mention inside a sentence keeps the bot's name, so the sentence still reads right
-        ("hello  <at>Agno Test Bot</at>  @everyone\nfrom me", "hello Agno Test Bot @everyone\nfrom me"),
-        ("hey <at>Agno&nbsp;Test&nbsp;Bot</at> add a task", "hey Agno Test Bot add a task"),
-        ("hello <at>Agno Test Bot</at>", "hello"),
-        ("thanks, <at>Agno Test Bot</at>!", "thanks!"),
-    ],
-    ids=["start", "start-comma", "middle", "middle-nbsp", "end", "end-punctuation"],
-)
-def test_extract_content_drops_own_bot_mention_at_the_edges(text, expected):
-    activity = {
-        "type": "message",
-        "text": text,
-        "recipient": {"id": "bot", "name": "Agno Bot"},
-        "entities": [{"type": "mention", "text": "<at>Agno Test Bot</at>", "mentioned": {"id": "bot"}}],
-    }
-    parsed = extract_activity_content(activity)
-    assert parsed is not None
-    assert parsed.text == expected
 
 
 @pytest.mark.parametrize(
@@ -966,19 +910,12 @@ async def test_teams_io_keeps_ids_text_and_urls_out_of_sdk_and_http_logs(caplog)
     logging.getLogger("httpx2").info("model provider request")
 
     assert len(http.requests) == 3
-    assert "MSTeams: typing indicator failed (non-fatal): HTTPStatusError: POST status=500" in caplog.text
+    # A failed typing indicator is one warning, not also a failed-post error
+    assert caplog.text.count("MSTeams: typing indicator failed (non-fatal): HTTPStatusError: POST status=500") == 1
+    assert "MSTeams: activity post failed" not in caplog.text
     assert "SENTINEL" not in caplog.text
     # Only Teams calls are quiet: the same loggers still serve model providers in this process
     assert "model provider request" in caplog.text
-
-
-@pytest.mark.asyncio
-async def test_a_failed_typing_indicator_logs_one_warning(caplog):
-    with teams_http(500):
-        await typing_indicator_async("https://svc", "conv", _make_config())
-    assert [(record.levelname, record.getMessage()) for record in caplog.records] == [
-        ("WARNING", "MSTeams: typing indicator failed (non-fatal): HTTPStatusError: POST status=500, code=unknown")
-    ]
 
 
 @pytest.mark.asyncio

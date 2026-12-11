@@ -152,11 +152,16 @@ class _ReplyModel(Model):
         return response
 
 
-def _run_streamed(entity, events, activity=None):
-    """Post one message to an interface whose entity streams `events`, and return the requests Teams got."""
+def _run_streamed(entity, events, activity=None, typing=None):
+    """Post one message to an interface whose entity streams `events` (a list, or an async generator function), and
+    return the requests Teams got."""
 
     def arun(*args, stream=False, **kwargs):
-        assert stream is True and kwargs["stream_events"] is True and kwargs["yield_run_output"] is True
+        assert stream is True and kwargs["stream_events"] is True
+        # Agents and teams also yield their run output; a workflow's last event ends its run
+        assert kwargs.get("yield_run_output") is (None if isinstance(entity, Workflow) else True)
+        if callable(events):
+            return events()
 
         async def run():
             for event in events:
@@ -164,15 +169,21 @@ def _run_streamed(entity, events, activity=None):
 
         return run()
 
-    kind = "team" if isinstance(entity, Team) else "agent"
+    kind = "team" if isinstance(entity, Team) else "workflow" if isinstance(entity, Workflow) else "agent"
     with (
         _webhook(**{kind: entity}) as client,
         patch.object(entity, "arun", side_effect=arun),
-        patch(_TYPING, new_callable=AsyncMock),
+        patch(_TYPING, typing or AsyncMock()),
         streaming_http() as (_, http),
     ):
         assert client.post("/messages", json=activity or _activity()).status_code == 200
     return sent(http)
+
+
+def _router_asyncio(**overrides):
+    """The router's `asyncio`, with `sleep` or `create_task` replaced."""
+    names = {"sleep": asyncio.sleep, "create_task": asyncio.create_task, "CancelledError": asyncio.CancelledError}
+    return SimpleNamespace(**{**names, **overrides})
 
 
 @pytest.mark.parametrize("text", ["hello", "/new"])
@@ -262,20 +273,8 @@ def test_agents_and_teams_stream_their_reply_and_workflows_their_status(kind, st
 )
 def test_a_streamed_workflow_shows_its_steps_hides_its_agents_and_ends_once(ending, expected):
     workflow = Workflow(id="workflow", steps=[Step(name="Research", agent=Agent(telemetry=False))], telemetry=False)
-
-    async def events(*args, **kwargs):
-        yield StepStartedEvent(step_name="Research")
-        yield RunContentEvent(content="inner notes")
-        yield ending
-
-    with (
-        _webhook(workflow=workflow) as client,
-        patch.object(workflow, "arun", side_effect=events),
-        patch(_TYPING, new_callable=AsyncMock),
-        streaming_http() as (_, http),
-    ):
-        assert client.post("/messages", json=_activity()).status_code == 200
-    kinds = sent(http)
+    events = [StepStartedEvent(step_name="Research"), RunContentEvent(content="inner notes"), ending]
+    kinds = _run_streamed(workflow, events)
     assert kinds[0] == ("informative", "Running Research")
     assert kinds[-1:] == expected
     assert all("inner notes" not in (text or "") for _, text in kinds)
@@ -358,28 +357,12 @@ def test_typing_repeats_every_fifteen_seconds_until_the_first_words():
             await real_sleep(0)
         yield RunOutput(run_id="run", content="Hi")
 
-    agent = Agent(id="agent", telemetry=False)
-    with (
-        _webhook(agent=agent) as client,
-        patch.object(agent, "arun", side_effect=lambda *args, **kwargs: events()),
-        patch.object(router_module, "typing_indicator_async", typing),
-        patch.object(
-            router_module,
-            "asyncio",
-            SimpleNamespace(
-                sleep=sleep,
-                create_task=asyncio.create_task,
-                to_thread=asyncio.to_thread,
-                CancelledError=asyncio.CancelledError,
-            ),
-        ),
-        streaming_http() as (_, http),
-    ):
-        assert client.post("/messages", json=_activity()).status_code == 200
+    with patch.object(router_module, "asyncio", _router_asyncio(sleep=sleep)):
+        kinds = _run_streamed(Agent(id="agent", telemetry=False), events, typing=typing)
     # One typing indicator on arrival, then one every 15 seconds, none after the reply's first words
     assert sleeps[:2] == [15, 15]
     assert typing.await_count == at_first_words["typing"] == 3
-    assert sent(http) == [("streaming", "Hi"), ("final", "Hi")]
+    assert kinds == [("streaming", "Hi"), ("final", "Hi")]
 
 
 def test_typing_resumes_while_a_tool_runs_after_the_reply_has_text():
@@ -399,17 +382,10 @@ def test_typing_resumes_while_a_tool_runs_after_the_reply_has_text():
         await network_wait()
         yield RunOutput(run_id="run", content="Let me check. Found it.")
 
-    agent = Agent(id="agent", telemetry=False)
-    with (
-        _webhook(agent=agent) as client,
-        patch.object(agent, "arun", side_effect=lambda *args, **kwargs: events()),
-        patch(_TYPING, typing),
-        streaming_http() as (_, http),
-    ):
-        assert client.post("/messages", json=_activity()).status_code == 200
+    kinds = _run_streamed(Agent(id="agent", telemetry=False), events, typing=typing)
     # Once on arrival, and once more while the tool runs after the first words
     assert typing.await_count == 2
-    assert sent(http)[-1] == ("final", "Let me check. Found it.")
+    assert kinds[-1] == ("final", "Let me check. Found it.")
 
 
 def test_a_hung_typing_indicator_never_holds_up_the_reply():
@@ -455,16 +431,7 @@ def test_typing_stops_when_a_streamed_reply_cannot_be_set_up():
         _webhook(agent=agent) as client,
         client,
         patch(_TYPING, new_callable=AsyncMock),
-        patch.object(
-            router_module,
-            "asyncio",
-            SimpleNamespace(
-                sleep=sleep,
-                create_task=create_task,
-                to_thread=asyncio.to_thread,
-                CancelledError=asyncio.CancelledError,
-            ),
-        ),
+        patch.object(router_module, "asyncio", _router_asyncio(sleep=sleep, create_task=create_task)),
         patch(_SEND, new_callable=AsyncMock) as send,
     ):
         assert client.post("/messages", json=_activity(recipient={"name": "Bot"})).status_code == 200
@@ -627,29 +594,22 @@ def test_activity_logs_never_include_content_or_exception_text(mode, caplog):
             new_callable=AsyncMock,
             return_value=({}, [], []),
         ),
-        patch(_SEND, new_callable=AsyncMock, side_effect=RuntimeError(_SECRET_URL) if mode == "send" else None),
+        patch(_SEND, new_callable=AsyncMock, side_effect=RuntimeError(_SECRET_URL) if mode == "send" else None) as send,
     ):
         assert client.post("/messages", json=activity).status_code == 200
     assert "SECRET123" not in caplog.text
+    if mode == "unsupported":
+        # A skipped activity is routine, so it logs at DEBUG and sends nothing
+        send.assert_not_called()
+        records = [(record.levelname, record.getMessage()) for record in caplog.records]
+        assert ("DEBUG", "MSTeams: ignoring non-message activity") in records
+        assert not any(level == "INFO" for level, _ in records)
     if mode == "error":
         # The run id leads a developer to the run's record; it names no person or chat
         assert "MSTeams: run did not complete: run_id=failed-run, status=ERROR" in caplog.text
     if mode == "raise":
         # An unexpected error says where it was raised, without its message
         assert re.search(r"MSTeams: error processing activity: RuntimeError at \w+\.py:\d+", caplog.text)
-
-
-def test_a_skipped_activity_is_logged_at_debug(caplog):
-    with (
-        _chat(_entity()) as (client, send),
-        patch.object(log, "debug_on", True),
-        caplog.at_level(logging.DEBUG, logger=log.logger.name),
-    ):
-        assert client.post("/messages", json=_activity(type="typing")).status_code == 200
-    send.assert_not_called()
-    records = [(record.levelname, record.getMessage()) for record in caplog.records]
-    assert ("DEBUG", "MSTeams: ignoring non-message activity") in records
-    assert not any(level == "INFO" for level, _ in records)
 
 
 @pytest.mark.parametrize(
@@ -735,7 +695,7 @@ def test_failed_reference_save_still_replies_and_next_personal_message_repairs_i
     assert saves == [scope, scope]
 
 
-def test_remote_entity_replies_without_local_session_features():
+def test_remote_entity_replies_without_local_session_features(caplog):
     remote_db = RemoteDb(id="remote-db", client=MagicMock())
     entity = RemoteAgent(base_url="https://remote.example", agent_id="remote-agent")
     with (
@@ -749,19 +709,13 @@ def test_remote_entity_replies_without_local_session_features():
         assert client.post("/messages", json=_activity(id="normal")).status_code == 200
         assert send.call_args.args[2] == "remote reply"
         assert client.post("/messages", json=_activity(id="reset", text="/new")).status_code == 200
+        # The reader cannot add storage, so the reply is neutral and the cause goes to the log
         assert send.call_args.args[2] == "Starting a new conversation isn't available for this bot."
+        assert "MSTeams: /new needs a local session store on the entity" in caplog.text
         assert asyncio.run(MSTeams(agent=entity).asend_alert("u", "alert")) is False
         entity.arun.assert_awaited_once()
         assert entity.arun.call_args.kwargs["stream"] is False
     assert remote_db.client.mock_calls == []
-
-
-def test_new_without_a_local_session_store_says_so_and_logs_why(caplog):
-    # The reader cannot add storage, so the reply is neutral and the cause goes to the log
-    assert _post(_entity(db=None), _activity(text="/new")) == [
-        "Starting a new conversation isn't available for this bot."
-    ]
-    assert "MSTeams: /new needs a local session store on the entity" in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -1227,6 +1181,22 @@ def test_personal_pdf_reaches_responses_input(name, file_type):
             "Agno Bot",
             "please ask @Agno Bot",
         ),
+        # Like Slack, a mention inside a sentence keeps the bot's name, so the sentence still reads right
+        ("<at>Agno Test Bot</at>, add a task", "<at>Agno Test Bot</at>", "Other", "add a task"),
+        (
+            "hello  <at>Agno Test Bot</at>  @everyone\nfrom me",
+            "<at>Agno Test Bot</at>",
+            "Other",
+            "hello Agno Test Bot @everyone\nfrom me",
+        ),
+        (
+            "hey <at>Agno&nbsp;Test&nbsp;Bot</at> add a task",
+            "<at>Agno Test Bot</at>",
+            "Other",
+            "hey Agno Test Bot add a task",
+        ),
+        ("hello <at>Agno Test Bot</at>", "<at>Agno Test Bot</at>", "Other", "hello"),
+        ("thanks, <at>Agno Test Bot</at>!", "<at>Agno Test Bot</at>", "Other", "thanks!"),
     ],
 )
 def test_the_prompt_drops_only_the_bots_own_mention(text, bot_entity_text, human_name, expected):
@@ -1234,6 +1204,8 @@ def test_the_prompt_drops_only_the_bots_own_mention(text, bot_entity_text, human
     entities = [
         {"type": "mention", "text": f"<at>{human_name}</at>", "mentioned": {"id": "other"}},
         {"type": "mention", "text": bot_entity_text, "mentioned": {"id": "bot"}},
+        # A mention without its person is skipped, never an error
+        {"type": "mention", "text": "<at>Ghost</at>"},
     ]
     _post(entity, _activity(text=text, recipient={"id": "bot", "name": "Display"}, entities=entities))
     assert entity.arun.call_args.args[0] == expected

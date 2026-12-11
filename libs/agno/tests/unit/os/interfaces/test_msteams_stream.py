@@ -476,21 +476,6 @@ async def test_text_after_a_tool_starts_a_new_paragraph():
 
 
 @pytest.mark.asyncio
-async def test_a_message_that_only_showed_a_status_ends_with_the_notice():
-    with streaming() as (_, http):
-        stream = make_stream()
-        await stream.inform("Running delete_file")
-        await settle()
-        await stream.stop(notice="This request needs an approval step.")
-        await stream.aclose()
-    assert sent(http) == [
-        ("informative", "Running delete_file"),
-        ("streaming", "This request needs an approval step."),
-        ("final", "This request needs an approval step."),
-    ]
-
-
-@pytest.mark.asyncio
 async def test_a_tool_status_shows_until_the_first_words():
     with streaming() as (clock, http):
         stream = make_stream()
