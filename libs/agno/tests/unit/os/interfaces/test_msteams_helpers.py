@@ -129,6 +129,24 @@ def sent(http: TeamsHttp) -> List[Tuple[str, Optional[str]]]:
     return kinds
 
 
+@pytest.mark.asyncio
+async def test_concurrent_first_token_requests_fetch_one_token():
+    cfg = _make_config()
+    forms = []
+
+    async def fake_post(self, url, data=None):
+        forms.append(data)
+        # The token endpoint answers after a network wait, while the other request is waiting too
+        await asyncio.sleep(0)
+        return httpx.Response(
+            200, request=httpx.Request("POST", url), json={"access_token": "tok-1", "expires_in": 3600}
+        )
+
+    with patch("httpx.AsyncClient.post", new=fake_post):
+        assert await asyncio.gather(_get_bot_token(cfg), _get_bot_token(cfg)) == ["tok-1", "tok-1"]
+    assert len(forms) == 1
+
+
 @pytest.mark.parametrize(
     "version,message",
     [((3, 10, 14), "requires Python 3.11 or newer"), ((3, 12, 0), r"pip install 'agno\[msteams\]'")],
@@ -636,13 +654,20 @@ def test_conversation_ref_is_built_and_read_back_only_when_complete():
 @pytest.mark.parametrize(
     "url,download_url,authorized",
     [
-        ("https://svc/file", None, True),
-        ("https://other/file", None, False),
-        ("https://svc/file", "https://svc/preauthorized", False),
-        ("https://svc/file", " ", True),
+        ("https://svc/amer/file", None, True),
+        ("https://SVC/amer/v3/file", None, True),
+        ("https://other/amer/file", None, False),
+        ("https://svc/amer/file", "https://svc/amer/preauthorized", False),
+        ("https://svc/amer/file", " ", True),
+        # The SDK's own check: the service URL's scheme, host and port, and a path under the service URL's path
+        ("https://svc:8443/amer/file", None, False),
+        ("https://svc/emea/file", None, False),
+        ("https://svc/americas/file", None, False),
+        ("https://svc/amer/../emea/file", None, False),
+        ("https://svc/amer/%2e%2e/emea/file", None, False),
     ],
 )
-async def test_attachment_token_only_for_verified_host(url, download_url, authorized):
+async def test_attachment_token_only_for_the_service_url(url, download_url, authorized):
     cfg = _make_config()
     seen = []
 
@@ -661,13 +686,13 @@ async def test_attachment_token_only_for_verified_host(url, download_url, author
         ) as token,
     ):
         kwargs, skipped, _ = await download_attachments_async(
-            ActivityContent(text="hi", file_attachments=[att]), cfg, service_url="https://svc/"
+            ActivityContent(text="hi", file_attachments=[att]), cfg, service_url="https://svc/amer/"
         )
     assert not skipped
     assert kwargs["files"][0].content == b"%PDF-1.4"
     assert (seen[0].headers.get("Authorization") == "Bearer bot-token") == authorized
     assert token.await_count == int(authorized)
-    assert str(seen[0].url) == ((download_url or "").strip() or url)
+    assert seen[0].url == httpx.URL((download_url or "").strip() or url)
 
 
 @pytest.mark.asyncio

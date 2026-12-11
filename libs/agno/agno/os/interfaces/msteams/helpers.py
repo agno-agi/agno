@@ -5,7 +5,9 @@ import os
 import random
 import re
 import sys
+import threading
 import time
+import weakref
 from collections import OrderedDict
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
@@ -150,6 +152,20 @@ class MSTeamsConfig:
 
     _cached_token: Optional[str] = field(default=None, repr=False)
     _token_expires_at: float = field(default=0.0, repr=False)
+    # One token request at a time per event loop: an asyncio lock belongs to one loop, and send_alert runs each call in
+    # its own
+    _token_locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = field(
+        default_factory=weakref.WeakKeyDictionary, repr=False, compare=False
+    )
+    _token_locks_guard: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+
+    def _token_lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        with self._token_locks_guard:
+            # A lock holds its loop, so a closed loop's entry is never collected on its own
+            for closed in [known for known in list(self._token_locks) if known.is_closed()]:
+                self._token_locks.pop(closed, None)
+            return self._token_locks.setdefault(loop, asyncio.Lock())
 
     @classmethod
     def init(
@@ -198,10 +214,17 @@ class MSTeamsConfig:
 async def _get_bot_token(config: MSTeamsConfig) -> str:
     if not config.app_id and not config.app_password:
         return ""
-    now = time.time()
-    if config._cached_token and config._token_expires_at - _TOKEN_EXPIRY_SKEW_SECONDS > now:
+    if config._cached_token and config._token_expires_at - _TOKEN_EXPIRY_SKEW_SECONDS > time.time():
         return config._cached_token
+    async with config._token_lock():
+        # A request that waited on the lock uses the token the one before it fetched
+        now = time.time()
+        if config._cached_token and config._token_expires_at - _TOKEN_EXPIRY_SKEW_SECONDS > now:
+            return config._cached_token
+        return await _fetch_bot_token(config, now)
 
+
+async def _fetch_bot_token(config: MSTeamsConfig, now: float) -> str:
     data = {
         "grant_type": "client_credentials",
         "client_id": config.app_id,
@@ -415,6 +438,43 @@ _ARCHIVE_MIME_TYPES = {"application/zip", "application/x-zip-compressed", "appli
 _HTML_DOCUMENT_RE = re.compile(rb"(?:\xef\xbb\xbf)?\s*<(?:!doctype\s+html|html|head|body)(?=[\s>])", re.IGNORECASE)
 
 
+def _resolved_path(path: str) -> str:
+    # Dot segments, percent-encoded ones included, are resolved so a path cannot climb out of the service URL's path
+    segments: List[str] = []
+    for segment in path.lstrip("/").split("/"):
+        folded = segment.lower()
+        if folded in (".", "%2e"):
+            continue
+        if folded in ("..", ".%2e", "%2e.", "%2e%2e"):
+            if segments:
+                segments.pop()
+            continue
+        segments.append(segment)
+    # Escapes mean the same in either case
+    return re.sub(r"%[0-9A-Fa-f]{2}", lambda escape: escape[0].upper(), "/" + "/".join(segments))
+
+
+def _under_service_url(url: str, service_url: Optional[str]) -> bool:
+    """Whether the bot token may go to `url`, as the Teams SDK decides (`is_under_service_url` in
+    microsoft_teams.apps.files.download, which the package does not export): https, the service URL's scheme, host and
+    port, and a path under the service URL's path."""
+    if not service_url:
+        return False
+    try:
+        target, base = urlparse(url), urlparse(service_url)
+        same_origin = (target.scheme.lower(), target.hostname, target.port) == (
+            base.scheme.lower(),
+            base.hostname,
+            base.port,
+        )
+    except ValueError:
+        return False
+    if base.scheme.lower() != "https" or not same_origin:
+        return False
+    # One trailing slash, so `/amer` does not match `/americas`
+    return _resolved_path(target.path).startswith(_resolved_path(base.path).rstrip("/") + "/")
+
+
 async def _download_attachment(
     url: str,
     config: MSTeamsConfig,
@@ -492,9 +552,7 @@ async def download_attachments_async(
             skipped.append("image")
             continue
         try:
-            use_token = bool(
-                service_url and urlparse(url).hostname == urlparse(service_url).hostname and not preauthorized
-            )
+            use_token = not preauthorized and _under_service_url(url, service_url)
             content, mime = await _download_attachment(
                 url, config, use_bot_token=use_token, max_file_size=max_file_size, name=att.get("name") or "image"
             )
@@ -530,9 +588,7 @@ async def download_attachments_async(
             skipped.append(name or "file")
             continue
         try:
-            use_token = bool(
-                service_url and urlparse(url).hostname == urlparse(service_url).hostname and not preauthorized
-            )
+            use_token = not preauthorized and _under_service_url(url, service_url)
             content, mime = await _download_attachment(
                 url, config, use_bot_token=use_token, max_file_size=max_file_size, name=name or "file"
             )
