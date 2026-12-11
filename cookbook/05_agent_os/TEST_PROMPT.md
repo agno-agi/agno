@@ -285,7 +285,7 @@ halves and record both observations.
 
 ### 33_msteams
 
-- Verify all six examples expose their status and POST message routes;
+- Verify all seven examples expose their status and POST message routes;
   `multiple_bots.py` uses `/basic` and `/research` with separate app credentials.
 - Run the five `test_msteams_*.py` unit files offline, including real-signature JWT
   tests, Teams channel and tenant checks, conversation-scoped deduplication and
@@ -299,8 +299,13 @@ halves and record both observations.
   confirm skipped files preserve text. Verify mention-only and other-user mentions,
   reasoning output, agent/team/workflow responses, two instances and paused-run notices.
 - Confirm `supportsFiles: true`, required tenant id, 1 GB cap, the lack of
-  HITL approval and outbound media, and that streaming is on by default, are documented. Do not claim live
+  HITL approval, image replies, and that streaming is on by default, are documented. Do not claim live
   delivery or cookbook execution without the real credentials and observed results.
+- Use `authorize_senders.py` to test sender authorization in a personal chat: a `users=`-mapped
+  owner runs as that principal (one roster lookup for two messages); an unmapped member runs
+  with `default_role`; a guest is refused until enabled, with the reason and no typing; a
+  generated image arrives with the reply (after a streamed reply, in one follow-up message);
+  logs carry no principal, UPN, ids or message text.
 - Run the pattern check and record observed live results in `33_msteams/TEST_LOG.md`.
 
 ```bash

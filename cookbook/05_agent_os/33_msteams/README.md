@@ -17,6 +17,7 @@ patterns.
 | `workflow.py` | Run a research-then-writing Workflow |
 | `reasoning_agent.py` | Show the agent's reasoning steps (ReasoningTools) before the final reply |
 | `multiple_bots.py` | Two app registrations with per-bot credentials and prefixes |
+| `authorize_senders.py` | Run each Teams sender as their own AgentOS user, with a default role and a `users=` mapping |
 
 ## Install
 
@@ -163,10 +164,13 @@ AgentOS also exposes `/health`, `/config`, and its normal REST surface.
 ## Sessions and Commands
 
 Each personal chat has the session key `msteams:<entity_id>:<conversation.id>`,
-and each run passes the sender's `user_id`: the Entra `aadObjectId` when
-available, or the Teams user ID otherwise. Every run also gives the model the
-sender's display name, user ID and conversation ID (as dependencies in the run
-context), so it knows who is speaking and can tag them.
+and each run passes the sender's `user_id`: with app credentials, the checked
+sender's principal (`<tenant-id>:<object-id>` by default, see
+[Sender Authorization](#sender-authorization)); without them, the Entra
+`aadObjectId` when available, or the Teams user ID otherwise. Every run also gives
+the model the sender's display name, Teams user ID (the `aadObjectId`, never the
+principal) and conversation ID (as dependencies in the run context), so it knows
+who is speaking and can tag them.
 
 `/new` starts a fresh session for that chat; the previous one is kept. Without a
 local session store it answers "Starting a new conversation isn't available for
@@ -186,6 +190,62 @@ mentions inside links, URLs, email addresses, or code stay plain. An addressed
 command such as `@bot /new` works too. A bot-only mention gets a greeting without
 invoking the entity.
 
+## Sender Authorization
+
+By default (`authorize_senders=True`) each personal-chat message runs as its
+sender's own user in the AgentOS user directory, under the AgentOS authorization
+in effect when the message arrives. Before anything else, the interface asks Teams
+for the sender's account in that chat (`GET /v3/conversations/{id}/members/{id}`)
+and binds it to the message: the account id and object id must match the activity,
+and the account's tenant decides whether the sender is a member or an outsider. A
+sender Teams cannot vouch for is not run. Group chats and channels still get the
+"personal chats only" reply, with no check.
+
+- **Identity.** A sender runs as `<tenant-id>:<object-id>`. With
+  `resolve_user_identity=True`, a member of your tenant runs as their user principal
+  name (UPN) instead, so a sign-in on the web whose token carries the same UPN in its
+  user id claim (`sub` by default) is the same user. Guests and users of other
+  tenants keep `<tenant-id>:<object-id>`. The model is told the Teams ids, never the
+  principal.
+- **`users=`** maps `"<tenant-id>:<object-id>"` to a principal you choose. A mapped
+  sender is not created in the directory and runs with the roles that principal holds.
+- **`default_role=`** is the role of an unmapped sender who holds none.
+- **Members and outsiders.** A member has the Teams role `user` in the configured
+  tenant. Anyone else (a guest, another tenant's user) is created disabled on their
+  first message and runs only once an admin enables them. Messages from bots are
+  never run.
+- Roles and the disabled switch are read on every message, so a revoked role stops
+  the next message. The Teams account is cached for 10 minutes per chat (4,096
+  entries per interface, in memory).
+
+What an unmapped sender meets depends on what the AgentOS has configured:
+
+| AgentOS | Members | Outsiders |
+|---|---|---|
+| `user_directory` and `authorization` | created on first message; disabled switch and roles checked | need an enabled user |
+| `user_directory` only | created on first message; disabled switch checked | need an enabled user |
+| `authorization` only | roles checked; no user is stored | refused |
+| neither | run | refused |
+
+If the user directory cannot be reached, an outsider is refused, and a member is
+refused only when the directory fails closed (`UserDirectory(fail_closed=True)`, its
+default).
+
+**Refusals** come before any typing indicator and never name an account, role or
+error: the bot replies with the reason, such as "Your account on this AgentOS is
+disabled. Ask your admin to enable it."
+
+**Without credentials** (the bypass mode under [Webhook Security](#webhook-security))
+Teams cannot be asked who a sender is: the check is skipped with one warning at
+startup. With credentials it always runs. `users=` and `default_role=` need the
+check; with `authorize_senders=False` they raise `ValueError`.
+
+Remote entities are checked here as well; the remote AgentOS then authorizes the
+run with its own credentials. The interface logs no principal, UPN, account id or
+message text. The AgentOS authorization decision log (`decision_log=True`, at INFO)
+prints the principal of a decision made from that principal's stored roles; turn
+it off where that is not acceptable.
+
 ## Proactive Alerts
 
 A prior **personal-chat message** and an entity with a supported local session
@@ -195,7 +255,7 @@ Code with a reference to the `MSTeams` instance can send an alert without an
 inbound message:
 
 ```python
-# user_id is the run's user_id: the Entra aadObjectId (see "Finding a Recipient's user_id" below)
+# user_id is the run's user_id: "<tenant-id>:<object-id>" by default (see "Finding a Recipient's user_id" below)
 # Inside a coroutine (scheduled job, background task, another handler)
 await teams.asend_alert(user_id="00000000-0000-0000-0000-000000000000", text="Analysis complete.")
 
@@ -231,8 +291,10 @@ it on shutdown.
 
 `proactive_alert.py` reads the target `user_id` from the `ALERT_USER_ID`
 environment variable. The value is whatever the interface used as the run's
-`user_id`, which is the Microsoft Entra `aadObjectId` when Teams supplies
-it and the Teams `from.id` otherwise:
+`user_id`: with app credentials, the sender's principal (`<tenant-id>:<object-id>`
+by default, see [Sender Authorization](#sender-authorization)); without them, the
+Microsoft Entra `aadObjectId` when Teams supplies it and the Teams `from.id`
+otherwise:
 
 1. Start `basic.py` (or any bot backed by the same database).
 2. Ask the target user to send one **personal-chat** message to the bot from Teams.
@@ -369,8 +431,19 @@ A reply longer than one message, or still streaming after nine minutes (Teams
 ends a stream at ten), continues in a new message marked _(continued)_. A status
 shown before any text, such as a tool still running at nine minutes, stays as
 that status in its own message. Set `MSTeams(streaming=False)` to send the reply
-only at the end. Remote entities and `show_reasoning=True` always send at the end. HITL approval and outbound/generated media are not supported yet. A paused run produces an
-approval-unavailable notice. A failed or cancelled run produces a generic error
+only at the end. Remote entities and `show_reasoning=True` always send at the end. HITL approval is not
+supported yet. A paused run produces an approval-unavailable notice.
+
+Images the run produced (`response.images`) are sent with the reply: PNG, JPEG and
+single-frame GIF up to 1 MB and 1024 px a side inline, `https` image URLs as links,
+at most ten per message. A workflow's output images that were inputs to the run are
+not sent back. Other images are left out and the reply ends with "[Some images
+could not be shown]". An image file path is read only for a local Agent, off the
+event loop and no further than the size limit. A Team's member or a Workflow's step
+may be remote, so Teams and Workflows should return image bytes or an `https` URL;
+their file paths are not opened. A streamed reply, a Workflow's included, ends
+first and its images follow in one message in the same thread. Audio, video and
+files the run produced are not sent. A failed or cancelled run produces a generic error
 notice; a streamed run keeps the text it wrote before either notice. Replies sent
 at the end and reasoning use bold text for Markdown ATX headings; a streamed
 reply keeps them as headings. Long replies are sent in
