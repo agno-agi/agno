@@ -70,6 +70,8 @@ _DIRECTORY_UNAVAILABLE = "The user directory is unavailable. Please try again la
 _OUTSIDER = "Your Teams account needs approval. Ask your admin to enable it on this AgentOS."
 _DISABLED = "Your account on this AgentOS is disabled. Ask your admin to enable it."
 _NO_ACCESS = "You don't have access to run this on AgentOS. Ask your admin for access."
+# Shown in a group chat or channel when the reason cannot be sent to the sender alone
+_GENERIC_REFUSAL = "I can't run this for you. Ask your admin for access."
 
 
 class _Reply:
@@ -383,7 +385,7 @@ def attach_routes(
                 checked = await _authorize_sender(app, sender, service_url, conversation_id)
                 if not isinstance(checked, tuple):
                     if checked is not None:
-                        await reply.send(checked)
+                        await _refuse(reply, checked, personal, sender)
                     return
                 user_id, authority = checked
 
@@ -518,11 +520,13 @@ def attach_routes(
         from_id = sender.get("id")
         if not isinstance(from_id, str) or not from_id:
             return _ROSTER_UNAVAILABLE
-        key = (service_url, conversation_id, from_id)
+        # A channel thread's conversation id carries its root message; the roster is the channel's
+        roster_id = conversation_id.partition(";messageid=")[0]
+        key = (service_url, roster_id, from_id)
         member = member_cache.get(key)
         fetched = member is None
         if fetched:
-            member = await get_member(service_url, conversation_id, from_id, config)
+            member = await get_member(service_url, roster_id, from_id, config)
         validated = validate_member(member, from_id, sender.get("aadObjectId"))
         if validated is None:
             return _ROSTER_UNAVAILABLE
@@ -562,6 +566,19 @@ def attach_routes(
         except PermissionError:
             return _NO_ACCESS
         return principal, authority
+
+    async def _refuse(reply: _Reply, reason: str, personal: bool, sender: dict) -> None:
+        """Tell a sender who is not run why; in a group chat or channel only they see the reason."""
+        if personal:
+            await reply.send(reason)
+            return
+        try:
+            # As with Slack's ephemeral messages: the others in the conversation do not see it
+            await reply.send(reason, recipient={"id": sender.get("id")}, retry=False)
+            return
+        except Exception as e:
+            log_warning(f"MSTeams: private refusal failed: {_format_exception(e)}", exc_info=False)
+        await reply.send(_GENERIC_REFUSAL)
 
     async def _start_new_conversation(reply: _Reply, session_scope: str, user_id: str) -> None:
         if not session_config.has_db:

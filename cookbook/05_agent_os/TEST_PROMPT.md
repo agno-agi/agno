@@ -304,11 +304,11 @@ halves and record both observations.
   `multiple_bots.py` and paused-run notices.
 - Use `authorize_senders.py` to test sender authorization in a personal chat,
   a group chat and a channel thread: a
-  member runs as `<tenant-id>:<object-id>` with the directory's default role (one
+  member runs as their UPN with the directory's default role (one
   roster lookup for two messages); a member whose role is removed, or whose user
   is disabled, is refused on the next message; a guest is refused until enabled,
-  with the reason and no typing; logs carry no principal, UPN, ids or message
-  text.
+  with the reason and no typing; in a channel and a group chat only the refused
+  sender sees the reason; logs carry no principal, UPN, ids or message text.
 - Confirm `supportsFiles: true`, the required tenant ID, the 1 GB cap, the lack
   of HITL approval and outbound media, and that streaming is on by default are
   documented. Do not claim live delivery or cookbook execution without the real

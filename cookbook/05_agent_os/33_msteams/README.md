@@ -32,7 +32,7 @@ process environment to turn this off (python-dotenv 1.2 or newer).
 | `workflow.py` | Run a research-then-writing Workflow |
 | `reasoning_agent.py` | Show the Agent's reasoning steps before the final reply |
 | `multiple_bots.py` | Two app registrations with per-bot credentials and prefixes |
-| `authorize_senders.py` | Run each Teams sender as their own AgentOS user, under the user directory and authorization |
+| `authorize_senders.py` | Run each Teams sender as their own AgentOS user (their UPN), under the user directory and authorization |
 
 ## Prerequisites
 
@@ -205,7 +205,7 @@ ten-minute stream limit, continues in a new message marked _(continued)_.
 By default (`authorize_senders=True`) each message, in a personal chat, a group
 chat or a channel, runs as its sender's own user in the AgentOS user directory, under the AgentOS authorization
 in effect when the message arrives. Before anything else, the interface asks Teams
-for the sender's account in that conversation (`GET /v3/conversations/{id}/members/{id}`)
+for the sender's account in that chat or channel (`GET /v3/conversations/{id}/members/{id}`)
 and binds it to the message: the account id and object id must match the activity,
 and the account's tenant decides whether the sender is a member or an outsider. A
 sender Teams cannot vouch for is not run.
@@ -214,8 +214,10 @@ sender Teams cannot vouch for is not run.
   `resolve_user_identity=True`, a member of your tenant runs as their user principal
   name (UPN) instead, so a sign-in on the web whose token carries the same UPN in its
   user id claim (`sub` by default) is the same user. Guests and users of other
-  tenants keep `<tenant-id>:<object-id>`. The model is told the Teams ids, never the
-  principal.
+  tenants keep `<tenant-id>:<object-id>`. Choose before the first message: a sender
+  whose id changes becomes a new user, with the default role and without the old
+  user's roles, disabled switch or history. The model is told the Teams ids, never
+  the principal.
 - **Members and outsiders.** A member has the Teams role `user` in the configured
   tenant. Anyone else (a guest, another tenant's user) is created disabled on their
   first message and runs only once an admin enables them. Messages from bots are
@@ -225,7 +227,7 @@ sender Teams cannot vouch for is not run.
   authorization, a sender whose roles do not cover the agent, team or workflow is
   refused.
 - Roles and the disabled switch are read on every message, so a revoked role stops
-  the next message. The Teams account is cached for 10 minutes per conversation (4,096
+  the next message. The Teams account is cached for 10 minutes per chat or channel (4,096
   entries per interface, in memory).
 
 What a sender meets depends on what the AgentOS has configured:
@@ -243,8 +245,10 @@ default).
 
 **Refusals** come before any typing indicator and never name an account, role or
 error: the bot replies with the reason, such as "Your account on this AgentOS is
-disabled. Ask your admin to enable it." In a group chat or channel that reply is
-posted in the conversation, where the other participants can read it.
+disabled. Ask your admin to enable it." In a group chat or channel the reason is
+sent as a targeted message that only the sender sees. If Teams does not accept it,
+the bot replies in the conversation with "I can't run this for you. Ask your admin
+for access."
 
 **Without credentials** (the bypass mode under [Webhook Security](#webhook-security))
 Teams cannot be asked who a sender is: the check is skipped with one warning at

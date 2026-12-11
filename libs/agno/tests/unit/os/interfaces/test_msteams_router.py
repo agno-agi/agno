@@ -1716,3 +1716,51 @@ def test_without_credentials_the_sender_check_is_skipped_with_one_warning_per_mo
     assert caplog.text.count("MSTeams: sender check is off") == 2
     assert _lookups(http) == []
     assert entity.arun.await_args.kwargs["user_id"] == "sentinel-oid"
+
+
+_THREAD = {"id": "19:sentinel-channel@thread.tacv2;messageid=100", "conversationType": "channel"}
+_GENERIC_REFUSAL = "I can't run this for you. Ask your admin for access."
+
+
+@pytest.mark.parametrize("mode", ["channel", "groupChat", "private-send-fails"])
+def test_a_refusal_in_a_shared_conversation_is_shown_only_to_the_sender(mode, caplog):
+    conversation = (
+        {"id": "19:sentinel-group@thread.v2", "conversationType": "groupChat"} if mode == "groupChat" else _THREAD
+    )
+
+    def route(request):
+        if request.method == "POST" and "isTargetedActivity=true" in str(request.url) and mode == "private-send-fails":
+            return httpx2.Response(400, json={})
+        return _roster(_ACCOUNT)(request)
+
+    entity = _entity()
+    with debug_logs(caplog), _checked(entity) as (app, client), teams_http(fallback=route) as http:
+        # Authorization is on and the sender holds no role
+        app.state.authorization_enabled = True
+        app.state.authorization_provider = SimpleNamespace(aauthorize_route=AsyncMock(return_value=False))
+        assert client.post("/messages", json=_teams_activity(conversation=conversation)).status_code == 200
+    entity.arun.assert_not_awaited()
+    posts = [request for request in http.requests if request.method == "POST"]
+    private, public = [], []
+    for request in posts:
+        (private if "isTargetedActivity=true" in str(request.url) else public).append(json.loads(request.content))
+    assert [(body["text"], body["recipient"]["id"], body["recipient"]["isTargeted"]) for body in private] == [
+        (_NO_ACCESS, _SENDER_ID, True)
+    ]
+    # The others in the conversation see nothing, or a reason that names no cause when the private send fails
+    assert [body["text"] for body in public] == ([_GENERIC_REFUSAL] if mode == "private-send-fails" else [])
+    assert _posts(http, "typing") == []
+    assert "sentinel" not in caplog.text
+
+
+def test_a_channel_sender_is_looked_up_in_the_channel_once_for_all_its_threads():
+    entity = _entity()
+    with _checked(entity) as (_, client), teams_http(fallback=_roster(_ACCOUNT)) as http:
+        for index, root in enumerate(["100", "200"]):
+            conversation = {**_THREAD, "id": f"19:sentinel-channel@thread.tacv2;messageid={root}"}
+            activity = _teams_activity(f"m{index}", conversation=conversation)
+            assert client.post("/messages", json=activity).status_code == 200
+    assert _lookups(http) == [f"/v3/conversations/19:sentinel-channel@thread.tacv2/members/{_SENDER_ID}"]
+    assert [call.kwargs["user_id"] for call in entity.arun.await_args_list] == ["tenant:sentinel-oid"] * 2
+    # Each thread keeps its own session
+    assert len({call.kwargs["session_id"] for call in entity.arun.await_args_list}) == 2
