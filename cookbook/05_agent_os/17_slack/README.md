@@ -21,7 +21,7 @@ hands each event to the interface. The demo environment installs both.
 | File | What it teaches |
 |---|---|
 | `basic.py` | One persistent Agent; DMs versus channel mention filtering |
-| `thread_followups.py` | Untagged replies in a thread answered once the bot is mentioned in it |
+| `thread_followups.py` | Choose which untagged replies to answer after a mention |
 | `streaming_ux.py` | Loading messages, suggested prompts, task cards, long replies, and Stop |
 | `slack_tools.py` | Channel history, threads, workspace search, and file transfer |
 | `user_memory.py` | Cross-thread user memory with resolved Slack identity |
@@ -194,6 +194,18 @@ thread with `conversations.replies` and remembers the answer for ten minutes; a
 thread found without the bot is read again after a minute. Each reply runs as the
 person who sent it. The Slack messages posted before the bot joined a thread are
 not read into its runs.
+
+With `reply_to_thread_after_mention="auto"`, an authorized follow-up in an engaged thread
+gets a separate model call without tools. The model sees the opening message and up to
+eight recent replies, including messages from before the bot joined. It can answer a
+pending question or follow-up and leave a side conversation alone. The same context
+goes to the agent when it answers. Use a local Agent or Team with a configured model.
+If the check fails, a direct mention still works.
+
+With Super Agent and `report_finished_work=True`, a background run started from
+Slack also reports its outcome in the same thread. The reply can include the
+agent's output, so use a thread where everyone may see the result. Durable queue
+delivery can recover missed results after a restart.
 
 Each Slack thread becomes one AgentOS session:
 

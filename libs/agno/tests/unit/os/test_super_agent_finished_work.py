@@ -343,6 +343,79 @@ def sent(row):
 # ----------------------------------------------------------------- it fires
 
 
+@pytest.mark.parametrize("outcome", ["success", "error", "revoked", "wrong_sender", "legacy"])
+def test_slack_background_run_returns_to_its_thread(system, monkeypatch, outcome):
+    pytest.importorskip("slack_bolt")
+    from unittest.mock import AsyncMock
+
+    from agno.models.response import ModelResponse
+    from agno.os.interfaces.slack.background import BackgroundDelivery
+    from agno.os.interfaces.slack.helpers import slack_run_id
+    from tests.unit.os.interfaces.test_slack_company import SESSION_ID, THREAD, FakeSlack, _delivery
+
+    url = "https://github.com/example/site/pull/42"
+    slack = FakeSlack(root_user="U_OTHER" if outcome == "wrong_sender" else "U_ALICE")
+    ctx = _delivery(system.os, system.db, slack).ctx
+    delivery = BackgroundDelivery(ctx)
+    if outcome == "revoked":
+        ctx.company.authorize = AsyncMock(side_effect=PermissionError)
+    if outcome == "error":
+        SEEN["writer_fails"] = True
+    else:
+        monkeypatch.setattr(Gated, "invoke", lambda *a, **kw: ModelResponse(content="Report " * 500 + url))
+
+    async def steps():
+        await delivery.start()
+        try:
+            system.chat.scripts.append(
+                [
+                    (
+                        "start_background_run",
+                        {"component_type": "agent", "component_id": "writer", "message": "Open the PR"},
+                    )
+                ]
+            )
+            metadata = {"slack_message_ts": THREAD, "slack_team_id": "T1"}
+            if outcome != "legacy":
+                metadata["slack_thread_ts"] = THREAD
+            run = await system.os.manager.arun(
+                "Yes, open it",
+                user_id="U_ALICE",
+                session_id=SESSION_ID,
+                run_id=slack_run_id("T1", "superagent", "C123", THREAD),
+                metadata=metadata,
+            )
+            receipt = json.loads(run.tools[0].result)
+            assert receipt.get("started"), receipt
+            assert not slack.posted()
+            assert ("reports the outcome" in system.chat.runs[0]["system"]) == (outcome != "legacy")
+            await system.finish()
+            if system.queue:
+                # Recover from the queue alone after the process that got the notification exits.
+                await delivery.stop()
+                recovered = BackgroundDelivery(ctx)
+                await recovered.sweep()
+                await BackgroundDelivery(ctx).sweep()
+            else:
+                await delivery.sweep()
+                await delivery.sweep()
+            return receipt["run_id"]
+        finally:
+            await delivery.stop()
+
+    run_id = scenario(steps)
+    if outcome in ("wrong_sender", "revoked", "legacy"):
+        assert slack.posted() == []
+        return
+    (post,) = slack.posted()
+    assert (post["channel"], post["thread_ts"]) == ("C123", THREAD)
+    assert post["metadata"]["event_payload"] == {"run_id": run_id}
+    if outcome == "success":
+        assert url in post["text"]
+    else:
+        assert "failed" in post["text"]
+
+
 def test_a_finished_background_run_gives_the_conversation_a_finished_work_report(system):
     async def steps():
         run_id = await system.start()

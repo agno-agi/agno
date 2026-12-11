@@ -1,7 +1,7 @@
 import html
 from dataclasses import dataclass, field, replace
 from ssl import SSLContext
-from typing import Any, Dict, List, Literal, Optional, Set
+from typing import Any, Dict, List, Literal, Optional, Set, Union
 
 try:
     from slack_sdk.web.async_client import AsyncWebClient
@@ -36,7 +36,7 @@ class SlackContext:
     runs: SlackRuns
     ssl: Optional[SSLContext] = None
     reply_to_mentions_only: bool = True
-    reply_to_thread_after_mention: bool = False
+    reply_to_thread_after_mention: Union[bool, Literal["auto"]] = False
     streaming: bool = True
     loading_messages: Optional[List[str]] = None
     task_display_mode: str = "plan"
@@ -99,7 +99,7 @@ def build_context(
     users: Optional[Dict[str, str]] = None,
     default_role: Optional[str] = None,
     authorize_senders: bool = False,
-    reply_to_thread_after_mention: bool = False,
+    reply_to_thread_after_mention: Union[bool, Literal["auto"]] = False,
 ) -> SlackContext:
     """Build the SlackContext from the Slack(...) arguments; see Slack.__init__ for each one.
 
@@ -169,6 +169,7 @@ class EventContext:
     action_token: Optional[str] = None
     # What Super Agent posted, the action it asked about, and whether that action still applies
     proactive_thread: Optional[Dict[str, Any]] = None
+    thread_context: Optional[List[Dict[str, str]]] = None
     authority: Any = None
     streaming_message_ts: List[str] = field(default_factory=list)
     stopped: bool = False

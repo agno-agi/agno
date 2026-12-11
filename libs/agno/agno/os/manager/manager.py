@@ -173,9 +173,10 @@ class _ManagerInstructions:
             ]
         shown = self.linked_work is None or self.linked_work()
         left_out = list(_SAID_WITHOUT_THE_BLOCK if shown else _SAID_WITH_THE_BLOCK)
-        # A report is promised only on a turn whose client reads the conversation's stored runs.
-        reported = (
-            shown and turn_from_run_route.get() and any(part is FINISHED_WORK_REPORTS_INSTRUCTIONS for part in parts)
+        # Slack delivers background results directly into the originating thread.
+        slack = (getattr(run_context, "metadata", None) or {}).get("slack_thread_ts")
+        reported = (slack or (shown and turn_from_run_route.get())) and any(
+            part is FINISHED_WORK_REPORTS_INSTRUCTIONS for part in parts
         )
         left_out.append(FINISHED_WORK_ON_ASKING_INSTRUCTIONS if reported else FINISHED_WORK_REPORTS_INSTRUCTIONS)
         said: List[str] = []

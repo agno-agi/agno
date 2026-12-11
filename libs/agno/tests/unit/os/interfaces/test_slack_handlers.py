@@ -114,6 +114,43 @@ def _thread_reply(ts: str = "100.9", **event):
 
 
 @pytest.mark.asyncio
+async def test_auto_followups_only_run_for_selected_turns():
+    ctx = make_ctx(reply_to_thread_after_mention="auto")
+    ctx.bot_user_id = BOT_USER_ID
+    client = make_async_client_mock()
+    client.conversations_replies.return_value = {
+        "messages": [
+            {"user": "U456", "text": "Can the cards fill the row?", "ts": "100.0"},
+            {"user": BOT_USER_ID, "text": "May I open the PR?", "ts": "100.1"},
+        ]
+    }
+    decide = AsyncMock(
+        side_effect=[
+            SimpleNamespace(content="YES"),
+            SimpleNamespace(content="NO"),
+            SimpleNamespace(content="NO"),
+            SimpleNamespace(content="uncertain"),
+            RuntimeError("offline"),
+        ]
+    )
+    ctx.entity.model = SimpleNamespace(aresponse=decide)
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
+        for i, text in enumerate(["yes", "<@U456> I will fix it", ":joy:", "hmm", "what happened?"]):
+            await handle_message(_thread_reply(ts=f"100.{i + 2}", text=text), client, ctx)
+        followup = run.await_args.args[0]
+        assert followup.text == "yes"
+        assert followup.thread_context[-1] == {"speaker": "assistant", "text": "May I open the PR?"}
+        assert run.await_count == 1
+        await handle_message(
+            _thread_reply(ts="101.1", event_type="app_mention", text=f"<@{BOT_USER_ID}> status?"), client, ctx
+        )
+        await handle_message(make_event_body(text="hi"), client, ctx)
+        assert run.await_count == 3
+        assert decide.await_count == 5
+        assert all("tools" not in call.kwargs for call in decide.await_args_list)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("channel_type", ["channel", "group", "mpim"])
 async def test_untagged_followup_uses_same_thread_and_reply_senders_permissions(channel_type):
     ctx = Slack(

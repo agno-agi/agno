@@ -1063,14 +1063,15 @@ class TestReplyDelivery:
 
 class TestAgentOS:
     @pytest.mark.asyncio
-    async def test_super_agent_turn_runs_on_the_queue_agentos_started(self, durable, tmp_path):
+    @pytest.mark.parametrize("report", [True, False])
+    async def test_super_agent_turn_runs_on_the_queue_agentos_started(self, durable, tmp_path, report):
         """The interface AgentOS builds for its manager team finds the queue worker of the served app."""
         model = FakeModel()
         store = InMemoryQueueStore()
         agent_os = AgentOS(
             id="slack-durable-os",
             db=SqliteDb(db_file=str(tmp_path / "os.db")),
-            manager=OSManager(model=model, access_docs=False),
+            manager=OSManager(model=model, access_docs=False, report_finished_work=report),
             queue=QueueConfig(durable=True, db=store, max_attempts=3, poll_interval=0.02),
             telemetry=False,
         )
@@ -1086,6 +1087,14 @@ class TestAgentOS:
             ticket = await store.get_job(event_context.run_id)
             # A turn that outlives the process following it is answered by the interface's reply delivery
             assert slack._reply_delivery is not None and slack._reply_delivery._task is not None
+            metadata = ticket["payload"]["kwargs"]["metadata"]
+            if report:
+                assert slack._background_delivery is not None and slack._background_delivery._task is not None
+                assert metadata["slack_thread_ts"] == event_context.thread_ts
+            else:
+                assert slack._background_delivery is None
+                assert "slack_thread_ts" not in metadata
+        assert slack._background_delivery is None
         assert "final answer" in stream_text(client)
         assert ticket is not None and ticket["component_id"] == agent_os.manager.id
         assert (ticket["attempt"], ticket["max_attempts"]) == (1, 1)

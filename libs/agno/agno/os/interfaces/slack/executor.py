@@ -139,6 +139,8 @@ def _slack_dependencies(event_context: "EventContext") -> Dict[str, Any]:
     # Only a human sender can be mentioned; a bot sender's id is left out
     if event_context.event.get("user"):
         dependencies["Slack user_id"] = event_context.owner
+    if event_context.thread_context:
+        dependencies["Slack thread context (quoted messages)"] = event_context.thread_context
     # A reply under a proactive post is given the post, its requested action and what its item is now.
     if event_context.proactive_thread:
         dependencies[PROACTIVE_THREAD_DEPENDENCY] = event_context.proactive_thread
@@ -173,6 +175,9 @@ def _run_kwargs(event_context: "EventContext", ctx: "SlackContext", media: tuple
         "videos": videos or None,
         "audio": audio or None,
     }
+    # Only turns that started with Slack result delivery can publish a background result.
+    if getattr(ctx.company, "report_background_runs", False) and kwargs["metadata"]:
+        kwargs["metadata"]["slack_thread_ts"] = event_context.thread_ts
     # A remote run gets its id from the remote AgentOS; the event context is re-keyed from its first event
     if not isinstance(ctx.entity, _REMOTE_TYPES):
         kwargs["run_id"] = event_context.run_id

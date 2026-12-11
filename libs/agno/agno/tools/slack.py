@@ -108,7 +108,11 @@ class SlackTools(Toolkit):
                 "**@mentions in Slack messages:**\n"
                 "- To mention a user, use the format `<@USER_ID>` (e.g., `<@U0AQXMJ3FUP>`).\n"
                 "- Plain text like `@username` does NOT create a real mention.\n"
-                "- Use list_users to find a user's ID if you need to mention them."
+                + (
+                    "- Use list_users(name=...) to resolve a name. Ask which person if several match."
+                    if "list_users" in enabled
+                    else ""
+                )
             )
 
         # Only inject guidance when there are multiple tools to choose between
@@ -916,29 +920,50 @@ class SlackTools(Toolkit):
                 )
             )
 
-    def list_users(self, limit: int = 100) -> str:
-        """List all users in the Slack workspace.
+    def list_users(self, limit: int = 100, name: Optional[str] = None) -> str:
+        """List active Slack users or find a person to mention by name across directory pages.
 
         Args:
-            limit (int): The maximum number of users to fetch. Defaults to 100.
+            limit: Maximum number of users to return.
+            name: Match a handle, display name, real name or individual name word, ignoring case.
+                If several people match, ask which one before using <@USER_ID> in a Slack message.
 
         Returns:
-            str: A JSON string containing the count and list of users with their ID, name, real name, title, and bot status.
+            A JSON object with count and users, including their Slack IDs.
         """
+        query = (name or "").strip().lstrip("@").casefold()
+        users = []
+        cursor = None
         try:
-            response = self.client.users_list(limit=limit)
-            members = cast(List[Dict[str, Any]], response.get("members") or [])
-            users = [
-                {
-                    "id": member.get("id", ""),
-                    "name": member.get("name", ""),
-                    "real_name": member.get("profile", {}).get("real_name", ""),
-                    "title": member.get("profile", {}).get("title", ""),
-                    "is_bot": member.get("is_bot", False),
-                }
-                for member in members
-                if not member.get("deleted", False)
-            ]
+            while True:
+                response = self.client.users_list(limit=200 if query else limit, cursor=cursor)
+                for member in response.get("members") or []:
+                    if member.get("deleted"):
+                        continue
+                    profile = member.get("profile") or {}
+                    handle = member.get("name") or ""
+                    real = profile.get("real_name") or member.get("real_name") or ""
+                    display = profile.get("display_name") or ""
+                    if query and not any(
+                        query == value.casefold() or query in value.casefold().split()
+                        for value in (handle, real, display)
+                    ):
+                        continue
+                    users.append(
+                        {
+                            "id": member.get("id", ""),
+                            "name": handle,
+                            "real_name": real,
+                            "title": profile.get("title", ""),
+                            "is_bot": member.get("is_bot", False),
+                            **({"display_name": display} if query else {}),
+                        }
+                    )
+                    if len(users) >= limit:
+                        break
+                cursor = (response.get("response_metadata") or {}).get("next_cursor")
+                if not query or not cursor or len(users) >= limit:
+                    break
             return json.dumps({"count": len(users), "users": users})
         except SlackApiError as e:
             logger.exception("Error listing users")

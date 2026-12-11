@@ -386,6 +386,25 @@ def test_list_users(slack_tools):
     assert json.loads(result)["count"] == 1
 
 
+def test_find_people_by_name_across_pages_before_mentioning(slack_tools):
+    slack_tools.client.users_list.side_effect = [
+        {
+            "members": [
+                {"id": "U1", "profile": {"display_name": "Sam"}},
+                {"id": "U2", "name": "sam", "deleted": True},
+                {"id": "U3", "name": "samantha"},
+            ],
+            "response_metadata": {"next_cursor": "more"},
+        },
+        {"members": [{"id": "U4", "profile": {"real_name": "Sam Jones"}}]},
+    ]
+    matches = json.loads(slack_tools.list_users(name="@SAM"))
+    assert [user["id"] for user in matches["users"]] == ["U1", "U4"]
+    assert slack_tools.client.users_list.call_args.kwargs["cursor"] == "more"
+    instructions = SlackTools._build_instructions(["send_message", "send_message_thread"])
+    assert "list_users" not in instructions
+
+
 def test_get_user_info(slack_tools):
     slack_tools.client.users_info.return_value = {"user": {"id": "U1", "name": "user", "profile": {}}}
     result = slack_tools.get_user_info("U1")

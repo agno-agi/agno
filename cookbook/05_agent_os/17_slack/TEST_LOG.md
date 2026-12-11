@@ -51,6 +51,9 @@ reached through a cloudflared tunnel, `slack_bolt` 1.30 and `slack_sdk` 3.43.
 **Description:** Untagged replies in a channel thread after the bot is mentioned in it.
 
 **Result:**
+- Built the example app locally with `"auto"` enabled and dummy Slack settings.
+  With a mocked Slack client, the model selected both follow-ups and skipped all four
+  side messages in a fictional weather conversation. No live Slack delivery was tested in this check.
 - Signed delivery: "My project is Cedar" with a mention, then an untagged "What
   is my project?" in the thread, was answered "Your project is *Cedar*."
 - Test server, signed delivery: a tagged reply in the middle of a thread opened

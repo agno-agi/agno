@@ -1,6 +1,6 @@
 from dataclasses import fields
 from ssl import SSLContext
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Union
 
 from fastapi.routing import APIRouter
 
@@ -14,6 +14,7 @@ from agno.team import RemoteTeam, Team
 from agno.workflow import RemoteWorkflow, Workflow
 
 if TYPE_CHECKING:
+    from agno.os.interfaces.slack.background import BackgroundDelivery
     from agno.os.interfaces.slack.company import TaskDelivery
     from agno.os.interfaces.slack.delivery import ReplyDelivery
 
@@ -68,7 +69,7 @@ class Slack(BaseInterface):
         users: Optional[Dict[str, str]] = None,
         default_role: Optional[str] = None,
         authorize_senders: bool = False,
-        reply_to_thread_after_mention: bool = False,
+        reply_to_thread_after_mention: Union[bool, Literal["auto"]] = False,
     ):
         """
         Initialize the Slack interface.
@@ -80,7 +81,10 @@ class Slack(BaseInterface):
             prefix: Custom prefix for the router (e.g., "/slack/v1", defaults to "/slack")
             tags: Custom tags for the router (e.g., ["Slack", "Chat"], defaults to ["Slack"])
             reply_to_mentions_only: In channels, answer only messages that mention the bot; DMs are always answered
-            reply_to_thread_after_mention: Also answer untagged replies in threads the bot was mentioned or posted in
+            reply_to_thread_after_mention: True answers every follow-up in threads the bot was mentioned or posted in.
+                "auto" asks the local agent or team's model whether an untagged reply needs an answer.
+                This uses a separate model call with recent Slack messages, without tools. Mentions and DMs
+                always go straight to the agent. If the check fails, mention the bot to resume.
             token: The Slack bot token (defaults to SLACK_TOKEN)
             signing_secret: The Slack signing secret (defaults to SLACK_SIGNING_SECRET)
             streaming: Stream the reply as it is generated
@@ -137,6 +141,7 @@ class Slack(BaseInterface):
             raise ValueError("Slack requires an agent, team, or workflow")
 
         self.ctx: SlackContext = self._build_context()
+        self._background_delivery: Optional["BackgroundDelivery"] = None
         self._task_delivery: Optional["TaskDelivery"] = None
         self._reply_delivery: Optional["ReplyDelivery"] = None
 
@@ -197,20 +202,25 @@ class Slack(BaseInterface):
     async def astart(self) -> None:
         if self.ctx.company is None or not self.ctx.company.deliver or self._task_delivery is not None:
             return
+        from agno.os.interfaces.slack.background import BackgroundDelivery
         from agno.os.interfaces.slack.company import TaskDelivery
         from agno.os.interfaces.slack.delivery import ReplyDelivery
 
+        agent_os = getattr(self.ctx.company, "agent_os", None)
+        if getattr(self.ctx.company, "report_background_runs", False):
+            self._background_delivery = BackgroundDelivery(self.ctx)
+            await self._background_delivery.start()
         self._task_delivery = TaskDelivery(self.ctx)
         await self._task_delivery.start()
         # Only a durable queue runs a turn past the process that accepted it
-        queue = getattr(getattr(self.ctx.company, "agent_os", None), "queue", None)
+        queue = getattr(agent_os, "queue", None)
         if getattr(queue, "durable", False):
             self._reply_delivery = ReplyDelivery(self.ctx)
             await self._reply_delivery.start()
 
     async def aclose(self) -> None:
-        for delivery in (self._task_delivery, self._reply_delivery):
+        for delivery in (self._task_delivery, self._reply_delivery, self._background_delivery):
             if delivery is not None:
                 await delivery.stop()
-        self._task_delivery = self._reply_delivery = None
+        self._task_delivery = self._reply_delivery = self._background_delivery = None
         await aclose_runs(self.ctx)
