@@ -29,7 +29,18 @@ class _InertWhenAnnotated:
         return lambda source, handler: handler(source)
 
 
-class BinaryQuestion(BaseModel):
+class QuestionBase(BaseModel):
+    # Hashable so a question can sit inside Optional[Annotated[..., question]]
+    def __hash__(self) -> int:
+        return hash((type(self).__name__, self.model_dump_json()))
+
+
+def _check_probability(value: float, what: str) -> None:
+    if not 0 <= value <= 1:
+        raise ValueError(f"{what} {value} is not between 0 and 1")
+
+
+class BinaryQuestion(QuestionBase):
     """Fields shared by Noul and Predicate. Every provider accepts both."""
 
     instructions: Optional[str] = None
@@ -55,6 +66,7 @@ class Noul(BinaryQuestion):
     type: Literal["noul"] = "noul"
 
     def answer(self, probability: float, confidence: Optional[float] = None) -> "NoulAnswer":
+        _check_probability(probability, "probability")
         return NoulAnswer(probability=probability, value=probability >= self.threshold, confidence=confidence)
 
 
@@ -64,10 +76,11 @@ class Predicate(BinaryQuestion):
     type: Literal["predicate"] = "predicate"
 
     def answer(self, probability: float, confidence: Optional[float] = None) -> "PredicateAnswer":
+        _check_probability(probability, "probability")
         return PredicateAnswer(probability=probability, value=probability >= self.threshold, confidence=confidence)
 
 
-class Choice(BaseModel):
+class Choice(QuestionBase):
     """Pick one of a fixed set of options. Options map each value to an optional description."""
 
     type: Literal["choice"] = "choice"
@@ -89,7 +102,7 @@ class Choice(BaseModel):
         return value
 
 
-class Score(BaseModel):
+class Score(QuestionBase):
     """Rate on an ordered scale. Levels map each label to an optional description, lowest first."""
 
     type: Literal["score"] = "score"
@@ -160,6 +173,8 @@ def choice_answer(
         raise ValueError(f"choice {value!r} is not one of the options {sorted(options)}")
     if set(probabilities) != options:
         raise ValueError(f"probabilities are keyed by {sorted(probabilities)}, expected {sorted(options)}")
+    for option, probability in probabilities.items():
+        _check_probability(probability, f"probability of {option!r}")
     return ChoiceAnswer(value=value, probabilities=dict(probabilities), confidence=confidence)
 
 
@@ -172,6 +187,8 @@ def score_answer(
         raise ValueError(
             f"probabilities are keyed by {sorted(probabilities)}, expected level indices 0-{len(labels) - 1}"
         )
+    for index, probability in probabilities.items():
+        _check_probability(probability, f"probability of level {index}")
     if not 0 <= score <= len(labels) - 1:
         raise ValueError(f"score {score} is outside the level range 0-{len(labels) - 1}")
     level = max(range(len(labels)), key=lambda i: probabilities[i])

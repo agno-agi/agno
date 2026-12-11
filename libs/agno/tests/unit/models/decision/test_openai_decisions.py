@@ -191,3 +191,23 @@ def test_answer_that_does_not_match_the_question_raises(response, message):
     model, _ = make_model([httpx.Response(200, json=response)])
     with pytest.raises(ModelProviderError, match=message):
         model.decide("x", QUESTIONS)
+
+
+def test_request_params_the_sdk_does_not_know_are_sent_in_the_body():
+    model, requests = make_model([httpx.Response(200, json=RESPONSE)], request_params={"not_an_sdk_argument": 1})
+    model.decide("x", QUESTIONS)
+    assert body(requests)["not_an_sdk_argument"] == 1
+
+
+@pytest.mark.parametrize("payload", [[1, 2], {"answers": {"damaged": 1}}, {"answers": [0.9]}])
+def test_response_of_the_wrong_shape_is_a_provider_error(payload):
+    model, _ = make_model([httpx.Response(200, json=payload)])
+    with pytest.raises(ModelProviderError):
+        model.decide("x", QUESTIONS)
+
+
+@pytest.mark.asyncio
+async def test_http_client_of_the_wrong_kind_raises():
+    model, _ = make_model([httpx.Response(200, json=RESPONSE)])
+    with pytest.raises(TypeError, match="needs an httpx.AsyncClient"):
+        await model.adecide("x", QUESTIONS)

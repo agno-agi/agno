@@ -6,7 +6,7 @@ import httpx
 
 from agno.exceptions import ModelAuthenticationError
 from agno.metrics import MessageMetrics
-from agno.models.decision.base import AnswerType, DecisionModel
+from agno.models.decision.base import AnswerType, DecisionModel, token_count
 from agno.models.decision.types import (
     BinaryQuestion,
     Choice,
@@ -38,10 +38,10 @@ class OpenAIDecisions(DecisionModel):
     Attributes:
         id (str): The model id. Defaults to "gpt-6-luna".
         api_key (Optional[str]): The API key. Read from OPENAI_API_KEY when not set.
-
-    Requires `openai>=3.26.0`: `pip install "agno[openai-decisions]"`.
         organization (Optional[str]): The OpenAI organization.
         max_retries (Optional[int]): Retries performed by the OpenAI client itself.
+
+    Requires `openai>=3.26.0`: `pip install "agno[openai-decisions]"`.
     """
 
     id: str = "gpt-6-luna"
@@ -75,6 +75,8 @@ class OpenAIDecisions(DecisionModel):
         client_params = self._get_client_params()
         if isinstance(self.http_client, httpx.Client):
             client_params["http_client"] = self.http_client
+        elif self.http_client is not None:
+            raise TypeError("`http_client` is an httpx.AsyncClient; decide() needs an httpx.Client")
         self.client = _require_decisions(OpenAI(**client_params))
         return self.client
 
@@ -84,6 +86,8 @@ class OpenAIDecisions(DecisionModel):
         client_params = self._get_client_params()
         if isinstance(self.http_client, httpx.AsyncClient):
             client_params["http_client"] = self.http_client
+        elif self.http_client is not None:
+            raise TypeError("`http_client` is an httpx.Client; adecide() needs an httpx.AsyncClient")
         self.async_client = _require_decisions(AsyncOpenAI(**client_params))
         return self.async_client
 
@@ -119,21 +123,26 @@ class OpenAIDecisions(DecisionModel):
     def _parse_response(
         self, raw: Dict[str, Any], questions: Dict[str, Union[BinaryQuestion, Choice, Score]]
     ) -> DecisionResult:
-        by_name = {a.get("name"): a for a in raw.get("answers") or []}
+        listed = raw.get("answers") or []
+        if not isinstance(listed, list) or not all(isinstance(a, dict) for a in listed):
+            raise self._provider_error(f"Response `answers` is not a list of objects: {str(listed)[:500]}")
+        by_name = {a.get("name"): a for a in listed}
         answers: Dict[str, AnswerType] = {}
         for name, question in questions.items():
             answer = by_name.get(name)
             if answer is None:
                 raise self._provider_error(f"Response has no answer for question '{name}'")
             answers[name] = self._parse_openai_answer(name, question, answer)
-        return DecisionResult(answers=answers, model=raw.get("model"), metrics=self._openai_usage(raw.get("usage")))
+        return DecisionResult(
+            answers=answers, model=raw.get("model") or self.id, metrics=self._openai_usage(raw.get("usage"))
+        )
 
     def _parse_openai_answer(
         self, name: str, question: Union[BinaryQuestion, Choice, Score], answer: Dict[str, Any]
     ) -> AnswerType:
-        if answer.get("type") == "refusal":
-            return RefusalAnswer()
         try:
+            if answer.get("type") == "refusal":
+                return RefusalAnswer()
             if isinstance(question, BinaryQuestion):
                 return question.answer(float(answer["probability"]))
             if isinstance(question, Choice):
@@ -148,18 +157,18 @@ class OpenAIDecisions(DecisionModel):
 
     def _openai_usage(self, usage: Optional[Dict[str, Any]]) -> MessageMetrics:
         metrics = self._usage_to_metrics(usage)
-        if usage:
+        if isinstance(usage, dict):
             input_details = usage.get("input_tokens_details") or {}
-            metrics.cache_read_tokens = input_details.get("cached_tokens") or 0
-            metrics.cache_write_tokens = input_details.get("cache_write_tokens") or 0
+            metrics.cache_read_tokens = token_count(input_details.get("cached_tokens"))
+            metrics.cache_write_tokens = token_count(input_details.get("cache_write_tokens"))
             output_details = usage.get("output_tokens_details") or {}
-            metrics.reasoning_tokens = output_details.get("reasoning_tokens") or 0
+            metrics.reasoning_tokens = token_count(output_details.get("reasoning_tokens"))
         return metrics
 
     def _request(self, body: Dict[str, Any]) -> Dict[str, Any]:
         try:
             decisions: Any = self.get_client().decisions  # type: ignore[attr-defined, unused-ignore]
-            return decisions.create(**body).model_dump()
+            return self._to_dict(decisions.create(**_sdk_arguments(body)))
         except (AuthenticationError, PermissionDeniedError) as e:
             raise ModelAuthenticationError(
                 message=_openai_message(e), status_code=e.status_code, model_name=self.name
@@ -172,8 +181,7 @@ class OpenAIDecisions(DecisionModel):
     async def _arequest(self, body: Dict[str, Any]) -> Dict[str, Any]:
         try:
             decisions: Any = self.get_async_client().decisions  # type: ignore[attr-defined, unused-ignore]
-            response = await decisions.create(**body)
-            return response.model_dump()
+            return self._to_dict(await decisions.create(**_sdk_arguments(body)))
         except (AuthenticationError, PermissionDeniedError) as e:
             raise ModelAuthenticationError(
                 message=_openai_message(e), status_code=e.status_code, model_name=self.name
@@ -182,6 +190,23 @@ class OpenAIDecisions(DecisionModel):
             raise self._provider_error(_openai_message(e), status_code=e.status_code) from e
         except APIConnectionError as e:
             raise self._provider_error(str(e)) from e
+
+    def _to_dict(self, response: Any) -> Dict[str, Any]:
+        if not hasattr(response, "model_dump"):
+            raise self._provider_error(f"Response is not a JSON object: {str(response)[:500]}")
+        return response.model_dump()
+
+
+_SDK_ARGUMENTS = frozenset({"model", "input", "questions", "extra_headers", "extra_query", "extra_body", "timeout"})
+
+
+def _sdk_arguments(body: Dict[str, Any]) -> Dict[str, Any]:
+    """Fields the installed SDK may not know as keyword arguments go through `extra_body`."""
+    arguments = {key: value for key, value in body.items() if key in _SDK_ARGUMENTS}
+    extra = {key: value for key, value in body.items() if key not in _SDK_ARGUMENTS}
+    if extra:
+        arguments["extra_body"] = {**extra, **(arguments.get("extra_body") or {})}
+    return arguments
 
 
 def _require_decisions(client: Any) -> Any:

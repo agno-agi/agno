@@ -4,7 +4,7 @@ from typing import List
 import httpx
 import pytest
 
-from agno.exceptions import ModelProviderError
+from agno.exceptions import ModelAuthenticationError, ModelProviderError
 from agno.models.decision import Choice, ChoiceAnswer, Noul, NoulAnswer, Score
 from agno.models.google.decisions import GeminiDecisions
 
@@ -121,3 +121,22 @@ def test_blocked_prompt_is_reported_and_not_retried():
 def test_to_dict_has_no_secrets():
     model = GeminiDecisions(api_key="k")
     assert model.to_dict() == {"name": "GeminiDecisions", "id": "gemini-decision-1", "provider": "Google"}
+
+
+def test_invalid_api_key_is_an_authentication_error():
+    body = {
+        "error": {
+            "code": 400,
+            "message": "API key not valid. Please pass a valid API key.",
+            "status": "INVALID_ARGUMENT",
+            "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "API_KEY_INVALID"}],
+        }
+    }
+    model, _ = make_model(httpx.Response(400, json=body))
+    with pytest.raises(ModelAuthenticationError, match="API key not valid"):
+        model.decide("x", QUESTIONS)
+
+
+def test_model_falls_back_to_the_requested_id():
+    model, _ = make_model(httpx.Response(200, json=RESPONSE))
+    assert model.decide("x", QUESTIONS).model == "gemini-decision-1"

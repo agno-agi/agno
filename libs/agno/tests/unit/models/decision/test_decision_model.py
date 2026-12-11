@@ -450,3 +450,95 @@ def test_noul_confidence_is_kept_when_reported():
     assert model.decide("x", {"q": Noul(instructions="i")})["q"] == NoulAnswer(
         probability=0.03, value=False, confidence=0.97
     )
+
+
+# ---------------------------------------------------------------------------
+# Malformed responses and inputs
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        [1, 2],
+        "text",
+        None,
+        {"answers": [{"urgent": 1}]},
+        {"answers": {"urgent": 0.9}},
+    ],
+)
+def test_response_of_the_wrong_shape_is_a_provider_error(body):
+    model, _ = make_model([httpx.Response(200, json=body)])
+    with pytest.raises(ModelProviderError):
+        model.decide("x", {"urgent": Noul(instructions="q")})
+
+
+def test_usage_with_bad_token_counts_is_ignored():
+    body = {"answers": {"urgent": {"type": "noul", "noul": 0.9}}, "usage": {"input_tokens": "many"}}
+    model, _ = make_model([httpx.Response(200, json=body)])
+    result = model.decide("x", {"urgent": Noul(instructions="q")})
+    assert result.metrics is not None and result.metrics.input_tokens == 0
+
+
+@pytest.mark.parametrize("probability", [1.7, -0.2, float("nan")])
+def test_binary_probability_outside_zero_to_one_raises(probability):
+    with pytest.raises(ValueError, match="not between 0 and 1"):
+        Noul(instructions="q").answer(probability)
+    with pytest.raises(ValueError, match="not between 0 and 1"):
+        Predicate(instructions="q").answer(probability)
+
+
+def test_choice_and_score_probabilities_outside_zero_to_one_raise():
+    choice = {"type": "choice", "choice": "a", "probabilities": {"a": 2.5, "b": -1.5}}
+    model, _ = make_model([ok({"answers": {"q": choice}})])
+    with pytest.raises(ModelProviderError, match="not between 0 and 1"):
+        model.decide("x", {"q": Choice(instructions="q", options=["a", "b"])})
+
+    score = {"type": "score", "score": 0.5, "probabilities": {"0": 1.5, "1": -0.5}}
+    model, _ = make_model([ok({"answers": {"q": score}})])
+    with pytest.raises(ModelProviderError, match="not between 0 and 1"):
+        model.decide("x", {"q": Score(instructions="q", levels=["low", "high"])})
+
+
+def test_list_state_with_items_that_are_not_str_raises():
+    model, recorder = make_model([ok()])
+    with pytest.raises(TypeError, match="list of str"):
+        model.decide(["a", 1], TRIAGE_QUESTIONS)  # type: ignore[list-item]
+    assert recorder.requests == []
+
+
+def test_error_body_nested_under_detail_is_unwrapped():
+    detail = {"detail": {"error_type": "authentication_error", "message": "Cannot authenticate with the server."}}
+    model, _ = make_model([httpx.Response(401, json=detail)])
+    with pytest.raises(ModelAuthenticationError) as raised:
+        model.decide("x", TRIAGE_QUESTIONS)
+    assert raised.value.message == "Cannot authenticate with the server."
+
+
+@pytest.mark.asyncio
+async def test_http_client_of_the_wrong_kind_raises():
+    model, recorder = make_model([ok()])
+    with pytest.raises(TypeError, match="needs an httpx.AsyncClient"):
+        await model.adecide("x", TRIAGE_QUESTIONS)
+    model, recorder = make_model([ok()], async_client=True)
+    with pytest.raises(TypeError, match="needs an httpx.Client"):
+        model.decide("x", TRIAGE_QUESTIONS)
+    assert recorder.requests == []
+
+
+def test_model_falls_back_to_the_requested_id():
+    body = {"answers": {"urgent": {"type": "noul", "noul": 0.9}}}
+    model, _ = make_model([ok(body)])
+    assert model.decide("x", {"urgent": Noul(instructions="q")}).model == "jev-latest"
+
+
+def test_questions_are_hashable_so_optional_annotated_works():
+    from typing import Optional
+
+    from typing_extensions import Annotated
+
+    score = Score(instructions="q", levels=["low", "high"])
+    assert Optional[Annotated[int, score]] is not None
+    assert hash(score) == hash(Score(instructions="q", levels=["low", "high"]))
+    assert hash(Noul(instructions="q")) != hash(Predicate(instructions="q"))
+    assert isinstance(hash(Choice(instructions="q", options=["a", "b"])), int)
