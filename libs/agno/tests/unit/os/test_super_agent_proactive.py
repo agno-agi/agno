@@ -1959,6 +1959,15 @@ def test_a_result_started_from_a_thread_is_not_posted_under_the_proposal_too(sys
     assert system.sweep() == []
 
 
+def test_a_broadcast_result_keeps_markdown_quotes_and_code_verbatim(system):
+    task, ts = proposed_and_raised(system)
+    content = "> Review this line.\n\n```python\na -> b\nif x < y:\n    return x\n```"
+    system.finish(task["id"], 1, content=content)
+    (post,) = system.sweep()
+    assert post["thread_ts"] == ts and post["reply_broadcast"] is True
+    assert post["markdown_text"] == f"**Ready for review · {UPGRADE}**\n\n{content}\n\n{REPLY_TO_REVIEW}"
+
+
 def test_nothing_a_worker_wrote_notifies_the_channel_from_under_a_proposal(system):
     task = system.propose("Upgrade <!channel> now")
     system.check(item=1, message=FOUND)

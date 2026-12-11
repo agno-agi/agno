@@ -42,10 +42,14 @@ def result_text(ctx: SlackContext, heading: str, content: Any, full_result: str,
             if link and link.group() not in preview:
                 parts.append(f"[PR #{link[1]}]({link.group()})" if ctx.markdown else link.group())
             parts.append(full_result)
-    # Quoted worker output must not notify Slack users or the whole channel.
-    body = "\n\n".join(parts).replace("<", "&lt;").replace(">", "&gt;")
-    body = re.sub(r"@(?=(?:here|channel|everyone)\b)", "", body, flags=re.IGNORECASE)
-    return body
+    # Slack parses blockquotes before decoding entities and leaves entities literal in code.
+    # Escape only Slack mention openers in Markdown. The bot's own reply hint is added later.
+    body = "\n\n".join(parts)
+    if ctx.markdown:
+        body = re.sub(r"<(?=[@!])", "&lt;", body)
+    else:
+        body = body.replace("<", "&lt;").replace(">", "&gt;")
+    return re.sub(r"(?<!@)@+(?=(?:here|channel|everyone)\b)", "", body, flags=re.IGNORECASE)
 
 
 def result_body(ctx: SlackContext, body: str) -> Dict[str, Any]:
