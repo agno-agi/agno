@@ -94,7 +94,7 @@ investigator = Agent(
         "Investigate with your tools before concluding, and say which checks you ran.",
         "Change nothing until a person decides. When a fix needs a decision, give two options, recommend one and"
         " ask which to apply.",
-        "When the input has review_feedback, it is the person's answer to previous_result: act on it.",
+        "When the input has review_feedback, it is the person's reply to your last attempt: act on it.",
     ],
     telemetry=False,
 )
@@ -115,10 +115,10 @@ app = agent_os.get_app()
 
 
 def create_accepted_task(client: Any) -> Dict[str, Any]:
-    product = client.post("/company/products", json={"name": "Billing"}).json()
+    goal = client.post("/company/goals", json={"name": "Billing"}).json()
     project = client.post(
         "/company/projects",
-        json={"product_id": product["id"], "name": "Export failures"},
+        json={"goal_id": goal["id"], "name": "Export failures"},
     ).json()
     client.post(
         f"/company/projects/{project['id']}/transitions",
@@ -127,7 +127,7 @@ def create_accepted_task(client: Any) -> Dict[str, Any]:
     task = client.post(
         "/company/tasks",
         json={
-            "product_id": product["id"],
+            "goal_id": goal["id"],
             "project_id": project["id"],
             "title": "Investigate the nightly export failure",
             "brief": "Find why the nightly billing export to S3 fails with access denied.",

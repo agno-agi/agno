@@ -1,7 +1,7 @@
 import asyncio
 import json
-from contextlib import asynccontextmanager, contextmanager, suppress
-from contextvars import ContextVar
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, suppress
+from contextvars import ContextVar, copy_context
 from copy import copy
 from dataclasses import dataclass, field
 from functools import partial
@@ -32,7 +32,13 @@ from pydantic import BaseModel, ValidationError
 
 from agno.agents._config import agent_dataclass
 from agno.db.base import AsyncBaseDb, BaseDb, SessionType
-from agno.exceptions import InputCheckError, RunCancelledException, SessionBusyError, UnsupportedMediaError
+from agno.exceptions import (
+    AgentBusyError,
+    InputCheckError,
+    RunCancelledException,
+    SessionBusyError,
+    UnsupportedMediaError,
+)
 from agno.media import Audio, File, Image, Video
 from agno.metrics import BaseMetrics, ModelMetrics, RunMetrics, SessionMetrics
 from agno.models.message import Message
@@ -61,6 +67,7 @@ from agno.utils.serialize import to_json_types
 from agno.utils.string import parse_response_dict_str, parse_response_model_str
 
 if TYPE_CHECKING:
+    from agno.compaction.types import CompactionResult
     from agno.registry import Registry
     from agno.sandbox import Sandbox
     from agno.sandbox.checkpoint import CheckpointRef, CheckpointStore
@@ -79,6 +86,11 @@ _HISTORY_MAX_CHARS = 24000
 # carrying that id on that store, so an adapter rebuilt from its stored config for each request
 # guards its sessions like a registered one, while same-id agents on other stores stay apart.
 _SESSIONS_IN_FLIGHT: Dict[Tuple[str, Optional[str], Optional[str]], Dict[str, str]] = {}
+
+# Prefix of the claim an adapter's native compaction holds in _SESSIONS_IN_FLIGHT in place of a run id.
+COMPACTION_CLAIM_PREFIX = "compaction:"
+
+ON_DEMAND_COMPACTION_UNAVAILABLE = "On-demand compaction is unavailable for this agent in AgentOS."
 
 
 @dataclass
@@ -119,8 +131,12 @@ def run_coroutine_sync(coro: Awaitable[Any]) -> Any:
         import concurrent.futures
 
         with concurrent.futures.ThreadPoolExecutor() as pool:
-            return pool.submit(asyncio.run, coro).result()  # type: ignore[arg-type]
+            return pool.submit(copy_context().run, asyncio.run, coro).result()  # type: ignore[arg-type]
     return asyncio.run(coro)  # type: ignore[arg-type]
+
+
+class EmptyRunError(RuntimeError):
+    """A turn that ended with no reply, no tool call and no other output."""
 
 
 @dataclass
@@ -253,7 +269,14 @@ class BaseExternalAgent:
     strict_persistence: bool = False
     # Run the whole harness process in a computer from this sandbox each turn, e.g. DockerSandbox(image).
     sandbox: Optional["Sandbox"] = field(default=None, repr=False)
+    # Repositories cloned and ready in every new sandbox of this agent, each at the branch named or, with
+    # none named, at its own default branch. The agent clones anything else the work needs with git; the
+    # list does not limit it. Used only with a sandbox. ``repository`` is deprecated: it is merged in as the
+    # first item of ``repositories``. The first ready repository is the one a run's branch or commit
+    # override applies to, and the folder the agent starts in when it is the only one. A URL listed twice
+    # with different branches is refused.
     repository: Optional["Repository"] = None
+    repositories: Optional[List["Repository"]] = None
 
     _sdk_name: ClassVar[str] = "external"
     # Runtime name the sandbox uses to rebuild this adapter; None means it cannot be sandboxed.
@@ -278,12 +301,15 @@ class BaseExternalAgent:
     # Shown to a team leader next to the name and description when this agent is a team member.
     role: Optional[str] = None
 
-    # Set by the db listing (get_agents) from the component row, as on Agent.
+    # The stored version and stage, set when loaded from the db, as on Agent.
     _version: Optional[int] = field(default=None, init=False, repr=False)
     _stage: Optional[str] = field(default=None, init=False, repr=False)
 
     # Adapters that pass output_schema to their framework set this; others reject the option.
     _supports_output_schema: ClassVar[bool] = False
+    # Adapters that report everything a turn produces set this: a turn of theirs that reports no reply,
+    # no tool call and no other output did nothing, and its run ends in error.
+    _reports_all_output: ClassVar[bool] = False
     # A second concurrent turn on a session is refused, so the durable queue always serializes these.
     one_turn_per_session: ClassVar[bool] = True
     # Adapters whose settings are plain data can be stored as component configs (to_dict / save).
@@ -307,19 +333,103 @@ class BaseExternalAgent:
             validate_native_hitl(self)
             self.store_events = True
         if self.repository is not None:
-            from agno.sandbox.repository import Repository
+            log_warning(
+                f"{type(self).__name__} '{self.id}': repository= is deprecated; use repositories=[Repository(...)]. "
+                "It is merged in as the first item."
+            )
+        if self.repository is not None or self.repositories:
+            from agno.sandbox.repository import ready_repositories
 
-            if not isinstance(self.repository, Repository):
-                raise TypeError("agent.repository must be a Repository")
+            ready_repositories(self.repository, self.repositories)
             if self.sandbox is None:
-                raise ValueError("agent.repository requires sandbox=")
+                log_warning(
+                    f"{type(self).__name__} '{self.id}': repository= and repositories= are used only with "
+                    "sandbox=. Without a sandbox, nothing is cloned."
+                )
         if self.sandbox is not None:
             _sandbox_harness().validate(self)
+
+    @property
+    def supports_on_demand_compaction(self) -> bool:
+        """Whether AgentOS can ask this adapter to compact a saved session."""
+        return False
+
+    def compact_session(self, session_id: str, user_id: Optional[str] = None) -> "CompactionResult":
+        """Compact a saved session now and report the outcome, as ``Agent.compact`` does.
+
+        Adapters that cannot compact return status ``not_supported``.
+        """
+        from agno.compaction.types import CompactionResult, CompactionStatus
+
+        return CompactionResult(status=CompactionStatus.NOT_SUPPORTED, message=ON_DEMAND_COMPACTION_UNAVAILABLE)
+
+    async def acompact_session(self, session_id: str, user_id: Optional[str] = None) -> "CompactionResult":
+        """Async version of compact_session."""
+        return self.compact_session(session_id, user_id=user_id)
 
     @property
     def _uses_native_hitl(self) -> bool:
         """Whether native policy can ask for permission and a database can hold the paused run."""
         return False
+
+    # Variables that would make the harness bill something other than the subscription; see _subscription_env.
+    _subscription_blocked_env: ClassVar[Tuple[str, ...]] = ()
+
+    def _subscription_env(self) -> Optional[Dict[str, str]]:
+        """The variables that sign this agent's harness in with a vendor subscription; None on API keys.
+
+        When this is not None the harness is never given the variables in _subscription_blocked_env.
+        """
+        return None
+
+    def _check_subscription(self) -> None:
+        """Raise when this agent is set to run on a subscription and its subscription credential cannot be used."""
+
+    def _sandbox_login(self) -> Any:
+        """What writes this agent's login into a sandbox before a turn and saves it after; None for none."""
+        return None
+
+    @property
+    def _runs_one_at_a_time(self) -> bool:
+        """Whether this agent holds a slot for each run, so a second run waits or is refused."""
+        return False
+
+    @asynccontextmanager
+    async def _asubscription_slot(self, wait: bool = False, run_id: Optional[str] = None) -> AsyncIterator[None]:
+        """Held for the length of one run by an agent that runs one piece of work at a time.
+
+        Raises AgentBusyError when another run holds it. With ``wait`` the run waits its turn first,
+        and raises only when the wait has gone on too long; ``run_id`` lets a cancel end the wait.
+        """
+        yield
+
+    async def _amember_slot(
+        self, slot: AsyncExitStack, parent_id: Optional[str], run_id: str
+    ) -> Optional[BaseException]:
+        """Take this agent's slot for a workflow step or a team member, waiting its turn for it.
+
+        Taken before the member reads and claims its session: two pieces of work for one agent under
+        one parent share that session, so the second must wait for the first and then read what it
+        left there. Returns the refusal, when the wait went on too long or the run was cancelled, for
+        the run to raise once it has started, so the parent reads it as this member's failed run. A
+        refused run does not read or claim the session, which the run it waited for may still hold.
+        """
+        if parent_id is None:
+            return None
+        try:
+            await slot.enter_async_context(self._asubscription_slot(wait=True, run_id=run_id))
+        except (AgentBusyError, RunCancelledException) as error:
+            return error
+        return None
+
+    async def _arefuse_if_busy(self) -> None:
+        """Raise AgentBusyError when another run holds this agent's slot, without keeping the slot.
+
+        For a run that is accepted before it starts, so the caller is refused instead of being
+        handed a run that then fails. The run still takes the slot itself when it starts.
+        """
+        async with self._asubscription_slot():
+            pass
 
     @property
     def sdk(self) -> str:
@@ -1488,6 +1598,22 @@ class BaseExternalAgent:
         run.content = parsed
         run.content_type = content_type
 
+    def _check_not_empty(self, content: Any, tools: Any, structured_output: Any, run_state: Dict[str, Any]) -> None:
+        """Raise for a turn that did nothing, so its run is stored as failed and never as completed.
+
+        Text, a tool call and structured output each count as work done, and so does any other
+        output the adapter marks in ``run_state["other_output"]``, such as an image it made.
+        """
+        if not self._reports_all_output:
+            return
+        replied = bool(content.strip()) if isinstance(content, str) else content is not None
+        if replied or tools or structured_output is not None or run_state.get("other_output"):
+            return
+        raise EmptyRunError(
+            f"{self.name or self.get_id()} ended this turn without a reply, a tool call or any other output. "
+            "It recorded no work, so the run is stored as failed. Run it again."
+        )
+
     def _retry_delay(self, attempt: int) -> int:
         if self.exponential_backoff:
             return self.delay_between_retries * (2**attempt)
@@ -1642,6 +1768,8 @@ class BaseExternalAgent:
 
         # Checked before the pending row is written, so a busy session is refused at submission.
         self._assert_session_free(await self.aread_or_create_session(session_id, user_id), session_id, run_id)
+        # A busy agent likewise: refused here, not accepted and then stored as a failed run.
+        await self._arefuse_if_busy()
         run = await self._aprepare_pending_run(run_id, session_id, user_id, input)
         await aregister_run(run_id)
         transport = (
@@ -1878,6 +2006,11 @@ class BaseExternalAgent:
             else:
                 blocking = self._run_in_flight(session, exclude_run_id=run_id)
             other = blocking.run_id if blocking is not None else None
+        if other is not None and other.startswith(COMPACTION_CLAIM_PREFIX):
+            raise SessionBusyError(
+                f"Session {session_id} is being compacted. Send the turn again when compaction finishes.",
+                session_id=session_id,
+            )
         if other is not None and other != run_id:
             raise SessionBusyError(
                 f"Session {session_id} already has run {other} in flight. A session takes one turn at a "
@@ -2222,7 +2355,7 @@ class BaseExternalAgent:
                 await aregister_member_run(member_run_id, forwarded["run_id"])
                 try:
                     await self._araise_if_member_cancelled(member_run_id)
-                    run = await _sandbox_harness().arun(self, text, **forwarded)
+                    run = await _sandbox_harness().arun(self, text, _wait_for_turn=True, **forwarded)
                 finally:
                     await acleanup_member_runs(member_run_id)
             except Exception as error:
@@ -2242,27 +2375,47 @@ class BaseExternalAgent:
         output_schema = self._resolve_output_schema(kwargs)
         run_state: Dict[str, Any] = {}
         state_session_id = self._state_session_id(session_id, parent_id)
-        session = (
-            await self.aread_or_create_session(state_session_id, user_id, team_id, workflow_id) if self.db else None
-        )
-        self._claim_session(session, state_session_id, run_id)
+        slot = AsyncExitStack()
+        refusal = await self._amember_slot(slot, parent_id, run_id)
         try:
+            session: Optional[AgentSession] = None
+            # A refused step or member never ran: the session stays with the run that holds it.
+            if refusal is None:
+                if self.db:
+                    session = await self.aread_or_create_session(state_session_id, user_id, team_id, workflow_id)
+                self._claim_session(session, state_session_id, run_id)
+        except BaseException:
+            await slot.aclose()
+            raise
+        try:
+            if parent_id is None:
+                # Before anything starts: the caller of a busy agent is refused, and no run is stored.
+                await slot.enter_async_context(self._asubscription_slot())
             history = (
                 self._get_history_from_session(session, exclude_run_id=run_id) if session and not continuation else None
             )
             # Tool calls from attempts that failed; they ran, so the stored run keeps them.
             carried_tools: Dict[str, ToolExecution] = {}
+            result: Optional[ExternalRunResult] = None
             attempts_made = 0
             timer = RunMetrics()
             timer.start_timer()
             try:
                 async with self._run_cancellation(run_id):
+                    if refusal is not None:
+                        # A team or workflow reads this as the member's failed run.
+                        raise refusal
                     num_attempts = self.retries + 1
                     for attempt in range(num_attempts):
                         attempts_made = attempt + 1
+                        result = None
                         try:
                             content = await self._arun_adapter(
                                 prompt, history=history, run_id=run_id, session=session, run_state=run_state, **kwargs
+                            )
+                            result = content if isinstance(content, ExternalRunResult) else ExternalRunResult(content)
+                            self._check_not_empty(
+                                result.content, result.tools or carried_tools, result.structured_output, run_state
                             )
                             break
                         except RunCancelledException:
@@ -2320,9 +2473,16 @@ class BaseExternalAgent:
                     str(error),
                     RunStatus.error,
                     tools=list(carried_tools.values()) or None,
+                    metrics=(
+                        self._finish_metrics(timer, result.metrics)
+                        if result is not None and result.metrics is not None
+                        else None
+                    ),
                     media=kwargs.get("media"),
                     metadata=kwargs.get("metadata"),
                 )
+                if result is not None and result.warnings:
+                    run_output.metadata = {**(run_output.metadata or {}), "warnings": result.warnings}
                 run_output.metadata = {**(run_output.metadata or {}), **self._failure_metadata(error)}
             if attempts_made > 1:
                 run_output.metadata = {**(run_output.metadata or {}), "attempts": attempts_made}
@@ -2334,6 +2494,7 @@ class BaseExternalAgent:
             return run_output
         finally:
             self._release_session(state_session_id, run_id)
+            await slot.aclose()
 
     async def _native_non_stream_events(self, input: Any, **kwargs: Any) -> AsyncIterator[Any]:
         """Keep the adapter's nonstreaming result contract while multiplexing permission events."""
@@ -2382,7 +2543,7 @@ class BaseExternalAgent:
             if failure is None:
                 try:
                     await self._araise_if_member_cancelled(member_run_id)
-                    events = _sandbox_harness().astream(self, text, **forwarded)
+                    events = _sandbox_harness().astream(self, text, _wait_for_turn=True, **forwarded)
                     try:
                         async for item in events:
                             yield self._as_team_member_output(item, team_session_id, member_run_id, forwarded["run_id"])
@@ -2411,11 +2572,22 @@ class BaseExternalAgent:
         output_schema = self._resolve_output_schema(kwargs)
         run_state: Dict[str, Any] = {}
         state_session_id = self._state_session_id(session_id, parent_id)
-        session = (
-            await self.aread_or_create_session(state_session_id, user_id, team_id, workflow_id) if self.db else None
-        )
-        self._claim_session(session, state_session_id, run_id)
+        slot = AsyncExitStack()
+        refusal = await self._amember_slot(slot, parent_id, run_id)
         try:
+            session: Optional[AgentSession] = None
+            # A refused step or member never ran: the session stays with the run that holds it.
+            if refusal is None:
+                if self.db:
+                    session = await self.aread_or_create_session(state_session_id, user_id, team_id, workflow_id)
+                self._claim_session(session, state_session_id, run_id)
+        except BaseException:
+            await slot.aclose()
+            raise
+        try:
+            if parent_id is None:
+                # Before the first event, as in the non-streaming path.
+                await slot.enter_async_context(self._asubscription_slot())
             history = (
                 self._get_history_from_session(session, exclude_run_id=run_id) if session and not continuation else None
             )
@@ -2428,11 +2600,14 @@ class BaseExternalAgent:
                     stored_events.append(event)
                 return event
 
-            yield keep(
-                RunStartedEvent(
-                    run_id=run_id, agent_id=self.get_id(), agent_name=self.name or "", session_id=session_id
+            # A member cancelled while it waited its turn says only that it was cancelled. A team that
+            # was cancelled with it stops reading at the member's next event, and must read that one.
+            if not isinstance(refusal, RunCancelledException):
+                yield keep(
+                    RunStartedEvent(
+                        run_id=run_id, agent_id=self.get_id(), agent_name=self.name or "", session_id=session_id
+                    )
                 )
-            )
             accumulated_content = ""
             warnings: List[Dict[str, Any]] = []
             tools: Dict[str, ToolExecution] = {}
@@ -2452,6 +2627,8 @@ class BaseExternalAgent:
             timer.start_timer()
             try:
                 async with self._run_cancellation(run_id):
+                    if refusal is not None:
+                        raise refusal
                     num_attempts = self.retries + 1
                     for attempt in range(num_attempts):
                         attempts_made = attempt + 1
@@ -2527,6 +2704,7 @@ class BaseExternalAgent:
                             finally:
                                 if bridge is not None:
                                     await source.aclose()  # type: ignore[attr-defined]
+                            self._check_not_empty(accumulated_content, tools, structured_output, run_state)
                             break
                         except RunCancelledException:
                             raise
@@ -2619,6 +2797,7 @@ class BaseExternalAgent:
                 yield run
         finally:
             self._release_session(state_session_id, run_id)
+            await slot.aclose()
 
     def _run_stream(self, input: Any, **kwargs: Any) -> Iterator[Union[RunOutputEvent, RunOutput]]:
         """Sync streaming wrapper. Runs the async stream on a background thread."""

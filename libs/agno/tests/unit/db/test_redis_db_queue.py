@@ -110,6 +110,20 @@ class TestContract:
         claimed = db.claim_job("w1")
         assert db.retry_or_fail_job("r1", "w1", claimed["attempt"], "boom") == "failed"
 
+    def test_release_hands_back_the_claim_and_its_attempt(self, db):
+        db.enqueue_job(make_job("r1"))  # max_attempts=1
+        claimed = db.claim_job("w1")
+        assert not db.release_job("r1", "other-worker", claimed["attempt"])
+        assert db.release_job("r1", "w1", claimed["attempt"])
+        job = db.get_job("r1")
+        assert job["status"] == "queued" and job["attempt"] == 0
+        assert db.redis_client.zscore(db._q_key("running"), "r1") is None
+
+        # The one execution the ticket allows is still there.
+        claimed = db.claim_job("w1")
+        assert claimed["id"] == "r1" and claimed["attempt"] == 1
+        assert db.complete_job("r1", "w1", 1, "completed")
+
     def test_sweep_acquire_races_heartbeat(self, db):
         db.enqueue_job(make_job("r1"))
         db.claim_job("w1")
@@ -311,6 +325,23 @@ class TestContinueJob:
         assert job["payload"]["continue"] == {"updated_tools": [{"tool_call_id": "t1"}]}
         # Back in the queued zset: claimable again
         assert db.claim_job("w2")["id"] == "r1"
+
+    def test_failed_ticket_continues_only_when_asked(self, db):
+        db.enqueue_job(make_job("r1"))
+        claimed = db.claim_job("w1")
+        assert db.complete_job("r1", "w1", claimed["attempt"], "failed", "worker lost")
+
+        assert db.continue_job("r1", {"input": "go on"})["outcome"] == "conflict"
+        result = db.continue_job("r1", {"input": "go on"}, from_failed=True)
+
+        assert result["outcome"] == "queued"
+        assert result["job"]["max_attempts"] == claimed["attempt"] + 1
+        assert db.continue_job("r1", {"input": "again"}, from_failed=True)["outcome"] == "attach"
+        leg = db.claim_job("w2")
+        assert leg["id"] == "r1"
+        assert leg["payload"]["continue"] == {"input": "go on", "leg_attempt": 2}
+        assert db.complete_job("r1", "w2", leg["attempt"], "cancelled")
+        assert db.continue_job("r1", {}, from_failed=True)["outcome"] == "conflict"
 
     def test_continue_payload_replaced_not_accumulated(self, db):
         _pause_job(db)

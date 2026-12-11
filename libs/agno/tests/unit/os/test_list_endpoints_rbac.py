@@ -49,24 +49,25 @@ def harness(tmp_path, monkeypatch):
     monkeypatch.setattr("agno.os.auth.afilter_resources_by_access", scoped_filter)
     monkeypatch.setattr("agno.os.auth.aget_accessible_resources", scoped_ids)
 
-    # The DB hands back one out-of-scope component per type
-    monkeypatch.setattr(
-        "agno.agent.agent.get_agents",
-        lambda db, registry=None, exclude_component_ids=None, user_id=None: [Agent(id="db-agent", name="DB Agent")],
-    )
-    monkeypatch.setattr(
-        "agno.team.team.get_teams",
-        lambda db, registry=None, exclude_component_ids=None, user_id=None: [
-            Team(id="db-team", name="DB Team", members=[])
-        ],
-    )
-    monkeypatch.setattr(
-        "agno.workflow.workflow.get_workflows",
-        lambda db, registry=None, exclude_component_ids=None, user_id=None: [
-            Workflow(id="db-wf", name="DB WF", steps=[])
-        ],
-    )
-    return SimpleNamespace(client=TestClient(app, raise_server_exceptions=False))
+    # The DB lists one out-of-scope component per type. The routes list stored
+    # rows first and rebuild the ones they will show, so both steps are stubbed.
+    rebuilt = []
+
+    def stored(module, kind, component_id, build):
+        def from_components(db, components, registry=None, user_id=None):
+            rebuilt.extend(row["component_id"] for row in components)
+            return [build(row["component_id"]) for row in components]
+
+        monkeypatch.setattr(
+            f"{module}.list_{kind}_components",
+            lambda db, exclude_component_ids=None, user_id=None: [{"component_id": component_id}],
+        )
+        monkeypatch.setattr(f"{module}.get_{kind}s_from_components", from_components)
+
+    stored("agno.agent.agent", "agent", "db-agent", lambda id: Agent(id=id, name="DB Agent"))
+    stored("agno.team.team", "team", "db-team", lambda id: Team(id=id, name="DB Team", members=[]))
+    stored("agno.workflow.workflow", "workflow", "db-wf", lambda id: Workflow(id=id, name="DB WF", steps=[]))
+    return SimpleNamespace(client=TestClient(app, raise_server_exceptions=False), rebuilt=rebuilt)
 
 
 def ids_of(response):
@@ -90,3 +91,8 @@ class TestDbLoadedComponentsAreScoped:
         ids = ids_of(harness.client.get("/agents"))
         assert "reg-agent" in ids
         assert "db-agent" not in ids
+
+    @pytest.mark.parametrize("route", ["/agents", "/teams", "/workflows"])
+    def test_out_of_scope_stored_components_are_never_rebuilt(self, harness, route):
+        assert harness.client.get(route).status_code == 200
+        assert harness.rebuilt == []

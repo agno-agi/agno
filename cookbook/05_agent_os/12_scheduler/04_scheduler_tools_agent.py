@@ -169,7 +169,7 @@ def run_agentic_demo() -> None:
             raise RuntimeError("SchedulerTools did not preserve the default endpoint")
         if schedule["payload"] != DEFAULT_PAYLOAD:
             raise RuntimeError("SchedulerTools did not preserve the default payload")
-        if schedule["cron_expr"] != "0 9 * * *" or schedule["timezone"] != "UTC":
+        if schedule["cron"] != "0 9 * * *" or schedule["timezone"] != "UTC":
             raise RuntimeError("SchedulerTools created the wrong cron or timezone")
 
         print(f"Health: {health_response.json()['status']}")
@@ -177,7 +177,7 @@ def run_agentic_demo() -> None:
         print(f"Agent: {config['agents'][0]['id']}")
         print(f"Agent run: {agent_run['run_id']}")
         print(f"Schedule: {schedule['id']}")
-        print(f"Cron: {schedule['cron_expr']} {schedule['timezone']}")
+        print(f"Cron: {schedule['cron']} {schedule['timezone']}")
         print(f"Endpoint: {schedule['endpoint']}")
         print(f"Payload: {schedule['payload']}")
 
