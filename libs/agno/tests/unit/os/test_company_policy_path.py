@@ -751,14 +751,14 @@ def test_a_declared_routine_is_triggered_by_whoever_may_run_it_where_authorizati
         # No person authorized a declared policy, so there is no author to be the only one who may run it.
         # The request reaches the scheduler, which these tests do not start.
         assert (triggered.status_code, triggered.json()["detail"]) == (503, "Scheduler is not running"), triggered.text
-        # A policy a person set is still run by hand only by that person.
+        # A policy a person set is run by hand by anyone too: the caller's id is only declared, so the
+        # grant's user cannot tell bob from alice, nor from an administrator who sends no id at all.
         assert turn_on(system, routine_id, RunContext(run_id="r", session_id="s", user_id="bob")).startswith(
             "Auto-accept is on"
         )
         assert system.stored(routine_id)["_agno_company_acceptance"]["user_id"] == "bob"
-        refused = system.client.post(path, params={"user_id": "alice"})
-        assert refused.status_code == 403 and "Only the user who authorized" in refused.text, refused.text
-        assert system.client.post(path, params={"user_id": "bob"}).status_code == 503
+        for params in ({"user_id": "bob"}, {"user_id": "alice"}, {}):
+            assert system.client.post(path, params=params).status_code == 503, params
     finally:
         system.db.close()
 
