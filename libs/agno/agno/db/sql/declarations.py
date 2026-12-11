@@ -206,9 +206,17 @@ def reserve_routine_target(sess, schedules, schedule_id, endpoint):
 
 def _routine_fields(row):
     payload = row.get("payload") or {}
+    # Merge the skill selection and rendered instructions together. Older baselines store only the message.
+    metadata = payload.get("metadata") or {}
+    skills = metadata.get("skills")
+    instructions = payload.get("message")
+    if skills:
+        instructions = {"skills": skills, "message": instructions}
+        if "instructions" in metadata:
+            instructions["instructions"] = metadata["instructions"]
     return {
-        "instructions": payload.get("message"),
-        "template": (payload.get("metadata") or {}).get("template"),
+        "instructions": instructions,
+        "template": metadata.get("template"),
         "executor": row["endpoint"],
         "cron": row["cron_expr"],
         "timezone": row["timezone"],
@@ -217,19 +225,33 @@ def _routine_fields(row):
 
 def _sync_routine(sess, table, runs, goal_id, schedule_id, fields, previous, adopt):
     from agno.company.routine_binding import binding_payload, bound_account, matches_declared_work, stored_binding
-    from agno.company.routines import _DECLARED
+    from agno.company.routines import _DECLARED, _routine_message
     from agno.db.schemas.scheduler import Schedule, _schedule_endpoint_targets
     from agno.run.authorization import AUTHORIZATION_KEY
     from agno.scheduler.manager import _schedule_timing_updates
 
     row = sess.execute(select(table).where(table.c.id == schedule_id).with_for_update()).mappings().first()
-    declared = _routine_fields(fields)
     if row is None:
         return previous, []
     payload = dict(row["payload"] or {})
     metadata = dict(payload.get("metadata") or {})
     if row["managed_by"] != "company" or metadata.get("goal_id") != goal_id or row["name"] != fields["name"]:
         return previous, []
+    # Instructions-only adoption keeps the installed skills and template. Remember that selection
+    # so later edits to the same declaration still compose the same Routine.
+    inherited = previous.get("inherited_selection")
+    if adopt and (metadata.get("template") or metadata.get("skills")):
+        inherited = {key: metadata[key] for key in ("template", "skills") if key in metadata}
+    instructions = fields.get("instructions_only")
+    if inherited and instructions is not None:
+        target = fields["payload"]
+        message = target["message"]
+        target_metadata = {**target["metadata"], **inherited}
+        if inherited.get("skills"):
+            message = _routine_message(goal_id, instructions, inherited["skills"], inherited.get("template"))
+            target_metadata["instructions"] = instructions
+        fields = {**fields, "payload": {**target, "message": message, "metadata": target_metadata}}
+    declared = _routine_fields(fields)
     saved = _routine_fields(row)
     if adopt:
         # Using the locked row as the baseline for this adoption keeps all ordinary work, grant
@@ -239,6 +261,20 @@ def _sync_routine(sess, table, runs, goal_id, schedule_id, fields, previous, ado
         return previous, []
     considered = {key: declared[key] for key in fields["explicit"]} if adopt else declared
     changes, conflicts = _merge_declaration(saved, previous, considered)
+    if inherited and instructions is not None:
+        declared["inherited_selection"] = inherited
+    # A migration changes both the rendered instructions and the template that controls run behavior.
+    # If one half stays at its saved value after a human edit, leave the whole definition in place.
+    if (
+        (metadata.get("skills") or fields["payload"]["metadata"].get("skills"))
+        and saved["template"] != declared["template"]
+        and saved["instructions"] != declared["instructions"]
+    ):
+        definition_changes = changes.keys() & {"template", "instructions"}
+        if len(definition_changes) == 1:
+            key = definition_changes.pop()
+            del changes[key]
+            conflicts.append(key)
     if not changes:
         return declared, conflicts
     schedule = Schedule.from_dict(dict(row))
@@ -278,7 +314,15 @@ def _sync_routine(sess, table, runs, goal_id, schedule_id, fields, previous, ado
                 conflicts.append(key)
     updates = {}
     if "instructions" in changes:
-        payload["message"] = changes["instructions"]
+        payload["message"] = fields["payload"]["message"]
+        skills = fields["payload"]["metadata"].get("skills")
+        if skills:
+            metadata["skills"] = skills
+            metadata["instructions"] = fields["payload"]["metadata"]["instructions"]
+        else:
+            metadata.pop("skills", None)
+            metadata.pop("instructions", None)
+        payload["metadata"] = metadata
     if "template" in changes:
         metadata["template"] = changes["template"]
         payload["metadata"] = metadata
