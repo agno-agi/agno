@@ -1,11 +1,10 @@
 import asyncio
-import os
 from typing import Any, Dict, Optional
 
 import httpx
 from fastapi import HTTPException
 
-from agno.os.interfaces.msteams.helpers import _format_exception
+from agno.os.interfaces.msteams.helpers import _format_exception, dev_bypass_enabled
 from agno.utils.log import log_warning
 
 try:
@@ -30,11 +29,6 @@ class _BotFrameworkJWKClient(PyJWKClient):
 
 
 _jwk_client = _BotFrameworkJWKClient(_OPENID_METADATA_URL, timeout=10)
-
-
-def dev_bypass_enabled() -> bool:
-    """Allow credential-free local development only when explicitly enabled."""
-    return os.getenv("MICROSOFT_APP_SKIP_JWT_VALIDATION", "").lower() == "true"
 
 
 def _fetch_openid_metadata() -> Dict[str, Any]:

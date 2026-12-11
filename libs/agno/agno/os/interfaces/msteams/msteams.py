@@ -9,17 +9,17 @@ from agno.db.base import AsyncBaseDb, BaseDb
 from agno.os.interfaces.base import BaseInterface
 from agno.os.interfaces.msteams.helpers import (
     MSTeamsConfig,
+    _SESSION_PAGE_SIZE,
     _format_exception,
     _lookup_options,
     extract_conversation_ref,
     send_teams_message_async,
 )
-from agno.os.interfaces.msteams.router import _SESSION_DISPATCH, attach_routes
+from agno.os.interfaces.msteams.router import _SESSION_DISPATCH, _entity_id, attach_routes
 from agno.team import RemoteTeam, Team
 from agno.utils.log import log_info, log_warning
 from agno.workflow import RemoteWorkflow, Workflow
 
-_ALERT_PAGE_SIZE = 50
 _ALERT_MAX_PAGES = 5
 
 
@@ -110,13 +110,13 @@ class MSTeams(BaseInterface):
             log_warning("MSTeams: alert lookup needs an entity DB; none is configured")
             return False
 
-        entity_id = getattr(entity, "id", None) or getattr(entity, "name", None) or entity_type
+        entity_id = _entity_id(entity, entity_type)
 
         session_filter = dict(
             session_type=_SESSION_DISPATCH[entity_type][0],
             user_id=user_id,
             component_id=entity_id,
-            limit=_ALERT_PAGE_SIZE,
+            limit=_SESSION_PAGE_SIZE,
             deserialize=False,
             # created_at, not updated_at: upsert rewrites updated_at on every save,
             # which lets a write to an older session float it above the current one.
@@ -135,14 +135,14 @@ class MSTeams(BaseInterface):
                     result = await asyncio.to_thread(db.get_sessions, **session_filter, page=page)  # type: ignore[arg-type]
                 sessions, total = result if isinstance(result, tuple) else (result, len(result))
                 saw_sessions |= bool(sessions)
-                for session in cast(List[dict], sessions)[:_ALERT_PAGE_SIZE]:
+                for session in cast(List[dict], sessions)[:_SESSION_PAGE_SIZE]:
                     data = session.get("session_data")
                     if isinstance(data, str):
                         data = json.loads(data)
                     ref = extract_conversation_ref(data)
                     if ref:
                         break
-                if ref or not sessions or page * _ALERT_PAGE_SIZE >= total:
+                if ref or not sessions or page * _SESSION_PAGE_SIZE >= total:
                     break
         except Exception as e:
             log_warning(f"MSTeams: alert session lookup failed: {_format_exception(e)}", exc_info=False)

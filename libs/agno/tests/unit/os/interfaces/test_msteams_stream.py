@@ -122,7 +122,7 @@ async def test_a_stream_update_that_never_reached_teams_is_retried_once():
         await stream.append("Hello")
         await settle()
         await stream.stop()
-        await stream.close()
+        await stream.aclose()
     # The first update never left, so sending it again cannot open a second message
     assert sent(http) == [("streaming", "Hello"), ("streaming", "Hello"), ("final", "Hello")]
     assert paced(http)
@@ -143,7 +143,7 @@ async def test_a_reply_grows_one_message_then_finishes_it():
         await stream.append(" there")
         await settle()
         await stream.stop("Hello there, world")
-        await stream.close()
+        await stream.aclose()
     assert sent(http) == [
         ("streaming", "Hel"),
         ("streaming", "Hello there"),
@@ -171,7 +171,7 @@ async def test_a_failed_update_still_finishes_the_message_with_all_its_text(capl
         clock.now += 1
         await stream.append(" again")
         await stream.stop()
-        await stream.close()
+        await stream.aclose()
     assert sent(http) == [
         ("streaming", "Hello"),
         ("streaming", "Hello there"),
@@ -208,7 +208,7 @@ async def test_a_failed_update_with_a_newer_one_queued_finishes_without_waiting(
         await settle()
         # The SDK's close would wait 30 s for a queue nothing flushes any more
         await within_real_seconds(stream.stop())
-        await stream.close()
+        await stream.aclose()
     assert sent(http) == [
         ("streaming", "Hello"),
         ("streaming", "Hello there"),
@@ -235,7 +235,7 @@ async def test_a_throttled_stream_waits_at_most_its_budget_and_still_finishes_th
         await stream.append(" there")
         await settle()
         await within_real_seconds(stream.stop("Hello there"))
-        await stream.close()
+        await stream.aclose()
     assert sent(http) == [
         ("streaming", "Hello"),
         ("streaming", "Hello there"),
@@ -259,7 +259,7 @@ async def test_a_message_teams_will_not_finish_or_edit_continues_after_what_it_t
         clock.now += 1
         await stream.append(" there")
         await stream.stop()
-        await stream.close()
+        await stream.aclose()
     assert sent(http) == [
         ("streaming", "Hello"),
         ("streaming", "Hello there"),
@@ -281,7 +281,7 @@ async def test_a_refused_final_after_every_word_was_shown_is_finished_in_place(f
         await stream.append("Hello there")
         await settle()
         await stream.stop()
-        await stream.close()
+        await stream.aclose()
     # The user already sees every word: the message is finished with an edit, and nothing is sent again
     assert sent(http) == [("streaming", "Hello there"), ("final", "Hello there"), ("edit", "Hello there")]
     edit = http.requests[-1]
@@ -300,7 +300,7 @@ async def test_a_refused_final_and_edit_send_nothing_the_user_already_sees(caplo
         await stream.append("Hello there")
         await settle()
         await stream.stop()
-        await stream.close()
+        await stream.aclose()
     assert sent(http) == [("streaming", "Hello there"), ("final", "Hello there"), ("edit", "Hello there")]
     assert "MSTeams: streamed reply could not be edited either: HTTPStatusError: PUT status=502" in caplog.text
 
@@ -322,7 +322,7 @@ async def test_an_unconfirmed_first_update_sends_the_whole_answer_once_as_a_mess
             await stream.append(" world")
         # A short reply stops while its first update is still on its way
         await stream.stop("Hello world")
-        await stream.close()
+        await stream.aclose()
     # The first update held at most the first words; the stream is never finished, so nothing waits for its id
     assert sent(http) == [("streaming", "Hello"), ("message", "Hello world")]
     assert all(_PLACEHOLDER not in request.content.decode() for request in http.requests)
@@ -340,7 +340,7 @@ async def test_a_stream_near_its_lifetime_continues_in_a_new_message():
         clock.now += 1
         await stream.append(" late")
         await stream.stop()
-        await stream.close()
+        await stream.aclose()
     # The next message starts at the next word, not at the space before it
     assert sent(http) == [
         ("streaming", "Early"),
@@ -363,7 +363,7 @@ async def test_a_stream_near_its_lifetime_ends_at_its_last_line_break():
         clock.now += 1
         await stream.append("ne")
         await stream.stop()
-        await stream.close()
+        await stream.aclose()
     finals = [message for kind, message in sent(http) if kind == "final"]
     assert finals == ["First line  \n", "_(continued)_  \nhalf a line"]
 
@@ -380,7 +380,7 @@ async def test_teams_ten_minute_limit_edits_the_message_and_the_reply_continues_
         clock.now += 1
         await stream.append(" again")
         await stream.stop()
-        await stream.close()
+        await stream.aclose()
     assert sent(http) == [
         ("streaming", "Hello"),
         ("streaming", "Hello there"),
@@ -403,7 +403,7 @@ async def test_a_reply_past_one_message_continues_and_reopens_its_code_block():
         clock.now += 1
         await stream.append("line two\nline three\nline four\n")
         await stream.stop()
-        await stream.close()
+        await stream.aclose()
     finals = [message for kind, message in sent(http) if kind == "final"]
     assert finals == ["```\nline one\nline two\nline three\n\n```", "_(continued)_\n```\nline four\n"]
     assert paced(http)
@@ -421,7 +421,7 @@ async def test_a_line_longer_than_a_message_after_a_cut_is_split_at_the_size_lim
         clock.now += 1
         await stream.append("y" * 100 + "\nend")
         await stream.stop()
-        await stream.close()
+        await stream.aclose()
     delivered = [message for kind, message in sent(http) if kind in ("final", "message")]
     assert "".join(delivered).count("y") == 100
     assert delivered[-1].endswith("end")
@@ -438,7 +438,7 @@ async def test_text_written_before_a_tool_is_shown_before_it_runs():
         await stream.append(" check the weather")
         await stream.flush()
         await settle()
-        await stream.close()
+        await stream.aclose()
     assert sent(http) == [("streaming", "Let me"), ("streaming", "Let me check the weather")]
     assert paced(http)
 
@@ -458,7 +458,7 @@ async def test_text_after_a_tool_starts_a_new_paragraph():
         await stream.inform("Running lookup_fix")
         await stream.append(" a timeout.")
         await stream.stop("I found error E-7719.Error E-7719 means a timeout.")
-        await stream.close()
+        await stream.aclose()
     texts = [message for _, message in sent(http)]
     assert all(later.startswith(earlier) for earlier, later in zip(texts, texts[1:]))
     assert sent(http)[-1] == ("final", "I found error E-7719.\n\nError E-7719 means a timeout.")
@@ -471,7 +471,7 @@ async def test_a_message_that_only_showed_a_status_ends_with_the_notice():
         await stream.inform("Running delete_file")
         await settle()
         await stream.stop(notice="This request needs an approval step.")
-        await stream.close()
+        await stream.aclose()
     assert sent(http) == [
         ("informative", "Running delete_file"),
         ("streaming", "This request needs an approval step."),
@@ -491,7 +491,7 @@ async def test_a_tool_status_shows_until_the_first_words():
         clock.now += 1
         await stream.inform("Running fetch_page")
         await settle()
-        await stream.close()
+        await stream.aclose()
     assert sent(http) == [("informative", "Running search_web"), ("streaming", "Found it")]
 
 
@@ -501,7 +501,7 @@ async def test_a_tool_status_fits_teams_informative_limits_as_plain_text():
         stream = make_stream()
         await stream.inform("Running " + "\u00e9" * 1200)
         await settle()
-        await stream.close()
+        await stream.aclose()
     (body,) = http.bodies
     # Teams takes "1 kb or 1000 characters" of informative text
     assert len(body["text"]) <= 1000 and len(body["text"].encode()) <= 1024
@@ -517,7 +517,7 @@ async def test_stop_is_safe_to_call_twice():
         await stream.append("Hello")
         await stream.stop()
         await stream.stop("Sorry")
-        await stream.close()
+        await stream.aclose()
     assert sent(http) == [("streaming", "Hello"), ("final", "Hello")]
     assert stream.closed
 
@@ -531,7 +531,7 @@ async def test_a_rotation_with_nothing_new_sends_no_continued_message():
         await stream._expire_after(0)
         await stream.flush()
         await stream.stop(notice="Sorry, there was an error.")
-        await stream.close()
+        await stream.aclose()
     assert sent(http) == [("streaming", "Early"), ("final", "Early"), ("message", "Sorry, there was an error.")]
 
 
@@ -545,7 +545,7 @@ async def test_a_status_only_message_past_its_lifetime_ends_with_its_status():
         clock.now += 1
         await stream.append("Done waiting")
         await stream.stop()
-        await stream.close()
+        await stream.aclose()
     assert sent(http) == [
         ("informative", "Running wait_seconds"),
         ("streaming", "Running wait_seconds"),
@@ -564,7 +564,7 @@ async def test_a_status_only_message_whose_first_update_failed_finishes_with_the
         clock.now += 1
         await stream.append("Hello world")
         await stream.stop("Hello world")
-        await stream.close()
+        await stream.aclose()
     assert sent(http) == [("informative", "Running search"), ("streaming", "Hello world"), ("final", "Hello world")]
 
 
@@ -587,7 +587,7 @@ async def test_overflow_sent_at_the_end_is_marked_continued_and_keeps_its_code_b
         if streamed:
             await stream.append(streamed)
         await stream.stop(reply)
-        await stream.close()
+        await stream.aclose()
     messages = [message for kind, message in sent(http) if kind == "message"]
     assert len(messages) > 1
     # Only the first part of a reply that streamed nothing is unmarked
@@ -605,7 +605,7 @@ async def test_a_reply_that_grows_past_one_message_when_formatted_still_marks_ev
     with streaming() as (_, http):
         stream = make_stream()
         await stream.stop(reply)
-        await stream.close()
+        await stream.aclose()
     messages = [message for kind, message in sent(http) if kind == "message"]
     assert len(messages) == len(sent(http)) == 2
     assert not messages[0].startswith("_(continued)_") and messages[1].startswith("_(continued)_")
@@ -623,7 +623,7 @@ async def test_a_code_block_closing_right_after_a_timer_cut_is_not_reopened_empt
         clock.now += 1
         await stream.append("```\nDone.")
         await stream.stop()
-        await stream.close()
+        await stream.aclose()
     finals = [message for kind, message in sent(http) if kind == "final"]
     assert finals == ["```\ncode line\n\n```", "_(continued)_  \nDone."]
 
@@ -637,7 +637,7 @@ async def test_streamed_text_keeps_headings_and_only_ever_grows_with_line_breaks
         clock.now += 1
         await stream.append("ond line\n\nnext paragraph")
         await stream.stop()
-        await stream.close()
+        await stream.aclose()
     texts = [message for _, message in sent(http)]
     # A line's break is added when it ends, so every update extends the one before
     assert all(later.startswith(earlier) for earlier, later in zip(texts, texts[1:]))
@@ -669,7 +669,7 @@ async def test_a_streamed_reply_tags_people_and_carries_the_mentions_on_its_fina
         await stream.append("sh Sinha, your report is ready")
         await settle()
         await stream.stop("Hi @Harsh Sinha, your report is ready")
-        await stream.close()
+        await stream.aclose()
     tagged = "Hi <at>Harsh Sinha</at>, your report is ready"
     # A name still being written is held back: streamed text can never be rewritten into a tag afterwards
     assert sent(http) == [("streaming", "Hi "), ("streaming", tagged), ("final", tagged)]
@@ -684,7 +684,7 @@ async def test_a_tagged_reply_sent_as_a_message_keeps_its_mentions():
         await stream.append("Hi @Harsh Sinha, done")
         await settle()
         await stream.stop("Hi @Harsh Sinha, done")
-        await stream.close()
+        await stream.aclose()
     assert sent(http) == [("streaming", "Hi <at>Harsh Sinha</at>, done"), ("message", "Hi <at>Harsh Sinha</at>, done")]
     assert http.bodies[-1]["entities"] == [_HARSH_ENTITY]
 
@@ -700,7 +700,7 @@ async def test_a_tag_is_never_cut_between_two_messages():
         await stream.append("Twenty-eight characters here @Harsh Sinha and more words after the tag")
         await settle()
         await stream.stop()
-        await stream.close()
+        await stream.aclose()
     finals = [message for kind, message in sent(http) if kind in ("final", "message")]
     assert "".join(finals).count("<at>Harsh Sinha</at>") == 1
     assert all(message.count("<at>") == message.count("</at>") for message in finals)
@@ -712,7 +712,7 @@ async def test_close_releases_the_reply_connections_without_a_stop():
         stream = make_stream()
         await stream.append("Hello")
         await settle()
-        await stream.close()
+        await stream.aclose()
         await stream.append(" more")
         await settle()
     assert stream._client.http.is_closed
@@ -735,7 +735,7 @@ async def test_streaming_keeps_ids_text_and_urls_out_of_logs(caplog):
             await settle()
             clock.now += 1
         await stream.stop()
-        await stream.close()
+        await stream.aclose()
         gc.collect()
     assert len(http.requests) > 4
     # The safe diagnostics survive the stream guard: error type, method and status, nothing from the response

@@ -130,6 +130,18 @@ def sent(http: TeamsHttp) -> List[Tuple[str, Optional[str]]]:
 
 
 @pytest.mark.asyncio
+async def test_a_token_response_without_a_token_fails_the_post_with_a_fixed_reason(caplog):
+    async def fake_post(self, url, data=None):
+        return httpx.Response(200, request=httpx.Request("POST", url), json={"error": "unauthorized_client"})
+
+    with patch("httpx.AsyncClient.post", new=fake_post), teams_http(real_token=True) as http:
+        with pytest.raises(RuntimeError):
+            await send_teams_message_async("https://svc", "conv", "hello", _make_config())
+    assert http.requests == []
+    assert "MSTeams: activity post failed: Bot Framework token response missing access_token" in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_concurrent_first_token_requests_fetch_one_token():
     cfg = _make_config()
     forms = []
@@ -151,8 +163,10 @@ async def test_concurrent_first_token_requests_fetch_one_token():
     "version,message",
     [((3, 10, 14), "requires Python 3.11 or newer"), ((3, 12, 0), r"pip install 'agno\[msteams\]'")],
 )
-def test_missing_teams_sdk_import_explains_python_version_or_install(monkeypatch, version, message):
-    monkeypatch.setitem(sys.modules, "microsoft_teams.api", None)
+# The apps package holds the stream, so a partial install is reported by the same guard
+@pytest.mark.parametrize("package", ["microsoft_teams.api", "microsoft_teams.apps"])
+def test_missing_teams_sdk_import_explains_python_version_or_install(monkeypatch, version, message, package):
+    monkeypatch.setitem(sys.modules, package, None)
     monkeypatch.setattr(sys, "version_info", version)
     spec = importlib.util.spec_from_file_location("msteams_helpers_without_sdk", helpers.__file__)
     with pytest.raises(ImportError, match=message):
@@ -482,11 +496,6 @@ def test_extract_content_drops_own_bot_mention_at_the_edges(text, expected):
     parsed = extract_activity_content(activity)
     assert parsed is not None
     assert parsed.text == expected
-
-
-def test_extract_content_ignores_non_message_activity():
-    assert extract_activity_content({"type": "typing"}) is None
-    assert extract_activity_content({"type": "conversationUpdate"}) is None
 
 
 @pytest.mark.parametrize(

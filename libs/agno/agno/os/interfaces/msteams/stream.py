@@ -1,25 +1,23 @@
 import asyncio
 import re
 import time
-import warnings
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx2
 from microsoft_teams.api import Account, ApiClient
 from microsoft_teams.api.activities import MessageActivityInput
 from microsoft_teams.api.models import ConversationAccount, ConversationReference, Entity, MentionEntity
-from microsoft_teams.common import ExperimentalWarning
 from microsoft_teams.common.http import MiddlewareContext, MiddlewareNext
 
-with warnings.catch_warnings():
-    # The SDK builds a preview HTML-widget default at import time; Agno uses no preview API
-    warnings.filterwarnings("ignore", category=ExperimentalWarning, module=r"microsoft_teams\.apps\.utils\.html_widget")
-    from microsoft_teams.apps import HttpStream
-    from microsoft_teams.apps.plugins.streamer import TerminalStreamError
-
+# The SDK's stream types come through helpers, whose import guard explains a missing or partial install
 from agno.os.interfaces.msteams.helpers import (
+    HttpStream,
     MSTeamsConfig,
+    TerminalStreamError,
+    _MAX_RETRIES,
+    _MAX_RETRY_AFTER_SECONDS,
     _NEVER_SENT,
+    _RETRY_STATUSES,
     _format_exception,
     _format_markdown,
     _quiet_logger,
@@ -108,7 +106,9 @@ class _StreamGuard:
                     # The SDK finishes a timed-out message by editing it in place
                     self.timed_out = True
                     raise
-                delay = _retry_delay(e.response, attempt) if status in (429, 412) and attempt < 3 else None
+                delay = (
+                    _retry_delay(e.response, attempt) if status in _RETRY_STATUSES and attempt < _MAX_RETRIES else None
+                )
                 if delay is not None and self._throttled_for + delay > _STREAM_THROTTLE_BUDGET_SECONDS:
                     delay = None
                 if delay is None:
@@ -221,7 +221,7 @@ class _MSTeamsStream:
             service_url=service_url,
             activity_id=reply_to_activity_id,
         )
-        # One connection pool for the whole reply, closed by close()
+        # One connection pool for the whole reply, closed by aclose()
         self._client = _sdk_client(config)
         self._lock = asyncio.Lock()
         self._timer: Optional["asyncio.Task[Any]"] = None
@@ -342,7 +342,7 @@ class _MSTeamsStream:
             await self._send(rest)
             await self._send(notice)
 
-    async def close(self) -> None:
+    async def aclose(self) -> None:
         """Release the timer and connections of a reply, including one that ends without a stop."""
         self._closed = True
         self._cancel_timer()
@@ -566,7 +566,8 @@ class _MSTeamsStream:
             return False
         try:
             # Up to four attempts, each within the request timeout and a 30-second Retry-After
-            await asyncio.wait_for(self._guard.opened.wait(), timeout=4 * (self._config.request_timeout + 30))
+            timeout = (_MAX_RETRIES + 1) * (self._config.request_timeout + _MAX_RETRY_AFTER_SECONDS)
+            await asyncio.wait_for(self._guard.opened.wait(), timeout=timeout)
         except asyncio.TimeoutError:
             return False
         return self._guard.stream_id is not None

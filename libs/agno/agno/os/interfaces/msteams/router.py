@@ -1,6 +1,6 @@
 import asyncio
 from time import time, time_ns
-from typing import Any, Literal, NamedTuple, Optional, Type, Union
+from typing import Any, Literal, NamedTuple, Optional, Tuple, Type, Union
 from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
@@ -11,6 +11,7 @@ from agno.agent.remote import RemoteAgent
 from agno.db.base import AsyncBaseDb, BaseDb, SessionType
 from agno.os.interfaces.msteams.helpers import (
     MSTeamsConfig,
+    _SESSION_PAGE_SIZE,
     _ActivityDeduplicator,
     _format_exception,
     _lookup_options,
@@ -76,6 +77,12 @@ def _resolve_session_config(entity: Any, entity_type: str) -> _SessionConfig:
     )
 
 
+def _entity_id(entity: Any, entity_type: str) -> str:
+    """The id in every session scope, which alerts look up too: the entity's id, else its name, else its type."""
+    name = getattr(entity, "name", None)
+    return getattr(entity, "id", None) or (name if isinstance(name, str) and name else entity_type)
+
+
 def _format_size(size: int) -> str:
     for unit, scale in (("GB", 1024**3), ("MB", 1024**2), ("KB", 1024)):
         if size >= scale:
@@ -124,7 +131,7 @@ def attach_routes(
     raw_name = getattr(entity, "name", None)
     entity_name = raw_name if isinstance(raw_name, str) else entity_type
     op_suffix = entity_name.lower().replace(" ", "_")
-    entity_id = getattr(entity, "id", None) or entity_name
+    entity_id = _entity_id(entity, entity_type)
 
     session_config = _resolve_session_config(entity, entity_type)
     deduplicator = _ActivityDeduplicator()
@@ -329,8 +336,8 @@ def attach_routes(
                         **_lookup_options(session_config.db, session_scope),
                     )
                     page = 1
-                    page_size = 50
-                    newest: Optional[tuple[int, str]] = None
+                    page_size = _SESSION_PAGE_SIZE
+                    newest: Optional[Tuple[int, str]] = None
                     while True:
                         if session_config.is_async_db:
                             results = await session_config.db.get_sessions(**session_filter, limit=page_size, page=page)
@@ -596,6 +603,6 @@ def attach_routes(
             if typing_task is not None:
                 typing_task.cancel()
             if stream is not None:
-                await stream.close()
+                await stream.aclose()
 
     return router

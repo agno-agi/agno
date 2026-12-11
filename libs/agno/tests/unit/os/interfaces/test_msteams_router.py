@@ -39,7 +39,7 @@ from agno.team import Team
 from agno.utils import log
 from agno.workflow import Step, Workflow
 
-from .test_msteams_helpers import sent, teams_http
+from .test_msteams_helpers import sent, teams_credentials, teams_http
 from .test_msteams_helpers import streaming as streaming_http
 
 _TYPING = "agno.os.interfaces.msteams.router.typing_indicator_async"
@@ -801,6 +801,17 @@ def test_final_reply_retries_only_its_failed_part_and_sends_at_most_one_notice(m
         assert posts == [first, "Sorry, I couldn't deliver my reply. Please ask again."]
     else:
         assert posts == [_ERROR]
+
+
+@pytest.mark.parametrize("name", ["", 7, None])
+def test_alerts_look_up_the_session_scope_the_router_writes(tmp_path, name):
+    db = SqliteDb(db_file=str(tmp_path / "scope.db"))
+    entity = _entity(id=None, name=name, db=db)
+    _post(entity)
+    chat_scope = entity.arun.call_args.kwargs["session_id"]
+    with teams_credentials(), patch.object(db, "get_sessions", wraps=db.get_sessions) as lookup:
+        assert asyncio.run(MSTeams(agent=entity).asend_alert("u", "hello")) is False
+    assert chat_scope.startswith(lookup.call_args.kwargs["filter_expr"]["value"])
 
 
 def test_session_lookup_finds_an_older_reset_past_other_chats(tmp_path):
