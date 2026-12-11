@@ -402,7 +402,9 @@ async def test_task_acceptance_and_project_consistency(db):
         await call(m.update_task, task["id"], executor_id="stale")
     assert await call(db.update_task, task["id"], executor_id="stale") is None
     backlog = await call(m.transition_task, task_id=task["id"], target="backlog", reason="Rescope", accepted_by="alice")
-    assert all(backlog[k] is None for k in ["executor_id", "executor_type", "accepted_at", "accepted_by"])
+    # The acceptance is withdrawn. The Task keeps its executor, as the one it suggests.
+    assert backlog["accepted_at"] is None and backlog["accepted_by"] is None
+    assert (backlog["executor_type"], backlog["executor_id"]) == ("team", "writers")
     assert (await call(m.update_task, task["id"], brief="Changed"))["brief"] == "Changed"
 
 
@@ -658,7 +660,8 @@ async def test_stale_acceptance_cannot_overwrite_a_backlog_roundtrip(db, monkeyp
                 returned = pending.result(timeout=5)
         assert accepted["status"] == "ready" and returned["status"] == "backlog"
         saved = await call(m.get_task, task["id"])
-        assert saved["status"] == "backlog" and saved["executor_id"] is None
+        # The return to Backlog keeps the executor of the acceptance it withdrew, never the stale one
+        assert saved["status"] == "backlog" and saved["executor_id"] == "current"
         assert [entry["reason"] for entry in saved["transitions"]] == ["Current", "Rescope"]
         return
     # Capture the observed row at the SQL validation boundary. The later writer
@@ -735,7 +738,8 @@ async def test_stale_acceptance_cannot_overwrite_a_backlog_roundtrip(db, monkeyp
             is None
         )
     saved = await call(m.get_task, task["id"])
-    assert saved["status"] == "backlog" and saved["executor_id"] is None
+    # The return to Backlog keeps the executor of the acceptance it withdrew, never the stale one
+    assert saved["status"] == "backlog" and saved["executor_id"] == "current"
     assert [entry["reason"] for entry in saved["transitions"]] == ["Current", "Rescope"]
 
 

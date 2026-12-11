@@ -81,6 +81,10 @@ class SlackStream:
         return self._ts is not None or self._posted
 
     @property
+    def delivered(self) -> bool:
+        return self.ended or self._posted
+
+    @property
     def closed(self) -> bool:
         return self._closed
 

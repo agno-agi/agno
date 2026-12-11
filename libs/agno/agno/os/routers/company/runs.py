@@ -285,9 +285,9 @@ class _TaskStarter:
             raise HTTPException(409, "A Task's runs must stay in the database of its first run")
         return run_db
 
-    async def task_message(self, value: Dict[str, Any]) -> str:
+    async def task_message(self, value: Dict[str, Any], *, approved_pr_repo: Optional[str] = None) -> str:
         try:
-            return await _task_input(self.manager, value, accepted_execution=True)
+            return await _task_input(self.manager, value, accepted_execution=True, approved_pr_repo=approved_pr_repo)
         except LookupError as exc:
             raise HTTPException(404, str(exc))
         except ValueError as exc:

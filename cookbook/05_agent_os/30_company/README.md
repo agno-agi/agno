@@ -972,7 +972,7 @@ Accept is the rule, and four cases still wait for the person:
 | The executor is one the person may not run | Refused. Nothing is created. |
 | The executor runs in a sandbox, so it can push code | The Task is recorded in Backlog with that executor suggested. `accept_company_task` accepts it, after its confirmation. |
 | More than five Tasks added accepted in one run | The sixth and later are recorded in Backlog. `accept_company_task` accepts them, with one confirmation for all. |
-| The work sends, publishes, pushes or spends | Only the model can tell. Its instructions say to state what the work involves and ask before adding it. |
+| The work sends, publishes, pushes or spends | Super Agent explains the action and asks once. When a tool already asks for confirmation, that confirmation covers the action it shows. |
 
 The count of five is per Super Agent run and held in the serving process. A paused
 run that continues keeps its count. A new message is a new run.
@@ -1033,6 +1033,19 @@ person decides on the record they were shown.
 Nothing is accepted unless every listed Task is a proposal with the title shown.
 Each Task names the `updated_at` the person saw. A Task edited after that is not
 accepted: read it again and request a new confirmation.
+
+For one sandboxed coding Task, Super Agent can pass `start_and_open_pr_in="owner/repo"`
+to `accept_company_task`. Include the Task's `revision` from the proposal or
+`list_company_tasks`. This binds the approval to the brief, evidence and attached
+context even when two edits share the same timestamp. Slack shows the revision,
+repository and a **Start Task** button. The person who clicks it needs the
+permissions to accept the Task and `wiki:read` to start work. AgentOS records
+that person as the approver and starter, including for delegated approvals.
+The executor gets instructions to implement and test
+the change, push a branch, open or update a PR, and return its URL and checks.
+This applies only to that attempt. It does not authorize merging or deploying,
+override restrictions in the brief, or change the coding agent's permissions.
+For review, local-only work or acceptance without starting, leave the argument unset.
 
 A run that pauses and is never answered stays paused. It does not expire and it
 decides nothing. The person can answer it later, or send a new message, which starts

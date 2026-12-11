@@ -14,13 +14,14 @@ Two more tools turn a Routine's auto-accept on, with the same confirmation, or o
 """
 
 import json
+import re
 from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Tuple
 from weakref import ReferenceType, ref
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from agno.db.schemas.tasks import FAILED_RUN_TASK_STATUSES, TASK_STATUS_MEANING, task_needs_input
+from agno.db.schemas.tasks import FAILED_RUN_TASK_STATUSES, TASK_STATUS_MEANING, task_needs_input, task_revision
 from agno.os.manager.linked_work import link_task
 from agno.run.authorization import FINISHED_WORK_REPORT_REFUSAL, in_finished_work_report
 from agno.tools import Toolkit
@@ -45,6 +46,9 @@ class TaskToAccept(BaseModel):
     title: str = Field(description="The Task's title, as stored.")
     task_id: str = Field(description="The Task's ID.")
     updated_at: _OptionalInt = Field(description="The Task's updated_at as the person saw it; null when it has none.")
+    revision: _OptionalString = Field(
+        default=None, description="For a PR, copy the revision from the proposal or list_company_tasks."
+    )
 
 
 def _same_version(given: Any, record: Dict[str, Any]) -> bool:
@@ -363,7 +367,8 @@ class CompanyTaskTools(Toolkit):
             waits = None
             goal = _named(goal_id)
             component = starter.executor(executor)
-            if _is_sandboxed(component):
+            sandboxed = _is_sandboxed(component)
+            if sandboxed:
                 waits = f"{kind} {name} runs in a sandbox and can push code"
             elif not _take_acceptance(run_id):
                 waits = f"this run already added {ACCEPTED_TASKS_PER_RUN} accepted Tasks"
@@ -396,6 +401,13 @@ class CompanyTaskTools(Toolkit):
             link_task(_agno_run_context, task)
             named = f"'{task['title']}' (Task {task['id']})"
             if waits:
+                if start and sandboxed:
+                    return (
+                        f"Recorded {named} as a proposal, not accepted: {waits}. Call accept_company_task now "
+                        f"with this Task, updated_at null, revision {task_revision(task)}, executor {kind} {name}. For implementation, set "
+                        "start_and_open_pr_in to the target owner/repo. Its confirmation covers starting and "
+                        "delivering the PR. For review or local-only work leave it null, then use start_company_task."
+                    )
                 then = " Then start it with start_company_task." if start else ""
                 return (
                     f"Recorded {named} as a proposal, not accepted: {waits}, so the person confirms it. "
@@ -575,6 +587,7 @@ class CompanyTaskTools(Toolkit):
         task_id: str,
         attempt: Optional[int] = None,
         retry_of: Optional[int] = None,
+        approved_pr: Optional[Tuple[Dict[str, Any], str]] = None,
     ) -> Tuple[bool, str]:
         """Queue a Task's run and say whether the queue holds it, with the receipt or the refusal.
 
@@ -626,7 +639,19 @@ class CompanyTaskTools(Toolkit):
                 await authority.arequire("tasks", "write")
                 await authority.arequire("wiki", "read")
             caller = _StartCaller.for_authority(app, authority, user_id, _requested_from(run_context))
-            response = await starter.submit(task_id, caller, attempt, value, None)
+            message = None
+            if approved_pr is not None:
+                # Bind the approval to this acceptance, even if the Task was reassigned before we queued it.
+                accepted, repo = approved_pr
+                if (
+                    value["status"] != "ready"
+                    or value["transitions"] != accepted["transitions"]
+                    or value["updated_at"] != accepted["updated_at"]
+                    or task_revision(value) != task_revision(accepted)
+                ):
+                    return False, "Not started: the Task changed after approval."
+                message = await starter.task_message(value, approved_pr_repo=repo)
+            response = await starter.submit(task_id, caller, attempt, value, message)
         except PermissionError as exc:
             return False, f"Not started: {exc}"
         except HTTPException as exc:
@@ -1614,6 +1639,7 @@ class CompanyTaskTools(Toolkit):
         tasks: List[TaskToAccept],
         executor_type: _OptionalString,
         executor_id: _OptionalString,
+        start_and_open_pr_in: _OptionalString = None,
         _agno_run_context: Optional[Any] = None,
     ) -> str:
         """Accept Backlog Company Tasks with one executor. The run pauses for the person to confirm.
@@ -1623,6 +1649,10 @@ class CompanyTaskTools(Toolkit):
                 "updated_at": the Task's updated_at as the person saw it, null when it has none}.
             executor_type: agent, team or workflow.
             executor_id: ID of that component.
+            start_and_open_pr_in: For one sandboxed implementation Task the person wants done now,
+                include the Task revision from the proposal or list_company_tasks and
+                pass the target owner/repo to queue it and deliver a PR on confirmation. Null for
+                acceptance only, review, investigation or local-only changes.
         """
         return "Accepting a Task needs an asynchronous run. Accept it from AgentOS instead."
 
@@ -1631,6 +1661,7 @@ class CompanyTaskTools(Toolkit):
         tasks: List[TaskToAccept],
         executor_type: _OptionalString,
         executor_id: _OptionalString,
+        start_and_open_pr_in: _OptionalString = None,
         _agno_run_context: Optional[Any] = None,
     ) -> str:
         """Accept Backlog Company Tasks with one executor. They become Ready. The run pauses for the
@@ -1643,7 +1674,8 @@ class CompanyTaskTools(Toolkit):
         executor_type and executor_id. When neither names a worker, choose a coding agent that can edit
         the repository for work that changes its files. If none is available, leave the Task in Backlog
         and tell the person. For other work pass agent and miniagent. Tasks that take different
-        executors need one call each. Accepting does not start a Task; use start_company_task when asked.
+        executors need one call each. Only start_and_open_pr_in starts work on approval. Otherwise use
+        start_company_task when asked. Never ask for a separate yes before the confirmation.
 
         Args:
             tasks: The Tasks to accept, each as {"title": the stored title, "task_id": the id,
@@ -1651,10 +1683,15 @@ class CompanyTaskTools(Toolkit):
                 edited after that is not accepted: show it again first.
             executor_type: agent, team or workflow.
             executor_id: ID of that component.
+            start_and_open_pr_in: For one sandboxed implementation Task the person wants done now,
+                include the Task revision from the proposal or list_company_tasks and
+                pass the target owner/repo to queue it and deliver a PR on confirmation. Null for
+                acceptance only, review, investigation or local-only changes.
         """
         from dataclasses import replace
 
         from agno.company.routines import _manager_call
+        from agno.company.sandbox import _is_sandboxed
         from agno.os.routers.company.runs import _StartCaller, _TaskStarter
         from agno.registry._reserved import MINI_AGENT_ID
         from agno.run.authorization import authorization_scope
@@ -1669,6 +1706,24 @@ class CompanyTaskTools(Toolkit):
             if not tasks:
                 return "Not done: name at least one Task."
             named = [item if isinstance(item, TaskToAccept) else TaskToAccept.model_validate(item) for item in tasks]
+            if start_and_open_pr_in:
+                from agno.os.authz.run_context import restore_authorization
+                from agno.run.authorization import _confirmation
+
+                decision = _confirmation.get()
+                if decision is not None and decision["run_id"] == getattr(_agno_run_context, "run_id", None):
+                    if not any(
+                        args.get("start_and_open_pr_in") == start_and_open_pr_in
+                        and args.get("executor_type") == kind
+                        and args.get("executor_id") == name
+                        and [TaskToAccept.model_validate(task) for task in args.get("tasks", [])] == named
+                        for args in decision["approved"]
+                    ):
+                        return "Not done: this is not the PR the person approved."
+                    user_id = decision["user_id"]
+                    authority = restore_authorization(agent_os._company_app, decision["authority"])
+                    if _unsigned(agent_os, authority, user_id):
+                        return "Not done: a signed-in approver is required."
             if authority is not None:
                 await authority.arequire("tasks", "write")
             starter = _TaskStarter(agent_os)
@@ -1703,9 +1758,33 @@ class CompanyTaskTools(Toolkit):
                     f"pass agent {MINI_AGENT_ID}. Task suggestions: " + "; ".join(suggested) + "."
                 )
             # The transition route's decision: the person must be allowed to run the executor themselves.
-            caller = _StartCaller.for_authority(getattr(agent_os, "_company_app", None), authority, user_id)
-            await caller.require_accept(starter.endpoint({"executor_type": kind, "executor_id": name}))
+            app = getattr(agent_os, "_company_app", None)
+            caller = _StartCaller.for_authority(app, authority, user_id)
+            executor = {"executor_type": kind, "executor_id": name}
+            await caller.require_accept(starter.endpoint(executor))
+            repo = start_and_open_pr_in or None
+            if repo is not None:
+                if len(values) != 1 or kind != "agent" or not _is_sandboxed(starter.executor(executor)):
+                    return "Not done: starting a PR requires one Task and a sandboxed coding agent."
+                if named[0].revision != task_revision(values[0]):
+                    return "Not done: the Task revision is missing or changed. List the Task and show it again before approval."
+                if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}", repo) or repo.endswith(
+                    ("/.", "/..")
+                ):
+                    return "Not done: name the PR repository as owner/repo."
+                if authority is not None:
+                    await authority.arequire("wiki", "read")
+                if app is None:
+                    return "Not done: Company execution is not running here."
+                starter.worker(app)
             saved = replace(authority, enforce_tools=False) if authority is not None else None
+            guards: Dict[str, Any] = {}
+            if repo:
+                guards = {
+                    "expected_revision": named[0].revision,
+                    "expected_status": "backlog",
+                    "expected_transitions": values[0]["transitions"],
+                }
             lines, accepted = [], False
             for value in values:
                 title = value.get("title") or value["id"]
@@ -1716,13 +1795,14 @@ class CompanyTaskTools(Toolkit):
                             "transition_task",
                             task_id=value["id"],
                             target="ready",
-                            reason="Accepted in chat",
+                            reason=f"Accepted in chat to start and open a PR in {repo}" if repo else "Accepted in chat",
                             accepted_by=user_id,
                             executor_type=kind,
                             executor_id=name,
                             expected_updated_at=value["updated_at"],
-                            # The answer says the Task is not started, so the automation tick leaves it alone.
+                            # The automation tick must not race the confirmed start or pick up a failed submission.
                             start_on_request=True,
+                            **guards,
                         )
                 except HTTPException as exc:
                     lines.append(f"Not done: '{title}' (Task {value['id']}): {exc.detail}")
@@ -1735,6 +1815,17 @@ class CompanyTaskTools(Toolkit):
                         accepted = True
                         link_task(_agno_run_context, record)
                         lines.append(f"Accepted '{title}' (Task {value['id']}) for {kind} {name}.")
+                        if repo:
+                            _, receipt = await self._queue(
+                                agent_os,
+                                app,
+                                authority,
+                                user_id,
+                                _agno_run_context,
+                                record["id"],
+                                approved_pr=(record, repo),
+                            )
+                            return f"{lines[0]} {receipt}"
             return " ".join(lines) + (" Accepted Tasks are Ready and not started." if accepted else "")
 
         return await self._decide(call)

@@ -55,6 +55,26 @@ def transition(client, path, target):
     return client.post(path + "/transitions", json=body)
 
 
+def test_task_revision_is_checked_before_the_transition_commits(client):
+    from agno.company.execution import _call
+    from agno.db.schemas.tasks import task_revision
+
+    task = create(client)
+    db = client.app.state.task_test_db
+    changed = asyncio.run(_call(db, "update_task", task["id"], brief="Another change"))
+    options = dict(executor_type="agent", executor_id="writer", expected_updated_at=changed["updated_at"])
+
+    def accept(revision):
+        return asyncio.run(
+            _call(db, "transition_task", task["id"], "ready", "Approved", expected_revision=revision, **options)
+        )
+
+    with pytest.raises(ValueError, match="changed"):
+        accept(task_revision(task))
+    assert asyncio.run(_call(db, "get_task", task["id"])) == changed
+    assert accept(task_revision(changed))["status"] == "ready"
+
+
 def test_cancelled_project_allows_task_cancellation_but_not_restart_over_http(client):
     goal_id = client.post("/company/goals", json={"name": "Rejected plan"}).json()["id"]
     project = client.post("/company/projects", json={"goal_id": goal_id, "name": "Draft"}).json()

@@ -11,6 +11,7 @@ model's provider has to accept two user messages in a row, or merge them in its 
 """
 
 import asyncio
+import hashlib
 import json
 import os
 import time
@@ -228,6 +229,9 @@ def link_run(run_context: Any, run: Dict[str, Any], status: str = "PENDING") -> 
         "receipt_in": getattr(run_context, "run_id", None),
         "process": _PROCESS,
     }
+    thread_ts = (getattr(run_context, "metadata", None) or {}).get("slack_thread_ts")
+    if thread_ts:
+        entry["slack_thread_ts"] = thread_ts
     state[LINKED_WORK_KEY] = [*_entries(run_context), entry][-_KEPT:]
 
 
@@ -496,6 +500,47 @@ def _read_pauses(queue: Any, job_ids: List[str]) -> Dict[str, Optional[bool]]:
     return dict.fromkeys(job_ids)
 
 
+def _checked_slack_results(run: Any, thread_ts: str) -> List[str]:
+    """Terminal results explicitly read by this turn, excluding changes merely offered to the model."""
+    return [
+        entry["id"]
+        for entry in _entries(run)
+        if entry.get("kind") == "run"
+        and entry.get("slack_thread_ts") == thread_ts
+        and entry.get("receipt_in") == run.run_id
+        and entry.get("shown") in ("COMPLETED", "ERROR", "CANCELLED")
+        and (entry["shown"] != "COMPLETED" or entry.get("result_read_in") == run.run_id)
+    ]
+
+
+class _SlackReceipts:
+    """Keep delivery acknowledgements separate from session state, which a running turn can overwrite."""
+
+    def __init__(self, db: Any, session_id: str, thread_ts: str):
+        from agno.fs import FileSystem
+
+        self.files = FileSystem(db, namespace="slack-background-results", user_scoped=False)
+        self.path = hashlib.sha256(json.dumps([session_id, thread_ts]).encode()).hexdigest()
+
+    async def aread(self) -> List[str]:
+        try:
+            return json.loads(await self.files.aread(self.path) or "[]")
+        except Exception as exc:
+            log_warning(f"Could not check Slack delivery receipts: {exc}")
+            return []
+
+    async def arecord(self, run_id: str) -> None:
+        # A concurrent post may win this write. The sweep retries from the marker already in Slack.
+        current = await self.files.aread_with_meta(self.path)
+        ids = json.loads(current.content) if current else []
+        if run_id not in ids:
+            await self.files.awrite(
+                self.path,
+                json.dumps([*ids, run_id][-_KEPT:]),
+                expected_version=current.metadata.version if current else 0,
+            )
+
+
 class LinkedWork:
     """Supply the current state of the conversation's Tasks and background runs under the caller's
     read permissions.
@@ -511,6 +556,7 @@ class LinkedWork:
         queue_worker: Optional[Callable[[], Any]] = None,
         delivers: Optional[Callable[[], bool]] = None,
         run_db: Optional[Callable[[Any], Any]] = None,
+        receipt_db: Any = None,
     ):
         self.db = db
         self.user_isolation = user_isolation
@@ -519,6 +565,23 @@ class LinkedWork:
         # marked: the list is only kept by the tools, ready for a model that is sent it.
         self.delivers = delivers
         self.run_db = run_db
+        self.receipt_db = receipt_db
+
+    def _receipts(self, run_context: Any, read: List[Tuple[Dict[str, Any], Any]]) -> Optional[_SlackReceipts]:
+        thread = (getattr(run_context, "metadata", None) or {}).get("slack_thread_ts")
+        if (
+            thread
+            and self.receipt_db is not None
+            and any(
+                entry.get("kind") == "run"
+                and entry.get("slack_thread_ts") == thread
+                and isinstance(row, dict)
+                and run_state(entry, row) in _RUN_ENDED
+                for entry, row in read
+            )
+        ):
+            return _SlackReceipts(self.receipt_db, run_context.session_id, thread)
+        return None
 
     @staticmethod
     def _head(run_context: Any) -> List[Dict[str, Any]]:
@@ -565,12 +628,23 @@ class LinkedWork:
             if getattr(run, "run_id", None) == run_id:
                 status = getattr(run, "status", None)
                 completed = str(getattr(status, "value", status)).upper() == "COMPLETED"
+                if completed and (getattr(run, "metadata", None) or {}).get("slack_message_ts"):
+                    from agno.os.interfaces.slack.followups import skipped_reply
+
+                    # A silent Slack turn saw the change, but the person is still waiting for it.
+                    if skipped_reply(run):
+                        return False
                 # The continuation includes its confirmed tool result in the messages used to reply.
                 return completed and (tool_receipt or not getattr(run, "requirements", None))
         return False
 
     def _block(
-        self, run_context: Any, read: List[Tuple[Dict[str, Any], Any]], session: Any, pauses: Dict[str, Optional[bool]]
+        self,
+        run_context: Any,
+        read: List[Tuple[Dict[str, Any], Any]],
+        session: Any,
+        pauses: Dict[str, Optional[bool]],
+        delivered: List[str],
     ) -> Optional[str]:
         """Write the block and update the list: what was shown, what changed in this run, what leaves.
 
@@ -598,6 +672,16 @@ class LinkedWork:
             if is_run:
                 status = run_state(entry, value)
                 phase = _run_phase(status)
+                # Suppress a fallback announcement only after Slack acknowledged this result.
+                thread_ts = entry.get("slack_thread_ts")
+                if (
+                    entry["id"] in delivered
+                    and thread_ts
+                    and thread_ts == (getattr(run_context, "metadata", None) or {}).get("slack_thread_ts")
+                    and status in ("COMPLETED", "ERROR", "CANCELLED")
+                ):
+                    entry["ended"] = True
+                    continue
             else:
                 paused = pauses.get(value.get("job_id"), False)
                 if (
@@ -688,7 +772,14 @@ class LinkedWork:
             found = [value for entry, value in read if entry.get("kind") == "task" and isinstance(value, dict)]
             queue = self.queue_worker() if self.queue_worker else None
             pauses = _read_pauses(queue, _active_jobs(found)) if queue is not None else {}
-            return self._block(run_context, read, session, pauses)
+            delivered: List[str] = []
+            try:
+                receipts = self._receipts(run_context, read)
+                if receipts:
+                    delivered = json.loads(receipts.files.read(receipts.path) or "[]")
+            except Exception as exc:
+                log_warning(f"Could not check Slack delivery receipts: {exc}")
+            return self._block(run_context, read, session, pauses, delivered)
         except (PermissionError, NotImplementedError):
             return None
         except Exception as exc:
@@ -732,7 +823,14 @@ class LinkedWork:
             found = [value for entry, value in read if entry.get("kind") == "task" and isinstance(value, dict)]
             queue = self.queue_worker() if self.queue_worker else None
             pauses = await _aread_pauses(queue, _active_jobs(found)) if queue is not None else {}
-            return self._block(run_context, read, session, pauses)
+            delivered: List[str] = []
+            try:
+                receipts = self._receipts(run_context, read)
+                if receipts:
+                    delivered = await receipts.aread()
+            except Exception as exc:
+                log_warning(f"Could not check Slack delivery receipts: {exc}")
+            return self._block(run_context, read, session, pauses, delivered)
         except (PermissionError, NotImplementedError):
             return None
         except Exception as exc:

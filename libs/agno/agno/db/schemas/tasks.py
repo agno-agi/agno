@@ -1,5 +1,7 @@
 """Validation and explicit lifecycle rules for Company tasks."""
 
+import hashlib
+import json
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -362,6 +364,15 @@ def task_needs_input(task: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "waiting_since": task_waiting_since(task),
         "action": {**NEEDS_INPUT_ACTION, "effect": effect},
     }
+
+
+def task_revision(task: Dict[str, Any]) -> str:
+    """Identify the proposed work independently of second-resolution timestamps and lifecycle changes."""
+    fields = ("id", "goal_id", "project_id", "title", "brief")
+    # A Task with no attachments is stored with null context and returned by the API with [].
+    values = [task.get(key) for key in fields] + [task.get("context") or [], task.get("evidence") or []]
+    scope = json.dumps(values, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(scope.encode()).hexdigest()[:24]
 
 
 def public_task(task: Dict[str, Any]) -> Dict[str, Any]:
