@@ -3,7 +3,7 @@
 import asyncio
 from typing import Any, Dict, Optional, Set
 
-from agno.run.cancellation_management.base import BaseRunCancellationManager
+from agno.run.cancellation_management.base import BaseRunCancellationManager, RunOwner
 from agno.run.cancellation_management.in_memory_cancellation_manager import InMemoryRunCancellationManager
 from agno.utils.log import logger
 
@@ -56,14 +56,28 @@ def cancellation_manager_explicitly_set() -> bool:
     return _cancellation_manager_explicitly_set
 
 
-def register_run(run_id: str) -> None:
-    """Register a new run for cancellation tracking."""
+def register_run(run_id: str, owner: Optional[RunOwner] = None) -> None:
+    """Register a new run for cancellation tracking. ``owner`` is kept for as long as the run executes."""
     _cancellation_manager.register_run(run_id)
+    if owner is not None:
+        _cancellation_manager.set_run_owner(run_id, owner)
 
 
-async def aregister_run(run_id: str) -> None:
+async def aregister_run(run_id: str, owner: Optional[RunOwner] = None) -> None:
     """Register a new run for cancellation tracking (async version)."""
     await _cancellation_manager.aregister_run(run_id)
+    if owner is not None:
+        await _cancellation_manager.aset_run_owner(run_id, owner)
+
+
+def get_run_owner(run_id: str) -> Optional[RunOwner]:
+    """Who a run that is executing belongs to, or None when it is not known."""
+    return _cancellation_manager.get_run_owner(run_id)
+
+
+async def aget_run_owner(run_id: str) -> Optional[RunOwner]:
+    """Who a run that is executing belongs to (async version)."""
+    return await _cancellation_manager.aget_run_owner(run_id)
 
 
 def cancel_run(run_id: str) -> bool:

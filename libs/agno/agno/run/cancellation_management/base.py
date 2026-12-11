@@ -1,5 +1,16 @@
 from abc import ABC, abstractmethod
-from typing import Dict, Set
+from dataclasses import dataclass
+from typing import Dict, Optional, Set
+
+
+@dataclass(frozen=True)
+class RunOwner:
+    """Who a run belongs to while it executes: its agent or team, its session and its user."""
+
+    component_type: str
+    component_id: Optional[str] = None
+    session_id: Optional[str] = None
+    user_id: Optional[str] = None
 
 
 class BaseRunCancellationManager(ABC):
@@ -97,6 +108,24 @@ class BaseRunCancellationManager(ABC):
     async def ais_executing(self, run_id: str) -> bool:
         """Whether the run is registered and nobody asked to cancel it (async version)."""
         return (await self.aget_active_runs()).get(run_id) is False
+
+    # Who an executing run belongs to. Default no-ops so existing custom managers stay
+    # instantiable; a run whose owner is not kept is known by its stored row only.
+    def set_run_owner(self, run_id: str, owner: RunOwner) -> None:
+        """Keep who a registered run belongs to, until the run is cleaned up."""
+        pass
+
+    async def aset_run_owner(self, run_id: str, owner: RunOwner) -> None:
+        """Keep who a registered run belongs to (async version)."""
+        pass
+
+    def get_run_owner(self, run_id: str) -> Optional[RunOwner]:
+        """Who a registered run belongs to, or None when it is not known."""
+        return None
+
+    async def aget_run_owner(self, run_id: str) -> Optional[RunOwner]:
+        """Who a registered run belongs to (async version)."""
+        return None
 
     # Member-run tracking (team cancel-cascade). Default no-ops so existing custom
     # managers stay instantiable; override these to support team cancel-cascade.

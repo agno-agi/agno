@@ -434,3 +434,60 @@ def test_the_module_asks_the_installed_manager_whether_a_run_is_executing():
     finally:
         cleanup_run("r-module")
     assert is_run_executing("r-module") is False
+
+
+# -- Who an executing run belongs to ------------------------------------------
+
+
+@pytest.mark.parametrize("cancellation", _cancellation_managers(), ids=lambda m: type(m).__name__)
+@pytest.mark.asyncio
+async def test_a_run_keeps_its_owner_from_its_registration_to_its_cleanup(cancellation: Any):
+    from agno.run.cancellation_management.base import RunOwner
+
+    owner = RunOwner("agent", "agent-1", "session-1", "user-1")
+
+    async def _owner(run_id: str) -> Any:
+        # The sync and the async query agree.
+        assert cancellation.get_run_owner(run_id) == await cancellation.aget_run_owner(run_id)
+        return cancellation.get_run_owner(run_id)
+
+    assert await _owner("r1") is None
+
+    cancellation.register_run("r1")
+    cancellation.set_run_owner("r1", owner)
+    await cancellation.aregister_run("r2")
+    await cancellation.aset_run_owner("r2", RunOwner("team", "team-1"))
+    assert await _owner("r1") == owner
+    assert await _owner("r2") == RunOwner("team", "team-1", None, None)
+
+    # The owner is not a run of its own.
+    assert set(cancellation.get_active_runs()) == {"r1", "r2"}
+    assert set(await cancellation.aget_active_runs()) == {"r1", "r2"}
+
+    cancellation.cleanup_run("r1")
+    await cancellation.acleanup_run("r2")
+    assert await _owner("r1") is None
+    assert await _owner("r2") is None
+
+
+def test_a_manager_that_keeps_no_owner_knows_none():
+    from agno.run.cancellation_management.base import BaseRunCancellationManager, RunOwner
+
+    assert BaseRunCancellationManager.get_run_owner(object(), "r1") is None  # type: ignore[arg-type]
+    BaseRunCancellationManager.set_run_owner(object(), "r1", RunOwner("agent", "agent-1"))  # type: ignore[arg-type]
+
+
+def test_the_module_keeps_the_owner_a_run_registers_with():
+    from agno.run.cancel import cleanup_run, get_run_owner, register_run
+    from agno.run.cancellation_management.base import RunOwner
+
+    owner = RunOwner("agent", "agent-1", "session-1", "user-1")
+    register_run("r-owned", owner)
+    register_run("r-plain")
+    try:
+        assert get_run_owner("r-owned") == owner
+        assert get_run_owner("r-plain") is None
+    finally:
+        cleanup_run("r-owned")
+        cleanup_run("r-plain")
+    assert get_run_owner("r-owned") is None

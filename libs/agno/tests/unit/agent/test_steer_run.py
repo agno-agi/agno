@@ -462,10 +462,90 @@ async def test_a_steer_waits_while_the_run_is_paused_for_approval(manager):
         requirement.confirm()
     done = await scene.component.acontinue_run(run_id=RUN_ID, session_id=SESSION_ID, requirements=requirements)
 
-    # The continued run takes it in at its next tool batch.
+    # The continue takes it in once the approved tool has run.
     assert done.status == RunStatus.completed
     assert [m.id for m in done.messages].count(steer.id) == 1
     assert manager.get_pending_steers(RUN_ID) == []
+
+
+async def _continue_in(scene: _Scene, mode: str, requirements: Any) -> List[Any]:
+    """Continue the paused run in one execution mode. Returns the events of a streaming one."""
+    kwargs: Dict[str, Any] = dict(run_id=RUN_ID, session_id=SESSION_ID, requirements=requirements)
+    if mode == "run":
+        scene.component.continue_run(**kwargs)
+    elif mode == "arun":
+        await scene.component.acontinue_run(**kwargs)
+    elif mode == "stream":
+        return list(scene.component.continue_run(stream=True, stream_events=True, **kwargs))
+    else:
+        return [e async for e in scene.component.acontinue_run(stream=True, stream_events=True, **kwargs)]
+    return []
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.parametrize("checkpoint", [None, "tool-batch"])
+@pytest.mark.parametrize("mode", ["run", "arun", "stream", "astream"])
+@pytest.mark.asyncio
+async def test_a_continue_takes_in_the_steer_sent_while_the_run_was_paused(
+    component_type: str, checkpoint: Optional[str], mode: str, manager
+):
+    # The continued run makes no further tool call: the tool it resolves is the only batch left.
+    scene = _Scene(component_type, checkpoint=checkpoint, plan=[[("send_email", {})]])
+    paused = await scene.component.arun("go", run_id=RUN_ID, session_id=SESSION_ID)
+    assert paused.status == RunStatus.paused
+    steer = await Agent.asteer_run(RUN_ID, STEER)
+    requirements = paused.active_requirements
+    for requirement in requirements:
+        requirement.confirm()
+
+    events = await _continue_in(scene, mode, requirements)
+
+    # The model call of the continue sees the steer, right after the result of the resolved tool.
+    assert scene.model.calls[-1][-2:] == [("tool", "email sent"), ("user", STEER)]
+    stored = scene.stored()
+    assert stored.status == RunStatus.completed
+    assert [m.id for m in stored.messages].count(steer.id) == 1
+    assert manager.get_pending_steers(RUN_ID) == []
+    if events:
+        names = [e.event for e in events]
+        steered = "TeamRunSteered" if component_type == "team" else "RunSteered"
+        requested = "TeamModelRequestStarted" if component_type == "team" else "ModelRequestStarted"
+        assert names.count(steered) == 1
+        assert events[names.index(steered)].steer_id == steer.id
+        assert names.index(steered) < names.index(requested)
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.asyncio
+async def test_a_continue_leaves_the_steer_pending_while_a_tool_still_waits(component_type: str, mode: str, manager):
+    from agno.agent import _run as agent_run
+    from agno.models.message import Message
+    from agno.models.response import ToolExecution
+    from agno.run.messages import RunMessages
+    from agno.team import _run as team_run
+
+    # A tool resumed by the continue asked again: its call has no result yet.
+    scene = _Scene(component_type, plan=[[("send_email", {})]])
+    paused = await scene.component.arun("go", run_id=RUN_ID, session_id=SESSION_ID)
+    paused.tools = [ToolExecution(tool_call_id="call_1", tool_name="send_email", requires_user_input=True)]
+    steer = await Agent.asteer_run(RUN_ID, STEER)
+    asked = {"id": "call_1", "type": "function", "function": {"name": "send_email", "arguments": "{}"}}
+    waiting = [Message(role="user", content="go"), Message(role="assistant", tool_calls=[asked])]
+    run_messages = RunMessages(messages=list(waiting))
+    session = scene.component.get_session(session_id=SESSION_ID)
+    module = team_run if component_type == "team" else agent_run
+    name = "checkpoint_resolved_team_tools" if component_type == "team" else "checkpoint_resolved_tools"
+    steered: List[RunSteer] = []
+
+    if mode == "sync":
+        getattr(module, name)(scene.component, paused, session, run_messages, 1, None, steered)
+    else:
+        await getattr(module, f"a{name}")(scene.component, paused, session, run_messages, 1, None, steered)
+
+    assert [m.role for m in run_messages.messages] == ["user", "assistant"]
+    assert steered == []
+    assert [s.id for s in manager.get_pending_steers(RUN_ID)] == [steer.id]
 
 
 @pytest.mark.asyncio
