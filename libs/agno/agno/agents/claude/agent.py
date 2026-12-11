@@ -119,6 +119,8 @@ _PERMANENT_ASSISTANT_ERRORS = {"authentication_failed", "billing_error", "invali
 # hours; its own maximum is ten minutes. A run in a sandbox is still bounded by the sandbox's
 # execution_timeout, which covers the whole turn.
 _FOREGROUND_ENV = {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1", "BASH_MAX_TIMEOUT_MS": "7200000"}
+# Turns off Claude Code's auto-memory: the notes it keeps per working directory under ~/.claude/projects.
+_AUTO_MEMORY_ENV = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
 
 
 class ClaudeResultError(RuntimeError):
@@ -209,7 +211,8 @@ class ClaudeAgent(BaseExternalAgent):
         mcp_servers: MCP server configurations for custom tools.
         output_schema: Pydantic model or JSON Schema for the final answer. The run content is the
             parsed model (a dict for a JSON Schema); the streamed text is Claude's reply around it.
-        setting_sources: Filesystem settings to load; [] disables user/project/local settings.
+        setting_sources: Filesystem settings to load; [] disables user/project/local settings and
+            Claude Code's auto-memory for the working directory.
         strict_mcp_config: Use only explicitly configured MCP servers when True.
         skills: Available skill names, or "all". Include "Skill" when explicitly selecting tools.
         plugins: Native SDK plugin configurations.
@@ -553,6 +556,12 @@ class ClaudeAgent(BaseExternalAgent):
                 env[name] = value
             elif preset != value:
                 log_debug(f"ClaudeAgent keeps {name}={preset}; its own setting would be {value}")
+        # setting_sources=[] asks for an agent that loads nothing from the host. Claude Code's
+        # auto-memory is not a setting source, so it would still load the notes kept for this cwd.
+        sources = opts.get("setting_sources")
+        if sources is not None and len(sources) == 0:
+            if not (env.get(_AUTO_MEMORY_ENV) or os.environ.get(_AUTO_MEMORY_ENV)):
+                env[_AUTO_MEMORY_ENV] = "1"
         opts["env"] = env
         partial = opts.get("include_partial_messages", False)
         if (partial and not streaming) or ("include_partial_messages" in self.options_kwargs and partial != streaming):
