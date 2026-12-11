@@ -396,8 +396,15 @@ def test_the_same_card_posted_by_super_agent_itself_is_not_listed_or_read(slack,
         read_source(source(), "run-1", links=[link(own["ts"])], slack=ACCESS)
 
 
+@pytest.mark.parametrize("typed", ["", "retry", "retry\nretry"])
+def test_repeated_lines_in_a_rich_text_block_are_preserved(typed):
+    section = {"type": "rich_text_preformatted", "elements": [{"type": "text", "text": "retry\nretry"}]}
+    block = {"type": "rich_text", "elements": [section]}
+    assert slack_source.slack_message_text({"text": typed, "blocks": [block]}) == "retry\nretry"
+
+
 def test_what_a_message_shows_is_read_once(slack):
-    text = slack_source._text
+    text = slack_source.slack_message_text
     # A message a person typed carries its text again as a rich text block.
     typed = [{"type": "rich_text_section", "elements": [{"type": "text", "text": "export is broken"}]}]
     assert (
@@ -436,6 +443,37 @@ def test_what_a_message_shows_is_read_once(slack):
     context = {"type": "context", "elements": [{"type": "mrkdwn", "text": "main, 2 minutes ago"}]}
     assert text({"text": "", "blocks": [context], "attachments": [attachment, {"fallback": "Run 42 failed"}]}) == (
         "main, 2 minutes ago\nRun 42: https://ci.example.com/42\nRun 42 failed"
+    )
+
+
+@pytest.mark.parametrize(
+    ("element", "markup"),
+    [
+        ({"type": "emoji", "name": "wave", "skin_tone": 3}, ":wave::skin-tone-3:"),
+        ({"type": "emoji", "name": "wave::skin-tone-3", "skin_tone": 3}, ":wave::skin-tone-3:"),
+        (
+            {"type": "date", "timestamp": 1700000000, "format": "{date_short}", "fallback": "Nov 14"},
+            "<!date^1700000000^{date_short}|Nov 14>",
+        ),
+        (
+            {"type": "date", "timestamp": 1700000000, "format": "{date_short}", "url": "https://example.com/event"},
+            "<!date^1700000000^{date_short}^https://example.com/event|Nov 14>",
+        ),
+    ],
+)
+def test_typed_emoji_and_dates_are_read_once(element, markup):
+    section = {
+        "type": "rich_text_section",
+        "elements": [
+            {"type": "text", "text": "Before "},
+            element,
+            {"type": "text", "text": " after"},
+        ],
+    }
+    typed = f"Before {markup} after"
+    assert (
+        slack_source.slack_message_text({"text": typed, "blocks": [{"type": "rich_text", "elements": [section]}]})
+        == typed
     )
 
 

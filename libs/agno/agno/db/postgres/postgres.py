@@ -9596,7 +9596,7 @@ class PostgresDb(BaseDb):
             log_error(f"Job queue store: requeue failed for job {job_id}: {e}")
             return False
 
-    def continue_job(self, job_id: str, continue_payload: Dict[str, Any]) -> Dict[str, Any]:
+    def continue_job(self, job_id: str, continue_payload: Dict[str, Any], from_failed: bool = False) -> Dict[str, Any]:
         """Continuation CAS: flip the EXISTING paused ticket back to queued,
         mirroring requeue_job's transition (row-locked read + conditional
         update in one transaction). No new rows, ever - id == run_id is
@@ -9604,6 +9604,10 @@ class PostgresDb(BaseDb):
         is REPLACED WHOLESALE with this continue's inputs (never accumulated
         across pause cycles). Budget grant: max_attempts = attempt + 1 -
         exactly one more execution, regardless of the configured retry budget.
+
+        With from_failed, a failed ticket is flipped the same way: the continue
+        of a run whose worker was lost. Like a requeue, it rejoins its session
+        behind every live turn.
 
         Returns {"outcome": "queued" | "attach" | "conflict", "job": row}:
         queued = CAS won; attach = ticket already queued/running (double-click
@@ -9617,18 +9621,28 @@ class PostgresDb(BaseDb):
         table = self._get_table(table_type="jobs")
         if table is None:
             raise RuntimeError("Job queue table not found")
+        from agno.job_queue.session import is_serialized, with_session_seq
+
         now = _db_epoch()
         with self.Session() as sess, sess.begin():
+            if from_failed:
+                # Same isolation as requeue_job, which sequences a ticket the same way.
+                sess.connection(execution_options={"isolation_level": "READ COMMITTED"})
             row = sess.execute(select(table).where(table.c.id == job_id).with_for_update()).fetchone()
             if row is None:
                 return {"outcome": "conflict", "job": None}
             job = dict(row._mapping)
-            if job["status"] in ("completed", "failed", "cancelled"):
+            flips_failed = from_failed and job["status"] == "failed"
+            if job["status"] in ("completed", "failed", "cancelled") and not flips_failed:
                 return {"outcome": "conflict", "job": job}
             if job["status"] in ("queued", "running"):
                 return {"outcome": "attach", "job": job}
             payload = dict(job.get("payload") or {})
-            payload["continue"] = dict(continue_payload)
+            if flips_failed and is_serialized(job):
+                payload = dict(with_session_seq(job, self._q_next_session_seq(sess, table, job))["payload"])
+            payload["continue"] = (
+                {**continue_payload, "leg_attempt": job["attempt"] + 1} if flips_failed else dict(continue_payload)
+            )
             values: Dict[str, Any] = {
                 "status": "queued",
                 "payload": payload,
@@ -10724,8 +10738,9 @@ class PostgresDb(BaseDb):
         with self.Session() as sess:
             return goal_counts(sess, goals, projects, tasks, sources, goal_ids)
 
-    def delete_goal(self, goal_id: str, user_id: Optional[str] = None) -> bool:
+    def delete_goal(self, goal_id: str, user_id: Optional[str] = None, *, schedule_db: Any = None) -> bool:
         from agno.db.sql.company import archive_goal
+        from agno.db.sql.goal_routines import archive_external_goal_schedules, shares_goal_transaction
 
         table = self._get_table(table_type="goals")
         if table is None:
@@ -10733,8 +10748,15 @@ class PostgresDb(BaseDb):
         goals = table
         projects = self._get_table(table_type="projects", create_table_if_not_found=True)
         tasks = self._get_table(table_type="tasks", create_table_if_not_found=True)
+        scheduler = self if schedule_db is None else schedule_db
+        local = shares_goal_transaction(self, scheduler)
         with self.Session() as sess, sess.begin():
-            return archive_goal(sess, goals, projects, tasks, goal_id, user_id)
+            archived = archive_goal(sess, goals, projects, tasks, goal_id, user_id, scheduler if local else None)
+            if archived and not local:
+                from agno.agents.base import run_coroutine_sync
+
+                run_coroutine_sync(archive_external_goal_schedules(scheduler, goal_id))
+            return archived
 
     def restore_goal(self, goal_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         from agno.db.sql.company import restore_goal

@@ -14,7 +14,7 @@ from tests.unit.os.test_company_declared_routine_auth import authorized_system, 
 
 
 @pytest.fixture
-async def intake(tmp_path):
+async def intake(tmp_path, request):
     system = authorized_system(tmp_path)
     await system.authz._aprovision_service_accounts(system.db)
     system.os.company.goals = [
@@ -26,7 +26,14 @@ async def intake(tmp_path):
                 Source(id="bugs", type="slack", reference="#bugs"),
                 Source(id="feedback", type="slack", reference="#feedback"),
             ],
-            routines=[Routine(name="intake", template="intake", auto_accept=False, service_account=routine_worker)],
+            routines=[
+                Routine(
+                    name="intake",
+                    auto_accept=False,
+                    service_account=routine_worker,
+                    **getattr(request, "param", {"template": "intake"}),
+                )
+            ],
         )
     ]
     assert await _start_company(system.os)
@@ -83,6 +90,12 @@ def run_output(system, run):
     return next(row["output"] for row in response.json()["data"] if row["output"]["content"] == run.content)
 
 
+@pytest.mark.parametrize(
+    "intake",
+    [{"template": "intake"}, {"skills": ["scan-sources", "propose-task"]}],
+    indirect=True,
+    ids=["template", "skills"],
+)
 @pytest.mark.parametrize("indexed", [False, True], ids=["unrelated-later-read", "corrected-id"])
 async def test_render_typo_followed_by_saved_task(intake, github, monkeypatch, indexed):  # noqa: F811
     calls = []
@@ -116,9 +129,12 @@ async def test_render_typo_followed_by_saved_task(intake, github, monkeypatch, i
     run = await scan(intake, steps, "complete" if indexed else "partial")
     (task,) = intake.db.get_tasks(goal_id="triage")[0]
     assert task["evidence"][0]["link"].endswith("/issues/12039" if indexed else "/issues/7")
-    assert f"/company/projects/{task['project_id']}?task={task['id']}" in run.content
-    assert "1 Task proposed from GitHub." in run.content
-    assert ("Source not found" in run.content and "issues/12039" in run.content) == (not indexed)
+    if run.metadata.get("template") == "intake":
+        assert f"/company/projects/{task['project_id']}?task={task['id']}" in run.content
+        assert "1 Task proposed from GitHub." in run.content
+        assert ("Source not found" in run.content and "issues/12039" in run.content) == (not indexed)
+    else:
+        assert run.content == "Review complete"
     output = run_output(intake, run)
     assert output["tasks"] == [
         {
@@ -249,6 +265,31 @@ async def test_explicit_relist_and_corrected_document(intake, github):  # noqa: 
     run = await scan(intake, steps, "partial")
     assert "Source not found" not in run.content
     assert "1 Task proposed from GitHub. Slack skipped" in run.content
+
+
+@pytest.mark.parametrize("answer", ["Three regressions need attention.", {"regressions": 3}])
+def test_summary_scan_keeps_the_executor_answer_and_reports_coverage(answer):
+    from agno.scheduler.executor import terminal_run_result
+
+    data = {
+        "status": "COMPLETED",
+        "metadata": {"goal_id": "g", "template": "summary", "skills": ["scan-sources"]},
+        "content": answer,
+        "tools": [
+            {
+                "tool_name": "list_goal_sources",
+                "tool_args": {"goal_id": "g"},
+                "result": {"data": [{"id": "repo", "readable": True}], "meta": {"total_count": 1}},
+            },
+            {"tool_name": "read_goal_source", "tool_args": {"source_id": "repo"}, "result": {"data": []}},
+        ],
+    }
+    result = terminal_run_result(data, company_routine=True)
+    assert result["status"] == "success"
+    assert result["output"]["content"] == answer
+    assert result["output"]["outcome"] == "complete"
+    assert result["output"]["sources"][0]["read"] is True
+    assert result["output"]["tasks"] == []
 
 
 def test_polling_mixed_version_read_errors():
@@ -745,20 +786,20 @@ async def test_goal_counts_its_routines_and_sources(intake):
     assert _with_routine_count(archived, {})["routines"] == 0
 
 
-async def test_routine_archived_under_an_archived_goal_leaves_the_count_on_restore(intake):
+async def test_deleted_goal_restores_with_its_intake_routine(intake):
     admin = intake.caller("admin", "role")
     routine_id = intake.db.get_schedule_by_name("triage.intake")["id"]
     assert intake.client.delete("/company/goals/triage", headers=admin).status_code == 204
-    assert intake.client.post(f"/company/routines/{routine_id}/archive", headers=admin).status_code == 200
-    restored = intake.client.post("/company/goals/triage/restore", headers=admin)
-    assert restored.status_code == 200, restored.text
-    assert restored.json()["counts"]["routines"] == 0
+    # The Goal archived the Routine, so it cannot be archived again or restored on its own.
+    assert intake.client.post(f"/company/routines/{routine_id}/archive", headers=admin).status_code == 404
+    assert intake.client.post(f"/company/routines/{routine_id}/restore", headers=admin).status_code == 404
     listed = intake.client.get("/company/routines", params={"goal_id": "triage"}, headers=admin)
     assert listed.json()["data"] == []
-    # Restoring the Routine links it again.
-    assert intake.client.post(f"/company/routines/{routine_id}/restore", headers=admin).status_code == 200
-    counts = intake.client.get("/company/goals/triage", headers=admin).json()["counts"]
-    assert counts["routines"] == 1
+    restored = intake.client.post("/company/goals/triage/restore", headers=admin)
+    assert restored.status_code == 200, restored.text
+    assert restored.json()["counts"]["routines"] == 1
+    listed = intake.client.get("/company/routines", params={"goal_id": "triage"}, headers=admin)
+    assert [row["id"] for row in listed.json()["data"]] == [routine_id]
 
 
 def test_report_names_refused_reads_and_lists_each_skipped_path_once():

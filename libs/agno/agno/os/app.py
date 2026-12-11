@@ -2490,6 +2490,7 @@ class AgentOS:
                 return JSONResponse(
                     status_code=exc.status_code,
                     content=_error_body(str(exc.detail), exc),
+                    headers=getattr(exc, "headers", None),
                 )
 
             @fastapi_app.exception_handler(MigrationRequiredError)

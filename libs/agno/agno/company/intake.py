@@ -12,6 +12,12 @@ from agno.registry._reserved import MINI_AGENT_ID
 _SLACK_DISCONNECTED = {"Slack interface token is not configured", "A Slack Source needs a Slack interface on AgentOS"}
 
 
+def scans_sources(metadata: Dict[str, Any]) -> bool:
+    """Legacy Intake and the scan-sources skill both record Source coverage."""
+    skills = metadata.get("skills")
+    return metadata.get("template") == "intake" or (isinstance(skills, list) and "scan-sources" in skills)
+
+
 def legacy_read_skip(tool):
     """An in-flight scan may contain a read recorded before skips were structured."""
     if (
@@ -178,7 +184,7 @@ def _ignored_instructions(message):
 def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Compute Intake coverage and Task counts from tool results."""
     metadata = output.get("metadata") or {}
-    if metadata.get("template") != "intake":
+    if not scans_sources(metadata):
         return None
 
     sources: Dict[str, dict] = {}
