@@ -11,6 +11,7 @@ from typing import (
     Iterator,
     List,
     Optional,
+    Set,
     Type,
     Union,
     cast,
@@ -35,6 +36,7 @@ from agno.run import RunContext
 from agno.run.agent import RUN_OUTPUT_EVENT_TYPES, Followups, RunEvent, RunOutput, RunOutputEvent
 from agno.run.messages import RunMessages
 from agno.run.requirement import RunRequirement
+from agno.run.steering_management.base import RunSteer
 from agno.run.team import TEAM_RUN_OUTPUT_EVENT_TYPES, TeamRunOutput, TeamRunOutputEvent
 from agno.session import AgentSession
 from agno.tools.function import Function
@@ -46,6 +48,7 @@ from agno.utils.events import (
     create_followups_started_event,
     create_model_request_completed_event,
     create_model_request_started_event,
+    create_run_steered_event,
     create_parser_model_response_completed_event,
     create_parser_model_response_started_event,
     create_reasoning_completed_event,
@@ -1052,6 +1055,9 @@ def handle_model_response_stream(
 
     from agno.agent._run import build_after_tool_results_callback
 
+    steered: List[RunSteer] = []
+    # A steer a failed fallback model had taken in is taken in again by the next one: it is reported once.
+    reported: Set[str] = set()
     for model_response_event in call_model_stream_with_fallback(
         agent.model,
         agent.fallback_config,
@@ -1072,8 +1078,22 @@ def handle_model_response_stream(
             session=session,
             run_messages=run_messages,
             run_context=run_context,
+            steered=steered,
         ),
     ):
+        # A steer the run took in after the last tool batch, reported before the model call it steers.
+        while steered:
+            steer = steered.pop(0)
+            if steer.id in reported:
+                continue
+            reported.add(steer.id)
+            if stream_events:
+                yield handle_event(  # type: ignore
+                    create_run_steered_event(run_response, steer),
+                    run_response,
+                    events_to_skip=agent.events_to_skip,  # type: ignore
+                    store_events=agent.store_events,
+                )
         # Handle LLM request events and compression events from ModelResponse
         if isinstance(model_response_event, ModelResponse):
             if model_response_event.event == ModelResponseEvent.model_request_started.value:
@@ -1221,6 +1241,9 @@ async def ahandle_model_response_stream(
 
     from agno.agent._run import abuild_after_tool_results_callback
 
+    steered: List[RunSteer] = []
+    # A steer a failed fallback model had taken in is taken in again by the next one: it is reported once.
+    reported: Set[str] = set()
     model_response_stream = acall_model_stream_with_fallback(
         agent.model,
         agent.fallback_config,
@@ -1241,10 +1264,24 @@ async def ahandle_model_response_stream(
             session=session,
             run_messages=run_messages,
             run_context=run_context,
+            steered=steered,
         ),
     )  # type: ignore
 
     async for model_response_event in model_response_stream:  # type: ignore
+        # A steer the run took in after the last tool batch, reported before the model call it steers.
+        while steered:
+            steer = steered.pop(0)
+            if steer.id in reported:
+                continue
+            reported.add(steer.id)
+            if stream_events:
+                yield handle_event(  # type: ignore
+                    create_run_steered_event(run_response, steer),
+                    run_response,
+                    events_to_skip=agent.events_to_skip,  # type: ignore
+                    store_events=agent.store_events,
+                )
         # Handle LLM request events and compression events from ModelResponse
         if isinstance(model_response_event, ModelResponse):
             if model_response_event.event == ModelResponseEvent.model_request_started.value:

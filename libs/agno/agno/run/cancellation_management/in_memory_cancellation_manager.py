@@ -6,7 +6,7 @@ import time
 from typing import Dict, Optional, Set, Tuple
 
 from agno.exceptions import RunCancelledException
-from agno.run.cancellation_management.base import BaseRunCancellationManager
+from agno.run.cancellation_management.base import BaseRunCancellationManager, RunOwner
 from agno.utils.log import logger
 
 
@@ -33,6 +33,8 @@ class InMemoryRunCancellationManager(BaseRunCancellationManager):
         # iteration order and _purge_expired only ever pops from the front.
         self._cancelled_runs: Dict[str, Tuple[bool, float]] = {}
         self._member_runs: Dict[str, Tuple[Set[str], float]] = {}
+        # Kept for as long as the run's entry in _cancelled_runs is.
+        self._run_owners: Dict[str, RunOwner] = {}
         self._lock = threading.Lock()
         self._async_lock = asyncio.Lock()
         self._clock = time.monotonic
@@ -50,6 +52,7 @@ class InMemoryRunCancellationManager(BaseRunCancellationManager):
             if self._cancelled_runs[run_id][1] > now:
                 break
             del self._cancelled_runs[run_id]
+            self._run_owners.pop(run_id, None)
         while self._member_runs:
             team_run_id = next(iter(self._member_runs))
             if self._member_runs[team_run_id][1] > now:
@@ -143,12 +146,38 @@ class InMemoryRunCancellationManager(BaseRunCancellationManager):
         with self._lock:
             self._purge_expired()
             self._cancelled_runs.pop(run_id, None)
+            self._run_owners.pop(run_id, None)
 
     async def acleanup_run(self, run_id: str) -> None:
         """Remove a run from tracking (called when run completes) (async version)."""
         async with self._async_lock:
             self._purge_expired()
             self._cancelled_runs.pop(run_id, None)
+            self._run_owners.pop(run_id, None)
+
+    def set_run_owner(self, run_id: str, owner: RunOwner) -> None:
+        """Keep who a registered run belongs to, until the run is cleaned up. The first owner stays."""
+        with self._lock:
+            if run_id in self._cancelled_runs:
+                self._run_owners.setdefault(run_id, owner)
+
+    async def aset_run_owner(self, run_id: str, owner: RunOwner) -> None:
+        """Keep who a registered run belongs to (async version)."""
+        async with self._async_lock:
+            if run_id in self._cancelled_runs:
+                self._run_owners.setdefault(run_id, owner)
+
+    def get_run_owner(self, run_id: str) -> Optional[RunOwner]:
+        """Who a registered run belongs to, or None when it is not known."""
+        with self._lock:
+            self._purge_expired()
+            return self._run_owners.get(run_id)
+
+    async def aget_run_owner(self, run_id: str) -> Optional[RunOwner]:
+        """Who a registered run belongs to (async version)."""
+        async with self._async_lock:
+            self._purge_expired()
+            return self._run_owners.get(run_id)
 
     def raise_if_cancelled(self, run_id: str) -> None:
         """Check if a run should be cancelled and raise exception if so."""

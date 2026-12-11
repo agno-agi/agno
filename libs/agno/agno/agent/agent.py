@@ -70,6 +70,7 @@ from agno.run.agent import (
     RunOutputEvent,
 )
 from agno.run.requirement import RunRequirement
+from agno.run.steering_management.base import RunSteer
 from agno.session import AgentSession, SessionSummaryManager, TeamSession, WorkflowSession
 from agno.session.summary import SessionSummary
 from agno.skills import Skills
@@ -919,6 +920,20 @@ class Agent:
     @staticmethod
     async def acancel_run(run_id: str) -> bool:
         return await _run.acancel_run(run_id)
+
+    @staticmethod
+    def steer_run(run_id: str, input: str) -> RunSteer:
+        """Send a message to a run while it executes.
+
+        The run takes it in after its current tool batch, as a user message the next
+        model call sees. A run that makes no further tool call never takes it in.
+        """
+        return _run.steer_run(run_id, input)
+
+    @staticmethod
+    async def asteer_run(run_id: str, input: str) -> RunSteer:
+        """Send a message to a run while it executes (async version)."""
+        return await _run.asteer_run(run_id, input)
 
     # ---------------------------------------------------------------
     # Session forking — copy a session into a new independent session

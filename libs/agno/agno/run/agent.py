@@ -155,6 +155,7 @@ class RunEvent(str, Enum):
 
     run_paused = "RunPaused"
     run_continued = "RunContinued"
+    run_steered = "RunSteered"
 
     pre_hook_started = "PreHookStarted"
     pre_hook_completed = "PreHookCompleted"
@@ -324,6 +325,15 @@ class RunContinuedEvent(BaseAgentRunEvent):
     # The external agent's permission request or question this continuation answered.
     external_agent_request_id: Optional[str] = None
     event: str = RunEvent.run_continued.value
+
+
+@dataclass
+class RunSteeredEvent(BaseAgentRunEvent):
+    """A message sent to the run while it executed was taken in. ``content`` is the message."""
+
+    event: str = RunEvent.run_steered.value
+    # The id the steer was accepted under; also the id of the user message it became.
+    steer_id: Optional[str] = None
 
 
 @dataclass
@@ -560,6 +570,7 @@ RunOutputEvent = Union[
     RunCancelledEvent,
     RunPausedEvent,
     RunContinuedEvent,
+    RunSteeredEvent,
     PreHookStartedEvent,
     PreHookCompletedEvent,
     PostHookStartedEvent,
@@ -607,6 +618,7 @@ RUN_EVENT_TYPE_REGISTRY = {
     RunEvent.run_cancelled.value: RunCancelledEvent,
     RunEvent.run_paused.value: RunPausedEvent,
     RunEvent.run_continued.value: RunContinuedEvent,
+    RunEvent.run_steered.value: RunSteeredEvent,
     RunEvent.pre_hook_started.value: PreHookStartedEvent,
     RunEvent.pre_hook_completed.value: PreHookCompletedEvent,
     RunEvent.post_hook_started.value: PostHookStartedEvent,

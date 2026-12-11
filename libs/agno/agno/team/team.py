@@ -52,6 +52,7 @@ if TYPE_CHECKING:
 from agno.registry.registry import Registry
 from agno.run import RunContext, RunStatus
 from agno.run.agent import RunEvent, RunOutput, RunOutputEvent
+from agno.run.steering_management.base import RunSteer
 from agno.run.team import (
     TeamRunEvent,
     TeamRunOutput,
@@ -856,6 +857,21 @@ class Team:
     @staticmethod
     async def acancel_run(run_id: str) -> bool:
         return await _run.acancel_run(run_id=run_id)
+
+    @staticmethod
+    def steer_run(run_id: str, input: str) -> RunSteer:
+        """Send a message to a team run while it executes.
+
+        The leader takes it in after its current tool batch, as a user message its next
+        model call sees. A member that is working is not interrupted. A run that makes
+        no further tool call never takes it in.
+        """
+        return _run.steer_run(run_id, input)
+
+    @staticmethod
+    async def asteer_run(run_id: str, input: str) -> RunSteer:
+        """Send a message to a team run while it executes (async version)."""
+        return await _run.asteer_run(run_id, input)
 
     def fork_session(
         self,

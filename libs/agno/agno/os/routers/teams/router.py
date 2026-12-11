@@ -79,6 +79,7 @@ from agno.os.schema import (
     paginate_list,
 )
 from agno.os.settings import AgnoAPISettings
+from agno.os.steering import asteer_component_run
 from agno.os.utils import (
     adraft_preview_identity,
     afinalize_continue_stream,
@@ -89,6 +90,7 @@ from agno.os.utils import (
     factory_row_handle,
     find_factory_by_id,
     format_sse_event,
+    arefuse_run_id_in_use,
     get_request_kwargs,
     get_team_by_id,
     is_form_field_omitted,
@@ -631,6 +633,7 @@ def get_team_router(
         ),
     ):
         kwargs = await get_request_kwargs(request, create_team_run)
+        await arefuse_run_id_in_use(request, kwargs.get("run_id"))
         if await is_form_field_omitted(request, "stream"):
             stream = True
         if await is_form_field_omitted(request, "monitor"):
@@ -1218,6 +1221,84 @@ def get_team_router(
             await queue_worker.acancel_queued(run_id)
         await team.acancel_run(run_id=run_id)
         return JSONResponse(content={}, status_code=200)
+
+    @router.post(
+        "/teams/{team_id}/runs/{run_id}/steer",
+        tags=["Teams"],
+        operation_id="steer_team_run",
+        response_model_exclude_none=True,
+        summary="Steer Team Run",
+        description=(
+            "Send a message to a team run while it executes. The team leader takes it in after its current "
+            "tool batch, as a user message the next model call sees, and the run emits a `TeamRunSteered` event.\n\n"
+            "**Note:** A run that makes no further tool call never takes the message in; "
+            "a message that is not taken in within an hour is dropped."
+        ),
+        responses={
+            202: {"description": "Steer accepted. Returns the run_id and the steer_id."},
+            404: {"description": "Team or run not found", "model": NotFoundResponse},
+            409: {"description": "The run is not executing"},
+            501: {"description": "This team does not support steering"},
+        },
+        dependencies=[Depends(require_resource_access("teams", "run", "team_id"))],
+    )
+    async def steer_team_run(
+        request: Request,
+        team_id: str,
+        run_id: str,
+        input: str = Form(..., description="The message to send to the run."),
+        session_id: Optional[str] = Query(
+            default=None,
+            description="Session ID the run belongs to. Required for non-admin JWT users.",
+        ),
+    ):
+        # Factory teams: a steer is static, no team instance needed.
+        factory = find_factory_by_id(team_id, os.teams)
+        if factory:
+            return await asteer_component_run(
+                request,
+                factory,
+                getattr(factory, "db", None) or os.db,
+                component_type="teams",
+                component_id=team_id,
+                run_id=run_id,
+                session_id=session_id,
+                input=input,
+                is_factory=True,
+            )
+
+        try:
+            team = get_team_by_id(
+                team_id=team_id,
+                teams=os.teams,
+                db=os.db,
+                registry=registry,
+                create_fresh=True,
+                user_id=get_scoped_user_id(request),
+                strict=False,
+                published_only=False,
+            )  # type: ignore[assignment]
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error(f"Error resolving team '{team_id}': {e}")
+            raise HTTPException(status_code=500, detail="Internal server error")
+        if team is None:
+            raise HTTPException(status_code=404, detail="Team not found")
+
+        if not callable(getattr(team, "asteer_run", None)):
+            raise HTTPException(status_code=501, detail="This team does not support steering")
+
+        return await asteer_component_run(
+            request,
+            team,
+            getattr(team, "db", None) or os.db,
+            component_type="teams",
+            component_id=team_id,
+            run_id=run_id,
+            session_id=session_id,
+            input=input,
+        )
 
     @router.post(
         "/teams/{team_id}/runs/{run_id}/resume",
