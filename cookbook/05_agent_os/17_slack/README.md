@@ -188,19 +188,17 @@ in channels and ignores other channel messages. Direct messages are always
 answered. With the flag off, ordinary channel messages are answered and the
 duplicate `app_mention` is ignored.
 
-With `reply_to_thread_after_mention=True` as well, a thread in which the bot was
-mentioned or has posted is answered without a mention. The interface reads the
-thread with `conversations.replies` and remembers the answer for ten minutes; a
-thread found without the bot is read again after a minute. Each reply runs as the
-person who sent it. The Slack messages posted before the bot joined a thread are
-not read into its runs.
+With `reply_to_thread_after_mention=True` as well, the bot follows threads
+where it was mentioned or posted. Each untagged follow-up runs as its sender.
+A local Agent or Team sees the opening message and up to eight recent replies,
+including messages from before it joined. It can answer a follow-up or call
+`skip_reply` to leave a side conversation alone. This uses the normal run
+without a separate model call to decide. A skipped run can still appear in
+session history, but Slack shows no loading indicator, tool card or reply.
 
-With `reply_to_thread_after_mention="auto"`, an authorized follow-up in an engaged thread
-gets a separate model call without tools. The model sees the opening message and up to
-eight recent replies, including messages from before the bot joined. It can answer a
-pending question or follow-up and leave a side conversation alone. The same context
-goes to the agent when it answers. Use a local Agent or Team with a configured model.
-If the check fails, a direct mention still works.
+Direct mentions and DMs do not offer `skip_reply`. Workflows, remote components
+and external coding agents keep their existing behavior of answering each
+eligible follow-up because they cannot accept this per-run tool.
 
 With Super Agent and `report_finished_work=True`, a background run started from
 Slack also reports its outcome in the same thread. The reply can include the

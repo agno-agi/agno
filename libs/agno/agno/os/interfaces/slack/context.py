@@ -1,7 +1,7 @@
 import html
 from dataclasses import dataclass, field, replace
 from ssl import SSLContext
-from typing import Any, Dict, List, Literal, Optional, Set, Union
+from typing import Any, Dict, List, Literal, Optional, Set
 
 try:
     from slack_sdk.web.async_client import AsyncWebClient
@@ -36,7 +36,7 @@ class SlackContext:
     runs: SlackRuns
     ssl: Optional[SSLContext] = None
     reply_to_mentions_only: bool = True
-    reply_to_thread_after_mention: Union[bool, Literal["auto"]] = False
+    reply_to_thread_after_mention: bool = False
     streaming: bool = True
     loading_messages: Optional[List[str]] = None
     task_display_mode: str = "plan"
@@ -99,12 +99,14 @@ def build_context(
     users: Optional[Dict[str, str]] = None,
     default_role: Optional[str] = None,
     authorize_senders: bool = False,
-    reply_to_thread_after_mention: Union[bool, Literal["auto"]] = False,
+    reply_to_thread_after_mention: bool = False,
 ) -> SlackContext:
     """Build the SlackContext from the Slack(...) arguments; see Slack.__init__ for each one.
 
     Raises when no agent, team or workflow is given, or the token or the signing secret is missing.
     """
+    if not isinstance(reply_to_thread_after_mention, bool):
+        raise TypeError("reply_to_thread_after_mention must be True or False")
     entity = agent or team or workflow
     if entity is None:
         raise ValueError("Slack requires an agent, team, or workflow")

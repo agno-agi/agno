@@ -1459,7 +1459,7 @@ def proposed_and_raised(system):
     return task, system.slack.messages[0]["ts"]
 
 
-def test_auto_followup_under_a_task_result_uses_the_attempt_that_just_finished(system):
+def test_untagged_followup_under_a_task_result_uses_the_attempt_that_just_finished(system):
     from unittest.mock import AsyncMock, patch
 
     from agno.os.interfaces.slack.executor import PROACTIVE_THREAD_DEPENDENCY, _slack_dependencies
@@ -1470,9 +1470,8 @@ def test_auto_followup_under_a_task_result_uses_the_attempt_that_just_finished(s
     system.finish(task["id"], 2, content="Updated the patch.")
     (post,) = system.sweep()
     assert tally(system.check(item=1, message="Accept it?"), waiting=1)
-    ctx = make_ctx(reply_to_thread_after_mention="auto")
+    ctx = make_ctx(agent=None, team=system.os.manager, reply_to_thread_after_mention=True)
     ctx.bot_user_id, ctx.company = BOT, CompanyBridge(system.os)
-    ctx.entity.model = SimpleNamespace(aresponse=AsyncMock(return_value=ModelResponse(content="YES")))
     client = make_async_client_mock()
     client.conversations_replies.return_value = {
         "messages": [

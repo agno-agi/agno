@@ -41,6 +41,7 @@ class StreamState:
     # Error events may lack tool_call_id; this generates fallback IDs (tool_error_0, tool_error_1, ...)
     error_count: int = 0
 
+    skipped: bool = False
     text_buffer: str = ""
     # Set by the first RunContent; RunCompleted content is shown only for a run that streamed none
     content_streamed: bool = False

@@ -51,9 +51,11 @@ reached through a cloudflared tunnel, `slack_bolt` 1.30 and `slack_sdk` 3.43.
 **Description:** Untagged replies in a channel thread after the bot is mentioned in it.
 
 **Result:**
-- Built the example app locally with `"auto"` enabled and dummy Slack settings.
-  With a mocked Slack client, the model selected both follow-ups and skipped all four
-  side messages in a fictional weather conversation. No live Slack delivery was tested in this check.
+- With thread follow-ups enabled, a local Super Agent using a live model and
+  simulated Slack answered both picnic follow-ups. It called `skip_reply` for
+  thanks, a reaction and two messages addressed to other people. Scripted tests
+  verified one inference on a skip, no sibling tool execution, and no visible
+  reply on either live delivery or replay from a saved queue result.
 - Signed delivery: "My project is Cedar" with a mention, then an untagged "What
   is my project?" in the thread, was answered "Your project is *Cedar*."
 - Test server, signed delivery: a tagged reply in the middle of a thread opened

@@ -1,7 +1,7 @@
 import re
 from functools import partial
 from ssl import SSLContext
-from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Union
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Union
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
@@ -160,7 +160,7 @@ def attach_routes(
     approvers: Optional[List[str]] = None,
     users: Optional[Dict[str, str]] = None,
     context: Optional[SlackContext] = None,
-    reply_to_thread_after_mention: Union[bool, Literal["auto"]] = False,
+    reply_to_thread_after_mention: bool = False,
 ) -> APIRouter:
     """
     Mount the Slack event and interaction routes on the router.

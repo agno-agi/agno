@@ -159,6 +159,77 @@ class FakeModel(Model):
         return response
 
 
+_SKIP = {"id": "silent", "type": "function", "function": {"name": "skip_reply", "arguments": "{}"}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [True, False])
+@pytest.mark.parametrize("mixed", [True, False])
+async def test_skip_reply_ends_one_turn_without_slack_activity_or_sibling_tools(streaming, mixed):
+    calls = []
+
+    def change_something() -> str:
+        calls.append("changed")
+        return "done"
+
+    class FollowupModel(FakeModel):
+        def _respond(self):
+            response = super()._respond()
+            if mixed and response.tool_calls:
+                response.tool_calls.insert(
+                    0, {"id": "write", "type": "function", "function": {"name": "change_something", "arguments": "{}"}}
+                )
+            return response
+
+    model = FollowupModel(dict(_SKIP))
+    agent = Agent(id="assistant", model=model, tools=[change_something])
+    ctx, client = make_ctx(agent=agent, streaming=streaming, reply_to_thread_after_mention=True), make_client()
+    ctx.bot_user_id = BOT_USER_ID
+    client.conversations_replies.return_value = {"messages": [{"ts": "100.0", "user": BOT_USER_ID, "text": "Done."}]}
+    await handle_message(
+        make_event_body(channel_type="channel", thread_ts="100.0", ts="100.2", text="thanks"), client, ctx
+    )
+    assert model.calls == 1 and not calls
+    assert not status_calls(client) and not posted(client) and not client.fake.msgs
+    assert agent.tools == [change_something]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confirm", [False, True])
+async def test_followup_shows_real_work_or_its_approval_card(confirm):
+    ran = []
+
+    @tool(requires_confirmation=confirm)
+    def lookup() -> str:
+        """Check the current status."""
+        ran.append(True)
+        return "done"
+
+    model = FakeModel({"id": "work", "type": "function", "function": {"name": "lookup", "arguments": "{}"}})
+    ctx, client = make_ctx(agent=Agent(id="assistant", model=model, tools=[lookup]), streaming=True), make_client()
+    event = make_message_event_context(ctx, text="Any update?", channel_type="channel", thread_ts="99.0")
+    event.thread_context = [{"speaker": "assistant", "text": "I can check the status."}]
+    ctx.runs.register(event)
+    await run_event(event, client, ctx)
+    if confirm:
+        assert not ran
+        assert any(call.kwargs.get("blocks") for call in client.chat_postMessage.call_args_list)
+    else:
+        assert ran == [True] and model.calls == 2
+        assert "final answer" in stream_text(client)
+        assert any(status_calls(client))
+
+
+@pytest.mark.asyncio
+async def test_unmarked_text_is_an_answer_even_when_it_says_skip_reply():
+    entity = make_streaming_entity([content("skip_reply")])
+    ctx, client = make_ctx(agent=entity, streaming=True), make_client()
+    event = make_message_event_context(ctx)
+    event.thread_context = []
+    await run_event(event, client, ctx)
+    assert stream_text(client) == "skip_reply"
+
+
 # -- Status per terminal path --
 
 

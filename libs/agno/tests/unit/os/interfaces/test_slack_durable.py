@@ -42,7 +42,7 @@ from agno.team import Team
 from agno.tools import tool
 
 from .conftest import SIGNING_SECRET, TOKEN, make_client, make_ctx, make_message_event_context, slack_error
-from .test_slack_executor import _DANGER_CALL, FakeModel, stream_text
+from .test_slack_executor import _DANGER_CALL, _SKIP, FakeModel, stream_text
 
 MANAGER_ID = "superagent"
 
@@ -172,6 +172,24 @@ def _danger(ran: list) -> Any:
 
 
 class TestQueuedTurn:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("streaming", [True, False])
+    async def test_skip_reply_survives_a_worker_and_a_delivery_restart(self, durable, no_grace, streaming):
+        harness = durable(tool_call=dict(_SKIP))
+        harness.ctx.streaming = streaming
+        await harness.worker.start()
+        event = harness.event_context(channel_type="channel", thread_ts="99.0")
+        event.thread_context = [{"speaker": "assistant", "text": "Done."}]
+        await asyncio.wait_for(run_event(event, harness.client, harness.ctx), 10)
+        ticket = await harness.wait_for_ticket(event.run_id, "completed")
+        assert ticket["payload"]["slack"]["followup"] is True
+        run = await harness.stored(event)
+        assert [tool.tool_name for tool in run.tools] == ["skip_reply"]
+        assert harness.model.calls == 1
+        await _sweeper(harness, harness.client).sweep()
+        assert not harness.client.fake.msgs and not _posted(harness.client)
+        harness.client.assistant_threads_setStatus.assert_not_awaited()
+
     @pytest.mark.asyncio
     async def test_turn_is_a_ticket_and_a_pending_run_before_any_model_call(self, durable):
         harness = durable()

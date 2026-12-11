@@ -113,41 +113,42 @@ def _thread_reply(ts: str = "100.9", **event):
     )
 
 
+def test_thread_followups_require_a_boolean():
+    with pytest.raises(TypeError, match="reply_to_thread_after_mention"):
+        make_ctx(reply_to_thread_after_mention="yes")
+
+
 @pytest.mark.asyncio
-async def test_auto_followups_only_run_for_selected_turns():
-    ctx = make_ctx(reply_to_thread_after_mention="auto")
-    ctx.bot_user_id = BOT_USER_ID
+async def test_untagged_turn_gets_fresh_context_without_a_classifier():
+    from agno.agent import Agent
+
+    from .test_slack_executor import FakeModel
+
+    model = FakeModel()
+    ctx = _thread_ctx(agent=Agent(id="assistant", model=model))
     client = make_async_client_mock()
-    client.conversations_replies.return_value = {
-        "messages": [
-            {"user": "U456", "text": "Can the cards fill the row?", "ts": "100.0"},
-            {"user": BOT_USER_ID, "text": "May I open the PR?", "ts": "100.1"},
-        ]
-    }
-    decide = AsyncMock(
-        side_effect=[
-            SimpleNamespace(content="YES"),
-            SimpleNamespace(content="NO"),
-            SimpleNamespace(content="NO"),
-            SimpleNamespace(content="uncertain"),
-            RuntimeError("offline"),
-        ]
-    )
-    ctx.entity.model = SimpleNamespace(aresponse=decide)
+    messages = [
+        {"user": "U456", "text": "Can the cards fill the row?", "ts": "100.0"},
+        {"user": BOT_USER_ID, "text": "May I open the PR?", "ts": "100.1"},
+    ]
+    client.conversations_replies.return_value = {"messages": messages}
     with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
-        for i, text in enumerate(["yes", "<@U456> I will fix it", ":joy:", "hmm", "what happened?"]):
-            await handle_message(_thread_reply(ts=f"100.{i + 2}", text=text), client, ctx)
+        await handle_message(_thread_reply(ts="100.2", text="yes"), client, ctx)
         followup = run.await_args.args[0]
         assert followup.text == "yes"
         assert followup.thread_context[-1] == {"speaker": "assistant", "text": "May I open the PR?"}
-        assert run.await_count == 1
+        messages.extend({"user": "U123", "text": str(i)} for i in range(12))
+        await handle_message(_thread_reply(ts="100.3", text="thanks"), client, ctx)
+        recent = run.await_args.args[0].thread_context
+        assert len(recent) == 9 and recent[0]["text"] == messages[0]["text"] and recent[-1]["text"] == "11"
         await handle_message(
             _thread_reply(ts="101.1", event_type="app_mention", text=f"<@{BOT_USER_ID}> status?"), client, ctx
         )
+        assert run.await_args.args[0].thread_context is None
         await handle_message(make_event_body(text="hi"), client, ctx)
-        assert run.await_count == 3
-        assert decide.await_count == 5
-        assert all("tools" not in call.kwargs for call in decide.await_args_list)
+        assert run.await_args.args[0].thread_context is None
+        assert run.await_count == 4 and model.calls == 0
+        assert client.conversations_replies.await_count == 2
 
 
 @pytest.mark.asyncio

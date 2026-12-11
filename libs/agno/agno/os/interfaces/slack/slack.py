@@ -1,6 +1,6 @@
 from dataclasses import fields
 from ssl import SSLContext
-from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
 from fastapi.routing import APIRouter
 
@@ -69,7 +69,7 @@ class Slack(BaseInterface):
         users: Optional[Dict[str, str]] = None,
         default_role: Optional[str] = None,
         authorize_senders: bool = False,
-        reply_to_thread_after_mention: Union[bool, Literal["auto"]] = False,
+        reply_to_thread_after_mention: bool = False,
     ):
         """
         Initialize the Slack interface.
@@ -81,10 +81,9 @@ class Slack(BaseInterface):
             prefix: Custom prefix for the router (e.g., "/slack/v1", defaults to "/slack")
             tags: Custom tags for the router (e.g., ["Slack", "Chat"], defaults to ["Slack"])
             reply_to_mentions_only: In channels, answer only messages that mention the bot; DMs are always answered
-            reply_to_thread_after_mention: True answers every follow-up in threads the bot was mentioned or posted in.
-                "auto" asks the local agent or team's model whether an untagged reply needs an answer.
-                This uses a separate model call with recent Slack messages, without tools. Mentions and DMs
-                always go straight to the agent. If the check fails, mention the bot to resume.
+            reply_to_thread_after_mention: In channels, follow threads the bot was mentioned or posted in.
+                Local agents and teams can call skip_reply in the same run to ignore side conversations.
+                Direct mentions and DMs always go straight to the agent.
             token: The Slack bot token (defaults to SLACK_TOKEN)
             signing_secret: The Slack signing secret (defaults to SLACK_SIGNING_SECRET)
             streaming: Stream the reply as it is generated
