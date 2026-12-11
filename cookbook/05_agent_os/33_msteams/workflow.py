@@ -4,7 +4,7 @@ Serve a Sequential Workflow on Microsoft Teams
 
 Research a topic, then write a concise brief using the research output.
 Prerequisites: OPENAI_API_KEY and the MICROSOFT_APP_* credentials in README.md
-Run: python cookbook/05_agent_os/33_msteams/workflow.py
+Run: .venvs/demo/bin/python cookbook/05_agent_os/33_msteams/workflow.py
 Try: Ask for a short adoption brief about passkeys.
 """
 

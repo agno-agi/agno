@@ -4,7 +4,7 @@ Serve a Support Team on Microsoft Teams
 
 Route requests to a technical specialist and a communications specialist.
 Prerequisites: OPENAI_API_KEY and the MICROSOFT_APP_* credentials in README.md
-Run: python cookbook/05_agent_os/33_msteams/team.py
+Run: .venvs/demo/bin/python cookbook/05_agent_os/33_msteams/team.py
 Try: Ask for a troubleshooting checklist and a short customer update.
 """
 

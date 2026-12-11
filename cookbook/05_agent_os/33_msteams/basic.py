@@ -3,11 +3,11 @@ Serve an Agent on Microsoft Teams
 =================================
 
 Mount one Agent on AgentOS's Microsoft Teams interface. The interface verifies
-the inbound Bot Framework JWT, scopes sessions by conversation and user,
-and posts the Agent's response back through the Bot Connector API.
+the inbound Bot Framework JWT, keeps one session per personal chat (`/new`
+starts a fresh one), and posts the Agent's response back through the Bot Connector API.
 
 Prerequisites: OPENAI_API_KEY and the MICROSOFT_APP_* credentials in README.md
-Run: python cookbook/05_agent_os/33_msteams/basic.py
+Run: .venvs/demo/bin/python cookbook/05_agent_os/33_msteams/basic.py
 Try: Message the bot, paste an image, or upload a PDF in a personal chat and
 ask for a summary. Set `supportsFiles: true` in the Teams app manifest for uploads.
 Streaming is enabled by default: the reply grows in one message as it is written.
@@ -24,12 +24,12 @@ from agno.os.interfaces.msteams import MSTeams
 # ---------------------------------------------------------------------------
 
 db = SqliteDb(
-    id="teams-basic-db",
+    id="msteams-basic-db",
     db_file="tmp/teams_basic.db",
 )
 
 assistant = Agent(
-    id="teams-assistant",
+    id="msteams-assistant",
     name="Teams Assistant",
     model=OpenAIResponses(id="gpt-5.5"),
     db=db,
@@ -42,7 +42,7 @@ assistant = Agent(
 )
 
 agent_os = AgentOS(
-    id="teams-basic-os",
+    id="msteams-basic-os",
     description="A minimal AgentOS exposed through the Microsoft Teams interface.",
     agents=[assistant],
     interfaces=[MSTeams(agent=assistant)],

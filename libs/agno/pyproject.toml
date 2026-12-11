@@ -273,6 +273,10 @@ slack = ["slack_bolt>=1.29.0,<2", "slack_sdk>=3.43.0,<4", "aiohttp>=3.7.3,<4"]
 msteams = [
   "pyjwt[crypto]>=2.14.0",
   "microsoft-teams-apps>=2.2.2,<3; python_version >= '3.11'",
+  # Imported directly; microsoft-teams-apps requires these with no upper bound
+  "microsoft-teams-api>=2.2.2,<3; python_version >= '3.11'",
+  "microsoft-teams-common>=2.2.2,<3; python_version >= '3.11'",
+  "httpx2>=2.13.1,<3; python_version >= '3.11'",
 ]
 
 # Dependencies for Embedders

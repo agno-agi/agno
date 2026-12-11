@@ -8,11 +8,11 @@ reference stored on the user's session by a prior personal-chat message. Call
 from a script. This example serves the bot and schedules one alert after 30s:
 
   1. Start this file
-  2. Message the bot personally in Teams    → conversation ref saved
-  3. Wait for the scheduled alert to fire    → proactive message
+  2. Message the bot personally in Teams; its conversation reference is saved
+  3. Wait for the scheduled alert to arrive as a proactive message
 
 Prerequisites: ALERT_USER_ID (see README.md), plus the credentials basic.py needs
-Run: python cookbook/05_agent_os/33_msteams/proactive_alert.py
+Run: .venvs/demo/bin/python cookbook/05_agent_os/33_msteams/proactive_alert.py
 """
 
 import asyncio
@@ -20,13 +20,11 @@ import os
 from contextlib import asynccontextmanager, suppress
 from typing import AsyncIterator
 
-import httpx
-import httpx2
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
-from agno.os.interfaces.msteams import MSTeams
+from agno.os.interfaces.msteams import MSTeams, MSTeamsAlertError
 from fastapi import FastAPI
 
 # ---------------------------------------------------------------------------
@@ -34,12 +32,12 @@ from fastapi import FastAPI
 # ---------------------------------------------------------------------------
 
 db = SqliteDb(
-    id="teams-alerts-db",
+    id="msteams-alerts-db",
     db_file="tmp/teams_alerts.db",
 )
 
 assistant = Agent(
-    id="teams-alerts-agent",
+    id="msteams-alerts-agent",
     name="Alerts Assistant",
     model=OpenAIResponses(id="gpt-5.5"),
     db=db,
@@ -54,37 +52,33 @@ teams = MSTeams(agent=assistant)
 
 
 async def _send_demo_alert() -> None:
-    # The run's user_id: "<tenant-id>:<object-id>" by default (see README.md)
-    target_user_id = os.getenv("ALERT_USER_ID")
+    target_user_id = os.getenv("ALERT_USER_ID")  # aadObjectId, or the Teams from.id
     if not target_user_id:
         print(
-            "[demo] ALERT_USER_ID not set — skipping proactive demo. "
+            "ALERT_USER_ID not set, skipping the proactive alert. "
             "Message the bot personally, find user_id as described in README.md, then export ALERT_USER_ID and restart."
         )
         return
 
-    print("[demo] Scheduling a proactive alert in 30s")
+    print("Scheduling a proactive alert in 30s")
     await asyncio.sleep(30)
     while True:
         try:
             sent = await teams.asend_alert(
                 user_id=target_user_id,
-                text="**Demo alert** from the Teams cookbook — this arrived without you asking.",
+                text="**Demo alert** from the Teams cookbook: this arrived without you asking.",
             )
-        except (
-            httpx.HTTPError,
-            httpx2.HTTPError,
-            httpx.InvalidURL,
-            RuntimeError,
-            ValueError,
-        ):
-            # Stop on delivery or token setup failure; cancellation still propagates.
-            print("[demo] Proactive alert delivery failed; stopping.")
+        except MSTeamsAlertError as error:
+            # Stop either way: an alert that may have arrived must not be sent twice
+            if error.maybe_delivered:
+                print("Proactive alert may have been delivered; not sending it again.")
+            else:
+                print("Proactive alert delivery failed; stopping.")
             return
         if sent:
-            print("[demo] Proactive alert delivered")
+            print("Proactive alert delivered")
             return
-        print("[demo] No conversation reference yet; retrying in 15s.")
+        print("No conversation reference yet; retrying in 15s.")
         await asyncio.sleep(15)
 
 
@@ -100,7 +94,7 @@ async def lifespan(app: FastAPI, agent_os: AgentOS) -> AsyncIterator[None]:
 
 
 agent_os = AgentOS(
-    id="teams-alerts-os",
+    id="msteams-alerts-os",
     description="AgentOS that also emits scheduled proactive alerts to Teams.",
     agents=[assistant],
     interfaces=[teams],
