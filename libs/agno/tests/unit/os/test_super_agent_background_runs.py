@@ -904,6 +904,35 @@ def test_each_state_of_a_run_is_one_line_in_plain_words(mode, status, words):
 
 
 @modes
+@pytest.mark.parametrize("status", ["COMPLETED", "ERROR", "CANCELLED"])
+def test_slack_reports_background_results_without_a_second_announcement(mode, status):
+    run_context = person()
+    run_context.metadata = {"slack_thread_ts": "100.0"}
+    stored = listed_run(run_context)
+    db = Runs(stored)
+    assert block(db, run_context, mode) == LINE + "running."
+    stored["status"] = "PAUSED"
+    run_context.run_id = "run-2"
+    assert block(db, run_context, mode) == f"{LINE}paused for a person. {CHANGED}"
+    stored["status"] = status
+    run_context.run_id = "run-3"
+    assert block(db, run_context, mode) == ""
+    # The Slack delivery sweep and an explicit status question can both still look up the result.
+    entry = linked_work.run_entry(run_context, "r-1")
+    assert entry["ended"] and linked_work.stored_run(entry, stored, run_context) is stored
+
+
+@modes
+def test_enabling_slack_reports_does_not_hide_earlier_unreported_work(mode):
+    run_context = person()
+    stored = listed_run(run_context)
+    run_context.metadata = {"slack_thread_ts": "100.0"}
+    run_context.run_id = "run-2"
+    stored["status"] = "COMPLETED"
+    assert block(Runs(stored), run_context, mode) == f"{LINE}finished. {CHANGED}"
+
+
+@modes
 def test_a_change_is_shown_once_and_a_finished_run_leaves_the_block(mode):
     run_context = person()
     stored = listed_run(run_context)

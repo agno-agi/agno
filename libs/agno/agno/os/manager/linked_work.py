@@ -228,6 +228,9 @@ def link_run(run_context: Any, run: Dict[str, Any], status: str = "PENDING") -> 
         "receipt_in": getattr(run_context, "run_id", None),
         "process": _PROCESS,
     }
+    thread_ts = (getattr(run_context, "metadata", None) or {}).get("slack_thread_ts")
+    if thread_ts:
+        entry["slack_thread_ts"] = thread_ts
     state[LINKED_WORK_KEY] = [*_entries(run_context), entry][-_KEPT:]
 
 
@@ -598,6 +601,16 @@ class LinkedWork:
             if is_run:
                 status = run_state(entry, value)
                 phase = _run_phase(status)
+                # Slack delivers terminal results itself. Keep the receipt for explicit questions
+                # and delivery retries, without prompting the next turn to announce the same result.
+                thread_ts = entry.get("slack_thread_ts")
+                if (
+                    thread_ts
+                    and thread_ts == (getattr(run_context, "metadata", None) or {}).get("slack_thread_ts")
+                    and status in ("COMPLETED", "ERROR", "CANCELLED")
+                ):
+                    entry["ended"] = True
+                    continue
             else:
                 paused = pauses.get(value.get("job_id"), False)
                 if (

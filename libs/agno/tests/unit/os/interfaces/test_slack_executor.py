@@ -221,6 +221,26 @@ async def test_followup_instructions_do_not_carry_over_to_a_dm_or_mention():
         assert "untagged Slack" not in str(direct)
 
 
+def test_chained_followup_sends_skip_guidance_even_when_the_system_message_is_omitted():
+    pytest.importorskip("openai")
+    from agno.models.message import Message
+    from agno.models.openai import OpenAIResponses
+    from agno.os.interfaces.slack.followups import followup_context
+
+    model = OpenAIResponses(id="gpt-5.6-luna")
+    messages = [
+        Message(role="system", content="You are a helpful assistant in Slack."),
+        Message(role="assistant", content="Cedar.", provider_data={"response_id": "resp_previous"}),
+        Message(role="user", content="Thanks Alice"),
+    ]
+    context = followup_context("r2", "thread", "U1")
+    params = model.get_request_params(messages=messages, tools=context.client_tools)
+    assert params["previous_response_id"] == "resp_previous"
+    assert model._format_messages(messages) == [{"role": "user", "content": "Thanks Alice"}]
+    (skip,) = params["tools"]
+    assert skip["name"] == "skip_reply" and "messages addressed to other people" in skip["description"]
+
+
 class TextBeforeSkipModel(FakeModel):
     async def ainvoke_stream(self, *args, **kwargs):
         yield ModelResponse(role="assistant", content="I'll leave this to Alice.")

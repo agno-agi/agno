@@ -197,6 +197,8 @@ without a separate model call to decide. A skipped run can still appear in
 session history, but Slack shows no loading indicator, tool card or reply.
 The interface holds the first response until a regular tool starts or the
 turn ends, in case the model sends text before calling `skip_reply`.
+If Slack cannot refresh a thread the bot has already joined, the agent can
+still answer or skip using the message and any available session history.
 
 Direct mentions and DMs do not offer `skip_reply`. Workflows, remote components
 and external coding agents keep their existing behavior of answering each

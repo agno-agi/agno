@@ -168,6 +168,10 @@ async def _thread_engages_bot(event_context: EventContext, client: Any, ctx: Sla
         if "thread_lookup" not in ctx.failing:
             log_warning(f"Slack thread lookup failed: {type(exc).__name__} ({slack_error_code(exc)})")
         ctx.failing.add("thread_lookup")
+        if selective and engaged:
+            # We know the bot joined. Keep the option to skip, without quoting an incomplete thread.
+            event_context.thread_context = []
+            return True
         return False
     ctx.failing.discard("thread_lookup")
     # A mention accepted during the lookup has already opened the thread

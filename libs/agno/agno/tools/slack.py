@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+import time
 from dataclasses import dataclass
 from os import getenv
 from pathlib import Path
@@ -934,9 +935,20 @@ class SlackTools(Toolkit):
         query = (name or "").strip().lstrip("@").casefold()
         users = []
         cursor = None
+        page_size = 200 if query else limit
         try:
             while True:
-                response = self.client.users_list(limit=200 if query else limit, cursor=cursor)
+                try:
+                    response = self.client.users_list(limit=page_size, cursor=cursor)
+                except SlackApiError as exc:
+                    # Retry this page once. Partial matches could make an ambiguous name look unique.
+                    if exc.response.status_code != 429:
+                        raise
+                    delay = exc.response.headers.get("Retry-After", "1")
+                    if not str(delay).isdigit():
+                        raise
+                    time.sleep(int(delay))
+                    response = self.client.users_list(limit=page_size, cursor=cursor)
                 for member in response.get("members") or []:
                     if member.get("deleted"):
                         continue

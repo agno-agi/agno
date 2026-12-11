@@ -271,6 +271,27 @@ async def test_thread_found_closed_is_asked_again_once_that_answer_ends():
 
 
 @pytest.mark.asyncio
+async def test_known_thread_still_offers_skip_when_slack_cannot_refresh_it():
+    from agno.agent import Agent
+
+    ctx, client = _thread_ctx(agent=Agent(id="assistant")), make_async_client_mock()
+    client.conversations_replies.side_effect = [
+        slack_error("ratelimited"),
+        {"messages": [{"ts": "100.0", "user": "U1", "text": "Project Cedar"}]},
+    ]
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
+        await handle_message(
+            _thread_reply("100.1", event_type="app_mention", text=f"<@{BOT_USER_ID}> help"), client, ctx
+        )
+        await handle_message(_thread_reply("100.2", text="And Friday?"), client, ctx)
+        await handle_message(_thread_reply("100.3", text="And Monday?"), client, ctx)
+    mention, unavailable, refreshed = [call.args[0] for call in run.await_args_list]
+    assert mention.thread_context is None
+    assert unavailable.thread_context == []
+    assert refreshed.thread_context == [{"speaker": "U1", "text": "Project Cedar"}]
+
+
+@pytest.mark.asyncio
 async def test_failed_thread_lookup_is_asked_again():
     ctx, client = _thread_ctx(), make_async_client_mock()
     client.conversations_replies.side_effect = [
