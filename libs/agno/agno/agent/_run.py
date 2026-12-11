@@ -1037,6 +1037,7 @@ def _run_stream(
                         run_response=run_response,
                         run_messages=run_messages,
                         stream_events=stream_events,
+                        run_context=run_context,
                     ):
                         if not isinstance(event, _CANCEL_BYPASS_EVENT_TYPES):
                             raise_if_cancelled(run_response.run_id)  # type: ignore
@@ -2390,6 +2391,7 @@ async def _arun_stream(
                         run_response=run_response,
                         run_messages=run_messages,
                         stream_events=stream_events,
+                        run_context=run_context,
                     ):
                         if not isinstance(event, _CANCEL_BYPASS_EVENT_TYPES):
                             await araise_if_cancelled(run_response.run_id)  # type: ignore
@@ -5809,6 +5811,7 @@ async def _acontinue_run_stream(
                         run_response=run_response,
                         run_messages=run_messages,
                         stream_events=stream_events,
+                        run_context=run_context,
                     ):
                         if not isinstance(event, _CANCEL_BYPASS_EVENT_TYPES):
                             await araise_if_cancelled(run_response.run_id)  # type: ignore

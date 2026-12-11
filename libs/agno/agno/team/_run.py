@@ -827,6 +827,7 @@ def _run_tasks_stream(
                     run_response=run_response,
                     run_messages=run_messages,
                     stream_events=stream_events,
+                    run_context=run_context,
                 ):
                     raise_if_cancelled(run_response.run_id)  # type: ignore
                     yield event
@@ -1707,6 +1708,7 @@ def _run_stream(
                         run_response=run_response,
                         run_messages=run_messages,
                         stream_events=stream_events,
+                        run_context=run_context,
                     ):
                         raise_if_cancelled(run_response.run_id)  # type: ignore
                         yield event
@@ -2785,6 +2787,7 @@ async def _arun_tasks_stream(
                     run_response=run_response,
                     run_messages=run_messages,
                     stream_events=stream_events,
+                    run_context=run_context,
                 ):
                     await araise_if_cancelled(run_response.run_id)  # type: ignore
                     yield event
@@ -3930,6 +3933,7 @@ async def _arun_stream(
                         run_response=run_response,
                         run_messages=run_messages,
                         stream_events=stream_events,
+                        run_context=run_context,
                     ):
                         await araise_if_cancelled(run_response.run_id)  # type: ignore
                         yield event
@@ -8721,6 +8725,7 @@ def _continue_run_stream(
                         run_response=run_response,
                         run_messages=run_messages,
                         stream_events=stream_events,
+                        run_context=run_context,
                     ):
                         raise_if_cancelled(run_response.run_id)  # type: ignore
                         yield event
@@ -10532,6 +10537,7 @@ async def _acontinue_run_stream(
                             run_response=run_response,
                             run_messages=run_messages,
                             stream_events=stream_events,
+                            run_context=run_context,
                         ):
                             await araise_if_cancelled(run_response.run_id)  # type: ignore
                             yield event
@@ -10658,6 +10664,7 @@ async def _acontinue_run_stream(
                             run_response=run_response,
                             run_messages=run_messages,
                             stream_events=stream_events,
+                            run_context=run_context,
                         ):
                             await araise_if_cancelled(run_response.run_id)  # type: ignore
                             yield event

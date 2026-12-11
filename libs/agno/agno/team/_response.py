@@ -415,6 +415,7 @@ def generate_response_with_output_model_stream(
     run_response: TeamRunOutput,
     run_messages: RunMessages,
     stream_events: bool = False,
+    run_context: Optional[RunContext] = None,
 ):
     """Parse the model response using the output model stream."""
     from agno.team._messages import _get_messages_for_output_model
@@ -450,6 +451,11 @@ def generate_response_with_output_model_stream(
 
     # Update the TeamRunResponse content
     run_response.content = model_response.content
+
+    # The output model writes the final answer, so give it the output schema the
+    # non-streamed run applies after generate_response_with_output_model.
+    if run_context is not None and run_context.output_schema is not None:
+        _convert_response_to_structured_format(team, run_response, run_context=run_context)
 
     if stream_events:
         yield handle_event(  # type: ignore
@@ -500,6 +506,7 @@ async def agenerate_response_with_output_model_stream(
     run_response: TeamRunOutput,
     run_messages: RunMessages,
     stream_events: bool = False,
+    run_context: Optional[RunContext] = None,
 ):
     """Parse the model response using the output model stream."""
     from agno.team._messages import _get_messages_for_output_model
@@ -536,6 +543,11 @@ async def agenerate_response_with_output_model_stream(
 
     # Update the TeamRunResponse content
     run_response.content = model_response.content
+
+    # The output model writes the final answer, so give it the output schema the
+    # non-streamed run applies after generate_response_with_output_model.
+    if run_context is not None and run_context.output_schema is not None:
+        _convert_response_to_structured_format(team, run_response, run_context=run_context)
 
     if stream_events:
         yield handle_event(  # type: ignore
@@ -993,7 +1005,9 @@ def _handle_model_response_stream(
 
     # Get output_schema from run_context
     output_schema = run_context.output_schema if run_context else None
-    should_parse_structured_output = output_schema is not None and team.parse_response and team.parser_model is None
+    should_parse_structured_output = (
+        output_schema is not None and team.parse_response and team.parser_model is None and team.output_model is None
+    )
 
     stream_model_response = True
     if should_parse_structured_output:
@@ -1164,7 +1178,9 @@ async def _ahandle_model_response_stream(
 
     # Get output_schema from run_context
     output_schema = run_context.output_schema if run_context else None
-    should_parse_structured_output = output_schema is not None and team.parse_response and team.parser_model is None
+    should_parse_structured_output = (
+        output_schema is not None and team.parse_response and team.parser_model is None and team.output_model is None
+    )
 
     stream_model_response = True
     if should_parse_structured_output:
