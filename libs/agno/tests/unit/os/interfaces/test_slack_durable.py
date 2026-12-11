@@ -42,7 +42,7 @@ from agno.team import Team
 from agno.tools import tool
 
 from .conftest import SIGNING_SECRET, TOKEN, make_client, make_ctx, make_message_event_context, slack_error
-from .test_slack_executor import _DANGER_CALL, _SKIP, FakeModel, stream_text
+from .test_slack_executor import _DANGER_CALL, _SKIP, FakeModel, TextBeforeSkipModel, stream_text
 
 MANAGER_ID = "superagent"
 
@@ -265,9 +265,12 @@ class TestQueuedTurn:
         assert harness.ctx.runs.find_run(event_context.run_id) is None
 
     @pytest.mark.asyncio
-    async def test_reply_arrives_when_another_replica_runs_the_ticket(self, durable):
-        harness = durable()
-        event_context = harness.event_context()
+    @pytest.mark.parametrize("skip", [False, True])
+    async def test_reply_arrives_when_another_replica_runs_the_ticket(self, durable, skip):
+        harness = durable(model=TextBeforeSkipModel(dict(_SKIP)) if skip else FakeModel())
+        event_context = harness.event_context(channel_type="channel", thread_ts="99.0")
+        if skip:
+            event_context.thread_context = [{"speaker": "assistant", "text": "Done."}]
         turn = asyncio.create_task(run_event(event_context, harness.client, harness.ctx))
         await harness.wait_for_ticket(event_context.run_id, "queued")
         await harness.wait_for_stored(event_context)
@@ -288,7 +291,13 @@ class TestQueuedTurn:
             event_streams._event_stream = local_stream
         with patch("agno.os.utils._TAIL_CLAIM_RECHECK_SECONDS", 0.05):
             await asyncio.wait_for(turn, 15)
-        assert "final answer" in stream_text(harness.client)
+        if skip:
+            run = await harness.stored(event_context)
+            assert [tool.tool_name for tool in run.tools] == ["skip_reply"]
+            assert not harness.client.fake.msgs and not _posted(harness.client)
+            harness.client.assistant_threads_setStatus.assert_not_awaited()
+        else:
+            assert "final answer" in stream_text(harness.client)
 
     @pytest.mark.asyncio
     async def test_non_streaming_reply_is_read_from_the_stored_run(self, durable):
@@ -1109,9 +1118,11 @@ class TestAgentOS:
             if report:
                 assert slack._background_delivery is not None and slack._background_delivery._task is not None
                 assert metadata["slack_thread_ts"] == event_context.thread_ts
+                assert metadata["slack_channel_id"] == event_context.channel
             else:
                 assert slack._background_delivery is None
                 assert "slack_thread_ts" not in metadata
+                assert "slack_channel_id" not in metadata
         assert slack._background_delivery is None
         assert "final answer" in stream_text(client)
         assert ticket is not None and ticket["component_id"] == agent_os.manager.id

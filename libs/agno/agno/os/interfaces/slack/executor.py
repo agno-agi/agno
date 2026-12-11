@@ -179,6 +179,7 @@ def _run_kwargs(event_context: "EventContext", ctx: "SlackContext", media: tuple
     # Only turns that started with Slack result delivery can publish a background result.
     if getattr(ctx.company, "report_background_runs", False) and kwargs["metadata"]:
         kwargs["metadata"]["slack_thread_ts"] = event_context.thread_ts
+        kwargs["metadata"]["slack_channel_id"] = event_context.channel
     # A remote run gets its id from the remote AgentOS; the event context is re-keyed from its first event
     if not isinstance(ctx.entity, _REMOTE_TYPES):
         kwargs["run_id"] = event_context.run_id
@@ -415,12 +416,12 @@ async def _render(
                         client, event_context.channel, event_context.thread_ts, ctx.loading_text, ctx.loading_messages
                     )
                     deciding = False
-                elif kind == RunEvent.run_content.value and getattr(chunk, "content", None):
-                    deciding = False
         state.collect_media(chunk)
         try:
             terminal = await process_event(ev, chunk, state, stream) if ev else False
-            if state.has_content():
+            # The first model response can include text before skip_reply. Keep it buffered until
+            # a regular tool starts or _finish knows the turn ended without a skip.
+            if state.has_content() and not deciding:
                 # Titles exist only in direct messages
                 if set_thread_title and event_context.event.get("channel_type") == "im":
                     set_thread_title = False
@@ -443,6 +444,12 @@ async def _render(
             async for _ in events:
                 pass
             return
+
+    if deciding and event_context.queued and not state.skipped and not state.terminal_status:
+        # A different replica may have seen the tool events. RunCompleted alone carries no tool calls.
+        run = await ctx.entity.aget_run_output(run_id=event_context.run_id, session_id=event_context.session_id)
+        if run is not None:
+            state.skipped = skipped_reply(run)
 
 
 async def _finish(

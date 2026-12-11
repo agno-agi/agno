@@ -195,6 +195,8 @@ including messages from before it joined. It can answer a follow-up or call
 `skip_reply` to leave a side conversation alone. This uses the normal run
 without a separate model call to decide. A skipped run can still appear in
 session history, but Slack shows no loading indicator, tool card or reply.
+The interface holds the first response until a regular tool starts or the
+turn ends, in case the model sends text before calling `skip_reply`.
 
 Direct mentions and DMs do not offer `skip_reply`. Workflows, remote components
 and external coding agents keep their existing behavior of answering each
@@ -203,7 +205,8 @@ eligible follow-up because they cannot accept this per-run tool.
 With Super Agent and `report_finished_work=True`, a background run started from
 Slack also reports its outcome in the same thread. The reply can include the
 agent's output, so use a thread where everyone may see the result. Durable queue
-delivery can recover missed results after a restart.
+delivery can recover missed results after a restart. Structured results appear
+as JSON. If a run fails, Slack points you to AgentOS for the error details.
 
 Each Slack thread becomes one AgentOS session:
 

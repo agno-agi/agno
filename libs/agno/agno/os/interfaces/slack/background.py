@@ -1,12 +1,13 @@
 """Deliver the outcome of a background run started by Super Agent in Slack."""
 
+import json
 import time
 from typing import Any, Dict, List, Optional
 
 from agno.os.interfaces.slack.company import _WorkDelivery
 from agno.os.interfaces.slack.context import SlackContext
 from agno.os.interfaces.slack.delivery import Key
-from agno.os.interfaces.slack.helpers import slack_run_id
+from agno.os.interfaces.slack.helpers import slack_run_id, thread_of_session
 from agno.os.interfaces.slack.results import result_body, result_text
 from agno.os.job_queue import QueueWorker
 from agno.os.manager.linked_work import RUN_STATUS_MEANING, aget_stored_run, run_entry, stored_run
@@ -91,10 +92,6 @@ class BackgroundDelivery(_WorkDelivery):
         requested = row.get("requested") or QueueWorker._requested_from(row)
         assert requested is not None
         session_id, user_id = requested["session_id"], requested["user_id"]
-        parts = session_id.split(":")
-        if len(parts) != 3:
-            return True
-        _, channel, thread_ts = parts
         session = await self.ctx.entity.aget_session(session_id=session_id)
         parent = session.get_run(requested["run_id"]) if session else None
         # A short job can finish before the turn that launched it has saved its receipt.
@@ -102,9 +99,20 @@ class BackgroundDelivery(_WorkDelivery):
             return time.time() - updated > _RECEIPT_WAIT_SECONDS
         message_ts = parent.metadata.get("slack_message_ts")
         team_id = parent.metadata.get("slack_team_id") or ""
+        thread_ts = parent.metadata.get("slack_thread_ts")
+        channel = parent.metadata.get("slack_channel_id")
+        # Older sessions only name the thread. New turns in them record the channel on the run.
+        thread = thread_of_session(self.ctx.entity_id, session_id)
+        if thread is not None:
+            channel = channel or thread[0]
+            if thread != (channel, thread_ts):
+                return True
+        elif session_id != f"{self.ctx.entity_id}:{thread_ts}":
+            return True
         if (
             not message_ts
-            or parent.metadata.get("slack_thread_ts") != thread_ts
+            or not channel
+            or not thread_ts
             or parent.user_id != user_id
             or parent.run_id != slack_run_id(team_id, self.ctx.entity_id, channel, message_ts)
         ):
@@ -140,10 +148,16 @@ class BackgroundDelivery(_WorkDelivery):
         status = str(getattr(result["status"], "value", result["status"]))
         if status not in _TERMINAL.values():
             return time.time() - updated > _RECEIPT_WAIT_SECONDS
+        # Errors can contain raw exceptions and a cancelled run can hold an unfinished draft.
+        content = result["run_data"].get("content") if status == "COMPLETED" else None
+        if status == "ERROR":
+            content = "Check the run in AgentOS for details."
+        elif content is not None and not isinstance(content, str):
+            content = json.dumps(content, ensure_ascii=False, default=str)
         text = result_text(
             self.ctx,
             f"{entry['component_id']} {RUN_STATUS_MEANING[status]}",
-            result["run_data"].get("content"),
+            content,
             "Full result in the AgentOS run.",
         )
         await client.chat_postMessage(

@@ -195,6 +195,51 @@ async def test_skip_reply_ends_one_turn_without_slack_activity_or_sibling_tools(
 
 
 @pytest.mark.asyncio
+async def test_followup_instructions_do_not_carry_over_to_a_dm_or_mention():
+    prompts = []
+
+    class CaptureModel(FakeModel):
+        async def ainvoke(self, messages, tools=None, **kwargs):
+            prompts.append(([m.content for m in messages if m.role == "system"], tools))
+            return self._respond()
+
+    agent = Agent(id="assistant", model=CaptureModel())
+    ctx, client = make_ctx(agent=agent, streaming=False, reply_to_thread_after_mention=True), make_client()
+    ctx.bot_user_id = BOT_USER_ID
+    client.conversations_replies.return_value = {"messages": [{"ts": "100.0", "user": BOT_USER_ID, "text": "Done."}]}
+    await handle_message(make_event_body(channel_type="channel", thread_ts="100.0", ts="100.2"), client, ctx)
+    await handle_message(make_event_body(channel="D1", ts="101.0"), client, ctx)
+    await handle_message(
+        make_event_body(channel_type="channel", event_type="app_mention", text=f"<@{BOT_USER_ID}> hi", ts="102.0"),
+        client,
+        ctx,
+    )
+    followup, dm, mention = prompts
+    assert "skip_reply" in str(followup[1]) and "untagged Slack" in str(followup)
+    for direct in (dm, mention):
+        assert "skip_reply" not in str(direct)
+        assert "untagged Slack" not in str(direct)
+
+
+class TextBeforeSkipModel(FakeModel):
+    async def ainvoke_stream(self, *args, **kwargs):
+        yield ModelResponse(role="assistant", content="I'll leave this to Alice.")
+        yield self._respond()
+
+
+@pytest.mark.asyncio
+async def test_streamed_text_before_skip_reply_stays_silent():
+    model = TextBeforeSkipModel(dict(_SKIP))
+    ctx, client = make_ctx(agent=Agent(id="assistant", model=model), streaming=True, buffer_size=1), make_client()
+    event = make_message_event_context(ctx, text="Thanks Alice", channel_type="channel", thread_ts="99.0")
+    event.thread_context = [{"speaker": "assistant", "text": "Done."}]
+    ctx.runs.register(event)
+    await run_event(event, client, ctx)
+    assert model.calls == 1
+    assert not status_calls(client) and not posted(client) and not client.fake.msgs
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("confirm", [False, True])
 async def test_followup_shows_real_work_or_its_approval_card(confirm):
     ran = []
