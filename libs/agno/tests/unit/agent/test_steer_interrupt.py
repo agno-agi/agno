@@ -440,6 +440,64 @@ async def test_the_run_of_a_member_an_interrupt_stopped_is_recorded(how: str, st
     assert run.status == RunStatus.completed
 
 
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.asyncio
+async def test_interrupt_keeps_the_member_that_had_finished_its_parallel_task(stream: bool):
+    from agno.db.base import SessionType
+    from agno.team.mode import TeamMode
+    from agno.team.task import TASK_LIST_KEY, TaskList, TaskStatus, load_task_list
+
+    signals = _Signals()
+    quick_returned = asyncio.Event()
+
+    class _WaitsForTheQuickMember(_Model):
+        async def _wait_until_cancelled(self) -> None:
+            await quick_returned.wait()
+            await super()._wait_until_cancelled()
+
+    quick = Agent(id="quick", name="Quick", model=_Model(signals), telemetry=False)
+    waiting = Agent(id="waiting", name="Waiting", model=_WaitsForTheQuickMember(signals, hang=True), telemetry=False)
+    run_quick = quick.arun
+
+    async def _arun(*args: Any, **kwargs: Any) -> Any:
+        done = await run_quick(*args, **kwargs)
+        quick_returned.set()
+        return done
+
+    quick.arun = _arun  # type: ignore[method-assign]
+
+    tasks = TaskList()
+    done_task = tasks.create_task(title="summary", description="summary", assignee="quick")
+    open_task = tasks.create_task(title="research", description="research", assignee="waiting")
+    team = Team(
+        id="team-1",
+        members=[quick, waiting],
+        model=_Model(signals, tools=[("execute_tasks_parallel", {"task_ids": [done_task.id, open_task.id]})]),
+        db=InMemoryDb(),
+        telemetry=False,
+        mode=TeamMode.tasks,
+        session_state={TASK_LIST_KEY: tasks.to_dict()},
+    )
+
+    run, _, _ = await _steer_while_waiting(team, signals, stream=stream)
+
+    # The member that had finished is kept with its answer, next to the one the steer stopped.
+    session = team.db.get_session(session_id=SESSION_ID, session_type=SessionType.TEAM)
+    members = {r.agent_id: r for r in session.runs if r.run_id != RUN_ID}
+    assert {name: (r.parent_run_id, r.status) for name, r in members.items()} == {
+        "quick": (RUN_ID, RunStatus.completed),
+        "waiting": (RUN_ID, RunStatus.cancelled),
+    }
+    assert members["quick"].content == "answer"
+    if not stream:
+        assert {m.run_id for m in run.member_responses} == {r.run_id for r in members.values()}
+    # Its task is done, so the leader is not asked to run it again.
+    stored_tasks = load_task_list(session.session_data["session_state"])
+    assert stored_tasks.get_task(done_task.id).status == TaskStatus.completed
+    assert stored_tasks.get_task(done_task.id).result == "answer"
+    assert stored_tasks.get_task(open_task.id).status != TaskStatus.completed
+
+
 # -- A model call -------------------------------------------------------------
 
 

@@ -1163,10 +1163,25 @@ def _get_task_management_tools(
                 return (task_obj.id, None, member_session_state_copy, member_task_description, e)
 
         # Run all tasks concurrently
-        gather_results = await asyncio.gather(
-            *[_run_single_task_async(task_obj, member_agent) for task_obj, member_agent in tasks_to_run],
-            return_exceptions=True,
-        )
+        member_tasks = [
+            asyncio.ensure_future(_run_single_task_async(task_obj, member_agent))
+            for task_obj, member_agent in tasks_to_run
+        ]
+        interrupted: Optional[asyncio.CancelledError] = None
+        gather_results: List[Any]
+        try:
+            gather_results = await asyncio.gather(*member_tasks, return_exceptions=True)
+        except asyncio.CancelledError as stopped:
+            # Stopped with its members (a steer stopped the leader's tool batch). Every member has
+            # settled by now. One that was still running recorded how far it got; one that had
+            # finished is kept below as if the batch had ended, so its task is not run again.
+            interrupted = stopped
+            gather_results = []
+            for member_task in member_tasks:
+                if member_task.cancelled():
+                    gather_results.append(stopped)
+                else:
+                    gather_results.append(member_task.exception() or member_task.result())
 
         # Re-raise any RunCancelledException so the team-level cancel propagates.
         for gather_result in gather_results:
@@ -1179,6 +1194,10 @@ def _get_task_management_tools(
 
         for i, gather_result in enumerate(gather_results):
             task_obj, member_agent = tasks_to_run[i]
+
+            if interrupted is not None and isinstance(gather_result, asyncio.CancelledError):
+                # Stopped with the batch: its task stays open
+                continue
 
             if isinstance(gather_result, BaseException):
                 task_obj.status = TaskStatus.failed
@@ -1264,6 +1283,10 @@ def _get_task_management_tools(
 
         save_task_list(run_context.session_state, task_list)
         use_team_logger()
+
+        if interrupted is not None:
+            # What finished is stored. Nothing is yielded to a batch that was stopped.
+            raise interrupted
 
         # Yield all completion events
         for event in completion_events:
