@@ -361,6 +361,24 @@ _local_continuations: Dict[str, threading.Lock] = {}
 _local_continuations_guard = threading.Lock()
 
 
+def _try_lock_run(run_id: str) -> Optional[threading.Lock]:
+    """Take this process's lock on a run, or None while someone holds it.
+
+    Lookup and acquire happen under the registry guard, as release and removal do in ``_unlock_run``:
+    otherwise a caller could take a lock its holder has just removed while a newcomer creates another.
+    """
+    with _local_continuations_guard:
+        lock = _local_continuations.setdefault(run_id, threading.Lock())
+        return lock if lock.acquire(blocking=False) else None
+
+
+def _unlock_run(run_id: str, lock: threading.Lock) -> None:
+    with _local_continuations_guard:
+        lock.release()
+        if _local_continuations.get(run_id) is lock:
+            del _local_continuations[run_id]
+
+
 async def _record_decisions(agent: Any, run: Any, fields: Dict[str, Any], pending: List[str]) -> bool:
     """Write ``fields`` and move the run from PAUSED to RUNNING, only while it still waits on ``pending``.
 
@@ -380,9 +398,8 @@ async def _record_decisions(agent: Any, run: Any, fields: Dict[str, Any], pendin
                 user_id=run.user_id,
             )
         )
-    with _local_continuations_guard:
-        lock = _local_continuations.setdefault(run.run_id, threading.Lock())
-    if not lock.acquire(blocking=False):
+    lock = _try_lock_run(run.run_id)
+    if lock is None:
         return False
     try:
         current = await read_run(agent, run.run_id, run.session_id, run.user_id)
@@ -395,9 +412,88 @@ async def _record_decisions(agent: Any, run: Any, fields: Dict[str, Any], pendin
         await agent._apersist_run_in_session(session, current, strict=True)
         return True
     finally:
-        lock.release()
-        with _local_continuations_guard:
-            _local_continuations.pop(run.run_id, None)
+        _unlock_run(run.run_id, lock)
+
+
+# A continuation holds the paused run it claimed as a lease: the claim's own write stamps it, and the
+# continuation renews it while it runs. A worker that stops renewing it (a killed process) leaves a stale
+# claim, which is not taken over on its own: the run may have executed tools whose results were never
+# saved, so a caller recovers it explicitly, accepting that such a tool can run again.
+CLAIM_KEY = "continuation_claim"
+CLAIM_LEASE_SECONDS = 120.0
+
+
+def claim_is_stale(data: Dict[str, Any]) -> bool:
+    """True when the stored run is held by a claim nobody has renewed within the lease."""
+    claim = data.get(CLAIM_KEY)
+    if not isinstance(claim, dict) or not claim.get("id"):
+        return False
+    return time.time() - float(claim.get("at") or 0) > CLAIM_LEASE_SECONDS
+
+
+async def _update_claimed_run(
+    agent: Any, data: Dict[str, Any], owner: Optional[str], expected: Dict[str, Any], fields: Dict[str, Any]
+) -> bool:
+    return bool(
+        await db_call(
+            agent.db, "update_run_if_matches", data["run_id"], data["session_id"], expected, fields, user_id=owner
+        )
+    )
+
+
+async def claim_run(agent: Any, data: Dict[str, Any], owner: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Claim the stored run in one atomic write: its pause, or the stale claim ``data`` shows.
+
+    The write matches what the caller read, the stale claim's id and stamp included, so a claim renewed
+    since then is not taken. Returns the new claim, or None when another caller has the run.
+    """
+    running = RunStatus.running.value
+    expected: Dict[str, Any] = {"requirements": data.get("requirements")}
+    held = data.get(CLAIM_KEY)
+    if isinstance(held, dict) and held.get("id"):
+        expected.update({"status": running, f"{CLAIM_KEY}.id": held["id"], f"{CLAIM_KEY}.at": held.get("at")})
+    else:
+        expected["status"] = RunStatus.paused.value
+    claim = {"id": str(uuid4()), "at": time.time()}
+    return claim if await _update_claimed_run(agent, data, owner, expected, {"status": running, CLAIM_KEY: claim}) else None
+
+
+async def release_claim(agent: Any, data: Dict[str, Any], owner: Optional[str], claim: Dict[str, Any]) -> None:
+    """Hand the run back as paused, only while this claim still holds it: a run that saved its progress is left alone."""
+    expected = {"status": RunStatus.running.value, f"{CLAIM_KEY}.id": claim["id"]}
+    await _update_claimed_run(agent, data, owner, expected, {"status": RunStatus.paused.value, CLAIM_KEY: None})
+
+
+async def hold_claim(
+    agent: Any, data: Dict[str, Any], owner: Optional[str], claim: Dict[str, Any], holder: "asyncio.Task[Any]"
+) -> None:
+    """Renew the lease while the continuation runs; stop the continuation if its claim was taken from it."""
+    expected = {"status": RunStatus.running.value, f"{CLAIM_KEY}.id": claim["id"]}
+    while True:
+        await asyncio.sleep(CLAIM_LEASE_SECONDS / 4)
+        if await _update_claimed_run(agent, data, owner, expected, {CLAIM_KEY: {"id": claim["id"], "at": time.time()}}):
+            continue
+        # The run no longer holds this claim. Saved by the continuation: nothing left to renew. Taken over
+        # after the lease ran out: two workers must not both run it, so this one stops.
+        row = await db_call(agent.db, "get_run", data["run_id"], deserialize=False)
+        stored = row.get("run_data") if isinstance(row, dict) else None
+        held = stored.get(CLAIM_KEY) if isinstance(stored, dict) else None
+        if isinstance(held, dict) and held.get("id") not in (None, claim["id"]):
+            holder.cancel()
+        return
+
+
+async def lock_continuation(run_id: str) -> threading.Lock:
+    """Wait for this process's lock on a run's continuation, for a database that cannot claim atomically."""
+    while True:
+        lock = _try_lock_run(run_id)
+        if lock is not None:
+            return lock
+        await asyncio.sleep(0.05)
+
+
+def unlock_continuation(run_id: str, lock: threading.Lock) -> None:
+    _unlock_run(run_id, lock)
 
 
 async def submit_decisions(agent: Any, run_id: str, session_id: str, user_id: Optional[str], tools: Any = None) -> Any:

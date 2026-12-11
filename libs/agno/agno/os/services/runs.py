@@ -10,7 +10,6 @@ import asyncio
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple, Union
-from weakref import WeakValueDictionary
 
 from agno.agent.agent import Agent
 from agno.agents.base import BaseExternalAgent
@@ -28,6 +27,10 @@ AnyRunOutput = Union[RunOutput, TeamRunOutput, WorkflowRunOutput]
 
 class RunAlreadyContinued(Exception):
     """The paused run was already continued, or has moved on to another pause, by another caller."""
+
+
+class RunContinuationStale(RunAlreadyContinued):
+    """The run's continuation stopped renewing its claim (its worker likely stopped): recover it explicitly."""
 
 
 class RemoteContinuationUnsupported(Exception):
@@ -49,18 +52,6 @@ def parse_step_requirements(requirements: Optional[List[Dict[str, Any]]]) -> Opt
     return [StepRequirement.from_dict(req) if isinstance(req, dict) else req for req in requirements]
 
 
-# Per-run locks for agents whose database cannot claim a run atomically. They hold within one process
-# only; a run's lock is dropped once nothing holds or waits on it.
-_unclaimable_run_locks: "WeakValueDictionary[str, asyncio.Lock]" = WeakValueDictionary()
-
-
-def _unclaimable_run_lock(run_id: str) -> asyncio.Lock:
-    lock = _unclaimable_run_locks.get(run_id)
-    if lock is None:
-        lock = _unclaimable_run_locks[run_id] = asyncio.Lock()
-    return lock
-
-
 def _claims_atomically(component: Any) -> bool:
     return isinstance(component, Agent) and callable(getattr(component.db, "update_run_if_matches", None))
 
@@ -80,16 +71,6 @@ async def read_paused_run(
         return None, None
     # Deserialize a copy: it can rewrite the dict, and the claim compares against the stored values
     return deserialize_run(row.get("run_type"), deepcopy(data)), data
-
-
-async def _move_paused_run(agent: Any, data: Dict[str, Any], user_id: Optional[str], to: str, frm: str) -> bool:
-    """Move the stored run from status ``frm`` to ``to`` in one atomic write, only while it holds ``data``'s requirements."""
-    from agno.agents._hitl import db_call
-
-    expected = {"status": frm, "requirements": data.get("requirements")}
-    return bool(
-        await db_call(agent.db, "update_run_if_matches", data["run_id"], data["session_id"], expected, {"status": to}, user_id=user_id)
-    )
 
 
 def _answered_ids(requirements: Optional[List[Any]]) -> set:
@@ -119,33 +100,6 @@ def _answers_this_pause(requirements: Optional[List[Any]], open_ids: set) -> boo
     return not answered or bool(answered & open_ids)
 
 
-# Hand-backs that outlive a cancelled call, kept referenced until they finish
-_pending_hand_backs: set = set()
-
-
-async def _claim_paused(agent: Any, data: Dict[str, Any], user_id: Optional[str]) -> bool:
-    """Claim the stored paused run; a cancellation cannot separate the caller from the claim's result.
-
-    The write can commit while the caller is cancelled. The claim runs as its own task, so on
-    cancellation its result is still read: a claim this call won is handed back, and one another
-    worker won is left alone (handing back would undo theirs, which looks the same in storage).
-    """
-    paused, running = RunStatus.paused.value, RunStatus.running.value
-    claim = asyncio.ensure_future(_move_paused_run(agent, data, user_id, to=running, frm=paused))
-    try:
-        return await asyncio.shield(claim)
-    except asyncio.CancelledError:
-
-        async def hand_back_if_won() -> None:
-            if await claim:
-                await _move_paused_run(agent, data, user_id, to=paused, frm=running)
-
-        hand_back = asyncio.ensure_future(hand_back_if_won())
-        _pending_hand_backs.add(hand_back)
-        hand_back.add_done_callback(_pending_hand_backs.discard)
-        raise
-
-
 @asynccontextmanager
 async def _claimed(
     component: Any,
@@ -155,16 +109,20 @@ async def _claimed(
     requirements: Optional[List[Dict[str, Any]]],
     expected: Optional[Dict[str, Any]],
     answering: bool,
+    recover: bool = False,
 ) -> AsyncIterator[None]:
     """Hold an agent's paused run for this caller while it is continued, so it is continued once.
 
     On a database that can claim atomically (Postgres, SQLite), the run moves from PAUSED to RUNNING
-    in one write, across every worker; ``expected`` binds the claim to the pause the caller read.
-    Other databases take a per-run lock, which holds within one process only. Either way, requirements
-    that name none of the current pause's open requirements are refused, so a replayed answer to an
-    earlier pause cannot consume a newer one; an ``answering`` caller is also refused once the run has
-    left its pause. Raises ``RunAlreadyContinued`` when another caller got there first.
+    in one write, across every worker, under a lease the continuation renews; ``expected`` binds the
+    claim to the pause the caller read. A claim whose lease ran out is taken over only with ``recover``,
+    since its worker may have run tools whose results were never saved. Other databases take a per-run
+    lock, which holds within one process only. Either way, requirements that name none of the current
+    pause's open requirements are refused, so a replayed answer to an earlier pause cannot consume a
+    newer one; an ``answering`` caller is also refused once the run has left its pause. Raises
+    ``RunAlreadyContinued`` when another caller got there first.
     """
+    from agno.agents import _hitl
     from agno.db.utils import canonical_run_status
 
     if not isinstance(component, Agent):
@@ -176,26 +134,42 @@ async def _claimed(
         if data is None:
             _, data = await read_paused_run(component, run_id, session_id, user_id)
         status = canonical_run_status(data.get("status")) if data is not None else None
-        if status == running:
-            raise RunAlreadyContinued(f"Run {run_id} is already being continued.")
-        # A run that is not paused has no pause to claim, and continues as it always has
-        if status != paused or data is None:
+        # A run that is neither paused nor claimed has no pause to claim, and continues as it always has
+        if data is None or status not in (paused, running):
             yield
             return
+        if status == running:
+            if not _hitl.claim_is_stale(data):
+                raise RunAlreadyContinued(f"Run {run_id} is already being continued.")
+            if not recover:
+                raise RunContinuationStale(
+                    f"Run {run_id}'s continuation stopped responding, so its worker likely stopped. Continue it "
+                    "again with recover=true to resume it: a tool it already ran may run again."
+                )
         if not _answers_this_pause(requirements, _stored_open_ids(data)):
             raise RunAlreadyContinued(f"Run {run_id} is no longer paused on these requirements.")
-        if not await _claim_paused(component, data, user_id):
+        # The caller's ownership is checked before this point; the write is filtered by the run's own user
+        owner = data.get("user_id") or user_id
+        claim = await _hitl.claim_run(component, data, owner)
+        if claim is None:
             raise RunAlreadyContinued(f"Run {run_id} is already being continued.")
+        holder = asyncio.current_task()
+        holding = asyncio.ensure_future(_hitl.hold_claim(component, data, owner, claim, holder)) if holder else None
         try:
             yield
         except (Exception, asyncio.CancelledError):
-            # Hand the run back if it never started, so it can still be continued. A cancellation counts
-            # too, and the write is shielded from it; it applies only while the row is as claimed, so a
-            # continuation that already saved its progress is never rolled back.
-            await asyncio.shield(_move_paused_run(component, data, user_id, to=paused, frm=running))
+            # Hand the run back if it never started, so it can still be continued; shielded from a
+            # cancellation. A run cut off without this (a killed worker) is left to its lease.
+            if holding is not None:
+                holding.cancel()
+            await asyncio.shield(_hitl.release_claim(component, data, owner, claim))
             raise
+        finally:
+            if holding is not None:
+                holding.cancel()
         return
-    async with _unclaimable_run_lock(run_id):
+    lock = await _hitl.lock_continuation(run_id)
+    try:
         stored = await component.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id)
         if stored is not None and stored.status == RunStatus.paused:
             open_ids = {req.id for req in stored.active_requirements}
@@ -205,6 +179,8 @@ async def _claimed(
             # An answer to a pause the run has already left
             raise RunAlreadyContinued(f"Run {run_id} is no longer paused on these requirements.")
         yield
+    finally:
+        _hitl.unlock_continuation(run_id, lock)
 
 
 async def continue_paused_run(
@@ -216,6 +192,7 @@ async def continue_paused_run(
     requirements: Optional[List[Dict[str, Any]]] = None,
     expected: Optional[Dict[str, Any]] = None,
     answering: bool = False,
+    recover: bool = False,
 ) -> AnyRunOutput:
     """Resume a paused run on any local component with the client's resolved requirements.
 
@@ -232,8 +209,9 @@ async def continue_paused_run(
 
     An agent's paused run is claimed first (see ``_claimed``), so every caller of this service
     continues it once; ``expected`` is the stored run the caller read, to bind the claim to that
-    pause, and ``answering`` marks a caller answering that pause's questions. Raises
-    ``RunAlreadyContinued`` when another caller continued it first.
+    pause, and ``answering`` marks a caller answering that pause's questions. ``recover`` takes over a
+    claim whose worker stopped renewing it. Raises ``RunAlreadyContinued`` when another caller continued
+    it first, and ``RunContinuationStale`` for a stopped continuation without ``recover``.
     """
     if isinstance(component, BaseRemote):
         raise RemoteContinuationUnsupported(
@@ -294,7 +272,7 @@ async def continue_paused_run(
             stream=False,
         )
     else:
-        async with _claimed(component, run_id, session_id, user_id, requirements, expected, answering):
+        async with _claimed(component, run_id, session_id, user_id, requirements, expected, answering, recover):
             result = await component.acontinue_run(  # type: ignore[misc]
                 run_id=run_id,
                 session_id=session_id,
