@@ -660,9 +660,11 @@ def test_a_task_added_for_later_is_still_held_after_a_return_to_backlog(policy, 
     assert started.startswith("Queued"), started
 
 
-def test_a_routine_created_in_chat_is_triggered_by_hand_where_authorization_is_off(tmp_path):
-    # A deployment that checks no permissions and knows no caller: the chat's user id is only a label.
-    system = PolicySystem(tmp_path, authorization=False)  # noqa: F811
+@pytest.mark.parametrize("user_isolation", [False, True])
+def test_a_routine_created_in_chat_is_triggered_by_hand_where_authorization_is_off(tmp_path, user_isolation):
+    # A deployment that checks no permissions: the chat's user id is only a label, with or without user
+    # isolation, and an administrator of the control plane sends none at all.
+    system = PolicySystem(tmp_path, authorization=False, user_isolation=user_isolation)  # noqa: F811
     try:
         goal_id = system.client.post("/company/goals", json={"name": "Docs"}).json()["id"]
         sam = RunContext(run_id="r", session_id="s", user_id="sam", authorization=None)
