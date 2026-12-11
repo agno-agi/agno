@@ -184,8 +184,8 @@ async def _stream_workflow(
         step_name = getattr(event, "step_name", None)
         if event.event in _WORKFLOW_STATUS_EVENTS and isinstance(step_name, str) and step_name:
             await stream.inform(f"Running {step_name}")
-        # A nested workflow's closing event is not this workflow's
-        elif event.event in _WORKFLOW_ENDINGS and not getattr(event, "nested_depth", 0):
+        # The workflow's own first closing event: nested workflows close too, and a cancelled run closes twice
+        elif ended is None and event.event in _WORKFLOW_ENDINGS and not getattr(event, "nested_depth", 0):
             typing.stop()
             content = getattr(event, "content", None)
             results = getattr(event, "step_results", None)

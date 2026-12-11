@@ -26,6 +26,7 @@ from fastapi.testclient import TestClient
 from agno.agent import Agent, RemoteAgent
 from agno.db.base import AsyncBaseDb, BaseDb, SessionType
 from agno.db.sqlite import SqliteDb
+from agno.exceptions import RunCancelledException
 from agno.models.base import Model
 from agno.models.message import MessageMetrics
 from agno.models.openai import OpenAIResponses
@@ -309,6 +310,17 @@ def test_a_streamed_workflow_answers_with_its_own_result_not_a_nested_workflows(
         assert client.post("/messages", json=_activity()).status_code == 200
     assert ran == ["last"]
     assert sent(http)[-1] == ("final", "Outer answer")
+
+
+def test_a_cancelled_streamed_workflow_ends_with_the_error_notice():
+    def cancel(step_input):
+        raise RunCancelledException("stopped")
+
+    first = Step(name="First", executor=lambda step_input: StepOutput(content="Partial work"))
+    workflow = Workflow(id="workflow", steps=[first, Step(name="Cancel", executor=cancel)], telemetry=False)
+    with _webhook(workflow=workflow) as client, patch(_TYPING, new_callable=AsyncMock), streaming_http() as (_, http):
+        assert client.post("/messages", json=_activity()).status_code == 200
+    assert sent(http)[-1] == ("final", _ERROR)
 
 
 def test_a_team_streams_its_leaders_answer_and_shows_members_tools_as_status():
