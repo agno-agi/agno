@@ -4,7 +4,7 @@ import os
 import threading
 import time
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -21,7 +21,7 @@ from fastapi.testclient import TestClient
 from agno.os.interfaces.msteams import security
 from agno.os.interfaces.msteams.router import attach_routes
 
-from .test_msteams_helpers import teams_credentials
+from .test_msteams_helpers import ROSTER, debug_logs, teams_credentials
 
 APP_ID = "test-app-id"
 SERVICE_URL = "https://svc/"
@@ -304,3 +304,150 @@ def test_webhook_enforces_token_and_serviceurl(signing_key, claims, jwks, caplog
             assert response.status_code == status
     assert "SECRET123" not in caplog.text
     assert not any(token and token in caplog.text for token in tokens)
+
+
+# === Teams-local copies of the Slack interface's sender helpers ===
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "no-store",
+        "read-only",
+        "outsider-existing",
+        "outsider-new",
+        "member-existing",
+        "slug",
+        "race",
+        "with-role",
+        "new",
+        "grant-failure",
+    ],
+)
+async def test_get_or_provision_sender(mode, caplog):
+    principal = "private-principal"
+    row = {"disabled": False}
+    existing = row if mode in {"outsider-existing", "member-existing", "read-only"} else None
+    users = SimpleNamespace(
+        aget=AsyncMock(return_value=existing),
+        aset_disabled=AsyncMock(),
+        aupsert=AsyncMock(return_value={"disabled": True}),
+        aprovision_from_claims=AsyncMock(return_value=(row, mode != "race")),
+    )
+    roles = SimpleNamespace(
+        aroles_of=AsyncMock(return_value=["admin"] if mode == "with-role" else []),
+        adefault_role=AsyncMock(return_value="member"),
+        aassign=AsyncMock(side_effect=RuntimeError("private-error") if mode == "grant-failure" else None),
+    )
+    app = SimpleNamespace(
+        state=SimpleNamespace(
+            user_store=None if mode == "no-store" else users, role_store=roles, user_auto_provision=mode != "read-only"
+        )
+    )
+    with debug_logs(caplog), patch.object(security, "_ais_role_slug", AsyncMock(return_value=mode == "slug")):
+        result = await security.get_or_provision_sender(
+            app, principal, email="user@example.com", name="User", outsider=mode.startswith("outsider")
+        )
+    assert result == (None if mode in {"no-store", "slug"} else {"disabled": True} if mode == "outsider-new" else row)
+    assert users.aprovision_from_claims.await_count == int(mode in {"race", "with-role", "new", "grant-failure"})
+    assert [call.args for call in roles.aassign.await_args_list] == (
+        [(principal, "member")] if mode in {"new", "grant-failure"} else []
+    )
+    if mode == "outsider-new":
+        users.aset_disabled.assert_awaited_once_with(principal, True, actor="system:jit")
+        users.aupsert.assert_awaited_once_with(principal, email="user@example.com", name="User", actor="system:jit")
+    else:
+        users.aset_disabled.assert_not_awaited()
+    if mode == "grant-failure":
+        assert "MSTeams: could not grant the default role to a sender: RuntimeError" in caplog.text
+    if mode == "slug":
+        assert "MSTeams: sender not provisioned: the id is a role name" in caplog.text
+    assert principal not in caplog.text and "private-error" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["fail-open", "fail-closed"])
+async def test_resolve_principal_authorization(mode, caplog):
+    principal = "private-principal"
+    state = SimpleNamespace(
+        user_store=SimpleNamespace(ais_disabled=AsyncMock(side_effect=RuntimeError("private-error"))),
+        user_directory_fail_closed=mode == "fail-closed",
+    )
+    app = SimpleNamespace(state=state)
+    grant = AsyncMock()
+    with (
+        debug_logs(caplog),
+        patch.object(security, "_authorization_enforced", return_value=True),
+        patch("agno.run.authorization.RunAuthorization.arequire", grant),
+    ):
+        if mode == "fail-closed":
+            with pytest.raises(security.UserDirectoryUnavailableError):
+                await security.resolve_principal_authorization(app, principal, "agents", "agent-1")
+        else:
+            authority = await security.resolve_principal_authorization(app, principal, "agents", "agent-1")
+            assert authority is not None
+            assert authority.context.principal_id == principal
+            # The roles the principal holds decide, read by the provider at each check
+            assert authority.context.roles is None
+    assert [call.args for call in grant.await_args_list] == (
+        [("agents", "run", "agent-1")] if mode == "fail-open" else []
+    )
+    assert "MSTeams: user directory check failed: RuntimeError" in caplog.text
+    assert principal not in caplog.text and "private-error" not in caplog.text
+
+
+def test_security_imports_without_slack():
+    import subprocess
+    import sys
+
+    script = (
+        "import sys\n"
+        "sys.modules['agno.os.interfaces.slack'] = None\n"
+        "from agno.os.interfaces.msteams.security import get_or_provision_sender, resolve_principal_authorization\n"
+    )
+    subprocess.run([sys.executable, "-c", script], check=True, env={**os.environ, "PYTHON_DOTENV_DISABLED": "1"})
+
+
+@pytest.mark.parametrize(
+    "roster,activity_oid,expected",
+    [
+        ({}, None, ("tenant-123", "object-1")),
+        ({"aadObjectId": None, "objectId": "object-1"}, None, ("tenant-123", "object-1")),
+        ({"objectId": "object-1"}, None, ("tenant-123", "object-1")),
+        ({"objectId": "object-2"}, None, None),
+        ({}, "object-1", ("tenant-123", "object-1")),
+        ({}, "object-2", None),
+        ({}, " ", None),
+        ({"aadObjectId": None}, "object-9", ("tenant-123", "object-9")),
+        ({"aadObjectId": None}, None, None),
+        ({"aadObjectId": " "}, None, None),
+        ({"id": "29:someone-else"}, None, None),
+        ({"tenantId": " "}, None, None),
+        ({"tenantId": None}, None, None),
+    ],
+    ids=[
+        "aad",
+        "object-only",
+        "both-agree",
+        "both-disagree",
+        "activity-oid-matches",
+        "activity-oid-differs",
+        "activity-oid-blank",
+        "activity-oid-without-roster-oid",
+        "no-oid",
+        "blank-oid",
+        "other-account",
+        "blank-tenant",
+        "no-tenant",
+    ],
+)
+def test_validate_member(roster, activity_oid, expected):
+    from microsoft_teams.api.models import TeamsChannelAccount
+
+    member = TeamsChannelAccount.model_validate({**ROSTER, **roster})
+    validated = security.validate_member(member, "29:sender", activity_oid)
+    assert (validated[:2] if validated else None) == expected
+    if validated:
+        assert validated[2] is member
+    assert security.validate_member(None, "29:sender", activity_oid) is None

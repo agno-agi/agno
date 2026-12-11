@@ -37,22 +37,24 @@ from agno.os.interfaces.msteams.helpers import (
 class TeamsHttp:
     """The Bot Connector at the Teams SDK's HTTP boundary: records each request and answers from a script.
 
-    A script entry is a status code, an ``httpx2.Response``, or a callable taking the request.
+    A script entry is a status code, an ``httpx2.Response``, or a callable taking the request; ``fallback``, one of
+    those too, answers every request after the script.
     """
 
-    def __init__(self, responses: List[Any]) -> None:
+    def __init__(self, responses: List[Any], fallback: Any = 201) -> None:
         self.requests: List[httpx2.Request] = []
         self.token = AsyncMock(return_value="bot-token")
         # Set a clock to record when each request reaches the transport
         self.clock: Optional[Callable[[], float]] = None
         self.times: List[float] = []
         self._responses = list(responses)
+        self._fallback = fallback
 
     def __call__(self, request: httpx2.Request) -> httpx2.Response:
         self.requests.append(request)
         if self.clock is not None:
             self.times.append(self.clock())
-        reply = self._responses.pop(0) if self._responses else 201
+        reply = self._responses.pop(0) if self._responses else self._fallback
         if callable(reply):
             return reply(request)
         if isinstance(reply, int):
@@ -65,9 +67,9 @@ class TeamsHttp:
 
 
 @contextmanager
-def teams_http(*responses: Any, real_token: bool = False) -> Iterator[TeamsHttp]:
+def teams_http(*responses: Any, real_token: bool = False, fallback: Any = 201) -> Iterator[TeamsHttp]:
     """Patch the SDK's HTTP client; the bot token is stubbed unless ``real_token`` keeps Agno's cached fetch."""
-    http = TeamsHttp(list(responses))
+    http = TeamsHttp(list(responses), fallback)
     factory = httpx2.AsyncClient
     with (
         patch(
@@ -120,10 +122,10 @@ class Clock:
 
 
 @contextmanager
-def streaming(*replies: Any) -> Iterator[Tuple[Clock, TeamsHttp]]:
+def streaming(*replies: Any, fallback: Any = 201) -> Iterator[Tuple[Clock, TeamsHttp]]:
     clock = Clock()
     with (
-        teams_http(*replies) as http,
+        teams_http(*replies, fallback=fallback) as http,
         patch("agno.os.interfaces.msteams.stream.time.monotonic", clock),
         patch("agno.os.interfaces.msteams.stream.asyncio.sleep", clock.sleep),
     ):
@@ -139,6 +141,19 @@ def sent(http: TeamsHttp) -> List[Tuple[str, Optional[str]]]:
         kind = "edit" if request.method == "PUT" else info["streamType"] if info else body["type"]
         kinds.append((kind, body.get("text")))
     return kinds
+
+
+@contextmanager
+def debug_logs(caplog: pytest.LogCaptureFixture) -> Iterator[None]:
+    """Capture Agno's logger and every propagating one at DEBUG, so a test sees every line a run could log."""
+    from agno.utils import log
+
+    with (
+        patch.object(log, "debug_on", True),
+        caplog.at_level(logging.DEBUG),
+        caplog.at_level(logging.DEBUG, logger=log.logger.name),
+    ):
+        yield
 
 
 @pytest.mark.asyncio
@@ -978,3 +993,60 @@ async def test_reply_with_an_unreadable_success_body_counts_as_delivered(body):
 
 
 # === MSTeamsConfig tenant env override ===
+
+
+# === Sender authorization: the roster lookup and its cache ===
+
+ROSTER = {
+    "id": "29:sender",
+    "aadObjectId": "object-1",
+    "tenantId": "tenant-123",
+    "userRole": "user",
+    "userPrincipalName": "sentinel-upn@example.com",
+    "name": "Sender",
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["429-then-ok", "404", "bad-json", "timeout"])
+async def test_get_member(mode, caplog):
+    def timeout(request):
+        raise httpx2.ReadTimeout("timed out at https://svc/private-path", request=request)
+
+    script = {
+        "429-then-ok": [httpx2.Response(429, headers={"Retry-After": "0"}), httpx2.Response(200, json=ROSTER)],
+        "404": [httpx2.Response(404, json={"error": {"message": "sentinel-upn@example.com"}})],
+        "bad-json": [httpx2.Response(200, content=b"{not json")],
+        "timeout": [timeout],
+    }[mode]
+    with debug_logs(caplog), teams_http(*script) as http:
+        member = await helpers.get_member("https://svc", "conv-1", "29:sender", _make_config())
+    assert (member is not None) == (mode == "429-then-ok")
+    if member is not None:
+        assert member.id == "29:sender" and member.aad_object_id == "object-1"
+    assert len(http.requests) == (2 if mode == "429-then-ok" else 1)
+    for request in http.requests:
+        assert request.method == "GET"
+        assert request.url.path == "/v3/conversations/conv-1/members/29:sender"
+        assert request.headers["Authorization"] == "Bearer bot-token"
+    if member is None:
+        assert "MSTeams: member lookup failed" in caplog.text
+    for private in ("29:sender", "conv-1", "object-1", "sentinel-upn", "private-path", "https://svc"):
+        assert private not in caplog.text
+
+
+def test_member_cache_expires_and_evicts_oldest():
+    from microsoft_teams.api.models import TeamsChannelAccount
+
+    member = TeamsChannelAccount.model_validate(ROSTER)
+    cache = state._MemberCache()
+    key = ("https://svc", "conv", "29:sender")
+    with patch("agno.os.interfaces.msteams.state.time.monotonic", side_effect=[0, 599, 600]):
+        cache.set(key, member)
+        assert cache.get(key) is member
+        assert cache.get(key) is None
+    with patch("agno.os.interfaces.msteams.state.time.monotonic", return_value=0):
+        for i in range(4097):
+            cache.set(("https://svc", "conv", str(i)), member)
+        assert cache.get(("https://svc", "conv", "0")) is None
+        assert cache.get(("https://svc", "conv", "4096")) is member

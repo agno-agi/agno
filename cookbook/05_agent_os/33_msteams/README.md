@@ -32,6 +32,7 @@ process environment to turn this off (python-dotenv 1.2 or newer).
 | `workflow.py` | Run a research-then-writing Workflow |
 | `reasoning_agent.py` | Show the Agent's reasoning steps before the final reply |
 | `multiple_bots.py` | Two app registrations with per-bot credentials and prefixes |
+| `authorize_senders.py` | Run each Teams sender as their own AgentOS user (their UPN), under the user directory and authorization |
 
 ## Prerequisites
 
@@ -155,9 +156,13 @@ Like Slack, each conversation becomes one AgentOS session, keyed
 `msteams:<entity_id>:<conversation.id>`: a personal chat, a group chat, or a
 channel thread (Teams puts the thread's root message in a channel's
 `conversation.id`, so each thread is its own session). Each run passes the
-sender's `user_id`: the Entra `aadObjectId` when available, or the Teams user ID
-otherwise. The model also receives the sender's display name, user ID, and
-conversation ID, so it knows who is speaking.
+sender's `user_id`: with app credentials, the checked sender's principal
+(`<tenant-id>:<object-id>` by default, see [Sender
+Authorization](#sender-authorization)); without them, or with
+`authorize_senders=False`, the Entra `aadObjectId` when available, or the Teams
+user ID otherwise. The model also receives the sender's display name, Teams user
+ID (the `aadObjectId`, never the principal), and conversation ID, so it knows who
+is speaking.
 
 Teams delivers group chat and channel messages to the bot only when they
 @mention it, so the bot answers only those.
@@ -194,6 +199,66 @@ These always send at the end:
 
 A streamed reply longer than one message, or still streaming near Teams'
 ten-minute stream limit, continues in a new message marked _(continued)_.
+
+## Sender Authorization
+
+By default (`authorize_senders=True`) each message, in a personal chat, a group
+chat or a channel, runs as its sender's own user in the AgentOS user directory, under the AgentOS authorization
+in effect when the message arrives. Before anything else, the interface asks Teams
+for the sender's account in that chat or channel (`GET /v3/conversations/{id}/members/{id}`)
+and binds it to the message: the account id and object id must match the activity,
+and the account's tenant decides whether the sender is a member or an outsider. A
+sender Teams cannot vouch for is not run.
+
+- **Identity.** A sender runs as `<tenant-id>:<object-id>`. With
+  `resolve_user_identity=True`, a member of your tenant runs as their user principal
+  name (UPN) instead, so a sign-in on the web whose token carries the same UPN in its
+  user id claim (`sub` by default) is the same user. Guests and users of other
+  tenants keep `<tenant-id>:<object-id>`. Choose before the first message: a sender
+  whose id changes becomes a new user, with the default role and without the old
+  user's roles, disabled switch or history. The model is told the Teams ids, never
+  the principal.
+- **Members and outsiders.** A member has the Teams role `user` in the configured
+  tenant. Anyone else (a guest, another tenant's user) is created disabled on their
+  first message and runs only once an admin enables them. Messages from bots are
+  never run.
+- **Roles.** A member created on their first message gets the directory's default
+  role (`UserDirectory(default_role=...)`), as on a first sign-in. Under
+  authorization, a sender whose roles do not cover the agent, team or workflow is
+  refused.
+- Roles and the disabled switch are read on every message, so a revoked role stops
+  the next message. The Teams account is cached for 10 minutes per chat or channel (4,096
+  entries per interface, in memory).
+
+What a sender meets depends on what the AgentOS has configured:
+
+| AgentOS | Members | Outsiders |
+|---|---|---|
+| `user_directory` and `authorization` | created on first message; disabled switch and roles checked | need an enabled user |
+| `user_directory` only | created on first message; disabled switch checked | need an enabled user |
+| `authorization` only | roles checked; no user is stored | refused |
+| neither | run | refused |
+
+If the user directory cannot be reached, an outsider is refused, and a member is
+refused only when the directory fails closed (`UserDirectory(fail_closed=True)`, its
+default).
+
+**Refusals** come before any typing indicator and never name an account, role or
+error: the bot replies with the reason, such as "Your account on this AgentOS is
+disabled. Ask your admin to enable it." In a group chat or channel the reason is
+sent as a targeted message that only the sender sees. If Teams does not accept it,
+the bot replies in the conversation with "I can't run this for you. Ask your admin
+for access."
+
+**Without credentials** (the bypass mode under [Webhook Security](#webhook-security))
+Teams cannot be asked who a sender is: the check is skipped with one warning at
+startup. With credentials it runs unless `authorize_senders=False`.
+
+Remote entities are checked here as well; the remote AgentOS then authorizes the
+run with its own credentials. The interface logs no principal, UPN, account id or
+message text. The AgentOS authorization decision log (`decision_log=True`, at INFO)
+prints the principal of a decision made from that principal's stored roles; turn
+it off where that is not acceptable.
 
 ## Media
 

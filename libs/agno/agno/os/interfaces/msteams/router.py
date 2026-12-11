@@ -1,8 +1,9 @@
 import asyncio
+from contextlib import nullcontext
 from dataclasses import replace
-from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Union
+from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Tuple, Union
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from agno.agent.agent import Agent
@@ -15,29 +16,38 @@ from agno.os.interfaces.msteams.helpers import (
     _plain_code,
     download_attachments_async,
     extract_activity_content,
+    get_member,
     send_teams_message_async,
     typing_indicator_async,
 )
 from agno.os.interfaces.msteams.security import (
+    UserDirectoryUnavailableError,
+    UserDisabledError,
     _matches_teams_tenant,
+    get_or_provision_sender,
+    resolve_principal_authorization,
     token_matches_activity,
+    validate_member,
     verify_bot_framework_token,
 )
 from agno.os.interfaces.msteams.state import (
     _ActivityDeduplicator,
+    _MemberCache,
     _entity_id,
     _resolve_session_config,
     find_chat_session,
     start_new_session,
 )
 from agno.os.interfaces.msteams.stream import _MSTeamsStream
+from agno.os.middleware.jwt import is_reserved_principal
 from agno.run.agent import RunEvent, RunOutput
+from agno.run.authorization import RunAuthorization, authorization_scope
 from agno.run.base import RunStatus
 from agno.run.team import TeamRunEvent, TeamRunOutput
 from agno.run.workflow import WorkflowRunEvent, WorkflowRunOutput
 from agno.team.remote import RemoteTeam
 from agno.team.team import Team
-from agno.utils.log import log_debug, log_error, log_info, log_warning
+from agno.utils.log import log_debug, log_error, log_warning
 from agno.workflow import RemoteWorkflow, Workflow
 
 _ERROR_MESSAGE = "Sorry, there was an error processing your message. Please try again later."
@@ -54,6 +64,14 @@ _SHARED_FILE_MESSAGE = (
 _TOO_LARGE_FILE_MESSAGE = (
     "That file is too large for me to read (limit: {limit}). Please send a smaller file, or paste the part you need."
 )
+# Why a sender is not run; never their account, roles or an error
+_ROSTER_UNAVAILABLE = "Teams could not be reached to check your account. Please try again."
+_DIRECTORY_UNAVAILABLE = "The user directory is unavailable. Please try again later."
+_OUTSIDER = "Your Teams account needs approval. Ask your admin to enable it on this AgentOS."
+_DISABLED = "Your account on this AgentOS is disabled. Ask your admin to enable it."
+_NO_ACCESS = "You don't have access to run this on AgentOS. Ask your admin for access."
+# Shown in a group chat or channel when the reason cannot be sent to the sender alone
+_GENERIC_REFUSAL = "I can't run this for you. Ask your admin for access."
 
 
 class _Reply:
@@ -232,6 +250,8 @@ def attach_routes(
     request_timeout: int = 30,
     config: Optional[MSTeamsConfig] = None,
     max_file_size: int = 1_073_741_824,
+    authorize_senders: bool = True,
+    resolve_user_identity: bool = False,
 ) -> APIRouter:
     if agent is None and team is None and workflow is None:
         raise ValueError("Either agent, team, or workflow must be provided.")
@@ -245,6 +265,7 @@ def attach_routes(
 
     session_config = _resolve_session_config(entity, entity_type)
     deduplicator = _ActivityDeduplicator()
+    member_cache = _MemberCache()
 
     # The interface passes its own config, which holds the cached bot token;
     # built here only when the router is used directly.
@@ -255,6 +276,10 @@ def attach_routes(
             tenant_id=tenant_id,
             request_timeout=request_timeout,
         )
+    # Without credentials (dev mode) Teams cannot be asked who a sender is
+    check_senders = authorize_senders and bool(config.app_id)
+    if authorize_senders and not check_senders:
+        log_warning("MSTeams: sender check is off: no app credentials are configured (dev mode)")
 
     @router.get("/status", operation_id=f"msteams_status_{op_suffix}")
     async def status():
@@ -307,10 +332,11 @@ def attach_routes(
         ):
             return MSTeamsWebhookResponse(status="duplicate")
 
-        background_tasks.add_task(process_activity, activity)
+        # The app, so each message is checked against the AgentOS policy in effect when it arrives
+        background_tasks.add_task(process_activity, activity, request.app)
         return MSTeamsWebhookResponse(status="processing")
 
-    async def process_activity(activity: dict):
+    async def process_activity(activity: dict, app: FastAPI):
         activity_type = activity.get("type")
         service_url = activity.get("serviceUrl")
         conversation = activity.get("conversation")
@@ -346,11 +372,23 @@ def attach_routes(
         # A local emulator, which the credential-free mode is for, sends no conversation type
         personal = conversation_type == "personal" or (conversation_type is None and not config.app_id)
 
+        # The model is told the Teams id; the run's user becomes the checked sender's principal
+        teams_user_id = user_id
         typing = _Typing(
             lambda: typing_indicator_async(service_url, conversation_id, config, activity_id, bot_identity=bot_identity)
         )
         stream: Optional[_MSTeamsStream] = None
         try:
+            authority: Optional[RunAuthorization] = None
+            if check_senders:
+                # Before any other reply or typing: a refused sender sees only the reason
+                checked = await _authorize_sender(app, sender, service_url, conversation_id)
+                if not isinstance(checked, tuple):
+                    if checked is not None:
+                        await _refuse(reply, checked, personal, sender)
+                    return
+                user_id, authority = checked
+
             parsed = extract_activity_content(activity)
             if parsed is None or not (
                 parsed.text or parsed.image_attachments or parsed.file_attachments or parsed.has_html_attachment
@@ -372,7 +410,7 @@ def attach_routes(
                     await reply.send(_NEW_THREAD_MESSAGE if conversation_type == "channel" else _NEW_IN_GROUP_MESSAGE)
                 return
 
-            log_info("MSTeams: processing message")
+            log_debug("MSTeams: processing message")
             # Typing shows only while a run writes the reply: an instant reply would be followed by it
             typing.start()
             session_id = (
@@ -413,7 +451,7 @@ def attach_routes(
                 # Who is speaking, which the model needs to address or tag them
                 "dependencies": {
                     **({"Teams user": sender_name} if isinstance(sender_name, str) and sender_name.strip() else {}),
-                    "Teams user id": user_id,
+                    "Teams user id": teams_user_id,
                     "Teams conversation id": conversation_id,
                 },
                 "add_dependencies_to_context": True,
@@ -440,13 +478,16 @@ def attach_routes(
                     bot_identity=bot_identity,
                     mention_ids=parsed.mention_ids,
                 )
+            # The run, and only the run, carries the sender's authority, as a request with a token would
+            scope = authorization_scope(lambda: authority) if authority is not None else nullcontext()
             try:
-                if streaming_entity is None or stream is None:
-                    response = await entity.arun(message, stream=False, **run_kwargs)  # type: ignore[union-attr]
-                elif isinstance(streaming_entity, Workflow):
-                    response = await _stream_workflow(streaming_entity, message, run_kwargs, stream, typing)
-                else:
-                    response = await _stream_run(streaming_entity, message, run_kwargs, stream, typing)
+                with scope:
+                    if streaming_entity is None or stream is None:
+                        response = await entity.arun(message, stream=False, **run_kwargs)  # type: ignore[union-attr]
+                    elif isinstance(streaming_entity, Workflow):
+                        response = await _stream_workflow(streaming_entity, message, run_kwargs, stream, typing)
+                    else:
+                        response = await _stream_run(streaming_entity, message, run_kwargs, stream, typing)
             finally:
                 typing.stop()
             if response is None:
@@ -468,6 +509,76 @@ def attach_routes(
             typing.stop()
             if stream is not None:
                 await stream.aclose()
+
+    async def _authorize_sender(
+        app: FastAPI, sender: dict, service_url: str, conversation_id: str
+    ) -> Union[Tuple[str, Optional[RunAuthorization]], str, None]:
+        """The principal and authority of a sender who may run; else the reason to tell them, or None for silence."""
+        # Another bot is not a person in the user directory
+        if sender.get("role") == "bot":
+            return None
+        from_id = sender.get("id")
+        if not isinstance(from_id, str) or not from_id:
+            return _ROSTER_UNAVAILABLE
+        # A channel thread's conversation id carries its root message; the roster is the channel's
+        roster_id = conversation_id.partition(";messageid=")[0]
+        key = (service_url, roster_id, from_id)
+        member = member_cache.get(key)
+        fetched = member is None
+        if fetched:
+            member = await get_member(service_url, roster_id, from_id, config)
+        validated = validate_member(member, from_id, sender.get("aadObjectId"))
+        if validated is None:
+            return _ROSTER_UNAVAILABLE
+        tenant_id, object_id, account = validated
+        if fetched:
+            # Only the roster account is kept; the object id is bound to each activity again
+            member_cache.set(key, account)
+
+        outsider = account.user_role != "user" or tenant_id.strip().casefold() != config.tenant_id.strip().casefold()
+        upn = account.user_principal_name
+        # The UPN is vouched for only for members of the configured tenant
+        email = upn.strip() if not outsider and isinstance(upn, str) and upn.strip() else None
+        # The immutable pair Microsoft names for access decisions; the UPN, which can change, only on request
+        principal = email if resolve_user_identity and email else f"{tenant_id}:{object_id}"
+        if is_reserved_principal(principal):
+            log_warning("MSTeams: sender refused: the principal is reserved")
+            return None
+
+        try:
+            row = await get_or_provision_sender(app, principal, email=email, name=account.name, outsider=outsider)
+        except Exception as e:
+            log_warning(f"MSTeams: sender provisioning failed: {_format_exception(e)}", exc_info=False)
+            if outsider or getattr(app.state, "user_directory_fail_closed", False):
+                return _DIRECTORY_UNAVAILABLE
+            row = None
+        # A guest or another tenant's user runs only as an enabled user of the directory
+        if outsider and (row is None or row.get("disabled")):
+            return _OUTSIDER
+
+        try:
+            # Roles and the disabled switch are read on every message, never cached
+            authority = await resolve_principal_authorization(app, principal, f"{entity_type}s", entity_id)
+        except UserDirectoryUnavailableError:
+            return _DIRECTORY_UNAVAILABLE
+        except UserDisabledError:
+            return _DISABLED
+        except PermissionError:
+            return _NO_ACCESS
+        return principal, authority
+
+    async def _refuse(reply: _Reply, reason: str, personal: bool, sender: dict) -> None:
+        """Tell a sender who is not run why; in a group chat or channel only they see the reason."""
+        if personal:
+            await reply.send(reason)
+            return
+        try:
+            # As with Slack's ephemeral messages: the others in the conversation do not see it
+            await reply.send(reason, recipient={"id": sender.get("id")}, retry=False)
+            return
+        except Exception as e:
+            log_warning(f"MSTeams: private refusal failed: {_format_exception(e)}", exc_info=False)
+        await reply.send(_GENERIC_REFUSAL)
 
     async def _start_new_conversation(reply: _Reply, session_scope: str, user_id: str) -> None:
         if not session_config.has_db:
