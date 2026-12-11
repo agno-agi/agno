@@ -1,5 +1,15 @@
 # Test Log
 
+### suprsonic.py
+
+**Status:** NOT RUN
+
+**Description:** Connects to Suprsonic's production Streamable HTTP MCP endpoint through Agno's `MCPTools` with bearer authentication and `include_tools`, and runs an account research task with OpenAI.
+
+**Result:** Not run end to end with a model. Checked through Agno 3.3.2 `MCPTools` with the example's own URL and `RESEARCH_TOOLS`: the session initializes, the server lists 26 tools and the agent sees the six included ones; `search` ("agno agent framework"), `companies` and `site-intel` for `agno.com`, and `email-verify` return results through `session.call_tool`. A `tools/call` with an invalid bearer key returns HTTP 401 `invalid_token`. The example passes Python compilation, Ruff formatting and Ruff lint.
+
+---
+
 ### getyoutubetranscript.py
 
 **Status:** NOT RUN
