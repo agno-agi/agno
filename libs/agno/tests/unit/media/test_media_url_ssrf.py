@@ -1,6 +1,9 @@
 """Tests for URL/IP, redirect, and size validation in media URL fetching."""
 
+import gzip
+import ipaddress
 import socket
+import threading
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -32,10 +35,10 @@ class _FakeStreamResponse:
                 response=httpx.Response(self.status_code),
             )
 
-    def iter_raw(self):
+    def iter_bytes(self, chunk_size=None):
         return iter(self._chunks)
 
-    async def aiter_raw(self):
+    async def aiter_bytes(self, chunk_size=None):
         for chunk in self._chunks:
             yield chunk
 
@@ -168,3 +171,149 @@ async def test_async_fetches_public_url_with_pinned_ip():
 
     assert data == b"JPEGBYTES"
     assert mime == "image/jpeg"
+
+
+@pytest.fixture
+def media_http_transport(monkeypatch):
+    """Exercise HTTPX request construction and decoders without external I/O."""
+    real_client, real_async_client = httpx.Client, httpx.AsyncClient
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: _public_addrinfo())
+
+    def install(handler):
+        transport = httpx.MockTransport(handler)
+        monkeypatch.setattr(httpx, "Client", lambda **kwargs: real_client(transport=transport, **kwargs))
+        monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: real_async_client(transport=transport, **kwargs))
+
+    return install
+
+
+async def _fetch_media(url, asynchronous, **kwargs):
+    if asynchronous:
+        return await abytes_and_mime_from_url(url, **kwargs)
+    return bytes_and_mime_from_url(url, **kwargs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_compressed_media_returns_decoded_bytes(media_http_transport, asynchronous):
+    content = b"<svg>media</svg>"
+    media_http_transport(
+        lambda request: httpx.Response(
+            200,
+            headers={"content-encoding": "gzip", "content-type": "image/svg+xml"},
+            stream=httpx.ByteStream(gzip.compress(content)),
+        )
+    )
+    result, mime = await _fetch_media("https://example.com/image.svg", asynchronous)
+    assert result == content
+    assert mime == "image/svg+xml"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_download_limit_counts_decompressed_bytes(media_http_transport, asynchronous):
+    compressed = gzip.compress(b"a" * 100_000)
+    assert len(compressed) < 1000
+    media_http_transport(
+        lambda request: httpx.Response(
+            200,
+            headers={"content-encoding": "gzip", "content-length": str(len(compressed))},
+            stream=httpx.ByteStream(compressed),
+        )
+    )
+    with pytest.raises(ValueError, match="limit"):
+        await _fetch_media("https://example.com/compressed", asynchronous, max_bytes=1000)
+
+
+@pytest.mark.asyncio
+async def test_async_dns_does_not_run_on_event_loop(media_http_transport, monkeypatch):
+    media_http_transport(lambda request: httpx.Response(200, stream=httpx.ByteStream(b"media")))
+    loop_thread = threading.get_ident()
+    resolver_threads = []
+
+    def resolve(*args, **kwargs):
+        resolver_threads.append(threading.get_ident())
+        return _public_addrinfo()
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    assert await abytes_and_mime_from_url("https://example.com/media") == (b"media", None)
+    assert resolver_threads
+    assert all(thread != loop_thread for thread in resolver_threads)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_connect_failure_tries_the_next_validated_address(media_http_transport, monkeypatch, asynchronous):
+    requests = []
+    ipv6 = "2606:4700:4700::1111"
+
+    def respond(request):
+        requests.append(request)
+        if request.url.host == ipv6:
+            raise httpx.ConnectError("IPv6 is unreachable", request=request)
+        return httpx.Response(200, stream=httpx.ByteStream(b"media"))
+
+    media_http_transport(respond)
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *args, **kwargs: [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", (ipv6, 443, 0, 0))] + _public_addrinfo(),
+    )
+    assert await _fetch_media("https://example.com/media", asynchronous) == (b"media", None)
+    assert [request.url.host for request in requests] == [ipv6, "93.184.216.34"]
+    assert all(request.headers["host"] == "example.com" for request in requests)
+    assert all(request.extensions["sni_hostname"] == "example.com" for request in requests)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_all_dns_addresses_are_validated_before_connecting(media_http_transport, monkeypatch, asynchronous):
+    requests = []
+    media_http_transport(lambda request: requests.append(request) or httpx.Response(200))
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: _public_addrinfo() + _private_addrinfo())
+    with pytest.raises(ValueError, match="non-public"):
+        await _fetch_media("https://example.com/media", asynchronous)
+    assert requests == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("redirects", [5, 6])
+async def test_media_redirect_limit_allows_five_hops(media_http_transport, asynchronous, redirects):
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        if len(requests) <= redirects:
+            return httpx.Response(302, headers={"location": f"/hop-{len(requests)}"})
+        return httpx.Response(200, stream=httpx.ByteStream(b"media"))
+
+    media_http_transport(respond)
+    if redirects == 5:
+        assert await _fetch_media("https://example.com/media", asynchronous) == (b"media", None)
+    else:
+        with pytest.raises(ValueError, match="redirects"):
+            await _fetch_media("https://example.com/media", asynchronous)
+    assert len(requests) == 6
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("url", ["http://[::ffff:127.0.0.1]/", "http://mapped.example/media"])
+async def test_mapped_ipv6_is_rejected_independently_of_python_patch_level(
+    media_http_transport, monkeypatch, asynchronous, url
+):
+    media_http_transport(lambda request: httpx.Response(200, stream=httpx.ByteStream(b"media")))
+    # Simulate Python patch levels where is_global did not inspect ipv4_mapped.
+    monkeypatch.setattr(ipaddress.IPv6Address, "is_global", property(lambda self: True))
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: _private_addrinfo("::ffff:127.0.0.1"))
+    with pytest.raises(ValueError, match="non-public"):
+        await _fetch_media(url, asynchronous)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_malformed_content_length_has_a_contextual_error(media_http_transport, asynchronous):
+    media_http_transport(lambda request: httpx.Response(200, headers={"content-length": "invalid"}))
+    with pytest.raises(ValueError, match="Content-Length"):
+        await _fetch_media("https://example.com/media", asynchronous)
