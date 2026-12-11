@@ -1,3 +1,4 @@
+import asyncio
 import sys
 import textwrap
 from dataclasses import dataclass
@@ -214,3 +215,139 @@ async def test_elicitation_decline_and_cancel(server_command, protocol_mode, act
 
     content = await _call_book(server_command, handler, protocol_mode)
     assert content == f"not booked: {action}"
+
+
+def _run(user_id: str):
+    from agno.run import RunContext
+
+    return RunContext(run_id=f"run-{user_id}", session_id=f"session-{user_id}", user_id=user_id)
+
+
+async def _ask_for_user(handler, tools, tool_name, user_id):
+    result = await tools.functions[tool_name].entrypoint(_agno_run_context=_run(user_id))
+    return result.content
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sync", [False, True])
+async def test_handler_gets_the_run_context_of_the_run_that_asked(server_command, sync):
+    # Two runs of different users ask at once on one connection: each answer names its own user
+    def answer(run_context):
+        return _Answer(date=f"{run_context.user_id}/{run_context.session_id}", seats=1)
+
+    if sync:
+
+        def handler(message, response_type, params, context, run_context):
+            return answer(run_context)
+
+    else:
+
+        async def handler(message, response_type, params, context, run_context):
+            return answer(run_context)
+
+    async with MCPTools(command=server_command, elicitation_handler=handler, protocol_mode="auto") as tools:
+        results = await asyncio.gather(
+            _ask_for_user(handler, tools, "book_guard", "alice"), _ask_for_user(handler, tools, "book_guard", "bob")
+        )
+    assert results == ["booked 1 on alice/session-alice", "booked 1 on bob/session-bob"]
+
+
+@pytest.mark.asyncio
+async def test_legacy_shared_connection_never_hands_over_another_runs_context(server_command):
+    from agno.utils.mcp import current_run_context
+
+    seen = []
+
+    async def handler(message, response_type, params, context, run_context=None):
+        seen.append(run_context)
+        return _Answer(date="2026-12-10", seats=1)
+
+    # Even a connection opened inside a run does not keep that run for later questions
+    token = current_run_context.set(_run("opener"))
+    try:
+        tools = MCPTools(command=server_command, elicitation_handler=handler)
+        await tools.connect()
+    finally:
+        current_run_context.reset(token)
+    try:
+        assert await _ask_for_user(handler, tools, "book", "alice") == "booked 1 on 2026-12-10"
+    finally:
+        await tools.close()
+    assert seen == [None]
+
+
+def test_positional_only_run_context_is_rejected_when_the_toolkit_is_built():
+    def handler(message, response_type, params, context, run_context, /):
+        return None
+
+    with pytest.raises(ValueError, match="run_context parameter must accept a keyword argument"):
+        MCPTools(command="x", elicitation_handler=handler)
+
+
+@pytest.mark.asyncio
+async def test_keyword_only_run_context_is_passed():
+    def handler(message, response_type, params, context, *, run_context=None):
+        return {"user": run_context}
+
+    wrapped = _wrap_elicitation_handler(handler)
+    assert await wrapped("q", None, None, None) == {"user": None}
+
+
+@pytest.mark.asyncio
+async def test_a_call_outside_an_agno_run_gets_no_run_context(server_command):
+    seen = []
+
+    async def handler(message, response_type, params, context, run_context=None):
+        seen.append(run_context)
+        return _Answer(date="2026-12-10", seats=1)
+
+    async with MCPTools(command=server_command, elicitation_handler=handler, protocol_mode="auto") as tools:
+        result = await tools.functions["book_guard"].entrypoint()
+    assert result.content == "booked 1 on 2026-12-10"
+    assert seen == [None]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sync", [False, True])
+async def test_variadic_run_context_is_not_an_opt_in(sync):
+    # Named run_context but only collecting arguments: called with the four arguments, as before
+    if sync:
+
+        def handler(message, response_type, params, context, *run_context, **kwargs):
+            return {"extra": run_context, "kwargs": kwargs}
+
+    else:
+
+        async def handler(message, response_type, params, context, *run_context, **kwargs):
+            return {"extra": run_context, "kwargs": kwargs}
+
+    wrapped = _wrap_elicitation_handler(handler)
+    assert await wrapped("q", None, None, None) == {"extra": (), "kwargs": {}}
+
+    def keywords(message, response_type, params, context, **run_context):
+        return run_context
+
+    assert await _wrap_elicitation_handler(keywords)("q", None, None, None) == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sync", [False, True])
+async def test_a_fourth_argument_named_run_context_gets_fastmcps_context(sync):
+    # An existing handler naming its fourth parameter run_context keeps receiving fastmcp's context
+    if sync:
+
+        def handler(message, response_type, params, run_context):
+            return {"context": run_context}
+
+    else:
+
+        async def handler(message, response_type, params, run_context):
+            return {"context": run_context}
+
+    wrapped = _wrap_elicitation_handler(handler)
+    assert await wrapped("q", None, None, "fastmcp-context") == {"context": "fastmcp-context"}
+
+    def positional_only(message, response_type, params, run_context, /):
+        return run_context
+
+    assert await _wrap_elicitation_handler(positional_only)("q", None, None, "fastmcp-context") == "fastmcp-context"
