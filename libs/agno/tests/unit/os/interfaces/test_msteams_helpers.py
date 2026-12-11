@@ -1083,3 +1083,104 @@ def test_member_cache_expires_and_evicts_oldest():
             cache.set(("https://svc", "conv", str(i)), member)
         assert cache.get(("https://svc", "conv", "0")) is None
         assert cache.get(("https://svc", "conv", "4096")) is member
+
+
+# === Images a run produced ===
+
+
+def png(width: int = 2, height: int = 2) -> bytes:
+    from struct import pack
+    from zlib import compress, crc32
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return pack(">I", len(data)) + kind + data + pack(">I", crc32(kind + data))
+
+    header = pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", compress(b"\x00" * 7)) + chunk(b"IEND", b"")
+
+
+def _jpeg(width: int = 2, height: int = 2) -> bytes:
+    from struct import pack
+
+    frame = b"\xff\xc0" + pack(">HBHHB", 11, 8, height, width, 1) + b"\x01\x11\x00"
+    scan = b"\xff\xda" + pack(">HB", 8, 1) + b"\x01\x00\x00\x3f\x00"
+    return b"\xff\xd8" + frame + scan + b"\x12\x34\xff\xd9"
+
+
+def _gif(frames: int = 1) -> bytes:
+    from struct import pack
+
+    frame = b"\x2c" + pack("<HHHHB", 0, 0, 2, 2, 0) + b"\x02\x02\x4c\x01\x00"
+    return b"GIF89a" + pack("<HHBBB", 2, 2, 0, 0, 0) + frame * frames + b"\x3b"
+
+
+def data_uri(mime: str, data: bytes) -> str:
+    from base64 import b64encode
+
+    return f"data:{mime};base64,{b64encode(data).decode('ascii')}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    ["jpeg", "gif", "https-link", "too-wide", "animated-gif", "truncated", "file-over-1mb", "http-link"],
+)
+async def test_images_to_attachments(case, tmp_path):
+    from agno.media import Image
+
+    path = tmp_path / "image.png"
+    path.write_bytes(png() if case != "file-over-1mb" else png() + b"\x00" * 2_000_000)
+    image = {
+        "jpeg": Image(content=_jpeg()),
+        "gif": Image(content=_gif()),
+        "https-link": Image(url="https://example.com/chart.jpg"),
+        "too-wide": Image(content=png(1500, 10)),
+        "animated-gif": Image(content=_gif(frames=2)),
+        "truncated": Image(content=png()[:-6]),
+        "file-over-1mb": Image(filepath=str(path)),
+        "http-link": Image(url="http://example.com/chart.png"),
+    }[case]
+    expected = {
+        "jpeg": data_uri("image/jpeg", _jpeg()),
+        "gif": data_uri("image/gif", _gif()),
+        "https-link": "https://example.com/chart.jpg",
+    }.get(case)
+    reads: list = []
+    real_read = helpers._read_image_file
+
+    def read(filepath):
+        data = real_read(filepath)
+        reads.append(len(data))
+        return data
+
+    with patch.object(helpers, "_read_image_file", side_effect=read):
+        attachments, skipped = await helpers.images_to_attachments([image], set(), allow_filepath=True)
+    assert [attachment.content_url for attachment in attachments] == ([expected] if expected else [])
+    assert skipped == int(expected is None)
+    if expected:
+        content_type = {"jpeg": "image/jpeg", "https-link": "image/jpeg", "gif": "image/gif"}[case]
+        assert (attachments[0].content_type, attachments[0].name) == (content_type, "image")
+    # A large file is read only up to the limit
+    assert reads == {"file-over-1mb": [1024 * 1024 + 1]}.get(case, [])
+
+
+def test_plan_activities():
+    from microsoft_teams.api import Attachment
+
+    def link(size: int) -> Attachment:
+        # A URL of `size` UTF-16 bytes
+        return Attachment(content_type="image/png", content_url="https://e/" + "a" * (size // 2 - 10), name="image")
+
+    def inline(n: int) -> Attachment:
+        return Attachment(
+            content_type="image/png", content_url=data_uri("image/png", bytes([n]) * 50_000), name="image"
+        )
+
+    near_limit = "x" * 39_990
+    # Links fit the 80,000-byte text budget with the text, or move to an attachment-only message after it
+    assert helpers.plan_activities([near_limit], [link(100)]) == [(near_limit, []), ("", [link(100)])]
+    assert helpers.plan_activities(["hi"], [link(100)]) == [("hi", [link(100)])]
+    # Inline images do not count against the text budget, ten to a message
+    images = [inline(n) for n in range(12)]
+    assert helpers.plan_activities(["hi"], images) == [("hi", images[:10]), ("", images[10:])]
+    assert helpers.plan_activities([], images[:3]) == [("", images[:3])]

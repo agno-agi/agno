@@ -1,6 +1,6 @@
 import asyncio
 from contextlib import nullcontext
-from typing import Any, Awaitable, Callable, Dict, Literal, Optional, Tuple, Union
+from typing import Any, Awaitable, Callable, Dict, Literal, Optional, Set, Tuple, Union
 
 from fastapi import APIRouter, BackgroundTasks, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -16,8 +16,10 @@ from agno.os.interfaces.msteams.helpers import (
     download_attachments_async,
     extract_activity_content,
     get_member,
+    images_to_attachments,
     send_teams_message_async,
     typing_indicator_async,
+    with_image_skip_note,
 )
 from agno.os.interfaces.msteams.security import (
     UserDirectoryUnavailableError,
@@ -210,10 +212,13 @@ async def _stream_workflow(
                 # Without a workflow-level answer, the last step's output is the answer
                 content = results[-1].content
             status = _WORKFLOW_ENDINGS[event.event]
+            run_output = getattr(event, "run_output", None)
             ended = WorkflowRunOutput(
                 run_id=event.run_id,
                 session_id=event.session_id,
                 content=content if status == RunStatus.completed else None,
+                # The same images a run that does not stream returns: its inputs and every step's
+                images=getattr(run_output, "images", None) if status == RunStatus.completed else None,
                 status=status,
             )
     if ended is None:
@@ -485,7 +490,8 @@ def attach_routes(
                 ref = build_conversation_ref(service_url, conversation_id, bot_identity)
                 await save_conversation_ref(entity, session_config, response.session_id or session_id, user_id, ref)
 
-            await _finish_reply(reply, stream, response, parsed.mention_ids)
+            inbound_image_ids = {image.id for image in media_kwargs.get("images", ()) if image.id}
+            await _finish_reply(reply, stream, response, parsed.mention_ids, inbound_image_ids)
 
         except Exception as e:
             log_error(f"MSTeams: error processing activity: {_format_exception(e)}", exc_info=False)
@@ -574,7 +580,11 @@ def attach_routes(
             await reply.send(_ERROR_MESSAGE)
 
     async def _finish_reply(
-        reply: _Reply, stream: Optional[_MSTeamsStream], response: Any, mention_ids: Dict[str, str]
+        reply: _Reply,
+        stream: Optional[_MSTeamsStream],
+        response: Any,
+        mention_ids: Dict[str, str],
+        inbound_image_ids: Set[str],
     ) -> None:
         """End the reply with the run's answer, or with a notice for a run that did not complete."""
         if response.status in ("ERROR", "CANCELLED"):
@@ -601,7 +611,13 @@ def attach_routes(
             if reasoning:
                 await reply.send(reasoning, italics=True)
 
-        if stream is None and not response.content:
+        attachments, skipped_images = await images_to_attachments(
+            getattr(response, "images", None),
+            inbound_image_ids,
+            # Only a local Agent's paths are files here: a Team's member or a Workflow's step may be remote
+            allow_filepath=isinstance(entity, Agent),
+        )
+        if stream is None and not response.content and not attachments and not skipped_images:
             return
         try:
             if stream is not None:
@@ -611,7 +627,8 @@ def attach_routes(
                 # A message showing only a tool's status must end on text, and never on the status
                 await stream.stop(content or None, notice=None if content else _ERROR_MESSAGE)
             else:
-                await reply.send(response.content, mention_ids=mention_ids)
+                text = with_image_skip_note(response.content) if skipped_images else response.content
+                await reply.send(text, mention_ids=mention_ids, attachments=attachments)
         except Exception as e:
             log_error(f"MSTeams: final reply failed: {_format_exception(e)}", exc_info=False)
             if _maybe_delivered(e):
@@ -621,5 +638,13 @@ def attach_routes(
                 await reply.send("Sorry, I couldn't deliver my reply. Please ask again.", retry=False)
             except Exception as notice_error:
                 log_error(f"MSTeams: delivery notice failed: {_format_exception(notice_error)}", exc_info=False)
+            return
+        if stream is not None and (attachments or skipped_images):
+            # The streamed reply ends first; its images follow as one message in the same thread
+            try:
+                await reply.send(with_image_skip_note(None) if skipped_images else None, attachments=attachments)
+            except Exception as e:
+                # The answer is already in the chat, so no "couldn't deliver" notice follows
+                log_error(f"MSTeams: images after the reply failed: {_format_exception(e)}", exc_info=False)
 
     return router

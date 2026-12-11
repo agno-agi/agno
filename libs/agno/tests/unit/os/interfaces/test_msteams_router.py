@@ -6,7 +6,7 @@ import os
 import re
 import runpy
 import threading
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
@@ -57,7 +57,7 @@ from agno.team import Team
 from agno.utils import log
 from agno.workflow import Step, StepOutput, Workflow
 
-from .test_msteams_helpers import debug_logs, sent, teams_credentials, teams_http
+from .test_msteams_helpers import data_uri, debug_logs, png, sent, teams_credentials, teams_http
 from .test_msteams_helpers import streaming as streaming_http
 
 _TYPING = "agno.os.interfaces.msteams.router.typing_indicator_async"
@@ -1773,3 +1773,91 @@ def test_users_and_default_role_need_the_sender_check(option, via_interface):
             MSTeams(agent=_entity(), authorize_senders=False, **option).get_router()
         else:
             attach_routes(APIRouter(), agent=_entity(), authorize_senders=False, **option)
+
+
+@pytest.mark.parametrize("mode", ["workflow", "remote", "workflow-file", "streamed", "streamed-workflow"])
+def test_image_reply(mode, tmp_path):
+    """Images the run produced reach Teams within its limits; inputs, unsendable images and file paths not
+    produced by a local Agent do not."""
+    from agno.media import Image
+
+    path = tmp_path / "chart.png"
+    path.write_bytes(png())
+    linked = Image(url="https://example.com/generated.png")
+
+    async def workflow_run(text, **kwargs):
+        # A workflow's output also lists the images it was given
+        inbound = kwargs["images"][0]
+        webp = Image(content=b"RIFF\x04\x00\x00\x00WEBPVP8 " + b"\x00" * 20)
+        return WorkflowRunOutput(content="Here you go", images=[inbound, Image(content=png(4, 4)), webp])
+
+    async def events(*args, **kwargs):
+        yield RunContentEvent(content="answer")
+        yield RunOutput(content="answer", images=[Image(filepath=str(path)), linked])
+
+    async def workflow_events(*args, **kwargs):
+        output = WorkflowRunOutput(run_id="run", content="flow answer", images=[Image(content=png(4, 4))])
+        yield StepStartedEvent(run_id="run", step_name="draw")
+        yield WorkflowCompletedEvent(run_id="run", content="flow answer", run_output=output)
+
+    activity = _teams_activity()
+    patches = [patch.object(helpers, "_read_image_file", wraps=helpers._read_image_file)]
+    kind = "workflow" if "workflow" in mode else "agent"
+    if mode == "workflow":
+        entity = _entity(arun=AsyncMock(side_effect=workflow_run))
+        activity["attachments"] = [{"contentType": "image/png", "contentUrl": "https://svc/inbound"}]
+        patches.append(patch.object(helpers, "_download_attachment", AsyncMock(return_value=(png(), "image/png"))))
+    elif mode == "remote":
+        entity = RemoteAgent(base_url="https://remote.example", agent_id="remote-agent")
+        output = RunOutput(content="remote", images=[Image(filepath=str(path))])
+        patches += [
+            patch.object(RemoteAgent, "name", new_callable=PropertyMock, return_value="Remote"),
+            patch.object(RemoteAgent, "db", new_callable=PropertyMock, return_value=None),
+            patch.object(entity, "arun", new_callable=AsyncMock, return_value=output),
+        ]
+    elif mode == "workflow-file":
+        # A local Team or Workflow can carry a remote member's or step's image, whose path names a remote file
+        output = WorkflowRunOutput(content="local", images=[Image(filepath=str(path))])
+        entity = _entity(arun=AsyncMock(return_value=output))
+    elif mode == "streamed":
+        entity = Agent(id="agent", telemetry=False)
+        patches.append(patch.object(entity, "arun", new=events))
+    else:
+        entity = Workflow(id="flow", steps=[Step(name="draw", agent=Agent(telemetry=False))], telemetry=False)
+        patches.append(patch.object(entity, "arun", new=workflow_events))
+
+    with ExitStack() as stack:
+        for active in patches:
+            stack.enter_context(active)
+        _, client = stack.enter_context(_checked(entity, kind=kind))
+        _, http = stack.enter_context(streaming_http(fallback=_roster(_ACCOUNT)))
+        assert client.post("/messages", json=activity).status_code == 200
+        reads = helpers._read_image_file.call_count
+    messages = _posts(http, "message")
+    with_images = [body for body in messages if body.get("attachments")]
+    if mode == "workflow":
+        assert [body.get("text") for body in messages] == ["Here you go\n\n[Some images could not be shown]"]
+        assert with_images[0]["attachments"] == [
+            {"contentType": "image/png", "contentUrl": data_uri("image/png", png(4, 4)), "name": "image"}
+        ]
+    elif mode in {"remote", "workflow-file"}:
+        # Only a local Agent's file paths are opened here
+        assert reads == 0
+        text = "remote" if mode == "remote" else "local"
+        assert [body.get("text") for body in messages] == [f"{text}\n\n[Some images could not be shown]"]
+        assert with_images == []
+    else:
+        # The streamed reply ends first; its images follow as one message in the same thread
+        assert reads == int(mode == "streamed")
+        assert messages[-1] is with_images[0] and len(with_images) == 1
+        assert messages[-1]["attachments"] == (
+            [
+                {"contentType": "image/png", "contentUrl": data_uri("image/png", png()), "name": "image"},
+                {"contentType": "image/png", "contentUrl": linked.url, "name": "image"},
+            ]
+            if mode == "streamed"
+            else [{"contentType": "image/png", "contentUrl": data_uri("image/png", png(4, 4)), "name": "image"}]
+        )
+        assert messages[-1]["replyToId"] == "m1" and not messages[-1].get("text")
+        answer = "answer" if mode == "streamed" else "flow answer"
+        assert any(body.get("text") == answer for body in messages[:-1])
