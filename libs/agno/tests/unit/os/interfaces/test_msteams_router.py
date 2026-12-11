@@ -32,8 +32,10 @@ from agno.models.openai import OpenAIResponses
 from agno.models.response import ModelResponse, ToolExecution
 from agno.os.interfaces.msteams import MSTeams, helpers
 from agno.os.interfaces.msteams import router as router_module
-from agno.os.interfaces.msteams.router import _format_reasoning, _resolve_session_config, attach_routes
+from agno.os.interfaces.msteams.formatting import _format_reasoning
+from agno.os.interfaces.msteams.router import attach_routes
 from agno.os.interfaces.msteams.security import _VerifiedToken
+from agno.os.interfaces.msteams.state import _resolve_session_config
 from agno.remote.base import RemoteDb
 from agno.run.agent import RunContentEvent, RunErrorEvent, RunOutput, ToolCallStartedEvent
 from agno.run.base import RunStatus
@@ -961,6 +963,17 @@ def test_alerts_look_up_the_session_scope_the_router_writes(tmp_path, name):
     assert chat_scope.startswith(lookup.call_args.kwargs["filter_expr"]["value"])
 
 
+def test_session_lookup_keeps_what_it_found_when_a_later_page_comes_back_empty():
+    # Sessions deleted while the lookup pages: the store said there was more, then returned nothing
+    db = MagicMock(spec=BaseDb)
+    first_page = [{"session_id": "msteams:agent:c:00000000000010000", "created_at": 5}]
+    first_page += [{"session_id": f"msteams:agent:other-{i}", "created_at": 5} for i in range(49)]
+    db.get_sessions.side_effect = [(first_page, 120), ([], 120)]
+    entity = _entity(db=db)
+    _post(entity)
+    assert entity.arun.call_args.kwargs["session_id"] == "msteams:agent:c:00000000000010000"
+
+
 def test_session_lookup_finds_an_older_reset_past_other_chats(tmp_path):
     db = SqliteDb(db_file=str(tmp_path / "paging.db"))
     scope = "msteams:agent-1:chat"
@@ -988,14 +1001,13 @@ def test_the_later_of_two_same_second_resets_wins_over_a_same_second_save_on_the
     scope = "msteams:agent-1:c"
     with (
         _chat(agent) as (client, _),
-        patch("agno.os.interfaces.msteams.router.time", return_value=1_700_000_060),
         patch(
-            "agno.os.interfaces.msteams.router.time_ns",
+            "agno.os.interfaces.msteams.state.time_ns",
             create=True,
             side_effect=[1_700_000_060_000_000_000, 1_700_000_060_001_000_000],
         ),
         patch(
-            "agno.os.interfaces.msteams.router.uuid4",
+            "agno.os.interfaces.msteams.state.uuid4",
             side_effect=[SimpleNamespace(hex="f" * 32), SimpleNamespace(hex="0" * 32)],
         ),
     ):

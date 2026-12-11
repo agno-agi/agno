@@ -1,24 +1,20 @@
 import asyncio
-import json
-from typing import List, Optional, Union, cast
+from typing import List, Optional, Union
 
 from fastapi.routing import APIRouter
 
 from agno.agent import Agent, RemoteAgent
 from agno.db.base import AsyncBaseDb, BaseDb
 from agno.os.interfaces.base import BaseInterface
+from agno.os.interfaces.msteams.formatting import _format_markdown, _split_message
 from agno.os.interfaces.msteams.helpers import (
-    _SESSION_PAGE_SIZE,
     MSTeamsConfig,
     _format_exception,
-    _format_markdown,
-    _lookup_options,
     _maybe_delivered,
-    _split_message,
-    extract_conversation_ref,
     send_teams_message_async,
 )
-from agno.os.interfaces.msteams.router import _SESSION_DISPATCH, _entity_id, attach_routes
+from agno.os.interfaces.msteams.router import attach_routes
+from agno.os.interfaces.msteams.state import _entity_id, find_conversation_ref
 from agno.team import RemoteTeam, Team
 from agno.utils.log import log_info, log_warning
 from agno.workflow import RemoteWorkflow, Workflow
@@ -129,39 +125,8 @@ class MSTeams(BaseInterface):
             return False
 
         entity_id = _entity_id(entity, entity_type)
-
-        session_filter = dict(
-            session_type=_SESSION_DISPATCH[entity_type][0],
-            user_id=user_id,
-            component_id=entity_id,
-            limit=_SESSION_PAGE_SIZE,
-            deserialize=False,
-            # created_at, not updated_at: upsert rewrites updated_at on every save,
-            # which lets a write to an older session float it above the current one.
-            sort_by="created_at",
-            sort_order="desc",
-            # Only this interface's sessions can hold a chat reference, so API runs and others are skipped
-            **_lookup_options(db, f"msteams:{entity_id}:"),
-        )
-        ref = None
-        saw_sessions = False
         try:
-            for page in range(1, _ALERT_MAX_PAGES + 1):
-                if isinstance(db, AsyncBaseDb):
-                    result = await db.get_sessions(**session_filter, page=page)  # type: ignore[arg-type]
-                else:
-                    result = await asyncio.to_thread(db.get_sessions, **session_filter, page=page)  # type: ignore[arg-type]
-                sessions, total = result if isinstance(result, tuple) else (result, len(result))
-                saw_sessions |= bool(sessions)
-                for session in cast(List[dict], sessions)[:_SESSION_PAGE_SIZE]:
-                    data = session.get("session_data")
-                    if isinstance(data, str):
-                        data = json.loads(data)
-                    ref = extract_conversation_ref(data)
-                    if ref:
-                        break
-                if ref or not sessions or page * _SESSION_PAGE_SIZE >= total:
-                    break
+            ref, saw_sessions = await find_conversation_ref(db, entity_type, entity_id, user_id, _ALERT_MAX_PAGES)
         except Exception as e:
             log_warning(f"MSTeams: alert session lookup failed: {_format_exception(e)}", exc_info=False)
             raise MSTeamsAlertError("Teams alert not sent: the session lookup failed", maybe_delivered=False) from e

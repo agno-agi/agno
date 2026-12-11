@@ -23,19 +23,17 @@ import httpx
 import httpx2
 from pydantic import BaseModel
 
-from agno.os.interfaces.msteams import helpers
+from agno.os.interfaces.msteams import helpers, state
 from agno.os.interfaces.msteams.helpers import (
     ActivityContent,
     MSTeamsConfig,
     _get_bot_token,
-    build_conversation_ref,
     download_attachments_async,
     extract_activity_content,
-    extract_conversation_ref,
-    merge_conversation_ref,
     send_teams_message_async,
     typing_indicator_async,
 )
+from agno.os.interfaces.msteams.state import build_conversation_ref, extract_conversation_ref, merge_conversation_ref
 
 
 class TeamsHttp:
@@ -245,13 +243,13 @@ def test_interface_import_hides_only_the_sdk_import_time_preview_warning():
 
 
 def test_activity_deduplication_expires_without_refreshing_and_is_bounded():
-    tracker = helpers._ActivityDeduplicator()
-    with patch("agno.os.interfaces.msteams.helpers.time.monotonic", side_effect=[0, 599, 601]):
+    tracker = state._ActivityDeduplicator()
+    with patch("agno.os.interfaces.msteams.state.time.monotonic", side_effect=[0, 599, 601]):
         assert tracker.is_duplicate("chat", "activity") is False
         assert tracker.is_duplicate("chat", "activity") is True
         assert tracker.is_duplicate("chat", "activity") is False
-    tracker = helpers._ActivityDeduplicator()
-    with patch("agno.os.interfaces.msteams.helpers.time.monotonic", return_value=0):
+    tracker = state._ActivityDeduplicator()
+    with patch("agno.os.interfaces.msteams.state.time.monotonic", return_value=0):
         for i in range(4097):
             assert tracker.is_duplicate("chat", str(i)) is False
         assert len(tracker._seen) == 4096

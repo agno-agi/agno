@@ -9,6 +9,8 @@ from microsoft_teams.api.activities import MessageActivityInput
 from microsoft_teams.api.models import ConversationAccount, ConversationReference, Entity, MentionEntity
 from microsoft_teams.common.http import MiddlewareContext, MiddlewareNext
 
+from agno.os.interfaces.msteams.formatting import _format_markdown, _render_mentions, _split_message
+
 # The SDK's stream types come through helpers, whose import guard explains a missing or partial install
 from agno.os.interfaces.msteams.helpers import (
     _MAX_RETRIES,
@@ -19,12 +21,9 @@ from agno.os.interfaces.msteams.helpers import (
     MSTeamsConfig,
     TerminalStreamError,
     _format_exception,
-    _format_markdown,
     _quiet_logger,
-    _render_mentions,
     _retry_delay,
     _sdk_client,
-    _split_message,
     _teams_io,
     send_teams_message_async,
 )

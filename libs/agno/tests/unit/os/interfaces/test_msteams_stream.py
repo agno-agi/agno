@@ -20,7 +20,8 @@ from microsoft_teams.api.activities import MessageActivityInput
 from microsoft_teams.api.models import ConversationAccount, ConversationReference
 from microsoft_teams.apps import HttpStream
 
-from agno.os.interfaces.msteams.helpers import MSTeamsConfig, _sdk_client, _split_message
+from agno.os.interfaces.msteams.formatting import _split_message
+from agno.os.interfaces.msteams.helpers import MSTeamsConfig, _sdk_client
 from agno.os.interfaces.msteams.stream import _MSTeamsStream, _StreamGuard
 
 from .test_msteams_helpers import TeamsHttp, real_sleep, sent, streaming

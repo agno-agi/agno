@@ -1,28 +1,19 @@
 import asyncio
-from time import time, time_ns
-from typing import Any, Literal, NamedTuple, Optional, Tuple, Type, Union
-from uuid import uuid4
+from typing import Any, Awaitable, Callable, Dict, Literal, Optional, Union
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from agno.agent.agent import Agent
 from agno.agent.remote import RemoteAgent
-from agno.db.base import AsyncBaseDb, BaseDb, SessionType
+from agno.os.interfaces.msteams.formatting import _format_reasoning
 from agno.os.interfaces.msteams.helpers import (
-    _SESSION_PAGE_SIZE,
     MSTeamsConfig,
-    _ActivityDeduplicator,
     _format_exception,
-    _lookup_options,
-    _markdown_blocks,
     _maybe_delivered,
     _plain_code,
-    build_conversation_ref,
     download_attachments_async,
     extract_activity_content,
-    extract_conversation_ref,
-    merge_conversation_ref,
     send_teams_message_async,
     typing_indicator_async,
 )
@@ -31,14 +22,20 @@ from agno.os.interfaces.msteams.security import (
     token_matches_activity,
     verify_bot_framework_token,
 )
+from agno.os.interfaces.msteams.state import (
+    _ActivityDeduplicator,
+    _entity_id,
+    _resolve_session_config,
+    build_conversation_ref,
+    find_chat_session,
+    save_conversation_ref,
+    start_new_session,
+)
 from agno.os.interfaces.msteams.stream import _MSTeamsStream
 from agno.run.agent import RunEvent, RunOutput
 from agno.run.base import RunStatus
 from agno.run.team import TeamRunEvent, TeamRunOutput
 from agno.run.workflow import WorkflowRunEvent, WorkflowRunOutput
-from agno.session.agent import AgentSession
-from agno.session.team import TeamSession
-from agno.session.workflow import WorkflowSession
 from agno.team.remote import RemoteTeam
 from agno.team.team import Team
 from agno.utils.log import log_debug, log_error, log_info, log_warning
@@ -54,42 +51,106 @@ _TOO_LARGE_FILE_MESSAGE = (
     "That file is too large for me to read (limit: {limit}). Please send a smaller file, or paste the part you need."
 )
 
-_REASONING_SKIP_PREFIXES = ("Action:", "Next Action:", "Confidence:")
+
+class _Reply:
+    """Messages to the chat one activity came from, each a reply to that activity and sent as the bot."""
+
+    def __init__(
+        self, service_url: str, conversation_id: str, config: MSTeamsConfig, activity_id: Any, bot_identity: Any
+    ) -> None:
+        self.service_url = service_url
+        self.conversation_id = conversation_id
+        self.config = config
+        self.activity_id = activity_id
+        self.bot_identity = bot_identity
+
+    async def send(self, text: Any, **kwargs: Any) -> None:
+        await send_teams_message_async(
+            self.service_url,
+            self.conversation_id,
+            text,
+            self.config,
+            reply_to_activity_id=self.activity_id,
+            bot_identity=self.bot_identity,
+            **kwargs,
+        )
 
 
-class _SessionConfig(NamedTuple):
-    session_type: SessionType
-    session_class: Type[Any]
-    id_field: str
-    db: Any
-    has_db: bool
-    is_async_db: bool
+class _Typing:
+    """The typing indicator of one reply.
+
+    Shown from the start of the run and every 15 seconds until the reply's first words (and again while a tool runs
+    after them), and never waited on: a slow typing request must not hold up the reply.
+    """
+
+    def __init__(self, show: Callable[[], Awaitable[None]]) -> None:
+        self._show = show
+        self._task: Optional["asyncio.Task[None]"] = None
+
+    def start(self) -> None:
+        self._task = asyncio.create_task(self._keep_typing())
+
+    def stop(self) -> None:
+        if self._task is not None:
+            self._task.cancel()
+
+    async def _keep_typing(self) -> None:
+        try:
+            while True:
+                await self._show()
+                await asyncio.sleep(15)
+        except asyncio.CancelledError:
+            pass
 
 
-_SESSION_DISPATCH = {
-    "agent": (SessionType.AGENT, AgentSession, "agent_id"),
-    "team": (SessionType.TEAM, TeamSession, "team_id"),
-    "workflow": (SessionType.WORKFLOW, WorkflowSession, "workflow_id"),
-}
-
-
-def _resolve_session_config(entity: Any, entity_type: str) -> _SessionConfig:
-    session_type, session_class, id_field = _SESSION_DISPATCH[entity_type]
-    db = getattr(entity, "db", None)
-    return _SessionConfig(
-        session_type=session_type,
-        session_class=session_class,
-        id_field=id_field,
-        db=db,
-        has_db=isinstance(db, (BaseDb, AsyncBaseDb)),
-        is_async_db=isinstance(db, AsyncBaseDb),
-    )
-
-
-def _entity_id(entity: Any, entity_type: str) -> str:
-    """The id in every session scope, which alerts look up too: the entity's id, else its name, else its type."""
-    name = getattr(entity, "name", None)
-    return getattr(entity, "id", None) or (name if isinstance(name, str) and name else entity_type)
+async def _stream_run(
+    entity: Union[Agent, Team], message: str, run_kwargs: dict, stream: _MSTeamsStream, typing: _Typing
+) -> Union[RunOutput, TeamRunOutput, None]:
+    """Stream an agent's or team's reply into `stream`; None when the run failed before its output (already noticed)."""
+    final: Optional[Union[RunOutput, TeamRunOutput]] = None
+    run_error = None
+    # Set once the reply has text: Teams then shows no tool status, so typing covers a running tool
+    writing = False
+    async for event in entity.arun(message, stream=True, stream_events=True, yield_run_output=True, **run_kwargs):
+        if isinstance(event, (RunOutput, TeamRunOutput)):
+            final = event
+            continue
+        # A Team's members, and nested Teams, stream their own events; only the leader's are the reply
+        member = isinstance(entity, Team) and (
+            getattr(event, "team_id", None) is None or getattr(event, "parent_run_id", None) is not None
+        )
+        if event.event in (RunEvent.tool_call_started.value, TeamRunEvent.tool_call_started.value):
+            tool = getattr(event, "tool", None)
+            tool_name = tool.tool_name if tool is not None else None
+            # The leader's hand-off to a member is shown by the member's own tools
+            if tool_name and not tool_name.startswith("delegate_task_to_member"):
+                name = getattr(event, "agent_name", None) if member else None
+                # Text written before a tool runs is shown before the tool's wait
+                await stream.flush()
+                await stream.inform(f"Running {name}: {tool_name}" if name else f"Running {tool_name}")
+                if writing:
+                    typing.start()
+                    writing = False
+        elif member:
+            continue
+        elif event.event in (RunEvent.run_content.value, TeamRunEvent.run_content.value):
+            content = getattr(event, "content", None)
+            if isinstance(content, str) and content:
+                typing.stop()
+                writing = True
+                await stream.append(content)
+        elif event.event in (RunEvent.run_error.value, TeamRunEvent.run_error.value):
+            run_error = event
+    if final is None and run_error is not None:
+        await stream.stop(notice=_ERROR_MESSAGE)
+        log_warning(
+            f"MSTeams: run did not complete: run_id={run_error.run_id}, status=ERROR, "
+            f"error_type={_plain_code(getattr(run_error, 'error_type', None))}"
+        )
+        return None
+    if final is None:
+        raise RuntimeError("Streamed run ended without its run output")
+    return final
 
 
 # Workflow events whose step name shows as the status while the workflow runs
@@ -111,7 +172,7 @@ _WORKFLOW_ENDINGS = {
 
 
 async def _stream_workflow(
-    workflow: Workflow, message: str, run_kwargs: dict, stream: _MSTeamsStream, typing_task: "asyncio.Task[None]"
+    workflow: Workflow, message: str, run_kwargs: dict, stream: _MSTeamsStream, typing: _Typing
 ) -> WorkflowRunOutput:
     """Run a workflow showing its running step as the status; its answer arrives once, when it completes.
 
@@ -122,7 +183,7 @@ async def _stream_workflow(
         if event.event in _WORKFLOW_STATUS_EVENTS and isinstance(step_name, str) and step_name:
             await stream.inform(f"Running {step_name}")
         elif event.event in _WORKFLOW_ENDINGS:
-            typing_task.cancel()
+            typing.stop()
             content = getattr(event, "content", None)
             results = getattr(event, "step_results", None)
             if content is None and results:
@@ -143,21 +204,6 @@ def _format_size(size: int) -> str:
         if size >= scale:
             return f"{size / scale:.1f}".removesuffix(".0") + f" {unit}"
     return f"{size} bytes"
-
-
-def _format_reasoning(text: str) -> str:
-    lines = []
-    for block, fenced in _markdown_blocks(text):
-        if fenced:
-            lines.append(block)
-            continue
-        for line in block.splitlines(keepends=True):
-            stripped = line.strip()
-            if line.startswith(("    ", "\t")) or (
-                stripped not in ("—", "---") and not stripped.startswith(_REASONING_SKIP_PREFIXES)
-            ):
-                lines.append(line)
-    return "".join(lines)
 
 
 class MSTeamsWebhookResponse(BaseModel):
@@ -287,161 +333,50 @@ def attach_routes(
             log_warning("MSTeams: activity missing serviceUrl / conversation.id / from.id, skipping")
             return
 
+        reply = _Reply(service_url, conversation_id, config, activity_id, bot_identity)
         if conversation_type in ("groupChat", "channel"):
             # Agno sessions belong to one user, so a conversation shared by several people would lose or mix their
             # history; shared conversations wait for explicit session sharing
             try:
-                await send_teams_message_async(
-                    service_url,
-                    conversation_id,
-                    _PERSONAL_CHAT_ONLY_MESSAGE,
-                    config,
-                    reply_to_activity_id=activity_id,
-                    bot_identity=bot_identity,
-                )
+                await reply.send(_PERSONAL_CHAT_ONLY_MESSAGE)
             except Exception as e:
                 log_error(f"MSTeams: error notice failed: {_format_exception(e)}", exc_info=False)
             return
 
-        async def _keep_typing():
-            # Shown on arrival and every 15 seconds until the reply's first words (and again while a tool runs after
-            # them), and never waited on: a slow typing request must not hold up the reply
-            try:
-                while True:
-                    await typing_indicator_async(
-                        service_url, conversation_id, config, activity_id, bot_identity=bot_identity
-                    )
-                    await asyncio.sleep(15)
-            except asyncio.CancelledError:
-                pass
-
+        typing = _Typing(
+            lambda: typing_indicator_async(service_url, conversation_id, config, activity_id, bot_identity=bot_identity)
+        )
         stream: Optional[_MSTeamsStream] = None
-        typing_task: Optional["asyncio.Task[None]"] = None
         try:
             parsed = extract_activity_content(activity)
             if parsed is None or not (parsed.text or parsed.image_attachments or parsed.file_attachments):
-                await send_teams_message_async(
-                    service_url,
-                    conversation_id,
+                await reply.send(
                     "Sorry, that message type isn't supported yet." if parsed is None else "Hi! How can I help?",
-                    config,
-                    reply_to_activity_id=activity_id,
-                    bot_identity=bot_identity,
                     mention_ids=parsed.mention_ids if parsed else None,
                 )
                 return
 
             session_scope = f"msteams:{entity_id}:{conversation_id}"
-
             if parsed.text.lower() == "/new":
-                if not session_config.has_db:
-                    # A local entity without a db, or a remote one whose sessions live on its server
-                    log_warning("MSTeams: /new needs a local session store on the entity")
-                    await send_teams_message_async(
-                        service_url,
-                        conversation_id,
-                        _NEW_UNAVAILABLE_MESSAGE,
-                        config,
-                        reply_to_activity_id=activity_id,
-                        bot_identity=bot_identity,
-                    )
-                    return
-                try:
-                    new_session_id = f"{session_scope}:{time_ns() // 1_000_000:013d}{uuid4().hex[:4]}"
-                    now = int(time())
-                    session_fields = dict(user_id=user_id, created_at=now, updated_at=now)
-                    session_fields[session_config.id_field] = entity_id
-                    session = session_config.session_class(session_id=new_session_id, **session_fields)
-                    if session_config.is_async_db:
-                        await session_config.db.upsert_session(session)
-                    else:
-                        await asyncio.to_thread(session_config.db.upsert_session, session)
-                    await send_teams_message_async(
-                        service_url,
-                        conversation_id,
-                        _SESSION_RESET_MESSAGE,
-                        config,
-                        reply_to_activity_id=activity_id,
-                        bot_identity=bot_identity,
-                    )
-                except Exception as e:
-                    log_warning(f"MSTeams: failed to persist /new session: {_format_exception(e)}", exc_info=False)
-                    await send_teams_message_async(
-                        service_url,
-                        conversation_id,
-                        _ERROR_MESSAGE,
-                        config,
-                        reply_to_activity_id=activity_id,
-                        bot_identity=bot_identity,
-                    )
+                await _start_new_conversation(reply, session_scope, user_id)
                 return
 
             log_info("MSTeams: processing message")
             # Typing shows only while a run writes the reply: an instant reply would be followed by it
-            typing_task = asyncio.create_task(_keep_typing())
-
-            session_id = session_scope
-            if session_config.has_db:
-                try:
-                    session_filter = dict(
-                        session_type=session_config.session_type,
-                        user_id=user_id,
-                        component_id=entity_id,
-                        # created_at, not updated_at: upsert rewrites updated_at on every
-                        # save, so a run still in flight when `/new` arrives re-stamps the
-                        # old session to that same second and re-entrenches it.
-                        sort_by="created_at",
-                        sort_order="desc",
-                        deserialize=False,
-                        **_lookup_options(session_config.db, session_scope),
-                    )
-                    page = 1
-                    page_size = _SESSION_PAGE_SIZE
-                    newest: Optional[Tuple[int, str]] = None
-                    while True:
-                        if session_config.is_async_db:
-                            results = await session_config.db.get_sessions(**session_filter, limit=page_size, page=page)
-                        else:
-                            results = await asyncio.to_thread(
-                                session_config.db.get_sessions, **session_filter, limit=page_size, page=page
-                            )
-                        rows, total = results if isinstance(results, tuple) else (results, len(results))
-                        for row in rows:
-                            created_at, candidate = row["created_at"], row["session_id"]
-                            if newest is not None and created_at < newest[0]:
-                                break
-                            # The store's prefix filter ignores case and the boundary after the chat's id
-                            if candidate == session_scope or candidate.startswith(session_scope + ":"):
-                                # Reset IDs sort chronologically among same-second rows, even across pages.
-                                newest = max(newest, (created_at, candidate)) if newest else (created_at, candidate)
-                        if not rows or page * page_size >= total or (newest and rows[-1]["created_at"] < newest[0]):
-                            break
-                        page += 1
-                    if newest is not None:
-                        session_id = newest[1]
-                except Exception as e:
-                    log_warning(
-                        f"MSTeams: session lookup failed, using default: {_format_exception(e)}", exc_info=False
-                    )
+            typing.start()
+            session_id = await find_chat_session(session_config, entity_id, user_id, session_scope)
 
             media_kwargs, skipped_media, too_large_media = await download_attachments_async(
                 parsed, config, service_url=service_url, max_file_size=max_file_size
             )
             if skipped_media and not parsed.text:
                 # Only the notices follow, without a run
-                typing_task.cancel()
+                typing.stop()
             notices = [_TOO_LARGE_FILE_MESSAGE.format(limit=_format_size(max_file_size))] if too_large_media else []
             if len(skipped_media) > len(too_large_media):
                 notices.append(_UNREADABLE_FILE_MESSAGE)
             for notice in notices:
-                await send_teams_message_async(
-                    service_url,
-                    conversation_id,
-                    notice,
-                    config,
-                    reply_to_activity_id=activity_id,
-                    bot_identity=bot_identity,
-                )
+                await reply.send(notice)
             if skipped_media and not parsed.text:
                 return
             # The model is told which files it did not get, so it never answers as if it had read them
@@ -485,179 +420,20 @@ def attach_routes(
                 if streaming_entity is None or stream is None:
                     response = await entity.arun(message, stream=False, **run_kwargs)  # type: ignore[union-attr]
                 elif isinstance(streaming_entity, Workflow):
-                    response = await _stream_workflow(streaming_entity, message, run_kwargs, stream, typing_task)
+                    response = await _stream_workflow(streaming_entity, message, run_kwargs, stream, typing)
                 else:
-                    final: Optional[Union[RunOutput, TeamRunOutput]] = None
-                    run_error = None
-                    # Set once the reply has text: Teams then shows no tool status, so typing covers a running tool
-                    writing = False
-                    async for event in streaming_entity.arun(
-                        message, stream=True, stream_events=True, yield_run_output=True, **run_kwargs
-                    ):
-                        if isinstance(event, (RunOutput, TeamRunOutput)):
-                            final = event
-                            continue
-                        # A Team's members, and nested Teams, stream their own events; only the leader's are the reply
-                        member = isinstance(streaming_entity, Team) and (
-                            getattr(event, "team_id", None) is None or getattr(event, "parent_run_id", None) is not None
-                        )
-                        if event.event in (RunEvent.tool_call_started.value, TeamRunEvent.tool_call_started.value):
-                            tool = getattr(event, "tool", None)
-                            tool_name = tool.tool_name if tool is not None else None
-                            # The leader's hand-off to a member is shown by the member's own tools
-                            if tool_name and not tool_name.startswith("delegate_task_to_member"):
-                                name = getattr(event, "agent_name", None) if member else None
-                                # Text written before a tool runs is shown before the tool's wait
-                                await stream.flush()
-                                await stream.inform(f"Running {name}: {tool_name}" if name else f"Running {tool_name}")
-                                if writing:
-                                    typing_task = asyncio.create_task(_keep_typing())
-                                    writing = False
-                        elif member:
-                            continue
-                        elif event.event in (RunEvent.run_content.value, TeamRunEvent.run_content.value):
-                            content = getattr(event, "content", None)
-                            if isinstance(content, str) and content:
-                                typing_task.cancel()
-                                writing = True
-                                await stream.append(content)
-                        elif event.event in (RunEvent.run_error.value, TeamRunEvent.run_error.value):
-                            run_error = event
-                    if final is None and run_error is not None:
-                        await stream.stop(notice=_ERROR_MESSAGE)
-                        log_warning(
-                            f"MSTeams: run did not complete: run_id={run_error.run_id}, status=ERROR, "
-                            f"error_type={_plain_code(getattr(run_error, 'error_type', None))}"
-                        )
-                        return
-                    if final is None:
-                        raise RuntimeError("Streamed run ended without its run output")
-                    response = final
+                    response = await _stream_run(streaming_entity, message, run_kwargs, stream, typing)
             finally:
-                typing_task.cancel()
+                typing.stop()
+            if response is None:
+                return
 
             if conversation_type == "personal":
-                if session_config.has_db:
-                    get_session = getattr(entity, "aget_session", None)
-                    save_session = getattr(entity, "asave_session", None)
-                    entity_store = (
-                        (get_session, save_session) if callable(get_session) and callable(save_session) else None
-                    )
-                    db = session_config.db
-                    # Use the run's exact session, not a newer concurrent session.
-                    run_session_id = response.session_id or session_id
-                    lookup = dict(session_id=run_session_id, session_type=session_config.session_type, user_id=user_id)
-                    try:
-                        if entity_store is not None:
-                            current = await entity_store[0](session_id=run_session_id)
-                        elif session_config.is_async_db:
-                            current = await db.get_session(**lookup)
-                        else:
-                            current = await asyncio.to_thread(db.get_session, **lookup)
-                        ref = build_conversation_ref(service_url, conversation_id, bot_identity)
-                        if current is None or (
-                            entity_store is None and not isinstance(current, session_config.session_class)
-                        ):
-                            log_debug("MSTeams: no persisted session for alert reference")
-                        elif extract_conversation_ref(current.session_data) != ref:
-                            current.session_data = merge_conversation_ref(current.session_data, ref)
-                            if entity_store is not None:
-                                await entity_store[1](current)
-                            elif session_config.is_async_db:
-                                await db.upsert_session(current)
-                            else:
-                                await asyncio.to_thread(db.upsert_session, current)
-                    except Exception as e:
-                        log_warning(
-                            f"MSTeams: could not persist conversation reference (non-fatal): {_format_exception(e)}",
-                            exc_info=False,
-                        )
-                else:
-                    log_debug("MSTeams: alerts require a local session store")
+                # Use the run's exact session, not a newer concurrent session.
+                ref = build_conversation_ref(service_url, conversation_id, bot_identity)
+                await save_conversation_ref(entity, session_config, response.session_id or session_id, user_id, ref)
 
-            if response.status in ("ERROR", "CANCELLED"):
-                if stream is not None:
-                    await stream.stop(notice=_ERROR_MESSAGE)
-                else:
-                    await send_teams_message_async(
-                        service_url,
-                        conversation_id,
-                        _ERROR_MESSAGE,
-                        config,
-                        reply_to_activity_id=activity_id,
-                        bot_identity=bot_identity,
-                    )
-                log_warning(
-                    f"MSTeams: run did not complete: run_id={response.run_id}, "
-                    f"status={getattr(response.status, 'value', response.status)}"
-                )
-                return
-
-            if getattr(response, "is_paused", False):
-                log_warning(f"MSTeams: run needs approval: run_id={response.run_id}")
-                if stream is not None:
-                    await stream.stop(notice=_APPROVAL_MESSAGE)
-                else:
-                    await send_teams_message_async(
-                        service_url,
-                        conversation_id,
-                        _APPROVAL_MESSAGE,
-                        config,
-                        reply_to_activity_id=activity_id,
-                        bot_identity=bot_identity,
-                    )
-                return
-
-            if show_reasoning and hasattr(response, "reasoning_content") and response.reasoning_content:
-                reasoning = _format_reasoning(response.reasoning_content)
-                if reasoning:
-                    await send_teams_message_async(
-                        service_url,
-                        conversation_id,
-                        reasoning,
-                        config,
-                        reply_to_activity_id=activity_id,
-                        italics=True,
-                        bot_identity=bot_identity,
-                    )
-
-            if stream is not None or response.content:
-                try:
-                    if stream is not None:
-                        content = response.content
-                        if content is not None and not isinstance(content, str):
-                            content = (
-                                content.model_dump_json(indent=2) if isinstance(content, BaseModel) else str(content)
-                            )
-                        # A message showing only a tool's status must end on text, and never on the status
-                        await stream.stop(content or None, notice=None if content else _ERROR_MESSAGE)
-                    else:
-                        await send_teams_message_async(
-                            service_url,
-                            conversation_id,
-                            response.content,
-                            config,
-                            reply_to_activity_id=activity_id,
-                            bot_identity=bot_identity,
-                            mention_ids=parsed.mention_ids,
-                        )
-                except Exception as e:
-                    log_error(f"MSTeams: final reply failed: {_format_exception(e)}", exc_info=False)
-                    if _maybe_delivered(e):
-                        # The reply may be in the chat already, where a "couldn't deliver" notice would be wrong
-                        return
-                    try:
-                        await send_teams_message_async(
-                            service_url,
-                            conversation_id,
-                            "Sorry, I couldn't deliver my reply. Please ask again.",
-                            config,
-                            reply_to_activity_id=activity_id,
-                            bot_identity=bot_identity,
-                            retry=False,
-                        )
-                    except Exception as notice_error:
-                        log_error(f"MSTeams: delivery notice failed: {_format_exception(notice_error)}", exc_info=False)
+            await _finish_reply(reply, stream, response, parsed.mention_ids)
 
         except Exception as e:
             log_error(f"MSTeams: error processing activity: {_format_exception(e)}", exc_info=False)
@@ -665,21 +441,75 @@ def attach_routes(
                 if stream is not None and not stream.closed:
                     await stream.stop(notice=_ERROR_MESSAGE)
                     return
-                await send_teams_message_async(
-                    service_url,
-                    conversation_id,
-                    _ERROR_MESSAGE,
-                    config,
-                    reply_to_activity_id=activity_id,
-                    bot_identity=bot_identity,
-                )
+                await reply.send(_ERROR_MESSAGE)
             except Exception as send_error:
                 log_error(f"MSTeams: error notice failed: {_format_exception(send_error)}", exc_info=False)
         finally:
             # Every way out stops the typing indicator, including a reply that failed before its run started
-            if typing_task is not None:
-                typing_task.cancel()
+            typing.stop()
             if stream is not None:
                 await stream.aclose()
+
+    async def _start_new_conversation(reply: _Reply, session_scope: str, user_id: str) -> None:
+        if not session_config.has_db:
+            # A local entity without a db, or a remote one whose sessions live on its server
+            log_warning("MSTeams: /new needs a local session store on the entity")
+            await reply.send(_NEW_UNAVAILABLE_MESSAGE)
+            return
+        try:
+            await start_new_session(session_config, entity_id, user_id, session_scope)
+            await reply.send(_SESSION_RESET_MESSAGE)
+        except Exception as e:
+            log_warning(f"MSTeams: failed to persist /new session: {_format_exception(e)}", exc_info=False)
+            await reply.send(_ERROR_MESSAGE)
+
+    async def _finish_reply(
+        reply: _Reply, stream: Optional[_MSTeamsStream], response: Any, mention_ids: Dict[str, str]
+    ) -> None:
+        """End the reply with the run's answer, or with a notice for a run that did not complete."""
+        if response.status in ("ERROR", "CANCELLED"):
+            if stream is not None:
+                await stream.stop(notice=_ERROR_MESSAGE)
+            else:
+                await reply.send(_ERROR_MESSAGE)
+            log_warning(
+                f"MSTeams: run did not complete: run_id={response.run_id}, "
+                f"status={getattr(response.status, 'value', response.status)}"
+            )
+            return
+
+        if getattr(response, "is_paused", False):
+            log_warning(f"MSTeams: run needs approval: run_id={response.run_id}")
+            if stream is not None:
+                await stream.stop(notice=_APPROVAL_MESSAGE)
+            else:
+                await reply.send(_APPROVAL_MESSAGE)
+            return
+
+        if show_reasoning and hasattr(response, "reasoning_content") and response.reasoning_content:
+            reasoning = _format_reasoning(response.reasoning_content)
+            if reasoning:
+                await reply.send(reasoning, italics=True)
+
+        if stream is None and not response.content:
+            return
+        try:
+            if stream is not None:
+                content = response.content
+                if content is not None and not isinstance(content, str):
+                    content = content.model_dump_json(indent=2) if isinstance(content, BaseModel) else str(content)
+                # A message showing only a tool's status must end on text, and never on the status
+                await stream.stop(content or None, notice=None if content else _ERROR_MESSAGE)
+            else:
+                await reply.send(response.content, mention_ids=mention_ids)
+        except Exception as e:
+            log_error(f"MSTeams: final reply failed: {_format_exception(e)}", exc_info=False)
+            if _maybe_delivered(e):
+                # The reply may be in the chat already, where a "couldn't deliver" notice would be wrong
+                return
+            try:
+                await reply.send("Sorry, I couldn't deliver my reply. Please ask again.", retry=False)
+            except Exception as notice_error:
+                log_error(f"MSTeams: delivery notice failed: {_format_exception(notice_error)}", exc_info=False)
 
     return router
