@@ -148,13 +148,19 @@ def test_runner_holds_company_tools_and_routine_skills_only(tmp_path):
     assert {"refresh_company_goal", "summarize_company_goal", "intake_goal_source"} <= set(
         runner.tools.routine[0].functions
     )
-    assert sorted(skill.name for skill in runner.skills.get_all_skills()) == ["intake", "refresh", "summary"]
+    assert sorted(skill.name for skill in runner.skills.get_all_skills()) == [
+        "intake",
+        "propose-task",
+        "refresh",
+        "scan-sources",
+        "summary",
+    ]
     # Super Agent holds the platform, so it keeps the two Routine tools off.
     company = next(tool for tool in os.manager.tools if isinstance(tool, CompanyTools))
     assert not {"refresh_company_goal", "summarize_company_goal"} & set(company.functions)
 
 
-@pytest.mark.parametrize("skill", ["intake", "refresh", "summary"])
+@pytest.mark.parametrize("skill", ["intake", "propose-task", "refresh", "scan-sources", "summary"])
 def test_every_tool_a_packaged_skill_names_is_on_the_runner(tmp_path, skill):
     os = build(tmp_path)
     functions = set(os._mini_agent.tools.routine[0].functions)
@@ -483,8 +489,8 @@ def test_created_routine_fails_the_same_with_or_without_a_named_executor(tmp_pat
     assert db.get_schedules()[1] == 0
 
 
-def test_skill_files_are_the_packaged_three():
+def test_packaged_routine_skill_files():
     import agno.company
 
     names = sorted(path.parent.name for path in (Path(agno.company.__file__).parent / "skills").glob("*/SKILL.md"))
-    assert names == ["intake", "refresh", "summary"]
+    assert names == ["intake", "propose-task", "refresh", "scan-sources", "summary"]
