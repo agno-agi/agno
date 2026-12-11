@@ -59,10 +59,12 @@ class _App:
     ) -> None:
         self.responses: List[Any] = []
         self.model = _ScriptedModel([[("first", {})], [("second", {})]])
+        self.steer_through = steer_through
+        self.steer_session_id = SESSION_ID
 
         def _steer_in(batch: str) -> None:
             if batch == steer_in:
-                self.responses.append(self.steer(steer_through, RUN_ID, session_id=SESSION_ID))
+                self.responses.append(self.steer(self.steer_through, RUN_ID, session_id=self.steer_session_id))
 
         @tool
         def first() -> str:
@@ -92,7 +94,14 @@ class _App:
         )
         other = Agent(id="agent-2", model=_ScriptedModel([]), db=db, telemetry=False)
         member = Agent(id="member", name="Member", model=_ScriptedModel([]), telemetry=False)
-        self.team = Team(id="team-1", model=_ScriptedModel([]), members=[member], db=db, telemetry=False)
+        self.team = Team(
+            id="team-1",
+            model=_ScriptedModel([[("first", {})], [("second", {})]]),
+            tools=[first, second],
+            members=[member],
+            db=db,
+            telemetry=False,
+        )
         app = AgentOS(agents=[self.agent, other], teams=[self.team], telemetry=False).get_app()
         if authorized:
             app.add_middleware(_Authorized)
@@ -109,12 +118,22 @@ def app() -> _App:
     return _App()
 
 
+@pytest.fixture
+def executing():
+    """The run is registered as executing in this process, with nothing stored yet."""
+    from agno.run.cancel import cleanup_run, register_run
+
+    register_run(RUN_ID)
+    yield
+    cleanup_run(RUN_ID)
+
+
 def _pending(manager: InMemoryRunSteeringManager, run_id: str = RUN_ID) -> List[RunSteer]:
     return manager.get_pending_steers(run_id)
 
 
 @pytest.mark.parametrize("component", ["agents/agent-1", "teams/team-1"])
-def test_steer_is_accepted_and_held_for_the_run(app: _App, manager, component: str):
+def test_steer_is_accepted_and_held_for_the_run(app: _App, manager, executing, component: str):
     response = app.steer(component, RUN_ID)
 
     assert response.status_code == 202
@@ -131,6 +150,40 @@ def test_a_run_steered_over_http_takes_the_message_in(app: _App, manager):
     assert app.model.calls[1][-2:] == [("tool", "first done"), ("user", STEER)]
     assert [m.id for m in done.messages].count(steer_id) == 1
     assert _pending(manager) == []
+
+
+def test_a_run_nobody_knows_cannot_be_steered(app: _App, manager):
+    # No stored row, no queue ticket, nothing executing: the steer would be held for nothing.
+    response = app.steer("agents/agent-1", "no-such-run")
+
+    assert response.status_code == 404
+    assert _pending(manager, "no-such-run") == []
+
+
+def test_a_run_that_executes_nowhere_this_process_reaches_cannot_be_steered(app: _App, manager, monkeypatch):
+    # The row says the run is executing, and nothing in this process is: another process has it, or it died.
+    async def _status(db: Any, run_id: str) -> str:
+        return "RUNNING"
+
+    monkeypatch.setattr(os_steering, "_aread_run_status", _status)
+
+    response = app.steer("agents/agent-1", RUN_ID)
+
+    assert response.status_code == 409
+    assert "QueueConfig(redis=...)" in response.json()["detail"]
+    assert _pending(manager) == []
+
+
+def test_a_shared_manager_holds_a_steer_for_a_run_this_process_cannot_see(app: _App, monkeypatch):
+    # Steers reach every process and the runs of other processes are not listed here: it cannot be told.
+    class _Shared(InMemoryRunSteeringManager):
+        reaches_other_processes = True
+
+    shared = _Shared()
+    monkeypatch.setattr(steer_module, "_steering_manager", shared)
+
+    assert app.steer("agents/agent-1", RUN_ID).status_code == 202
+    assert len(shared.get_pending_steers(RUN_ID)) == 1
 
 
 def test_a_finished_run_cannot_be_steered(app: _App, manager):
@@ -267,7 +320,7 @@ def test_a_shared_manager_steers_a_run_another_process_holds(app: _App, monkeypa
 
 
 @pytest.mark.parametrize("input, status", [("   ", 400), (None, 422)])
-def test_a_steer_needs_text(app: _App, manager, input: Optional[str], status: int):
+def test_a_steer_needs_text(app: _App, manager, executing, input: Optional[str], status: int):
     assert app.steer("agents/agent-1", RUN_ID, input=input).status_code == status
     assert _pending(manager) == []
 
@@ -278,7 +331,7 @@ def test_unknown_component_is_not_found(app: _App, manager, component: str):
     assert _pending(manager) == []
 
 
-def test_a_steer_that_cannot_be_held_is_refused(app: _App, monkeypatch):
+def test_a_steer_that_cannot_be_held_is_refused(app: _App, executing, monkeypatch):
     class _Down(InMemoryRunSteeringManager):
         async def aadd_steer(self, run_id: str, steer: RunSteer) -> None:
             raise ConnectionError("down")
@@ -302,6 +355,31 @@ def test_a_scoped_caller_must_own_the_run(app: _App, manager, monkeypatch):
     # The owner gets past the ownership check; the run has finished, which is what they are told.
     monkeypatch.setattr(os_steering, "get_scoped_user_id", lambda request: "owner")
     assert app.steer("agents/agent-1", RUN_ID, session_id=SESSION_ID).status_code == 409
+
+
+@pytest.mark.parametrize(
+    "caller, session_id, route, expected",
+    [
+        ("owner", SESSION_ID, "agents/agent-1", 202),
+        ("intruder", SESSION_ID, "agents/agent-1", 404),
+        ("owner", "another-session", "agents/agent-1", 404),
+        ("owner", SESSION_ID, "agents/agent-2", 404),
+    ],
+)
+def test_a_scoped_caller_steers_their_own_run_before_it_stores_anything(
+    manager, monkeypatch, caller: str, session_id: str, route: str, expected: int
+):
+    # A foreground run stores nothing until it ends. What it says while it executes ties it to its owner.
+    app = _App()
+    monkeypatch.setattr(os_steering, "get_scoped_user_id", lambda request: caller)
+    app.steer_session_id = session_id
+    app.steer_through = route
+
+    done = app.agent.run("go", run_id=RUN_ID, session_id=SESSION_ID, user_id="owner")
+
+    assert [r.status_code for r in app.responses] == [expected]
+    assert (STEER in [m.content for m in done.messages]) == (expected == 202)
+    assert _pending(manager) == []
 
 
 # With authorization on, the caller was let through for the component in the path. The run they name
@@ -355,9 +433,41 @@ def test_an_authorized_caller_steers_a_queued_run_of_the_component(
     assert len(_pending(manager)) == (1 if expected == 202 else 0)
 
 
-def test_an_authorized_caller_cannot_steer_a_run_nothing_ties_to_the_component(manager):
+@pytest.mark.parametrize("runs_as", ["agent", "team"])
+def test_an_authorized_caller_steers_a_run_of_the_component_before_it_stores_anything(manager, runs_as: str):
     # A foreground run stores nothing until its first checkpoint, or until it ends without one.
-    # Until then nothing says whose run it is, and the steer is refused rather than taken on trust.
+    # Until then what the run says while it executes ties it to its component.
+    app = _App(authorized=True, steer_through="agents/agent-1" if runs_as == "agent" else "teams/team-1")
+    component = app.agent if runs_as == "agent" else app.team
+
+    done = component.run("go", run_id=RUN_ID, session_id=SESSION_ID)
+
+    assert [r.status_code for r in app.responses] == [202]
+    assert [m.id for m in done.messages].count(app.responses[0].json()["steer_id"]) == 1
+    assert _pending(manager) == []
+
+
+@pytest.mark.asyncio
+async def test_an_authorized_caller_steers_an_async_run_before_it_stores_anything(manager):
+    app = _App(authorized=True)
+
+    done = await app.agent.arun("go", run_id=RUN_ID, session_id=SESSION_ID)
+
+    assert [r.status_code for r in app.responses] == [202]
+    assert [m.id for m in done.messages].count(app.responses[0].json()["steer_id"]) == 1
+
+
+def test_an_authorized_caller_cannot_steer_a_run_whose_owner_is_not_kept(manager, monkeypatch):
+    # A cancellation manager that keeps no owner leaves a run with no stored row tied to nothing:
+    # the steer is refused rather than taken on trust.
+    from agno.run import cancel as cancel_module
+    from agno.run.cancellation_management.in_memory_cancellation_manager import InMemoryRunCancellationManager
+
+    class _KeepsNoOwner(InMemoryRunCancellationManager):
+        def set_run_owner(self, run_id: str, owner: Any) -> None:
+            pass
+
+    monkeypatch.setattr(cancel_module, "_cancellation_manager", _KeepsNoOwner())
     app = _App(authorized=True)
 
     done = app.agent.run("go", run_id=RUN_ID, session_id=SESSION_ID)
@@ -430,14 +540,14 @@ async def test_steer_sent_while_no_worker_holds_the_run_reaches_the_next_attempt
 
     await harness.run_second_attempt()
 
-    # Taken in after the batch the second attempt repeats.
+    # Taken in when the second attempt resumes, before the batch it repeats.
     run = await harness.stored_run()
     kept = [(m.role, m.content) for m in run.messages if m.role in ("user", "tool")]
     assert kept == [
         ("user", "go"),
         ("tool", "record A created"),
-        ("tool", "slow step done"),
         ("user", STEER),
+        ("tool", "slow step done"),
         ("tool", "finished"),
     ]
     assert len(_steer_messages(run, steer)) == 1

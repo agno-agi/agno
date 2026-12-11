@@ -1,9 +1,11 @@
 """Redis-based run cancellation management."""
 
+import json
+from dataclasses import asdict
 from typing import TYPE_CHECKING, Any, Dict, Iterable, Optional, Set, Union
 
 from agno.exceptions import RunCancelledException
-from agno.run.cancellation_management.base import BaseRunCancellationManager
+from agno.run.cancellation_management.base import BaseRunCancellationManager, RunOwner
 from agno.utils.log import log_warning, logger
 
 # Defer import error until class instantiation
@@ -72,6 +74,10 @@ class RedisRunCancellationManager(BaseRunCancellationManager):
     def _get_members_key(self, team_run_id: str) -> str:
         """Get the Redis key for a team run's member set."""
         return f"{self.key_prefix}members:{team_run_id}"
+
+    def _get_owner_key(self, run_id: str) -> str:
+        """Get the Redis key for who a run belongs to."""
+        return f"{self.key_prefix}owner:{run_id}"
 
     def _ensure_sync_client(self) -> Union[Redis, RedisCluster]:
         """Ensure sync client is available."""
@@ -250,6 +256,50 @@ class RedisRunCancellationManager(BaseRunCancellationManager):
             return False
         return value in (b"0", "0")
 
+    def set_run_owner(self, run_id: str, owner: RunOwner) -> None:
+        """Keep who a registered run belongs to, until the run is cleaned up. Fail-open like register_run."""
+        try:
+            self._ensure_sync_client().set(self._get_owner_key(run_id), json.dumps(asdict(owner)), ex=self.ttl_seconds)
+        except Exception as e:
+            log_warning(f"Could not keep the owner of run {run_id} (Redis fault, failing open): {e}")
+
+    async def aset_run_owner(self, run_id: str, owner: RunOwner) -> None:
+        """Keep who a registered run belongs to (async version)."""
+        try:
+            await self._ensure_async_client().set(
+                self._get_owner_key(run_id), json.dumps(asdict(owner)), ex=self.ttl_seconds
+            )
+        except Exception as e:
+            log_warning(f"Could not keep the owner of run {run_id} (Redis fault, failing open): {e}")
+
+    @staticmethod
+    def _decode_owner(value: Any) -> Optional[RunOwner]:
+        if value is None:
+            return None
+        data = json.loads(value.decode("utf-8") if isinstance(value, bytes) else value)
+        return RunOwner(
+            component_type=data["component_type"],
+            component_id=data.get("component_id"),
+            session_id=data.get("session_id"),
+            user_id=data.get("user_id"),
+        )
+
+    def get_run_owner(self, run_id: str) -> Optional[RunOwner]:
+        """Who a registered run belongs to. None when it is not known, and on a Redis fault."""
+        try:
+            return self._decode_owner(self._ensure_sync_client().get(self._get_owner_key(run_id)))
+        except Exception as e:
+            log_warning(f"Could not read the owner of run {run_id} (Redis fault): {e}")
+            return None
+
+    async def aget_run_owner(self, run_id: str) -> Optional[RunOwner]:
+        """Who a registered run belongs to (async version)."""
+        try:
+            return self._decode_owner(await self._ensure_async_client().get(self._get_owner_key(run_id)))
+        except Exception as e:
+            log_warning(f"Could not read the owner of run {run_id} (Redis fault): {e}")
+            return None
+
     def cleanup_run(self, run_id: str) -> None:
         """Remove a run from tracking (called when run completes).
 
@@ -259,7 +309,9 @@ class RedisRunCancellationManager(BaseRunCancellationManager):
         lives until its TTL."""
         try:
             client = self._ensure_sync_client()
+            # One key per command: a cluster refuses a command over keys of different slots.
             client.delete(self._get_key(run_id))
+            client.delete(self._get_owner_key(run_id))
         except Exception as e:
             log_warning(f"Cancellation cleanup unavailable (Redis fault, failing open): {e}")
 
@@ -269,6 +321,7 @@ class RedisRunCancellationManager(BaseRunCancellationManager):
         try:
             client = self._ensure_async_client()
             await client.delete(self._get_key(run_id))
+            await client.delete(self._get_owner_key(run_id))
         except Exception as e:
             log_warning(f"Cancellation cleanup unavailable (Redis fault, failing open): {e}")
 
@@ -303,7 +356,7 @@ class RedisRunCancellationManager(BaseRunCancellationManager):
 
             # Skip member-set keys: they hold Redis SETs (see _get_members_key),
             # not run-status strings, so a GET on them would raise WRONGTYPE.
-            if run_id.startswith("members:"):
+            if run_id.startswith(("members:", "owner:")):
                 continue
 
             # Get value
@@ -336,7 +389,7 @@ class RedisRunCancellationManager(BaseRunCancellationManager):
 
             # Skip member-set keys: they hold Redis SETs (see _get_members_key),
             # not run-status strings, so a GET on them would raise WRONGTYPE.
-            if run_id.startswith("members:"):
+            if run_id.startswith(("members:", "owner:")):
                 continue
 
             # Get value

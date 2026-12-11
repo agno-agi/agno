@@ -179,7 +179,7 @@ def _patch_async_dispatch(monkeypatch: pytest.MonkeyPatch, team_session: TeamSes
     async def fake_asetup_session(team, run_context, session_id, user_id, run_id):
         return team_session
 
-    async def fake_aregister_run(run_id):
+    async def fake_aregister_run(run_id, owner=None):
         return None
 
     async def fake_acleanup_run(run_id):
