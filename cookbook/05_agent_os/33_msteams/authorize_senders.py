@@ -12,7 +12,9 @@ and authorization decide who may run the agent.
 - Guests and users of other tenants start disabled, for an admin to enable.
 - A refused sender is told why, in the personal chat.
 
-Prerequisites: OPENAI_API_KEY and the MICROSOFT_APP_* credentials in README.md
+Prerequisites: OPENAI_API_KEY and the MICROSOFT_APP_* credentials in README.md.
+To manage users and roles from os.agno.com, set JWT_VERIFICATION_KEY to the
+public key shown there.
 Run: python cookbook/05_agent_os/33_msteams/authorize_senders.py
 Try: Message the bot in a personal chat, then remove your role or disable your
 user and message it again.
@@ -27,8 +29,10 @@ from agno.os import AgentOS
 from agno.os.authz import READ, RUN, Authorization, Role, UserDirectory
 from agno.os.interfaces.msteams import MSTeams
 
-# JWT Secret for the AgentOS REST API (use an environment variable in production)
-JWT_SECRET = os.getenv("JWT_VERIFICATION_KEY", "your-secret-key-at-least-256-bits-long")
+# Key that verifies tokens for the AgentOS REST API (use an environment variable in production)
+JWT_KEY = os.getenv("JWT_VERIFICATION_KEY", "your-secret-key-at-least-256-bits-long")
+# os.agno.com signs its tokens with a key pair (RS256); a local shared secret uses HS256
+JWT_ALGORITHM = "RS256" if "BEGIN PUBLIC KEY" in JWT_KEY else "HS256"
 
 os.makedirs("tmp", exist_ok=True)
 db = SqliteDb(id="teams-senders-db", db_file="tmp/teams_senders.db")
@@ -49,7 +53,7 @@ assistant = Agent(
 
 member = Role("member", scopes=READ + RUN)
 authorization = Authorization(
-    roles=[member], verification_keys=[JWT_SECRET], algorithm="HS256"
+    roles=[member], verification_keys=[JWT_KEY], algorithm=JWT_ALGORITHM
 )
 
 agent_os = AgentOS(
