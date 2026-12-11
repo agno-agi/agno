@@ -509,6 +509,7 @@ def _checked_slack_results(run: Any, thread_ts: str) -> List[str]:
         and entry.get("slack_thread_ts") == thread_ts
         and entry.get("receipt_in") == run.run_id
         and entry.get("shown") in ("COMPLETED", "ERROR", "CANCELLED")
+        and (entry["shown"] != "COMPLETED" or entry.get("result_read_in") == run.run_id)
     ]
 
 

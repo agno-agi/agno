@@ -485,7 +485,7 @@ def test_slack_background_run_returns_to_its_thread(system, monkeypatch, outcome
             assert "The patch is ready." in post["markdown_text"]
 
 
-@pytest.mark.parametrize("case", ["approval", "plain", "stream", "failed_reply"])
+@pytest.mark.parametrize("case", ["approval", "plain", "stream", "failed_reply", "stop_plain", "stop_stream"])
 def test_slack_background_notices_and_status_replies(system, monkeypatch, case):
     pytest.importorskip("slack_bolt")
     from agno.models.response import ModelResponse
@@ -545,10 +545,18 @@ def test_slack_background_notices_and_status_replies(system, monkeypatch, case):
                 assert len(slack.thread) == 3 and "finished" in slack.thread[-1]["text"]
                 return
 
-            system.chat.scripts.append([("check_background_run", {"run_id": run_id})])
+            # A stop that lost the race with completion reports the status but never reads the result.
+            stopping = case in ("stop_plain", "stop_stream")
+            tool = "stop_background_run" if stopping else "check_background_run"
+            system.chat.scripts.append([(tool, {"run_id": run_id})])
             ts = "1708123456.000200"
-            reply = await turn("Any update? Send me the PR link", ts)
-            assert url in reply.content
+            reply = await turn("Stop that run" if stopping else "Any update? Send me the PR link", ts)
+            if stopping:
+                outcome = json.loads(reply.tools[0].result)
+                assert outcome["stopped"] is False and outcome["status"] == "COMPLETED"
+                assert url not in reply.content
+            else:
+                assert url in reply.content
             event = make_event_context(
                 run_id=reply.run_id,
                 session_id=SESSION_ID,
@@ -559,7 +567,7 @@ def test_slack_background_notices_and_status_replies(system, monkeypatch, case):
                 owner="U_ALICE",
                 entity_id="superagent",
             )
-            if case == "stream":
+            if case in ("stream", "stop_stream"):
                 # A worker on another replica may send only the stored completion.
                 async def events():
                     yield create_team_run_completed_event(reply)
@@ -581,8 +589,9 @@ def test_slack_background_notices_and_status_replies(system, monkeypatch, case):
             if system.queue:
                 await BackgroundDelivery(ctx).sweep()
             assert sum(url in message["text"] for message in slack.thread) == (0 if case == "stream" else 1)
-            if case == "failed_reply":
-                assert slack.thread[0]["metadata"]["event_type"] == "agno_background_result"
+            if stopping or case == "failed_reply":
+                assert slack.thread[-1]["metadata"]["event_type"] == "agno_background_result"
+                assert url in slack.thread[-1]["text"]
         finally:
             await delivery.stop()
 
