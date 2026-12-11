@@ -858,6 +858,22 @@ class TestTruncatePairSafety:
         # idempotent: snapping an already-safe result is a fixed point
         assert safe_truncation_index(msgs, safe_truncation_index(msgs, 3)) == 1
 
+    def test_safe_index_helper_with_a_tool_call_id_used_twice(self):
+        def call() -> Message:
+            return Message(
+                role="assistant",
+                tool_calls=[{"id": "call_0", "type": "function", "function": {"name": "x", "arguments": "{}"}}],
+            )
+
+        def result() -> Message:
+            return Message(role="tool", tool_call_id="call_0", content="done")
+
+        msgs = [Message(role="user", content="go"), call(), result(), call(), result()]
+        # The cut between the second call and its result drops that call only.
+        assert safe_truncation_index(msgs, 4) == 3
+        assert safe_truncation_index(msgs, 2) == 1
+        assert safe_truncation_index(msgs, 3) == 3
+
 
 class TestForkHelper:
     """Direct coverage of _fork_run."""
