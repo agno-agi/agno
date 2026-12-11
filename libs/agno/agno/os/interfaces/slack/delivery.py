@@ -46,10 +46,10 @@ _STORED_OUTCOMES = (RunStatus.completed, RunStatus.paused, RunStatus.error, RunS
 Key = Tuple[str, int]
 
 
-async def thread_marked(
+async def _marked_message(
     client: Any, channel: str, thread_ts: str, event_type: str, mark: Dict[str, Any], since: Any
-) -> bool:
-    """Whether a message in the thread, since a time when one is given, carries this marker."""
+) -> Optional[Dict[str, Any]]:
+    """Find the message carrying this marker, including its Slack timestamp."""
     cursor: Optional[str] = None
     while True:
         kwargs: Dict[str, Any] = {"channel": channel, "ts": thread_ts, "include_all_metadata": True}
@@ -65,10 +65,10 @@ async def thread_marked(
             if metadata.get("event_type") == event_type and all(
                 payload.get(name) == value for name, value in mark.items()
             ):
-                return True
+                return message
         cursor = (response.get("response_metadata") or {}).get("next_cursor")
         if not cursor:
-            return False
+            return None
 
 
 class ThreadDelivery:
@@ -188,7 +188,7 @@ class ThreadDelivery:
 
     async def _marked(self, client: Any, channel: str, thread_ts: str, mark: Dict[str, Any], since: Any) -> bool:
         """Whether a message in the thread since the work started already carries this outcome's marker."""
-        return await thread_marked(client, channel, thread_ts, self.event_type, mark, since)
+        return await _marked_message(client, channel, thread_ts, self.event_type, mark, since) is not None
 
     async def _rows(self, limit: int) -> Optional[List[Dict[str, Any]]]:
         """The ``limit`` most recently updated rows, newest first; None when there is nothing to read from."""

@@ -601,7 +601,7 @@ async def test_a_reply_under_a_proactive_post_is_given_its_proactive_thread_from
 
     ctx = _proactive_ctx(PROACTIVE_THREAD)
     event_context, client = await _reply(ctx)
-    ctx.company.proactive_thread.assert_awaited_once_with("C123", POST_TS)
+    ctx.company.proactive_thread.assert_awaited_once_with("C123", POST_TS, event_context.message_ts)
     assert _slack_dependencies(event_context)[PROACTIVE_THREAD_DEPENDENCY] == PROACTIVE_THREAD
     # The thread keeps Slack's own conversation, and Slack's history is not read for it.
     assert event_context.session_id == f"agent-1:C123:{POST_TS}"

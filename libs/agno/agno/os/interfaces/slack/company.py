@@ -6,7 +6,7 @@ from weakref import ReferenceType, ref
 from agno.company.attention import decision_kind
 from agno.db.schemas.tasks import NEEDS_INPUT_KEY
 from agno.os.interfaces.slack.context import SlackContext
-from agno.os.interfaces.slack.delivery import Key, ThreadDelivery, thread_marked
+from agno.os.interfaces.slack.delivery import Key, ThreadDelivery, _marked_message
 from agno.os.interfaces.slack.helpers import is_slack_session, thread_of_session
 from agno.os.interfaces.slack.results import result_body, result_text
 from agno.os.interfaces.slack.security import resolve_principal_authorization, sender_roles
@@ -48,14 +48,16 @@ class CompanyBridge:
     def app(self) -> Any:
         return getattr(self.agent_os, "_company_app", None)
 
-    async def proactive_thread(self, channel: str, thread_ts: str) -> Optional[Dict[str, Any]]:
+    async def proactive_thread(
+        self, channel: str, thread_ts: str, message_ts: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
         """The proactive thread a reply is in, as a run is given it, or None when the thread started otherwise."""
         agent_os = self.agent_os
         if agent_os is None:
             return None
         from agno.os.manager.proactive import _aproactive_thread
 
-        return await _aproactive_thread(agent_os, channel, thread_ts)
+        return await _aproactive_thread(agent_os, channel, thread_ts, message_ts)
 
     async def _proposal_thread(self, task: Dict[str, Any], token: str) -> Optional[Tuple[str, str]]:
         """The channel and post of Super Agent's proposal of a Task, when this bot may post its result there now."""
@@ -322,9 +324,12 @@ def _calm(text: Any) -> str:
     return calm
 
 
-async def result_posted(client: Any, channel: str, thread_ts: str, task_id: str, attempt: Any, since: Any) -> bool:
-    """Whether the thread holds the posted result of this Task attempt, among its messages since a time when given."""
-    return await thread_marked(client, channel, thread_ts, _RESULT_EVENT, _mark(task_id, attempt), since)
+async def _result_ts(
+    client: Any, channel: str, thread_ts: str, task_id: str, attempt: Any, since: Any
+) -> Optional[str]:
+    """The Slack timestamp of this attempt's result in the thread, if posted."""
+    message = await _marked_message(client, channel, thread_ts, _RESULT_EVENT, _mark(task_id, attempt), since)
+    return message.get("ts") if message else None
 
 
 def _mark(task_id: str, attempt: Any) -> Dict[str, Any]:
