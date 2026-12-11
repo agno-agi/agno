@@ -1473,6 +1473,9 @@ class MongoDb(VectorDb):
 
     def delete_by_metadata(self, metadata: Dict[str, Any]) -> bool:
         """Delete documents by metadata."""
+        if not metadata:
+            log_warning("No metadata provided for deletion; refusing to match every document.")
+            return False
         try:
             collection = self._get_collection()
 

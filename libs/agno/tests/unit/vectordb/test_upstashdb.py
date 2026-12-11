@@ -279,6 +279,14 @@ def test_delete_by_metadata_with_numbers(upstash_db):
     upstash_db.index.delete.assert_called_once_with(filter="rating = 5 AND spicy = True", namespace="")
 
 
+def test_delete_by_metadata_empty_filter_deletes_nothing(upstash_db):
+    """An empty metadata dict must not turn into a match-all delete."""
+    result = upstash_db.delete_by_metadata({})
+
+    assert result is False
+    upstash_db.index.delete.assert_not_called()
+
+
 def test_delete_by_content_id(upstash_db):
     """Test deleting documents by content_id"""
     # Mock successful deletion
