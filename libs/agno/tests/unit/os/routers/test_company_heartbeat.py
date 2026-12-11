@@ -63,6 +63,21 @@ def test_routine_scheduler_wrappers(system):
     assert len(client.get("/company/routines").json()["data"]) == 1
 
 
+def test_routine_skills_are_listed_for_selection(system):
+    client, _, _ = system
+    response = client.get("/company/routines/skills")
+    assert response.status_code == 200, response.text
+    skills = response.json()
+    # Templates are skills too, but a Routine cannot select them.
+    assert [skill["name"] for skill in skills] == ["scan-sources", "propose-task"]
+    library = load_routine_skills()
+    for skill in skills:
+        assert skill == {"name": skill["name"], "description": library.get_skill(skill["name"]).description}
+    goal = client.post("/company/goals", json={"name": "Docs"}).json()
+    body = dict(goal_id=goal["id"], name="watch", skills=[skill["name"] for skill in skills], executor_id="reader")
+    assert client.post("/company/routines", json=body).status_code == 201
+
+
 def test_routine_archive_restore_and_delete(system):
     client, _, db = system
     goal = client.post("/company/goals", json={"name": "Docs"}).json()

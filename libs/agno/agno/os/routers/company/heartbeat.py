@@ -4,7 +4,7 @@ import asyncio
 import inspect
 import json
 import time
-from typing import Any, Dict, List, Literal, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Union, get_args
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -12,7 +12,7 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
-from agno.company.declarations import AutoAccept, Goal, Routine, Source
+from agno.company.declarations import AutoAccept, Goal, Routine, RoutineSkill, Source
 from agno.company.manager import AsyncCompanyManager, CompanyManager
 from agno.company.routines import (
     _approve_source_destinations,
@@ -20,6 +20,7 @@ from agno.company.routines import (
     _routine_executor_endpoint,
     _routine_message,
     _schedule_fields,
+    aload_routine_skills,
 )
 from agno.db.base import AsyncBaseDb
 from agno.db.schemas.scheduler import routine_write_condition
@@ -89,6 +90,11 @@ class SourceResponse(BaseModel):
 
 class RoutineCreate(Routine):
     goal_id: str
+
+
+class RoutineSkillResponse(BaseModel):
+    name: RoutineSkill = Field(description="The value to send in a Routine's skills.")
+    description: str
 
 
 class RoutineLastRun(BaseModel):
@@ -502,6 +508,16 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
         selected = sort_routines(selected, sort_by, sort_order)
         rows = await routine_responses(selected[(page - 1) * limit : page * limit])
         return page_response(rows, len(selected), limit, page)
+
+    @router.get("/routines/skills", response_model=List[RoutineSkillResponse])
+    async def list_routine_skills(request: Request, _: bool = Depends(auth)):
+        """The built-in skills a Routine can select, in the order they are declared."""
+        get_scoped_user_id(request)
+        library = await aload_routine_skills()
+        return [
+            {"name": name, "description": library.get_skill(name).description}  # type: ignore[union-attr]
+            for name in get_args(RoutineSkill)
+        ]
 
     @router.get("/routines/{routine_id}", response_model=RoutineResponse)
     async def get_routine(routine_id: str, request: Request, include_deleted: bool = False, _: bool = Depends(auth)):
