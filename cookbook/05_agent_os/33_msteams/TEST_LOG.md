@@ -1,69 +1,84 @@
 # Test Log: 33_msteams
 
+Tested on 2026-12-11 against Agno source commit `f5174338f5` with this
+directory's cookbook changes, live in a Microsoft Teams tenant: an Azure Bot
+(single-tenant, client secret) behind a public HTTPS tunnel, messages sent from
+a user's personal chat with the bot, and replies read back from the chat through
+Microsoft Graph. Model: `gpt-5.5`.
+
 ### basic.py
 
-**Status:** PENDING - current live round not yet run
+**Status:** PASS
 
-**Description:** One persistent Agent behind `MSTeams`. Run with
-`.venvs/demo/bin/python cookbook/05_agent_os/33_msteams/basic.py`. Paste an image or upload a PDF
-in a personal chat with `supportsFiles: true` to verify inbound media.
+**Description:** In a personal chat, pasted an image and asked "Summarize
+this.", uploaded a PDF with the same prompt, uploaded a ZIP, then sent `/new`.
 
-**Result:** In the previous Teams client round (2026-09-02), the bot replied in
-personal chat and channel threads, described images, summarised PDFs, and
-reported skipped ZIPs without dropping the accompanying text. An addressed
-`/new` selected a new session for subsequent messages. These outcomes have not
-been rechecked on the current revision.
-
----
-
-### proactive_alert.py
-
-**Status:** PENDING - current live round not yet run
-
-**Description:** Deliver a proactive alert after a personal Teams message. Run
-with `.venvs/demo/bin/python cookbook/05_agent_os/33_msteams/proactive_alert.py`.
-
-**Result:** Delivery against the current personal-chat and tenant rules is not yet verified live.
-
----
-
-### multiple_bots.py
-
-**Status:** PENDING - live round not yet run
-
-**Description:** Serve two Teams bots with separate app credentials and session histories.
-
-**Result:** No live result recorded.
-
----
-
-### reasoning_agent.py
-
-**Status:** PENDING - live round not yet run
-
-**Description:** Send the agent's reasoning steps (ReasoningTools) before its final reply.
-
-**Result:** Offline coverage verifies the reasoning steps and answer arrive in order.
-The live provider has not been checked.
+**Result:** The replies described the image and summarized the PDF. The ZIP got
+"I couldn't read that file...", and the reply to the accompanying text said the
+file was skipped. `/new` answered "New conversation started!" and the next
+message ran in a fresh session.
 
 ---
 
 ### team.py
 
-**Status:** PENDING - live round not yet run
+**Status:** PASS
 
-**Description:** Route a Teams message to a specialist Team.
+**Description:** Asked the Team for a troubleshooting checklist for error E-7719
+and a short customer update.
 
-**Result:** No live result recorded.
+**Result:** The leader delegated to both specialists and streamed one reply with
+the checklist and the customer update. The reply included the sender's Teams
+user ID and conversation ID, which the interface supplies to the model as
+context.
 
 ---
 
 ### workflow.py
 
-**Status:** PENDING - live round not yet run
+**Status:** PASS
 
-**Description:** Run a research-then-writing Workflow from a Teams message.
+**Description:** Asked the Workflow to research passkeys for SaaS apps and write
+a short adoption brief.
 
-**Result:** No live result recorded.
+**Result:** The brief with source links arrived once at the end. Some web
+searches returned no results; the Workflow still completed.
+
+---
+
+### reasoning_agent.py
+
+**Status:** PASS
+
+**Description:** Asked for a comparison of response caching and request batching
+with `show_reasoning=True`.
+
+**Result:** A bold step title and the italic reasoning steps arrived first,
+followed by the answer with a table and code blocks.
+
+---
+
+### proactive_alert.py
+
+**Status:** PASS
+
+**Description:** Started the example with `ALERT_USER_ID` set to the sender's
+`aadObjectId` and sent "hello" in a personal chat.
+
+**Result:** The bot replied, then the scheduled "Demo alert" arrived in the same
+personal chat, and the server printed `Proactive alert delivered.`
+
+---
+
+### multiple_bots.py
+
+**Status:** PASS
+
+**Description:** Ran both bots with separate app registrations on `/basic` and
+`/research`. Told the basic bot a project name, then asked the research bot for
+it.
+
+**Result:** The basic bot confirmed the project name and the research bot did
+not know it, so their histories stayed separate.
 
 ---

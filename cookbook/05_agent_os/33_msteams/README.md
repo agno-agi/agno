@@ -1,95 +1,83 @@
 # Microsoft Teams
 
-The `MSTeams` interface connects an Agent, Team, or Workflow to the
-Microsoft Bot Framework. It verifies the inbound Bot Framework JWT, maps Teams
-users to AgentOS users and sessions, downloads inbound attachments, and returns
-text through the same channel. These examples focus on behavior that is
+The `MSTeams` interface connects an Agent, Team, or Workflow to Microsoft Teams
+personal chats through the Bot Framework. It verifies each inbound request, maps
+Teams users to AgentOS users and sessions, reads pasted images and uploaded
+files, and replies in the same chat. These examples focus on behavior that is
 specific to Teams rather than repeating generic Agent, Team, or Workflow
 patterns.
+
+## Install
+
+The interface needs Python 3.11 or newer. Replies go out through the Microsoft
+Teams Python SDK (`microsoft-teams-apps`). Install the optional extra:
+
+```bash
+pip install -U "agno[msteams]"
+```
+
+On Python 3.9 and 3.10 the extra still installs, but importing the interface
+raises an `ImportError` that names the required version.
+
+Importing the Teams SDK loads the nearest `.env` file into the environment
+without overriding variables already set. Set `PYTHON_DOTENV_DISABLED=1` in the
+process environment to turn this off (python-dotenv 1.2 or newer).
 
 ## Files
 
 | File | Demonstrates |
 |---|---|
 | `basic.py` | One persistent Agent on the default `/msteams` interface |
-| `proactive_alert.py` | Push a message to a user's personal chat with `asend_alert` or its blocking `send_alert` wrapper |
 | `team.py` | Route requests to a specialist Team |
 | `workflow.py` | Run a research-then-writing Workflow |
-| `reasoning_agent.py` | Show the agent's reasoning steps (ReasoningTools) before the final reply |
+| `reasoning_agent.py` | Show the Agent's reasoning steps before the final reply |
+| `proactive_alert.py` | Push a message to a user's personal chat with `asend_alert` |
 | `multiple_bots.py` | Two app registrations with per-bot credentials and prefixes |
-
-## Install
-
-The interface needs Python 3.11 or newer. Replies go out through the Microsoft
-Teams Python SDK (`microsoft-teams-apps`), and inbound JWT validation uses
-`pyjwt[crypto]`. Install the optional extra:
-
-```bash
-uv pip install "agno[msteams]"
-```
-
-On Python 3.9 and 3.10 the extra still installs, but importing the interface
-raises an `ImportError` that names the required version.
-
-### `.env` files
-
-Importing the interface imports the Teams SDK, which loads the nearest `.env`
-file, searched from the working directory, into `os.environ`. Variables already
-set are not overridden. To turn this off, set `PYTHON_DOTENV_DISABLED=1` in the
-process environment itself, not in `.env`; python-dotenv 1.2.0 or newer honors it.
 
 ## Prerequisites
 
-All examples require an Azure Bot registration, a single-tenant Microsoft Entra ID
-application, and a public HTTPS endpoint that the Bot Connector can reach.
+All examples require an Azure Bot registration, a single-tenant Microsoft Entra
+ID application with a client secret, and a public HTTPS endpoint that the Bot
+Connector can reach.
 
 | Variable | Purpose |
 |---|---|
-| `MICROSOFT_APP_ID` | Bot Framework application id; optional only in the credential-free bypass mode below |
-| `MICROSOFT_APP_PASSWORD` | Client secret for the Bot Framework application; optional under the same mode |
-| `MICROSOFT_APP_TENANT_ID` | Your organization's Entra tenant id (required for a single-tenant bot) |
+| `MICROSOFT_APP_ID` | Bot Framework application ID |
+| `MICROSOFT_APP_PASSWORD` | Client secret for the Bot Framework application |
+| `MICROSOFT_APP_TENANT_ID` | Your organization's Entra tenant ID |
 | `OPENAI_API_KEY` | Model calls in all examples |
-
-The interface signs in with a client secret. Managed identity is planned for a
-follow-up: Microsoft's Teams documentation calls the `UserAssignedMSI` bot type
-legacy and recommends a Single Tenant bot (what this interface uses) with the
-managed identity added as a federated identity credential.
+| `ALERT_USER_ID` | Recipient of `proactive_alert.py`'s alert |
 
 ## Configure Microsoft
 
-1. In the Azure Portal create an **Azure Bot** resource. The portal creates a
-   single-tenant app registration. Copy the **App tenant ID** for the token endpoint.
+1. In the Azure Portal create an **Azure Bot** resource with **Single Tenant**
+   as the app type. Copy the **App tenant ID**.
 2. Copy the **Microsoft App ID** from the bot's **Configuration** page.
-3. Create a client secret: **Configuration → Manage Password**, which opens the
+3. Create a client secret: **Configuration > Manage Password**, which opens the
    app registration's **Certificates & secrets**, then **New client secret**.
 
-   > Copy the **Value** column, not **Secret ID**. Both are shown once, side by
-   > side, and only the Value works. A Secret ID is a 36-character guid; a Value
-   > is around 40 characters and usually contains a `~`. The Value is masked
-   > permanently as soon as you navigate away, so copy it before doing anything
-   > else. Sending the wrong one fails as
-   > `AADSTS7000215: Invalid client secret provided`, and only on the *outbound*
-   > leg -- inbound messages still arrive and are processed, which makes it look
-   > like a delivery problem rather than a credential one.
+   > Copy the **Value** column, not **Secret ID**. Only the Value works, and it
+   > is masked as soon as you navigate away. Sending the Secret ID fails as
+   > `AADSTS7000215: Invalid client secret provided`, and only on the outbound
+   > leg: inbound messages still arrive, which makes it look like a delivery
+   > problem rather than a credential one.
 
 4. Set the **Messaging endpoint** to
    `https://your-public-domain/msteams/messages`.
 5. Under **Channels**, add the **Microsoft Teams** channel.
 6. Start the example and expose port 7777 through an HTTPS tunnel or a
    deployment. The endpoint must be reachable when Teams delivers the first
-   message.
+   message, because the Bot Connector times out after about fifteen seconds.
 
 ```bash
 export MICROSOFT_APP_ID="..."
 export MICROSOFT_APP_PASSWORD="..."       # the secret Value, not the Secret ID
-export MICROSOFT_APP_TENANT_ID="..."       # required
+export MICROSOFT_APP_TENANT_ID="..."
 export OPENAI_API_KEY="..."
-
-.venvs/demo/bin/python cookbook/05_agent_os/33_msteams/basic.py
 ```
 
-Verify the credentials before sending a message. This is the same client-credentials
-exchange the interface makes for every outbound reply:
+Verify the credentials before sending a message. This is the same token request
+the interface makes for every reply:
 
 ```bash
 curl -s -o /dev/null -w "%{http_code}\n" \
@@ -100,16 +88,13 @@ curl -s -o /dev/null -w "%{http_code}\n" \
   -d "scope=https://api.botframework.com/.default"
 ```
 
-`200` means replies will send. `401` means the secret or the tenant is wrong; drop
-the `-o /dev/null` to read Microsoft's error, which names the field.
+`200` means replies will send. `401` means the secret is wrong, and `400` means
+the tenant or app ID is wrong; drop the `-o /dev/null` to read Microsoft's
+error.
 
-The server must be running and publicly reachable when the first Teams message
-is sent, because the Bot Connector times out around fifteen seconds.
+## Install the Bot in Teams
 
-## Installing the Bot in Teams
-
-**For a personal chat**, no app package is needed. Once the Teams channel is
-connected, open the bot directly:
+Once the Teams channel is connected, open a personal chat with the bot:
 
 ```text
 https://teams.microsoft.com/l/chat/0/0?users=28:<your-app-id>
@@ -117,25 +102,19 @@ https://teams.microsoft.com/l/chat/0/0?users=28:<your-app-id>
 
 That is the same link the channel's **Open in Teams** action produces.
 
-**The bot works in personal chats only for now.** Agno stores each session for
-one user, so a group chat or channel thread shared by several people would lose
-or mix their history. In a group chat or channel the bot answers "I only work in
-personal chats for now. Please message me directly." and runs nothing, until
-Agno supports explicit session sharing.
+The bot works in personal chats only. In a group chat or channel it answers "I
+only work in personal chats for now. Please message me directly." and runs
+nothing.
 
-**For personal-chat file uploads**, upload an app package: a `manifest.json` with
-`supportsFiles: true` on the bot entry and `scopes` of `personal`, plus a 192x192
-colour icon and a 32x32 transparent outline icon, zipped with all three at the
-root, under **Apps → Manage your apps → Upload an app**. Attach a file directly
-from your device, and use an entity with a model that supports that file type.
-The manifest's `id` and the bot's `botId` are independent values. Set `botId` to
-the app id; give `id` a fresh guid. Reusing the app id for both is refused with
-"the app's external ID is already being used" whenever a catalogue entry already
-holds it.
+For file uploads, upload an app package under **Apps > Manage your apps > Upload
+an app**: a `manifest.json` with `supportsFiles: true` on the bot entry and
+`scopes` of `personal`, plus a 192x192 color icon and a 32x32 transparent
+outline icon, zipped with all three at the root. Set the bot entry's `botId` to
+the app ID and give the manifest's `id` a fresh GUID; reusing the app ID for
+both is refused with "the app's external ID is already being used".
 
-To list `/new` in the chat's command menu, add a `commandLists` entry to the same
-bot entry. Teams sends a command's title as the message text, so the title is
-`/new`:
+To list `/new` in the chat's command menu, add a `commandLists` entry to the
+same bot entry:
 
 ```json
 "commandLists": [
@@ -160,285 +139,172 @@ The default prefix is `/msteams` (not `/teams`) because AgentOS already exposes
 
 AgentOS also exposes `/health`, `/config`, and its normal REST surface.
 
+`multiple_bots.py` mounts the same two routes under `/basic` and `/research`.
+
+## Run an Example
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/33_msteams/basic.py
+.venvs/demo/bin/python cookbook/05_agent_os/33_msteams/team.py
+.venvs/demo/bin/python cookbook/05_agent_os/33_msteams/workflow.py
+.venvs/demo/bin/python cookbook/05_agent_os/33_msteams/reasoning_agent.py
+.venvs/demo/bin/python cookbook/05_agent_os/33_msteams/proactive_alert.py
+.venvs/demo/bin/python cookbook/05_agent_os/33_msteams/multiple_bots.py
+```
+
+Only one standalone example should bind to port 7777 at a time.
+
 ## Sessions and Commands
 
-Each personal chat has the session key `msteams:<entity_id>:<conversation.id>`,
-and each run passes the sender's `user_id`: the Entra `aadObjectId` when
-available, or the Teams user ID otherwise. Every run also gives the model the
-sender's display name, user ID and conversation ID (as dependencies in the run
-context), so it knows who is speaking and can tag them.
+Each personal chat's session is keyed `msteams:<entity_id>:<conversation.id>`.
+Each run passes the sender's `user_id`: the Entra `aadObjectId` when available,
+or the Teams user ID otherwise. The model also receives the sender's display
+name, user ID, and conversation ID, so it knows who is speaking.
 
-`/new` starts a fresh session for that chat; the previous one is kept. Without a
-local session store it answers "Starting a new conversation isn't available for
-this bot." and logs why. Each
-message uses the newest session of the chat by creation time. On stores whose
-`get_sessions` takes `filter_expr` (SQLite, Postgres, MySQL, Mongo, SingleStore)
-that is one read of the chat's own sessions; other stores page through the
-user's sessions. Reset IDs append 13-digit milliseconds and four random hex
-characters to the base key.
+`/new` starts a fresh session for that chat with a suffixed key; the previous
+one is kept. An entity without a local session store answers "Starting a new
+conversation isn't available for this bot."
 
-Like Slack, a bot mention that opens or closes the message is removed (with a
-comma or colon after an opening one); one inside a sentence keeps the bot's
-name, so "hey @Bot add a task" reaches the agent as "hey Bot add a task". Other
-people's mentions appear as `@Name`. In replies, Teams tags exact names of the
-sender and people mentioned in the incoming activity. Ambiguous names and
-mentions inside links, URLs, email addresses, or code stay plain. An addressed
-command such as `@bot /new` works too. A bot-only mention gets a greeting without
-invoking the entity.
+Like Slack, a bot mention that opens or closes the message is removed, and one
+inside a sentence keeps the bot's name. A message that only mentions the bot
+gets a greeting without running the entity.
+
+## Streaming
+
+Replies from an Agent or Team stream into one message as they are written, with
+a short status such as `Running web_search` until the first words arrive. A
+Workflow shows its running step as the status and sends its result at the end.
+Set `MSTeams(streaming=False)` to send every reply at the end.
+
+These always send at the end:
+- an Agent or Team with `post_hooks` (output guardrails), so the reply is sent
+  already rewritten;
+- remote entities;
+- `show_reasoning=True`.
+
+A streamed reply longer than one message, or still streaming near Teams'
+ten-minute stream limit, continues in a new message marked _(continued)_.
 
 ## Proactive Alerts
 
-A prior **personal-chat message** and an entity with a supported local session
-store are required. Only personal chats save the `serviceUrl`, `conversation.id`,
-and bot `recipient` on the run's session (`session_data.msteams_conversation_ref`).
-Code with a reference to the `MSTeams` instance can send an alert without an
-inbound message:
+A prior personal-chat message and an entity with a local session store are
+required: the personal chat's conversation reference is saved on that session.
+Code with a reference to the `MSTeams` instance can then send an alert without
+an inbound message:
 
 ```python
-# user_id is the run's user_id: the Entra aadObjectId (see "Finding a Recipient's user_id" below)
 # Inside a coroutine (scheduled job, background task, another handler)
-await teams.asend_alert(user_id="00000000-0000-0000-0000-000000000000", text="Analysis complete.")
+await teams.asend_alert(
+    user_id="00000000-0000-0000-0000-000000000000", text="Analysis complete."
+)
 
-# From a synchronous script / simple scheduler
-teams.send_alert(user_id="00000000-0000-0000-0000-000000000000", text="Analysis complete.")
+# From a synchronous script
+teams.send_alert(
+    user_id="00000000-0000-0000-0000-000000000000", text="Analysis complete."
+)
 ```
 
-Delivery checks the user's newest Teams sessions of this entity first and stops
-at the first saved reference or after five pages of 50. On stores without
-`filter_expr` (see Sessions) the window counts every session of the user, such
-as API runs; if the reference falls outside it, send a message in the personal
-chat. `/new` does not remove an earlier reference. `send_alert` raises `RuntimeError` in a running event loop;
-await `asend_alert` there instead.
-
-Both return `True` on delivery and `False` when no saved personal chat is found:
-the entity has no supported store, or the bounded lookup finds no personal-chat
-reference. Logs distinguish no sessions (a wrong ID and no chat history look the
-same) from sessions found without a usable reference. Every other failure raises
-`MSTeamsAlertError` (from `agno.os.interfaces.msteams`), with the cause chained:
-its `maybe_delivered` is `True` after a timeout or a Teams server error, when the
-alert may already be in the chat and must not be sent again, and `False` when it
-surely did not arrive (a failed session lookup, a refused or never-connected
-request, a failed bot token), so sending again is safe. An alert long enough to be
-sent in parts reports any failure as maybe delivered, since an earlier part may
-already be in the chat. Blank text raises
-`ValueError("text must not be blank")` before any session lookup. Conversation-reference saving is best effort: a failed save does not
-prevent the reply, and a later personal message tries to save the reference again.
-Call it from scheduled jobs, background tasks, or other request handlers.
-`proactive_alert.py` schedules an async alert during AgentOS startup and cancels
-it on shutdown.
+`user_id` is the run's `user_id`: the Entra `aadObjectId`, or the Teams user ID
+when Teams sends none (see below). Both return `True` on delivery and `False`
+when no saved personal chat is found among the user's 250 newest sessions, or
+when the entity has no session store. Other failures raise `MSTeamsAlertError`
+(from `agno.os.interfaces.msteams`); its `maybe_delivered` is `True` when the
+alert may already be in the chat and must not be sent again. Blank text raises
+`ValueError`, and `send_alert` raises `RuntimeError` inside a running event
+loop; await `asend_alert` there instead.
 
 ### Finding a Recipient's `user_id`
 
-`proactive_alert.py` reads the target `user_id` from the `ALERT_USER_ID`
-environment variable. The value is whatever the interface used as the run's
-`user_id`, which is the Microsoft Entra `aadObjectId` when Teams supplies
-it and the Teams `from.id` otherwise:
+`proactive_alert.py` reads the target from `ALERT_USER_ID`:
 
-1. Start `basic.py` (or any bot backed by the same database).
-2. Ask the target user to send one **personal-chat** message to the bot from Teams.
-3. Read the identifier out of that example's session database. Each example
-   writes its own: `basic.py` uses `tmp/teams_basic.db`, `proactive_alert.py`
-   uses `tmp/teams_alerts.db`. Query the one the bot you messaged was running.
+1. Start `proactive_alert.py` and send the bot one personal-chat message.
+2. Read the sender's `user_id` from the example's database:
 
    ```bash
-   sqlite3 tmp/teams_basic.db \
+   sqlite3 tmp/msteams_alerts.db \
      "SELECT user_id FROM agno_sessions
       WHERE session_id LIKE 'msteams:%'
       ORDER BY updated_at DESC LIMIT 1;"
    ```
 
-4. Export that value and start `proactive_alert.py`:
+3. Export it and restart the example:
 
    ```bash
-   export ALERT_USER_ID="<full-user-id-from-the-query-above>"
+   export ALERT_USER_ID="<user-id-from-the-query-above>"
    .venvs/demo/bin/python cookbook/05_agent_os/33_msteams/proactive_alert.py
    ```
 
-   The two examples register different agent ids against different databases, so
-   a reference stored while `basic.py` was running is not visible here. Message
-   the bot personally once with `proactive_alert.py` running before expecting a delivery.
+Each example writes its own database, so a conversation reference saved while
+`basic.py` was running is not visible to `proactive_alert.py`.
 
-The demo waits on `False` so a new personal message can make a reference
-available. On `MSTeamsAlertError` it stops either way, printing whether the alert
-may have been delivered, without logging the recipient or exception details.
+## Media
+
+Pasted images and uploaded files are downloaded and passed to the entity, up to
+`max_file_size` (default 1 GB) each. A file over the cap gets "That file is too
+large for me to read (limit: 1 GB)...", and any other unreadable file gets "I
+couldn't read that file...". If the message also had text, the entity still
+answers it, and its input starts with `[Skipped files: ...]`. Archives and HTML
+files are skipped. The model provider may impose a lower upload limit.
+
+Only HTTPS attachment URLs are downloaded, and the bot token is sent only to the
+activity's own service URL. There is no private-network filtering.
+
+Approvals for paused runs and media in replies are not supported. A paused run
+gets an approval-unavailable notice, and a failed or cancelled run gets a
+generic error notice.
 
 ## Webhook Security
 
-Incoming POST requests are validated as Bot Framework JWTs. The interface
-fetches Microsoft's JWKS from
-`https://login.botframework.com/v1/.well-known/openidconfiguration`, caches
-keys using PyJWT's `PyJWKClient`, and verifies signature, audience, issuer and
-expiration (with 300 seconds of leeway) before the request body is read: a
-request without a valid token gets HTTP 403 whatever its body. Then a body that
-is not a JSON object gets HTTP 400, and the token must match the activity: the
-strict `serviceurl` match, and signing-key endorsements checked against the
-activity's `channelId` when both are present. Teams routes authenticate themselves and are therefore outside
-AgentOS's central authorization middleware.
+Incoming POST requests are validated as Bot Framework JWTs: the token's
+signature, audience, issuer, and expiry are checked before the body is read, and
+a request that fails gets HTTP 403. A body that is not a JSON object gets HTTP
+400. The token's service URL must then match the activity's, and the activity
+must come from the `msteams` channel and the configured tenant; otherwise the
+request gets HTTP 403. Teams routes authenticate themselves and are therefore
+outside AgentOS's central authorization middleware.
 
-After JWT validation, the webhook accepts only the `msteams` channel and requires
-`channelData.tenant.id` to match the configured tenant. Web Chat, Direct Line,
-and missing or mismatched tenants receive HTTP 403 before dispatch. Set Teams
-admin and Azure permissions to control who can reach the bot in that tenant.
+Delivery is best effort: a redelivered activity is dropped within one process,
+and accepted work runs in a background task that can be lost at shutdown.
 
-The Teams interface never logs message text, but Agno core logs run content at
-debug level. Enable debug logging only where that is acceptable. Teams failure
-logs (all starting `MSTeams:`) use safe diagnostics only: the exception type, HTTP
-method and status, Teams' error code when it is a plain code (for example
-`code=ContentStreamNotAllowed`), and for an unexpected error the file and line
-where it was raised. A run that did not complete logs its Agno run id and status,
-and for a streamed agent or team run its error type; the run id leads to the run's
-record and names no person or chat.
-URLs, user and conversation IDs, response bodies and exception messages are never
-logged. From the first Teams call on, the interface also silences the `httpx`,
-`httpx2` and Teams SDK loggers while it talks to Teams, since their debug and error
-records can carry URLs, IDs, message text and tracebacks; model providers' own
-`httpx` logs are left alone. If the host
-configures an OpenTelemetry tracer provider, the Teams SDK's spans record the
-service URL, conversation and activity IDs, and exception text.
-
-To try the interface locally without an Azure bot registration (for example
-with the Bot Framework Emulator and no credentials), the library supports:
+For a local Bot Framework Emulator with no credentials only, the library
+supports:
 
 ```bash
 export MICROSOFT_APP_SKIP_JWT_VALIDATION=true
 ```
 
-The bypass applies **only when neither credential is configured**. With an app id
-set there is a real audience to verify against, so the flag is ignored and inbound
-activities are validated as usual — the variable cannot downgrade a configured
-deployment, and setting one credential without the other is refused at startup.
-In credential-free bypass mode, both JWT and channel/tenant checks are skipped.
-Replies in this mode are posted without an `Authorization` header and without
-fetching a bot token. Tenant id is not required. Use this only against a local
-emulator; live Teams delivery in bypass mode has not been verified.
-
-## Attachments and Limitations
-
-In `basic.py`, paste an image or attach a PDF from your device in a personal
-chat and ask for a summary. Enable `supportsFiles: true` in the app manifest
-for personal-chat uploads. The bot replies with text.
-
-Inbound images and supported documents are downloaded with a 1 GB cap
-(`max_file_size`, default `1_073_741_824` bytes). A file over the cap gets "That
-file is too large for me to read (limit: 1 GB)…"; any other skipped file gets
-"I couldn't read that file…". If you also sent text, the bot still answers it,
-and, like Slack, the model's input starts with `[Skipped files: …]` so it never
-answers as if it had read them. Archives and HTML downloads are skipped. For a generic binary
-download (`application/octet-stream` or `binary/octet-stream`), Teams file
-metadata and the filename help identify the type. PDFs must start with `%PDF-`.
-For pasted images with no concrete declared image type, the interface checks the
-bytes, then the download's image type. If neither identifies an image, it skips it.
-There is no aggregate attachment-size cap across a message. The model provider
-may impose a lower upload limit.
-
-The bot token is only attached to `contentUrl` requests under the activity's
-verified `serviceUrl`: HTTPS, the same host and port, and a path under the
-service URL's path, as the Teams SDK checks. Pre-authorized `content.downloadUrl` links never receive it.
-Images hosted elsewhere may therefore be skipped; verify with your Teams setup.
-Only HTTPS attachment URLs are downloaded, including after redirects. Other
-schemes are reported as unreadable. Cross-origin redirects drop `Authorization`.
-There is no private-network blocking or DNS/IP filtering; HTTPS alone is not an
-SSRF boundary.
-
-Replies from an agent or team stream into one message as they are generated, at
-most one update a second, and a short status such as `Running search_web` shows
-until the first words arrive. The message is then finished with the full reply.
-Text written after a tool runs starts a new paragraph. Teams shows no status once
-a reply has text, so while a later tool runs the typing indicator shows instead.
-A run that writes nothing after a status ends with the generic error notice,
-never with the status as its answer. A workflow streams only its running step's
-name as the status (its agents' own text and tools stay hidden) and sends its
-result once at the end, in the same message.
-A streamed reply tags the sender as `<at>Name</at>` text with its mention entity
-on the finished message; a name still being written is held back until it ends.
-An agent or team with `post_hooks` (output guardrails are post-hooks) does not
-stream: hooks run after the last word, so a streamed reply would show what they
-mask or reject; the reply is sent once, already rewritten.
-Streamed text is sent as `extendedmarkdown`, so headings render while it streams;
-a line's hard break is added when the line ends, so streamed text never changes.
-If Teams does not confirm a message's first update (a timeout, a server error, or
-a success without the message's ID), the whole reply is sent once as an ordinary
-message, and the unconfirmed update may still show its first words above it. If
-Teams stops taking updates later, the message is finished with the full reply
-when Teams accepts that, and if Teams refuses the final request the message is
-edited in place; otherwise the rest follows in ordinary messages marked
-_(continued)_. A streamed message waits at most 10 seconds in total on Teams'
-throttling before its remaining text is sent that way. When Teams ends a stream at its ten-minute limit, the message is
-edited in place with the text so far and the reply continues below.
-A reply longer than one message, or still streaming after nine minutes (Teams
-ends a stream at ten), continues in a new message marked _(continued)_. A status
-shown before any text, such as a tool still running at nine minutes, stays as
-that status in its own message. Set `MSTeams(streaming=False)` to send the reply
-only at the end. Remote entities and `show_reasoning=True` always send at the end. HITL approval and outbound/generated media are not supported yet. A paused run produces an
-approval-unavailable notice. A failed or cancelled run produces a generic error
-notice; a streamed run keeps the text it wrote before either notice. Replies sent
-at the end and reasoning use bold text for Markdown ATX headings; a streamed
-reply keeps them as headings. Long replies are sent in
-order as parts of at most 80,000 bytes of UTF-16 text, preferring line breaks.
-Markdown hard breaks preserve line breaks in plain paragraphs. This bounds text
-per part, not the serialized JSON payload, and does not make delivery atomic:
-an earlier part can succeed before a later part fails.
-
-## Delivery and Resource Ownership
-
-Duplicate detection is per-process and per mounted interface, after authorization
-and before dispatch. The tracker remembers each `(conversation.id, activity.id)`
-pair for 600 seconds, with at most 4,096 entries. Activities missing either ID
-are not deduplicated. Capacity eviction can admit an earlier retry; a retry
-reaching another worker or replica can run again.
-
-Every Connector request whose connection fails before it reaches Teams
-(connect errors and timeouts) is sent again once, including typing indicators
-and a stream's first update; a connection lost after sending is not, since Teams
-cannot detect a duplicate. Typing indicators are otherwise attempted once. Other
-Connector activity POSTs retry HTTP 429 and 412 up to three times per request. Streamed updates are paced to one
-request a second per message, retries included, and follow the same 429 and 412
-rule; other streaming errors are not retried. Proactive alerts also retry 502
-and 504; this can rarely deliver a duplicate if the first request reached Teams.
-The wait follows `Retry-After` (seconds or HTTP-date); a requested wait above
-30 seconds stops retries. Without a valid header, waits are 1, 2, and 4 seconds
-with jitter. Other server errors, read timeouts, and connections lost after
-sending are not retried. If the final reply surely did not arrive (Teams refused
-it, the connection never opened, or the bot token failed), the bot attempts one
-notice without retrying: “Sorry, I couldn't deliver my reply. Please ask again.”
-After a timeout or a Teams server error the reply may already be in the chat, so
-only a log line follows. It never replays parts already sent, and model errors
-still get the existing error reply.
-
-Accepted work runs in-process in a background task and can be lost at shutdown.
-Overlapping runs in a chat are allowed. An in-flight run stays on its old
-session when `/new` is received.
-This is best-effort delivery, not durable or exactly-once execution.
-
-Each Connector post creates and closes its own Teams SDK client, and a streamed
-reply shares one client across its messages until the reply ends. Attachment
-downloads and the bot-token request each use their own `httpx.AsyncClient`. Bot
-tokens are cached per interface configuration, and concurrent cache misses in one
-event loop wait for a single token request. There is no shared HTTP client or
-`aclose()` lifecycle hook.
-Synchronous session DB operations are offloaded from the event loop.
+It applies only when neither `MICROSOFT_APP_ID` nor `MICROSOFT_APP_PASSWORD` is
+set, so it cannot weaken a configured bot. Never use that bypass in production.
 
 ## Remote Entities
 
-Remote agents, teams and workflows can provide ordinary replies. Their `RemoteDb`
-is not local session storage: the interface performs no local-session lookup or
-conversation-reference save for them. `/new` answers "Starting a new
-conversation isn't available for this bot." (as it does for a local entity
-without a database) and logs that it needs a local session store; alerts return
-`False`.
+Remote agents, teams and workflows can reply, but their `RemoteDb` is not local
+session storage: `/new` answers "Starting a new conversation isn't available for
+this bot." and alerts return `False`.
 
 ## Multiple Bots
 
-`multiple_bots.py` requires two app registrations and these six variables:
-`BASIC_MICROSOFT_APP_ID`, `BASIC_MICROSOFT_APP_PASSWORD`,
-`BASIC_MICROSOFT_APP_TENANT_ID`, `RESEARCH_MICROSOFT_APP_ID`,
-`RESEARCH_MICROSOFT_APP_PASSWORD`, and `RESEARCH_MICROSOFT_APP_TENANT_ID`.
-Set their messaging endpoints to `/basic/messages` and `/research/messages`
-respectively on your public HTTPS host. Status routes are `/basic/status` and
-`/research/status`. Each bot has its own entity id and session history.
+`multiple_bots.py` requires two app registrations:
+
+```bash
+export BASIC_MICROSOFT_APP_ID="..."
+export BASIC_MICROSOFT_APP_PASSWORD="..."
+export BASIC_MICROSOFT_APP_TENANT_ID="..."
+
+export RESEARCH_MICROSOFT_APP_ID="..."
+export RESEARCH_MICROSOFT_APP_PASSWORD="..."
+export RESEARCH_MICROSOFT_APP_TENANT_ID="..."
+```
+
+Each bot's messaging endpoint points to its matching prefix:
+
+- `https://your-public-domain/basic/messages`
+- `https://your-public-domain/research/messages`
+
+Each bot has its own entity ID and session history.
 
 ## Test Scope
 
-Unit tests under `libs/agno/tests/unit/os/interfaces/test_msteams_*.py` cover JWT
-validation, helper behavior, and `asend_alert` / `send_alert` semantics. They run
-offline. `TEST_LOG.md` records what each example was run against.
+Unit tests under `libs/agno/tests/unit/os/interfaces/test_msteams_*.py` cover
+JWT validation, the webhook router, helper behavior, streaming, and alerts. They
+run offline. `TEST_LOG.md` records what each example was run against.

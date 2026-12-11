@@ -1,23 +1,20 @@
 """
-Send a Proactive Alert to a Teams User
-======================================
+Send a Proactive Alert on Microsoft Teams
+=========================================
 
-Push a message into Teams without an inbound trigger, using the conversation
-reference stored on the user's session by a prior personal-chat message. Call
+Push a message into a Teams personal chat without an inbound trigger, using the
+conversation reference saved by the user's earlier message. Call
 `teams.asend_alert(user_id, text)` from a coroutine, or `teams.send_alert(...)`
-from a script. This example serves the bot and schedules one alert after 30s:
+from a script. This example serves the bot and schedules one alert after 30s.
 
-  1. Start this file
-  2. Message the bot personally in Teams; its conversation reference is saved
-  3. Wait for the scheduled alert to arrive as a proactive message
-
-Prerequisites: ALERT_USER_ID (see README.md), plus the credentials basic.py needs
+Prerequisites: OPENAI_API_KEY, ALERT_USER_ID, and the MICROSOFT_APP_* credentials in README.md
 Run: .venvs/demo/bin/python cookbook/05_agent_os/33_msteams/proactive_alert.py
+Try in Teams: Send the bot "hello" in a personal chat, then wait for the Demo alert
 """
 
 import asyncio
-import os
 from contextlib import asynccontextmanager, suppress
+from os import getenv
 from typing import AsyncIterator
 
 from agno.agent import Agent
@@ -28,39 +25,40 @@ from agno.os.interfaces.msteams import MSTeams, MSTeamsAlertError
 from fastapi import FastAPI
 
 # ---------------------------------------------------------------------------
-# Create the Teams AgentOS
+# Create the Alerts Teams AgentOS
 # ---------------------------------------------------------------------------
 
 db = SqliteDb(
     id="msteams-alerts-db",
-    db_file="tmp/teams_alerts.db",
+    db_file="tmp/msteams_alerts.db",
 )
 
 assistant = Agent(
-    id="msteams-alerts-agent",
-    name="Alerts Assistant",
+    id="msteams-alerts-assistant",
+    name="Teams Alerts Assistant",
     model=OpenAIResponses(id="gpt-5.5"),
     db=db,
-    add_history_to_context=True,
     instructions=[
         "You are a background monitor that also chats with users.",
         "Keep replies short.",
     ],
+    add_history_to_context=True,
+    num_history_runs=3,
 )
 
 teams = MSTeams(agent=assistant)
 
 
 async def _send_demo_alert() -> None:
-    target_user_id = os.getenv("ALERT_USER_ID")  # aadObjectId, or the Teams from.id
+    target_user_id = getenv("ALERT_USER_ID")  # aadObjectId, or the Teams from.id
     if not target_user_id:
         print(
-            "ALERT_USER_ID not set, skipping the proactive alert. "
-            "Message the bot personally, find user_id as described in README.md, then export ALERT_USER_ID and restart."
+            "ALERT_USER_ID not set, skipping the proactive alert. Message the bot, "
+            "find user_id as described in README.md, then export ALERT_USER_ID and restart."
         )
         return
 
-    print("Scheduling a proactive alert in 30s")
+    print("Scheduling a proactive alert in 30s.")
     await asyncio.sleep(30)
     while True:
         try:
@@ -76,7 +74,7 @@ async def _send_demo_alert() -> None:
                 print("Proactive alert delivery failed; stopping.")
             return
         if sent:
-            print("Proactive alert delivered")
+            print("Proactive alert delivered.")
             return
         print("No conversation reference yet; retrying in 15s.")
         await asyncio.sleep(15)
@@ -95,16 +93,15 @@ async def lifespan(app: FastAPI, agent_os: AgentOS) -> AsyncIterator[None]:
 
 agent_os = AgentOS(
     id="msteams-alerts-os",
-    description="AgentOS that also emits scheduled proactive alerts to Teams.",
+    description="AgentOS sending scheduled proactive alerts through Microsoft Teams.",
     agents=[assistant],
     interfaces=[teams],
     lifespan=lifespan,
 )
 app = agent_os.get_app()
 
-
 # ---------------------------------------------------------------------------
-# Run the Teams Server
+# Run the Alerts Teams Server
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
