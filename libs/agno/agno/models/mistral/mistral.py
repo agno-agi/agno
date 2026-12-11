@@ -392,6 +392,7 @@ class MistralChat(Model):
                     {
                         "id": tool_call.id,  # type: ignore
                         "type": "function",
+                        "index": tool_call.index,
                         "function": {
                             "name": tool_call.function.name,  # type: ignore
                             "arguments": tool_call.function.arguments,  # type: ignore
@@ -403,6 +404,53 @@ class MistralChat(Model):
             model_response.response_usage = self._get_metrics(response_delta.data.usage)
 
         return model_response
+
+    def parse_tool_calls(self, tool_calls_data: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """
+        Assemble streamed tool-call deltas into complete tool calls.
+
+        Mistral streams one tool call across several deltas: the first carries the id and
+        function name, and later deltas carry argument fragments while repeating the stream
+        index and sending the id as the string "null". Fragments are grouped by that index so
+        a single call is executed once with its complete arguments.
+        """
+        if not tool_calls_data:
+            return []
+
+        tool_calls: List[Dict[str, Any]] = []
+        tool_calls_by_index: Dict[Any, Dict[str, Any]] = {}
+
+        for fragment in tool_calls_data:
+            index = fragment.get("index")
+            # A fragment without an index is a standalone call, matching the Mistral SDK
+            # accumulator, which appends a new entry in that case instead of merging.
+            key = index if isinstance(index, int) else object()
+
+            tool_call = tool_calls_by_index.get(key)
+            if tool_call is None:
+                tool_call = {"id": None, "type": "function", "function": {"name": "", "arguments": ""}}
+                tool_calls_by_index[key] = tool_call
+                tool_calls.append(tool_call)
+
+            fragment_id = fragment.get("id")
+            if fragment_id and fragment_id != "null":
+                tool_call["id"] = fragment_id
+
+            fragment_type = fragment.get("type")
+            if fragment_type:
+                tool_call["type"] = fragment_type
+
+            function = fragment.get("function")
+            if isinstance(function, dict):
+                name = function.get("name")
+                if name:
+                    tool_call["function"]["name"] = name
+
+                arguments = function.get("arguments")
+                if isinstance(arguments, str) and arguments:
+                    tool_call["function"]["arguments"] += arguments  # type: ignore[operator]
+
+        return tool_calls
 
     def _get_metrics(self, response_usage: Any) -> MessageMetrics:
         """
