@@ -1,6 +1,6 @@
 [project]
 name = "agno"
-version = "3.3.2"
+version = "3.3.3"
 description = "The programming language for agentic software."
 requires-python = ">=3.9,<4"
 readme = "README.md"
@@ -73,6 +73,7 @@ dev = [
   "agno[postgres]",
   # First-party interfaces exercised by the unit suite
   "agno[slack]",
+  "agno[msteams]",
   "agno[agui]",
   "agno[a2a]",
   "agno[scheduler]",
@@ -268,6 +269,16 @@ a2a = ["a2a-sdk[http-server]>=1.2.2,<2"]
 # Dependencies for Slack integration
 slack = ["slack_bolt>=1.29.0,<2", "slack_sdk>=3.43.0,<4", "aiohttp>=3.7.3,<4"]
 
+# Dependencies for Microsoft Teams integration; the Teams SDK requires Python >= 3.11
+msteams = [
+  "PyJWT[crypto]>=2.14.0",  # >=2.14.0: an unknown key id refetches the JWKS at most once per cooldown
+  "microsoft-teams-apps>=2.2.0,<3; python_version >= '3.11'",
+  # Imported directly
+  "microsoft-teams-api>=2.2.0,<3; python_version >= '3.11'",
+  "microsoft-teams-common>=2.2.0,<3; python_version >= '3.11'",
+  "httpx2>=2.13.1,<3; python_version >= '3.11'",
+]
+
 # Dependencies for Embedders
 huggingface = [
     "huggingface-hub",
@@ -443,6 +454,7 @@ tests = [
   "agno[pages]",
     "agno[a2a]",
     "agno[slack]",
+    "agno[msteams]",
     "agno[dev]",
     "agno[models]",
     "agno[tools]",
@@ -649,6 +661,7 @@ module = [
   "mcp.*",
   "notion_client.*",
   "memory_profiler.*",
+  "microsoft_teams.*",
   "mistralai.*",
   "mlx_whisper.*",
   "neo4j.*",

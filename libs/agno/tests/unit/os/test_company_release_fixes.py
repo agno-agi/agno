@@ -623,7 +623,7 @@ def test_every_optional_argument_of_the_chat_tools_is_nullable_in_the_schema(sys
         "confirm_reassign_company_task": {"stops_run_id", "updated_at", "reason"},
         "cancel_company_task": {"reason"},
         "approve_company_project": {"updated_at"},
-        "accept_company_task": {"executor_type", "executor_id"},
+        "accept_company_task": {"executor_type", "executor_id", "start_and_open_pr_in"},
         "review_company_task": {"executor_type", "executor_id"},
         "turn_on_routine_auto_accept": {"default_executor", "kept_policy"},
         "get_company_task_status": {"offset", "run_id"},
@@ -642,9 +642,11 @@ def test_the_schemas_accept_a_never_edited_record_and_refuse_what_is_not_a_task(
 
     schemas = chat_tool_schemas(system.os)
     task = schemas["accept_company_task"]["properties"]["tasks"]["items"]
-    assert set(task["properties"]) == {"title", "task_id", "updated_at"} and task["additionalProperties"] is False
+    assert set(task["properties"]) == {"title", "task_id", "updated_at", "revision"}
+    assert task["additionalProperties"] is False
     assert set(task["required"]) == {"title", "task_id", "updated_at"}
     assert accepts_null(task["properties"]["updated_at"])
+    assert accepts_null(task["properties"]["revision"])
 
     never_edited = {
         "approve_company_project": {"project_name": "Cut subscription churn", "project_id": "p1", "updated_at": None},

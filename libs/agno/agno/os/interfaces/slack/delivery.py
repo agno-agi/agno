@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from agno.os.interfaces.slack.context import EventContext, SlackContext
 from agno.os.interfaces.slack.durable import REPLY_EVENT, SLACK_KEY, reply_mark
 from agno.os.interfaces.slack.executor import post_response
+from agno.os.interfaces.slack.followups import skipped_reply
 from agno.os.interfaces.slack.helpers import (
     clear_status,
     slack_error_code,
@@ -43,6 +44,31 @@ _STORED_OUTCOMES = (RunStatus.completed, RunStatus.paused, RunStatus.error, RunS
 
 # What a sweep posts once: the id of the work, and which attempt of it
 Key = Tuple[str, int]
+
+
+async def _marked_message(
+    client: Any, channel: str, thread_ts: str, event_type: str, mark: Dict[str, Any], since: Any
+) -> Optional[Dict[str, Any]]:
+    """Find the message carrying this marker, including its Slack timestamp."""
+    cursor: Optional[str] = None
+    while True:
+        kwargs: Dict[str, Any] = {"channel": channel, "ts": thread_ts, "include_all_metadata": True}
+        # Only replies after the work started can hold its marker
+        if since:
+            kwargs["oldest"] = str(since)
+        if cursor:
+            kwargs["cursor"] = cursor
+        response = await client.conversations_replies(**kwargs)
+        for message in response.get("messages") or []:
+            metadata = message.get("metadata") or {}
+            payload = metadata.get("event_payload") or {}
+            if metadata.get("event_type") == event_type and all(
+                payload.get(name) == value for name, value in mark.items()
+            ):
+                return message
+        cursor = (response.get("response_metadata") or {}).get("next_cursor")
+        if not cursor:
+            return None
 
 
 class ThreadDelivery:
@@ -162,25 +188,7 @@ class ThreadDelivery:
 
     async def _marked(self, client: Any, channel: str, thread_ts: str, mark: Dict[str, Any], since: Any) -> bool:
         """Whether a message in the thread since the work started already carries this outcome's marker."""
-        cursor: Optional[str] = None
-        while True:
-            kwargs: Dict[str, Any] = {"channel": channel, "ts": thread_ts, "include_all_metadata": True}
-            # Only replies after the work started can hold its marker
-            if since:
-                kwargs["oldest"] = str(since)
-            if cursor:
-                kwargs["cursor"] = cursor
-            response = await client.conversations_replies(**kwargs)
-            for message in response.get("messages") or []:
-                metadata = message.get("metadata") or {}
-                payload = metadata.get("event_payload") or {}
-                if metadata.get("event_type") == self.event_type and all(
-                    payload.get(name) == value for name, value in mark.items()
-                ):
-                    return True
-            cursor = (response.get("response_metadata") or {}).get("next_cursor")
-            if not cursor:
-                return False
+        return await _marked_message(client, channel, thread_ts, self.event_type, mark, since) is not None
 
     async def _rows(self, limit: int) -> Optional[List[Dict[str, Any]]]:
         """The ``limit`` most recently updated rows, newest first; None when there is nothing to read from."""
@@ -249,6 +257,8 @@ class ReplyDelivery(ThreadDelivery):
             return True
         run = await self.ctx.entity.aget_run_output(run_id=run_id, session_id=row["session_id"])
         if run is None:
+            return True
+        if slack.get("followup") and skipped_reply(run):
             return True
         if run.status not in _STORED_OUTCOMES:
             raise RuntimeError(f"run {run_id} ended on the queue but its stored run is {run.status}")

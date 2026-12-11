@@ -109,6 +109,20 @@ _AUTHORITY: ContextVar[Optional[Callable[[], Optional[RunAuthorization]]]] = Con
 )
 
 
+# A transport may verify a different person for a specific confirmation. The conversation
+# retains its owner. Only the confirmed operation may use this separate authority.
+_confirmation: ContextVar[Optional[Dict[str, Any]]] = ContextVar("agno_confirmation", default=None)
+
+
+@contextmanager
+def _confirmation_scope(decision: Optional[Dict[str, Any]]) -> Iterator[None]:
+    token = _confirmation.set(decision)
+    try:
+        yield
+    finally:
+        _confirmation.reset(token)
+
+
 def current_authorization() -> Optional[RunAuthorization]:
     factory = _AUTHORITY.get()
     return factory() if factory is not None else None

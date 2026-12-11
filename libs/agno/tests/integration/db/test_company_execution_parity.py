@@ -1240,7 +1240,8 @@ async def test_all_framework_executor_ids_are_rejected(system, monkeypatch, kind
         response = await client.post(path + "/runs")
         assert response.status_code == 409, response.text
         assert (await client.get(path)).json()["job_id"] is None
-    resolve.assert_not_called()
+    # A read of the Task resolves the executor it kept in Backlog; the reserved id is never resolved
+    assert executor_id not in [call.args[0] for call in resolve.call_args_list]
 
 
 @pytest.mark.asyncio

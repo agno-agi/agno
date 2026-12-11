@@ -116,8 +116,9 @@ class OSManager:
             its own budget, not a shared run-wide budget. Offloaded-result read-back
             tools retain their existing exemption from both limits.
         report_finished_work: Tell a conversation when a Task or background run it started has
-            finished, without waiting for the person's next message. Each report is a
-            model run. Enabled by default; pass False to disable.
+            finished, without waiting for the person's next message. Chat reports use a model
+            run. Slack posts background results directly in the originating thread. Enabled by
+            default. Pass False to disable these reports.
         proactive: Post the company's waiting decisions in a Slack channel without being asked. Off by
             default. True posts to the channel in AGENTOS_PROACTIVE_CHANNEL; pass a Proactive to
             name the channel or the schedule. A model runs only when an item is new.

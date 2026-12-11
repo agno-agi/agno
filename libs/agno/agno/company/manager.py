@@ -181,6 +181,18 @@ def _marked(project: Dict[str, Any]) -> Dict[str, Any]:
     return {**project, "is_default": is_default_project(project["id"])}
 
 
+def _transition_guards(
+    expected_transitions: Optional[List[Dict[str, Any]]], expected_revision: Optional[str]
+) -> Dict[str, Any]:
+    # Keep ordinary transitions compatible with adapters that predate these optional checks.
+    guards: Dict[str, Any] = {}
+    if expected_transitions is not None:
+        guards["expected_transitions"] = expected_transitions
+    if expected_revision is not None:
+        guards["expected_revision"] = expected_revision
+    return guards
+
+
 def _task_goal(goal_id: Optional[str], project: Dict[str, Any]) -> Optional[str]:
     """The Goal a Task in this Project carries.
 
@@ -910,6 +922,7 @@ class CompanyManager:
         expected_job_id: Optional[str] = None,
         start_on_request: bool = False,
         expected_transitions: Optional[List[Dict[str, Any]]] = None,
+        expected_revision: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Apply an explicit transition; the caller enforces platform authorization."""
         from agno.company.execution import _ExecutorAuthorization
@@ -937,7 +950,7 @@ class CompanyManager:
             expected_status=expected_status,
             expected_job_id=expected_job_id,
             start_on_request=start_on_request,
-            **({"expected_transitions": expected_transitions} if expected_transitions is not None else {}),
+            **_transition_guards(expected_transitions, expected_revision),
         )
 
     def _tasks_in(self, goal_id: str, status: str) -> List[Dict[str, Any]]:
@@ -2146,6 +2159,7 @@ class AsyncCompanyManager:
         expected_job_id: Optional[str] = None,
         start_on_request: bool = False,
         expected_transitions: Optional[List[Dict[str, Any]]] = None,
+        expected_revision: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Apply an explicit transition; the caller enforces platform authorization."""
         from agno.company.execution import _ExecutorAuthorization
@@ -2173,7 +2187,7 @@ class AsyncCompanyManager:
             expected_status=expected_status,
             expected_job_id=expected_job_id,
             start_on_request=start_on_request,
-            **({"expected_transitions": expected_transitions} if expected_transitions is not None else {}),
+            **_transition_guards(expected_transitions, expected_revision),
         )
 
     async def _tasks_in(self, goal_id: str, status: str) -> List[Dict[str, Any]]:
