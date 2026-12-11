@@ -69,6 +69,10 @@ This example shows how to answer an MCP server's request for user input mid tool
 
 This example shows how to wait for a slow MCP tool that the server runs as a task. With `enable_tasks=True`, `MCPTools` polls the task for up to `task_timeout_seconds` and cancels it on the server if the wait runs out or the run is cancelled. `task_with_input.py` shows a task that stops to ask the user a question through `elicitation_handler`, then carries on. Requires `pip install 'agno[mcp-tasks]'` and `protocol_mode="auto"`.
 
+17. Vestige Safety Kernel & Causal Proof Agent (`vestige.py`)
+
+This example connects an Agno agent to [Vestige](https://github.com/samvallad33/vestige) over local stdio MCP (`vestige-mcp`), pairing deterministic Rust pre-execution rule enforcement with causal graph root-cause tracing (`causal_walk`), signed safety receipts (`precedent`), and a tamper-evident BLAKE3 audit ledger.
+
 ## Getting Started
 
 ### Prerequisites
@@ -101,6 +105,7 @@ python emem.py
 python peer_cash.py
 python magic_hour.py
 python getyoutubetranscript.py
+python vestige.py
 ```
 
 ## How It Works
