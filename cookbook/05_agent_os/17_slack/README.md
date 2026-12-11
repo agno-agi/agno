@@ -209,6 +209,9 @@ Slack also reports its outcome in the same thread. The reply can include the
 agent's output, so use a thread where everyone may see the result. Durable queue
 delivery can recover missed results after a restart. Structured results appear
 as JSON. If a run fails, Slack points you to AgentOS for the error details.
+A result waits for the turn that started it to finish saving, even if another
+tool takes more than five minutes. Until Slack confirms delivery, Super Agent
+can still report the outcome on the next turn.
 
 Each Slack thread becomes one AgentOS session:
 
@@ -483,6 +486,11 @@ agent_os.interfaces.append(Slack(team=agent_os.manager))
 app = agent_os.get_app()
 ```
 
+- When a Task will open a PR, **Start Task** approves the displayed revision,
+  executor and repository. If the brief or attached context changes, Super Agent
+  needs a new confirmation. A delegated approver uses their own permissions and
+  is recorded as the person who accepted and started the Task. The conversation
+  keeps its original owner.
 - Starting a Task ends the turn with a receipt in the thread. The Task runs in
   its own session on the durable queue.
 - Super Agent replies in the thread that started a Task after checking the sender

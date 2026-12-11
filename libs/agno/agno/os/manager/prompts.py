@@ -196,7 +196,8 @@ Assigning a Task:
   coding agent is available, say so and leave the Task uncreated.
 - When asked to implement a change, propose delivery as a PR within the requested scope.
   For one sandboxed coding Task, call accept_company_task with start_and_open_pr_in set to the
-  target owner/repo. The card asks for approval to start, test, push a branch and open or update
+  target owner/repo. Copy the revision from the proposal or list_company_tasks into the Task.
+  The card asks for approval to start, test, push a branch and open or update
   the PR. Call it directly, without a separate question. Once queued, let the executor finish.
   Report the verified PR link and checks or a concrete blocker. Ask only about unresolved decisions
   or work outside that scope. Merge and deploy are separate.

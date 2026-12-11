@@ -683,6 +683,33 @@ class TestFallback:
 
 class TestApprovals:
     @pytest.mark.asyncio
+    async def test_queued_confirmation_keeps_the_decider_separate_from_the_owner(self, durable):
+        from agno.run.authorization import _confirmation, _confirmation_scope
+
+        seen = []
+
+        @tool(requires_confirmation=True)
+        def danger(x: str) -> str:
+            seen.append(_confirmation.get())
+            return x
+
+        harness = durable(tools=[danger], tool_call=_DANGER_CALL)
+        await harness.worker.start()
+        event = harness.event_context()
+        await asyncio.wait_for(run_event(event, harness.client, harness.ctx), 10)
+        await harness.wait_for_ticket(event.run_id, "paused")
+        requirements = list((await harness.stored(event)).active_requirements)
+        requirements[0].confirm()
+        decision = {"run_id": event.run_id, "user_id": "bob", "authority": None, "approved": []}
+        with _confirmation_scope(decision):
+            assert await asyncio.wait_for(
+                continue_run(event, harness.client, harness.ctx, requirements, clicker="U2"), 10
+            )
+        assert seen == [decision]
+        assert (await harness.stored(event)).user_id == event.user_id
+        assert _confirmation.get() is None
+
+    @pytest.mark.asyncio
     async def test_approval_from_slack_continues_a_queued_turn_through_its_ticket(self, durable):
         ran: list = []
         harness = durable(tools=[_danger(ran)], tool_call=_DANGER_CALL)

@@ -21,7 +21,7 @@ from weakref import ReferenceType, ref
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from agno.db.schemas.tasks import FAILED_RUN_TASK_STATUSES, TASK_STATUS_MEANING, task_needs_input
+from agno.db.schemas.tasks import FAILED_RUN_TASK_STATUSES, TASK_STATUS_MEANING, task_needs_input, task_revision
 from agno.os.manager.linked_work import link_task
 from agno.run.authorization import FINISHED_WORK_REPORT_REFUSAL, in_finished_work_report
 from agno.tools import Toolkit
@@ -46,6 +46,9 @@ class TaskToAccept(BaseModel):
     title: str = Field(description="The Task's title, as stored.")
     task_id: str = Field(description="The Task's ID.")
     updated_at: _OptionalInt = Field(description="The Task's updated_at as the person saw it; null when it has none.")
+    revision: _OptionalString = Field(
+        default=None, description="For a PR, copy the revision from the proposal or list_company_tasks."
+    )
 
 
 def _same_version(given: Any, record: Dict[str, Any]) -> bool:
@@ -401,7 +404,7 @@ class CompanyTaskTools(Toolkit):
                 if start and sandboxed:
                     return (
                         f"Recorded {named} as a proposal, not accepted: {waits}. Call accept_company_task now "
-                        f"with this Task, updated_at null, executor {kind} {name}. For implementation, set "
+                        f"with this Task, updated_at null, revision {task_revision(task)}, executor {kind} {name}. For implementation, set "
                         "start_and_open_pr_in to the target owner/repo. Its confirmation covers starting and "
                         "delivering the PR. For review or local-only work leave it null, then use start_company_task."
                     )
@@ -644,6 +647,7 @@ class CompanyTaskTools(Toolkit):
                     value["status"] != "ready"
                     or value["transitions"] != accepted["transitions"]
                     or value["updated_at"] != accepted["updated_at"]
+                    or task_revision(value) != task_revision(accepted)
                 ):
                     return False, "Not started: the Task changed after approval."
                 message = await starter.task_message(value, approved_pr_repo=repo)
@@ -1646,6 +1650,7 @@ class CompanyTaskTools(Toolkit):
             executor_type: agent, team or workflow.
             executor_id: ID of that component.
             start_and_open_pr_in: For one sandboxed implementation Task the person wants done now,
+                include the Task revision from the proposal or list_company_tasks and
                 pass the target owner/repo to queue it and deliver a PR on confirmation. Null for
                 acceptance only, review, investigation or local-only changes.
         """
@@ -1679,6 +1684,7 @@ class CompanyTaskTools(Toolkit):
             executor_type: agent, team or workflow.
             executor_id: ID of that component.
             start_and_open_pr_in: For one sandboxed implementation Task the person wants done now,
+                include the Task revision from the proposal or list_company_tasks and
                 pass the target owner/repo to queue it and deliver a PR on confirmation. Null for
                 acceptance only, review, investigation or local-only changes.
         """
@@ -1700,6 +1706,24 @@ class CompanyTaskTools(Toolkit):
             if not tasks:
                 return "Not done: name at least one Task."
             named = [item if isinstance(item, TaskToAccept) else TaskToAccept.model_validate(item) for item in tasks]
+            if start_and_open_pr_in:
+                from agno.os.authz.run_context import restore_authorization
+                from agno.run.authorization import _confirmation
+
+                decision = _confirmation.get()
+                if decision is not None and decision["run_id"] == getattr(_agno_run_context, "run_id", None):
+                    if not any(
+                        args.get("start_and_open_pr_in") == start_and_open_pr_in
+                        and args.get("executor_type") == kind
+                        and args.get("executor_id") == name
+                        and [TaskToAccept.model_validate(task) for task in args.get("tasks", [])] == named
+                        for args in decision["approved"]
+                    ):
+                        return "Not done: this is not the PR the person approved."
+                    user_id = decision["user_id"]
+                    authority = restore_authorization(agent_os._company_app, decision["authority"])
+                    if _unsigned(agent_os, authority, user_id):
+                        return "Not done: a signed-in approver is required."
             if authority is not None:
                 await authority.arequire("tasks", "write")
             starter = _TaskStarter(agent_os)
@@ -1742,6 +1766,8 @@ class CompanyTaskTools(Toolkit):
             if repo is not None:
                 if len(values) != 1 or kind != "agent" or not _is_sandboxed(starter.executor(executor)):
                     return "Not done: starting a PR requires one Task and a sandboxed coding agent."
+                if named[0].revision != task_revision(values[0]):
+                    return "Not done: the Task revision is missing or changed. List the Task and show it again before approval."
                 if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}", repo) or repo.endswith(
                     ("/.", "/..")
                 ):
@@ -1752,6 +1778,13 @@ class CompanyTaskTools(Toolkit):
                     return "Not done: Company execution is not running here."
                 starter.worker(app)
             saved = replace(authority, enforce_tools=False) if authority is not None else None
+            guards: Dict[str, Any] = {}
+            if repo:
+                guards = {
+                    "expected_revision": named[0].revision,
+                    "expected_status": "backlog",
+                    "expected_transitions": values[0]["transitions"],
+                }
             lines, accepted = [], False
             for value in values:
                 title = value.get("title") or value["id"]
@@ -1769,6 +1802,7 @@ class CompanyTaskTools(Toolkit):
                             expected_updated_at=value["updated_at"],
                             # The automation tick must not race the confirmed start or pick up a failed submission.
                             start_on_request=True,
+                            **guards,
                         )
                 except HTTPException as exc:
                     lines.append(f"Not done: '{title}' (Task {value['id']}): {exc.detail}")

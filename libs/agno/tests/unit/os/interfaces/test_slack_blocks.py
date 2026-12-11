@@ -120,7 +120,7 @@ class TestConfirmationRow:
 
     def test_start_pr_shows_scope_and_preserves_the_exact_decision(self):
         args = {
-            "tasks": [{"title": "Fix `parser` <@U1>", "task_id": "task-123", "updated_at": 321}],
+            "tasks": [{"title": "Fix `parser` <@U1>", "task_id": "task-123", "updated_at": 321, "revision": "abc123"}],
             "executor_type": "agent",
             "executor_id": "coder",
             "start_and_open_pr_in": "example/sdk",
@@ -129,7 +129,7 @@ class TestConfirmationRow:
         card, details = build_pause_message("A1", [req], owner="U2")
         assert "Fix" in card.title.text and "<@U1>" not in card.title.text
         assert "example/sdk" in card.body.text and "No merge or deploy" in card.body.text
-        assert all(value in details.text.text for value in ("task-123", "321", "coder"))
+        assert all(value in details.text.text for value in ("task-123", "321", "coder", "abc123"))
         assert [action.text.text for action in card.actions] == ["Start Task", "Decline"]
         assert [action.action_id for action in card.actions] == [ACTION_ROW_APPROVE, ACTION_ROW_REJECT]
         assert card.actions[0].value == "r1|A1||U2"

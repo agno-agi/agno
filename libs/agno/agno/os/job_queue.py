@@ -2666,7 +2666,7 @@ class QueueWorker:
             ),
         ) as ownership:
             from agno.os.authz.run_context import restore_authorization
-            from agno.run.authorization import AUTHORIZATION_KEY, authorization_scope
+            from agno.run.authorization import AUTHORIZATION_KEY, _confirmation_scope, authorization_scope
             from agno.run.schedule import SCHEDULE_ID_KEY, schedule_dispatch
 
             payload = job.get("payload") or {}
@@ -2686,6 +2686,7 @@ class QueueWorker:
             try:
                 with (
                     schedule_dispatch(lambda: authority_payload.get(SCHEDULE_ID_KEY)),
+                    _confirmation_scope((payload.get("continue") or {}).get("_agno_confirmation")),
                     authorization_scope(lambda: authority),
                 ):
                     await self._execute_claimed_inner(job, ownership)
@@ -3417,7 +3418,14 @@ async def acontinue_via_queue(
         # timed out after the pause write): the detached path can still
         # continue the run; the caller logs the bypass
         return None
+    from agno.run.authorization import _confirmation
+
     continue_payload = _stamp_job_context(continue_payload)
+    # Only the transport can supply a verified decision. Never take it from the request.
+    continue_payload.pop("_agno_confirmation", None)
+    decision = _confirmation.get()
+    if decision and decision["run_id"] == run_id:
+        continue_payload["_agno_confirmation"] = decision
     if "stream_events" not in continue_payload:
         # Hoist the CONTINUE request's stream_events choice to where the
         # worker reads it (cont["stream_events"] wins over the submit

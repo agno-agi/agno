@@ -905,7 +905,8 @@ def test_each_state_of_a_run_is_one_line_in_plain_words(mode, status, words):
 
 @modes
 @pytest.mark.parametrize("status", ["COMPLETED", "ERROR", "CANCELLED"])
-def test_slack_reports_background_results_without_a_second_announcement(mode, status):
+@pytest.mark.parametrize("posted", [True, False])
+def test_only_confirmed_slack_delivery_suppresses_a_fallback(mode, status, posted, tmp_path):
     run_context = person()
     run_context.metadata = {"slack_thread_ts": "100.0"}
     stored = listed_run(run_context)
@@ -916,7 +917,19 @@ def test_slack_reports_background_results_without_a_second_announcement(mode, st
     assert block(db, run_context, mode) == f"{LINE}paused for a person. {CHANGED}"
     stored["status"] = status
     run_context.run_id = "run-3"
-    assert block(db, run_context, mode) == ""
+    receipts_db = SqliteDb(db_file=str(tmp_path / "receipts.db"))
+    if posted:
+        receipts = linked_work._SlackReceipts(receipts_db, run_context.session_id, "100.0")
+        asyncio.run(receipts.arecord("r-1"))
+    work = LinkedWork(None, run_db=lambda _: [db], receipt_db=receipts_db)
+    lines = read(work, run_context, mode)
+    if not posted:
+        assert len(lines) == 1 and CHANGED in lines[0]
+        run_context.run_id = "run-4"
+        assert read(work, run_context, mode) == []
+    else:
+        assert lines == []
+    receipts_db.close()
     # The Slack delivery sweep and an explicit status question can both still look up the result.
     entry = linked_work.run_entry(run_context, "r-1")
     assert entry["ended"] and linked_work.stored_run(entry, stored, run_context) is stored

@@ -10,7 +10,7 @@ from agno.os.interfaces.slack.delivery import Key
 from agno.os.interfaces.slack.helpers import slack_run_id, thread_of_session
 from agno.os.interfaces.slack.results import result_body, result_text
 from agno.os.job_queue import QueueWorker
-from agno.os.manager.linked_work import RUN_STATUS_MEANING, aget_stored_run, run_entry, stored_run
+from agno.os.manager.linked_work import RUN_STATUS_MEANING, _SlackReceipts, aget_stored_run, run_entry, stored_run
 from agno.run.background import _requester_listeners
 from agno.run.base import RunContext
 
@@ -88,6 +88,19 @@ class BackgroundDelivery(_WorkDelivery):
     def _label(self, key: Key) -> str:
         return f"background run {key[0]}"
 
+    async def _expired(self, parent_id: str, updated: int) -> bool:
+        """Only abandon an orphaned receipt. A sibling tool can hold the parent open for hours."""
+        from agno.run.cancel import aget_active_runs
+
+        if time.time() - updated <= _RECEIPT_WAIT_SECONDS or parent_id in await aget_active_runs():
+            return False
+        worker = getattr(self.company.agent_os._manager_app.state, "queue_worker", None)
+        if worker is not None:
+            parent = await worker.store.get_job(parent_id, strict=True)
+            if parent and parent["status"] in ("pending", "queued", "running"):
+                return False
+        return True
+
     async def _post(self, row: Dict[str, Any], key: Key, updated: int) -> bool:
         requested = row.get("requested") or QueueWorker._requested_from(row)
         assert requested is not None
@@ -96,7 +109,7 @@ class BackgroundDelivery(_WorkDelivery):
         parent = session.get_run(requested["run_id"]) if session else None
         # A short job can finish before the turn that launched it has saved its receipt.
         if parent is None or not parent.metadata:
-            return time.time() - updated > _RECEIPT_WAIT_SECONDS
+            return await self._expired(requested["run_id"], updated)
         message_ts = parent.metadata.get("slack_message_ts")
         team_id = parent.metadata.get("slack_team_id") or ""
         thread_ts = parent.metadata.get("slack_thread_ts")
@@ -125,12 +138,13 @@ class BackgroundDelivery(_WorkDelivery):
         )
         entry = run_entry(context, key[0])
         if entry is None:
-            return time.time() - updated > _RECEIPT_WAIT_SECONDS
+            return await self._expired(requested["run_id"], updated)
         client = self.ctx.web()
         if await self._message_author(client, channel, thread_ts, message_ts) != user_id:
             return True
         mark = {"run_id": key[0]}
         if await self._marked(client, channel, thread_ts, mark, message_ts):
+            await _SlackReceipts(self.ctx.entity.db, session_id, thread_ts).arecord(key[0])
             return True
         agent_os = self.company.agent_os
         try:
@@ -142,12 +156,12 @@ class BackgroundDelivery(_WorkDelivery):
         stores = (agent_os.dbs or {}).get(entry.get("db_id")) or [agent_os.db]
         result = stored_run(entry, await aget_stored_run(stores, key[0]), context)
         if result is None:
-            return time.time() - updated > _RECEIPT_WAIT_SECONDS
+            return await self._expired(requested["run_id"], updated)
         if not isinstance(result, dict):
             return True
         status = str(getattr(result["status"], "value", result["status"]))
         if status not in _TERMINAL.values():
-            return time.time() - updated > _RECEIPT_WAIT_SECONDS
+            return await self._expired(requested["run_id"], updated)
         # Errors can contain raw exceptions and a cancelled run can hold an unfinished draft.
         content = result["run_data"].get("content") if status == "COMPLETED" else None
         if status == "ERROR":
@@ -166,4 +180,5 @@ class BackgroundDelivery(_WorkDelivery):
             metadata={"event_type": self.event_type, "event_payload": mark},
             **result_body(self.ctx, text),
         )
+        await _SlackReceipts(self.ctx.entity.db, session_id, thread_ts).arecord(key[0])
         return True

@@ -345,7 +345,18 @@ def sent(row):
 
 @pytest.mark.parametrize(
     "outcome",
-    ["success", "structured", "error", "revoked", "wrong_sender", "legacy", "legacy_session", "wrong_channel"],
+    [
+        "success",
+        "slow_parent",
+        "post_failed",
+        "structured",
+        "error",
+        "revoked",
+        "wrong_sender",
+        "legacy",
+        "legacy_session",
+        "wrong_channel",
+    ],
 )
 def test_slack_background_run_returns_to_its_thread(system, monkeypatch, outcome):
     pytest.importorskip("slack_bolt")
@@ -416,6 +427,28 @@ def test_slack_background_run_returns_to_its_thread(system, monkeypatch, outcome
             assert not slack.posted()
             assert ("reports the outcome" in system.chat.runs[-1]["system"]) == (outcome != "legacy")
             await system.finish()
+            if outcome == "slow_parent":
+                # The child finished over five minutes ago. A sibling still holds the parent turn open.
+                from unittest.mock import patch
+
+                with (
+                    patch.object(ctx.entity, "aget_session", return_value=None),
+                    patch("agno.os.interfaces.slack.background._RECEIPT_WAIT_SECONDS", -1),
+                    patch("agno.run.cancel.aget_active_runs", return_value={} if system.queue else {run.run_id: False}),
+                ):
+                    if system.queue:
+                        with patch.object(system.queue.store, "get_job", return_value={"status": "running"}):
+                            await delivery.sweep()
+                    else:
+                        await delivery.sweep()
+                    assert (receipt["run_id"], 0) not in delivery._done
+                    assert not slack.posted()
+            if outcome == "post_failed":
+                slack.chat_postMessage.side_effect = RuntimeError("Slack unavailable")
+                monkeypatch.setattr("agno.os.interfaces.slack.delivery._RETRY_LIMIT", 0)
+                await delivery.sweep()
+                assert (receipt["run_id"], 0) in delivery._done
+                return receipt["run_id"]
             if system.queue:
                 # Recover from the queue alone after the process that got the notification exits.
                 await delivery.stop()
@@ -433,6 +466,13 @@ def test_slack_background_run_returns_to_its_thread(system, monkeypatch, outcome
     if outcome in ("wrong_sender", "revoked", "legacy", "wrong_channel"):
         assert slack.posted() == []
         return
+    session_id = f"superagent:{THREAD}" if outcome == "legacy_session" else SESSION_ID
+    receipts = linked_work._SlackReceipts(system.db, session_id, THREAD)
+    recorded = json.loads(receipts.files.read(receipts.path) or "[]")
+    if outcome == "post_failed":
+        assert not recorded and not slack.thread
+        return
+    assert recorded == [run_id]
     (post,) = slack.posted()
     assert (post["channel"], post["thread_ts"]) == ("C123", THREAD)
     assert post["metadata"]["event_payload"] == {"run_id": run_id}

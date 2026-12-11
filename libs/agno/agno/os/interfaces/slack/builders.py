@@ -262,6 +262,8 @@ def _build_full_args_section(requirement: RunRequirement) -> Optional[SectionBlo
             ("Task ID", render_arg_value(task.get("task_id"))),
             ("Version", render_arg_value(task.get("updated_at"))),
         ]
+        if task.get("revision"):
+            details.append(("Revision", render_arg_value(task["revision"])))
         if len(render_arg_value(task.get("title"))) > 140:
             details.insert(0, ("Task", render_arg_value(task["title"])))
         args_text = "\n".join(_code_span_lines(details, MAX_SECTION_TEXT))

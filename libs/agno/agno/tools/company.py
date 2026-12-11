@@ -406,9 +406,12 @@ def _with_setup(goal, sources, plans):
 
 def _page(result, limit, page, **notes):
     rows, total = result
-    from agno.db.schemas.tasks import public_task
+    from agno.db.schemas.tasks import public_task, task_revision
 
     rows = [public_task(row) if isinstance(row, dict) and "transitions" in row else row for row in rows]
+    for row in rows:
+        if isinstance(row, dict) and row.get("status") == "backlog" and "brief" in row:
+            row["revision"] = task_revision(row)
     return _public_json(
         {
             "data": rows,

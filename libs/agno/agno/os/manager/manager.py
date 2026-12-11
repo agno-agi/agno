@@ -781,7 +781,9 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
         return linked_work._delivers(team.model)
 
     # The work a conversation started: its Tasks when Company is on, and its background runs.
-    work = linked_work.LinkedWork(company_db, user_isolation, company_queue, block_is_sent, run_db=runner._run_stores)
+    work = linked_work.LinkedWork(
+        company_db, user_isolation, company_queue, block_is_sent, run_db=runner._run_stores, receipt_db=db
+    )
     from agno.os.manager.attention import Attention
     from agno.os.manager.interrupted_turn import InterruptedTurns
     from agno.os.manager.person import Person, TurnContext

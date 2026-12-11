@@ -927,11 +927,13 @@ class SlackTools(Toolkit):
         Args:
             limit: Maximum number of users to return.
             name: Match a handle, display name, real name or individual name word, ignoring case.
-                If several people match, ask which one before using <@USER_ID> in a Slack message.
+                If several people match or truncated is true, ask which one before using <@USER_ID> in a Slack message.
 
         Returns:
             A JSON object with count and users, including their Slack IDs.
         """
+        if limit < 1:
+            return json.dumps({"error": "limit must be positive"})
         query = (name or "").strip().lstrip("@").casefold()
         users = []
         cursor = None
@@ -971,10 +973,13 @@ class SlackTools(Toolkit):
                             **({"display_name": display} if query else {}),
                         }
                     )
-                    if len(users) >= limit:
+                    # Look for one extra match, even on a later page, before implying a name is unique.
+                    if query and len(users) > limit:
+                        return json.dumps({"count": limit, "users": users[:limit], "truncated": True})
+                    if not query and len(users) >= limit:
                         break
                 cursor = (response.get("response_metadata") or {}).get("next_cursor")
-                if not query or not cursor or len(users) >= limit:
+                if not query or not cursor:
                     break
             return json.dumps({"count": len(users), "users": users})
         except SlackApiError as e:

@@ -1035,9 +1035,13 @@ Each Task names the `updated_at` the person saw. A Task edited after that is not
 accepted: read it again and request a new confirmation.
 
 For one sandboxed coding Task, Super Agent can pass `start_and_open_pr_in="owner/repo"`
-to `accept_company_task`. Slack shows the repository and a **Start Task** button.
-Approving accepts the Task and queues it under the same user, who also needs
-`wiki:read` to start work. The executor gets instructions to implement and test
+to `accept_company_task`. Include the Task's `revision` from the proposal or
+`list_company_tasks`. This binds the approval to the brief, evidence and attached
+context even when two edits share the same timestamp. Slack shows the revision,
+repository and a **Start Task** button. The person who clicks it needs the
+permissions to accept the Task and `wiki:read` to start work. AgentOS records
+that person as the approver and starter, including for delegated approvals.
+The executor gets instructions to implement and test
 the change, push a branch, open or update a PR, and return its URL and checks.
 This applies only to that attempt. It does not authorize merging or deploying,
 override restrictions in the brief, or change the coding agent's permissions.
