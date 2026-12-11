@@ -74,7 +74,13 @@ def test_config_lists_routine_skills_for_selection(system):
     for skill in skills:
         assert skill == {"name": skill["name"], "description": library.get_skill(skill["name"]).description}
     goal = client.post("/company/goals", json={"name": "Docs"}).json()
-    body = dict(goal_id=goal["id"], name="watch", skills=[skill["name"] for skill in skills], executor_id="reader")
+    body = dict(
+        goal_id=goal["id"],
+        name="watch",
+        skills=[skill["name"] for skill in skills],
+        executor_type="agent",
+        executor_id="reader",
+    )
     assert client.post("/company/routines", json=body).status_code == 201
 
 
