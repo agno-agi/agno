@@ -323,6 +323,63 @@ def test_a_question_at_the_end_of_a_long_report_is_shown_once(company):
     assert text.count("Which region?") == 1 and "Progress." not in text
 
 
+def test_a_long_question_keeps_all_the_options(company):
+    db, agent_os, task = company
+    question = "Choose a regional deployment plan. " * 4 + "\n\n" + "Background. " * 50 + "\n\nA. Europe\nB. Asia"
+    assert 700 < len(question) <= 1000
+    result = {"run_id": task_run_id(task["id"], 1), "status": "COMPLETED", "needs_input": question}
+    _set_task(db, task, result=result)
+    text = _result_text(db, agent_os, task)
+    assert question in text and "Full result" not in text
+
+
+@pytest.mark.asyncio
+async def test_channel_backfill_resolves_the_bot_before_any_inbound_request(company):
+    db, agent_os, task = company
+    slack = FakeSlack()
+    slack.auth_test = AsyncMock(return_value={"user_id": BOT, "bot_id": "B1"})
+    delivery = _delivery(agent_os, db, slack)
+    delivery.ctx.bot_user_id = None
+    await delivery.sweep()
+    (post,) = slack.posted()
+    assert f"with <@{BOT}>" in post["markdown_text"] and not post.get("reply_broadcast")
+    assert delivery.ctx.bot_id == "B1" and delivery.ctx.bot_user_id == BOT
+    await delivery._message(db.get_task(task["id"]), "C123")
+    slack.auth_test.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_cold_channel_reply_waits_for_the_bot_identity_but_a_dm_does_not(company):
+    db, agent_os, task = company
+    slack = FakeSlack()
+    slack.auth_test = AsyncMock(side_effect=TimeoutError("unavailable"))
+    delivery = _delivery(agent_os, db, slack)
+    delivery.ctx.bot_user_id = None
+    assert "Reply in this thread to accept" in await delivery._message(db.get_task(task["id"]), "D123")
+    slack.auth_test.assert_not_awaited()
+    await delivery.sweep()
+    assert not slack.posted() and (task["id"], 1) in delivery._retry
+
+
+@pytest.mark.parametrize("status", ["backlog", "ready"])
+@pytest.mark.parametrize("outcome", ["ERROR", "CANCELLED"])
+@pytest.mark.asyncio
+async def test_a_retained_run_is_not_delivered_after_a_move(company, status, outcome):
+    db, agent_os, task = company
+    row = db.get_task(task["id"])
+    result = {"run_id": row["job_id"], "status": outcome, "content": "Previous attempt"}
+    _set_task(db, task, result=result)
+    for target in ["backlog", "ready"] if status == "ready" else ["backlog"]:
+        executor = {"executor_type": "agent", "executor_id": "writer"} if target == "ready" else {}
+        fields = tasks_schema.task_transition_fields(db.get_task(task["id"]), target, "Reconsider", **executor)
+        _set_task(db, task, **fields)
+    assert db.get_task(task["id"])["result"] == result
+    slack = FakeSlack()
+    delivery = _delivery(agent_os, db, slack)
+    await delivery.sweep()
+    assert not slack.posted() and not delivery._retry and not slack.marker_reads()
+
+
 def test_a_direct_message_needs_no_mention_and_plain_text_has_no_markup(company):
     db, agent_os, task = company
     said = "Reply in this thread to accept or request changes."

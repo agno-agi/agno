@@ -29,10 +29,11 @@ _OUTCOMES: Dict[str, Tuple[str, Optional[str]]] = {
 class CompanyBridge:
     """The Company of the AgentOS whose Super Agent this Slack interface serves."""
 
-    def __init__(self, agent_os: Any, deliver: bool = True):
+    def __init__(self, agent_os: Any, delivery_owner: Optional["CompanyBridge"] = None):
         self._agent_os: ReferenceType[Any] = ref(agent_os)
-        # Whether this interface posts Task results; one per bot token and users=/resolve_user_identity setting does
-        self.deliver = deliver
+        # Interfaces with the same bot and sender settings share one delivery loop.
+        self._delivery_owner = delivery_owner
+        self.deliver = delivery_owner is None
 
     @property
     def agent_os(self) -> Any:
@@ -51,7 +52,7 @@ class CompanyBridge:
 
         return await _aproactive_thread(agent_os, channel, thread_ts)
 
-    async def proposal_thread(self, task: Dict[str, Any], token: str) -> Optional[Tuple[str, str]]:
+    async def _proposal_thread(self, task: Dict[str, Any], token: str) -> Optional[Tuple[str, str]]:
         """The channel and post of Super Agent's proposal of a Task, when this bot may post its result there now."""
         agent_os = self.agent_os
         if agent_os is None:
@@ -59,10 +60,15 @@ class CompanyBridge:
         from agno.os.manager.proactive import _aproposal_thread
 
         found = await _aproposal_thread(agent_os, task)
-        # Only the bot that wrote the post answers under it
-        if found is None or getattr(found[0].interface.ctx, "token", None) != token:
+        if found is None:
             return None
-        return str(found[0].channel_id), found[1]
+        destination, thread_ts = found
+        ctx = destination.interface.ctx
+        # Only the configured interface's delivery loop owns proposals. Other sender
+        # mappings for this same bot may still deliver their own users' Tasks.
+        if ctx.token != token or (ctx.company._delivery_owner or ctx.company) is not self:
+            return None
+        return str(destination.channel_id), thread_ts
 
     @property
     def db(self) -> Any:
@@ -163,7 +169,7 @@ class TaskDelivery(ThreadDelivery):
     async def _post_under_proposal(self, row: Dict[str, Any], key: Key, attempt: Dict[str, Any]) -> bool:
         """Post the result of an attempt no Slack thread started under Super Agent's post proposing the Task."""
         # No person asked there, so the place is checked: the proactive channel as it is now, and a Task it may show
-        thread = await self.company.proposal_thread(row, self.ctx.token)
+        thread = await self.company._proposal_thread(row, self.ctx.token)
         if thread is None:
             return True
         channel, thread_ts = thread
@@ -175,7 +181,9 @@ class TaskDelivery(ThreadDelivery):
             channel=channel,
             thread_ts=thread_ts,
             metadata={"event_type": _RESULT_EVENT, "event_payload": mark},
-            # The channel did not ask for this work, so nothing its worker wrote notifies anyone there
+            # A proposal started outside Slack may have no followers. Surface decisions
+            # in the channel while keeping the conversation under the original proposal.
+            reply_broadcast=_outcome(row) in ("in_review", "needs_input", "failed"),
             **result_body(self.ctx, await self._message(row, channel, calm=True)),
         )
         return True
@@ -243,7 +251,7 @@ class TaskDelivery(ThreadDelivery):
         # A result an earlier run saved says nothing about this attempt
         if result.get("run_id") != row.get("job_id"):
             result = {}
-        outcome = _outcome({**row, "result": result})
+        outcome = _outcome(row)
         status, reply = _OUTCOMES[outcome]
         said = _calm if calm else str
         heading = f"{status} · {said(row.get('title') or 'Task')}"
@@ -254,13 +262,25 @@ class TaskDelivery(ThreadDelivery):
         # Keep the question visible even when it comes after a long progress report.
         if isinstance(question, str) and question.strip():
             content = said(question.strip())
-        parts = [result_text(self.ctx, heading, content, "Full result on the Task in AgentOS.")]
+        parts = [
+            result_text(
+                self.ctx, heading, content, "Full result on the Task in AgentOS.", shorten=outcome != "needs_input"
+            )
+        ]
         # A run that was read and recorded nothing says so; a run that recorded work, or was not read, adds no line
         if result and (await _TaskStarter(self.company.agent_os).run_evidence(row)).get("evidence") == []:
             parts.append("The run recorded no commands, tool calls or files.")
         if reply is not None:
-            # A direct message reaches Super Agent as it is; in a channel the mention always does
-            mention = self.ctx.bot_user_id if not channel.startswith("D") else None
+            # Backfill can precede the first inbound request that normally populates both bot IDs.
+            mention = None
+            if not channel.startswith("D"):
+                if not self.ctx.bot_user_id:
+                    auth = await self.ctx.web().auth_test()
+                    if not auth.get("user_id"):
+                        raise RuntimeError("Slack did not return the bot user ID")
+                    self.ctx.bot_id = auth.get("bot_id")
+                    self.ctx.bot_user_id = auth["user_id"]
+                mention = self.ctx.bot_user_id
             parts.append(f"Reply in this thread{f' with <@{mention}>' if mention else ''} to {reply}.")
         return "\n\n".join(parts)
 
@@ -289,6 +309,8 @@ def _outcome(row: Dict[str, Any]) -> str:
     """What became of the Task's latest attempt, as a key of _OUTCOMES."""
     if row["status"] in ("done", "cancelled"):
         return row["status"]
+    if (row.get("result") or {}).get("run_id") != row.get("job_id"):
+        return "in_review"
     if (row.get("result") or {}).get("status") == "CANCELLED":
         return "stopped"
     return decision_kind(row) or "in_review"
@@ -298,5 +320,8 @@ def _has_outcome(row: Dict[str, Any]) -> bool:
     """A Task finished or cancelled, or whose latest run ended in an error or a cancel while still in progress."""
     if row.get("status") in _RESULT_STATUSES:
         return True
+    # A move back to Backlog or Ready can retain the old run, but closes its decision.
+    if row.get("status") != "in_progress":
+        return False
     result = row.get("result") or {}
     return bool(result) and result.get("run_id") == row.get("job_id") and result.get("status") in ("ERROR", "CANCELLED")

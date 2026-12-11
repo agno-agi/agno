@@ -207,6 +207,7 @@ class _Destination:
     token_fingerprint: Optional[bytes] = None
     interface: Any = None
     problem: Optional[str] = None
+    retry_at: Optional[float] = None
 
     @property
     def label(self) -> str:
@@ -250,7 +251,12 @@ async def _alookup_destination(interface: Any, channel: str) -> _Destination:
     client = interface.ctx.web()
 
     async def lookup() -> Dict[str, Any]:
-        found.bot_user_id = (await client.auth_test()).get("user_id")
+        auth = await client.auth_test()
+        found.bot_user_id = auth.get("user_id")
+        if not found.bot_user_id:
+            raise RuntimeError("Slack did not return the bot user ID")
+        interface.ctx.bot_id = auth.get("bot_id")
+        interface.ctx.bot_user_id = found.bot_user_id
         if _CHANNEL_ID.match(channel):
             return (await client.conversations_info(channel=channel)).get("channel") or {}
         return await _afind_channel(client, channel) or {}
@@ -259,6 +265,13 @@ async def _alookup_destination(interface: Any, channel: str) -> _Destination:
         info = await asyncio.wait_for(lookup(), timeout=_SLACK_SECONDS)
     except Exception as exc:
         code = slack_error_code(exc)
+        if (
+            code is None
+            or code in _UNSETTLED_ERRORS
+            or code in ("ratelimited", "service_unavailable", "request_timeout")
+        ):
+            # Share a failed lookup across the backfill instead of asking Slack for every Task.
+            found.retry_at = time.monotonic() + 5
         found.problem = (
             f"Slack refused the lookup of {channel}: {code}."
             if code
@@ -276,7 +289,7 @@ async def _alookup_destination(interface: Any, channel: str) -> _Destination:
     return found
 
 
-async def _aresolve_destination(agent_os: Any) -> _Destination:
+async def _aresolve_destination(agent_os: Any, *, for_delivery: bool = False) -> _Destination:
     """Where posts go right now. A resolved channel is remembered; a problem is looked up again."""
     config = _setting(agent_os)
     if config is None:
@@ -292,7 +305,7 @@ async def _aresolve_destination(agent_os: Any) -> _Destination:
     fingerprint = sha256(token.encode()).digest() if token else None
     if (
         known is not None
-        and known.problem is None
+        and (known.problem is None or (for_delivery and known.retry_at and time.monotonic() < known.retry_at))
         and known.channel == channel
         and known.interface is interface
         and known.token_fingerprint == fingerprint
@@ -683,26 +696,33 @@ async def _aconfirmed_here(
     return None
 
 
-async def _aproposal_post(receipts: List[Dict[str, Any]], destination: _Destination, task_id: str) -> Optional[str]:
-    """The post in the proactive channel, as it is now, in which Super Agent proposed this Task, or None."""
-    for receipt in reversed(receipts):
-        if (
-            receipt.get("state") == "posted"
-            and not receipt.get("in_thread")
-            and (receipt.get("item_type"), receipt.get("item_id"), receipt.get("kind")) == ("task", task_id, "proposed")
-            and receipt.get("ts")
-            and receipt.get("channel_id") == destination.channel_id
-        ):
-            if not destination.bot_user_id:
+def _proposal_receipts(receipts: List[Dict[str, Any]], task_id: str) -> List[Dict[str, Any]]:
+    """Confirmed channel posts proposing this Task, newest first."""
+    return [
+        receipt
+        for receipt in reversed(receipts)
+        if receipt.get("state") == "posted"
+        and not receipt.get("in_thread")
+        and (receipt.get("item_type"), receipt.get("item_id"), receipt.get("kind")) == ("task", task_id, "proposed")
+        and receipt.get("ts")
+    ]
+
+
+async def _aproposal_post(proposals: List[Dict[str, Any]], destination: _Destination) -> Optional[str]:
+    """The proposal this bot posted in the current proactive channel, if any."""
+    if not destination.bot_user_id:
+        return None
+    for receipt in proposals:
+        if receipt.get("channel_id") != destination.channel_id:
+            continue
+        author = receipt.get("bot_user_id")
+        if not author:
+            # Receipts written before the bot ID was recorded must be verified against Slack.
+            root = await _athread_root(destination.interface, receipt["channel_id"], receipt["ts"])
+            if not receipt.get("id") or _marked(root) != receipt["id"]:
                 return None
-            author = receipt.get("bot_user_id")
-            if not author:
-                # Receipts written before the bot ID was recorded must be verified against Slack.
-                root = await _athread_root(destination.interface, receipt["channel_id"], receipt["ts"])
-                if not receipt.get("id") or _marked(root) != receipt["id"]:
-                    return None
-                author = root.get("user")
-            return str(receipt["ts"]) if author == destination.bot_user_id else None
+            author = root.get("user")
+        return str(receipt["ts"]) if author == destination.bot_user_id else None
     return None
 
 
@@ -737,14 +757,22 @@ async def _aproposal_thread(agent_os: Any, task: Dict[str, Any]) -> Optional[Tup
     """
     from agno.company.execution import _call
 
-    # A check that is off, or has no Company or channel, resolves to a problem.
-    destination = await _aresolve_destination(agent_os)
-    if destination.problem is not None:
+    # Most rows in a backfill have no proposal. A Slack outage must not queue them for retries.
+    if _setting(agent_os) is None or agent_os._company_db is None or not task.get("goal_id"):
         return None
     db = agent_os._company_db
     receipts, _ = await _ProactiveReceipts(db).aload()
-    post = await _aproposal_post(receipts, destination, task["id"])
-    if post is None or not task.get("goal_id"):
+    proposals = _proposal_receipts(receipts, task["id"])
+    if not proposals:
+        return None
+    destination = await _aresolve_destination(agent_os, for_delivery=True)
+    if destination.retry_at is not None:
+        # ThreadDelivery backs off and retries this attempt on the next eligible sweep.
+        raise RuntimeError(destination.problem)
+    if destination.problem is not None:
+        return None
+    post = await _aproposal_post(proposals, destination)
+    if post is None:
         return None
     goal = await _call(db, "get_goal", task["goal_id"])
     if goal is None or goal.get("deleted_at") is not None:
@@ -794,7 +822,7 @@ async def _aresult_thread(
         if is_slack_session(entity_id, started_from):
             thread = thread_of_session(entity_id, started_from)
         else:
-            post = await _aproposal_post(receipts, destination, task["id"])
+            post = await _aproposal_post(_proposal_receipts(receipts, task["id"]), destination)
             thread = (str(destination.channel_id), post) if post is not None else None
         if thread is None or thread[0] != destination.channel_id:
             return None, False
@@ -811,7 +839,16 @@ async def _aresult_thread(
     except Exception:
         # Slack may temporarily be unable to confirm the proposal author or the result.
         pass
-    return None, time.time() - (task.get("updated_at") or 0) < _DELIVERY_SECONDS
+    # Edits leave the end of the attempt unchanged. Older failures can still be
+    # In progress with no review transition, so only those need the row timestamp.
+    ended_at = task.get("updated_at")
+    for entry in reversed(task.get("transitions") or []):
+        if entry.get("attempt"):
+            break
+        if entry.get("target") == "in_review" and entry.get("from") != "in_review":
+            ended_at = entry.get("created_at") or ended_at
+            break
+    return None, time.time() - (ended_at or 0) < _DELIVERY_SECONDS
 
 
 async def _aresult_here(

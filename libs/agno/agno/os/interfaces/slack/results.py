@@ -30,12 +30,12 @@ def _preview(content: str) -> str:
     return first
 
 
-def result_text(ctx: SlackContext, heading: str, content: Any, full_result: str) -> str:
+def result_text(ctx: SlackContext, heading: str, content: Any, full_result: str, *, shorten: bool = True) -> str:
     """Use Slack's native Markdown parser for the agent's headings, lists, links and code."""
     parts = [f"**{heading}**" if ctx.markdown else heading]
     if isinstance(content, str) and content.strip():
         text = content.strip()
-        preview = _preview(text)
+        preview = _preview(text) if shorten else text
         parts.append(preview)
         if preview != text:
             link = _PULL_REQUEST.search(text)
