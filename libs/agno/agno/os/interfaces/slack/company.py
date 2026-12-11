@@ -7,7 +7,12 @@ from agno.db.schemas.tasks import NEEDS_INPUT_MEANING, TASK_STATUS_MEANING, task
 from agno.os.interfaces.slack.context import SlackContext
 from agno.os.interfaces.slack.delivery import Key, ThreadDelivery
 from agno.os.interfaces.slack.helpers import slack_delivery_kwargs
-from agno.os.interfaces.slack.security import resolve_principal_authorization, sender_roles
+from agno.os.interfaces.slack.security import (
+    UserDirectoryUnavailableError,
+    arecord_task_read,
+    resolve_principal_authorization,
+    sender_roles,
+)
 from agno.utils.log import log_debug
 
 # Slack message metadata event type that marks a Task attempt's result as posted
@@ -114,7 +119,11 @@ class TaskDelivery(ThreadDelivery):
             authority = await self.company.authorize(app, user_id, self.ctx.entity_id, roles)
             if authority is not None:
                 await authority.arequire("tasks", "read")
-        except PermissionError as exc:
+        except Exception as exc:
+            await arecord_task_read(app, user_id, key[0], exc)
+            # A check that could not be made is retried with backoff, as a failed read is; a refusal is final
+            if not isinstance(exc, PermissionError) or isinstance(exc, UserDirectoryUnavailableError):
+                raise
             log_debug(f"Task {key[0]} result not posted to Slack: {exc}")
             return True
         await client.chat_postMessage(
@@ -124,6 +133,8 @@ class TaskDelivery(ThreadDelivery):
             metadata={"event_type": _RESULT_EVENT, "event_payload": mark},
             **slack_delivery_kwargs(self.ctx.unfurl_links, self.ctx.unfurl_media, self.ctx.markdown),
         )
+        # Recorded once posted, so a failed post that is retried is not recorded twice
+        await arecord_task_read(app, user_id, key[0])
         return True
 
     async def _accept(self, attempt: Dict[str, Any]) -> Optional[Tuple[str, str, str, str]]:

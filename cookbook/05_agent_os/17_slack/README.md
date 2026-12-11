@@ -353,7 +353,8 @@ agent_os.interfaces.append(
   change an admin makes applies to the next message. The same holds when a
   paused run is resumed and before a Task's result is posted back.
 - **Not allowed.** The sender gets a private reply that says to ask their admin.
-  For Super Agent the reply asks for platform access.
+  For Super Agent the reply asks for platform access. When their permissions
+  cannot be checked, e.g. the role database is down, the message is refused.
 - **Guests and people from other organizations** (shared channels) start
   disabled. An admin enables them in the user directory.
 - **Other apps** are not run. Map an app in `users=` to run it as a principal.
@@ -361,6 +362,19 @@ agent_os.interfaces.append(
   sender who holds none.
 
 Without `authorize_senders` nothing changes: see the next sections.
+
+**Audit.** With `Authorization(audit=True)`, in every mode (`users=`,
+`default_role=`, `authorize_senders` or none), each run, approval and Stop
+decision goes to `GET /authz/decisions` as an HTTP request would, with the
+sender or clicker as the actor. A sender `users=` does not link is recorded as
+refused, and each Task result posted or held back as a read of
+`SLACK /company/tasks/{task_id}` (`tasks:read`); a Task check that could not be
+made is recorded as refused on each retry. A Stop on the whole thread records
+only the runs it stops. Unlike HTTP, a Stop by someone who may not stop the run
+is recorded as refused (HTTP allows the cancel, 404 under user isolation), and
+so is a fail-closed directory outage (HTTP answers 503 with no row).
+`GET /authz/decisions` does not return the refusal reason; an `AuditSink`
+receives it.
 
 ## Workspace Search Action
 

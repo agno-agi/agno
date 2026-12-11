@@ -1,7 +1,7 @@
 import asyncio
 import json
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -557,7 +557,7 @@ class TestWhoMayDecide:
         assert len(fake.calls) == 1
 
 
-def _sender_os(tmp_path, **slack: Any):
+def _sender_os(tmp_path, audit: bool = False, **slack: Any):
     """A real AgentOS whose Slack runs under authorize_senders; OWNER holds runner, with a paused run."""
     from agno.agent import Agent
     from agno.db.sqlite import SqliteDb
@@ -568,6 +568,7 @@ def _sender_os(tmp_path, **slack: Any):
         verification_keys=["approval-test-signing-key-at-least-32-characters"],
         algorithm="HS256",
         roles=[Role("runner", scopes=["agents:run"]), Role("viewer", scopes=["agents:read"])],
+        audit=audit,
     )
     directory = UserDirectory()
     agent_os = AgentOS(
@@ -582,6 +583,14 @@ def _sender_os(tmp_path, **slack: Any):
     directory.upsert(OWNER)
     entity = _make_entity(_paused_run([_make_requirement()], user_id=OWNER))
     return authz, directory, make_ctx(agent=entity, authorize_senders=True, **slack).bind(app)
+
+
+CONTINUE = "SLACK /agents/agent-1/runs/run-1/continue"
+
+
+def _decisions(ctx: Any) -> List[Tuple[str, str, str]]:
+    """The decision log's rows, as GET /authz/decisions reads them."""
+    return [(row["action"], row["actor"], row["target"]) for row in ctx.app.state.authz_audit.read_decisions()]
 
 
 class TestRestoredAuthority:
@@ -613,7 +622,7 @@ class TestRestoredAuthority:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("change", ["disable", "lesser-role"])
     async def test_an_approver_is_told_the_owner_lost_access_not_that_they_did(self, tmp_path, change):
-        authz, directory, ctx = _sender_os(tmp_path, approvers=["U_APPROVER"])
+        authz, directory, ctx = _sender_os(tmp_path, audit=True, approvers=["U_APPROVER"])
         if change == "disable":
             directory.set_disabled(OWNER, True)
         if change == "lesser-role":
@@ -626,21 +635,169 @@ class TestRestoredAuthority:
 
         assert fake.calls == []
         assert _ephemerals(client) == [security._OWNER_NO_ACCESS_MESSAGE]
+        # The owner's access was checked, but the refusal is recorded as the approver's, who clicked
+        assert _decisions(ctx) == [("access.denied", "U_APPROVER", CONTINUE)]
+
+    @pytest.mark.asyncio
+    async def test_a_row_approve_records_one_continue_decision(self, tmp_path):
+        _, _, ctx = _sender_os(tmp_path, audit=True)
+        fake = FakeContinue()
+
+        with patch.object(hitl, "continue_run", new=fake):
+            await hitl.handle_row_approve(_row_payload(ACTION_ROW_APPROVE), make_async_client_mock(), ctx)
+
+        # The click is checked as a row and as the submit, but continues the run once, as one /continue
+        assert len(fake.calls) == 1
+        assert _decisions(ctx) == [("access.allowed", OWNER, CONTINUE)]
+
+    @pytest.mark.asyncio
+    async def test_an_approvers_decision_is_recorded_as_theirs(self, tmp_path):
+        _, _, ctx = _sender_os(tmp_path, audit=True, approvers=["U_APPROVER"])
+        fake = FakeContinue()
+
+        with patch.object(hitl, "continue_run", new=fake):
+            await hitl.handle_submit(
+                _submit_payload(_approved_blocks(), user="U_APPROVER", owner=OWNER), make_async_client_mock(), ctx
+            )
+
+        # The owner's access is what is checked, but the approver is who acted
+        assert len(fake.calls) == 1
+        assert _decisions(ctx) == [("access.allowed", "U_APPROVER", CONTINUE)]
+
+    @pytest.mark.asyncio
+    async def test_an_approvers_decision_is_recorded_as_their_resolved_identity(self, tmp_path):
+        _, _, ctx = _sender_os(tmp_path, audit=True, approvers=["U_APPROVER"])
+        ctx.resolve_user_identity = True
+        ctx.lookup_cache.set("user:U_APPROVER", ("approver@example.com", "Approver"))
+        fake = FakeContinue()
+
+        with patch.object(hitl, "continue_run", new=fake):
+            await hitl.handle_submit(
+                _submit_payload(_approved_blocks(), user="U_APPROVER", owner=OWNER), make_async_client_mock(), ctx
+            )
+
+        # Recorded as their own messages are, not by their Slack id
+        assert _decisions(ctx) == [("access.allowed", "approver@example.com", CONTINUE)]
+
+    @pytest.mark.asyncio
+    async def test_a_click_by_someone_who_may_not_decide_is_recorded_as_refused(self, tmp_path):
+        _, _, ctx = _sender_os(tmp_path, audit=True)
+        client = make_async_client_mock()
+        fake = FakeContinue()
+
+        with patch.object(hitl, "continue_run", new=fake):
+            await hitl.handle_submit(_submit_payload(_approved_blocks(), user="U999", owner=OWNER), client, ctx)
+
+        assert fake.calls == []
+        assert _ephemerals(client) == [hitl._NOT_ALLOWED_MESSAGE]
+        assert _decisions(ctx) == [("access.denied", "U999", CONTINUE)]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("user, decision", [(OWNER, "access.allowed"), ("U999", "access.denied")])
+    async def test_a_click_on_an_unchecked_run_is_recorded(self, tmp_path, user, decision):
+        _, _, ctx = _sender_os(tmp_path, audit=True)
+        # A plain bot: none of users=, default_role= or authorize_senders checks the run
+        ctx.authorize_senders = False
+
+        with patch.object(hitl, "continue_run", new=FakeContinue()):
+            await hitl.handle_submit(
+                _submit_payload(_approved_blocks(), user=user, owner=OWNER), make_async_client_mock(), ctx
+            )
+
+        assert _decisions(ctx) == [(decision, user, CONTINUE)]
+        # Nothing checks the run, so no scope is required, as for an unchecked HTTP route
+        assert [row["metadata"]["required"] for row in ctx.app.state.authz_audit.read_decisions()] == [[]]
+
+    @pytest.mark.asyncio
+    async def test_without_audit_a_click_on_an_unchecked_run_looks_no_one_up(self, tmp_path):
+        _, _, ctx = _sender_os(tmp_path, approvers=["U_APPROVER"])
+        # A plain bot that resolves identities: an approver's identity would be read only to record the click
+        ctx.authorize_senders = False
+        ctx.resolve_user_identity = True
+        client = make_async_client_mock()
+
+        with patch.object(hitl, "continue_run", new=FakeContinue()):
+            await hitl.handle_submit(_submit_payload(_approved_blocks(), user="U_APPROVER", owner=OWNER), client, ctx)
+
+        client.users_info.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", ["pending", "approved"])
+    async def test_check_status_records_a_continue_only_once_the_admin_has_decided(self, tmp_path, status):
+        _, _, ctx = _sender_os(tmp_path, audit=True)
+        requirement = _make_requirement(approval_type="required", approval_id="appr-1")
+        ctx.entity.aget_run_output = AsyncMock(return_value=_paused_run([requirement]))
+        ctx.entity.db = Mock()
+        ctx.entity.db.get_approval = Mock(return_value={"id": "appr-1", "status": status})
+        fake = FakeContinue()
+
+        with patch.object(hitl, "continue_run", new=fake):
+            await hitl.handle_check_status(_check_status_payload(), make_async_client_mock(), ctx)
+
+        # A click on a pending approval only refreshes the card: nothing continues, so nothing is recorded
+        assert len(fake.calls) == (1 if status == "approved" else 0)
+        assert _decisions(ctx) == ([("access.allowed", OWNER, CONTINUE)] if status == "approved" else [])
 
     @pytest.mark.asyncio
     async def test_a_directory_outage_on_resume_is_not_reported_as_a_disabled_account(self, tmp_path):
-        _, directory, ctx = _sender_os(tmp_path)
+        _, directory, ctx = _sender_os(tmp_path, audit=True)
         client = make_async_client_mock()
         fake = FakeContinue()
+        record = AsyncMock()
 
         with (
             patch.object(hitl, "continue_run", new=fake),
             patch.object(directory, "ais_disabled", new=AsyncMock(side_effect=RuntimeError("db down"))),
+            patch.object(security, "arecord_slack_decision", new=record),
         ):
             await hitl.handle_submit(_submit_payload(_approved_blocks(), owner=OWNER), client, ctx)
 
         assert fake.calls == []
         assert _ephemerals(client) == [security._DIRECTORY_UNAVAILABLE_MESSAGE]
+        # Recorded as an authority backend outage, as over HTTP
+        assert record.await_args.kwargs["reason"] == "provider_error"
+
+    @pytest.mark.asyncio
+    async def test_a_permission_check_that_raises_on_resume_refuses_the_click(self, tmp_path):
+        _, _, ctx = _sender_os(tmp_path, audit=True)
+        client = make_async_client_mock()
+        fake = FakeContinue()
+        record = AsyncMock()
+
+        with (
+            patch.object(hitl, "continue_run", new=fake),
+            patch.object(
+                ctx.app.state.authorization_provider,
+                "aauthorize_route",
+                new=AsyncMock(side_effect=RuntimeError("roles down")),
+            ),
+            patch.object(security, "arecord_slack_decision", new=record),
+        ):
+            await hitl.handle_submit(_submit_payload(_approved_blocks(), owner=OWNER), client, ctx)
+
+        # A provider that raised is a denial, as over HTTP, and its error is not shown
+        assert fake.calls == []
+        assert _ephemerals(client) == [security._PERMISSIONS_UNAVAILABLE_MESSAGE]
+        assert record.await_args.kwargs["allowed"] is False
+        assert record.await_args.kwargs["reason"] == "provider_error"
+
+    @pytest.mark.asyncio
+    async def test_an_approver_is_not_told_their_own_permissions_failed_when_the_owners_check_raises(self, tmp_path):
+        _, _, ctx = _sender_os(tmp_path, approvers=["U_APPROVER"])
+        client = make_async_client_mock()
+
+        with (
+            patch.object(hitl, "continue_run", new=FakeContinue()),
+            patch.object(
+                ctx.app.state.authorization_provider,
+                "aauthorize_route",
+                new=AsyncMock(side_effect=RuntimeError("roles down")),
+            ),
+        ):
+            await hitl.handle_submit(_submit_payload(_approved_blocks(), user="U_APPROVER", owner=OWNER), client, ctx)
+
+        # It is the owner's access that could not be checked
+        assert _ephemerals(client) == [security._OWNER_PERMISSIONS_UNAVAILABLE_MESSAGE]
 
     @pytest.mark.asyncio
     async def test_click_after_registry_clear_restores_owner_authority(self):

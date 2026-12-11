@@ -20,6 +20,10 @@ _SLACK_UNAVAILABLE_MESSAGE = "Slack could not be reached to check your account. 
 _DIRECTORY_UNAVAILABLE_MESSAGE = "The user directory is unavailable. Please try again later."
 # To someone other than the run's owner, e.g. an approver, refused because of the owner's access
 _OWNER_NO_ACCESS_MESSAGE = "The person who started this run no longer has access to it on this AgentOS."
+# To a sender or owner refused because a permission check raised, e.g. the role store was unreachable
+_PERMISSIONS_UNAVAILABLE_MESSAGE = "Your permissions could not be checked. Please try again later."
+# To someone other than the run's owner, e.g. an approver, refused because the check of the owner's access raised
+_OWNER_PERMISSIONS_UNAVAILABLE_MESSAGE = "Permissions for this run could not be checked. Please try again later."
 
 
 class UserDisabledError(PermissionError):
@@ -62,6 +66,88 @@ async def can_act(ctx: "SlackContext", user: str, event_context: "EventContext",
         resolved_user_id, _ = await ctx.lookup_cache.user_identity(client or ctx.web(), user)
         return resolved_user_id == event_context.user_id
     return False
+
+
+async def arecord_slack_decision(
+    ctx: "SlackContext",
+    principal: str,
+    allowed: bool,
+    action: str = "run",
+    run_id: Optional[str] = None,
+    reason: Optional[str] = None,
+    checked: bool = True,
+) -> None:
+    """Write a Slack run, approval or Stop decision to the access audit, under its own SLACK label."""
+    from agno.os.authz.audit import arecord_decision
+
+    # The scope the HTTP route requires, as its row holds it; none for a run nothing checks
+    required_scopes = [f"{ctx.resource}:run"] if checked else []
+    path = f"/{ctx.resource}/{ctx.entity_id}/runs"
+    # An approval or a Stop names its run, as POST /{resource}/{id}/runs/{run_id}/continue or /cancel does
+    if action != "run":
+        path = f"{path}/{run_id}/{action}"
+    # Labelled SLACK, as WebSocket decisions are labelled WS, so a Slack decision reads apart from HTTP
+    await arecord_decision(
+        ctx.app,
+        allowed=allowed,
+        target=f"SLACK {path}",
+        principal=principal,
+        required_scopes=required_scopes,
+        # An unchecked run is recorded as the HTTP gate records a route that requires no scopes
+        reason=reason or (None if required_scopes else "no_scopes_required"),
+    )
+
+
+async def arecord_task_read(app: Any, principal: str, task_id: str, error: Optional[Exception] = None) -> None:
+    """Record a Task result posted to Slack, or one held back by error, as GET /company/tasks/{task_id} is recorded."""
+    from agno.os.authz.audit import arecord_decision
+
+    # Posting the result shows the Task to its run's user, so it is decided as a read of that Task
+    await arecord_decision(
+        app,
+        allowed=error is None,
+        target=f"SLACK /company/tasks/{task_id}",
+        principal=principal,
+        required_scopes=["tasks:read"],
+        reason=None if error is None else _refusal_reason(error),
+    )
+
+
+async def _actor(
+    ctx: "SlackContext", principal: str, user: str, event_context: "EventContext", client: Any = None
+) -> str:
+    """Who a decision is recorded as: the run's principal when its owner acts, else the clicker's own principal."""
+    if user == event_context.owner:
+        return principal
+    # Another person is recorded as their own message would be: users= principal, resolved identity, else Slack id
+    if ctx.users is not None and ctx.users.get(user):
+        return ctx.users[user]
+    if ctx.resolve_user_identity:
+        resolved_user_id, _ = await ctx.lookup_cache.user_identity(client or ctx.web(), user)
+        return resolved_user_id
+    return user
+
+
+async def arecord_click(
+    ctx: "SlackContext", event_context: "EventContext", user: str, allowed: bool, action: str, client: Any = None
+) -> None:
+    """Record a click or Stop on a run as the clicker's decision, as POST .../runs/{run_id}/{action} is recorded."""
+    from agno.os.authz.audit import resolve_audit_sink
+
+    # Without an audit sink nothing is written, so the clicker is not looked up in Slack
+    if resolve_audit_sink(ctx.app) is None:
+        return
+    mapped = ctx.users is not None and ctx.users.get(event_context.owner) is not None
+    await arecord_slack_decision(
+        ctx,
+        await _actor(ctx, event_context.user_id, user, event_context, client),
+        allowed,
+        action=action,
+        run_id=event_context.run_id,
+        reason=None if allowed else "resource_access_denied",
+        # A run none of users=, default_role= or authorize_senders checks
+        checked=mapped or ctx.authorize_senders or ctx.default_role is not None,
+    )
 
 
 def principal_authorization(app: Any, principal_id: str, roles: Optional[List[str]] = None) -> Any:
@@ -174,6 +260,7 @@ async def authorize_sender(ctx: "SlackContext", event_context: "EventContext", c
     if member is None:
         # Without Slack's record a guest cannot be told from a member, so nothing is run
         await post_ephemeral(client, event_context.channel, user, _SLACK_UNAVAILABLE_MESSAGE, thread_ts)
+        await arecord_slack_decision(ctx, user, allowed=False, reason="provider_error")
         return False
     # The user id of a first sign-in on the web: the confirmed email, so one person is one user
     principal = (confirmed_email(member) if ctx.resolve_user_identity else None) or user
@@ -193,21 +280,35 @@ async def authorize_sender(ctx: "SlackContext", event_context: "EventContext", c
         )
         if fail_closed or outsider:
             await post_ephemeral(client, event_context.channel, user, _DIRECTORY_UNAVAILABLE_MESSAGE, thread_ts)
+            await arecord_slack_decision(ctx, principal, allowed=False, reason="provider_error")
             return False
         row = None
     # A guest, or a member of another organization, is run only as an enabled user of the directory
     if outsider and (row is None or row.get("disabled")):
         await post_ephemeral(client, event_context.channel, user, _OUTSIDER_MESSAGE, thread_ts)
+        await arecord_slack_decision(ctx, principal, allowed=False, reason="outsider_not_enabled")
         return False
     return await authorize_sender_again(ctx, event_context, client, user, thread_ts)
 
 
 async def authorize_sender_again(
-    ctx: "SlackContext", event_context: "EventContext", client: Any, user: str, thread_ts: Optional[str] = None
+    ctx: "SlackContext",
+    event_context: "EventContext",
+    client: Any,
+    user: str,
+    thread_ts: Optional[str] = None,
+    action: str = "run",
 ) -> bool:
     """Check the run's user as they are now: their disabled switch and the role they hold at this moment."""
-    roles = await sender_roles(ctx.app, ctx.default_role, event_context.user_id)
-    return await authorize_run(ctx, event_context, event_context.user_id, client, user, thread_ts, roles=roles)
+    try:
+        roles = await sender_roles(ctx.app, ctx.default_role, event_context.user_id)
+    except Exception as e:
+        return await _arefuse(
+            ctx, event_context, event_context.user_id, client, user, thread_ts, action, e, source="role store"
+        )
+    return await authorize_run(
+        ctx, event_context, event_context.user_id, client, user, thread_ts, roles=roles, action=action
+    )
 
 
 async def authorize_unmapped(
@@ -216,17 +317,27 @@ async def authorize_unmapped(
     client: Any,
     user: str,
     thread_ts: Optional[str] = None,
+    action: str = "run",
 ) -> bool:
     """Authority of a run whose owner is not in users=: the default role's; else no roles on Super Agent, else none."""
     # The member acts and is recorded as themselves; the default role only supplies the permissions
     if ctx.default_role is not None:
         return await authorize_run(
-            ctx, event_context, event_context.user_id, client, user, thread_ts, roles=[ctx.default_role]
+            ctx,
+            event_context,
+            event_context.user_id,
+            client,
+            user,
+            thread_ts,
+            roles=[ctx.default_role],
+            action=action,
         )
     # Without a default role only Super Agent (ctx.company is set) is checked, with no roles; others run unchecked
-    if ctx.company is None:
-        return True
-    event_context.authority = no_roles_authorization(ctx.app, event_context.owner)
+    if ctx.company is not None:
+        event_context.authority = no_roles_authorization(ctx.app, event_context.owner)
+    # Recorded as an allowed run, as authorize_run records one; an approval is recorded by arecord_click
+    if action == "run":
+        await arecord_slack_decision(ctx, event_context.user_id, allowed=True, checked=False)
     return True
 
 
@@ -238,6 +349,7 @@ async def authorize_run(
     user: str,
     thread_ts: Optional[str] = None,
     roles: Optional[List[str]] = None,
+    action: str = "run",
 ) -> bool:
     """Set the run's platform authority for a principal; a refused principal is told why in an ephemeral."""
     try:
@@ -247,16 +359,62 @@ async def authorize_run(
             event_context.authority = await resolve_principal_authorization(
                 ctx.app, principal, ctx.resource, ctx.entity_id, roles
             )
-    except PermissionError as e:
-        await post_ephemeral(
-            client, event_context.channel, user, _refusal(ctx, e, user == event_context.owner), thread_ts
-        )
-        return False
+    except Exception as e:
+        return await _arefuse(ctx, event_context, principal, client, user, thread_ts, action, e)
+    # An approval is checked on every click; its allowed row is written by arecord_click once it continues the run
+    if action == "run":
+        await arecord_slack_decision(ctx, principal, allowed=True)
     return True
 
 
-def _refusal(ctx: "SlackContext", error: PermissionError, to_owner: bool) -> str:
+async def _arefuse(
+    ctx: "SlackContext",
+    event_context: "EventContext",
+    principal: str,
+    client: Any,
+    user: str,
+    thread_ts: Optional[str],
+    action: str,
+    error: Exception,
+    source: str = "authorization provider",
+) -> bool:
+    """Tell a refused user why in an ephemeral and record the refusal; a check that raised refuses, as over HTTP."""
+    from agno.os.authz.audit import resolve_audit_sink
+
+    if not isinstance(error, PermissionError):
+        log_warning(f"{source} raised while checking {principal!r} for a Slack {action}; denying: {error}")
+    await post_ephemeral(
+        client, event_context.channel, user, _refusal(ctx, error, user == event_context.owner), thread_ts
+    )
+    # Without an audit sink nothing is written, so the clicker is not looked up in Slack
+    if resolve_audit_sink(ctx.app) is None:
+        return False
+    # The run's own principal was re-checked, but the row names the clicker, as an allowed decision does
+    await arecord_slack_decision(
+        ctx,
+        await _actor(ctx, principal, user, event_context, client),
+        allowed=False,
+        action=action,
+        run_id=event_context.run_id,
+        reason=_refusal_reason(error),
+    )
+    return False
+
+
+def _refusal_reason(error: Exception) -> str:
+    """A refused decision's audit reason: disabled, a check that could not be made, or the permission it needs."""
+    if isinstance(error, UserDisabledError):
+        return "user_disabled"
+    if isinstance(error, UserDirectoryUnavailableError) or not isinstance(error, PermissionError):
+        return "provider_error"
+    return "resource_access_denied"
+
+
+def _refusal(ctx: "SlackContext", error: Exception, to_owner: bool) -> str:
     """What a refused user is told. Under authorize_senders it says who to ask, not which scope is missing."""
+    # A check that raised is told apart, and its error, which may name the backend, is never shown
+    if not isinstance(error, PermissionError):
+        return _PERMISSIONS_UNAVAILABLE_MESSAGE if to_owner else _OWNER_PERMISSIONS_UNAVAILABLE_MESSAGE
     if not ctx.authorize_senders:
         return f"Not run: {error}"
     if isinstance(error, UserDirectoryUnavailableError):

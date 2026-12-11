@@ -326,6 +326,43 @@ web is the same user. A live run against a Slack workspace is still to do.
 
 ---
 
+### authorize_senders.py: decision audit
+
+**Status:** PASS
+
+**Description:** Tested on 2026-12-09 with `Authorization(audit=True)` on SQLite,
+`gpt-5.6-luna` and two real Slack test users. Rows were read from
+`agno_authz_decisions`. Test servers set up each case: `authorize_senders` with
+test-only switches for a Slack or directory outage and a guest; `users=` listing
+one user; a plain bot with none of `users=`, `default_role=` or
+`authorize_senders`; Super Agent without a default role.
+
+**Result:**
+- Each refusal wrote one `access.denied` row on `SLACK /agents/assistant/runs`,
+  required `agents:run`: Slack unreachable (actor the Slack member ID), a guest,
+  a fail-closed directory outage and a disabled user (actor their email).
+- An approver's click on a disabled owner's paused run was refused and wrote
+  `access.denied` on `.../runs/{run_id}/continue`, with the approver as actor.
+- A member `users=` does not list was refused, and one `access.denied` row
+  named their Slack member ID.
+- A plain bot's run wrote `access.allowed` with no scopes required. On its
+  paused run, a click by someone who may not decide wrote `access.denied` on
+  `/continue`, and the owner's click `access.allowed`, also with none.
+- Super Agent without a default role answered and wrote `access.allowed` on
+  `SLACK /teams/superagent/runs` with no scopes required.
+- A Stop by someone other than the owner wrote `access.denied` on
+  `.../runs/{run_id}/cancel` with them as actor; the owner's Stop wrote
+  `access.allowed`.
+- An approver's click, when the owner's permission check raised, got
+  "Permissions for this run could not be checked" and wrote `access.denied`.
+- Each allowed message wrote one row.
+- Unit tests only: the Task result row, allowed once posted, denied when held
+  back, retried after a check that raised
+  (`test_a_result_posted_or_held_back_is_recorded_as_a_read_of_its_task`,
+  `test_a_result_retried_after_a_failure_is_recorded_once_posted`).
+
+---
+
 ## Validation
 
 - `Slack(...)` raises `ValueError` when the token, the signing secret, or the

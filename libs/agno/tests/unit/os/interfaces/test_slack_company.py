@@ -464,8 +464,10 @@ async def test_multi_page_sweep_doubles_each_read_from_the_top(company, monkeypa
 # ---------------------------------------------------------------------------
 # Participants: the run's user wrote the Slack message that started the run, in that thread
 # ---------------------------------------------------------------------------
-def _authorized_company(tmp_path, run_user: str, message_ts: str = THREAD, session_owner: Optional[str] = None):
-    auth = Authorization(verification_keys=[SECRET], algorithm="HS256")
+def _authorized_company(
+    tmp_path, run_user: str, message_ts: str = THREAD, session_owner: Optional[str] = None, audit: bool = False
+):
+    auth = Authorization(verification_keys=[SECRET], algorithm="HS256", audit=audit)
     # Super Agent is run through its own scope: a type-wide teams:run does not reach it
     auth.define_role("asker", [f"teams:{ENTITY_ID}:run", "tasks:read"])
     auth.define_role("runner", [f"teams:{ENTITY_ID}:run"])
@@ -506,6 +508,65 @@ async def test_authorization_posts_only_message_authors_task(tmp_path, run_user,
     slack = FakeSlack(root_user=root_user, replies=[{"user": "U_BOB", "ts": BOB_REPLY}])
     await _delivery(agent_os, db, slack, users=USERS).sweep()
     assert bool(slack.posted()) is posted
+
+
+@pytest.mark.parametrize("run_user, decision", [("alice", "access.allowed"), ("carol", "access.denied")])
+@pytest.mark.asyncio
+async def test_a_result_posted_or_held_back_is_recorded_as_a_read_of_its_task(tmp_path, run_user, decision):
+    db, agent_os = _authorized_company(tmp_path, run_user, audit=True)
+    slack = FakeSlack(root_user=f"U_{run_user.upper()}")
+    await _delivery(agent_os, db, slack, users=USERS).sweep()
+    (task,), _ = db.get_tasks()
+    rows = agent_os._company_app.state.authz_audit.read_decisions()
+    # Carol can no longer read Tasks, so her result is held back and recorded as a refused read
+    assert [(row["action"], row["actor"], row["target"]) for row in rows] == [
+        (decision, run_user, f"SLACK /company/tasks/{task['id']}")
+    ]
+
+
+@pytest.mark.parametrize("failing", ["post", "provider", "directory"])
+@pytest.mark.asyncio
+async def test_a_result_retried_after_a_failure_is_recorded_once_posted(tmp_path, monkeypatch, failing):
+    monkeypatch.setattr(delivery_module, "_RETRY_MIN", 0.0)
+    later = time.time() + 120
+    monkeypatch.setattr(delivery_module, "time", SimpleNamespace(time=lambda: later, monotonic=time.monotonic))
+    db, agent_os = _authorized_company(tmp_path, "alice", audit=True)
+    state, slack, down = agent_os._company_app.state, FakeSlack(), [True]
+    original_post, original_check = slack._post, state.authorization_provider.aauthorize_route
+
+    async def post(**kwargs: Any):
+        if failing == "post" and down[0]:
+            raise slack_error("internal_error")
+        return await original_post(**kwargs)
+
+    async def check(*args: Any, **kwargs: Any):
+        if failing == "provider" and down[0]:
+            raise RuntimeError("roles down")
+        return await original_check(*args, **kwargs)
+
+    async def is_disabled(user_id: str) -> bool:
+        if down[0]:
+            raise RuntimeError("directory down")
+        return False
+
+    slack.chat_postMessage.side_effect = post
+    monkeypatch.setattr(state.authorization_provider, "aauthorize_route", check)
+    if failing == "directory":
+        monkeypatch.setattr(state, "user_store", SimpleNamespace(ais_disabled=is_disabled), raising=False)
+        monkeypatch.setattr(state, "user_directory_fail_closed", True, raising=False)
+    delivery = _delivery(agent_os, db, slack, users=USERS)
+
+    await delivery.sweep()
+    down[0] = False
+    await delivery.sweep()
+
+    # A failed post or a check that could not be made is retried; only the post that went through is allowed
+    (task,), _ = db.get_tasks()
+    target = f"SLACK /company/tasks/{task['id']}"
+    rows = sorted((row["action"], row["actor"], row["target"]) for row in state.authz_audit.read_decisions())
+    refused = [] if failing == "post" else [("access.denied", "alice", target)]
+    assert [m["metadata"]["event_payload"] for m in slack.thread] == [{"task_id": task["id"], "attempt": 1}]
+    assert rows == [("access.allowed", "alice", target), *refused]
 
 
 @pytest.mark.parametrize(

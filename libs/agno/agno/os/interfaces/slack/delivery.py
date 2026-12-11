@@ -21,7 +21,7 @@ from agno.utils.log import log_error, log_warning
 _SWEEP_SECONDS = 5.0
 _RETRY_MIN = 5.0
 _RETRY_MAX = 300.0
-# Failed posts retried per outcome before it is given up, so one outcome never holds the mark for good
+# Failed deliveries retried per outcome before it is given up, so one outcome never holds the mark for good
 _RETRY_LIMIT = 10
 # Slack error codes that fail the same way on every attempt: the thread is gone or closed to this app
 _PERMANENT_SLACK_ERRORS = frozenset({"channel_not_found", "is_archived", "not_in_channel", "thread_not_found"})
@@ -146,12 +146,12 @@ class ThreadDelivery:
             if code != _RATE_LIMITED_ERROR:
                 failures += 1
             if code in _PERMANENT_SLACK_ERRORS or failures > _RETRY_LIMIT:
-                log_warning(f"Could not post {self._label(key)} to Slack, not retrying: {exc}")
+                log_warning(f"Could not deliver {self._label(key)} to Slack, not retrying: {exc}")
                 self._finish(key, updated)
                 return True
             delay = min(retry[1] * 2, _RETRY_MAX) if retry is not None else _RETRY_MIN
             self._retry[key] = (time.monotonic() + delay, delay, failures)
-            log_warning(f"Could not post {self._label(key)} to Slack, retrying in {delay:.0f}s: {exc}")
+            log_warning(f"Could not deliver {self._label(key)} to Slack, retrying in {delay:.0f}s: {exc}")
             return False
         self._finish(key, updated)
         return True
