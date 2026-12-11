@@ -412,7 +412,9 @@ class MistralChat(Model):
         Mistral streams one tool call across several deltas: the first carries the id and
         function name, and later deltas carry argument fragments while repeating the stream
         index and sending the id as the string "null". Fragments are grouped by that index so
-        a single call is executed once with its complete arguments.
+        a single call is executed once with its complete arguments. Parallel calls sent without
+        an index all arrive under index 0, so a new id under an existing index starts its own
+        call instead of being merged into the previous one.
         """
         if not tool_calls_data:
             return []
@@ -426,14 +428,25 @@ class MistralChat(Model):
             # accumulator, which appends a new entry in that case instead of merging.
             key = index if isinstance(index, int) else object()
 
+            fragment_id = fragment.get("id")
+            has_new_id = bool(fragment_id) and fragment_id != "null"
+
             tool_call = tool_calls_by_index.get(key)
+            if tool_call is not None and has_new_id:
+                existing_id = tool_call.get("id")
+                if existing_id and existing_id != "null" and existing_id != fragment_id:
+                    # The Mistral SDK defaults a missing stream index to 0, so parallel
+                    # calls sent without an index share a key. A different valid id starts
+                    # a new call instead of overwriting the previous one, and following
+                    # fragments with the id "null" attach to that new call.
+                    tool_call = None
+
             if tool_call is None:
                 tool_call = {"id": None, "type": "function", "function": {"name": "", "arguments": ""}}
                 tool_calls_by_index[key] = tool_call
                 tool_calls.append(tool_call)
 
-            fragment_id = fragment.get("id")
-            if fragment_id and fragment_id != "null":
+            if has_new_id:
                 tool_call["id"] = fragment_id
 
             fragment_type = fragment.get("type")

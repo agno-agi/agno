@@ -131,6 +131,37 @@ def test_fragment_without_index_is_not_merged():
     assert [tool_call["id"] for tool_call in parsed] == ["call_0", "call_1"]
 
 
+def test_parallel_calls_without_index_stay_separate():
+    """Parallel calls sent without a stream index must not be merged into one.
+
+    ``mistralai.client.models.ToolCall`` defaults a missing ``index`` to 0, so the full
+    stream path emits index 0 for every unindexed call. A different id under the same
+    index starts a new call instead of overwriting the previous one.
+    """
+    parts = [
+        {"id": "call_0", "function": {"name": "get_weather", "arguments": '{"city":"Paris"}'}},
+        {"id": "call_1", "function": {"name": "get_weather", "arguments": '{"city":"Tokyo"}'}},
+    ]
+
+    model = MistralChat()
+    fragments = [
+        tool_call
+        for event in _completion_events(parts)
+        for tool_call in model._parse_provider_response_delta(event).tool_calls or []
+    ]
+    # The SDK fills in the missing index, which is how the calls ended up under one key.
+    assert [fragment["index"] for fragment in fragments] == [0, 0]
+
+    parsed = model.parse_tool_calls(fragments)
+
+    assert [tool_call["id"] for tool_call in parsed] == ["call_0", "call_1"]
+    assert [tool_call["function"]["name"] for tool_call in parsed] == ["get_weather", "get_weather"]
+    assert [json.loads(tool_call["function"]["arguments"]) for tool_call in parsed] == [
+        {"city": "Paris"},
+        {"city": "Tokyo"},
+    ]
+
+
 def _stream_body(events: List[Dict[str, Any]]) -> str:
     return "".join("data: " + json.dumps(event) + "\n\n" for event in events) + "data: [DONE]\n\n"
 
