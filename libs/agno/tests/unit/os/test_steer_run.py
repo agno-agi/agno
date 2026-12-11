@@ -94,6 +94,7 @@ class _App:
             telemetry=False,
         )
         other = Agent(id="agent-2", model=_ScriptedModel([]), db=db, telemetry=False)
+        self.other = other
         member = Agent(id="member", name="Member", model=_ScriptedModel([]), telemetry=False)
         self.team = Team(
             id="team-1",
@@ -523,6 +524,114 @@ def test_an_authorized_caller_cannot_steer_a_run_whose_owner_is_not_kept(manager
     app = _App(authorized=True)
 
     done = app.agent.run("go", run_id=RUN_ID, session_id=SESSION_ID)
+
+    assert [r.status_code for r in app.responses] == [404]
+    assert STEER not in [m.content for m in done.messages]
+    assert _pending(manager) == []
+
+
+# -- Two runs under one run id ------------------------------------------------
+# A caller chooses the run_id of a new run. Steers, cancellation and who a run belongs to are keyed
+# on it, so a run started under the id of another run must not let its caller act on that run.
+
+
+class _SteersWhileItAnswers(_ScriptedModel):
+    """The second run steers through its own component while it is in a model call."""
+
+    def __init__(self, app: "_App", route: str, session_id: Optional[str] = None):
+        super().__init__([])
+        self._app, self._route, self._session_id = app, route, session_id
+
+    def _next(self, args: tuple, kwargs: Dict[str, Any]) -> Any:
+        self._app.responses.append(self._app.steer(self._route, RUN_ID, session_id=self._session_id))
+        return super()._next(args, kwargs)
+
+
+@pytest.mark.parametrize("route", ["agents/agent-2", "teams/team-1"])
+def test_a_run_cannot_be_started_over_http_under_the_id_of_an_executing_run(manager, route: str):
+    from agno.run.cancel import get_run_owner
+
+    app = _App(authorized=True, steer_in="never")
+    started: List[Any] = []
+    owners: List[Any] = []
+
+    @tool
+    def third() -> str:
+        """Another caller starts a run under this run's id while it executes."""
+        owners.append(get_run_owner(RUN_ID))
+        started.append(app.client.post(f"/{route}/runs", data={"message": "go", "run_id": RUN_ID, "stream": "false"}))
+        owners.append(get_run_owner(RUN_ID))
+        return "third done"
+
+    app.agent.tools = [third]
+    app.model._plan = [[("third", {})]]
+
+    done = app.agent.run("go", run_id=RUN_ID, session_id=SESSION_ID)
+
+    assert [r.status_code for r in started] == [409]
+    assert "run_id" in started[0].json()["detail"]
+    # The run is still the first agent's, and still registered.
+    assert owners[0] == owners[1] and owners[0].component_id == "agent-1"
+    assert done.status == RunStatus.completed
+
+
+def test_a_new_run_id_and_the_id_of_a_finished_run_are_accepted(app: _App, manager):
+    app.model._plan = []
+    app.agent.run("go", run_id=RUN_ID, session_id=SESSION_ID)
+
+    for run_id in (RUN_ID, "a-new-run"):
+        response = app.client.post("/agents/agent-2/runs", data={"message": "go", "run_id": run_id, "stream": "false"})
+        assert response.status_code == 200
+
+
+@pytest.mark.parametrize("ticket_status, expected", [("queued", 409), ("running", 409), ("completed", 200)])
+def test_a_run_cannot_be_started_under_the_id_of_a_queued_run(app: _App, ticket_status: str, expected: int):
+    class _Store:
+        async def get_job(self, job_id: str) -> Optional[Dict[str, Any]]:
+            return {"id": job_id, "status": ticket_status} if job_id == RUN_ID else None
+
+    class _Worker:
+        store = _Store()
+
+    app.client.app.state.queue_worker = _Worker()  # type: ignore[attr-defined]
+    data = {"message": "go", "run_id": RUN_ID, "stream": "false", "background": "false"}
+
+    assert app.client.post("/agents/agent-2/runs", data=data).status_code == expected
+
+
+@pytest.mark.parametrize("authorized", [True, False])
+def test_a_second_run_under_the_same_id_cannot_steer_the_first(manager, authorized: bool):
+    # Started in process, so nothing refuses the id. The first run stays the owner of the id.
+    app = _App(authorized=authorized, steer_in="never")
+    app.other.model = _SteersWhileItAnswers(app, "agents/agent-2")
+
+    @tool
+    def third() -> str:
+        """A run of another agent starts under this run's id while it executes."""
+        app.other.run("go", run_id=RUN_ID, session_id="another-session")
+        return "third done"
+
+    app.agent.tools = [third]
+    app.model._plan = [[("third", {})]]
+
+    done = app.agent.run("go", run_id=RUN_ID, session_id=SESSION_ID)
+
+    assert [r.status_code for r in app.responses] == [404]
+    assert STEER not in [m.content for m in done.messages]
+    assert _pending(manager) == []
+
+
+def test_a_scoped_caller_cannot_steer_another_users_executing_run_through_a_row_of_their_own(manager, monkeypatch):
+    # The intruder's run under the same id stored a row in a session of their own, which the store check passes.
+    async def _passes(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(os_steering, "verify_run_in_session", _passes)
+    monkeypatch.setattr(os_steering, "get_scoped_user_id", lambda request: "intruder")
+    app = _App()
+    app.steer_session_id = "the-intruders-session"
+
+    done = app.agent.run("go", run_id=RUN_ID, session_id=SESSION_ID, user_id="owner")
 
     assert [r.status_code for r in app.responses] == [404]
     assert STEER not in [m.content for m in done.messages]

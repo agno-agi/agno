@@ -112,6 +112,7 @@ from agno.os.utils import (
     format_sse_event,
     public_payload,
     get_agent_by_id,
+    arefuse_run_id_in_use,
     get_request_kwargs,
     is_form_field_omitted,
     is_served_from_code,
@@ -754,6 +755,7 @@ def get_agent_router(
         ),
     ):
         kwargs = await get_request_kwargs(request, create_agent_run)
+        await arefuse_run_id_in_use(request, kwargs.get("run_id"))
         if await is_form_field_omitted(request, "stream"):
             stream = True
 

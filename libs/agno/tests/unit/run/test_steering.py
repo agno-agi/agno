@@ -453,6 +453,13 @@ async def test_a_run_keeps_its_owner_from_its_registration_to_its_cleanup(cancel
     assert await _owner("r1") == owner
     assert await _owner("r2") == RunOwner("team", "team-1", None, None)
 
+    # A second run registering under the same id does not take the run over.
+    cancellation.register_run("r1")
+    cancellation.set_run_owner("r1", RunOwner("agent", "agent-2", "session-2", "user-2"))
+    await cancellation.aset_run_owner("r2", RunOwner("agent", "agent-2"))
+    assert await _owner("r1") == owner
+    assert await _owner("r2") == RunOwner("team", "team-1", None, None)
+
     # The owner is not a run of its own.
     assert set(cancellation.get_active_runs()) == {"r1", "r2"}
     assert set(await cancellation.aget_active_runs()) == {"r1", "r2"}

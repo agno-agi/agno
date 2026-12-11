@@ -169,6 +169,12 @@ async def asteer_component_run(
         owner.component_type, owner.component_id, component, component_type, component_id
     )
     scoped_user_id = get_scoped_user_id(request)
+    if owner is not None and not is_factory:
+        # What an executing run says of itself is not overruled by a stored row or a queue ticket:
+        # a second run started under the same id can write those, and cannot replace the owner.
+        of_another_user = scoped_user_id is not None and owner.user_id not in (None, scoped_user_id)
+        if not executes_as_component or of_another_user:
+            raise HTTPException(status_code=404, detail="Run not found")
     if scoped_user_id is not None:
         # Non-admin JWT callers must supply a session_id and the run must live in a session they own.
         if not session_id:

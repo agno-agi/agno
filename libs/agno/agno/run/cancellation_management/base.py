@@ -112,7 +112,10 @@ class BaseRunCancellationManager(ABC):
     # Who an executing run belongs to. Default no-ops so existing custom managers stay
     # instantiable; a run whose owner is not kept is known by its stored row only.
     def set_run_owner(self, run_id: str, owner: RunOwner) -> None:
-        """Keep who a registered run belongs to, until the run is cleaned up."""
+        """Keep who a registered run belongs to, until the run is cleaned up.
+
+        The first owner stays: a second run registering under the same id must not take the run over.
+        """
         pass
 
     async def aset_run_owner(self, run_id: str, owner: RunOwner) -> None:
