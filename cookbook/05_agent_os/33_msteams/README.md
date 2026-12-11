@@ -36,44 +36,92 @@ process environment to turn this off (python-dotenv 1.2 or newer).
 
 ## Prerequisites
 
-All examples require an Azure Bot registration, a single-tenant Microsoft Entra
-ID application with a client secret, and a public HTTPS endpoint that the Bot
-Connector can reach.
+Every example needs a Teams bot with three values, plus a public HTTPS address
+that Teams can reach:
 
 | Variable | Purpose |
 |---|---|
-| `MICROSOFT_APP_ID` | Bot Framework application ID |
-| `MICROSOFT_APP_PASSWORD` | Client secret for the Bot Framework application |
+| `MICROSOFT_APP_ID` | The bot's Microsoft App ID (its Entra application ID) |
+| `MICROSOFT_APP_PASSWORD` | A client secret of that application |
 | `MICROSOFT_APP_TENANT_ID` | Your organization's Entra tenant ID |
 | `OPENAI_API_KEY` | Model calls in all examples |
 
-## Configure Microsoft
+## Create the Bot
 
-1. In the Azure Portal create an **Azure Bot** resource with **Single Tenant**
-   as the app type. Copy the **App tenant ID**.
-2. Copy the **Microsoft App ID** from the bot's **Configuration** page.
-3. Create a client secret: **Configuration > Manage Password**, which opens the
-   app registration's **Certificates & secrets**, then **New client secret**.
+There are two ways to create the bot. Both give the same three values, and the
+interface works the same with either.
 
-   > Copy the **Value** column, not **Secret ID**. Only the Value works, and it
-   > is masked as soon as you navigate away. Sending the Secret ID fails as
-   > `AADSTS7000215: Invalid client secret provided`, and only on the outbound
-   > leg: inbound messages still arrive, which makes it look like a delivery
-   > problem rather than a credential one.
+| | Option A: Azure Portal | Option B: Teams Developer Portal |
+|---|---|---|
+| Azure subscription | Required | Not required |
+| Bot resource | Azure Bot | Teams-managed bot |
+| Microsoft Teams channel | Added by you | Included |
 
-4. Set the **Messaging endpoint** to
-   `https://your-public-domain/msteams/messages`.
-5. Under **Channels**, add the **Microsoft Teams** channel.
-6. Start the example and expose port 7777 through an HTTPS tunnel or a
-   deployment. The endpoint must be reachable when Teams delivers the first
-   message, because the Bot Connector times out after about fifteen seconds.
+Either way, the bot signs in with a **client secret**; managed identity is not
+supported yet. Teams delivers messages to an **HTTPS endpoint**; socket mode is
+not supported.
 
-```bash
-export MICROSOFT_APP_ID="..."
-export MICROSOFT_APP_PASSWORD="..."       # the secret Value, not the Secret ID
-export MICROSOFT_APP_TENANT_ID="..."
-export OPENAI_API_KEY="..."
-```
+### Option A: Azure Portal
+
+1. In the [Azure portal](https://portal.azure.com/), select **Create a
+   resource**, search for `bot`, select the **Azure Bot** card, then
+   **Create**. Under **Microsoft App ID**, choose **Single Tenant** as the type
+   of app and create a new app ID. Select **Review + create**, then **Create**.
+2. Open the bot. Under **Channels**, add the **Microsoft Teams** channel.
+3. On the bot's **Configuration** page, copy the **Microsoft App ID** and the
+   **App Tenant ID**.
+4. Select **Manage Password** next to the Microsoft App ID, which opens the
+   app's **Certificates & secrets**, then **New client secret**. Copy its
+   **Value**.
+5. On the same **Configuration** page, set the **Messaging endpoint** to
+   `https://your-public-domain/msteams/messages` and save. You can do this once
+   the server is reachable (see [Finish the Setup](#finish-the-setup)).
+
+### Option B: Teams Developer Portal
+
+1. In the [Teams Developer Portal](https://dev.teams.microsoft.com/), select
+   **Tools**, then **Bot management**, then **+ New Bot**. Enter a name and
+   select **Add**.
+2. Open the bot and select **Configure**. Under **Delivery method**, keep
+   **HTTPS endpoint**, enter `https://your-public-domain/msteams/messages` as
+   the messaging endpoint, and select **Save**.
+3. The bot's ID in **Bot management** is its Microsoft App ID. Create a client
+   secret for the bot, on its page in the Developer Portal or in its app
+   registration in the [Microsoft Entra admin
+   center](https://entra.microsoft.com/), and copy its **Value**. Copy your
+   organization's tenant ID from the Microsoft Entra admin center.
+
+### Finish the Setup
+
+1. In the Microsoft Entra admin center, open the bot's app registration and
+   check **Supported account types**. It should read **My organization only**
+   or **Single tenant only**; if it allows other organizations, change it in
+   the app registration. The Developer Portal creates bots that allow any
+   organization, and the **Single Tenant** bot type in Azure does not by itself
+   restrict this. Either way, the interface accepts messages only from
+   `MICROSOFT_APP_TENANT_ID`; a single-tenant registration also keeps the bot
+   from being installed in other organizations.
+
+   > Copy the secret's **Value** column, not **Secret ID**. Only the Value
+   > works, and it is masked as soon as you navigate away. Sending the Secret
+   > ID fails as `AADSTS7000215: Invalid client secret provided`, and only on
+   > the outbound leg: inbound messages still arrive, which makes it look like
+   > a delivery problem rather than a credential one.
+
+2. Set the variables:
+
+   ```bash
+   export MICROSOFT_APP_ID="..."
+   export MICROSOFT_APP_PASSWORD="..."       # the secret Value, not the Secret ID
+   export MICROSOFT_APP_TENANT_ID="..."
+   export OPENAI_API_KEY="..."
+   ```
+
+3. Start the example and expose port 7777 through an HTTPS tunnel or a
+   deployment, then point the bot's messaging endpoint at that address
+   (Option A step 5, Option B step 2). The endpoint must be reachable when
+   Teams delivers the first message, because the Bot Connector times out after
+   about fifteen seconds.
 
 Verify the credentials before sending a message. This is the same token request
 the interface makes for every reply:
@@ -93,13 +141,15 @@ error.
 
 ## Install the Bot in Teams
 
-Once the Teams channel is connected, open a personal chat with the bot:
+Once the bot can receive Teams messages (Option A: with the Microsoft Teams
+channel added), open a personal chat with the bot:
 
 ```text
 https://teams.microsoft.com/l/chat/0/0?users=28:<your-app-id>
 ```
 
-That is the same link the channel's **Open in Teams** action produces.
+For an Azure Bot, that is the same link the Microsoft Teams channel's **Open
+in Teams** action produces.
 
 To use the bot in group chats and channels, or to upload files, upload an app
 package under **Apps > Manage your apps > Upload an app**: a `manifest.json`
@@ -294,8 +344,7 @@ outside AgentOS's central authorization middleware.
 Delivery is best effort: a redelivered activity is dropped within one process,
 and accepted work runs in a background task that can be lost at shutdown.
 
-For a local Bot Framework Emulator with no credentials only, the library
-supports:
+For local testing with no credentials only, the library supports:
 
 ```bash
 export MICROSOFT_APP_SKIP_JWT_VALIDATION=true
@@ -312,7 +361,8 @@ this bot."
 
 ## Multiple Bots
 
-`multiple_bots.py` requires two app registrations:
+`multiple_bots.py` requires two bots. Create each one with either option in
+[Create the Bot](#create-the-bot); the two can use different options:
 
 ```bash
 export BASIC_MICROSOFT_APP_ID="..."

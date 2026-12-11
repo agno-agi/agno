@@ -109,7 +109,7 @@ surface.
 | `26_authorization` | None for the local examples | Throwaway SQLite; `agno[os]`, and `agno[fga]` only to swap in a real OpenFGA |
 | `28_compaction` | `OPENAI_API_KEY` | `./cookbook/scripts/run_pgvector.sh`; AgentOS on 7777 for the REST script |
 | `32_github` | `GITHUB_WEBHOOK_SECRET`, `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY_PATH`, `GITHUB_REPOSITORY` for serving; none for `--check` | A GitHub App installed on the repository and ngrok; `--check` needs neither |
-| `33_msteams` | Microsoft app IDs, passwords, and tenant IDs; provider keys used by each served entity | `agno[msteams]`, an Azure Bot registration, and a public HTTPS callback; live checks need a Teams tenant |
+| `33_msteams` | Microsoft app IDs, passwords, and tenant IDs; provider keys used by each served entity | `agno[msteams]`, a Teams bot (Azure Bot or Teams Developer Portal), and a public HTTPS callback; live checks need a Teams tenant |
 
 Run cookbook files with `.venvs/demo/bin/python`. Development checks use
 `.venv`.
