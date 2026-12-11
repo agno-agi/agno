@@ -11,14 +11,31 @@ import time
 import traceback
 import warnings
 import weakref
+from base64 import b64encode
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import timezone
 from email.utils import parsedate_to_datetime
 from functools import partial
-from typing import Any, AsyncIterator, Callable, Dict, Iterator, List, Optional, Set, Tuple, Union
+from pathlib import Path
+from struct import unpack_from
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    AsyncIterator,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    Union,
+)
 from urllib.parse import urlparse
+from zlib import crc32
 
 import httpx
 
@@ -26,7 +43,7 @@ try:
     import httpx2
     from microsoft_teams.api import Account, ApiClient
     from microsoft_teams.api.activities import MessageActivityInput, TypingActivityInput
-    from microsoft_teams.api.models import MentionEntity
+    from microsoft_teams.api.models import Attachment, MentionEntity, TeamsChannelAccount
     from microsoft_teams.common import Client, ClientOptions, ExperimentalWarning
     from microsoft_teams.common.http import MiddlewareContext, MiddlewareNext
 
@@ -42,9 +59,17 @@ except ImportError as e:
         raise ImportError("The Microsoft Teams interface requires Python 3.11 or newer.") from e
     raise ImportError("`microsoft-teams-apps` not installed. Please install using `pip install 'agno[msteams]'`") from e
 
-from agno.os.interfaces.msteams.formatting import _format_markdown, _render_mentions, _split_message
+from agno.os.interfaces.msteams.formatting import (
+    _MESSAGE_LIMIT_BYTES,
+    _format_markdown,
+    _render_mentions,
+    _split_message,
+)
 from agno.utils.log import log_error, log_warning
 from agno.utils.media import get_image_type
+
+if TYPE_CHECKING:
+    from agno.media import Image
 
 _LOGIN_BASE = "https://login.microsoftonline.com"
 _BOT_SCOPE = "https://api.botframework.com/.default"
@@ -773,6 +798,18 @@ async def _post_activity(
         raise
 
 
+async def get_member(
+    service_url: str, conversation_id: str, member_id: str, config: MSTeamsConfig
+) -> Optional[TeamsChannelAccount]:
+    """The sender's roster account from the Bot Connector; None when Teams cannot say."""
+    try:
+        async with _connector(service_url, config, retry=True) as api:
+            return await api.conversations.get_member_by_id(conversation_id, member_id)
+    except Exception as e:
+        log_warning(f"MSTeams: member lookup failed: {_format_exception(e)}", exc_info=False)
+        return None
+
+
 async def typing_indicator_async(
     service_url: str,
     conversation_id: str,
@@ -789,6 +826,221 @@ async def typing_indicator_async(
         log_warning(f"MSTeams: typing indicator failed (non-fatal): {_format_exception(e)}", exc_info=False)
 
 
+# Teams shows inline images up to 1 MB and 1024 px a side (PNG, JPEG, static GIF), ten attachments to a message
+_MAX_ACTIVITY_ATTACHMENTS = 10
+_MAX_IMAGE_BYTES = 1024 * 1024
+_MAX_IMAGE_DIMENSION = 1024
+_IMAGE_SKIP_NOTE = "[Some images could not be shown]"
+
+
+def _fits_image(width: int, height: int) -> bool:
+    return 0 < width <= _MAX_IMAGE_DIMENSION and 0 < height <= _MAX_IMAGE_DIMENSION
+
+
+_PNG_BIT_DEPTHS = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8), 4: (8, 16), 6: (8, 16)}
+
+
+def _valid_png(data: bytes) -> bool:
+    if len(data) < 33 or data[8:16] != b"\x00\x00\x00\x0dIHDR":
+        return False
+    width, height, depth, color_type, compression, filter_method, interlace = unpack_from(">IIBBBBB", data, 16)
+    if (
+        not _fits_image(width, height)
+        or depth not in _PNG_BIT_DEPTHS.get(color_type, ())
+        or compression != 0
+        or filter_method != 0
+        or interlace not in (0, 1)
+    ):
+        return False
+    pos = 8
+    pixels = False
+    while pos + 12 <= len(data):
+        size, kind = unpack_from(">I4s", data, pos)
+        end = pos + 8 + size
+        if end + 4 > len(data) or crc32(data[pos + 4 : end]) != unpack_from(">I", data, end)[0]:
+            return False
+        if kind == b"IDAT" and size:
+            pixels = True
+        if kind == b"IEND":
+            return pixels and size == 0 and end + 4 == len(data)
+        pos = end + 4
+    return False
+
+
+_JPEG_SOF = {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
+
+
+def _valid_jpeg(data: bytes) -> bool:
+    pos = 2
+    frame = False
+    scan = False
+    in_scan = False
+    while pos < len(data):
+        marker = data.find(b"\xff", pos) if in_scan else pos
+        if marker < 0 or data[marker] != 0xFF:
+            return False
+        scan = scan or (in_scan and marker > pos)
+        pos = marker + 1
+        while pos < len(data) and data[pos] == 0xFF:
+            pos += 1
+        if pos == len(data):
+            return False
+        code = data[pos]
+        pos += 1
+        # Entropy-coded data can contain stuffed FF bytes and restart markers.
+        if in_scan and (code == 0 or 0xD0 <= code <= 0xD7):
+            scan = scan or code == 0
+            continue
+        if code == 0xD9:
+            return frame and scan and pos == len(data)
+        if code in (0, 0xD8) or 0xD0 <= code <= 0xD7 or pos + 2 > len(data):
+            return False
+        size = unpack_from(">H", data, pos)[0]
+        if size < 2 or pos + size > len(data):
+            return False
+        if code in _JPEG_SOF:
+            if size < 11 or size != 8 + 3 * data[pos + 7] or not _fits_image(*unpack_from(">HH", data, pos + 3)):
+                return False
+            frame = True
+        in_scan = code == 0xDA
+        if in_scan and (not frame or size < 8 or size != 6 + 2 * data[pos + 2]):
+            return False
+        pos += size
+    return False
+
+
+def _valid_gif(data: bytes) -> bool:
+    """A complete GIF with one frame: Teams shows only static GIFs."""
+    if len(data) < 14 or not _fits_image(*unpack_from("<HH", data, 6)):
+        return False
+
+    def palette_size(flags: int) -> int:
+        return 3 * (2 << (flags & 7)) if flags & 0x80 else 0
+
+    pos = 13 + palette_size(data[10])
+    frame = False
+    while pos < len(data):
+        kind = data[pos]
+        if kind == 0x3B:
+            return frame and pos == len(data) - 1
+        if kind == 0x2C:
+            if frame or pos + 10 > len(data) or not _fits_image(*unpack_from("<HH", data, pos + 5)):
+                return False
+            pos += 10 + palette_size(data[pos + 9])
+            if pos + 1 >= len(data) or not 2 <= data[pos] <= 8 or data[pos + 1] == 0:
+                return False
+            pos += 1  # LZW minimum code size, then length-prefixed data blocks.
+            frame = True
+        elif kind == 0x21:
+            pos += 2  # Extension introducer and label.
+        else:
+            return False
+        while pos < len(data) and data[pos]:
+            pos += 1 + data[pos]
+        pos += 1  # Sub-block terminator.
+    return False
+
+
+_INLINE_IMAGE_CHECKS = {"png": _valid_png, "jpeg": _valid_jpeg, "gif": _valid_gif}
+
+
+def _inline_image_type(data: bytes) -> Optional[str]:
+    """The MIME type of an image Teams can show inline, None for any other bytes."""
+    if len(data) > _MAX_IMAGE_BYTES:
+        return None
+    image_type = get_image_type(data)
+    check = _INLINE_IMAGE_CHECKS.get(image_type or "")
+    return f"image/{image_type}" if check is not None and check(data) else None
+
+
+def _read_image_file(filepath: Union[str, Path]) -> bytes:
+    # One byte past the limit is enough to know an image is too large
+    with Path(filepath).open("rb") as stream:
+        return stream.read(_MAX_IMAGE_BYTES + 1)
+
+
+def _link_size(url: Optional[str]) -> int:
+    """UTF-16 bytes a link adds to a message; inline data URIs do not count against the text limit."""
+    if not url or url.startswith("data:"):
+        return 0
+    return len(url.encode("utf-16-le", errors="surrogatepass"))
+
+
+async def images_to_attachments(
+    images: Optional[Sequence["Image"]], exclude_ids: Set[str], *, allow_filepath: bool
+) -> Tuple[List[Attachment], int]:
+    """Teams attachments for the images a run produced, and how many of them cannot be sent."""
+    attachments: List[Attachment] = []
+    skipped = 0
+    for image in images or ():
+        # A workflow's output also lists the images it was given
+        if image.id in exclude_ids:
+            continue
+        if image.url:
+            try:
+                parsed_url = urlparse(image.url)
+            except ValueError:
+                skipped += 1
+                continue
+            if parsed_url.scheme != "https" or not parsed_url.hostname or _link_size(image.url) > _MESSAGE_LIMIT_BYTES:
+                skipped += 1
+                continue
+            mime = image.mime_type or mimetypes.guess_type(parsed_url.path)[0]
+            content_type = mime if mime and mime.startswith("image/") else "image/png"
+            attachments.append(Attachment(content_type=content_type, content_url=image.url, name="image"))
+            continue
+
+        data = image.content
+        # Only when the caller knows the path names a file on this machine, not on a remote AgentOS
+        if data is None and allow_filepath and image.filepath:
+            try:
+                data = await asyncio.to_thread(_read_image_file, image.filepath)
+            except (OSError, ValueError):
+                skipped += 1
+                continue
+        inline_type = _inline_image_type(data) if data else None
+        if inline_type is None or data is None:
+            skipped += 1
+            continue
+        encoded = b64encode(data).decode("ascii")
+        attachments.append(
+            Attachment(content_type=inline_type, content_url=f"data:{inline_type};base64,{encoded}", name="image")
+        )
+    return attachments, skipped
+
+
+def _message_text(message: Any) -> str:
+    if message is None or isinstance(message, str):
+        return message or ""
+    from pydantic import BaseModel
+
+    return message.model_dump_json(indent=2) if isinstance(message, BaseModel) else str(message)
+
+
+def with_image_skip_note(message: Any) -> str:
+    text = _message_text(message)
+    return f"{text}\n\n{_IMAGE_SKIP_NOTE}" if text.strip() else _IMAGE_SKIP_NOTE
+
+
+def plan_activities(text_parts: List[str], attachments: List[Attachment]) -> List[Tuple[str, List[Attachment]]]:
+    """Pair message parts with attachments in order: ten per activity, links within the text budget."""
+    # images_to_attachments leaves out links longer than the budget, so every attachment fits a message
+    sized = [(attachment, _link_size(attachment.content_url)) for attachment in attachments]
+    activities: List[Tuple[str, List[Attachment]]] = [(part, []) for part in text_parts[:-1]]
+    text = text_parts[-1] if text_parts else ""
+    text_bytes = len(text.encode("utf-16-le", errors="surrogatepass"))
+    batch: List[Attachment] = []
+    for attachment, size in sized:
+        if len(batch) == _MAX_ACTIVITY_ATTACHMENTS or text_bytes + size > _MESSAGE_LIMIT_BYTES:
+            activities.append((text, batch))
+            text, batch, text_bytes = "", [], 0
+        batch.append(attachment)
+        text_bytes += size
+    if text or batch:
+        activities.append((text, batch))
+    return activities
+
+
 async def send_teams_message_async(
     service_url: str,
     conversation_id: str,
@@ -801,8 +1053,9 @@ async def send_teams_message_async(
     retry: bool = True,
     proactive: bool = False,
     mention_ids: Optional[Dict[str, str]] = None,
+    attachments: Optional[List[Attachment]] = None,
 ) -> None:
-    """Post a markdown message, serialising a pydantic model if given one.
+    """Post a markdown message and its attachments, serialising a pydantic model if given one.
 
     Empty payloads are skipped: the Bot Connector rejects them. ``bot_identity``
     becomes the outbound ``from``, and omitting it is not a safe degradation --
@@ -810,16 +1063,13 @@ async def send_teams_message_async(
     ``400 MissingProperty: The 'Activity.From' field is required`` (measured
     against Web Chat). This is why the conversation reference persists it.
     """
-    if message is not None and not isinstance(message, str):
-        from pydantic import BaseModel
-
-        message = message.model_dump_json(indent=2) if isinstance(message, BaseModel) else str(message)
-    if not message or not message.strip():
-        return
-
-    message = _format_markdown(message, reasoning=italics)
+    message = _message_text(message)
+    if message.strip():
+        message = _format_markdown(message, reasoning=italics)
     if not message.strip():
-        return
+        if not attachments:
+            return
+        message = ""
     mentions: List[Tuple[int, int, dict]] = []
     if mention_ids and not italics:
         message, mentions = _render_mentions(message, mention_ids)
@@ -828,7 +1078,8 @@ async def send_teams_message_async(
     pending = iter(mentions)
     mention = next(pending, None)
     end = 0
-    for part in _split_message(message, protected=[(start, stop) for start, stop, _ in mentions]):
+    parts = _split_message(message, protected=[(start, stop) for start, stop, _ in mentions])
+    for part, batch in plan_activities(parts, attachments or []):
         end += len(part)
         entities = []
         while mention is not None and mention[1] <= end:
@@ -836,10 +1087,12 @@ async def send_teams_message_async(
                 entities.append(mention[2])
             mention = next(pending, None)
         activity = MessageActivityInput(
-            text=part,
-            text_format="markdown",
+            # A message of images only has no text
+            text=part or None,
+            text_format="markdown" if part else None,
             reply_to_id=reply_to_activity_id or None,
             from_=sender,
             entities=[MentionEntity.model_validate(entity) for entity in entities] or None,
+            attachments=batch or None,
         )
         await _post_activity(service_url, conversation_id, activity, config, retry=retry, proactive=proactive)

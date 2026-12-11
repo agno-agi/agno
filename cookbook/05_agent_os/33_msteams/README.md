@@ -33,6 +33,7 @@ process environment to turn this off (python-dotenv 1.2 or newer).
 | `reasoning_agent.py` | Show the Agent's reasoning steps before the final reply |
 | `proactive_alert.py` | Push a message to a user's personal chat with `asend_alert` |
 | `multiple_bots.py` | Two app registrations with per-bot credentials and prefixes |
+| `authorize_senders.py` | Run each Teams sender as their own AgentOS user, with a default role and a `users=` mapping |
 
 ## Prerequisites
 
@@ -157,9 +158,12 @@ Only one standalone example should bind to port 7777 at a time.
 ## Sessions and Commands
 
 Each personal chat's session is keyed `msteams:<entity_id>:<conversation.id>`.
-Each run passes the sender's `user_id`: the Entra `aadObjectId` when available,
-or the Teams user ID otherwise. The model also receives the sender's display
-name, user ID, and conversation ID, so it knows who is speaking.
+Each run passes the sender's `user_id`: with app credentials, the checked
+sender's principal (`<tenant-id>:<object-id>` by default, see [Sender
+Authorization](#sender-authorization)); without them, the Entra `aadObjectId`
+when available, or the Teams user ID otherwise. The model also receives the
+sender's display name, Teams user ID (the `aadObjectId`, never the principal),
+and conversation ID, so it knows who is speaking.
 
 `/new` starts a fresh session for that chat with a suffixed key; the previous
 one is kept. An entity without a local session store answers "Starting a new
@@ -185,6 +189,62 @@ These always send at the end:
 A streamed reply longer than one message, or still streaming near Teams'
 ten-minute stream limit, continues in a new message marked _(continued)_.
 
+## Sender Authorization
+
+By default (`authorize_senders=True`) each personal-chat message runs as its
+sender's own user in the AgentOS user directory, under the AgentOS authorization
+in effect when the message arrives. Before anything else, the interface asks Teams
+for the sender's account in that chat (`GET /v3/conversations/{id}/members/{id}`)
+and binds it to the message: the account id and object id must match the activity,
+and the account's tenant decides whether the sender is a member or an outsider. A
+sender Teams cannot vouch for is not run. Group chats and channels still get the
+"personal chats only" reply, with no check.
+
+- **Identity.** A sender runs as `<tenant-id>:<object-id>`. With
+  `resolve_user_identity=True`, a member of your tenant runs as their user principal
+  name (UPN) instead, so a sign-in on the web whose token carries the same UPN in its
+  user id claim (`sub` by default) is the same user. Guests and users of other
+  tenants keep `<tenant-id>:<object-id>`. The model is told the Teams ids, never the
+  principal.
+- **`users=`** maps `"<tenant-id>:<object-id>"` to a principal you choose. A mapped
+  sender is not created in the directory and runs with the roles that principal holds.
+- **`default_role=`** is the role of an unmapped sender who holds none.
+- **Members and outsiders.** A member has the Teams role `user` in the configured
+  tenant. Anyone else (a guest, another tenant's user) is created disabled on their
+  first message and runs only once an admin enables them. Messages from bots are
+  never run.
+- Roles and the disabled switch are read on every message, so a revoked role stops
+  the next message. The Teams account is cached for 10 minutes per chat (4,096
+  entries per interface, in memory).
+
+What an unmapped sender meets depends on what the AgentOS has configured:
+
+| AgentOS | Members | Outsiders |
+|---|---|---|
+| `user_directory` and `authorization` | created on first message; disabled switch and roles checked | need an enabled user |
+| `user_directory` only | created on first message; disabled switch checked | need an enabled user |
+| `authorization` only | roles checked; no user is stored | refused |
+| neither | run | refused |
+
+If the user directory cannot be reached, an outsider is refused, and a member is
+refused only when the directory fails closed (`UserDirectory(fail_closed=True)`, its
+default).
+
+**Refusals** come before any typing indicator and never name an account, role or
+error: the bot replies with the reason, such as "Your account on this AgentOS is
+disabled. Ask your admin to enable it."
+
+**Without credentials** (the bypass mode under [Webhook Security](#webhook-security))
+Teams cannot be asked who a sender is: the check is skipped with one warning at
+startup. With credentials it always runs. `users=` and `default_role=` need the
+check; with `authorize_senders=False` they raise `ValueError`.
+
+Remote entities are checked here as well; the remote AgentOS then authorizes the
+run with its own credentials. The interface logs no principal, UPN, account id or
+message text. The AgentOS authorization decision log (`decision_log=True`, at INFO)
+prints the principal of a decision made from that principal's stored roles; turn
+it off where that is not acceptable.
+
 ## Proactive Alerts
 
 A prior personal-chat message and an entity with a local session store are
@@ -193,6 +253,7 @@ Code with a reference to the `MSTeams` instance can then send an alert without
 an inbound message:
 
 ```python
+# user_id is the run's user_id: "<tenant-id>:<object-id>" by default (see below)
 # Inside a coroutine (scheduled job, background task, another handler)
 await teams.asend_alert(
     user_id="00000000-0000-0000-0000-000000000000", text="Analysis complete."
@@ -215,7 +276,9 @@ loop; await `asend_alert` there instead.
 
 ### Finding a Recipient's `user_id`
 
-`proactive_alert.py` reads the target from `ALERT_USER_ID`:
+`proactive_alert.py` reads the target from `ALERT_USER_ID`. With app credentials
+it is the sender's principal (`<tenant-id>:<object-id>` by default, see [Sender
+Authorization](#sender-authorization)):
 
 1. Start `proactive_alert.py` and send the bot one personal-chat message.
 2. Read the sender's `user_id` from the example's database:
@@ -249,9 +312,17 @@ files are skipped. The model provider may impose a lower upload limit.
 Only HTTPS attachment URLs are downloaded, and the bot token is sent only to the
 activity's own service URL. There is no private-network filtering.
 
-Approvals for paused runs and media in replies are not supported. A paused run
-gets an approval-unavailable notice, and a failed or cancelled run gets a
-generic error notice.
+Images the run produced are sent with the reply: PNG, JPEG and single-frame GIF
+up to 1 MB and 1024 px a side inline, `https` image URLs as links, at most ten
+per message. Other images are left out and the reply ends with "[Some images
+could not be shown]". An image file path is read only for a local Agent; Teams
+and Workflows should return image bytes or an `https` URL. After a streamed
+reply, the images follow in one message. Audio, video and files the run produced
+are not sent.
+
+Approvals for paused runs are not supported. A paused run gets an
+approval-unavailable notice, and a failed or cancelled run gets a generic error
+notice.
 
 ## Webhook Security
 
