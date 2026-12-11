@@ -1,3 +1,4 @@
+import threading
 import time
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
@@ -54,6 +55,7 @@ from agno.session import AgentSession, Session, TeamSession, WorkflowSession
 from agno.utils.log import log_debug, log_error, log_info, log_warning
 
 if TYPE_CHECKING:
+    from agno.run.status_persist import RunPersistOutcome
     from agno.tracing.schemas import Span, Trace
 
 
@@ -75,6 +77,8 @@ class InMemoryDb(BaseDb):
         # dict. The cached objects are shared by every read and immutable by
         # contract; the stored dicts remain the canonical state.
         self._run_object_cache: Dict[str, Dict[str, Tuple[Dict[str, Any], Any]]] = {}
+        # Serializes the writes of a stored run, as the row lock of a runs table does
+        self._run_write_lock = threading.Lock()
         self._memories: List[Dict[str, Any]] = []
         self._component_metrics: List[Dict[str, Any]] = []
         # None until a calculation started
@@ -622,30 +626,87 @@ class InMemoryDb(BaseDb):
                 log_debug(f"upsert_run: session {session_id} not found; skipping")
                 return
 
-            # The stored row holds "runs": None until the first run lands
-            runs = session.get("runs") or []
-            session["runs"] = runs
-            for i, existing in enumerate(runs):
-                existing_id = (
-                    existing.get("run_id") if isinstance(existing, dict) else getattr(existing, "run_id", None)
-                )
-                if existing_id == run_id:
-                    # Preserve original run_index on update (matches SQL adapters)
-                    if isinstance(existing, dict) and "run_index" in existing:
-                        run_dict["run_index"] = existing["run_index"]
-                    # The stored created_at, which a resumed run keeps
-                    if isinstance(existing, dict) and existing.get("created_at") is not None:
-                        run_dict["created_at"] = existing["created_at"]
-                    runs[i] = run_dict
-                    break
-            else:
-                if run_index is not None and "run_index" not in run_dict:
-                    run_dict["run_index"] = run_index
-                runs.append(run_dict)
-            session["updated_at"] = int(time.time())
+            with self._run_write_lock:
+                # The stored row holds "runs": None until the first run lands
+                runs = session.get("runs") or []
+                session["runs"] = runs
+                for i, existing in enumerate(runs):
+                    existing_id = (
+                        existing.get("run_id") if isinstance(existing, dict) else getattr(existing, "run_id", None)
+                    )
+                    if existing_id == run_id:
+                        # Preserve original run_index on update (matches SQL adapters)
+                        if isinstance(existing, dict) and "run_index" in existing:
+                            run_dict["run_index"] = existing["run_index"]
+                        # The stored created_at, which a resumed run keeps
+                        if isinstance(existing, dict) and existing.get("created_at") is not None:
+                            run_dict["created_at"] = existing["created_at"]
+                        runs[i] = run_dict
+                        break
+                else:
+                    if run_index is not None and "run_index" not in run_dict:
+                        run_dict["run_index"] = run_index
+                    runs.append(run_dict)
+                session["updated_at"] = int(time.time())
             self._reopen_metrics_days([run_dict.get("created_at")])
         except Exception as e:
             log_error(f"Error upserting run: {str(e)}")
+            raise e
+
+    def update_run_in_session(
+        self,
+        session_id: str,
+        run_id: str,
+        fields: Dict[str, Any],
+        expected_attempt: Optional[int] = None,
+        user_id: Optional[str] = None,
+        content_if_absent: Optional[str] = None,
+        session_data: Optional[Dict[str, Any]] = None,
+    ) -> "RunPersistOutcome":
+        """Patch fields of one stored run, under the attempt fence and terminal guard of the Postgres adapters."""
+        from agno.db.utils import canonical_run_status
+        from agno.run.status_persist import RunPersistOutcome
+
+        if fields.get("status") is not None:
+            fields = {**fields, "status": canonical_run_status(fields["status"])}
+        try:
+            with self._run_write_lock:
+                session = self._sessions.get(session_id)
+                runs = (session.get("runs") or []) if session is not None else []
+                index = next(
+                    (i for i, item in enumerate(runs) if isinstance(item, dict) and item.get("run_id") == run_id), None
+                )
+                if session is None or index is None:
+                    return RunPersistOutcome.MISSING
+                stored = runs[index]
+                owner = stored.get("user_id") or session.get("user_id")
+                if owner is not None and owner != user_id:
+                    return RunPersistOutcome.MISSING
+                stored_attempt = stored.get("queue_attempt")
+                if expected_attempt is not None and stored_attempt is not None and stored_attempt > expected_attempt:
+                    return RunPersistOutcome.STALE_ATTEMPT
+                stored_status = str(stored.get("status") or "").lower()
+                incoming_status = str(fields.get("status") or "").lower()
+                if stored_status in ("completed", "cancelled") and incoming_status and incoming_status != stored_status:
+                    return RunPersistOutcome.TERMINAL_REFUSED
+                if session_data is not None:
+                    session_owner = session.get("user_id")
+                    if session_owner is not None and session_owner != user_id:
+                        raise RuntimeError("Cannot persist run metadata without its owned session")
+                # A new dict, never an edit in place: the run-object cache is keyed on the stored dict
+                run = {**stored, **deepcopy(fields)}
+                if content_if_absent is not None and not run.get("content"):
+                    run["content"] = content_if_absent
+                if expected_attempt is not None:
+                    run["queue_attempt"] = expected_attempt
+                runs[index] = run
+                if session_data is not None:
+                    session["session_data"] = deepcopy(session_data)
+                    session["updated_at"] = int(time.time())
+            self._reopen_metrics_days([run.get("created_at")])
+            return RunPersistOutcome.UPDATED
+        except Exception as e:
+            log_warning(f"Error updating run {run_id} in its session: {str(e)}")
             raise e
 
     def delete_run(self, run_id: str) -> bool:

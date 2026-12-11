@@ -29,6 +29,7 @@ from pydantic import BaseModel, Field
 
 from agno.company.attention import decision_kind as _kind
 from agno.db.schemas.scheduler import PROACTIVE_SCHEDULE_ID
+from agno.db.schemas.tasks import task_finding_id
 from agno.os.manager.config import Proactive
 from agno.utils.log import log_warning
 
@@ -427,9 +428,9 @@ def _decision(kind: str, row: Dict[str, Any], goal: Dict[str, Any]) -> Dict[str,
         links = [str(item.get("link")) for item in row.get("evidence") or [] if item.get("link")]
         if row.get("routine_id") or links:
             decision["source"] = {"routine_id": row.get("routine_id"), "links": links[:3]}
-        if not project and (row.get("metadata") or {}).get("finding_id"):
+        if not project and task_finding_id(row):
             # The proposal is raised with the reason and the evidence of the Finding it came with.
-            decision["finding_id"] = row["metadata"]["finding_id"]
+            decision["finding_id"] = task_finding_id(row)
     else:
         # A review, a retry and an answer are about one attempt of the Task.
         decision["version"] = {"attempt": _attempt(row)}
@@ -538,11 +539,13 @@ async def _afindings(db: Any) -> List[Dict[str, Any]]:
     from agno.company.execution import _call
 
     try:
-        rows = await _call(db, "get_attention_candidates", projects=False, tasks=False, findings=True)
+        pending = await _call(db, "get_attention_findings")
     except NotImplementedError:
         # A database that stores no Findings has none to raise.
         return []
-    return [row for row in rows if "acknowledged_at" in row and not row.get("task_id")][:_LISTED]
+    alone = sorted((row for row in pending if not row.get("task_id")), key=lambda row: (row["created_at"], row["id"]))
+    rows = [await _call(db, "get_finding", row["id"]) for row in alone[:_LISTED]]
+    return [row for row in rows if row is not None and row.get("acknowledged_at") is None]
 
 
 async def _aproject_stops(db: Any, task: Dict[str, Any], kind: str) -> Optional[str]:

@@ -9610,7 +9610,7 @@ class PostgresDb(BaseDb):
             log_error(f"Job queue store: requeue failed for job {job_id}: {e}")
             return False
 
-    def continue_job(self, job_id: str, continue_payload: Dict[str, Any]) -> Dict[str, Any]:
+    def continue_job(self, job_id: str, continue_payload: Dict[str, Any], from_failed: bool = False) -> Dict[str, Any]:
         """Continuation CAS: flip the EXISTING paused ticket back to queued,
         mirroring requeue_job's transition (row-locked read + conditional
         update in one transaction). No new rows, ever - id == run_id is
@@ -9618,6 +9618,10 @@ class PostgresDb(BaseDb):
         is REPLACED WHOLESALE with this continue's inputs (never accumulated
         across pause cycles). Budget grant: max_attempts = attempt + 1 -
         exactly one more execution, regardless of the configured retry budget.
+
+        With from_failed, a failed ticket is flipped the same way: the continue
+        of a run whose worker was lost. Like a requeue, it rejoins its session
+        behind every live turn.
 
         Returns {"outcome": "queued" | "attach" | "conflict", "job": row}:
         queued = CAS won; attach = ticket already queued/running (double-click
@@ -9631,18 +9635,28 @@ class PostgresDb(BaseDb):
         table = self._get_table(table_type="jobs")
         if table is None:
             raise RuntimeError("Job queue table not found")
+        from agno.job_queue.session import is_serialized, with_session_seq
+
         now = _db_epoch()
         with self.Session() as sess, sess.begin():
+            if from_failed:
+                # Same isolation as requeue_job, which sequences a ticket the same way.
+                sess.connection(execution_options={"isolation_level": "READ COMMITTED"})
             row = sess.execute(select(table).where(table.c.id == job_id).with_for_update()).fetchone()
             if row is None:
                 return {"outcome": "conflict", "job": None}
             job = dict(row._mapping)
-            if job["status"] in ("completed", "failed", "cancelled"):
+            flips_failed = from_failed and job["status"] == "failed"
+            if job["status"] in ("completed", "failed", "cancelled") and not flips_failed:
                 return {"outcome": "conflict", "job": job}
             if job["status"] in ("queued", "running"):
                 return {"outcome": "attach", "job": job}
             payload = dict(job.get("payload") or {})
-            payload["continue"] = dict(continue_payload)
+            if flips_failed and is_serialized(job):
+                payload = dict(with_session_seq(job, self._q_next_session_seq(sess, table, job))["payload"])
+            payload["continue"] = (
+                {**continue_payload, "leg_attempt": job["attempt"] + 1} if flips_failed else dict(continue_payload)
+            )
             values: Dict[str, Any] = {
                 "status": "queued",
                 "payload": payload,
@@ -10472,9 +10486,15 @@ class PostgresDb(BaseDb):
     def create_finding(
         self, finding: Dict[str, Any], sources: List[Dict[str, Any]], task: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
-        from agno.db.sql.findings import create_finding
+        from agno.db.sql.findings import create_finding, prepare_evidence_index
 
         findings = self._get_table_on_first_use("findings", self.findings_table_name)
+        if findings is None:
+            raise RuntimeError("Could not initialize Findings")
+        if not findings.info.get("evidence_index_ready"):
+            with self.db_engine.begin() as conn:
+                prepare_evidence_index(conn, findings)
+            findings.info["evidence_index_ready"] = True
         goals = self._get_table(table_type="goals", create_table_if_not_found=True)
         sources_table = self._get_table(table_type="sources")
         tasks = self._get_table(table_type="tasks", create_table_if_not_found=True) if task is not None else None
@@ -10864,19 +10884,40 @@ class PostgresDb(BaseDb):
             result = sess.execute(stmt).fetchone()
             return dict(result._mapping) if result else None
 
+    def get_attention_findings(
+        self,
+        *,
+        goal_id: Optional[str] = None,
+        finding_ids: Optional[List[str]] = None,
+        task_ids: Optional[List[str]] = None,
+        include_evidence: bool = False,
+        counts_only: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """Return pending Finding identities, or details for the requested Attention page."""
+        from agno.db.sql.findings import attention_findings
+
+        findings = self._get_table(table_type="findings")
+        if findings is None:
+            return []
+        goals = self._get_table(table_type="goals")
+        if goals is None:
+            return []
+        with self.Session() as sess:
+            return attention_findings(
+                sess, goals, findings, goal_id, finding_ids, task_ids, include_evidence, counts_only
+            )
+
     def get_attention_candidates(
-        self, *, projects: bool, tasks: bool, goal_id: Optional[str] = None, findings: bool = False
+        self, *, projects: bool, tasks: bool, goal_id: Optional[str] = None
     ) -> List[Dict[str, Any]]:
         """Read pending Company records and their parent status without initializing Company tables."""
         from agno.db.sql.company import attention_candidates
-
-        finding_table = self._get_table(table_type="findings") if findings else None
 
         project_table = self._get_table(table_type="projects")
         task_table = self._get_table(table_type="tasks") if tasks else None
         goals = self._get_table(table_type="goals")
         with self.Session() as sess:
-            return attention_candidates(sess, project_table, task_table, goals, projects, goal_id, finding_table)
+            return attention_candidates(sess, project_table, task_table, goals, projects, goal_id)
 
     def get_projects(
         self,

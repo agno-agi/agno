@@ -2185,8 +2185,20 @@ class BaseDb(ABC):
         """Read a Project. None user_id is unscoped; a string filters by owner."""
         raise NotImplementedError("Company projects not supported by the configured database")
 
+    def get_attention_findings(
+        self,
+        *,
+        goal_id: Optional[str] = None,
+        finding_ids: Optional[List[str]] = None,
+        task_ids: Optional[List[str]] = None,
+        include_evidence: bool = False,
+        counts_only: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """Return pending Finding identities, or details for the requested Attention page."""
+        return []
+
     def get_attention_candidates(
-        self, *, projects: bool, tasks: bool, goal_id: Optional[str] = None, findings: bool = False
+        self, *, projects: bool, tasks: bool, goal_id: Optional[str] = None
     ) -> List[Dict[str, Any]]:
         """Read pending Company records and their parent status without initializing Company tables."""
         raise NotImplementedError("Company Attention is not supported by the configured database")
@@ -4495,8 +4507,20 @@ class AsyncBaseDb(ABC):
         """Read a Project. None user_id is unscoped; a string filters by owner."""
         raise NotImplementedError("Company projects not supported by the configured database")
 
+    async def get_attention_findings(
+        self,
+        *,
+        goal_id: Optional[str] = None,
+        finding_ids: Optional[List[str]] = None,
+        task_ids: Optional[List[str]] = None,
+        include_evidence: bool = False,
+        counts_only: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """Return pending Finding identities, or details for the requested Attention page."""
+        return []
+
     async def get_attention_candidates(
-        self, *, projects: bool, tasks: bool, goal_id: Optional[str] = None, findings: bool = False
+        self, *, projects: bool, tasks: bool, goal_id: Optional[str] = None
     ) -> List[Dict[str, Any]]:
         """Read pending Company records and their parent status without initializing Company tables."""
         raise NotImplementedError("Company Attention is not supported by the configured database")

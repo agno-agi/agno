@@ -748,7 +748,6 @@ class CompanyManager:
                 raise LookupError("Finding not found")
             if finding["goal_id"] != goal_id:
                 raise ValueError("A Task from a Finding belongs to the Finding's Goal")
-            # Stored before the acceptance below, which only a person gives a Task that came from a Finding.
             task["metadata"] = {"finding_id": finding_id}
         if status != "backlog":
             from agno.db.schemas.tasks import task_transition_fields
@@ -2041,7 +2040,6 @@ class AsyncCompanyManager:
                 raise LookupError("Finding not found")
             if finding["goal_id"] != goal_id:
                 raise ValueError("A Task from a Finding belongs to the Finding's Goal")
-            # Stored before the acceptance below, which only a person gives a Task that came from a Finding.
             task["metadata"] = {"finding_id": finding_id}
         if status != "backlog":
             from agno.db.schemas.tasks import task_transition_fields

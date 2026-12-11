@@ -329,7 +329,7 @@ async def test_slack_acknowledgement_task_link_and_settled_proposals_parity(syst
         return await _call(db, "create_finding", record, [], proposal)
 
     async def pending():
-        rows = await _call(db, "get_attention_candidates", projects=False, tasks=False, findings=True)
+        rows = await _call(db, "get_attention_findings")
         return sorted(row["id"] for row in rows)
 
     # Raised in Slack: acknowledged with no person, through Slack, with the channel and the message. Once.
@@ -357,3 +357,38 @@ async def test_slack_acknowledgement_task_link_and_settled_proposals_parity(syst
     saved = await _call(db, "get_finding", "rejected")
     assert (saved["acknowledged_by"], saved["acknowledgement_interface"]) == ("sam", "api")
     assert saved["acknowledged_at"] == rejected["updated_at"] and saved["acknowledgement_location"] is None
+
+
+@pytest.mark.asyncio
+async def test_existing_evidence_is_indexed_and_later_writes_remain_visible(system):  # noqa: F811
+    client, db, _, _, _ = system
+    finding, _ = await proposal_records(client)
+    first = {
+        **finding,
+        "task_id": None,
+        "id": "older",
+        "dedupe_key": "older",
+        "evidence": [{"link": "alpha"}, {"link": "beta"}, {"link": "beta"}],
+    }
+    second = {**first, "id": "peer", "dedupe_key": "peer", "evidence": [{"link": "gamma"}]}
+
+    async def insert_from_earlier_version(row):
+        if isinstance(db, AsyncBaseDb):
+            table = await db._get_table(table_type="findings", create_table_if_not_found=True)
+            async with db.db_engine.begin() as conn:
+                await conn.execute(table.insert().values(**row))
+        else:
+            table = db._get_table(table_type="findings", create_table_if_not_found=True)
+            with db.db_engine.begin() as conn:
+                conn.execute(table.insert().values(**row))
+
+    await insert_from_earlier_version(first)
+
+    async def report(key, *links):
+        row = {**first, "dedupe_key": key, "id": key, "evidence": [{"link": link} for link in links]}
+        return (await _call(db, "create_finding", row, []))["id"]
+
+    assert await report("subset", "beta") == "older"
+    await insert_from_earlier_version(second)
+    assert await report("peer-report", "gamma") == "peer"
+    assert await report("combined", "beta", "gamma") == "combined"

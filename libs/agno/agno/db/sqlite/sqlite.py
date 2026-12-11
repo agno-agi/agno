@@ -9375,9 +9375,15 @@ class SqliteDb(BaseDb):
     def create_finding(
         self, finding: Dict[str, Any], sources: List[Dict[str, Any]], task: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
-        from agno.db.sql.findings import create_finding
+        from agno.db.sql.findings import create_finding, prepare_evidence_index
 
         findings = self._get_table_on_first_use("findings", self.findings_table_name)
+        if findings is None:
+            raise RuntimeError("Could not initialize Findings")
+        if not findings.info.get("evidence_index_ready"):
+            with self.db_engine.begin() as conn:
+                prepare_evidence_index(conn, findings)
+            findings.info["evidence_index_ready"] = True
         goals = self._get_table(table_type="goals", create_table_if_not_found=True)
         sources_table = self._get_table(table_type="sources")
         tasks = self._get_table(table_type="tasks", create_table_if_not_found=True) if task is not None else None
@@ -9767,19 +9773,40 @@ class SqliteDb(BaseDb):
             result = sess.execute(stmt).fetchone()
             return dict(result._mapping) if result else None
 
+    def get_attention_findings(
+        self,
+        *,
+        goal_id: Optional[str] = None,
+        finding_ids: Optional[List[str]] = None,
+        task_ids: Optional[List[str]] = None,
+        include_evidence: bool = False,
+        counts_only: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """Return pending Finding identities, or details for the requested Attention page."""
+        from agno.db.sql.findings import attention_findings
+
+        findings = self._get_table(table_type="findings")
+        if findings is None:
+            return []
+        goals = self._get_table(table_type="goals")
+        if goals is None:
+            return []
+        with self.Session() as sess:
+            return attention_findings(
+                sess, goals, findings, goal_id, finding_ids, task_ids, include_evidence, counts_only
+            )
+
     def get_attention_candidates(
-        self, *, projects: bool, tasks: bool, goal_id: Optional[str] = None, findings: bool = False
+        self, *, projects: bool, tasks: bool, goal_id: Optional[str] = None
     ) -> List[Dict[str, Any]]:
         """Read pending Company records and their parent status without initializing Company tables."""
         from agno.db.sql.company import attention_candidates
-
-        finding_table = self._get_table(table_type="findings") if findings else None
 
         project_table = self._get_table(table_type="projects")
         task_table = self._get_table(table_type="tasks") if tasks else None
         goals = self._get_table(table_type="goals")
         with self.Session() as sess:
-            return attention_candidates(sess, project_table, task_table, goals, projects, goal_id, finding_table)
+            return attention_candidates(sess, project_table, task_table, goals, projects, goal_id)
 
     def get_projects(
         self,

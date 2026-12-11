@@ -236,3 +236,35 @@ def test_reassigned_task_review_belongs_to_team(client_db):
         assert {row["record_id"] for row in rows["data"]} == expected
         counts = client.get(ROOT + "/counts", headers=writer, params=params).json()
         assert rows["meta"]["total_count"] == counts["by_kind"]["in_review"] == len(expected)
+
+
+def test_legacy_adapter_and_filtered_task_counts(tmp_path):
+    class LegacyDb(SqliteDb):
+        def get_attention_candidates(self, *, projects, tasks, goal_id=None):
+            return super().get_attention_candidates(projects=projects, tasks=tasks, goal_id=goal_id)
+
+    db = LegacyDb(db_file=str(tmp_path / "legacy.db"))
+    seed(db)
+    with TestClient(AgentOS(db=db, company=CompanyConfig(), telemetry=False).get_app()) as client:
+        assert client.get(ROOT + "/items").status_code == 200
+
+        def unexpected_read(*args, **kwargs):
+            pytest.fail("Counting Task proposals must not read Findings")
+
+        db.get_attention_findings = unexpected_read
+        assert client.get(ROOT + "/counts", params={"kind": "proposed"}).json()["total_count"] == 1
+    db.close()
+
+
+def test_existing_task_metadata_is_preserved(client_db):
+    client, db = client_db
+    task = db.get_task("routine")
+    db.create_task({**task, "id": "legacy-task", "metadata": {"finding_id": 42}})
+    reader = headers("alice", "tasks:read")
+    single = client.get("/company/tasks/legacy-task", headers=reader)
+    listing = client.get("/company/tasks", headers=reader)
+    assert single.status_code == listing.status_code == 200
+    listed = next(row for row in listing.json()["data"] if row["id"] == "legacy-task")
+    for row in (single.json(), listed):
+        assert row["metadata"] == {"finding_id": 42}
+        assert row["finding_id"] is None

@@ -1976,8 +1976,8 @@ def webhooks(system):
 
 def in_attention(system):
     """The IDs of the Findings that wait in Attention."""
-    rows = system.db.get_attention_candidates(projects=False, tasks=False, findings=True)
-    return [row["id"] for row in rows]
+    rows = system.db.get_attention_findings()
+    return [row["id"] for row in sorted(rows, key=lambda row: (row["created_at"], row["id"]))]
 
 
 def reply(system, ts, user="alex"):

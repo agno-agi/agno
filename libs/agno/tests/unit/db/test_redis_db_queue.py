@@ -326,6 +326,23 @@ class TestContinueJob:
         # Back in the queued zset: claimable again
         assert db.claim_job("w2")["id"] == "r1"
 
+    def test_failed_ticket_continues_only_when_asked(self, db):
+        db.enqueue_job(make_job("r1"))
+        claimed = db.claim_job("w1")
+        assert db.complete_job("r1", "w1", claimed["attempt"], "failed", "worker lost")
+
+        assert db.continue_job("r1", {"input": "go on"})["outcome"] == "conflict"
+        result = db.continue_job("r1", {"input": "go on"}, from_failed=True)
+
+        assert result["outcome"] == "queued"
+        assert result["job"]["max_attempts"] == claimed["attempt"] + 1
+        assert db.continue_job("r1", {"input": "again"}, from_failed=True)["outcome"] == "attach"
+        leg = db.claim_job("w2")
+        assert leg["id"] == "r1"
+        assert leg["payload"]["continue"] == {"input": "go on", "leg_attempt": 2}
+        assert db.complete_job("r1", "w2", leg["attempt"], "cancelled")
+        assert db.continue_job("r1", {}, from_failed=True)["outcome"] == "conflict"
+
     def test_continue_payload_replaced_not_accumulated(self, db):
         _pause_job(db)
         db.continue_job("r1", {"step_requirements": [{"step_name": "a"}]})

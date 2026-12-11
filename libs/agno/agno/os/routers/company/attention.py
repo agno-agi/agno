@@ -124,23 +124,28 @@ async def _can_answer(request: Request, registry: Any, row: Dict[str, Any], atte
     return True
 
 
+class _AttentionQuery(BaseModel):
+    view: Literal["all", "me", "shared", "team"] = "team"
+    creator_type: Optional[CreatorType] = None
+    creator_id: Optional[str] = None
+    goal_id: Optional[str] = None
+    kind: Optional[DecisionKind] = None
+
+
 def get_attention_router(agent_os: Any) -> APIRouter:
     router = APIRouter(dependencies=[Depends(get_authentication_dependency(agent_os.settings))])
 
-    async def decisions(
-        request: Request,
-        view: Literal["all", "me", "shared", "team"] = Query(
-            "team", description="All readable decisions, your own decisions, shared decisions, or the legacy Team view."
-        ),
-        creator_type: Optional[CreatorType] = None,
-        creator_id: Optional[str] = None,
-        goal_id: Optional[str] = None,
-        kind: Optional[DecisionKind] = None,
-    ):
+    async def decisions(request: Request, filters: _AttentionQuery, *, counts_only: bool = False):
+        view, creator_type, creator_id = filters.view, filters.creator_type, filters.creator_id
+        kind, goal_id = filters.kind, filters.goal_id
         authority = request_authorization(request)
         tasks = await _aallowed(authority, "tasks", "read")
         projects = await _aallowed(authority, "projects", "read")
-        findings = await _aallowed(authority, "findings", "read") and await _aallowed(authority, "goals", "read")
+        findings = (
+            hasattr(agent_os._company_db, "get_attention_findings")
+            and await _aallowed(authority, "findings", "read")
+            and await _aallowed(authority, "goals", "read")
+        )
         if not (tasks or projects or findings):
             raise HTTPException(403, "Attention requires access to Tasks, Projects or Findings")
         # A deployment security key authenticates a request but carries no personal identity.
@@ -154,14 +159,24 @@ def get_attention_router(agent_os: Any) -> APIRouter:
         if agent_os._company_db is None:
             raise HTTPException(503, "Company requires a database")
         try:
-            rows = await _call(
-                agent_os._company_db,
-                "get_attention_candidates",
-                projects=projects,
-                tasks=tasks,
-                goal_id=goal_id,
-                findings=findings,
-            )
+            # A Finding linked to a visible proposal is represented by that Task in Attention.
+            read_tasks = tasks and kind != "project_proposed"
+            read_projects = projects and kind in (None, "project_proposed")
+            rows = []
+            if read_tasks or read_projects:
+                rows = await _call(
+                    agent_os._company_db,
+                    "get_attention_candidates",
+                    projects=read_projects,
+                    tasks=read_tasks,
+                    goal_id=goal_id,
+                )
+            if findings and view != "me" and kind in (None, "finding") and creator_type in (None, "routine"):
+                rows.extend(
+                    await _call(
+                        agent_os._company_db, "get_attention_findings", goal_id=goal_id, counts_only=counts_only
+                    )
+                )
         except NotImplementedError as exc:
             raise HTTPException(503, str(exc)) from exc
         found = []
@@ -193,24 +208,33 @@ def get_attention_router(agent_os: Any) -> APIRouter:
             ):
                 continue
             found.append((decision, row, attempt, task_waiting_since(row), creator, recipient))
-        represented = {
-            row["finding_id"] for decision, row, *_ in found if decision == "proposed" and row.get("finding_id")
-        }
-        return [
+        proposals = {(row.get("goal_id"), row["id"]) for decision, row, *_ in found if decision == "proposed"}
+        visible = [
             entry
             for entry in found
-            if (kind is None or entry[0] == kind) and not (entry[0] == "finding" and entry[1]["id"] in represented)
+            if (kind is None or entry[0] == kind)
+            and not (entry[0] == "finding" and (entry[1]["goal_id"], entry[1]["task_id"]) in proposals)
         ]
+        return visible, findings
 
     @router.get("/attention/counts", response_model=AttentionCounts)
-    async def counts(found=Depends(decisions)) -> AttentionCounts:
-        totals = Counter(entry[0] for entry in found)
-        return AttentionCounts(total_count=len(found), by_kind={kind: totals[kind] for kind in get_args(DecisionKind)})
+    async def counts(request: Request, filters: _AttentionQuery = Depends()) -> AttentionCounts:
+        found, _ = await decisions(request, filters, counts_only=True)
+        totals: Counter = Counter()
+        for kind, row, *_ in found:
+            totals[kind] += row.get("finding_count", 1)
+        return AttentionCounts(
+            total_count=sum(totals.values()), by_kind={kind: totals[kind] for kind in get_args(DecisionKind)}
+        )
 
     @router.get("/attention/items", response_model=PaginatedResponse[AttentionItem])
     async def items(
-        request: Request, page: int = Query(1, ge=1), limit: int = Query(20, ge=1, le=1000), found=Depends(decisions)
+        request: Request,
+        page: int = Query(1, ge=1),
+        limit: int = Query(20, ge=1, le=1000),
+        filters: _AttentionQuery = Depends(),
     ) -> PaginatedResponse[AttentionItem]:
+        found, can_read_findings = await decisions(request, filters)
         found.sort(key=lambda entry: (entry[3], entry[0] == "project_proposed", entry[1]["id"]))
         data = []
         authority = request_authorization(request)
@@ -222,6 +246,24 @@ def get_attention_router(agent_os: Any) -> APIRouter:
             and not is_reserved_principal(getattr(request.state, "user_id", None))
         )
         can_read_sources = await _aallowed(authority, "sources", "read")
+        page_rows = found[(page - 1) * limit : page * limit]
+        finding_ids = [row["id"] for kind, row, *_ in page_rows if kind == "finding"]
+        task_ids = [
+            row["id"]
+            for kind, row, *_ in page_rows
+            if kind not in {"finding", "project_proposed"} and row.get("origin") == "routine"
+        ]
+        details = []
+        if can_read_findings and (finding_ids or task_ids):
+            details = await _call(
+                agent_os._company_db,
+                "get_attention_findings",
+                finding_ids=finding_ids,
+                task_ids=task_ids,
+                include_evidence=can_read_sources,
+            )
+        by_id = {r["id"]: r for r in details}
+        by_task = {(r["goal_id"], r["task_id"]): r for r in details if r.get("task_id")}
         # Each Source is read once for the page, however many Tasks were proposed from it.
         known: Dict[str, Dict[str, Any]] = {}
 
@@ -266,7 +308,19 @@ def get_attention_router(agent_os: Any) -> APIRouter:
                 links.append(source)
             return links
 
-        for kind, row, attempt, since, creator, recipient in found[(page - 1) * limit : page * limit]:
+        for kind, row, attempt, since, creator, recipient in page_rows:
+            if kind == "finding":
+                detail = by_id.get(row["id"])
+                if detail is None:
+                    continue
+                row = {**row, **detail}
+            elif linked := by_task.get((row.get("goal_id"), row["id"])):
+                row = {
+                    **row,
+                    "finding_id": linked["id"],
+                    "finding_reason": linked["why_it_matters"],
+                    "finding_evidence": linked.get("evidence", []),
+                }
             project = kind == "project_proposed"
             result = row.get("result") or {}
             actions = [AttentionAction(name="open", label="Open Project" if project else "Open Task")]
@@ -282,7 +336,7 @@ def get_attention_router(agent_os: Any) -> APIRouter:
                 row.get("outcome") if project else row.get("brief") if kind == "proposed" else result.get("content")
             )
             if kind == "finding":
-                citations = finding_sources(row["id"], row["evidence"])
+                citations = finding_sources(row["id"], row.get("evidence", []))
                 reason = row["why_it_matters"]
             elif kind == "proposed" and row.get("finding_id"):
                 citations = await sources(row)
