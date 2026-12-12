@@ -15,6 +15,7 @@ import math
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -101,6 +102,60 @@ def _process_start(pid: int) -> str | None:
         return None
 
 
+_CGROUP = Path("/sys/fs/cgroup")
+
+
+def _memory_events() -> Optional[Dict[str, int]]:
+    """This sandbox's own out-of-memory counters, from its cgroup v2 ``memory.events``.
+
+    ``oom_kill`` counts the processes the kernel killed in the sandbox for memory, whichever
+    memory ran out: the sandbox's own limit or the host's. ``oom`` counts the times the
+    sandbox's own limit left an allocation nothing to use. None where they cannot be read.
+    """
+    try:
+        events = {}
+        for line in (_CGROUP / "memory.events").read_text().splitlines():
+            key, _, value = line.partition(" ")
+            events[key] = value
+        return {"oom_kill": int(events["oom_kill"]), "oom": int(events["oom"])}
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def _memory_note(before: Optional[Dict[str, int]]) -> str:
+    """One or two sentences saying the kernel killed processes for memory since ``before``, else nothing.
+
+    A process the kernel kills only reports "exit code -9" or disappears, which does not say
+    that memory was the cause. The sandbox's limit is named only when the sandbox itself
+    reached it: the kernel also kills a sandbox's processes when the host runs out of memory,
+    and raising the sandbox's limit makes that worse.
+    """
+    after = _memory_events()
+    if before is None or after is None or after["oom_kill"] <= before["oom_kill"]:
+        return ""
+    count = after["oom_kill"] - before["oom_kill"]
+    killed = f"the kernel killed {count} process{'es' if count != 1 else ''}"
+    if after["oom"] <= before["oom"]:
+        return (
+            f"During this turn {killed} in the sandbox (out of memory). The sandbox had not reached "
+            "its own memory limit, so memory ran out outside it, on the host that runs it."
+        )
+    try:
+        limit = f"its {int((_CGROUP / 'memory.max').read_text()) // (1024 * 1024)} MB memory limit"
+    except (OSError, ValueError):
+        limit = "its memory limit"
+    return (
+        f"The sandbox reached {limit} during this turn and {killed} (out of memory). Files on the "
+        "sandbox's in-memory filesystems count toward that limit."
+    )
+
+
+def _with_memory_note(error: str, before: Optional[Dict[str, int]]) -> str:
+    """A failed turn's error, followed by the memory note when there is one."""
+    note = _memory_note(before)
+    return f"{error.rstrip('. ')}. {note}" if note else error
+
+
 def _start(root: Path, request: Dict[str, Any]) -> Dict[str, Any]:
     _validate(request)
     if _process_start(os.getpid()) is None:
@@ -143,8 +198,81 @@ def _worker_env() -> Dict[str, str]:
     return {key: value for key, value in os.environ.items() if key != _TOKEN_ENV}
 
 
+# An oversize event's text is never cut below this many characters. Run, session and agent ids
+# are shorter, so the host still finds the identity it checks on every event.
+_MIN_EVENT_TEXT = 1024
+
+
+def _frame(event: Dict[str, Any]) -> bytes:
+    return _encode({"type": "event", "event": event}) + b"\n"
+
+
+def _shorten(value: Any, keep: int) -> Any:
+    """``value`` with every string longer than ``keep`` characters cut in the middle.
+
+    The start and the end are kept, because a command's output often ends with its error, and
+    a line between them says how much was cut and why.
+    """
+    if isinstance(value, str) and len(value) > keep:
+        head = keep // 2
+        return (
+            f"{value[:head]}\n[... {len(value) - keep} of {len(value)} characters cut here: this event was "
+            f"larger than the sandbox runtime allows for one event ...]\n{value[len(value) - (keep - head) :]}"
+        )
+    if isinstance(value, dict):
+        return {key: _shorten(item, keep) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_shorten(item, keep) for item in value]
+    return value
+
+
+def _shorten_event(event: Dict[str, Any], keep: int) -> Dict[str, Any]:
+    """``event`` shortened, with a permission request it carries left whole.
+
+    A paused event holds every tool call of the turn so far, so earlier output can put it over
+    the limit. It also holds the action a person is asked to confirm: in the request, in its
+    requirement and in the waiting tool call. The host checks that action against the digest
+    taken of it here, so a cut there would make the request impossible to confirm.
+    """
+    request = event.get("external_agent_request")
+    if not isinstance(request, dict):
+        return _shorten(event, keep)
+    waiting = request.get("tool_call_id")
+    shortened: Dict[str, Any] = {}
+    for key, value in event.items():
+        if key in ("external_agent_request", "requirements"):
+            shortened[key] = value
+        elif key == "tools" and isinstance(value, list):
+            shortened[key] = [
+                tool if isinstance(tool, dict) and tool.get("tool_call_id") == waiting else _shorten(tool, keep)
+                for tool in value
+            ]
+        else:
+            shortened[key] = _shorten(value, keep)
+    return shortened
+
+
+def _fit(event: Dict[str, Any]) -> bytes:
+    """The event's journal frame, with its long text shortened when the frame is over its limit.
+
+    One event carries whatever the harness produced in one step, such as a command's whole
+    output, and that has no bound. Refusing the event would end a turn whose work is otherwise
+    fine, so its long strings are cut instead, further each time until the frame fits. An event
+    that is still too large with every string at ``_MIN_EVENT_TEXT`` is returned as it is, for
+    the caller to refuse.
+    """
+    payload = _frame(event)
+    keep = _MAX_FRAME // 4
+    while len(payload) > _MAX_FRAME and keep >= _MIN_EVENT_TEXT:
+        shortened = _frame(_shorten_event(event, keep))
+        if len(shortened) <= _MAX_FRAME:
+            return shortened
+        keep //= 2
+    return payload
+
+
 def _append(directory: Path, event: Dict[str, Any]) -> None:
-    payload = _encode({"type": "event", "event": event}) + b"\n"
+    payload = _fit(event)
     if len(payload) > _MAX_FRAME:
         raise SandboxError("Runtime event exceeds its frame limit")
     path = directory / "events.jsonl"
@@ -214,10 +342,48 @@ def _agent(request: Dict[str, Any], native: Path) -> Any:
     config = dict(request.get("config", {}))
     config.pop("_native_hitl", None)
     nested_hitl = config.pop("_nested_native_hitl", False)
-    repository = config.pop("repository", None)
+    config.pop("repository", None)
+    config.pop("repositories", None)
+    note = request.get("_sandbox_note")
+    prompt_copy: Optional[str] = None
+    if note and request["sdk"] == "claude":
+        prompt = config.get("system_prompt")
+        if prompt is None or isinstance(prompt, str):
+            config["system_prompt"] = (prompt + "\n\n" if prompt else "") + note
+        elif isinstance(prompt, dict) and prompt.get("type") == "preset":
+            config["system_prompt"] = {
+                **prompt,
+                "append": (prompt["append"] + "\n\n" if prompt.get("append") else "") + note,
+            }
+        elif isinstance(prompt, dict) and prompt.get("type") == "custom" and isinstance(prompt.get("prompt"), str):
+            config["system_prompt"] = {**prompt, "prompt": prompt["prompt"] + "\n\n" + note}
+        elif isinstance(prompt, dict) and prompt.get("type") == "file" and isinstance(prompt.get("path"), str):
+            # The note is added to a copy of the file, removed when the turn ends. It stays a file: the SDK
+            # passes inline text as one command-line argument, which a long prompt overflows. A relative path
+            # is read from the directory Claude is started in, as Claude reads it.
+            location = Path(prompt["path"])
+            if not location.is_absolute():
+                location = Path(request.get("_sandbox_cwd") or "/workspace") / location
+            try:
+                text = location.read_text()
+            except (OSError, UnicodeDecodeError):
+                print(
+                    f"sandbox note left out: system prompt file {prompt['path']} cannot be read here",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            else:
+                # A file of this turn's own, never the configured one, and not saved with the session.
+                handle, combined = tempfile.mkstemp(prefix="agno-system-prompt-", suffix=".md")
+                with os.fdopen(handle, "w") as stream:
+                    stream.write((text + "\n\n" if text else "") + note)
+                config["system_prompt"] = {"type": "file", "path": combined}
+                prompt_copy = combined
+    elif note:
+        config["instructions"] = (config["instructions"] + "\n\n" if config.get("instructions") else "") + note
     config.update(
         id=request["agent_id"],
-        cwd="/workspace/repository" if repository else "/workspace",
+        cwd=request.get("_sandbox_cwd") or "/workspace",
         db=db,
         retries=0,
         keep_uploads=True,
@@ -225,16 +391,32 @@ def _agent(request: Dict[str, Any], native: Path) -> Any:
         strict_persistence=True,
         store_events=True,
     )
-    if request["sdk"] == "claude":
-        from agno.agents.claude import ClaudeAgent
+    try:
+        if request["sdk"] == "claude":
+            from agno.agents.claude import ClaudeAgent
 
-        agent: Any = ClaudeAgent(**config)
-    else:
-        from agno.agents.codex import CodexAgent
+            agent: Any = ClaudeAgent(**config)
+        else:
+            from agno.agents.codex import CodexAgent
 
-        agent = CodexAgent(**config)
+            agent = CodexAgent(**config)
+    except BaseException:
+        if prompt_copy is not None:
+            Path(prompt_copy).unlink(missing_ok=True)
+        raise
     agent._nested_native_hitl = nested_hitl
+    agent._sandbox_prompt_copy = prompt_copy
     return agent
+
+
+def _release(agent: Any) -> None:
+    """Close the agent's local database and remove the prompt copy made for this turn."""
+    try:
+        agent.db.db_engine.dispose()
+    finally:
+        copy = getattr(agent, "_sandbox_prompt_copy", None)
+        if copy:
+            Path(copy).unlink(missing_ok=True)
 
 
 async def _prepare_codex(native: Path) -> None:
@@ -274,35 +456,72 @@ async def _login_codex(agent: Any, api_key: str) -> None:
         raise SandboxError("Codex login failed: " + message[:500]) from None
 
 
+def _listed_repositories(request: Dict[str, Any]) -> list:
+    """The repositories the agent has ready: one travels as ``repository``, several as ``repositories``."""
+    config = request.get("config", {})
+    if config.get("repository") is not None:
+        return [config["repository"]]
+    return list(config.get("repositories") or [])
+
+
 async def _execute(directory: Path, request: Dict[str, Any], waits: Optional[set] = None) -> Dict[str, Any]:
-    from agno.sandbox.repository import RepositoryPreparationError, _aprepare, _read_pin, validate_repository_override
+    from agno.sandbox.repository import (
+        RepositoryPreparationError,
+        _aprepare,
+        agent_note,
+        git_sign_in,
+        validate_repository_override,
+    )
 
     native = directory.parent.parent / "native"
-    repository = request.get("config", {}).get("repository")
-    override = validate_repository_override(request.get("metadata"), repository)
-    if (native / "repository.json").exists() and repository is None:
-        raise ValueError("Continue this session with its pinned repository; set agent.repository")
-    if repository is not None:
-        try:
-            await _aprepare(
-                repository,
-                Path(os.environ.get("AGNO_SANDBOX_WORKSPACE", "/workspace")),
-                native,
-                resume=request.get("native_session_id") is not None,
-                override=override,
-            )
-        except asyncio.CancelledError:
-            # Preparation drains its filesystem work before cancellation propagates. No
-            # harness has started, so the worker's execution deadline is safe to retry.
-            raise RepositoryPreparationError("Repository preparation interrupted before model execution") from None
+    workspace = Path(os.environ.get("AGNO_SANDBOX_WORKSPACE", "/workspace"))
+    repositories = _listed_repositories(request)
+    override = validate_repository_override(request.get("metadata"), repositories[0] if repositories else None)
+    try:
+        state = await _aprepare(
+            repositories, workspace, native, resume=request.get("native_session_id") is not None, override=override
+        )
+    except asyncio.CancelledError:
+        # Preparation drains its filesystem work before cancellation propagates. No
+        # harness has started, so the worker's execution deadline is safe to retry.
+        raise RepositoryPreparationError("Repository preparation interrupted before model execution") from None
+    request = {**request, "_sandbox_cwd": state["cwd"], "_sandbox_note": agent_note(state, str(workspace))}
+    await asyncio.to_thread(git_sign_in, native)
     result = (
         await _execute_harness(directory, request, waits)
         if waits is not None
         else await _execute_harness(directory, request)
     )
-    if repository is not None:
-        result["repository"] = _read_pin(native, repository)
+    prepared = [entry for entry in state["repositories"] if entry.get("commit") and entry.get("url")]
+    if prepared:
+        # The commit the first ready repository was cloned at.
+        result["repository"] = {key: prepared[0][key] for key in ("url", "branch", "commit") if key in prepared[0]}
+    failed = [
+        {"url": entry["url"], "error": entry["error"]}
+        for entry in state["repositories"]
+        if entry.get("error") and entry.get("url")
+    ]
+    if failed:
+        result["repositories_not_cloned"] = failed
     return result
+
+
+def _report_workspace(result: Dict[str, Any]) -> None:
+    """Add every repository in the workspace as the turn left it, cloned for the agent or by it.
+
+    It runs after the turn and outside the turn's time limit, with a few seconds of its own. The answer
+    is in hand by then: whatever this meets, the result is returned as it is.
+    """
+    from agno.sandbox.repository import _workspace_repositories
+
+    if result.get("type") != "execution_finished":
+        return
+    try:
+        found = _workspace_repositories(Path(os.environ.get("AGNO_SANDBOX_WORKSPACE", "/workspace")))
+    except Exception:
+        return
+    if found:
+        result["repositories"] = found
 
 
 async def _execute_harness(directory: Path, request: Dict[str, Any], waits: Optional[set] = None) -> Dict[str, Any]:
@@ -359,18 +578,27 @@ async def _execute_harness(directory: Path, request: Dict[str, Any], waits: Opti
             raise SandboxError("SDK runtime did not durably retain its exact execution result")
         return {"type": "execution_finished", "run": run.to_dict(), "session": session.to_dict(include_runs=False)}
     finally:
-        agent.db.db_engine.dispose()
+        _release(agent)
 
 
 def _worker(directory: Path) -> None:
     request = json.loads((directory / "request.json").read_bytes())
     root = directory.parent.parent
+    # Read before the turn, so a kill is only reported for the turn it happened in.
+    memory_events = _memory_events()
     try:
         _validate(request)
         with _lock(root / "execution.lock"):
             _atomic(
                 directory / "status.json",
-                _encode({"phase": "running", "pid": os.getpid(), "start": _process_start(os.getpid())}),
+                _encode(
+                    {
+                        "phase": "running",
+                        "pid": os.getpid(),
+                        "start": _process_start(os.getpid()),
+                        "memory_events": memory_events,
+                    }
+                ),
             )
 
             async def bounded_execute() -> Dict[str, Any]:
@@ -396,12 +624,22 @@ def _worker(directory: Path) -> None:
                         await task
 
             result = asyncio.run(bounded_execute())
+            _report_workspace(result)
+            if (result.get("run") or {}).get("status") == "ERROR":
+                # A harness whose command was killed ends its own run with that error. The run is
+                # already stored as it is, so the reason travels beside it for the host to add.
+                note = _memory_note(memory_events)
+                if note:
+                    result["memory_note"] = note
             payload = _encode(result)
             if len(payload) > _MAX_RESULT:
                 raise SandboxError("Runtime execution result exceeds its limit")
             _atomic(directory / "result.json", payload)
     except Exception as error:
-        result = {"type": "execution_error", "error": (str(error) or type(error).__name__)[:2000]}
+        result = {
+            "type": "execution_error",
+            "error": _with_memory_note((str(error) or type(error).__name__)[:2000], memory_events),
+        }
         from agno.sandbox.repository import RepositoryPreparationError
 
         if isinstance(error, RepositoryPreparationError):
@@ -471,7 +709,7 @@ def _resolve(root: Path, request: Dict[str, Any]) -> Dict[str, Any]:
         except ValueError as error:
             raise SandboxError(str(error)) from error
         finally:
-            agent.db.db_engine.dispose()
+            _release(agent)
         if not accepted:
             raise SandboxError("Native request was already decided differently")
         return {"version": _VERSION, "execution_id": request["execution_id"], "accepted": True}
@@ -530,7 +768,9 @@ def _poll(root: Path, execution_id: str, cursor: int) -> Dict[str, Any]:
         if status["phase"] == "running" and _process_start(status["pid"]) != status.get("start"):
             result = {
                 "type": "execution_unknown",
-                "error": "Runtime worker disappeared; reconcile effects before retrying",
+                "error": _with_memory_note(
+                    "Runtime worker disappeared; reconcile effects before retrying", status.get("memory_events")
+                ),
             }
         elif status["phase"] == "starting" and time.time() - status["created_at"] > 30:
             result = {"type": "execution_unknown", "error": "Runtime dispatch outcome is unknown"}

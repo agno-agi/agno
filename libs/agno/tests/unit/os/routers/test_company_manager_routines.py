@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import threading
 import time
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -12,8 +13,8 @@ from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 
 from agno.agent import Agent
-from agno.company import Product, Routine
-from agno.company.bootstrap import arehydrate_product, rehydrate_product
+from agno.company import Goal, Routine
+from agno.company.bootstrap import arehydrate_goal, rehydrate_goal
 from agno.company.execution import _call, _executor
 from agno.company.manager import AsyncCompanyManager, CompanyManager
 from agno.company.routines import _routine_executor_endpoint, _routine_failure, _RoutineAuthorization
@@ -39,8 +40,8 @@ from agno.tools.studio import StudioTools
 
 SECRET = "company-manager-routines-offline-key-32-characters"
 SCOPES = [
-    "products:read",
-    "products:write",
+    "goals:read",
+    "goals:write",
     "projects:read",
     "projects:write",
     "tasks:read",
@@ -65,29 +66,34 @@ SCOPES = [
 class ScriptedModel(Model):
     """Choose calls from current-run tool results, without shared turn counters."""
 
-    def __init__(self, steps=()):
+    def __init__(self, steps=(), final_message="Review complete"):
         super().__init__(id="offline-company-review", provider="test")
-        self.steps = steps
+        self.turns = {}
+        result_count = 0
+        for step in steps:
+            calls = step if isinstance(step, list) else [step]
+            self.turns[result_count] = calls
+            result_count += len(calls)
+        self.final_message = final_message
 
     def invoke(self, messages, *args, **kwargs):
         start = max((i for i, message in enumerate(messages) if message.role == "user"), default=-1)
         results = [message for message in messages[start + 1 :] if message.role == "tool"]
-        if len(results) < len(self.steps):
-            name, arguments = self.steps[len(results)]
-            if callable(arguments):
-                arguments = arguments(results)
-            return ModelResponse(
-                role="assistant",
-                tool_calls=[
+        calls = self.turns.get(len(results))
+        if calls:
+            tool_calls = []
+            for index, (name, arguments) in enumerate(calls, start=len(results)):
+                if callable(arguments):
+                    arguments = arguments(results)
+                tool_calls.append(
                     {
-                        "id": "call-" + str(len(results)),
+                        "id": "call-" + str(index),
                         "type": "function",
                         "function": {"name": name, "arguments": json.dumps(arguments)},
                     }
-                ],
-                response_usage=MessageMetrics(),
-            )
-        return ModelResponse(role="assistant", content="Review complete", response_usage=MessageMetrics())
+                )
+            return ModelResponse(role="assistant", tool_calls=tool_calls, response_usage=MessageMetrics())
+        return ModelResponse(role="assistant", content=self.final_message, response_usage=MessageMetrics())
 
     async def ainvoke(self, *args, **kwargs):
         return self.invoke(*args, **kwargs)
@@ -136,11 +142,11 @@ def declaration(kind="agent", component_id=MINI_AGENT_ID, **kwargs):
 RUNNER_ENDPOINT = "/agents/" + MINI_AGENT_ID + "/runs"
 
 
-def make_os(db, *, manager=False, model=None, authorization=False, isolation=False, products=()):
+def make_os(db, *, manager=False, model=None, authorization=False, isolation=False, goals=()):
     return AgentOS(
         id="routine-test",
         db=db,
-        company=CompanyConfig(model=model or ScriptedModel(), products=list(products)),
+        company=CompanyConfig(model=model or ScriptedModel(), goals=list(goals)),
         manager=OSManager(model=ScriptedModel(), access_docs=False, offload_tool_results=False) if manager else None,
         authorization=authorization,
         user_isolation=isolation,
@@ -150,7 +156,10 @@ def make_os(db, *, manager=False, model=None, authorization=False, isolation=Fal
 
 @asynccontextmanager
 async def system(tmp_path, *, mode="standalone", identity="scope", isolation=True, scopes=None):
-    auth = Authorization(verification_keys=[SECRET], algorithm="HS256", audience="routine-test")
+    # With a role defined, the role store decides alone: a managed caller's token scopes do not count
+    auth = Authorization(
+        verification_keys=[SECRET], algorithm="HS256", audience="routine-test", trust_token_scopes=False
+    )
     scopes = SCOPES if scopes is None else scopes
     if identity == "managed":
         auth.define_role("reviewer", scopes)
@@ -181,11 +190,11 @@ async def system(tmp_path, *, mode="standalone", identity="scope", isolation=Tru
     db.close()
 
 
-async def create_routine(s, product_id, *, kind="agent", component_id=MINI_AGENT_ID):
+async def create_routine(s, goal_id, *, kind="agent", component_id=MINI_AGENT_ID):
     response = await s.client.post(
         "/company/routines",
         headers=s.headers,
-        json={"product_id": product_id, **declaration(kind, component_id).model_dump()},
+        json={"goal_id": goal_id, **declaration(kind, component_id).model_dump()},
     )
     assert response.status_code == 201, response.text
     return response.json()
@@ -248,8 +257,8 @@ def test_only_mini_agent_runs_routines_among_framework_agents(tmp_path, kind, ci
         with pytest.raises(ValueError, match="only Mini Agent runs Routines"):
             _routine_executor_endpoint(kind, cid, candidate, agent_os=os)
     with pytest.raises(ValueError, match="only Mini Agent runs Routines"):
-        rehydrate_product(db, Product(name="Docs", routines=[declaration(kind, cid)]), os.registry, agent_os=os)
-    assert db.get_products()[1] == 0
+        rehydrate_goal(db, Goal(name="Docs", routines=[declaration(kind, cid)]), os.registry, agent_os=os)
+    assert db.get_goals()[1] == 0
     db.close()
 
 
@@ -260,12 +269,12 @@ def test_company_manager_id_is_an_ordinary_executor(tmp_path, enabled):
     os = make_os(db, manager=enabled)
     # Unregistered, it fails as any missing component does, not as a framework manager.
     with pytest.raises(ValueError, match="missing from the registry") as refused:
-        rehydrate_product(
-            db, Product(name="Docs", routines=[declaration("agent", "company-manager")]), os.registry, agent_os=os
+        rehydrate_goal(
+            db, Goal(name="Docs", routines=[declaration("agent", "company-manager")]), os.registry, agent_os=os
         )
     assert "Only Super Agent" not in str(refused.value)
-    assert "Product 'Docs', Routine 'weekly-review', executor agent 'company-manager'" in str(refused.value)
-    assert db.get_products()[1] == 0
+    assert "Goal 'Docs', Routine 'weekly-review', executor agent 'company-manager'" in str(refused.value)
+    assert db.get_goals()[1] == 0
     user = Agent(id="company-manager", model=ScriptedModel())
     registered = AgentOS(
         db=db,
@@ -285,19 +294,19 @@ def test_company_manager_id_is_an_ordinary_executor(tmp_path, enabled):
 def test_declarations_bootstrap_and_restart(tmp_path, mode, enabled):
     kind, cid = "agent", MINI_AGENT_ID
     db = SqliteDb(db_file=str(tmp_path / "bootstrap.db"))
-    product = Product(id="docs", name="Docs", user_id="alice", routines=[declaration(kind, cid, enabled=enabled)])
-    os = make_os(db, manager=True, products=[product] if mode == "lifespan" else [])
+    goal = Goal(id="docs", name="Docs", user_id="alice", routines=[declaration(kind, cid, enabled=enabled)])
+    os = make_os(db, manager=True, goals=[goal] if mode == "lifespan" else [])
     if mode == "sync":
-        rehydrate_product(db, product, os.registry, agent_os=os)
+        rehydrate_goal(db, goal, os.registry, agent_os=os)
     elif mode == "async":
         import asyncio
 
-        asyncio.run(arehydrate_product(db, product, os.registry, agent_os=os))
+        asyncio.run(arehydrate_goal(db, goal, os.registry, agent_os=os))
     elif mode == "yaml":
         import yaml
 
         path = tmp_path / "company.yaml"
-        path.write_text(yaml.safe_dump({"company": {"products": [product.model_dump()]}}))
+        path.write_text(yaml.safe_dump({"company": {"goals": [goal.model_dump()]}}))
         os = AgentOS(
             db=db,
             config=str(path),
@@ -317,25 +326,25 @@ def test_declarations_bootstrap_and_restart(tmp_path, mode, enabled):
     assert AUTHORIZATION_KEY not in row["payload"]
     assert row["enabled"] is enabled
     db.update_schedule(row["id"], enabled=not enabled, payload={**row["payload"], "message": "Human edit"})
-    rehydrate_product(db, product, os.registry, agent_os=os)
+    rehydrate_goal(db, goal, os.registry, agent_os=os)
     saved = db.get_schedule(row["id"])
     assert saved["enabled"] is not enabled and saved["payload"]["message"] == "Human edit"
     db.close()
 
 
-def test_unavailable_bootstrap_has_no_partial_product(tmp_path):
+def test_unavailable_bootstrap_has_no_partial_goal(tmp_path):
     db = SqliteDb(db_file=str(tmp_path / "missing.db"))
     os = AgentOS(db=db, company=CompanyConfig(), telemetry=False)
     with pytest.raises(ValueError, match="configure CompanyConfig"):
-        rehydrate_product(db, Product(name="Docs", routines=[declaration()]), os.registry, agent_os=os)
-    assert db.get_products()[1] == 0
+        rehydrate_goal(db, Goal(name="Docs", routines=[declaration()]), os.registry, agent_os=os)
+    assert db.get_goals()[1] == 0
     db.close()
 
 
 async def test_api_create_patch_resume_and_unavailable_manager(tmp_path):
     async with system(tmp_path, mode="member") as s:
-        product = CompanyManager(s.db).create(name="Docs", user_id="alice")
-        row = await create_routine(s, product["id"])
+        goal = CompanyManager(s.db).create(name="Docs", user_id="alice")
+        row = await create_routine(s, goal["id"])
         path = "/company/routines/" + row["id"]
         assert row["endpoint"] == RUNNER_ENDPOINT
         assert row["target_type"] == "agent" and row["target_id"] == MINI_AGENT_ID
@@ -354,10 +363,10 @@ async def test_api_create_patch_resume_and_unavailable_manager(tmp_path):
         response = await s.client.post(
             "/company/routines",
             headers=s.headers,
-            json={"product_id": product["id"], **declaration("agent", BUILDER_ID).model_dump()},
+            json={"goal_id": goal["id"], **declaration("agent", BUILDER_ID).model_dump()},
         )
         assert response.status_code == 422
-        assert len(s.db.get_product(product["id"])["metadata"]["routine_ids"]) == 1
+        assert len(s.db.get_goal(goal["id"])["metadata"]["routine_ids"]) == 1
 
 
 async def test_setup_captures_authority_and_retry_retains_it(tmp_path):
@@ -373,12 +382,12 @@ async def test_setup_captures_authority_and_retry_retains_it(tmp_path):
         assert s.db.get_schedule(row["id"])["payload"] == row["payload"]
 
 
-def review_steps(product, project, source, path):
+def review_steps(goal, project, source, path):
     return [
-        ("list_company_tasks", {"product_id": product["id"]}),
-        ("read_product_source", {"source_id": source["id"], "path": path.name}),
+        ("list_company_tasks", {"goal_id": goal["id"]}),
+        ("read_goal_source", {"source_id": source["id"], "path": path.name}),
         (
-            "intake_product_source",
+            "intake_goal_source",
             lambda results: {
                 "source_id": source["id"],
                 "project_id": project["id"],
@@ -389,16 +398,25 @@ def review_steps(product, project, source, path):
                 "evidence_hashes": {path.as_uri(): json.loads(results[-1].content)["content_hash"]},
             },
         ),
-        ("read_company_wiki", {"product_id": product["id"], "path": "status.md"}),
+        ("read_company_wiki", {"goal_id": goal["id"], "path": "status.md"}),
         (
-            "update_product_status",
+            "update_goal_status",
             lambda results: {
-                "product_id": product["id"],
+                "goal_id": goal["id"],
                 "content": "Reviewed Sources; API guide proposed for human review.",
-                "expected_version": json.loads(results[-1].content)["metadata"]["version"],
+                "expected_version": _version_read(results[-1]),
             },
         ),
     ]
+
+
+def _version_read(result):
+    """The version a read of status.md gave: 0 until a status is written, which is the version that creates it."""
+    page = json.loads(result.content)
+    if "metadata" not in page:
+        assert page == {"path": "status.md", "exists": False, "version": 0}
+        return 0
+    return page["metadata"]["version"]
 
 
 @pytest.mark.parametrize("mode", ["standalone", "member"])
@@ -407,12 +425,12 @@ def review_steps(product, project, source, path):
 async def test_scheduled_review_persists_evidence_and_caller_authority(tmp_path, mode, identity, isolation):
     async with system(tmp_path, mode=mode, identity=identity, isolation=isolation) as s:
         manager = CompanyManager(s.db)
-        product = manager.create(name="Docs", user_id="alice")
-        project = manager.create_project(product_id=product["id"], name="Guides", user_id="alice")
+        goal = manager.create(name="Docs", user_id="alice")
+        project = manager.create_project(goal_id=goal["id"], name="Guides", user_id="alice")
         manager.transition_project(project_id=project["id"], target="active", reason="Approved")
         path = tmp_path / "source.md"
         path.write_text("The released API needs a guide.")
-        source = manager.create_source(product_id=product["id"], type="markdown", reference=str(path))
+        source = manager.create_source(goal_id=goal["id"], type="markdown", reference=str(path))
         observed = []
 
         def observe_authority(_agno_run_context: RunContext) -> str:
@@ -423,7 +441,7 @@ async def test_scheduled_review_persists_evidence_and_caller_authority(tmp_path,
                     _agno_run_context.user_id,
                     authority.context.principal_id,
                     authority.routine_id,
-                    authority.product_id,
+                    authority.goal_id,
                     authority.enforce_tools,
                 )
             )
@@ -432,17 +450,20 @@ async def test_scheduled_review_persists_evidence_and_caller_authority(tmp_path,
         s.os._mini_agent.tools.routine.append(observe_authority)
         s.os._mini_agent.model = ScriptedModel(
             [("observe_authority", {"_agno_run_context": {"user_id": "mallory"}})]
-            + review_steps(product, project, source, path)
+            + review_steps(goal, project, source, path)
         )
-        row = await create_routine(s, product["id"])
-        for _ in range(2):
+        row = await create_routine(s, goal["id"])
+        # The Goal has no status page until the first run writes one. The second run replaces it.
+        assert manager.list_wiki(goal["id"]) == ([], 0)
+        for version in (1, 2):
             response = await s.client.post("/company/routines/" + row["id"] + "/trigger", headers=s.headers)
             assert response.status_code == 200, response.text
             result = response.json()
             assert result["status"] == "success", json.dumps(result)
             assert result["run_id"] and result["session_id"]
-        assert observed == [("alice", "alice", row["id"], product["id"], True)] * 2
-        tasks, total = s.db.get_tasks(product_id=product["id"])
+            assert [(page.path, page.version) for page in manager.list_wiki(goal["id"])[0]] == [("status.md", version)]
+        assert observed == [("alice", "alice", row["id"], goal["id"], True)] * 2
+        tasks, total = s.db.get_tasks(goal_id=goal["id"])
         assert total == 1
         task = tasks[0]
         assert task["status"] == "backlog" and task["user_id"] == "alice"
@@ -450,7 +471,7 @@ async def test_scheduled_review_persists_evidence_and_caller_authority(tmp_path,
         assert task["evidence"][0]["link"] == path.as_uri()
         assert task["evidence"][0]["content_hash"]
         assert not task.get("accepted_by") and not task.get("job_id")
-        assert "API guide proposed" in manager.read_wiki(product["id"], "status.md").content
+        assert "API guide proposed" in manager.read_wiki(goal["id"], "status.md").content
         runs = await ScheduleManager(s.db).aget_runs(row["id"])
         assert len(runs) == 2 and all(run.status == "success" for run in runs)
 
@@ -471,14 +492,13 @@ async def test_routine_status_write_never_gains_permission(tmp_path, mode, ident
     scopes = [scope for scope in SCOPES if scope != "wiki:write"]
     async with system(tmp_path, mode=mode, identity=identity, isolation=isolation, scopes=scopes) as s:
         manager = CompanyManager(s.db)
-        product = manager.create(name="Docs", user_id="alice")
-        before = manager.read_wiki(product["id"], "status.md")
+        goal = manager.create(name="Docs", user_id="alice")
         s.os._mini_agent.model = ScriptedModel(
-            [("update_product_status", {"product_id": product["id"], "content": "Unauthorized", "expected_version": 1})]
+            [("update_goal_status", {"goal_id": goal["id"], "content": "Unauthorized", "expected_version": 0})]
         )
-        row = await create_routine(s, product["id"])
+        row = await create_routine(s, goal["id"])
         result = await s.executor.execute(s.db.get_schedule(row["id"]), s.db, release_schedule=False)
-        assert manager.read_wiki(product["id"], "status.md") == before
+        assert manager.list_wiki(goal["id"]) == ([], 0)
         assert result["status"] == "failed", json.dumps(result)
         # The refusal comes from inside the run, not from the schedule being refused before it starts.
         assert result["run_id"], json.dumps(result)
@@ -488,10 +508,10 @@ async def test_routine_status_write_never_gains_permission(tmp_path, mode, ident
 async def test_routine_mutation_fence_holds_even_for_admin(tmp_path, mode):
     async with system(tmp_path, mode=mode, scopes=["agent_os:admin"]) as s:
         manager = CompanyManager(s.db)
-        product = manager.create(name="Docs", user_id="alice")
-        project = manager.create_project(product_id=product["id"], name="Guides", user_id="alice")
+        goal = manager.create(name="Docs", user_id="alice")
+        project = manager.create_project(goal_id=goal["id"], name="Guides", user_id="alice")
         project = manager.transition_project(project_id=project["id"], target="active", reason="Approved")
-        task = manager.create_task(product_id=product["id"], project_id=project["id"], title="Guide", user_id="alice")
+        task = manager.create_task(goal_id=goal["id"], project_id=project["id"], title="Guide", user_id="alice")
         observed = []
 
         def check_forbidden_mutations(_agno_run_context: RunContext) -> str:
@@ -520,7 +540,7 @@ async def test_routine_mutation_fence_holds_even_for_admin(tmp_path, mode):
 
         s.os._mini_agent.tools.routine.append(check_forbidden_mutations)
         s.os._mini_agent.model = ScriptedModel([("check_forbidden_mutations", {})])
-        row = await create_routine(s, product["id"])
+        row = await create_routine(s, goal["id"])
         result = await s.executor.execute(s.db.get_schedule(row["id"]), s.db, release_schedule=False)
         assert result["status"] == "success", result
         assert observed == ["alice"] * 4
@@ -530,32 +550,31 @@ async def test_routine_mutation_fence_holds_even_for_admin(tmp_path, mode):
 
 
 @pytest.mark.parametrize("owner", ["alice", "bob"])
-async def test_other_product_source_and_status_are_refused(tmp_path, owner):
+async def test_other_goal_source_and_status_are_refused(tmp_path, owner):
     async with system(tmp_path) as s:
         manager = CompanyManager(s.db)
-        product = manager.create(name="Docs", user_id="alice")
+        goal = manager.create(name="Docs", user_id="alice")
         other = manager.create(name="Other", user_id=owner)
         path = tmp_path / "other.md"
-        path.write_text("Other Product source")
-        source = manager.create_source(product_id=other["id"], type="markdown", reference=str(path))
-        before = manager.read_wiki(other["id"], "status.md")
+        path.write_text("Other Goal source")
+        source = manager.create_source(goal_id=other["id"], type="markdown", reference=str(path))
         s.os._mini_agent.model = ScriptedModel(
             [
-                ("read_product_source", {"source_id": source["id"], "path": path.name}),
+                ("read_goal_source", {"source_id": source["id"], "path": path.name}),
                 (
-                    "update_product_status",
-                    {"product_id": other["id"], "content": "Wrong Product", "expected_version": 1},
+                    "update_goal_status",
+                    {"goal_id": other["id"], "content": "Wrong Goal", "expected_version": 0},
                 ),
             ]
         )
-        row = await create_routine(s, product["id"])
+        row = await create_routine(s, goal["id"])
         result = await s.executor.execute(s.db.get_schedule(row["id"]), s.db, release_schedule=False)
         assert result["status"] == "failed", result
-        assert manager.read_wiki(other["id"], "status.md") == before
+        assert manager.list_wiki(other["id"]) == ([], 0)
         output = await s.os._mini_agent.aget_run_output(
             result["run_id"], session_id=result["session_id"], user_id="alice"
         )
-        assert "Routine authority is restricted to its configured Product" in json.dumps(output.to_dict())
+        assert "Routine authority is restricted to its configured Goal" in json.dumps(output.to_dict())
         assert manager.list_tasks()[1] == 0
 
 
@@ -574,13 +593,13 @@ async def test_configuration_requires_target_run_permission(tmp_path, identity, 
     if run_scope is not None:
         scopes.append(run_scope)
     async with system(tmp_path, identity=identity, mode="member", scopes=scopes) as s:
-        product = CompanyManager(s.db).create(name="Docs", user_id="alice")
+        goal = CompanyManager(s.db).create(name="Docs", user_id="alice")
         response = await s.client.post(
             "/company/routines",
             headers=s.headers,
-            json={"product_id": product["id"], **declaration().model_dump()},
+            json={"goal_id": goal["id"], **declaration().model_dump()},
         )
-        routine_ids = (s.db.get_product(product["id"]).get("metadata") or {}).get("routine_ids")
+        routine_ids = (s.db.get_goal(goal["id"]).get("metadata") or {}).get("routine_ids")
         if allowed:
             assert response.status_code == 201, response.text
             assert response.json()["target_type"] == "agent" and response.json()["target_id"] == MINI_AGENT_ID
@@ -603,8 +622,8 @@ async def test_legacy_catalog_cannot_replace_owned_or_unavailable_manager(tmp_pa
         )
         if stage == "archived":
             s.db.delete_component(cid)
-        product = CompanyManager(s.db).create(name="Docs", user_id="alice")
-        row = await create_routine(s, product["id"])
+        goal = CompanyManager(s.db).create(name="Docs", user_id="alice")
+        row = await create_routine(s, goal["id"])
         assert row["endpoint"] == "/agents/" + cid + "/runs"
         result = await s.executor.execute(s.db.get_schedule(row["id"]), s.db, release_schedule=False)
         assert result["status"] == "success", json.dumps(result)
@@ -633,8 +652,8 @@ async def test_poller_quiet_review_and_bootstrap_grant_update(tmp_path):
     from agno.scheduler.poller import SchedulePoller
 
     async with system(tmp_path) as s:
-        product = Product(id="docs", name="Docs", user_id="alice", routines=[declaration()])
-        await arehydrate_product(s.db, product, s.os.registry, agent_os=s.os)
+        goal = Goal(id="docs", name="Docs", user_id="alice", routines=[declaration()])
+        await arehydrate_goal(s.db, goal, s.os.registry, agent_os=s.os)
         row = s.db.get_schedule_by_name("docs.weekly-review", user_id="alice")
         # Code configuration names an owner but cannot manufacture a saved caller grant.
         assert AUTHORIZATION_KEY not in row["payload"]
@@ -663,8 +682,8 @@ async def test_poller_quiet_review_and_bootstrap_grant_update(tmp_path):
 @pytest.mark.parametrize("isolation", [False, True])
 async def test_managed_grant_revocation_is_rechecked_at_fire_time(tmp_path, isolation):
     async with system(tmp_path, identity="managed", isolation=isolation) as s:
-        product = CompanyManager(s.db).create(name="Docs", user_id="alice")
-        row = await create_routine(s, product["id"])
+        goal = CompanyManager(s.db).create(name="Docs", user_id="alice")
+        row = await create_routine(s, goal["id"])
         s.auth.define_role("viewer", [scope for scope in SCOPES if not scope.endswith(":run")])
         s.auth.set_role("alice", "viewer")
         result = await s.executor.execute(s.db.get_schedule(row["id"]), s.db, release_schedule=False)
@@ -677,28 +696,28 @@ async def test_concurrent_reviews_keep_private_sessions_and_owners_separate(tmp_
 
     async with system(tmp_path) as s:
         manager = CompanyManager(s.db)
-        products = {user: manager.create(name=user, user_id=user) for user in ("alice", "bob")}
+        goals = {user: manager.create(name=user, user_id=user) for user in ("alice", "bob")}
         observed = []
 
         def observe_caller(_agno_run_context: RunContext) -> str:
             authority = current_authorization()
-            observed.append((_agno_run_context.user_id, authority.context.principal_id, authority.product_id))
+            observed.append((_agno_run_context.user_id, authority.context.principal_id, authority.goal_id))
             return "Caller observed"
 
         s.os._mini_agent.tools.routine.append(observe_caller)
         s.os._mini_agent.model = ScriptedModel([("observe_caller", {})])
         schedules = []
-        for user, product in products.items():
+        for user, goal in goals.items():
             response = await s.client.post(
                 "/company/routines",
                 headers=headers(user),
-                json={"product_id": product["id"], **declaration().model_dump()},
+                json={"goal_id": goal["id"], **declaration().model_dump()},
             )
             assert response.status_code == 201, response.text
             schedules.append(s.db.get_schedule(response.json()["id"]))
         results = await asyncio.gather(*(s.executor.execute(row, s.db, release_schedule=False) for row in schedules))
         assert all(result["status"] == "success" for result in results), results
-        assert sorted(observed) == [(user, user, products[user]["id"]) for user in ("alice", "bob")]
+        assert sorted(observed) == [(user, user, goals[user]["id"]) for user in ("alice", "bob")]
         assert results[0]["session_id"] != results[1]["session_id"]
         alice = results[0]
         route = RUNNER_ENDPOINT + "/" + alice["run_id"]
@@ -710,48 +729,47 @@ async def test_concurrent_reviews_keep_private_sessions_and_owners_separate(tmp_
 async def test_status_conflict_is_failed_without_overwriting_human_edit(tmp_path):
     async with system(tmp_path) as s:
         manager = CompanyManager(s.db)
-        product = manager.create(name="Docs", user_id="alice")
-        manager.read_wiki(product["id"], "status.md")
+        goal = manager.create(name="Docs", user_id="alice")
         manager.write_wiki(
-            product_id=product["id"], path="status.md", content="Human edit", expected_version=1, user_id="alice"
+            goal_id=goal["id"], path="status.md", content="Human edit", expected_version=0, user_id="alice"
         )
         s.os._mini_agent.model = ScriptedModel(
-            [("update_product_status", {"product_id": product["id"], "content": "Stale review", "expected_version": 1})]
+            [("update_goal_status", {"goal_id": goal["id"], "content": "Stale review", "expected_version": 0})]
         )
-        row = await create_routine(s, product["id"])
+        row = await create_routine(s, goal["id"])
         result = await s.executor.execute(s.db.get_schedule(row["id"]), s.db, release_schedule=False)
         assert result["status"] == "failed" and result["run_id"], result
-        assert manager.read_wiki(product["id"], "status.md").content == "Human edit"
+        assert manager.read_wiki(goal["id"], "status.md").content == "Human edit"
 
 
 @pytest.mark.parametrize("mode", ["standalone", "member"])
 async def test_recovered_status_conflict_succeeds(tmp_path, mode):
     async with system(tmp_path, mode=mode) as s:
         manager = CompanyManager(s.db)
-        product = manager.create(name="Docs", user_id="alice")
-        manager.read_wiki(product["id"], "status.md")
+        goal = manager.create(name="Docs", user_id="alice")
         manager.write_wiki(
-            product_id=product["id"], path="status.md", content="Human edit", expected_version=1, user_id="alice"
+            goal_id=goal["id"], path="status.md", content="Human edit", expected_version=0, user_id="alice"
         )
         s.os._mini_agent.model = ScriptedModel(
             [
-                ("update_product_status", {"product_id": product["id"], "content": "Stale", "expected_version": 1}),
-                ("read_company_wiki", {"product_id": product["id"], "path": "status.md"}),
+                # Written as if no status existed yet, after a person wrote one.
+                ("update_goal_status", {"goal_id": goal["id"], "content": "Stale", "expected_version": 0}),
+                ("read_company_wiki", {"goal_id": goal["id"], "path": "status.md"}),
                 (
-                    "update_product_status",
+                    "update_goal_status",
                     lambda results: {
-                        "product_id": product["id"],
+                        "goal_id": goal["id"],
                         "content": json.loads(results[-1].content)["content"] + "\nReview complete",
                         "expected_version": json.loads(results[-1].content)["metadata"]["version"],
                     },
                 ),
             ]
         )
-        row = await create_routine(s, product["id"])
+        row = await create_routine(s, goal["id"])
         result = await s.executor.execute(s.db.get_schedule(row["id"]), s.db, release_schedule=False)
-        page = manager.read_wiki(product["id"], "status.md")
+        page = manager.read_wiki(goal["id"], "status.md")
         assert page.content == "Human edit\nReview complete"
-        assert page.metadata.version == 3
+        assert page.metadata.version == 2
         assert result["status"] == "success", result
         assert (await ScheduleManager(s.db).aget_runs(row["id"]))[0].status == "success"
 
@@ -760,15 +778,15 @@ async def test_recovered_status_conflict_succeeds(tmp_path, mode):
 async def test_superagent_routine_reports_provider_failure(tmp_path, mode):
     class FailingModel(ScriptedModel):
         def invoke(self, *args, **kwargs):
-            raise RuntimeError("Provider unavailable during product review")
+            raise RuntimeError("Provider unavailable during goal review")
 
     async with system(tmp_path, mode=mode) as s:
-        product = CompanyManager(s.db).create(name="Docs", user_id="alice")
+        goal = CompanyManager(s.db).create(name="Docs", user_id="alice")
         s.os._mini_agent.model = FailingModel()
-        row = await create_routine(s, product["id"])
+        row = await create_routine(s, goal["id"])
         result = await s.executor.execute(s.db.get_schedule(row["id"]), s.db, release_schedule=False)
         assert result["status"] == "failed", result
-        assert "Provider unavailable during product review" in result["error"]
+        assert "Provider unavailable during goal review" in result["error"]
         assert (await ScheduleManager(s.db).aget_runs(row["id"]))[0].status == "failed"
 
 
@@ -778,24 +796,24 @@ def test_nested_member_terminal_failure_is_not_success(status):
     assert _routine_failure(output) is not None
 
 
-@pytest.mark.parametrize("case", ["denied", "other_product", "earlier_success", "failed_retry", "invalid_result"])
+@pytest.mark.parametrize("case", ["denied", "other_goal", "earlier_success", "failed_retry", "invalid_result"])
 def test_status_success_does_not_hide_unrecovered_failure(case):
     failed = {
-        "tool_name": "update_product_status",
-        "tool_args": {"product_id": "docs", "expected_version": 1},
+        "tool_name": "update_goal_status",
+        "tool_args": {"goal_id": "docs", "expected_version": 1},
         "tool_call_error": True,
         "result": "version conflict on status.md: expected 1, actual 2",
     }
     success = {
-        "tool_name": "update_product_status",
-        "tool_args": {"product_id": "docs", "expected_version": 2},
+        "tool_name": "update_goal_status",
+        "tool_args": {"goal_id": "docs", "expected_version": 2},
         "tool_call_error": False,
         "result": json.dumps({"path": "status.md", "version": 3}),
     }
     if case == "denied":
         failed["result"] = "Missing permission: wiki:write"
-    elif case == "other_product":
-        success["tool_args"]["product_id"] = "other"
+    elif case == "other_goal":
+        success["tool_args"]["goal_id"] = "other"
     elif case == "failed_retry":
         success["tool_call_error"] = True
     elif case == "invalid_result":
@@ -804,11 +822,115 @@ def test_status_success_does_not_hide_unrecovered_failure(case):
     assert _routine_failure({"tools": tools}) is not None
 
 
+HASH_REFUSAL = "Proposal evidence changed; read the Source again before proposing work"
+
+
+def _mistyped(content_hash):
+    """The hash with its last character wrong, as a model copies 64 characters."""
+    return content_hash[:-1] + ("0" if content_hash[-1] != "0" else "1")
+
+
+@pytest.mark.parametrize("retry", ["same proposal", "mistyped again", "another proposal", "no retry"])
+async def test_a_proposal_refused_for_a_mistyped_hash_is_a_healthy_run_only_when_made_again_and_saved(tmp_path, retry):
+    async with system(tmp_path) as s:
+        manager = CompanyManager(s.db)
+        goal = manager.create(name="Docs", user_id="alice")
+        project = manager.create_project(goal_id=goal["id"], name="Guides", user_id="alice")
+        manager.transition_project(project_id=project["id"], target="active", reason="Approved")
+        path = tmp_path / "source.md"
+        path.write_text("The released API needs a guide.")
+        source = manager.create_source(goal_id=goal["id"], type="markdown", reference=str(path))
+
+        def proposal(results, wrong=False, **changes):
+            observed = json.loads(results[-1].content)["content_hash"]
+            return {
+                "source_id": source["id"],
+                "project_id": project["id"],
+                "title": "Document API",
+                "brief": "Write the missing guide",
+                "proposal_key": "api-guide",
+                "evidence_links": [path.as_uri()],
+                "evidence_hashes": {path.as_uri(): _mistyped(observed) if wrong else observed},
+                **changes,
+            }
+
+        read = ("read_goal_source", {"source_id": source["id"], "path": path.name})
+        steps = [read, ("intake_goal_source", lambda results: proposal(results, wrong=True))]
+        if retry == "same proposal":
+            # The model sends the fields it left out the first time as null.
+            steps += [read, ("intake_goal_source", lambda results: proposal(results, context=None, executor_id=None))]
+        elif retry == "mistyped again":
+            steps += [read, ("intake_goal_source", lambda results: proposal(results, wrong=True))]
+        elif retry == "another proposal":
+            other = {"title": "Document the CLI", "proposal_key": "cli-guide"}
+            steps += [read, ("intake_goal_source", lambda results: proposal(results, **other))]
+        s.os._mini_agent.model = ScriptedModel(steps)
+        row = await create_routine(s, goal["id"])
+        result = await s.executor.execute(s.db.get_schedule(row["id"]), s.db, release_schedule=False)
+        tasks, total = s.db.get_tasks(goal_id=goal["id"])
+        run = (await ScheduleManager(s.db).aget_runs(row["id"]))[0]
+        if retry == "same proposal":
+            assert result["status"] == "success" and run.status == "success", result
+            assert total == 1 and tasks[0]["title"] == "Document API"
+            # The Task carries the hash the Source was read with, not the mistyped one.
+            assert (
+                tasks[0]["evidence"][0]["content_hash"] == manager.read_source(source["id"], "run")[0]["content_hash"]
+            )
+        else:
+            assert result["status"] == "failed" and run.status == "failed", result
+            assert result["error"] == "intake_goal_source failed: " + HASH_REFUSAL
+            # A wrong hash never saves a proposal; another proposal is saved and does not hide the refusal.
+            assert [task["title"] for task in tasks] == (["Document the CLI"] if retry == "another proposal" else [])
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["recovered", "failed_retry", "retry_denied", "other_proposal", "other_source", "earlier_success", "other_refusal"],
+)
+def test_a_saved_proposal_hides_only_the_hash_refusal_of_the_same_proposal(case):
+    arguments = {
+        "source_id": "source-1",
+        "title": "Document API",
+        "brief": "Write the missing guide",
+        "proposal_key": "api-guide",
+        "evidence_links": ["file:///docs/api.md"],
+    }
+    refused = {
+        "tool_name": "intake_goal_source",
+        "tool_args": {**arguments, "evidence_hashes": {"file:///docs/api.md": "0" * 64}},
+        "tool_call_error": True,
+        "result": HASH_REFUSAL,
+    }
+    saved = {
+        "tool_name": "intake_goal_source",
+        "tool_args": {**arguments, "evidence_hashes": {"file:///docs/api.md": "1" * 64}, "context": None},
+        "tool_call_error": False,
+        "result": json.dumps({"id": "task-1"}),
+    }
+    if case == "failed_retry":
+        saved.update(tool_call_error=True, result=HASH_REFUSAL)
+    elif case == "retry_denied":
+        # The first refusal stays the one that is reported.
+        saved.update(tool_call_error=True, result="Missing permission: tasks:write")
+    elif case == "other_proposal":
+        saved["tool_args"]["title"] = "Document the CLI"
+    elif case == "other_source":
+        saved["tool_args"]["source_id"] = "source-2"
+    elif case == "other_refusal":
+        refused["result"] = "Missing permission: tasks:write"
+    tools = [saved, refused] if case == "earlier_success" else [refused, saved]
+    failure = _routine_failure({"tools": tools})
+    if case == "recovered":
+        assert failure is None
+    else:
+        assert failure == "intake_goal_source failed: " + refused["result"]
+
+
 async def test_no_auth_declared_review_can_run_locally(tmp_path):
     db = SqliteDb(db_file=str(tmp_path / "local.db"))
     os = make_os(db)
-    product = Product(id="docs", name="Docs", routines=[declaration()])
-    await arehydrate_product(db, product, os.registry, agent_os=os)
+    goal = Goal(id="docs", name="Docs", routines=[declaration()])
+    await arehydrate_goal(db, goal, os.registry, agent_os=os)
     async with AsyncClient(transport=ASGITransport(app=os.get_app()), base_url="http://test") as client:
         executor = CompanyScheduleExecutor(
             company_db=db,
@@ -833,22 +955,25 @@ def test_user_components_cannot_claim_manager_ids(component_id):
         AgentOS(agents=[component], telemetry=False)
 
 
-@pytest.mark.parametrize("tool", ["create_company_product", "create_product_routine"])
+@pytest.mark.parametrize("tool", ["create_company_goal", "create_goal_routine"])
 @pytest.mark.parametrize("enabled", [True, False])
 async def test_human_chat_configures_superagent_routine(tmp_path, tool, enabled):
     async with system(tmp_path, mode="member") as s:
         kwargs = {"name": "Docs", "routines": [declaration(enabled=enabled).model_dump()]}
-        if tool == "create_product_routine":
-            product = CompanyManager(s.db).create(name="Docs", user_id="alice")
-            kwargs = {"product_id": product["id"], **declaration(enabled=enabled).model_dump(exclude={"auto_accept"})}
+        if tool == "create_goal_routine":
+            goal = CompanyManager(s.db).create(name="Docs", user_id="alice")
+            kwargs = {
+                "goal_id": goal["id"],
+                **declaration(enabled=enabled).model_dump(exclude={"auto_accept", "service_account"}),
+            }
         s.os.manager.model = ScriptedModel([(tool, kwargs)])
         response = await s.client.post(
             "/teams/" + MANAGER_TEAM_ID + "/runs", headers=s.headers, data={"message": "Set up a weekly review"}
         )
         assert response.status_code == 200, response.text
-        products, total = s.db.get_products()
+        goals, total = s.db.get_goals()
         assert total == 1
-        row = s.db.get_schedule(products[0]["metadata"]["routine_ids"][0])
+        row = s.db.get_schedule(goals[0]["metadata"]["routine_ids"][0])
         assert row["endpoint"] == RUNNER_ENDPOINT
         assert row["target_type"] == "agent" and row["target_id"] == MINI_AGENT_ID and row["user_id"] == "alice"
         assert row["payload"][AUTHORIZATION_KEY]["context"]["principal_id"] == "alice"
@@ -856,23 +981,23 @@ async def test_human_chat_configures_superagent_routine(tmp_path, tool, enabled)
         assert row["enabled"] is enabled
 
 
-@pytest.mark.parametrize("tool", ["create_company_product", "create_product_routine"])
+@pytest.mark.parametrize("tool", ["create_company_goal", "create_goal_routine"])
 async def test_human_chat_routine_needs_runner_permission(tmp_path, tool):
     # Talking to Super Agent does not grant Mini Agent, which executes its Routines.
     scopes = [scope for scope in SCOPES if scope != "agents:" + MINI_AGENT_ID + ":run"]
     async with system(tmp_path, mode="member", scopes=scopes) as s:
         kwargs = {"name": "Docs", "routines": [declaration().model_dump()]}
-        if tool == "create_product_routine":
-            product = CompanyManager(s.db).create(name="Docs", user_id="alice")
-            kwargs = {"product_id": product["id"], **declaration().model_dump(exclude={"auto_accept"})}
+        if tool == "create_goal_routine":
+            goal = CompanyManager(s.db).create(name="Docs", user_id="alice")
+            kwargs = {"goal_id": goal["id"], **declaration().model_dump(exclude={"auto_accept", "service_account"})}
         s.os.manager.model = ScriptedModel([(tool, kwargs)])
         response = await s.client.post(
             "/teams/" + MANAGER_TEAM_ID + "/runs", headers=s.headers, data={"message": "Set up a weekly review"}
         )
         assert response.status_code == 200, response.text
         assert "Permission required: agents:" + MINI_AGENT_ID + ":run" in response.text
-        products, _ = s.db.get_products()
-        assert all(not (product.get("metadata") or {}).get("routine_ids") for product in products)
+        goals, _ = s.db.get_goals()
+        assert all(not (goal.get("metadata") or {}).get("routine_ids") for goal in goals)
         assert s.db.get_schedules()[1] == 0
 
 
@@ -883,15 +1008,15 @@ async def test_person_cannot_chat_with_mini_agent(tmp_path, mode):
             raise AssertionError("Mini Agent called its model outside a Routine")
 
     async with system(tmp_path, mode=mode, scopes=SCOPES + ["agents:read"]) as s:
-        product = CompanyManager(s.db).create(name="Docs", user_id="alice")
+        goal = CompanyManager(s.db).create(name="Docs", user_id="alice")
         s.os._mini_agent.model = UncalledModel()
         response = await s.client.post(
             RUNNER_ENDPOINT,
             headers=s.headers,
-            data={"message": "Create a Routine for product " + product["id"], "stream": "false"},
+            data={"message": "Create a Routine for goal " + goal["id"], "stream": "false"},
         )
         assert "Mini Agent runs Company Routines and Tasks only" in response.text, response.text
-        assert s.db.get_product(product["id"]).get("metadata", {}).get("routine_ids") in (None, [])
+        assert s.db.get_goal(goal["id"]).get("metadata", {}).get("routine_ids") in (None, [])
         listed = (await s.client.get("/agents", headers=s.headers)).json()
         assert all(agent["id"] != MINI_AGENT_ID for agent in listed)
 
@@ -920,7 +1045,7 @@ def test_studio_dispatch_failures_fail_the_routine(tool, result, failed):
 async def test_disabled_routine_is_inserted_disabled(tmp_path, monkeypatch, async_db, creation):
     db = (AsyncSqliteDb if async_db else SqliteDb)(db_file=str(tmp_path / "disabled.db"))
     os = make_os(db)
-    product = Product(id="docs", name="Docs", routines=[declaration(enabled=False)])
+    goal = Goal(id="docs", name="Docs", routines=[declaration(enabled=False)])
     inserted = []
     create = db.create_schedule
 
@@ -942,16 +1067,16 @@ async def test_disabled_routine_is_inserted_disabled(tmp_path, monkeypatch, asyn
     monkeypatch.setattr(db, "create_schedule", create_disabled)
     try:
         if creation == "bootstrap":
-            await arehydrate_product(db, product, os.registry, agent_os=os)
+            await arehydrate_goal(db, goal, os.registry, agent_os=os)
         else:
             manager = AsyncCompanyManager(db) if async_db else CompanyManager(db)
             await _call(manager, "create", id="docs", name="Docs")
-            row = await _call(manager, "create_routine", product_id="docs", routine=product.routines[0], agent_os=os)
+            row = await _call(manager, "create_routine", goal_id="docs", routine=goal.routines[0], agent_os=os)
             assert row["enabled"] is False
         assert len(inserted) == 1
         row = await _call(db, "get_schedule", inserted[0])
         assert row["enabled"] is False
-        assert (await _call(db, "get_product", "docs"))["metadata"]["routine_ids"] == inserted
+        assert (await _call(db, "get_goal", "docs"))["metadata"]["routine_ids"] == inserted
         await _call(db, "update_schedule", row["id"], next_run_at=int(time.time()) - 60)
         assert await _call(db, "claim_due_schedule", worker_id="test") is None
     finally:
@@ -965,22 +1090,22 @@ async def test_disabled_routine_visible_and_resume_survives_restart(tmp_path, cr
         routine = declaration(enabled=False)
         if on_demand:
             routine.cron_expr = None
-        product = Product(id="docs", name="Docs", user_id="alice", routines=[routine])
+        goal = Goal(id="docs", name="Docs", user_id="alice", routines=[routine])
         if creation == "setup":
             response = await s.client.post(
                 "/company/setup", headers=s.headers, json={"name": "Docs", "routines": [routine.model_dump()]}
             )
             assert response.status_code == 201, response.text
-            product.id = response.json()["id"]
+            goal.id = response.json()["id"]
         elif creation == "api":
             CompanyManager(s.db).create(id="docs", name="Docs", user_id="alice")
             response = await s.client.post(
-                "/company/routines", headers=s.headers, json={"product_id": "docs", **routine.model_dump()}
+                "/company/routines", headers=s.headers, json={"goal_id": "docs", **routine.model_dump()}
             )
             assert response.status_code == 201, response.text
             assert response.json()["enabled"] is False
         else:
-            await arehydrate_product(s.db, product, s.os.registry, agent_os=s.os)
+            await arehydrate_goal(s.db, goal, s.os.registry, agent_os=s.os)
         rows = (await s.client.get("/company/routines", headers=s.headers)).json()["data"]
         assert len(rows) == 1 and rows[0]["enabled"] is False
         path = "/company/routines/" + rows[0]["id"]
@@ -988,7 +1113,7 @@ async def test_disabled_routine_visible_and_resume_survives_restart(tmp_path, cr
         resumed = await s.client.post(path + "/resume", headers=s.headers)
         assert resumed.status_code == 200, resumed.text
         assert resumed.json()["enabled"] is True
-        await arehydrate_product(s.db, product, s.os.registry, agent_os=s.os)
+        await arehydrate_goal(s.db, goal, s.os.registry, agent_os=s.os)
         saved = (await s.client.get(path, headers=s.headers)).json()
         assert saved["enabled"] is True and saved["id"] == rows[0]["id"]
         assert (await s.client.get("/company/routines", headers=s.headers)).json()["meta"]["total_count"] == 1
@@ -1004,9 +1129,9 @@ async def test_completed_disabled_routine_cannot_be_recovered_as_pending(tmp_pat
         routine.cron_expr = None
     try:
         async with AsyncClient(transport=ASGITransport(app=os.get_app()), base_url="http://test") as client:
-            product = await client.post("/company/products", json={"name": "Docs"})
-            assert product.status_code == 201, product.text
-            body = {"product_id": product.json()["id"], **routine.model_dump()}
+            goal = await client.post("/company/goals", json={"name": "Docs"})
+            assert goal.status_code == 201, goal.text
+            body = {"goal_id": goal.json()["id"], **routine.model_dump()}
             response = await client.post("/company/routines", json=body)
             assert response.status_code == 201, response.text
             row = response.json()
@@ -1037,21 +1162,34 @@ async def test_pending_disabled_routine_rejects_overlapping_activation(tmp_path,
         routine.cron_expr = None
     linked = asyncio.Event()
     finish = asyncio.Event()
-    original = db.add_product_routine
+    original = db.add_goal_routine
+
+    loop = asyncio.get_running_loop()
+    paused = threading.Event()
+    release = threading.Event()
 
     async def pause_after_link(*args, **kwargs):
-        row = await original(*args, **kwargs) if async_db else await asyncio.to_thread(original, *args, **kwargs)
+        row = await original(*args, **kwargs)
         if not linked.is_set():
             linked.set()
             await asyncio.wait_for(finish.wait(), 10)
         return row
 
-    monkeypatch.setattr(db, "add_product_routine", pause_after_link)
+    # A sync db's methods run in a worker thread, so its stub must be a plain function.
+    def pause_after_link_sync(*args, **kwargs):
+        row = original(*args, **kwargs)
+        if not paused.is_set():
+            paused.set()
+            loop.call_soon_threadsafe(linked.set)
+            release.wait(10)
+        return row
+
+    monkeypatch.setattr(db, "add_goal_routine", pause_after_link if async_db else pause_after_link_sync)
     try:
         async with AsyncClient(transport=ASGITransport(app=os.get_app()), base_url="http://test") as client:
-            product = await client.post("/company/products", json={"name": "Docs"})
-            assert product.status_code == 201, product.text
-            body = {"product_id": product.json()["id"], **routine.model_dump()}
+            goal = await client.post("/company/goals", json={"name": "Docs"})
+            assert goal.status_code == 201, goal.text
+            body = {"goal_id": goal.json()["id"], **routine.model_dump()}
             first = asyncio.create_task(client.post("/company/routines", json=body))
             try:
                 await asyncio.wait_for(linked.wait(), 10)
@@ -1059,6 +1197,7 @@ async def test_pending_disabled_routine_rejects_overlapping_activation(tmp_path,
                 assert duplicate.status_code == 409, duplicate.text
             finally:
                 finish.set()
+                release.set()
                 created = await first
             assert created.status_code == 201, created.text
             row = created.json()

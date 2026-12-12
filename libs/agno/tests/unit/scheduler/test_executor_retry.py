@@ -238,3 +238,27 @@ class TestAsyncDbSupport:
         db.create_schedule_run.assert_called_once()
         db.update_schedule_run.assert_called_once()
         db.release_schedule.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_poll_denial_records_the_submitted_run_without_retry(executor, mock_db, schedule):
+    from httpx import Response
+
+    schedule.update(method="POST", endpoint="/agents/research/runs", payload={"message": "tick"})
+    client = AsyncMock()
+    client.is_closed = False
+    client.request.side_effect = [
+        Response(202, json={"run_id": "accepted", "session_id": "session"}),
+        Response(403, json={"detail": "Permission revoked"}),
+    ]
+    executor._client = client
+    with patch("agno.scheduler.executor.asyncio.sleep", new_callable=AsyncMock):
+        result = await executor.execute(schedule, mock_db)
+    assert (result["status"], result["status_code"], result["run_id"], result["session_id"]) == (
+        "failed",
+        403,
+        "accepted",
+        "session",
+    )
+    assert [call.args[0] for call in client.request.await_args_list] == ["POST", "GET"]
+    mock_db.create_schedule_run.assert_called_once()

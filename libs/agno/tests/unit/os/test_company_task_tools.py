@@ -24,7 +24,7 @@ from agno.run import RunContext
 from agno.run.authorization import RunAuthorization
 
 SECRET = "company-task-tools-tests-secret-at-least-32-bytes"
-SCOPES = ["products:read", "products:write", "projects:write", "tasks:read", "tasks:write", "wiki:read"]
+SCOPES = ["goals:read", "goals:write", "projects:write", "tasks:read", "tasks:write", "wiki:read"]
 RUN_SCOPES = [*SCOPES, "agents:writer:run"]
 
 
@@ -66,9 +66,9 @@ def system(request, tmp_path):
 
 
 def task(client, accept=True):
-    product = client.post("/company/products", json={"name": "SDK"}, headers=headers()).json()
+    goal = client.post("/company/goals", json={"name": "SDK"}, headers=headers()).json()
     project = client.post(
-        "/company/projects", json={"product_id": product["id"], "name": "Release"}, headers=headers()
+        "/company/projects", json={"goal_id": goal["id"], "name": "Release"}, headers=headers()
     ).json()
     client.post(
         f"/company/projects/{project['id']}/transitions",
@@ -77,7 +77,7 @@ def task(client, accept=True):
     )
     created = client.post(
         "/company/tasks",
-        json={"product_id": product["id"], "project_id": project["id"], "title": "Draft", "brief": "Write"},
+        json={"goal_id": goal["id"], "project_id": project["id"], "title": "Draft", "brief": "Write"},
         headers=headers(),
     ).json()
     if not accept:
@@ -118,10 +118,12 @@ def test_start_queues_one_attempt_and_records_the_conversation(system):
 
     job = asyncio.run(queue.store.get_job(run_id))
     assert job is not None and job["session_id"] == accepted["session_id"] != "coordinator-session"
+    # Called outside the run route, as a chat interface calls Super Agent
     assert job["payload"]["company_requested_from"] == {
         "session_id": "coordinator-session",
         "run_id": "coordinator-run",
         "team_id": "superagent",
+        "reports_shown": False,
     }
     started = db.get_task(accepted["id"])
     entry = started["transitions"][-1]
@@ -212,7 +214,7 @@ def test_a_run_without_permissions_is_refused_under_a_jwt_middleware(system):
     assert asyncio.run(queue.store.get_job(task_run_id(accepted["id"], 1))) is None
 
 
-def test_start_ends_the_coordinator_turn_with_its_receipt(tmp_path):
+def test_start_does_not_end_the_coordinator_turn(tmp_path):
     from agno.models.openai import OpenAIResponses
     from agno.os import OSManager
     from agno.tools.function import Function
@@ -226,8 +228,9 @@ def test_start_ends_the_coordinator_turn_with_its_receipt(tmp_path):
     assert len(tools) == 1
     functions = tools[0].get_async_functions()
     start_tool: Function = functions["start_company_task"]
-    assert start_tool.stop_after_tool_call is True and start_tool.show_result is True
-    assert not functions["get_company_task_status"].stop_after_tool_call
+    # Several Tasks can be started and the person answered in one reply.
+    assert not start_tool.stop_after_tool_call and not start_tool.show_result
+    assert not functions["add_company_task"].stop_after_tool_call
 
     without_company = AgentOS(db=db, manager=OSManager(model=model, access_docs=False), telemetry=False)
     assert not any(isinstance(tool, CompanyTaskTools) for tool in without_company.manager.tools)
@@ -246,3 +249,54 @@ def test_start_refuses_a_task_whose_project_was_cancelled(system):
     # The same refusal as the start route, before any ticket exists.
     assert start(agent_os, accepted["id"], context()) == "Not started: Cannot start Task work in a cancelled Project"
     assert asyncio.run(queue.store.get_job(task_run_id(accepted["id"], 1))) is None
+
+
+def test_two_people_start_sandboxed_tasks_at_once(system, monkeypatch):
+    from starlette.responses import JSONResponse
+
+    from agno.os.routers.company.runs import _TaskStarter
+    from agno.sandbox import Repository
+    from agno.sandbox.docker import DockerSandbox
+    from agno.sandbox.fixture import FixtureAgent
+
+    client, db, agent_os, queue = system
+    url = "https://github.com/a/b"
+    engineer = FixtureAgent(
+        id="engineer",
+        sandbox=DockerSandbox("unused", env={"AGNO_SANDBOX_TEST_RUNTIME": "1"}),
+        repository=Repository(url),
+    )
+    agent_os.registry.agents.append(engineer)
+    scopes = [*SCOPES, "agents:engineer:run"]
+    tasks = []
+    for user in ("alice", "bob"):
+        created = task(client, accept=False)
+        source = client.post(
+            "/company/sources",
+            json={"goal_id": created["goal_id"], "type": "git", "reference": url},
+            headers=headers([*scopes, "sources:write"]),
+        )
+        assert source.status_code == 201, source.text
+        ready = client.post(
+            f"/company/tasks/{created['id']}/transitions",
+            json={"target": "ready", "reason": "Approved", "executor_type": "agent", "executor_id": "engineer"},
+            headers=headers(scopes, user),
+        )
+        assert ready.status_code == 200 and ready.json()["sandboxed"] is True, ready.text
+        tasks.append((user, ready.json()))
+
+    live = []
+
+    async def dispatch(self, task_id, caller, attempt, value, message):
+        # The sandbox itself is not under test: record the start and leave its run live, as a worker would.
+        run_id = task_run_id(task_id, 1)
+        live.append(run_id)
+        return JSONResponse({"run_id": run_id, "session_id": value["session_id"], "status": "PENDING"}, 202)
+
+    monkeypatch.setattr(_TaskStarter, "dispatch", dispatch)
+    for user, accepted in tasks:
+        reply = start(agent_os, accepted["id"], context(scopes, user))
+        # Neither start is refused because the other sandboxed Task has a live run.
+        assert reply.startswith("Queued 'Draft'") and task_run_id(accepted["id"], 1) in reply, reply
+    assert live == [task_run_id(accepted["id"], 1) for _, accepted in tasks]
+    assert tasks[0][1]["session_id"] != tasks[1][1]["session_id"]

@@ -4,6 +4,7 @@ import pytest
 
 from agno.exceptions import ModelAuthenticationError
 from agno.models.deepseek import DeepSeek
+from agno.models.message import Message
 
 
 def test_default_config():
@@ -168,6 +169,17 @@ def test_text_files_use_user_data_purpose():
     assert client.files.create.call_args.kwargs["purpose"] == "user_data"
 
 
+def test_image_files_use_user_data_purpose():
+    """Parsing purposes only extract text, so images must upload as user_data to reach the model."""
+    from agno.media import File
+
+    model, client = _uploading_model()
+
+    model._format_file_part(File(content=b"PNG-bytes", filename="shapes.png"))
+
+    assert client.files.create.call_args.kwargs["purpose"] == "user_data"
+
+
 def test_same_file_is_uploaded_once():
     """Re-formatting the same content across turns must not re-upload (and re-bill) it."""
     from agno.media import File
@@ -293,3 +305,21 @@ async def test_ainvoke_uploads_files_with_the_async_client():
     assert formatted["content"][0] == {"type": "file", "file_id": "file-api-async"}
     async_client.files.create.assert_awaited_once()
     sync_client.files.create.assert_not_called()
+
+
+def test_developer_message_is_sent_as_system():
+    """DeepSeek has no developer role, so a developer message is sent as a system message."""
+    model = DeepSeek(api_key="test")
+
+    formatted = model._format_message(Message(role="developer", content="Reply in one word."))
+
+    assert formatted == {"role": "system", "content": "Reply in one word."}
+
+
+def test_developer_message_is_sent_with_a_role_map_that_does_not_name_it():
+    """A role_map set by the caller that leaves a role out sends that role as written."""
+    model = DeepSeek(api_key="test", role_map={"system": "system", "user": "user"})
+
+    formatted = model._format_message(Message(role="developer", content="Reply in one word."))
+
+    assert formatted == {"role": "developer", "content": "Reply in one word."}

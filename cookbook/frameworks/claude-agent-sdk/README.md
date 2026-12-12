@@ -110,7 +110,7 @@ follow-up exercises, not guarantees demonstrated here.
 
 ## Configure Claude without a keyword dictionary
 
-Use named parameters for ordinary configuration: `model`, `system_prompt`,
+Use named parameters for ordinary configuration: `model`, `effort`, `system_prompt`,
 `cwd`, `tools`, `allowed_tools`, `disallowed_tools`, `permission_mode`,
 `max_turns`, `max_budget_usd`, `mcp_servers`, `setting_sources`,
 `strict_mcp_config`, `skills` and `plugins`. These retain the SDK's semantics.

@@ -20,7 +20,6 @@ instant revocation - every request verifies against the database. Token expiry i
 honored, even on a cache hit.
 """
 
-import re
 import secrets
 import time
 from collections import OrderedDict
@@ -32,7 +31,13 @@ from starlette._utils import get_route_path
 from starlette.concurrency import run_in_threadpool
 
 from agno.db.base import AsyncBaseDb, BaseDb
+from agno.db.schemas.service_accounts import (
+    SERVICE_ACCOUNT_NAME_PATTERN as SERVICE_ACCOUNT_NAME_PATTERN,
+)
 from agno.db.schemas.service_accounts import SERVICE_ACCOUNT_PRINCIPAL_PREFIX, ServiceAccount
+from agno.db.schemas.service_accounts import (
+    is_valid_service_account_name as is_valid_service_account_name,
+)
 from agno.os.scopes import AgentOSScope, check_route_scopes, parse_scope
 from agno.utils.log import log_debug, log_error, log_warning
 from agno.utils.string import hash_string_sha256
@@ -56,11 +61,6 @@ DEFAULT_SERVICE_ACCOUNT_SCOPES: List[str] = [
 ]
 
 DEFAULT_EXPIRY_DAYS = 90
-
-# Lowercase slug: no colons (cannot spoof the sa: principal namespace), no leading
-# underscore (cannot collide with internal identities like __scheduler__), no @ or dots
-# (cannot mimic email-shaped human subs). \Z (not $) so a trailing newline is rejected.
-SERVICE_ACCOUNT_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}\Z")
 
 _BASE62_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
@@ -96,11 +96,6 @@ def generate_token() -> Tuple[str, str, str]:
     """
     plaintext = TOKEN_PREFIX + _base62_encode(secrets.token_bytes(32))
     return plaintext, hash_token(plaintext), plaintext[:TOKEN_DISPLAY_PREFIX_LENGTH]
-
-
-def is_valid_service_account_name(name: str) -> bool:
-    """Check a service account name against the allowed slug format."""
-    return bool(SERVICE_ACCOUNT_NAME_PATTERN.match(name))
 
 
 def get_invalid_scopes(scopes: List[str], admin_scope: Optional[str] = None) -> List[str]:

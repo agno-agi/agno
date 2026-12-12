@@ -249,6 +249,7 @@ async def _on_run_content(chunk: BaseRunOutputEvent, state: StreamState, stream:
     content = getattr(chunk, "content", None)
     if content is not None:
         state.content_streamed = True
+        state.streamed_content += str(content)
         # The final answer replaces the draft an output model was given
         state.intermediate_buffer = ""
         state.append_content(content)
@@ -289,6 +290,8 @@ async def _on_run_completed(chunk: BaseRunOutputEvent, state: StreamState, strea
     if state.entity_type in ("agent", "team") and content and not state.content_streamed:
         state.intermediate_buffer = ""
         state.append_content(content)
+    elif state.lossy_events and content:
+        state.append_content(state.missing_content(content))
     else:
         draft = state.take_intermediate()
         if draft:

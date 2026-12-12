@@ -85,7 +85,9 @@ async def test_value_without_a_form_encoding_is_dropped_not_stringified():
     assert form["note"] == "kept"
 
 
-@pytest.mark.parametrize("name", ["run_context", "debug_mode", "yield_run_output", "background_tasks", "websocket"])
+@pytest.mark.parametrize(
+    "name", ["run_context", "debug_mode", "yield_run_output", "background_tasks", "websocket", "_parent_run_id"]
+)
 def test_run_routes_ignore_internal_run_options_sent_as_form_fields(parser_client, name):
     parsed = parser_client.post("/parse", data={name: "true", "note": "kept"}).json()
 
