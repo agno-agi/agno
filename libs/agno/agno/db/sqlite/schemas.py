@@ -376,6 +376,7 @@ FINDINGS_TABLE_SCHEMA = {
     "created_at": {"type": BigInteger, "nullable": False},
     "acknowledged_at": {"type": BigInteger, "nullable": True, "index": True},
     "acknowledged_by": {"type": String, "nullable": True},
+    "delivery": {"type": JSON, "nullable": True},
     "_unique_constraints": [{"name": "uq_finding", "columns": ["goal_id", "key"]}],
 }
 

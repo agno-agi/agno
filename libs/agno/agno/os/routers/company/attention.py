@@ -170,7 +170,7 @@ def get_attention_router(agent_os: Any) -> APIRouter:
             if findings and view != "me" and kind in (None, "finding"):
                 try:
                     pending, _ = await _call(
-                        agent_os._company_db, "get_findings", goal_id=goal_id, acknowledged=False, limit=None
+                        agent_os._company_db, "get_findings", goal_id=goal_id, pending_only=True, limit=None
                     )
                     rows.extend(pending)
                 except NotImplementedError:

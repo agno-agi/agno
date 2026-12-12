@@ -1932,7 +1932,7 @@ class CompanyTools(Toolkit):
         """Read what we learned about this Goal, newest first.
 
         Args:
-            acknowledged: True for acknowledged Findings, false for pending ones, null for all history.
+            acknowledged: True for acknowledged Findings, false for unacknowledged ones, including deliveries, null for all history.
             limit: Findings per page from 1 to 100. Null uses 20.
             page: One-based page number. Null uses 1.
         """
@@ -2265,7 +2265,7 @@ class CompanyTools(Toolkit):
         """Read what we learned about this Goal, newest first.
 
         Args:
-            acknowledged: True for acknowledged Findings, false for pending ones, null for all history.
+            acknowledged: True for acknowledged Findings, false for unacknowledged ones, including deliveries, null for all history.
             limit: Findings per page from 1 to 100. Null uses 20.
             page: One-based page number. Null uses 1.
         """

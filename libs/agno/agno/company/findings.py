@@ -16,6 +16,12 @@ class FindingEvidence(BaseModel):
     content_hash: str
 
 
+class FindingDelivery(BaseModel):
+    channel_id: str = Field(min_length=1)
+    message_ts: str = Field(min_length=1)
+    delivered_at: int
+
+
 class Finding(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
@@ -32,6 +38,7 @@ class Finding(BaseModel):
     recommendation: Optional[str] = None
     evidence: List[FindingEvidence] = Field(min_length=1)
     created_at: int
+    delivery: Optional[FindingDelivery] = None
     acknowledged_at: Optional[int] = None
     acknowledged_by: Optional[str] = None
 

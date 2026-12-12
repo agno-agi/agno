@@ -2030,10 +2030,11 @@ class BaseDb(ABC):
         *,
         goal_id: Optional[str] = None,
         acknowledged: Optional[bool] = None,
+        pending_only: bool = False,
         limit: Optional[int] = 20,
         page: int = 1,
     ) -> Tuple[List[Dict[str, Any]], int]:
-        """List Findings under active Goals, newest first. A limit of None selects all matching rows."""
+        """List Findings under active Goals, newest first. Pending excludes delivered and acknowledged items."""
         raise NotImplementedError("Company Findings are not supported by the configured database")
 
     def get_finding(self, finding_id: str) -> Optional[Dict[str, Any]]:
@@ -2042,6 +2043,10 @@ class BaseDb(ABC):
 
     def acknowledge_finding(self, finding_id: str, user_id: Optional[str]) -> Optional[Dict[str, Any]]:
         """Record the first acknowledgement and return the current Finding."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    def record_finding_delivery(self, finding_id: str, delivery: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Keep the first confirmed delivery independently of acknowledgement."""
         raise NotImplementedError("Company Findings are not supported by the configured database")
 
     def create_source(self, source_data: Dict[str, Any], reuse: bool = False) -> Dict[str, Any]:
@@ -4326,10 +4331,11 @@ class AsyncBaseDb(ABC):
         *,
         goal_id: Optional[str] = None,
         acknowledged: Optional[bool] = None,
+        pending_only: bool = False,
         limit: Optional[int] = 20,
         page: int = 1,
     ) -> Tuple[List[Dict[str, Any]], int]:
-        """List Findings under active Goals, newest first. A limit of None selects all matching rows."""
+        """List Findings under active Goals, newest first. Pending excludes delivered and acknowledged items."""
         raise NotImplementedError("Company Findings are not supported by the configured database")
 
     async def get_finding(self, finding_id: str) -> Optional[Dict[str, Any]]:
@@ -4338,6 +4344,10 @@ class AsyncBaseDb(ABC):
 
     async def acknowledge_finding(self, finding_id: str, user_id: Optional[str]) -> Optional[Dict[str, Any]]:
         """Record the first acknowledgement and return the current Finding."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    async def record_finding_delivery(self, finding_id: str, delivery: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Keep the first confirmed delivery independently of acknowledgement."""
         raise NotImplementedError("Company Findings are not supported by the configured database")
 
     async def create_source(self, source_data: Dict[str, Any], reuse: bool = False) -> Dict[str, Any]:

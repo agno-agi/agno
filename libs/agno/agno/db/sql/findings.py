@@ -32,16 +32,20 @@ def insert_finding(session, goals, table, sources, data):
     )
     if set(session.scalars(active)) != ids:
         raise ValueError("Finding evidence must come from active Sources on this Goal")
+    # New discoveries start pending. Omit the JSON column so the database stores SQL NULL.
+    data = {k: v for k, v in data.items() if k not in ("delivery", "acknowledged_at", "acknowledged_by")}
     row = session.execute(table.insert().values(**data).returning(table)).mappings().one()
     return dict(row), True
 
 
-def list_findings(session, goals, table, goal_id, acknowledged, limit, page):
+def list_findings(session, goals, table, goal_id, acknowledged, pending_only, limit, page):
     if page < 1 or (limit is not None and limit < 1):
         raise ValueError("limit and page must be positive")
     query = active_parents(select(table), table, goals)
     if goal_id is not None:
         query = query.where(table.c.goal_id == goal_id)
+    if pending_only:
+        query = query.where(table.c.acknowledged_at.is_(None), table.c.delivery.is_(None))
     if acknowledged is not None:
         column = table.c.acknowledged_at
         query = query.where(column.is_not(None) if acknowledged else column.is_(None))
@@ -66,4 +70,14 @@ def acknowledge_finding(session, goals, table, finding_id, user_id):
     session.execute(
         active_parents(stmt, table, goals).values(acknowledged_at=int(time.time()), acknowledged_by=user_id)
     )
+    return read_finding(session, goals, table, finding_id)
+
+
+def record_finding_delivery(session, goals, table, finding_id, delivery):
+    from agno.company.findings import FindingDelivery
+
+    # Slack may confirm a send after the Goal was archived. Keep its receipt through restore.
+    receipt = FindingDelivery.model_validate(delivery).model_dump()
+    stmt = table.update().where(table.c.id == finding_id, table.c.delivery.is_(None))
+    session.execute(stmt.values(delivery=receipt))
     return read_finding(session, goals, table, finding_id)

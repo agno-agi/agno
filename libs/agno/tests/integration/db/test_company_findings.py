@@ -72,6 +72,12 @@ async def test_concurrent_reports_and_acknowledgements(tmp_path, adapter):
         assert first == second and first["acknowledged_by"] in ("alex", "sam")
         assert (await report("sandbox", "another-day")) == (first, False)
         assert (await _call(db, "get_findings", acknowledged=False, goal_id="pilots"))[1] == 3
+        receipt = dict(channel_id="C123", message_ts="1790000000.123456", delivered_at=2)
+        delivered = await _call(db, "record_finding_delivery", changed["id"], receipt)
+        assert delivered["delivery"] == receipt and delivered["acknowledged_at"] is None
+        assert (await _call(db, "get_findings", pending_only=True, goal_id="pilots"))[1] == 2
+        assert (await _call(db, "get_findings", acknowledged=False, goal_id="pilots"))[1] == 3
+        assert await _call(db, "record_finding_delivery", changed["id"], dict(receipt, channel_id="C456")) == delivered
         assert await _call(db, "delete_goal", "pilots")
         assert (await _call(db, "get_findings"))[1] == 1
         assert await _call(db, "get_finding", finding_id) is None
@@ -79,6 +85,7 @@ async def test_concurrent_reports_and_acknowledgements(tmp_path, adapter):
         with pytest.raises(ValueError, match="archived"):
             await report("another")
         await _call(db, "restore_goal", "pilots")
+        assert await _call(db, "get_finding", changed["id"]) == delivered
         assert await _call(db, "get_finding", finding_id) == first
     finally:
         await _call(db, "close")

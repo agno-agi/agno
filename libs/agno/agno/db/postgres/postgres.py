@@ -10492,6 +10492,7 @@ class PostgresDb(BaseDb):
         *,
         goal_id: Optional[str] = None,
         acknowledged: Optional[bool] = None,
+        pending_only: bool = False,
         limit: Optional[int] = 20,
         page: int = 1,
     ) -> Tuple[List[Dict[str, Any]], int]:
@@ -10502,7 +10503,7 @@ class PostgresDb(BaseDb):
         if table is None or goals is None:
             return [], 0
         with self.Session() as sess:
-            return list_findings(sess, goals, table, goal_id, acknowledged, limit, page)
+            return list_findings(sess, goals, table, goal_id, acknowledged, pending_only, limit, page)
 
     def get_finding(self, finding_id: str) -> Optional[Dict[str, Any]]:
         from agno.db.sql.findings import read_finding
@@ -10523,6 +10524,16 @@ class PostgresDb(BaseDb):
             return None
         with self.Session() as sess, sess.begin():
             return acknowledge_finding(sess, goals, table, finding_id, user_id)
+
+    def record_finding_delivery(self, finding_id: str, delivery: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        from agno.db.sql.findings import record_finding_delivery
+
+        table = self._get_table("findings")
+        goals = self._get_table("goals")
+        if table is None or goals is None:
+            return None
+        with self.Session() as sess, sess.begin():
+            return record_finding_delivery(sess, goals, table, finding_id, delivery)
 
     # --- Sources ---
 

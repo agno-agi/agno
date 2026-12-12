@@ -6921,6 +6921,7 @@ class AsyncSqliteDb(AsyncBaseDb):
         *,
         goal_id: Optional[str] = None,
         acknowledged: Optional[bool] = None,
+        pending_only: bool = False,
         limit: Optional[int] = 20,
         page: int = 1,
     ) -> Tuple[List[Dict[str, Any]], int]:
@@ -6931,7 +6932,7 @@ class AsyncSqliteDb(AsyncBaseDb):
         if table is None or goals is None:
             return [], 0
         async with self.async_session_factory() as sess:
-            return await sess.run_sync(list_findings, goals, table, goal_id, acknowledged, limit, page)
+            return await sess.run_sync(list_findings, goals, table, goal_id, acknowledged, pending_only, limit, page)
 
     async def get_finding(self, finding_id: str) -> Optional[Dict[str, Any]]:
         from agno.db.sql.findings import read_finding
@@ -6952,6 +6953,16 @@ class AsyncSqliteDb(AsyncBaseDb):
             return None
         async with self.async_session_factory() as sess, sess.begin():
             return await sess.run_sync(acknowledge_finding, goals, table, finding_id, user_id)
+
+    async def record_finding_delivery(self, finding_id: str, delivery: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        from agno.db.sql.findings import record_finding_delivery
+
+        table = await self._get_table("findings")
+        goals = await self._get_table("goals")
+        if table is None or goals is None:
+            return None
+        async with self.async_session_factory() as sess, sess.begin():
+            return await sess.run_sync(record_finding_delivery, goals, table, finding_id, delivery)
 
     # --- Sources ---
 
