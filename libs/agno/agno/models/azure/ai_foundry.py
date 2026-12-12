@@ -147,6 +147,12 @@ class AzureAIFoundry(Model):
         if self.api_key:
             base_params["credential"] = AzureKeyCredential(self.api_key)
 
+        if self.timeout is not None:
+            base_params["connection_timeout"] = self.timeout
+            base_params["read_timeout"] = self.timeout
+        if self.max_retries is not None:
+            base_params["retry_total"] = self.max_retries
+
         # Create client_params dict with non-None values
         client_params = {k: v for k, v in base_params.items() if v is not None}
         # Add additional client params if provided
