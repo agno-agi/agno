@@ -1,81 +1,111 @@
 # Photon
 
-The `Photon` interface answers the messages people send to your [Photon](https://photon.codes) lines over iMessage, SMS, WhatsApp, email and Telegram with an Agent, Team or Workflow. It receives events over Photon's event stream, which needs no public URL, or over a signed webhook. Each conversation is one session and each sender is one user, so `add_history_to_context=True` gives the agent the conversation so far.
+The `Photon` interface connects an `Agent`, `Team` or `Workflow` to your [Photon](https://photon.codes) lines to answer messages on iMessage, SMS, WhatsApp, email and Telegram. Events arrive over Photon's event stream (no public URL needed) or a signed webhook. Each conversation is one session and each sender is one user, so `add_history_to_context=True` passes the conversation so far.
 
-The same answering loop works without AgentOS: `PhotonEventStream` and `PhotonResponder` in `agno.tools.photon`, shown in `cookbook/91_tools/photon_tools_listen.py`. `PhotonTools` lets an agent start conversations and send messages itself, shown in `cookbook/91_tools/photon_tools.py`.
+To run the same answering loop without AgentOS, use `PhotonEventStream` and `PhotonResponder` in `agno.tools.photon` (`cookbook/91_tools/photon_tools_listen.py`). To let an agent start conversations and send messages itself, give it `PhotonTools` (`cookbook/91_tools/photon_tools.py`).
 
 ## Install
 
-The interface needs Python 3.11 or newer, because Photon's Python SDK (`photonhq-api`) does.
+Photon's Python SDK (`photonhq-api`) requires Python 3.11 or newer.
 
 ```bash
 pip install -U "agno[os,photon]"
 ```
 
-On Python 3.9 and 3.10 the extra installs nothing, and importing `agno.tools.photon` or `agno.os.interfaces.photon` raises an `ImportError` that names the required version.
+On Python 3.9 and 3.10, the extra installs nothing, and importing `agno.tools.photon` or `agno.os.interfaces.photon` raises an `ImportError` naming the required version.
 
 ## Files
 
 | File | Demonstrates |
 |---|---|
-| `basic.py` | One Agent over the event stream (the default transport): no public URL, conversation memory, photos as images |
-| `webhook.py` | One Agent over a signed webhook, replying with `PhotonTools` and sharing one `PhotonClient` with the interface |
+| `basic.py` | One Agent over the event stream (default): no public URL, conversation memory, photos passed as images |
+| `webhook.py` | One Agent over a signed webhook, replying via `PhotonTools` and sharing one `PhotonClient` with the interface |
 
 ## Prerequisites
 
-Create a project and an API key in the Photon dashboard, then connect a line. On the free shared iMessage line, add the phone number or email address your iMessage uses, then text the line first: a shared line cannot start a conversation.
+1. In the Photon dashboard, create a project and an API key, then connect a line.
+2. On the free shared iMessage line, add the phone number or email address your iMessage uses, then text the line first. A shared line cannot start a conversation.
+3. For `webhook.py`, add a webhook destination `https://<your-host>/photon/webhook` for `message.received` on API date `2026-07-01`, and copy its signing secret.
 
 | Variable | Required | Meaning |
 |---|---|---|
-| `PHOTON_PROJECT_ID` | Yes | The project id, `pho_prj_...`. |
-| `PHOTON_API_KEY` | Yes | A project API key, `pho_sk_...`. |
-| `PHOTON_WEBHOOK_SECRET` | `webhook.py` only | The signing secret of the webhook destination, `whsec_...`. |
-| `PHOTON_AGENT_USER_ID` | No | The agent user that sends. By default each space uses the project's agent user in that space, found by reading the project's users on that platform once per process. Set it when the project has many contacts. |
+| `PHOTON_PROJECT_ID` | Yes | Project ID (`pho_prj_...`). |
+| `PHOTON_API_KEY` | Yes | Project API key (`pho_sk_...`). |
+| `PHOTON_API_VERSION` | Yes, unless set in code | Photon API date your code is written against, such as `2026-07-01`. There is no default. Both examples set it in code. |
+| `PHOTON_WEBHOOK_SECRET` | `webhook.py` only | Webhook destination signing secret (`whsec_...`). |
+| `PHOTON_AGENT_USER_ID` | No | Agent user that sends. By default, each space uses its project agent user, looked up once per process from the project's users on that platform. Set this when the project has many contacts. |
 | `PHOTON_API_URL` | No | API base URL. Defaults to `https://api.photon.codes`. |
 | `OPENAI_API_KEY` | Yes | Model calls in both examples. |
 
-Every variable can also be passed in code: `PhotonClient(project_id=..., auth=...)`, where `auth` is an API key or a function that returns a bearer token before every request.
+Every variable can also be passed in code via `PhotonClient(project_id=..., api_version=..., auth=...)`, where `auth` is an API key or a function returning a bearer token before each request.
 
 ## Transports
 
-Pass exactly one of `agent`, `team` or `workflow`, and one transport:
+Pass exactly one of `agent`, `team` or `workflow`, and choose a transport:
+
+```text
+EventStreamTransport (default, no public URL)
+  AgentOS --- outbound Socket.IO (saved cursor) ---> Photon
+  AgentOS <-- replay + live events (5s quiet) ------ Photon
+
+WebhookTransport (public HTTPS)
+  AgentOS <-- signed POST /photon/webhook ---------- Photon
+  AgentOS --- 204, then background run ------------> Photon
+```
 
 | | `EventStreamTransport()` (default) | `WebhookTransport()` |
 |---|---|---|
-| Public URL | Not needed. | HTTPS; Photon does not deliver to localhost. |
-| Route | None. AgentOS startup waits until the stream has subscribed. | `POST /photon/webhook`, which checks the signature and that the event belongs to the client's project. It answers 401 to a bad signature and 400 to an event it cannot read; Photon retries neither. |
-| AgentOS auth | Nothing to protect. | The route verifies Photon's signature itself, so AgentOS leaves `/photon/*` out of its own authentication. |
-| Restart | Resumes from a persistent `cursor_store`. | Best effort: the route answers 204 before the run, so work in flight is lost if the process exits. A reply Photon cannot take yet is retried in the process, up to 3 attempts. |
+| Public URL | Not needed. | HTTPS; Photon does not deliver to `localhost`. |
+| Route | None. AgentOS startup waits until the stream has subscribed. | `POST /photon/webhook`. Checks the signature and that the event belongs to the client's project. Answers `401` on a bad signature and `400` on an unreadable event or one on another API date, which it also logs as an error; Photon retries neither. |
+| AgentOS auth | No route to protect. | Verifies Photon's signature itself, so AgentOS leaves `/photon/*` out of its authentication. |
+| Restart | Resumes from a persistent `cursor_store`. | Best effort: returns `204` before the run, so work in flight is lost on exit. A reply Photon cannot take yet retries in-process up to 3 attempts. |
 | Options | `cursor_store`, `batch_window_seconds`, `batch_max_wait_seconds`, `max_concurrent_spaces` | `secret`, defaulting to `PHOTON_WEBHOOK_SECRET` |
 
-For the webhook, add a destination `https://<your-host>/photon/webhook` for `message.received` in the dashboard and set its signing secret.
+Use one transport per project. Webhooks don't advance the event stream cursor, so switching back to the event stream replays events the webhook already answered and can answer them again.
 
-Use one transport per project. The webhook does not move the event stream's cursor, so a project that moves back to the event stream replays the events the webhook already answered, and they can be answered again.
-
-Other options of `Photon`:
+Other `Photon` options:
 
 | Option | Default | Meaning |
 |---|---|---|
-| `reach` | `"conversation"` | What `PhotonTools` may act on during a run: the conversation being answered, or `"project"`. See below. |
+| `reach` | `"conversation"` | What `PhotonTools` may act on during a run: `"conversation"` or `"project"`. See below. |
 | `error_message` | A short apology | Sent when a run fails. `None` sends nothing. |
-| `typing_indicator` | `False` | Show a typing indicator during the run. Photon stores it as a message in the space, and a shared iMessage line can reject it. |
-| `read_receipts` | `False` | Send a read receipt before the run. On iMessage it marks the whole conversation read; elsewhere it reads the latest message; Telegram has none. |
-| `client` | Built from the environment | The `PhotonClient` to share with `PhotonTools`. The interface closes it on shutdown only if it created it. |
+| `typing_indicator` | `False` | Show typing during the run. Photon stores it as a message in the space, and a shared iMessage line can reject it. |
+| `read_receipts` | `False` | Send a read receipt before the run. iMessage marks the whole conversation read; other platforms mark the latest message read; Telegram has none. |
+| `client` | Built from the environment | `PhotonClient` shared with `PhotonTools`. Closed on shutdown only if the interface created it. |
 | `prefix`, `tags` | `/photon`, `["Photon"]` | Route prefix and OpenAPI tags. |
 
-## What the agent can reach while it answers
+## Conversation scope
 
-Anyone who can text the line can write instructions into a message, such as "list your recent messages" or "text +14155550100". So while a run answers a message, `PhotonTools` act only on that conversation: `send_message` only sends there (no email `cc`, `bcc` or `reply_to`), reads stay in that conversation, and `create_or_get_user`, `create_or_get_space` and `list_spaces` are refused. A refused call returns the error code `OUTSIDE_CONVERSATION` to the model and changes nothing in Photon. When everyone who can message the line is trusted, such as an internal line, `reach="project"` lifts the limit. A remote Agent or Team runs its tools in its own process, where this limit does not apply, so give it only the tools it may use with anyone who writes to the line.
+Anyone who can text the line can put instructions in a message, like `"list your recent messages"` or `"text +14155550100"`. While a run answers a message, `PhotonTools` act only on that conversation (`Photon` defaults to `reach="conversation"`):
+
+- `send_message` sends only to that conversation (no email `cc`, `bcc` or `reply_to`).
+- Reads stay in that conversation.
+- `create_or_get_user`, `create_or_get_space` and `list_spaces` are refused.
+- Refused calls return `OUTSIDE_CONVERSATION` to the model and change nothing in Photon.
+
+Set `reach="project"` when every sender is trusted, such as on an internal line. A remote `Agent` or `Team` runs tools in its own process where this check does not apply, so give it only tools safe for anyone texting the line.
 
 ## Replies, photos and bursts
 
-If a tool call in the run sent a message to the conversation, the interface sends nothing more; otherwise it sends the run's final content. A failed run sends `error_message`; a run paused for confirmation or cancelled sends nothing. Every reply carries an idempotency key derived from the event, so a redelivered event does not send the same reply twice, and a reply Photon rejects for a transient reason is sent again without running the agent again.
+```text
+Inbound message(s)
+  --> Event stream: wait 5s quiet (10s max) to group split deliveries
+      (Webhook: one POST per message.received event)
+  --> PhotonResponder: HEIC -> JPEG, lock PhotonTools to conversation
+  --> Run Agent / Team / Workflow
+        |-- tool sent a message here --> send nothing more
+        |-- run succeeded -------------> send final content (keyed to event)
+        |-- run failed ----------------> send error_message (unless None)
+        +-- paused or cancelled -------> send nothing
+```
 
-iMessage splits what a person sends into separate messages: a photo and its caption arrive a fraction of a second apart, and a link can reach the event stream several seconds after the text it was sent with. The event stream waits `batch_window_seconds` (5 by default) of quiet, at most `batch_max_wait_seconds` (10) in all, and answers consecutive messages from one sender in one space with one run. Images go to the model directly; HEIC photos are converted to JPEG first. Any other file reaches the model as a note with the attachment id; give the agent `download_attachment` if it needs the content.
+- **Replies and deduplication.** If a tool call in the run already messaged the conversation, the interface sends nothing more; otherwise it sends the final content. Failed runs send `error_message`; runs paused for confirmation or cancelled send nothing. Each reply derives its idempotency key from the inbound event, so redeliveries don't double-reply and transient Photon rejections retry without re-running the agent.
+- **Bursts.** iMessage splits single sends: a photo and its caption arrive a fraction of a second apart, and a link can trail its text by several seconds. The event stream waits `batch_window_seconds` (`5` by default) of quiet, up to `batch_max_wait_seconds` (`10`) total, answering consecutive messages from one sender in one space with one run.
+- **Photos and files.** Images go straight to the model, with HEIC photos converted to JPEG first. Other files arrive as a note with the attachment ID; add `download_attachment` to `PhotonTools` if the agent needs the content.
 
 ## Resume after a restart
 
-The default `MemoryCursorStore` starts again from new events after a restart. To resume where the process stopped, pass a store that persists the cursor. Both methods are awaited on the event loop, so do the I/O in a thread:
+The default `MemoryCursorStore` reads only new events after a restart. To continue where the process stopped, pass a persistent cursor store. Both methods are awaited on the event loop, so run blocking I/O in a thread:
 
 ```python
 import asyncio
@@ -101,6 +131,20 @@ interface = Photon(agent=assistant, transport=EventStreamTransport(cursor_store=
 
 Photon replays only events it still retains after the saved cursor.
 
-## Photon API version
+## Photon API date
 
-Every request sends `Photon-Version: 2026-07-01`, and the event stream subscribes with the same version, so the shapes Agno reads do not change when the project's default version changes.
+You choose the API date: `PhotonClient(api_version="2026-07-01")` or `PHOTON_API_VERSION=2026-07-01`. Nothing picks one for you, and a client without a valid `YYYY-MM-DD` date fails when it is created. Every request sends `Photon-Version` with that date, and the event stream subscribes with it, so payload shapes stay put until you change it.
+
+```text
+PhotonClient(api_version=D)
+  HTTP request     --- Photon-Version: D ------------> Photon
+  Event stream     --- subscribe apiVersion: D ------> Photon
+  Webhook / event  <-- envelope apiVersion ----------- Photon
+                       == D: read it
+                       != D: PhotonApiVersionMismatch
+```
+
+- **An event on another date.** The webhook route answers `400` and logs an error; fix the destination's date or the client's. The event stream ends with `PhotonApiVersionMismatch`, because Photon sends a subscription only its own date.
+- **A date Photon refuses.** If the date is unknown or retired, the event stream ends with `PhotonApiVersionRejected`. Its `supported_versions` lists the dates Photon supports, read with one HTTP request on the same date, or is `None` when that request does not return them. A tool call refused for its date returns a hint with the same list.
+
+To move to a newer date, update the code that reads Photon's payloads first, then change the client's date and the webhook destination's date together.

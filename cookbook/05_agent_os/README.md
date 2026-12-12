@@ -111,7 +111,7 @@ surface.
 | `28_compaction` | `OPENAI_API_KEY` | `./cookbook/scripts/run_pgvector.sh`; AgentOS on 7777 for the REST script |
 | `32_github` | `GITHUB_WEBHOOK_SECRET`, `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY_PATH`, `GITHUB_REPOSITORY` for serving; none for `--check` | A GitHub App installed on the repository and ngrok; `--check` needs neither |
 | `33_msteams` | Microsoft app IDs, passwords, and tenant IDs; provider keys used by each served entity | `agno[msteams]`, a Teams bot (Azure Bot or Teams Developer Portal), and a public HTTPS callback; live checks need a Teams tenant |
-| `34_photon` | `PHOTON_PROJECT_ID`, `PHOTON_API_KEY`, `OPENAI_API_KEY`; `PHOTON_WEBHOOK_SECRET` for `webhook.py` | Python 3.11+, `agno[photon]`, and a Photon project with a connected line; `webhook.py` also needs a public HTTPS URL |
+| `34_photon` | `PHOTON_PROJECT_ID`, `PHOTON_API_KEY`, `OPENAI_API_KEY`; `PHOTON_WEBHOOK_SECRET` for `webhook.py`; the scripts set the Photon API date in code, otherwise `PHOTON_API_VERSION` | Python 3.11+, `agno[photon]`, and a Photon project with a connected line; `webhook.py` also needs a public HTTPS URL |
 
 Run cookbook files with `.venvs/demo/bin/python`. Development checks use
 `.venv`.

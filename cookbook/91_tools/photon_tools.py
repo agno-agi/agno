@@ -24,25 +24,28 @@ from os import getenv
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.models.openai import OpenAIResponses
-from agno.tools.photon import PhotonTools
+from agno.tools.photon import PhotonClient, PhotonTools
 
 # ---------------------------------------------------------------------------
 # Create Agent
 # ---------------------------------------------------------------------------
+
+# The Photon API date this code is written against. Photon never picks one for you.
+client = PhotonClient(api_version="2026-07-01")
 
 # Example 1: The default tools, with confirmation before each send.
 # continue_run reads the paused run back from the database, so pass the same
 # session_id to both calls.
 agent = Agent(
     model=OpenAIResponses(id="gpt-5.6-luna"),
-    tools=[PhotonTools(requires_confirmation_tools=["send_message"])],
+    tools=[PhotonTools(client, requires_confirmation_tools=["send_message"])],
     db=SqliteDb(db_file="tmp/photon_tools.db"),
 )
 
 # Example 2: Every tool, including attachments, read receipts and typing.
 agent_all = Agent(
     model=OpenAIResponses(id="gpt-5.6-luna"),
-    tools=[PhotonTools(all=True, requires_confirmation_tools=["send_message"])],
+    tools=[PhotonTools(client, all=True, requires_confirmation_tools=["send_message"])],
     db=SqliteDb(db_file="tmp/photon_tools.db"),
 )
 

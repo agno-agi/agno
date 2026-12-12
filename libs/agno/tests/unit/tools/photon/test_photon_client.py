@@ -1,4 +1,4 @@
-"""PhotonClient: configuration, and the credential and API version on every SDK request."""
+"""PhotonClient: configuration, and the credential and API date on every SDK request."""
 
 import json
 
@@ -20,13 +20,32 @@ from tests.unit.tools.photon.support import (
     user_json,
 )
 
+CONFIGURED = {"project_id": PROJECT, "auth": API_KEY}
+
 
 @pytest.mark.parametrize(
     "environment,arguments,error",
     [
-        ({"PHOTON_API_KEY": API_KEY}, {}, "PHOTON_PROJECT_ID"),
-        ({"PHOTON_PROJECT_ID": PROJECT}, {}, "PHOTON_API_KEY"),
-        ({}, {"project_id": PROJECT, "auth": API_KEY, "timeout_seconds": 0}, "timeout_seconds"),
+        ({"PHOTON_API_KEY": API_KEY, "PHOTON_API_VERSION": API_VERSION}, {}, "PHOTON_PROJECT_ID"),
+        ({"PHOTON_PROJECT_ID": PROJECT, "PHOTON_API_VERSION": API_VERSION}, {}, "PHOTON_API_KEY"),
+        ({}, {**CONFIGURED, "api_version": API_VERSION, "timeout_seconds": 0}, "timeout_seconds"),
+        ({}, CONFIGURED, r'PhotonClient\(api_version="2026-07-01"\) or set PHOTON_API_VERSION=2026-07-01'),
+        ({"PHOTON_PROJECT_ID": PROJECT, "PHOTON_API_KEY": API_KEY}, {}, "PHOTON_API_VERSION"),
+        ({}, {**CONFIGURED, "api_version": "2026-7-1"}, "YYYY-MM-DD"),
+        ({}, {**CONFIGURED, "api_version": "2026-02-30"}, "YYYY-MM-DD"),
+        ({}, {**CONFIGURED, "api_version": "20260701"}, "YYYY-MM-DD"),
+        ({"PHOTON_API_VERSION": "latest"}, CONFIGURED, "YYYY-MM-DD"),
+    ],
+    ids=[
+        "no-project",
+        "no-key",
+        "zero-timeout",
+        "no-api-date",
+        "no-api-date-from-environment",
+        "date-without-zero-padding",
+        "date-not-on-the-calendar",
+        "date-without-dashes",
+        "environment-date-not-a-date",
     ],
 )
 def test_invalid_configuration_fails_at_construction(
@@ -38,11 +57,12 @@ def test_invalid_configuration_fails_at_construction(
         PhotonClient(**arguments)  # type: ignore[arg-type]
 
 
-def test_environment_configures_project_credential_url_and_sender(
+def test_environment_configures_project_credential_date_url_and_sender(
     monkeypatch: pytest.MonkeyPatch, photon: MockRouter
 ) -> None:
     monkeypatch.setenv("PHOTON_PROJECT_ID", PROJECT)
     monkeypatch.setenv("PHOTON_API_KEY", "pho_sk_env")
+    monkeypatch.setenv("PHOTON_API_VERSION", "2027-03-15")
     monkeypatch.setenv("PHOTON_API_URL", "https://env.photon.test/")
     monkeypatch.setenv("PHOTON_AGENT_USER_ID", "pho_usr_fixed")
     send = photon.post(api_url("/messages", "https://env.photon.test")).respond(202, json=message_json())
@@ -55,7 +75,20 @@ def test_environment_configures_project_credential_url_and_sender(
 
     request = send.calls.last.request
     assert request.headers["authorization"] == "Bearer pho_sk_env"
+    assert request.headers["photon-version"] == "2027-03-15"
     assert json.loads(request.content)["senderId"] == "pho_usr_fixed"
+
+
+def test_api_date_argument_wins_over_the_environment_and_is_read_only(
+    monkeypatch: pytest.MonkeyPatch, make_client: ClientFactory
+) -> None:
+    monkeypatch.setenv("PHOTON_API_VERSION", "2027-03-15")
+
+    client = make_client(api_version="2026-09-01")
+
+    assert client.api_version == "2026-09-01"
+    with pytest.raises(AttributeError):
+        client.api_version = "2027-03-15"  # type: ignore[misc]
 
 
 def _provider(kind: str) -> TokenProvider | str:

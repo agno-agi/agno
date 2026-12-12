@@ -14,7 +14,8 @@ receiving line, and the interface does not send the final answer again.
 
 Prerequisites: PHOTON_PROJECT_ID, PHOTON_API_KEY, PHOTON_WEBHOOK_SECRET and OPENAI_API_KEY (see README.md)
 Setup: In the Photon dashboard, add a webhook destination https://<your-host>/photon/webhook
-       for message.received and copy its signing secret into PHOTON_WEBHOOK_SECRET.
+       for message.received on API date 2026-07-01, the date the client below uses,
+       and copy its signing secret into PHOTON_WEBHOOK_SECRET.
 Run: .venvs/demo/bin/python cookbook/05_agent_os/34_photon/webhook.py
 Try: Text your Photon line "What are your opening hours, and do you bake rye bread?"
 """
@@ -30,7 +31,8 @@ from agno.tools.photon import PhotonClient, PhotonTools
 # Create the Photon AgentOS
 # ---------------------------------------------------------------------------
 
-client = PhotonClient()
+# The Photon API date this code is written against. Photon never picks one for you.
+client = PhotonClient(api_version="2026-07-01")
 
 concierge = Agent(
     id="photon-concierge",

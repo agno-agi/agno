@@ -15,7 +15,15 @@ import pytest
 
 pytest.importorskip("photon_api", reason="photonhq-api not installed")
 
-from agno.tools.photon import Disposition, MemoryCursorStore, PhotonEvent, PhotonEventStream
+from agno.tools.photon import (
+    Disposition,
+    MemoryCursorStore,
+    PhotonApiVersionMismatch,
+    PhotonApiVersionRejected,
+    PhotonEvent,
+    PhotonEventStream,
+)
+from tests.unit.tools.photon.http_mock import MockRouter
 from tests.unit.tools.photon.support import (
     API_VERSION,
     PROJECT,
@@ -23,7 +31,9 @@ from tests.unit.tools.photon.support import (
     ClientFactory,
     LoopbackStream,
     WatchedCursor,
+    api_url,
     event_json,
+    problem,
 )
 
 StreamFactory = Callable[..., PhotonEventStream]
@@ -46,8 +56,8 @@ async def server() -> AsyncIterator[LoopbackStream]:
 
 @pytest.fixture
 def make_stream(make_client: ClientFactory, server: LoopbackStream) -> StreamFactory:
-    def make(auth: Any = None, **options: Any) -> PhotonEventStream:
-        client = make_client(base_url=server.base_url, **({"auth": auth} if auth else {}))
+    def make(auth: Any = None, api_version: str = API_VERSION, **options: Any) -> PhotonEventStream:
+        client = make_client(base_url=server.base_url, api_version=api_version, **({"auth": auth} if auth else {}))
         return PhotonEventStream(client, **{"reconnect_delay_seconds": 0, **options})
 
     return make
@@ -68,17 +78,17 @@ async def ignore(event: PhotonEvent) -> None:
     return None
 
 
-async def test_subscription_carries_the_credential_cursor_and_api_version(
+async def test_subscription_carries_the_credential_cursor_and_the_client_api_date(
     make_stream: StreamFactory, server: LoopbackStream
 ) -> None:
     async def token() -> str:
         return "token-from-provider"
 
-    stream = make_stream(auth=token, cursor_store=MemoryCursorStore(4))
+    stream = make_stream(auth=token, api_version="2027-03-15", cursor_store=MemoryCursorStore(4))
     async with running(stream, stream.listen(ignore)):
         _, payload = await server.subscribed()
 
-    assert payload == {"startSeq": 4, "apiVersion": API_VERSION}
+    assert payload == {"startSeq": 4, "apiVersion": "2027-03-15"}
     assert server.authorizations == ["Bearer token-from-provider"]
 
 
@@ -313,6 +323,63 @@ async def test_deliveries_that_break_the_protocol_stop_the_stream(
 
     assert stream.failure is raised.value
     assert handled == []
+
+
+async def test_an_event_on_another_api_date_ends_the_stream(make_stream: StreamFactory, server: LoopbackStream) -> None:
+    # Photon sends a subscription only its own date, so another date is a broken contract, not an event to skip.
+    handled: list[PhotonEvent] = []
+
+    async def handler(event: PhotonEvent) -> None:
+        handled.append(event)
+
+    server.burst = [({**delivery(1), "apiVersion": "2027-01-15"}, {"seq": 1})]
+    stream = make_stream()
+
+    with pytest.raises(PhotonApiVersionMismatch) as raised:
+        await asyncio.wait_for(stream.listen(handler), TIMEOUT)
+
+    assert (raised.value.expected, raised.value.actual) == (API_VERSION, "2027-01-15")
+    assert stream.failure is raised.value
+    assert handled == []
+
+
+@pytest.mark.parametrize(
+    "reason,probe,rejection,supported",
+    [
+        (
+            "api_version_retired",
+            problem(410, code="RETIRED_API_VERSION", title="Retired", supportedVersions=["2027-01-15", "2027-06-01"]),
+            "retired",
+            ("2027-01-15", "2027-06-01"),
+        ),
+        ("api_version_invalid", problem(500, code="INTERNAL"), "invalid", None),
+    ],
+    ids=["retired-and-the-probe-lists-dates", "invalid-and-the-probe-fails"],
+)
+async def test_a_refused_api_date_ends_the_stream_with_the_supported_dates(
+    make_stream: StreamFactory,
+    server: LoopbackStream,
+    photon: MockRouter,
+    reason: str,
+    probe: Any,
+    rejection: str,
+    supported: tuple[str, ...] | None,
+) -> None:
+    frame = {"code": "protocol_violation", "message": "refused", "fatal": True, "retryable": False, "reason": reason}
+    server.ack_errors = [frame]
+    server.ack = {"ok": False, "error": frame}
+    users = photon.get(api_url("/users", server.base_url)).mock(return_value=probe)
+    stream = make_stream(api_version="2026-01-01")
+
+    with pytest.raises(PhotonApiVersionRejected) as raised:
+        await asyncio.wait_for(stream.listen(ignore), TIMEOUT)
+
+    error = raised.value
+    assert (error.requested, error.reason, error.supported_versions) == ("2026-01-01", rejection, supported)
+    assert stream.failure is error
+    assert ("2027-01-15, 2027-06-01" in str(error)) is (supported is not None)
+    [request] = [call.request for call in users.calls]
+    assert request.headers["photon-version"] == "2026-01-01" and request.url.params["pageSize"] == "1"
 
 
 @pytest.mark.parametrize(

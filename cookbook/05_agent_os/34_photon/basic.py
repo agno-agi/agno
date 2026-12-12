@@ -9,6 +9,9 @@ without a public URL or a tunnel. Each conversation is one session
 user id), so the agent remembers the conversation. Photos in the message reach
 the agent as images; HEIC photos are converted to JPEG first.
 
+The PhotonClient names the Photon API date this code is written against.
+Photon never picks one for you.
+
 Prerequisites: PHOTON_PROJECT_ID, PHOTON_API_KEY and OPENAI_API_KEY (see README.md)
 Run: .venvs/demo/bin/python cookbook/05_agent_os/34_photon/basic.py
 Try: Text your Photon line "Remember that my project is Cedar", then "What is my project?"
@@ -19,10 +22,13 @@ from agno.db.sqlite import SqliteDb
 from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
 from agno.os.interfaces.photon import Photon
+from agno.tools.photon import PhotonClient
 
 # ---------------------------------------------------------------------------
 # Create the Photon AgentOS
 # ---------------------------------------------------------------------------
+
+client = PhotonClient(api_version="2026-07-01")
 
 assistant = Agent(
     id="photon-assistant",
@@ -41,7 +47,7 @@ agent_os = AgentOS(
     id="photon-basic-os",
     description="AgentOS answering messages sent to a Photon line.",
     agents=[assistant],
-    interfaces=[Photon(agent=assistant)],
+    interfaces=[Photon(agent=assistant, client=client)],
 )
 app = agent_os.get_app()
 

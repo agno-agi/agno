@@ -57,15 +57,11 @@ V = TypeVar("V")
 TokenProvider = Callable[[], str | Awaitable[str]]
 """Returns a bearer token. Called before every request attempt, so it can refresh tokens."""
 
-PHOTON_API_VERSION = "2026-07-01"
-"""The Photon API version this package is written against. Sent as ``Photon-Version`` on every
-HTTP request and as ``apiVersion`` when subscribing to the event stream, so requests and events
-share one contract."""
-
 _MAX_PAGE = 100
 _CACHE_SIZE = 4096
 _ATTACHMENT_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _FILE_SUFFIX = re.compile(r"\.[A-Za-z0-9]{1,16}")
+_VERSION_ERRORS = ("INVALID_API_VERSION", "RETIRED_API_VERSION")
 
 
 @dataclass(frozen=True)
@@ -163,6 +159,16 @@ def _resource_id(user: Mapping[str, Any]) -> str | None:
     return resource
 
 
+def supported_versions(problem: Any) -> tuple[str, ...] | None:
+    """The API dates listed by a problem document that refuses the requested date, if it lists them."""
+    if not isinstance(problem, Mapping) or problem.get("code") not in _VERSION_ERRORS:
+        return None
+    dates = problem.get("supportedVersions")
+    if not isinstance(dates, list) or not dates or not all(isinstance(value, str) for value in dates):
+        return None
+    return tuple(dates)
+
+
 def to_tool_error(error: Exception) -> PhotonToolError:
     """Map any failure of a step to the stable error shape the tools return."""
     if isinstance(error, PhotonToolError):
@@ -174,9 +180,14 @@ def to_tool_error(error: Exception) -> PhotonToolError:
         issues = [issue.get("message") for issue in body.get("issues") or [] if isinstance(issue, dict)]
         if any(issues):
             message = f"{message}: " + "; ".join(issue for issue in issues if issue)
-        return PhotonToolError(
-            code, message, hint=body.get("remediation"), status=error.status, request_id=error.request_id
-        )
+        hint = body.get("remediation")
+        dates = supported_versions(body)
+        if dates:
+            hint = (
+                f"{hint + ' ' if hint else ''}Photon supports the API dates {', '.join(dates)}. "
+                "Pass one as PhotonClient(api_version=...) or PHOTON_API_VERSION."
+            )
+        return PhotonToolError(code, message, hint=hint, status=error.status, request_id=error.request_id)
     if isinstance(error, ResponseValidationError):
         # A 2xx whose body the SDK cannot read: the request may well have succeeded, so retrying blindly
         # could repeat it. Not a transport failure.
@@ -225,12 +236,14 @@ class Api:
     def __init__(
         self,
         project_id: str,
+        api_version: str,
         auth: str | TokenProvider,
         agent_user_id: str | None,
         base_url: str | None,
         timeout_seconds: float,
     ) -> None:
         self.project_id = project_id
+        self.api_version = api_version
         self.base_url = base_url
         self._auth = auth
         self._agent_user_id = agent_user_id
@@ -273,10 +286,10 @@ class Api:
         return options
 
     def _sync_headers(self) -> dict[str, str]:
-        return {"Authorization": f"Bearer {self._token()}", "Photon-Version": PHOTON_API_VERSION}
+        return {"Authorization": f"Bearer {self._token()}", "Photon-Version": self.api_version}
 
     async def _async_headers(self) -> dict[str, str]:
-        return {"Authorization": f"Bearer {await self._atoken()}", "Photon-Version": PHOTON_API_VERSION}
+        return {"Authorization": f"Bearer {await self._atoken()}", "Photon-Version": self.api_version}
 
     def _sync_sdk(self) -> Photon:
         if self._sync is None:
@@ -373,6 +386,23 @@ class Api:
         except StopIteration as stop:
             value: T = stop.value
             return value
+
+    async def fetch_supported_versions(self) -> tuple[str, ...] | None:
+        """Ask Photon which API dates it supports, to explain why it refused this client's date.
+
+        The event stream refuses a date without listing the supported ones; an HTTP request on the
+        same date is refused with a problem document that lists them. Reading one user is the
+        cheapest request the package already makes. Returns ``None`` when the request is not
+        refused that way or cannot be made.
+        """
+        step = ApiStep("list_users", {"query": {"pageSize": 1}})
+        try:
+            await _sdk_method(self._async_sdk().projects, step.operation)(self._request(step))
+        except ApiError as error:
+            return supported_versions(error.body)
+        except Exception as error:
+            log_debug(f"Photon could not read the supported API dates: {error}")
+        return None
 
     # -- plans ---------------------------------------------------------------
 

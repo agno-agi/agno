@@ -7,7 +7,7 @@
 **Description:** Text a person on iMessage through a Photon project, confirm
 the send when asked, and check that the agent reads the delivery status back.
 Needs `PHOTON_PROJECT_ID`, `PHOTON_API_KEY`, `PHOTON_RECIPIENT` and
-`OPENAI_API_KEY`.
+`OPENAI_API_KEY`. The script sets the Photon API date (`2026-07-01`) in code.
 
 **Result:** PENDING live test. The offline suite
 `libs/agno/tests/unit/tools/photon/` covers the toolkit with a mocked Photon

@@ -140,6 +140,7 @@ class Photon(BaseInterface):
                 router,
                 secret=self._webhook_secret,
                 project_id=self.client.project_id,
+                api_version=self.client.api_version,
                 handle=lambda event: self.responder.handle(event),
             )
         self.router = router

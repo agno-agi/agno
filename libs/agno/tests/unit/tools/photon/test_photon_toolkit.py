@@ -364,6 +364,28 @@ def test_messages_are_projected_for_the_model(
             {"message_id": "pho_msg_1"},
             "GET",
             "/messages/pho_msg_1",
+            problem(
+                410,
+                code="RETIRED_API_VERSION",
+                title="Retired API Version",
+                detail="The requested version has retired.",
+                supportedVersions=["2027-01-15", "2027-06-01"],
+            ),
+            {
+                "code": "RETIRED_API_VERSION",
+                "message": "The requested version has retired.",
+                "hint": (
+                    "Photon supports the API dates 2027-01-15, 2027-06-01. "
+                    "Pass one as PhotonClient(api_version=...) or PHOTON_API_VERSION."
+                ),
+                "status": 410,
+            },
+        ),
+        (
+            "get_message",
+            {"message_id": "pho_msg_1"},
+            "GET",
+            "/messages/pho_msg_1",
             httpx.Response(500, text="upstream exploded"),
             {"code": "HTTP_500", "message": "Photon API returned HTTP 500", "status": 500},
         ),
@@ -392,7 +414,15 @@ def test_messages_are_projected_for_the_model(
             {"code": "TRANSPORT_ERROR", "message": "Photon request failed"},
         ),
     ],
-    ids=["issues", "not-found-hint", "server-remediation", "non-json-body", "invalid-response", "transport"],
+    ids=[
+        "issues",
+        "not-found-hint",
+        "server-remediation",
+        "retired-api-date",
+        "non-json-body",
+        "invalid-response",
+        "transport",
+    ],
 )
 def test_failures_become_error_results(
     tools: PhotonTools,

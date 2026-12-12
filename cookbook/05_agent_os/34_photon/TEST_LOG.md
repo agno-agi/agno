@@ -44,6 +44,10 @@ agent with `send_message`, and the responder sent nothing more: one reply. It
 reached Photon 17 seconds after the iMessage, when that conversation had
 already been answered, so the two conversations did not overlap.
 
+After the Photon API date became required, a `PhotonClient` on `2026-07-01`
+subscribed to the event stream on staging and production, and one on
+`2020-01-01` ended with `PhotonApiVersionRejected` listing `2026-07-01`.
+
 ---
 
 ### webhook.py

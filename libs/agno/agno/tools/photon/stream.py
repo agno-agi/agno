@@ -13,7 +13,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from math import isfinite
-from typing import Any
+from typing import Any, Literal
 
 try:
     import aiohttp
@@ -21,14 +21,13 @@ try:
 except ImportError:
     raise ImportError("`python-socketio` not installed. Please install using `pip install 'agno[photon]'`")
 
-from agno.tools.photon._api import PHOTON_API_VERSION
 from agno.tools.photon._ledger import Delivery, DeliveryLedger, SpaceDispatch
 from agno.tools.photon.client import PhotonClient
 from agno.tools.photon.delivery import BatchHandler, CursorStore, Disposition, EventHandler, MemoryCursorStore
-from agno.tools.photon.events import PhotonEvent
+from agno.tools.photon.events import PhotonApiVersionMismatch, PhotonEvent, read_event
 from agno.utils.log import log_info, log_warning
 
-__all__ = ["PhotonEventStream"]
+__all__ = ["PhotonApiVersionRejected", "PhotonEventStream"]
 
 # iMessage can deliver a link several seconds after the text it was sent with.
 DEFAULT_BATCH_WINDOW_SECONDS = 5.0
@@ -36,6 +35,33 @@ DEFAULT_BATCH_MAX_WAIT_SECONDS = 10.0
 DEFAULT_MAX_CONCURRENT_SPACES = 8
 _MAX_SAFE_INTEGER = 2**53 - 1
 _MAX_RETRY_AFTER_SECONDS = 300.0
+
+ApiVersionRejection = Literal["invalid", "retired"]
+_VERSION_REJECTIONS: dict[str, ApiVersionRejection] = {
+    "api_version_invalid": "invalid",
+    "api_version_retired": "retired",
+}
+
+
+class PhotonApiVersionRejected(RuntimeError):
+    """The event stream refused the client's API date: Photon does not know it, or it has retired.
+
+    ``supported_versions`` lists the dates Photon supports, or is ``None`` when they could not be read.
+    """
+
+    def __init__(self, requested: str, reason: ApiVersionRejection, supported_versions: tuple[str, ...] | None) -> None:
+        refusal = "has retired" if reason == "retired" else "is not a date Photon supports"
+        if supported_versions:
+            advice = (
+                f"Supported dates: {', '.join(supported_versions)}. Set PhotonClient(api_version=...) or "
+                "PHOTON_API_VERSION to one of them."
+            )
+        else:
+            advice = "The supported dates could not be read from Photon; check Photon's API versioning docs."
+        super().__init__(f"Photon event stream refused API date {requested}: it {refusal}. {advice}")
+        self.requested = requested
+        self.reason: ApiVersionRejection = reason
+        self.supported_versions = supported_versions
 
 
 class _Phase(Enum):
@@ -64,6 +90,13 @@ _active_listener: ContextVar[_Listener | None] = ContextVar("photon_listener", d
 def _retryable(error: Any) -> bool:
     """Whether a typed stream error says reconnecting can succeed. Unknown codes follow this flag too."""
     return isinstance(error, Mapping) and error.get("retryable") is True
+
+
+def _version_rejection(error: Any) -> ApiVersionRejection | None:
+    """Why the server refused the subscription's API date, if that is what a typed error says."""
+    if not isinstance(error, Mapping) or error.get("code") != "protocol_violation" or _retryable(error):
+        return None
+    return _VERSION_REJECTIONS.get(str(error.get("reason")))
 
 
 def _retry_after_seconds(error: Mapping[str, Any]) -> float | None:
@@ -246,7 +279,11 @@ class PhotonEventStream:
                     seq = meta["seq"]
                     if type(seq) is not int or seq > _MAX_SAFE_INTEGER:
                         raise ValueError("invalid sequence")
-                    accepted = ledger.offer(PhotonEvent.from_api(event, seq=seq))
+                    accepted = ledger.offer(read_event(event, self.client.api_version, seq=seq))
+                except PhotonApiVersionMismatch as error:
+                    # The server sends only the subscribed date, so another date breaks its contract.
+                    self._fail(error)
+                    return
                 except (AttributeError, KeyError, TypeError, ValueError):
                     self._fail(RuntimeError("Malformed Photon event stream delivery"))
                     return
@@ -258,6 +295,8 @@ class PhotonEventStream:
                     restart.set()
 
             async def delivery_error(error: dict[str, Any]) -> None:
+                if _version_rejection(error) is not None:
+                    return  # The subscribe acknowledgement carries the same error and ends the stream.
                 message = f"Photon event stream error: {error.get('code')}: {error.get('message')}"
                 if error.get("fatal") and not error.get("retryable"):
                     self._fail(RuntimeError(message))
@@ -299,7 +338,7 @@ class PhotonEventStream:
                 cursor = ledger.checkpoint
                 try:
                     result = await sio.call(
-                        "subscribe", {"startSeq": cursor, "apiVersion": PHOTON_API_VERSION}, timeout=10
+                        "subscribe", {"startSeq": cursor, "apiVersion": self.client.api_version}, timeout=10
                     )
                 except Exception as error:
                     if not previously_subscribed:
@@ -308,6 +347,10 @@ class PhotonEventStream:
                     return previously_subscribed
                 if not (result or {}).get("ok"):
                     rejection = (result or {}).get("error")
+                    reason = _version_rejection(rejection)
+                    if reason is not None:
+                        supported = await api.fetch_supported_versions()
+                        raise PhotonApiVersionRejected(self.client.api_version, reason, supported)
                     if not _retryable(rejection):
                         raise RuntimeError(f"Photon subscribe rejected: {rejection}")
                     assert isinstance(rejection, Mapping)

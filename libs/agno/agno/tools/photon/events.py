@@ -4,6 +4,9 @@ One validation, two policies: ``PhotonMessage.from_api`` decides whether a messa
 identity and content needed to answer it. The event stream keeps an event whose message fails that
 check, with ``message`` unset, so its cursor can move past it; ``parse_webhook`` rejects such a
 ``message.received`` outright, so the HTTP route can answer 400.
+
+Both read an event only for the API date the client is on: ``read_event`` compares the envelope's
+``apiVersion`` before reading anything else, because an event on another date can have another shape.
 """
 
 from __future__ import annotations
@@ -19,7 +22,24 @@ try:
 except ImportError:
     raise ImportError("`photonhq-api` not installed. Please install using `pip install 'agno[photon]'`")
 
-__all__ = ["PhotonEvent", "PhotonMessage", "parse_webhook"]
+__all__ = ["PhotonApiVersionMismatch", "PhotonEvent", "PhotonMessage", "parse_webhook"]
+
+
+class PhotonApiVersionMismatch(ValueError):
+    """An event written for another API date than the client's.
+
+    ``expected`` is the client's date and ``actual`` the event's. Photon writes each event for the
+    date of the webhook destination or event stream subscription that delivers it.
+    """
+
+    def __init__(self, expected: str, actual: str) -> None:
+        super().__init__(
+            f"This Photon event is on API date {actual}, but the PhotonClient is on {expected}. The webhook "
+            f"destination or event stream subscription that delivered it is on another date. Set the "
+            f"destination's API date to {expected}, or move the client to {actual} once your code reads that date."
+        )
+        self.expected = expected
+        self.actual = actual
 
 
 def _nonempty_string(value: Any) -> bool:
@@ -137,23 +157,39 @@ class PhotonEvent(BaseModel):
         )
 
 
-def parse_webhook(
-    body: bytes, headers: Mapping[str, str], secret: str, *, expected_project_id: str | None = None
-) -> PhotonEvent:
-    """Verify a webhook signature and read its event, optionally binding it to a project.
+def read_event(payload: Any, api_version: str, *, seq: int | None = None) -> PhotonEvent:
+    """Read a delivered event envelope written for ``api_version``. Package-internal.
 
-    Raises ``WebhookVerificationError`` for an invalid signature, and ``ValueError`` for a malformed
+    The one place the package reads a delivered event for its date, so a dated reader from Photon's
+    SDK can replace the body without changing the callers. Raises ``PhotonApiVersionMismatch`` for
+    another date and ``ValueError`` for an envelope without one.
+    """
+    actual = payload.get("apiVersion") if isinstance(payload, Mapping) else None
+    if not isinstance(actual, str) or not actual.strip():
+        raise ValueError("Missing Photon event apiVersion")
+    if actual != api_version:
+        raise PhotonApiVersionMismatch(api_version, actual)
+    return PhotonEvent.from_api(payload, seq=seq)
+
+
+def parse_webhook(
+    body: bytes, headers: Mapping[str, str], secret: str, *, api_version: str, expected_project_id: str | None = None
+) -> PhotonEvent:
+    """Verify a webhook signature and read its event for ``api_version``, optionally binding it to a project.
+
+    Pass the client's ``api_version``. Raises ``WebhookVerificationError`` for an invalid signature,
+    ``PhotonApiVersionMismatch`` for an event on another date, and ``ValueError`` for a malformed
     event or a ``message.received`` that cannot be answered.
     """
     verify_webhook(body, headers, secret=secret)
     payload = json.loads(body)
-    data = payload.get("data") if isinstance(payload, dict) else None
+    event = read_event(payload, api_version)
+    data = payload.get("data")
     if not isinstance(data, dict) or not isinstance(data.get("object"), dict):
         raise ValueError("Malformed Photon webhook envelope")
     project_id = data.get("projectId")
     if not _nonempty_string(project_id) or (expected_project_id is not None and project_id != expected_project_id):
         raise ValueError("Photon webhook project does not match the configured project")
-    event = PhotonEvent.from_api(payload)
     if event.type == "message.received" and (event.message is None or not event.message.agent_user_id):
         raise ValueError("Missing Photon message routing identity")
     return event

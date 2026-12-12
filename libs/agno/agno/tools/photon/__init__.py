@@ -14,9 +14,9 @@ if sys.version_info < (3, 11):
 from agno.tools.photon._reply import Reach
 from agno.tools.photon.client import PhotonClient, TokenProvider
 from agno.tools.photon.delivery import BatchHandler, CursorStore, Disposition, EventHandler, MemoryCursorStore
-from agno.tools.photon.events import PhotonEvent, PhotonMessage, parse_webhook
+from agno.tools.photon.events import PhotonApiVersionMismatch, PhotonEvent, PhotonMessage, parse_webhook
 from agno.tools.photon.responder import PhotonResponder
-from agno.tools.photon.stream import PhotonEventStream
+from agno.tools.photon.stream import PhotonApiVersionRejected, PhotonEventStream
 from agno.tools.photon.toolkit import PhotonTools
 
 __all__ = [
@@ -25,6 +25,8 @@ __all__ = [
     "Disposition",
     "EventHandler",
     "MemoryCursorStore",
+    "PhotonApiVersionMismatch",
+    "PhotonApiVersionRejected",
     "PhotonClient",
     "PhotonEvent",
     "PhotonEventStream",
