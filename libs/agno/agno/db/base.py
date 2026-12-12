@@ -401,6 +401,7 @@ class BaseDb(ABC):
         self.goal_declarations_table_name = bound_index_name(
             type(self).__name__, self.goals_table_name, "_declarations"
         )
+        self.findings_table_name = bound_index_name(type(self).__name__, self.goals_table_name, "_findings")
         self.sources_table_name = sources_table or "agno_company_sources"
         self.projects_table_name = projects_table or "agno_company_projects"
         self.tasks_table_name = tasks_table or "agno_company_tasks"
@@ -2020,6 +2021,29 @@ class BaseDb(ABC):
         """Atomically append a Routine id without overwriting Goal metadata."""
         raise NotImplementedError("Company goals not supported by the configured database")
 
+    def create_finding(self, data: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], bool]:
+        """Return the saved Finding and whether it is new, or (None, False) at the Routine limit."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    def get_findings(
+        self,
+        *,
+        goal_id: Optional[str] = None,
+        acknowledged: Optional[bool] = None,
+        limit: Optional[int] = 20,
+        page: int = 1,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        """List Findings under active Goals, newest first. A limit of None selects all matching rows."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    def get_finding(self, finding_id: str) -> Optional[Dict[str, Any]]:
+        """Read a Finding on an active Goal."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    def acknowledge_finding(self, finding_id: str, user_id: Optional[str]) -> Optional[Dict[str, Any]]:
+        """Record the first acknowledgement and return the current Finding."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
     def create_source(self, source_data: Dict[str, Any], reuse: bool = False) -> Dict[str, Any]:
         """Create a Source; reuse atomically returns an identical reference or refuses conflicting settings."""
         raise NotImplementedError("Company sources not supported by the configured database")
@@ -3050,6 +3074,7 @@ class AsyncBaseDb(ABC):
         self.goal_declarations_table_name = bound_index_name(
             type(self).__name__, self.goals_table_name, "_declarations"
         )
+        self.findings_table_name = bound_index_name(type(self).__name__, self.goals_table_name, "_findings")
         self.sources_table_name = sources_table or "agno_company_sources"
         self.projects_table_name = projects_table or "agno_company_projects"
         self.tasks_table_name = tasks_table or "agno_company_tasks"
@@ -4291,6 +4316,29 @@ class AsyncBaseDb(ABC):
     async def add_goal_routine(self, goal_id: str, schedule_id: str) -> Dict[str, Any]:
         """Atomically append a Routine id without overwriting Goal metadata."""
         raise NotImplementedError("Company goals not supported by the configured database")
+
+    async def create_finding(self, data: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], bool]:
+        """Return the saved Finding and whether it is new, or (None, False) at the Routine limit."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    async def get_findings(
+        self,
+        *,
+        goal_id: Optional[str] = None,
+        acknowledged: Optional[bool] = None,
+        limit: Optional[int] = 20,
+        page: int = 1,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        """List Findings under active Goals, newest first. A limit of None selects all matching rows."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    async def get_finding(self, finding_id: str) -> Optional[Dict[str, Any]]:
+        """Read a Finding on an active Goal."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    async def acknowledge_finding(self, finding_id: str, user_id: Optional[str]) -> Optional[Dict[str, Any]]:
+        """Record the first acknowledgement and return the current Finding."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
 
     async def create_source(self, source_data: Dict[str, Any], reuse: bool = False) -> Dict[str, Any]:
         """Create a Source; reuse atomically returns an identical reference or refuses conflicting settings."""

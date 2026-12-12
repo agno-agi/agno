@@ -153,6 +153,8 @@ def _operation_failure(output: Any, *, intake: bool = False) -> Optional[str]:
                 "add_goal_source",
                 "read_goal_source",
                 "intake_goal_source",
+                "report_finding",
+                "list_goal_findings",
                 "propose_company_task",
                 "update_goal_status",
                 "write_company_file",
@@ -487,12 +489,14 @@ class _RoutineAuthorization(_ExecutorAuthorization):
         super().__init__(original)
         self.routine_id = routine_id
         self.service_account_name: Optional[str] = None
+        self.finding_run_id: Optional[str] = None
         self.goal_id = goal_id
 
     def snapshot(self) -> Dict[str, Any]:
         return {
             **super().snapshot(),
             "company_routine": True,
+            **({"company_finding_run_id": self.finding_run_id} if self.finding_run_id else {}),
             **({"routine_service_account": self.service_account_name} if self.service_account_name else {}),
             "company_routine_unscoped": self.original is None,
             "company_routine_id": self.routine_id,

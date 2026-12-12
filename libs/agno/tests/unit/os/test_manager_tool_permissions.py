@@ -59,6 +59,7 @@ MOVED_TOOLS = {
     "edit_company_task": ({"task_id": "{task}", "title": "Renamed", "brief": "New brief"}, "tasks:write"),
     # Removing asks for tasks:write alone; attaching also asks for the permission that reads the reference.
     "update_company_task_context": ({"task_id": "{task}", "remove": []}, "tasks:write"),
+    "list_goal_findings": ({"goal_id": "{goal}"}, "findings:read"),
     "list_goal_sources": ({"goal_id": "{goal}"}, "sources:read"),
     "add_goal_source": ({"goal_id": "{goal}", "reference": "https://example.com/docs"}, "sources:write"),
     "read_goal_source": ({"source_id": "{source}"}, "sources:read"),

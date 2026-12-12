@@ -196,6 +196,7 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     skipped: Dict[Tuple[str, tuple], str] = {}
     task_links: Dict[str, str] = {}
     tasks: Dict[str, dict] = {}
+    findings = []
     counts: Counter = Counter()
     projects = {}
     index_read_at = {}
@@ -203,6 +204,11 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     total_sources = None
     for position, (evidence_run_ids, tool) in enumerate(_tool_results(output, set())):
         name = tool.get("tool_name")
+        if name == "report_finding" and not tool.get("tool_call_error"):
+            report = _object(tool.get("result"))
+            if report.get("id") or report.get("limit_reached"):
+                findings.append(report)
+            continue
         if name not in {"list_goal_sources", "read_goal_source", "intake_goal_source", "propose_company_project"}:
             continue
         args = tool.get("tool_args") or {}
@@ -381,4 +387,5 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "content": content,
         "sources": list(coverage.values()),
         "tasks": list(tasks.values()),
+        **({"findings": findings} if findings else {}),
     }

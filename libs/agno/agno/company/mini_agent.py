@@ -41,7 +41,9 @@ you found it.
 """
 
 ROUTINE_INSTRUCTIONS = """\
-This run is a Routine. Follow the Routine's skill or instructions. Read Sources and propose work.
+This run is a Routine. Follow the Routine's skills and instructions. Use report_finding only
+when the Routine includes the report-finding skill. When it is selected without propose-task,
+report discoveries only.
 The work itself is done later, in a Task.
 
 Proposing work:

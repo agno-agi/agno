@@ -689,6 +689,7 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
             wiki_tools=False,
             decision_tools=False,
             agent_id=config.id,
+            exclude_tools=["report_finding"],
         )
         # A Task proposed from a conversation joins the work that conversation is shown.
         for name in ("propose_company_task", "intake_goal_source"):

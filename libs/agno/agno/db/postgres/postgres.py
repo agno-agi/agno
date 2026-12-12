@@ -857,6 +857,13 @@ class PostgresDb(BaseDb):
             )
             return self.learnings_table
 
+        if table_type == "findings":
+            return self._get_or_create_table(
+                table_name=self.findings_table_name,
+                table_type="findings",
+                create_table_if_not_found=create_table_if_not_found,
+            )
+
         if table_type == "sources":
             return self._get_or_create_table(
                 table_name=self.sources_table_name,
@@ -10466,6 +10473,56 @@ class PostgresDb(BaseDb):
             stmt = stmt.where(table.c.subpath == subpath)
         with self.Session() as sess, sess.begin():
             sess.execute(stmt)
+
+    # --- Findings ---
+
+    def create_finding(self, data: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], bool]:
+        from agno.db.sql.findings import insert_finding
+
+        table = self._get_table_on_first_use("findings", self.findings_table_name)
+        sources = self._get_table("sources")
+        goals = self._get_table("goals")
+        if table is None or goals is None:
+            raise ValueError("A Finding requires an active Goal")
+        with self.Session() as sess, sess.begin():
+            return insert_finding(sess, goals, table, sources, data)
+
+    def get_findings(
+        self,
+        *,
+        goal_id: Optional[str] = None,
+        acknowledged: Optional[bool] = None,
+        limit: Optional[int] = 20,
+        page: int = 1,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        from agno.db.sql.findings import list_findings
+
+        table = self._get_table("findings")
+        goals = self._get_table("goals")
+        if table is None or goals is None:
+            return [], 0
+        with self.Session() as sess:
+            return list_findings(sess, goals, table, goal_id, acknowledged, limit, page)
+
+    def get_finding(self, finding_id: str) -> Optional[Dict[str, Any]]:
+        from agno.db.sql.findings import read_finding
+
+        table = self._get_table("findings")
+        goals = self._get_table("goals")
+        if table is None or goals is None:
+            return None
+        with self.Session() as sess:
+            return read_finding(sess, goals, table, finding_id)
+
+    def acknowledge_finding(self, finding_id: str, user_id: Optional[str]) -> Optional[Dict[str, Any]]:
+        from agno.db.sql.findings import acknowledge_finding
+
+        table = self._get_table("findings")
+        goals = self._get_table("goals")
+        if table is None or goals is None:
+            return None
+        with self.Session() as sess, sess.begin():
+            return acknowledge_finding(sess, goals, table, finding_id, user_id)
 
     # --- Sources ---
 

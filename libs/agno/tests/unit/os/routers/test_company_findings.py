@@ -1,0 +1,234 @@
+"""Replay the pilot on Mini Agent and exercise the shared Findings API."""
+
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from agno.company import Goal, Routine, Source
+from agno.company.bootstrap import _start_company
+from agno.company.execution import _call
+from agno.company.routines import _RoutineAuthorization
+from agno.db.sqlite import AsyncSqliteDb, SqliteDb
+from agno.knowledge.document import Document
+from agno.models.message import Message
+from agno.os import AgentOS, CompanyConfig
+from agno.os.authz import ROUTINES
+from agno.os.config import AuthorizationConfig
+from agno.run import RunContext
+from agno.tools.company import CompanyTools
+from tests.unit.os.routers.test_company_attention_page import SECRET, headers
+from tests.unit.os.routers.test_company_manager_routines import ScriptedModel
+from tests.unit.os.test_company_declared_routine_auth import authorized_system, fire, routine_worker
+
+SALES = "https://acme.slack.com/archives/C0SALES/p1700000000000100"
+ENG = "https://acme.slack.com/archives/C0ENGINEERING/p1700000001000100"
+PILOT = dict(
+    key="acme-sandbox",
+    title="Acme may be able to start this week",
+    finding="Sales is waiting for credentials. Engineering supports sandbox testing.",
+    why_it_matters="Integration testing could start earlier.",
+    uncertainty="Sandbox access is unknown.",
+    recommendation="Check whether Acme has access.",
+    evidence_links=[SALES, ENG],
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_pilot(tmp_path, monkeypatch, enabled):
+    system = authorized_system(tmp_path)
+    await system.authz._aprovision_service_accounts(system.db)
+    system.os.company.goals = [
+        Goal(
+            id="pilots",
+            name="Help us get pilots moving",
+            sources=[
+                Source(id=name, reference="#" + name, type="slack", config={"lookback_hours": 168})
+                for name in ("sales", "engineering")
+            ],
+            routines=[
+                Routine(
+                    name="watch",
+                    skills=["scan-sources"] + (["report-finding"] if enabled else []),
+                    service_account=routine_worker,
+                )
+            ],
+        )
+    ]
+    await _start_company(system.os)
+    calls = []
+
+    def documents(source, access, paths):
+        calls.append(source["id"])
+        text, link = (
+            ("Acme needs production credentials.", SALES)
+            if source["id"] == "sales"
+            else ("Testing can start in a sandbox.", ENG)
+        )
+        return [Document(name=paths[0], content=text, meta_data={"url": link})]
+
+    monkeypatch.setattr("agno.company.slack_source.slack_binding", lambda *args: None)
+    monkeypatch.setattr("agno.company.slack_source.slack_documents", documents)
+    system.os._mini_agent.model = ScriptedModel(
+        [
+            ("list_goal_sources", {"goal_id": "pilots"}),
+            ("list_goal_findings", {"goal_id": "pilots"}),
+            ("read_goal_source", {"source_id": "sales", "path": "1700000000.000100"}),
+            ("read_goal_source", {"source_id": "engineering", "path": "1700000001.000100"}),
+            ("report_finding", PILOT),
+        ]
+    )
+    schedule = system.db.get_schedule_by_name("pilots.watch")
+    run = await fire(system, schedule)
+    if not enabled:
+        assert run["status"] == "failed" and "report-finding" in run["error"], run
+        assert system.db.get_findings()[1] == 0
+        return
+    assert run["status"] == "success", run
+    assert calls == ["sales", "engineering"]
+    saved, total = system.db.get_findings()
+    assert total == 1 and system.db.get_tasks()[1] == 0
+    row = saved[0]
+    assert [e["link"] for e in row["evidence"]] == [SALES, ENG]
+    assert row["schedule_run_id"] == run["id"] and row["run_id"] == run["run_id"]
+    assert run["output"]["findings"] == [dict(id=row["id"], key=PILOT["key"], created=True)]
+    system.db.acknowledge_finding(row["id"], "sam")
+    again = await fire(system, schedule)
+    assert again["status"] == "success" and again["output"]["findings"][0]["created"] is False
+    assert system.db.get_findings(acknowledged=False) == ([], 0)
+    assert system.db.get_findings()[1] == 1
+
+    # A skill cannot substitute for a revoked grant, even for a duplicate.
+    system.authz.set_role_scopes("routines", [scope for scope in ROUTINES if scope != "findings:write"])
+    denied = await fire(system, schedule)
+    assert denied["status"] == "failed" and "findings:write" in denied["error"]
+
+
+@pytest.mark.parametrize("db_type", [SqliteDb, AsyncSqliteDb])
+def test_shared_attention_and_history(tmp_path, db_type):
+    path = str(tmp_path / "company.db")
+    db = SqliteDb(db_file=path)
+    db.create_goal(dict(id="pilots", name="Pilots", created_at=1))
+    db.create_source(dict(id="sales", goal_id="pilots", reference="#sales", type="slack", created_at=1))
+    db.create_finding(
+        dict(
+            id="one",
+            goal_id="pilots",
+            routine_id="watch",
+            run_id="run",
+            schedule_run_id="tick",
+            created_at=2,
+            evidence=[dict(source_id="sales", link=SALES, content_hash="abc")],
+            **{k: v for k, v in PILOT.items() if k != "evidence_links"},
+        )
+    )
+    os = AgentOS(
+        id="attention-test",
+        db=db_type(db_file=path),
+        company=CompanyConfig(),
+        authorization=True,
+        authorization_config=AuthorizationConfig(verification_keys=[SECRET], algorithm="HS256", user_isolation=True),
+        telemetry=False,
+    )
+    with TestClient(os.get_app()) as client:
+        history = "/company/goals/pilots/findings"
+        detail = "/company/findings/one"
+        ack = detail + "/acknowledge"
+        items = "/company/attention/items"
+        counts = "/company/attention/counts"
+        reader = headers("alex", "findings:read")
+        sam = headers("sam", "findings:read", "findings:acknowledge")
+        for route in (history, detail):
+            assert client.get(route, headers=headers("alex", "goals:read", "tasks:read")).status_code == 403
+        assert client.get(items, headers=headers("alex", "tasks:read")).json()["data"] == []
+        assert client.get(items + "?view=me", headers=sam).json()["data"] == []
+        assert client.get(items + "?goal_id=other", headers=sam).json()["data"] == []
+        assert client.get(items + "?creator_id=another", headers=sam).json()["data"] == []
+        assert client.get(counts, headers=reader).json()["by_kind"]["finding"] == 1
+        (card,) = client.get(items + "?kind=finding&view=shared", headers=sam).json()["data"]
+        assert card["created_by"] == dict(type="routine", id="watch")
+        assert card["sources"][0]["link"] == SALES
+        assert [a["name"] for a in card["actions"]] == ["open", "acknowledge"]
+        assert len(client.get(items, headers=reader).json()["data"][0]["actions"]) == 1
+        assert client.post(ack, headers=reader).status_code == 403
+        assert client.post(ack, headers=headers("alex", "findings:acknowledge")).status_code == 403
+        row = client.post(ack, headers=sam, json={"user_id": "other"}).json()
+        assert row["acknowledged_by"] == "sam" and row["acknowledged_at"]
+        assert client.post(ack, headers=headers("alex", "findings:read", "findings:acknowledge")).json() == row
+        assert client.get(counts, headers=reader).json()["total_count"] == 0
+        assert client.get(detail, headers=reader).json() == row
+        assert client.get(history, headers=reader).json()["data"] == [row]
+        assert client.get(history + "?acknowledged=false", headers=reader).json()["data"] == []
+        assert client.get(detail + "2", headers=reader).status_code == 404
+    db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [True, False])
+async def test_citations_and_bound_goal(tmp_path, asynchronous):
+    db = (AsyncSqliteDb if asynchronous else SqliteDb)(db_file=str(tmp_path / "evidence.db"))
+    tools = CompanyTools(db)
+    auth = _RoutineAuthorization(None, "watch", "pilots")
+    auth.finding_run_id = "tick"
+    ctx = RunContext(run_id="run", session_id="session", authorization=auth)
+
+    async def report():
+        data = dict(PILOT, evidence_links=[SALES], _agno_run_context=ctx)
+        return await tools.areport_finding(**data) if asynchronous else tools.report_finding(**data)
+
+    def piece(text, offset=0, version="a", run="run"):
+        doc = dict(
+            source_id="sales",
+            path="abc",
+            link=SALES,
+            run_id=run,
+            content_hash=version,
+            content=text,
+            content_offset=offset,
+            content_length=4,
+        )
+        return Message(
+            role="tool",
+            tool_name="read_goal_source",
+            tool_args={"path": "abc", "source_id": "sales"},
+            content=json.dumps(doc),
+        )
+
+    ctx.authorization = None
+    ctx.metadata = {"skills": ["report-finding"]}
+    with pytest.raises(PermissionError):
+        await report()
+    ctx.authorization = auth
+    with pytest.raises(PermissionError):
+        tools.list_goal_findings("other", _agno_run_context=ctx)
+    history = piece("abcd")
+    history.from_history = True
+    failed = piece("abcd")
+    failed.tool_call_error = True
+    index = piece("abcd")
+    index.content = json.dumps({"data": [{"link": SALES}]})
+    for selection in (
+        [history, failed, index, piece("abcd", run="prior")],
+        [piece("ab")],
+        [piece("ab"), piece("cd", 2, "b")],
+        [piece("a"), piece("cd", 2)],
+    ):
+        ctx.messages = selection
+        with pytest.raises(ValueError, match="complete documents"):
+            await report()
+
+    await _call(db, "create_goal", dict(id="pilots", name="pilots", created_at=1))
+    await _call(db, "create_source", dict(id="sales", goal_id="pilots", reference="#sales", type="slack", created_at=1))
+    ctx.messages = [piece("ab"), piece("cd", 2)]
+    saved = json.loads(await report())
+    assert saved["created"]
+    await _call(db, "acknowledge_finding", saved["id"], "sam")
+    if asynchronous:
+        history = await tools.alist_goal_findings("pilots", _agno_run_context=ctx)
+    else:
+        history = tools.list_goal_findings("pilots", _agno_run_context=ctx)
+    (row,) = json.loads(history)["data"]
+    assert row["acknowledged_by"] == "sam"
+    assert row["evidence"] == [dict(source_id="sales", link=SALES, content_hash="a")]
+    await _call(db, "close")

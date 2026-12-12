@@ -683,6 +683,13 @@ class AsyncSqliteDb(AsyncBaseDb):
             )
             return self.learnings_table
 
+        elif table_type == "findings":
+            return await self._get_or_create_table(
+                table_name=self.findings_table_name,
+                table_type="findings",
+                create_table_if_not_found=create_table_if_not_found,
+            )
+
         elif table_type == "sources":
             return await self._get_or_create_table(
                 table_name=self.sources_table_name,
@@ -6895,6 +6902,56 @@ class AsyncSqliteDb(AsyncBaseDb):
             stmt = stmt.where(table.c.subpath == subpath)
         async with self.async_session_factory() as sess, sess.begin():
             await sess.execute(stmt)
+
+    # --- Findings ---
+
+    async def create_finding(self, data: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], bool]:
+        from agno.db.sql.findings import insert_finding
+
+        table = await self._get_table_on_first_use("findings", self.findings_table_name)
+        sources = await self._get_table("sources")
+        goals = await self._get_table("goals")
+        if table is None or goals is None:
+            raise ValueError("A Finding requires an active Goal")
+        async with self.async_session_factory() as sess, sess.begin():
+            return await sess.run_sync(insert_finding, goals, table, sources, data)
+
+    async def get_findings(
+        self,
+        *,
+        goal_id: Optional[str] = None,
+        acknowledged: Optional[bool] = None,
+        limit: Optional[int] = 20,
+        page: int = 1,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        from agno.db.sql.findings import list_findings
+
+        table = await self._get_table("findings")
+        goals = await self._get_table("goals")
+        if table is None or goals is None:
+            return [], 0
+        async with self.async_session_factory() as sess:
+            return await sess.run_sync(list_findings, goals, table, goal_id, acknowledged, limit, page)
+
+    async def get_finding(self, finding_id: str) -> Optional[Dict[str, Any]]:
+        from agno.db.sql.findings import read_finding
+
+        table = await self._get_table("findings")
+        goals = await self._get_table("goals")
+        if table is None or goals is None:
+            return None
+        async with self.async_session_factory() as sess:
+            return await sess.run_sync(read_finding, goals, table, finding_id)
+
+    async def acknowledge_finding(self, finding_id: str, user_id: Optional[str]) -> Optional[Dict[str, Any]]:
+        from agno.db.sql.findings import acknowledge_finding
+
+        table = await self._get_table("findings")
+        goals = await self._get_table("goals")
+        if table is None or goals is None:
+            return None
+        async with self.async_session_factory() as sess, sess.begin():
+            return await sess.run_sync(acknowledge_finding, goals, table, finding_id, user_id)
 
     # --- Sources ---
 

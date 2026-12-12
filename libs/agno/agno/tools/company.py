@@ -477,6 +477,8 @@ class CompanyTools(Toolkit):
             "add_goal_source",
             "read_goal_source",
             "intake_goal_source",
+            "report_finding",
+            "list_goal_findings",
             "create_company_goal",
             "create_goal_routine",
             "update_goal_objective",
@@ -1919,6 +1921,67 @@ class CompanyTools(Toolkit):
         return _added_source(row)
 
     @requires_permission()
+    def list_goal_findings(
+        self,
+        goal_id: str,
+        acknowledged: _OptionalBool = None,
+        limit: _OptionalInt = 20,
+        page: _OptionalInt = 1,
+        _agno_run_context: Optional[Any] = None,
+    ) -> str:
+        """Read what we learned about this Goal, newest first.
+
+        Args:
+            acknowledged: True for acknowledged Findings, false for pending ones, null for all history.
+            limit: Findings per page from 1 to 100. Null uses 20.
+            page: One-based page number. Null uses 1.
+        """
+        _permission("findings", "read", _agno_run_context)
+        _require_routine_goal(goal_id, _authority(_agno_run_context))
+        limit = 20 if limit is None else limit
+        page = 1 if page is None else page
+        if not 1 <= limit <= 100 or page < 1:
+            raise ValueError("Use limit 1 to 100 and a positive page")
+        result = self.db.get_findings(goal_id=goal_id, acknowledged=acknowledged, limit=limit, page=page)
+        return _page(result, limit, page)
+
+    @requires_permission()
+    def report_finding(
+        self,
+        key: str,
+        title: str,
+        finding: str,
+        why_it_matters: str,
+        evidence_links: List[str],
+        uncertainty: _OptionalString = None,
+        recommendation: _OptionalString = None,
+        _agno_run_context: Optional[Any] = None,
+    ) -> str:
+        """Report a discovery only in a report-finding Routine. Reuse a stable key on this Goal.
+        Cite complete documents read with read_goal_source this run. Sources may differ.
+
+        Args:
+            uncertainty: What the evidence leaves open. Null if nothing is uncertain.
+            recommendation: A suggested next step without creating a Task. Null if none.
+        """
+        from agno.company.findings import _build_finding, _report_result
+
+        _permission("findings", "write", _agno_run_context)
+        _permission("sources", "read", _agno_run_context)
+        data = _build_finding(
+            _agno_run_context,
+            _authority(_agno_run_context),
+            evidence_links,
+            key=key,
+            title=title,
+            finding=finding,
+            why_it_matters=why_it_matters,
+            uncertainty=uncertainty,
+            recommendation=recommendation,
+        )
+        return _public_json(_report_result(self.db.create_finding(data)))
+
+    @requires_permission()
     def list_goal_sources(
         self, goal_id: str, limit: _OptionalInt = 20, page: _OptionalInt = 1, _agno_run_context: Optional[Any] = None
     ) -> str:
@@ -1969,8 +2032,9 @@ class CompanyTools(Toolkit):
         labels, most recently updated first; pattern is a word the title contains, or a glob.
         A Slack channel's index lists the threads started within its window, newest first, each
         with the start of its first message and its reply count; each path is one thread. Read
-        the threads that may hold work. Propose one Task per thread, with that thread as its
-        only evidence link.
+        the threads that may matter to this Goal. A Finding may cite several threads across
+        Sources. For Task proposals, use one thread per Task unless the Routine asks to
+        group related reports from the same Source.
         Page with offset/limit (1..100) and next_offset. Pass a returned path to
         read one document: max_chars (1..16000) caps content, next_content_offset
         continues it. content_hash identifies the full reader document; compare
@@ -2190,6 +2254,72 @@ class CompanyTools(Toolkit):
         return _added_source(row)
 
     @requires_permission()
+    async def alist_goal_findings(
+        self,
+        goal_id: str,
+        acknowledged: _OptionalBool = None,
+        limit: _OptionalInt = 20,
+        page: _OptionalInt = 1,
+        _agno_run_context: Optional[Any] = None,
+    ) -> str:
+        """Read what we learned about this Goal, newest first.
+
+        Args:
+            acknowledged: True for acknowledged Findings, false for pending ones, null for all history.
+            limit: Findings per page from 1 to 100. Null uses 20.
+            page: One-based page number. Null uses 1.
+        """
+        from agno.company.execution import _call
+
+        await _apermission("findings", "read", _agno_run_context)
+        _require_routine_goal(goal_id, _authority(_agno_run_context))
+        limit = 20 if limit is None else limit
+        page = 1 if page is None else page
+        if not 1 <= limit <= 100 or page < 1:
+            raise ValueError("Use limit 1 to 100 and a positive page")
+        result = await _call(
+            self.db, "get_findings", goal_id=goal_id, acknowledged=acknowledged, limit=limit, page=page
+        )
+        return _page(result, limit, page)
+
+    @requires_permission()
+    async def areport_finding(
+        self,
+        key: str,
+        title: str,
+        finding: str,
+        why_it_matters: str,
+        evidence_links: List[str],
+        uncertainty: _OptionalString = None,
+        recommendation: _OptionalString = None,
+        _agno_run_context: Optional[Any] = None,
+    ) -> str:
+        """Report a discovery only in a report-finding Routine. Reuse a stable key on this Goal.
+        Cite complete documents read with read_goal_source this run. Sources may differ.
+
+        Args:
+            uncertainty: What the evidence leaves open. Null if nothing is uncertain.
+            recommendation: A suggested next step without creating a Task. Null if none.
+        """
+        from agno.company.execution import _call
+        from agno.company.findings import _build_finding, _report_result
+
+        await _apermission("findings", "write", _agno_run_context)
+        await _apermission("sources", "read", _agno_run_context)
+        data = _build_finding(
+            _agno_run_context,
+            _authority(_agno_run_context),
+            evidence_links,
+            key=key,
+            title=title,
+            finding=finding,
+            why_it_matters=why_it_matters,
+            uncertainty=uncertainty,
+            recommendation=recommendation,
+        )
+        return _public_json(_report_result(await _call(self.db, "create_finding", data)))
+
+    @requires_permission()
     async def alist_goal_sources(
         self, goal_id: str, limit: _OptionalInt = 20, page: _OptionalInt = 1, _agno_run_context: Optional[Any] = None
     ) -> str:
@@ -2240,8 +2370,9 @@ class CompanyTools(Toolkit):
         labels, most recently updated first; pattern is a word the title contains, or a glob.
         A Slack channel's index lists the threads started within its window, newest first, each
         with the start of its first message and its reply count; each path is one thread. Read
-        the threads that may hold work. Propose one Task per thread, with that thread as its
-        only evidence link.
+        the threads that may matter to this Goal. A Finding may cite several threads across
+        Sources. For Task proposals, use one thread per Task unless the Routine asks to
+        group related reports from the same Source.
         Page with offset/limit (1..100) and next_offset. Pass a returned path to
         read one document: max_chars (1..16000) caps content, next_content_offset
         continues it. content_hash identifies the full reader document; compare

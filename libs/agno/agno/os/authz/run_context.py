@@ -74,6 +74,7 @@ def restore_authorization(
             routine_id=snapshot.get("company_routine_id"),
             goal_id=_snapshot_goal_id(snapshot),
         )
+        routine_authority.finding_run_id = snapshot.get("company_finding_run_id")
         routine_authority.service_account_name = name
         routine_authority.context = authority.context
         return routine_authority

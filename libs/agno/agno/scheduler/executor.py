@@ -413,6 +413,12 @@ class ScheduleExecutor:
             snapshot["company_routine_id"] = schedule.id
             snapshot["company_goal_id"] = (payload.get("metadata") or {}).get("goal_id")
             snapshot["company_routine"] = True
+            # One allowance across every member and step of this Routine execution.
+            active = _active_schedule_run.get()
+            skills = (payload.get("metadata") or {}).get("skills") or []
+            snapshot.pop("company_finding_run_id", None)
+            if active and isinstance(skills, list) and "report-finding" in skills:
+                snapshot["company_finding_run_id"] = active[1]
             has_authority = True
         elif snapshot is not None:
             # The saved authority is the creator's, and nobody is present when the schedule fires.
