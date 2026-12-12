@@ -1,10 +1,20 @@
+### 24_slack_findings.py — local AgentOS with Slack delivery
+
+**Status:** PASS with two Markdown Sources and a live Slack destination. The initial same-channel Source setup returned HTTP 422 as designed.
+
+**Description:** The API refused to use the proactive destination as a Slack Source. Reused the demo Goal with the same two fictional updates in Markdown files. Ran the on-demand Routine against PostgreSQL and triggered the proactive check. Verified a follow-up question and an explicit request for a backlog Task in the Slack thread.
+
+**Result:** The Finding cited both files and identified sandbox access as unknown. One post cleared shared Attention without recording a human acknowledgement. The repeat scan kept one Finding and the next check made zero model calls and zero posts. Super Agent answered the untagged question without creating work. The later request created one unassigned, unstarted Task under the Goal with the Finding ID in its brief. Archived the test Task. Two distinct Slack input channels remain untested live.
+
+---
+
 ### 24_slack_findings.py
 
 **Status:** PASS (request contract)
 
 **Description:** Ran the two-channel example with an HTTP mock. Checked the Goal, Source and Routine requests against the AgentOS request models.
 
-**Result:** Both channels validated and the Routine used on-demand execution with auto-accept disabled. The example printed the Goal history URL, repeat trigger and evidence. This check used no Slack workspace.
+**Result:** Both channels validated and the Routine used on-demand execution with auto-accept disabled. Rechecked after adding file input and verified the refusal message and Goal reuse with mocked responses. The example printed the Goal history URL, repeat trigger and evidence. This check used no Slack workspace.
 
 ---
 
