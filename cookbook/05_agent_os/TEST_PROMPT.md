@@ -316,6 +316,27 @@ halves and record both observations.
 - Run the pattern check and record observed live results in
   `33_msteams/TEST_LOG.md`.
 
+### 34_photon
+
+- Verify `basic.py` mounts no route and `webhook.py` exposes `POST
+  /photon/webhook`, outside AgentOS authentication.
+- Run `libs/agno/tests/unit/tools/photon/` and
+  `libs/agno/tests/unit/os/interfaces/photon/` offline on Python 3.11 or
+  newer: signature and project checks, event stream replay and reconnects,
+  burst batching, one reply per event across retries and redeliveries,
+  `OUTSIDE_CONVERSATION` confinement, attachment sources, HEIC conversion,
+  typing indicators and read receipts. On Python 3.10 they must skip.
+- With an owner-provided Photon project and a connected line, check with
+  `basic.py` that a conversation keeps its memory, a HEIC photo with a caption
+  gets one reply, a text with a link gets one reply, two conversations are
+  answered in parallel, and a restart with a persistent cursor store answers a
+  pending message once. With `webhook.py` at a public HTTPS URL, check that
+  replies sent with `send_message` are not repeated by the interface and that a
+  wrong signature gets 401.
+- Do not claim live delivery or cookbook execution without the real
+  credentials and observed results. Run the pattern check and record observed
+  live results in `34_photon/TEST_LOG.md`.
+
 ## Required validation
 
 ```bash
@@ -371,6 +392,8 @@ halves and record both observations.
   --base-dir cookbook/05_agent_os/24_showcase --recursive
 .venvs/demo/bin/python cookbook/scripts/check_cookbook_pattern.py \
   --base-dir cookbook/05_agent_os/33_msteams --recursive
+.venvs/demo/bin/python cookbook/scripts/check_cookbook_pattern.py \
+  --base-dir cookbook/05_agent_os/34_photon --recursive
 .venvs/demo/bin/python cookbook/scripts/check_cookbook_pattern.py \
   --base-dir cookbook/05_agent_os --recursive
 

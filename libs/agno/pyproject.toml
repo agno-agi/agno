@@ -74,6 +74,7 @@ dev = [
   # First-party interfaces exercised by the unit suite
   "agno[slack]",
   "agno[msteams]",
+  "agno[photon]",
   "agno[agui]",
   "agno[a2a]",
   "agno[scheduler]",
@@ -279,6 +280,16 @@ msteams = [
   "httpx2>=2.13.1,<3; python_version >= '3.11'",
 ]
 
+# Dependencies for the Photon toolkit and AgentOS interface; Photon's Python SDK requires Python >= 3.11
+photon = [
+  "photonhq-api>=0.12.0; python_version >= '3.11'",
+  "python-socketio[asyncio_client]>=5.11,<6; python_version >= '3.11'",
+  "aiohttp>=3.11,<4; python_version >= '3.11'",
+  "pillow>=11.1; python_version >= '3.11'",
+  # Converts the HEIC photos iPhones send to JPEG for the model
+  "pillow-heif>=1.1; python_version >= '3.11'",
+]
+
 # Dependencies for Embedders
 huggingface = [
     "huggingface-hub",
@@ -455,6 +466,7 @@ tests = [
     "agno[a2a]",
     "agno[slack]",
     "agno[msteams]",
+    "agno[photon]",
     "agno[dev]",
     "agno[models]",
     "agno[tools]",
@@ -678,7 +690,9 @@ module = [
   "openbb.*",
   "pandas.*",
   "pgvector.*",
+  "photon_api.*",
   "PIL.*",
+  "pillow_heif.*",
   "pinecone_text.*",
   "pinecone.*",
   "portkey_ai.*",
@@ -705,6 +719,7 @@ module = [
   "simplejson.*",
   "slack_bolt.*",
   "slack_sdk.*",
+  "socketio.*",
   "spider.*",
   "sqlalchemy.*",
   "starlette.*",

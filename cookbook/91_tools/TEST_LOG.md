@@ -1,5 +1,31 @@
 # Test Log
 
+### photon_tools.py
+
+**Status:** PENDING live test
+
+**Description:** Text a person on iMessage through a Photon project, confirm
+the send when asked, and check that the agent reads the delivery status back.
+Needs `PHOTON_PROJECT_ID`, `PHOTON_API_KEY`, `PHOTON_RECIPIENT` and
+`OPENAI_API_KEY`. The script sets the Photon API date (`2026-07-01`) in code.
+
+**Result:** PENDING live test. The offline suite
+`libs/agno/tests/unit/tools/photon/` covers the toolkit with a mocked Photon
+API.
+
+---
+
+### photon_tools_listen.py
+
+**Status:** PENDING live test
+
+**Description:** Run the event stream listener with no public URL, text the
+Photon line, and check that the agent answers once in the same conversation.
+
+**Result:** PENDING live test
+
+---
+
 ### nano_banana_tools.py (Nano Banana 3 default, reference images)
 
 **Status:** PASS
