@@ -1,3 +1,13 @@
+### 24_slack_findings.py
+
+**Status:** PASS (request contract)
+
+**Description:** Ran the two-channel example with an HTTP mock. Checked the Goal, Source and Routine requests against the AgentOS request models.
+
+**Result:** Both channels validated and the Routine used on-demand execution with auto-accept disabled. The example printed the Goal history URL, repeat trigger and evidence. This check used no Slack workspace.
+
+---
+
 # Findings — December 12, 2026
 
 ### 23_findings.py

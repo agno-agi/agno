@@ -9,6 +9,7 @@ PostgreSQL is supported for production, with the same sync and async methods.
 | [`10_customer_feedback/`](10_customer_feedback/README.md) | Live GPT-6.1 Sol feedback review, human acceptance, and a saved product brief through the AgentOS UI. |
 | `21_github_source.py` | A GitHub repository's issues as a Source: a Routine on Mini Agent proposes Tasks with an issue link as evidence, and a second run proposes nothing twice. With `--chat`, a person asks Super Agent to monitor the repository and it creates the Goal, the Source and the Routine. Needs PostgreSQL and `OPENAI_API_KEY`. |
 | [`23_findings.py`](23_findings.py) | Connect two pilot updates, inspect the evidence, acknowledge a Finding and scan again. Uses temporary SQLite and `OPENAI_API_KEY`. |
+| [`24_slack_findings.py`](24_slack_findings.py) | Connect two Slack updates on a local AgentOS. Super Agent can share the Finding in its proactive channel and answer questions in the thread. |
 
 Run with the development environment:
 

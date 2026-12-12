@@ -2611,3 +2611,141 @@ def test_a_models_own_searches_servers_and_stores_are_left_out_of_the_check(sett
     assert bare is not model and all(getattr(bare, name) == value for name, value in left.items())
     assert not any(getattr(bare, name, None) for name in proactive._HOSTED_FIELDS)
     assert all(getattr(model, name) == value for name, value in settings.items())
+
+
+def pilot_finding(system):
+    from tests.unit.os.routers.test_company_findings import PILOT
+
+    links = PILOT["evidence_links"]
+    for name in ("sales", "engineering"):
+        system.db.create_source(dict(id=name, goal_id=GOAL, reference="#" + name, type="slack", created_at=1))
+    row, _ = system.db.create_finding(
+        dict(
+            id="pilot",
+            goal_id=GOAL,
+            routine_id="watch",
+            run_id="run",
+            schedule_run_id="tick",
+            created_at=1,
+            evidence=[
+                dict(source_id=name, link=link, content_hash="abc")
+                for name, link in zip(("sales", "engineering"), links)
+            ],
+            **{k: v for k, v in PILOT.items() if k != "evidence_links"},
+        )
+    )
+    return row
+
+
+def test_finding_post_preserves_evidence_without_asking_for_approval(system, tmp_path):
+    from fastapi.testclient import TestClient
+
+    row = pilot_finding(system)
+    client = TestClient(system.app)
+    counts = "/company/attention/counts?kind=finding"
+    assert client.get(counts).json()["total_count"] == 1
+    result = system.check(item=1, message="Start work now?")
+    assert tally(result, waiting=1, new=1, posted=1, model_runs=1)
+    (post,) = system.slack.posts
+    assert post["channel"] == CHANNEL_ID and not post["unfurl_links"]
+    assert "Start work" not in post["text"] and "start it" not in post["text"]
+    for field in ("title", "finding", "why_it_matters", "recommendation", "uncertainty"):
+        assert row[field] in post["text"]
+    assert all(item["link"] in post["text"] for item in row["evidence"])
+    ts = system.slack.messages[0]["ts"]
+    assert client.get(counts).json()["total_count"] == 0
+    saved = client.get("/company/findings/pilot").json()
+    assert saved["delivery"]["message_ts"] == ts and saved["delivery"]["channel_id"] == CHANNEL_ID
+    assert saved["acknowledged_at"] is None
+    reply = system.thread(ts)
+    assert reply["item"] == "Finding" and reply["goal id"] == GOAL and reply["item id"] == "pilot"
+    assert "requested action" not in reply and reply["original post"] == post["text"]
+    assert system.thread(ts, "another-channel") is None
+    assert not system.db.get_tasks()[0]
+    system.age(91)
+    restarted = system.restart(tmp_path)
+    try:
+        assert tally(restarted.check(), waiting=0, model_runs=0, posted=0)
+        assert not restarted.receipts()
+        assert restarted.db.get_finding("pilot") == saved
+    finally:
+        restarted.close()
+
+
+@pytest.mark.parametrize("change", ["acknowledge", "archive"])
+def test_finding_settled_while_choosing_stays_quiet(system, change):
+    pilot_finding(system)
+    system.model.meanwhile = (
+        (lambda: system.db.acknowledge_finding("pilot", "Sam"))
+        if change == "acknowledge"
+        else (lambda: system.db.delete_goal(GOAL))
+    )
+    assert system.check(item=1, message="pilot")["output"]["dropped"] == 1
+    assert not system.slack.posts
+
+
+def test_refusal_leaves_a_finding_pending_and_retries_once(system):
+    pilot_finding(system)
+    system.slack.refuses["chat.postMessage"] = slack_refusal("not_in_channel")
+    assert system.check(item=1, message="pilot")["status"] == "failed"
+    assert system.db.get_findings(pending_only=True)[1] == 1
+    system.slack.refuses.clear()
+    assert system.check()["output"]["posted"] == 1
+    assert system.db.get_findings(pending_only=True)[1] == 0
+    assert len(system.slack.posts) == 1
+
+
+def test_lost_finding_confirmation_is_recovered_without_sending_again(system):
+    pilot_finding(system)
+    system.slack.fails_after_taking = TimeoutError()
+    assert system.check(item=1, message="pilot")["status"] == "failed"
+    assert system.db.get_findings(pending_only=True)[1] == 1
+    system.slack.fails_after_taking = None
+    assert system.check()["output"]["posted"] == 0
+    assert system.db.get_findings(pending_only=True)[1] == 0
+    assert len(system.slack.posts) == 1
+
+
+def test_a_finding_shares_the_limit_with_decisions_and_can_be_left_in_attention(system):
+    pilot_finding(system)
+    system.propose()
+    assert system.check(item=2, message=FOUND)["output"]["posted"] == 1
+    assert REPLY_LINE in system.slack.posts[0]["markdown_text"]
+    assert system.db.get_findings(pending_only=True)[1] == 1
+    assert system.check()["output"]["model_runs"] == 0
+
+
+def test_finding_cannot_mention_people_or_post_local_paths(system):
+    row = pilot_finding(system)
+    row.update(finding="<!channel> @here <@U123> <https://bad|hey> & more")
+    row["evidence"] += [
+        {"link": value} for value in ("file:///Users/person/foo", "https://bad|<!here>", "https://a:b@work")
+    ]
+    text = proactive._finding_text(proactive._finding(row, {"name": "Pilot"}))
+    assert all(word not in text for word in ("<!", "@here", "<@", "<https://bad", "/Users", "a:b"))
+    assert "Full evidence on the Goal" in text
+
+
+def test_interrupted_delivery_write_finishes_before_a_second_post(system, monkeypatch):
+    pilot_finding(system)
+    with monkeypatch.context() as patch:
+        patch.setattr(system.db, "record_finding_delivery", Mock(side_effect=RuntimeError("unavailable")))
+        with pytest.raises(RuntimeError, match="unavailable"):
+            system.check(item=1, message="pilot")
+    assert system.receipts()[0]["state"] == "posted"
+    assert system.db.get_findings(pending_only=True)[1] == 1
+    assert system.check()["output"]["posted"] == 0
+    assert system.db.get_findings(pending_only=True)[1] == 0
+    assert len(system.slack.posts) == 1
+
+
+def test_an_unconfirmed_finding_stays_in_attention_without_a_blind_retry(system, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    pilot_finding(system)
+    send = AsyncMock(return_value={"ok": True, "channel": CHANNEL_ID})
+    monkeypatch.setattr(system.slack, "chat_postMessage", send)
+    assert system.check(item=1, message="pilot")["status"] == "failed"
+    assert system.check()["output"]["posted"] == 0
+    assert send.await_count == 1
+    assert system.db.get_findings(pending_only=True)[1] == 1
