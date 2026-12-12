@@ -30,9 +30,9 @@ def verify_internal_service_request(request: Request) -> bool:
         return False
     token = headers[0][7:]
     if getattr(request.state, "_agno_scheduler_account", None) is not None:
-        return hmac.compare_digest(token.encode(), request.app.state.scheduler_token.encode())
+        return _constant_time_equal(token, request.app.state.scheduler_token)
     internal = getattr(request.app.state, "internal_service_token", None)
-    if not internal or not hmac.compare_digest(token, internal):
+    if not internal or not _constant_time_equal(token, internal):
         return False
     request.state.authenticated = True
     request.state.user_id = INTERNAL_SCHEDULER_USER_ID
@@ -52,7 +52,7 @@ async def require_verified_public_workflow(request: Request, settings: AgnoAPISe
     if not getattr(request.state, "authenticated", False):
         if token.startswith(SERVICE_ACCOUNT_TOKEN_PREFIX):
             await _authenticate_service_account(request, token, treat_unverifiable_as_anonymous=False)
-        elif get_effective_auth_mode(settings, app=request.app) == "security_key" and hmac.compare_digest(
+        elif get_effective_auth_mode(settings, app=request.app) == "security_key" and _constant_time_equal(
             token, settings.os_security_key or ""
         ):
             request.state.authenticated = True
