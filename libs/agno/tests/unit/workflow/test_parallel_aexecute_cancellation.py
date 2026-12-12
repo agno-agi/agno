@@ -36,3 +36,21 @@ async def test_aexecute_propagates_run_cancellation():
             await parallel.aexecute(StepInput(input="x"))
     finally:
         cleanup_run(RUN_ID)
+
+
+@pytest.mark.asyncio
+async def test_aexecute_stream_propagates_run_cancellation():
+    import asyncio
+
+    parallel = Parallel(
+        Step(name="cancelled", executor=_cancelled_branch),
+        Step(name="healthy", executor=_healthy_branch),
+    )
+    cancel_run(RUN_ID)
+    try:
+        with pytest.raises(RunCancelledException):
+            async with asyncio.timeout(5):
+                async for _ in parallel.aexecute_stream(StepInput(input="x")):
+                    pass
+    finally:
+        cleanup_run(RUN_ID)
