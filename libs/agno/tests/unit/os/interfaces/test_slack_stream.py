@@ -451,15 +451,16 @@ class TestTableFallback:
         await stream.stop("| B |\n| Cedar | 0 |\n\nReview <@U1> and <!channel>.")
         await stream.stop()
 
+        assert client.chat_appendStream.await_count == 2
         client.chat_update.assert_awaited_once()
         update = client.chat_update.await_args.kwargs
         assert (update["channel"], update["ts"], update["blocks"]) == ("C1", "111.2", blocks)
         assert update["text"].splitlines() == [
             "Projects",
-            "Project · Note",
-            "Alder: https://example.com/alder · A | B",
-            "Cedar · 0",
-            "Review &lt;@U1&gt; and &lt;!channel&gt;.",
+            "• Project, Note",
+            "• Alder: https://example.com/alder, A | B",
+            "• Cedar, 0",
+            "• Review &lt;@U1&gt; and &lt;!channel&gt;.",
         ]
         assert update["link_names"] is False and update["parse"] == "none"
         client.chat_postMessage.assert_not_awaited()
@@ -484,4 +485,14 @@ class TestTableFallback:
         client.chat_startStream.return_value = {"ts": "111.2"}
         client.chat_stopStream.return_value = {"message": {"blocks": [{"type": "rich_text"}]}}
         await make_stream(client).stop("```python\nx < 3 and a | b\n```")
+        client.chat_update.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("extra", [{"type": "task_update"}, {"type": "raw_text"}])
+    async def test_does_not_replace_unrecognized_blocks(self, extra):
+        client = AsyncMock()
+        client.chat_startStream.return_value = {"ts": "111.2"}
+        table = {"type": "table", "rows": [[{"type": "raw_text", "text": "A"}]]}
+        client.chat_stopStream.return_value = {"message": {"blocks": [extra, table]}}
+        await make_stream(client).stop("| A |\n|---|")
         client.chat_update.assert_not_awaited()

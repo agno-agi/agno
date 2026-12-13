@@ -370,11 +370,12 @@ class SlackStream:
             for block in blocks:
                 if block["type"] == "table":
                     for row in block["rows"]:
-                        lines.append(" · ".join(slack_message_text({"blocks": [cell]}) for cell in row))
+                        lines.append(", ".join(slack_message_text({"blocks": [cell]}) for cell in row))
                 else:
                     lines.append(slack_message_text({"blocks": [block]}))
-            text = escape("\n".join(lines), quote=False)
-            if not text.strip() or len(text) > 40000:
+            # Slack flattens newlines in the fallback when a message also carries blocks.
+            text = escape("\n• ".join(lines), quote=False)
+            if not text.strip() or len(text) > 40_000:
                 return
             # Updating text alone removes the rendered blocks. Omit metadata to retain the delivery mark.
             await self._client.chat_update(
