@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+from html import escape
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from slack_sdk.errors import SlackApiError
 
+from agno.company.slack_source import slack_message_text
 from agno.os.interfaces.slack.helpers import send_slack_message_async, slack_error_code
-from agno.utils.log import log_error
+from agno.utils.log import log_error, log_warning
 
 if TYPE_CHECKING:
     from agno.os.interfaces.slack.context import EventContext, SlackContext
@@ -337,9 +339,10 @@ class SlackStream:
                 kwargs: Dict[str, Any] = {"session_status": attempt_status} if attempt_status else {}
                 if attempt_metadata:
                     kwargs["metadata"] = attempt_metadata
-                await self._client.chat_stopStream(
+                response = await self._client.chat_stopStream(
                     channel=self._event_context.channel, ts=ts, chunks=attempt_chunks, **kwargs
                 )
+                await self._set_table_fallback(ts, response)
                 return True
             except SlackApiError as e:
                 code = slack_error_code(e)
@@ -352,6 +355,34 @@ class SlackStream:
                 last_error = e
         assert last_error is not None
         raise last_error
+
+    async def _set_table_fallback(self, ts: str, response: Any) -> None:
+        """Keep the rows Slack omits from a streamed message's screen-reader text."""
+        try:
+            blocks = (response.get("message") or {}).get("blocks") or []
+            if not any(block.get("type") == "table" for block in blocks):
+                return
+            # Only round-trip ordinary Markdown output. Progress cards belong to the stream.
+            if any(block.get("type") not in {"header", "rich_text", "table"} for block in blocks):
+                return
+
+            lines = []
+            for block in blocks:
+                if block["type"] == "table":
+                    for row in block["rows"]:
+                        lines.append(" · ".join(slack_message_text({"blocks": [cell]}) for cell in row))
+                else:
+                    lines.append(slack_message_text({"blocks": [block]}))
+            text = escape("\n".join(lines), quote=False)
+            if not text.strip() or len(text) > 40000:
+                return
+            # Updating text alone removes the rendered blocks. Omit metadata to retain the delivery mark.
+            await self._client.chat_update(
+                channel=self._event_context.channel, ts=ts, blocks=blocks, text=text, parse="none", link_names=False
+            )
+        except Exception as exc:
+            # The stop already succeeded. Never redeliver a reply because its fallback could not be set.
+            log_warning(f"Could not set Slack table fallback: {type(exc).__name__}")
 
     async def _expire_after(self, seconds: float) -> None:
         await asyncio.sleep(seconds)
