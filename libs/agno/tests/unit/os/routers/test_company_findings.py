@@ -8,14 +8,17 @@ from fastapi.testclient import TestClient
 from agno.company import Goal, Routine, Source
 from agno.company.bootstrap import _start_company
 from agno.company.execution import _call
-from agno.company.routines import _RoutineAuthorization
+from agno.company.findings import _INCOMPLETE_EVIDENCE
+from agno.company.routines import _operation_failure, _RoutineAuthorization
 from agno.db.sqlite import AsyncSqliteDb, SqliteDb
 from agno.knowledge.document import Document
 from agno.models.message import Message
 from agno.os import AgentOS, CompanyConfig
 from agno.os.authz import ROUTINES
+from agno.os.authz.run_context import restore_authorization
 from agno.os.config import AuthorizationConfig
 from agno.run import RunContext
+from agno.run.authorization import current_authorization
 from agno.tools.company import CompanyTools
 from tests.unit.os.routers.test_company_attention_page import SECRET, headers
 from tests.unit.os.routers.test_company_manager_routines import ScriptedModel
@@ -105,12 +108,120 @@ async def test_pilot(tmp_path, monkeypatch, enabled):
     assert denied["status"] == "failed" and "findings:write" in denied["error"]
 
 
+@pytest.mark.asyncio
+async def test_upgrade_and_retry_after_finishing_a_document(tmp_path):
+    old = authorized_system(tmp_path)
+    original = [scope for scope in ROUTINES if not scope.startswith("findings:")]
+    old.authz.set_role_scopes("routines", original)
+    old.db.close()
+
+    system = authorized_system(tmp_path)
+    await system.authz._aprovision_service_accounts(system.db)
+    assert set(system.authz.get_role_scopes("routines")) == set(original)
+    response = system.client.patch(
+        "/authz/roles/routines/scopes",
+        headers=system.caller("admin", "role"),
+        json={"upsert": ["findings:read", "findings:write"]},
+    )
+    assert response.status_code == 200, response.text
+    assert set(system.authz.get_role_scopes("routines")) == set(ROUTINES)
+
+    path = tmp_path / "pilot.md"
+    path.write_text("Sales is waiting for credentials. Engineering supports sandbox testing.")
+    system.os.company.goals = [
+        Goal(
+            id="pilots",
+            name="Pilots",
+            sources=[Source(id="sales", type="markdown", reference=str(path))],
+            routines=[Routine(name="watch", skills=["scan-sources", "report-finding"], service_account=routine_worker)],
+        )
+    ]
+    await _start_company(system.os)
+    document = dict(source_id="sales", path=path.name)
+    report = ("report_finding", dict(PILOT, evidence_links=[path.as_uri()]))
+    system.os._mini_agent.model = ScriptedModel(
+        [
+            ("list_goal_sources", {"goal_id": "pilots"}),
+            ("list_goal_findings", {"goal_id": "pilots"}),
+            ("read_goal_source", dict(document, max_chars=20)),
+            report,
+            ("read_goal_source", dict(document, content_offset=20)),
+            report,
+        ]
+    )
+    run = await fire(system, system.db.get_schedule_by_name("pilots.watch"))
+    assert run["status"] == "success", run
+    assert system.db.get_findings()[1] == 1
+
+
+def test_only_a_confirmed_retry_of_the_same_finding_recovers_a_citation_error():
+    failed = dict(tool_name="report_finding", tool_call_error=True, tool_args=PILOT, result=_INCOMPLETE_EVIDENCE)
+    saved = dict(tool_name="report_finding", result=json.dumps(dict(id="one", key=PILOT["key"], created=False)))
+    assert _operation_failure({"tools": [failed, saved]}) is None
+    assert _operation_failure({"tools": [dict(failed, result="Permission denied"), saved]})
+    assert _operation_failure({"tools": [failed, dict(saved, result={"limit_reached": True})]})
+    assert _operation_failure({"tools": [failed, dict(saved, result={"id": "two", "key": "another"})]})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("proposals", [False, True])
+async def test_proposals_require_propose_task_when_reporting_findings(tmp_path, proposals):
+    system = authorized_system(tmp_path)
+    await system.authz._aprovision_service_accounts(system.db)
+    skills = ["report-finding"] + (["propose-task"] if proposals else [])
+    system.os.company.goals = [
+        Goal(
+            id="pilots", name="Pilots", routines=[Routine(name="watch", skills=skills, service_account=routine_worker)]
+        )
+    ]
+    await _start_company(system.os)
+    snapshots = []
+
+    def observe(_):
+        snapshots.append(current_authorization().snapshot())
+        return {"goal_id": "pilots"}
+
+    mini = system.os._mini_agent
+    mini.model = ScriptedModel([("list_goal_findings", observe)])
+    run = await fire(system, system.db.get_schedule_by_name("pilots.watch"))
+    assert run["status"] == "success", run
+    ctx = RunContext(run_id="run", session_id="session", authorization=restore_authorization(system.app, snapshots[0]))
+    (toolkit,) = mini.tools(ctx)
+    assert ("intake_goal_source" in toolkit.functions) is proposals
+    assert ("propose_company_project" in toolkit.functions) is proposals
+    if proposals:
+        return
+
+    # Named executors can carry the full toolkit, including across a restored run.
+    tools = CompanyTools(system.db)
+    for name, args in [
+        ("propose_company_project", dict(goal_id="pilots", name="Pilot")),
+        (
+            "intake_goal_source",
+            dict(
+                source_id="sales",
+                title="Access",
+                brief="Check access",
+                proposal_key="pilot",
+                evidence_links=[SALES],
+                evidence_hashes={SALES: "abc"},
+            ),
+        ),
+    ]:
+        with pytest.raises(PermissionError, match="propose-task"):
+            getattr(tools, name)(_agno_run_context=ctx, **args)
+        with pytest.raises(PermissionError, match="propose-task"):
+            await getattr(tools, "a" + name)(_agno_run_context=ctx, **args)
+
+
 @pytest.mark.parametrize("db_type", [SqliteDb, AsyncSqliteDb])
 def test_shared_attention_and_history(tmp_path, db_type):
     path = str(tmp_path / "company.db")
     db = SqliteDb(db_file=path)
     db.create_goal(dict(id="pilots", name="Pilots", created_at=1))
     db.create_source(dict(id="sales", goal_id="pilots", reference="#sales", type="slack", created_at=1))
+    file = tmp_path / "pilot.md"
+    db.create_source(dict(id="notes", goal_id="pilots", reference=str(file), type="markdown", created_at=1))
     db.create_finding(
         dict(
             id="one",
@@ -119,7 +230,10 @@ def test_shared_attention_and_history(tmp_path, db_type):
             run_id="run",
             schedule_run_id="tick",
             created_at=2,
-            evidence=[dict(source_id="sales", link=SALES, content_hash="abc")],
+            evidence=[
+                dict(source_id="sales", link=SALES, content_hash="abc"),
+                dict(source_id="notes", link=file.as_uri(), content_hash="def"),
+            ],
             **{k: v for k, v in PILOT.items() if k != "evidence_links"},
         )
     )
@@ -148,7 +262,16 @@ def test_shared_attention_and_history(tmp_path, db_type):
         assert client.get(counts, headers=reader).json()["by_kind"]["finding"] == 1
         (card,) = client.get(items + "?kind=finding&view=shared", headers=sam).json()["data"]
         assert card["created_by"] == dict(type="routine", id="watch")
-        assert card["sources"][0]["link"] == SALES
+        assert card["sources"] == [
+            dict(source_id="sales", link=SALES, type=None, reference=None),
+            dict(source_id="notes", link=None, type=None, reference=None),
+        ]
+        source_reader = headers("alex", "findings:read", "sources:read")
+        (enriched,) = client.get(items, headers=source_reader).json()["data"]
+        assert enriched["sources"] == [
+            dict(source_id="sales", link=SALES, type="slack", reference="#sales"),
+            dict(source_id="notes", link=None, type="markdown", reference=str(file)),
+        ]
         assert [a["name"] for a in card["actions"]] == ["open", "acknowledge"]
         assert len(client.get(items, headers=reader).json()["data"][0]["actions"]) == 1
         assert client.post(ack, headers=reader).status_code == 403

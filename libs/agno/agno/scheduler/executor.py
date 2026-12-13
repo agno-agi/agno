@@ -417,8 +417,10 @@ class ScheduleExecutor:
             active = _active_schedule_run.get()
             skills = (payload.get("metadata") or {}).get("skills") or []
             snapshot.pop("company_finding_run_id", None)
+            snapshot.pop("company_findings_only", None)
             if active and isinstance(skills, list) and "report-finding" in skills:
                 snapshot["company_finding_run_id"] = active[1]
+                snapshot["company_findings_only"] = "propose-task" not in skills
             has_authority = True
         elif snapshot is not None:
             # The saved authority is the creator's, and nobody is present when the schedule fires.

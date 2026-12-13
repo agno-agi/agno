@@ -37,6 +37,27 @@ The HTTP layer records the authenticated caller as the creator. Company records
 are shared: reads need the read scope and writes need the write or delete scope,
 whoever created the Goal. User isolation does not restrict Company records.
 
+### Enable Findings on an existing deployment
+
+AgentOS preserves saved role permissions on upgrade. Before enabling `report-finding`,
+check the role of the user or service account that runs the Routine. It needs
+`findings:read` and `findings:write` alongside its existing Goal and Source access.
+Readers need `findings:read` to see Findings and their evidence. Give people who
+can clear a Finding from shared Attention `findings:acknowledge` as well.
+
+As an administrator, inspect `GET /authz/roles/{slug}` first. To add missing
+permissions, use `PATCH /authz/roles/{slug}/scopes` with the appropriate role name
+and body. An upsert replaces an explicit denial for the same scope, so leave out
+any permissions you intend to deny.
+
+| Role | Example request body |
+| --- | --- |
+| Routine worker | `{"upsert":["findings:read","findings:write"]}` |
+| Reader who can acknowledge Findings | `{"upsert":["findings:read","findings:acknowledge"]}` |
+
+Use `skills=["scan-sources", "report-finding"]` for discoveries only. Include
+`"propose-task"` if the Routine should also propose work.
+
 ### Sync a declared Goal on deploy
 
 By default, AgentOS seeds a Goal once. Enable sync to update its name, objective,

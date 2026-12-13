@@ -19,7 +19,7 @@ from agno.company.declarations import Goal, Routine, RoutineSkill, Source
 from agno.company.intake import corrected_proposal_source, retry_source, scans_sources
 from agno.company.manager import AsyncCompanyManager, CompanyManager
 from agno.company.playbook import PageNotFound
-from agno.company.routines import _require_routine_goal, _RoutineAuthorization, _run_kind
+from agno.company.routines import _findings_only, _require_routine_goal, _RoutineAuthorization, _run_kind
 from agno.company.sources import SourceNotFound, SourceUnavailable, is_remote_git
 from agno.db.base import AsyncBaseDb
 from agno.db.schemas.goals import ObjectiveChanged
@@ -165,6 +165,11 @@ async def _apermission(resource, action, run_context):
     authority = _authority(run_context)
     if authority is not None:
         await authority.arequire(resource, action)
+
+
+def _require_proposals(run_context):
+    if _findings_only(run_context):
+        raise PermissionError("This Routine reports Findings only. Add propose-task to allow proposals.")
 
 
 def _require_plain_proposal(run_context):
@@ -1187,6 +1192,7 @@ class CompanyTools(Toolkit):
                 null means the Routine's Goal.
             outcome: Expected or observed outcome; null leaves it unspecified.
         """
+        _require_proposals(_agno_run_context)
         goal_id = _empty_to_none(goal_id)
         outcome = _empty_to_none(outcome)
         _permission("projects", "write", _agno_run_context)
@@ -1607,6 +1613,7 @@ class CompanyTools(Toolkit):
                 null means the Routine's Goal.
             outcome: Expected or observed outcome; null leaves it unspecified.
         """
+        _require_proposals(_agno_run_context)
         goal_id = _empty_to_none(goal_id)
         outcome = _empty_to_none(outcome)
         await _apermission("projects", "write", _agno_run_context)
@@ -2130,6 +2137,7 @@ class CompanyTools(Toolkit):
         executor_type = _empty_to_none(executor_type)
         executor_id = _empty_to_none(executor_id)
         project_id = _empty_to_none(project_id)
+        _require_proposals(_agno_run_context)
         _permission("sources", "read", _agno_run_context)
         _permission("tasks", "write", _agno_run_context)
         for resource, action in read_permissions(context):
@@ -2468,6 +2476,7 @@ class CompanyTools(Toolkit):
         executor_type = _empty_to_none(executor_type)
         executor_id = _empty_to_none(executor_id)
         project_id = _empty_to_none(project_id)
+        _require_proposals(_agno_run_context)
         await _apermission("sources", "read", _agno_run_context)
         await _apermission("tasks", "write", _agno_run_context)
         for resource, action in read_permissions(context):

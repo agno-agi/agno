@@ -9,6 +9,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from agno.company.intake import _current_reads
 from agno.company.routines import _RoutineAuthorization
 
+_INCOMPLETE_EVIDENCE = "Cite only complete documents read with read_goal_source in this run"
+
 
 class FindingEvidence(BaseModel):
     source_id: str
@@ -64,7 +66,7 @@ def _evidence(context: Any, links: List[str]) -> List[FindingEvidence]:
         progress[link] = (reference, end, end == doc["content_length"])
 
     if not selected or any(link not in progress or not progress[link][2] for link in selected):
-        raise ValueError("Cite only complete documents read with read_goal_source in this run")
+        raise ValueError(_INCOMPLETE_EVIDENCE)
     return [progress[link][0] for link in selected]
 
 

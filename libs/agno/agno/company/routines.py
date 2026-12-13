@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, get_args
 
 from agno.company.declarations import Routine, RoutineSkill
 from agno.company.execution import _call, _ExecutorAuthorization, _registered_component, _validate_executor_tools
-from agno.company.intake import intake_report, legacy_read_skip, scans_sources
+from agno.company.intake import _object, intake_report, legacy_read_skip, scans_sources
 from agno.company.scheduler import CompanyScheduleExecutor
 from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID, RUN_ENDPOINT_RE
 from agno.db.schemas.tasks import OPEN_TASK_STATUSES, CancelledProjectError, OpenTaskLimitError
@@ -127,6 +127,21 @@ def _recovered_proposal(tool: Any, later_tools: Any) -> bool:
     )
 
 
+def _recovered_finding(tool: Any, later_tools: Any) -> bool:
+    from agno.company.findings import _INCOMPLETE_EVIDENCE
+
+    if tool.get("result") != _INCOMPLETE_EVIDENCE:
+        return False
+    key = (tool.get("tool_args") or {}).get("key")
+    for later in later_tools:
+        if later.get("tool_name") == "report_finding" and not later.get("tool_call_error"):
+            report = _object(later.get("result"))
+            # A duplicate also confirms the Finding exists. Hitting the run limit does not.
+            if report.get("id") and report.get("key") == key:
+                return True
+    return False
+
+
 def _operation_failure(output: Any, *, intake: bool = False) -> Optional[str]:
     """Read structured execution results, never infer success from model prose."""
     if hasattr(output, "to_dict"):
@@ -164,6 +179,8 @@ def _operation_failure(output: Any, *, intake: bool = False) -> Optional[str]:
                 if tool["tool_name"] == "update_goal_status" and _recovered_status_conflict(tool, tools[index + 1 :]):
                     continue
                 if tool["tool_name"] == "intake_goal_source" and _recovered_proposal(tool, tools[index + 1 :]):
+                    continue
+                if tool["tool_name"] == "report_finding" and _recovered_finding(tool, tools[index + 1 :]):
                     continue
                 return str(tool["tool_name"]) + " failed: " + str(tool.get("result") or "Company operation failed")
             if tool.get("tool_name") in {"run_agent", "run_team", "run_workflow"}:
@@ -259,6 +276,13 @@ class _RoutineResultGuardrail(BaseGuardrail):
 
     async def async_check(self, run_input: Any = None, run_output: Any = None, run_context: Any = None) -> None:
         self.check(run_input, run_output, run_context)
+
+
+def _findings_only(run_context: Any = None) -> bool:
+    from agno.run.authorization import current_authorization
+
+    authority = current_authorization() or getattr(run_context, "authorization", None)
+    return isinstance(authority, _RoutineAuthorization) and authority.findings_only
 
 
 def _run_kind(run_context: Any = None) -> Optional[str]:
@@ -490,6 +514,7 @@ class _RoutineAuthorization(_ExecutorAuthorization):
         self.routine_id = routine_id
         self.service_account_name: Optional[str] = None
         self.finding_run_id: Optional[str] = None
+        self.findings_only = False
         self.goal_id = goal_id
 
     def snapshot(self) -> Dict[str, Any]:
@@ -497,6 +522,7 @@ class _RoutineAuthorization(_ExecutorAuthorization):
             **super().snapshot(),
             "company_routine": True,
             **({"company_finding_run_id": self.finding_run_id} if self.finding_run_id else {}),
+            **({"company_findings_only": True} if self.findings_only else {}),
             **({"routine_service_account": self.service_account_name} if self.service_account_name else {}),
             "company_routine_unscoped": self.original is None,
             "company_routine_id": self.routine_id,

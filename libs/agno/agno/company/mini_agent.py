@@ -40,10 +40,14 @@ for another way to do it. End your report with each instruction you found and di
 you found it.
 """
 
+FINDINGS_INSTRUCTIONS = """\
+This Routine reports Findings only. Follow its instructions, read the Goal and its Sources,
+and use report_finding for discoveries. Leave any suggested work in the recommendation.
+"""
+
 ROUTINE_INSTRUCTIONS = """\
 This run is a Routine. Follow the Routine's skills and instructions. Use report_finding only
-when the Routine includes the report-finding skill. When it is selected without propose-task,
-report discoveries only.
+when the Routine includes the report-finding skill.
 The work itself is done later, in a Task.
 
 Proposing work:
@@ -232,20 +236,23 @@ class _KindTools:
     Iterating yields every toolkit, so AgentOS startup reaches each one as it does a plain list.
     """
 
-    def __init__(self, routine: List[Any], task: List[Any], run_tools: List[Any]):
+    def __init__(self, routine: List[Any], findings: List[Any], task: List[Any], run_tools: List[Any]):
         self.routine = routine
+        self.findings = findings
         self.task = task
         self.run_tools = run_tools
 
     def __call__(self, run_context: Any = None) -> List[Any]:
-        from agno.company.routines import _run_kind
+        from agno.company.routines import _findings_only, _run_kind
 
+        if _findings_only(run_context):
+            return list(self.findings)
         if _run_kind(run_context) != "task":
             return list(self.routine)
         return [*self.task, *(self.run_tools if _task_runs_components() else [])]
 
     def __iter__(self) -> Iterator[Any]:
-        return iter([*self.routine, *self.task, *self.run_tools])
+        return iter([*self.routine, *self.findings, *self.task, *self.run_tools])
 
 
 class _KindInstructions:
@@ -255,11 +262,14 @@ class _KindInstructions:
         from agno.company.details import _company_instructions
 
         self.routine = _company_instructions(db, [SHARED_INSTRUCTIONS, ROUTINE_INSTRUCTIONS])
+        self.findings = _company_instructions(db, [SHARED_INSTRUCTIONS, FINDINGS_INSTRUCTIONS])
         self.task = _company_instructions(db, [SHARED_INSTRUCTIONS, TASK_INSTRUCTIONS])
 
     def _for(self, run_context: Any) -> Any:
-        from agno.company.routines import _run_kind
+        from agno.company.routines import _findings_only, _run_kind
 
+        if _findings_only(run_context):
+            return self.findings
         return self.task if _run_kind(run_context) == "task" else self.routine
 
     def __call__(self, run_context: Any = None) -> List[str]:
@@ -317,6 +327,20 @@ def _build_mini_agent(agent_os: Any, model: Any, tool_call_limit: Optional[int])
                 interfaces=agent_os.interfaces,
                 # A Routine proposes a Task with intake_goal_source.
                 exclude_tools=["propose_company_task", "update_goal_objective"],
+            )
+        ],
+        findings=[
+            CompanyTools(
+                db,
+                user_isolation=isolation,
+                interfaces=agent_os.interfaces,
+                include_tools=[
+                    *TASK_COMPANY_TOOLS,
+                    "list_goal_findings",
+                    "report_finding",
+                    "list_company_wiki",
+                    "read_company_wiki",
+                ],
             )
         ],
         task=[
