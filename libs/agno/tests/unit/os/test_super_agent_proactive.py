@@ -521,6 +521,37 @@ def test_startup_says_a_channel_slack_cannot_find_and_agentos_still_starts(tmp_p
     ]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setting", ["upgraded", "fresh", "paused", "off"])
+async def test_startup_warns_only_when_active_checks_skip_findings(tmp_path, monkeypatch, setting):
+    from agno.os.authz import SCHEDULER
+
+    warned = []
+    monkeypatch.setattr(proactive, "log_warning", warned.append)
+    auth = Authorization(verification_keys=[TOKEN_SECRET], algorithm="HS256")
+    system = System(tmp_path, setting=setting != "off", authorization=auth)
+    try:
+        if setting != "fresh":
+            # An earlier installation and an admin removing this grant leave the same stored role.
+            await auth._aprovision_service_accounts(system.os._service_account_db)
+            await auth.aset_role_scopes("scheduler", [scope for scope in SCHEDULER if scope != "findings:read"])
+        if setting == "paused":
+            await proactive._ensure_proactive_schedule(system.os)
+            system.db.update_schedule(PROACTIVE_SCHEDULE_ID, enabled=False)
+            warned.clear()
+        async with system.app.router.lifespan_context(system.app):
+            scopes = await auth.aget_role_scopes("scheduler")
+            assert ("findings:read" in scopes) == (setting == "fresh")
+            if setting == "upgraded":
+                assert system.db.get_schedule(PROACTIVE_SCHEDULE_ID)["enabled"]
+                assert len(warned) == 1
+                assert "grant findings:read to the 'scheduler' role" in warned[0]
+            else:
+                assert not warned
+    finally:
+        system.close()
+
+
 def test_super_agent_is_told_nothing_about_proactive_posts_while_they_are_off(tmp_path):
     off = System(tmp_path, setting=False)
     assert "Proactive posts:" not in instructions(off)

@@ -353,6 +353,12 @@ def _instructions(agent_os: Any) -> Optional[str]:
     return PROACTIVE_INSTRUCTIONS.format(where=where, cron=config.cron, timezone=config.timezone)
 
 
+async def _acan_share_findings(agent_os: Any) -> bool:
+    """Check the scheduler's current grants, including any changes since startup."""
+    account = getattr(agent_os, "_scheduler_account", None)
+    return account is None or await account._allows_scopes(agent_os._authz_role_store.provider, ["findings:read"])
+
+
 async def _ensure_proactive_schedule(agent_os: Any) -> Optional[Dict[str, Any]]:
     """Create the built-in schedule, keep it in step with the setting, or switch it off."""
     from agno.company.execution import _call
@@ -389,7 +395,9 @@ async def _ensure_proactive_schedule(agent_os: Any) -> Optional[Dict[str, Any]]:
             # Another server created it first.
             if not is_unique_violation(exc):
                 raise
-        return await _call(db, "get_schedule", PROACTIVE_SCHEDULE_ID)
+        existing = await _call(db, "get_schedule", PROACTIVE_SCHEDULE_ID)
+        if existing is None:
+            return None
     updates: Dict[str, Any] = {}
     if existing["cron_expr"] != config.cron or (existing.get("timezone") or "UTC") != config.timezone:
         updates.update(cron_expr=config.cron, timezone=config.timezone)
@@ -399,6 +407,17 @@ async def _ensure_proactive_schedule(agent_os: Any) -> Optional[Dict[str, Any]]:
     if updates:
         updates["next_run_at"] = next_run_for(config.cron, config.timezone)
         existing = await _call(db, "update_schedule", PROACTIVE_SCHEDULE_ID, **updates)
+    if existing and existing["enabled"]:
+        # An older default role and a role with this grant deliberately removed can look identical.
+        try:
+            if not await _acan_share_findings(agent_os):
+                log_warning(
+                    "Super Agent's proactive checks skip Findings but still consider decisions. "
+                    f"To include Findings, grant findings:read to the {agent_os._scheduler_account.role.id!r} role."
+                )
+        except Exception as exc:
+            # Startup is advisory. Each scheduled run checks the live permissions again.
+            log_warning(f"Could not check the scheduler's findings:read permission at startup: {exc}")
     return existing
 
 
