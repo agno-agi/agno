@@ -38,8 +38,17 @@ PILOT = dict(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("enabled", [True, False])
-async def test_pilot(tmp_path, monkeypatch, enabled):
+@pytest.mark.parametrize(
+    "skills,template",
+    [
+        (["scan-sources"], None),
+        (["scan-sources", "report-finding"], None),
+        (["report-finding"], None),
+        (["report-finding"], "summary"),
+    ],
+)
+async def test_pilot(tmp_path, monkeypatch, skills, template):
+    enabled = "report-finding" in skills
     system = authorized_system(tmp_path)
     await system.authz._aprovision_service_accounts(system.db)
     system.os.company.goals = [
@@ -53,7 +62,8 @@ async def test_pilot(tmp_path, monkeypatch, enabled):
             routines=[
                 Routine(
                     name="watch",
-                    skills=["scan-sources"] + (["report-finding"] if enabled else []),
+                    skills=skills,
+                    template=template,
                     service_account=routine_worker,
                 )
             ],
@@ -97,6 +107,9 @@ async def test_pilot(tmp_path, monkeypatch, enabled):
     assert [e["link"] for e in row["evidence"]] == [SALES, ENG]
     assert row["schedule_run_id"] == run["id"] and row["run_id"] == run["run_id"]
     assert run["output"]["findings"] == [dict(id=row["id"], key=PILOT["key"], created=True)]
+    if "scan-sources" not in skills:
+        assert run["output"]["content"] == "Review complete"
+        assert {"outcome", "sources", "tasks"}.isdisjoint(run["output"])
     system.db.acknowledge_finding(row["id"], "sam")
     again = await fire(system, schedule)
     assert again["status"] == "success" and again["output"]["findings"][0]["created"] is False

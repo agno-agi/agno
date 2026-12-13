@@ -182,9 +182,11 @@ def _ignored_instructions(message):
 
 
 def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Compute Intake coverage and Task counts from tool results."""
+    """Collect Findings for reporting Routines and compute coverage and Task counts only for scans."""
     metadata = output.get("metadata") or {}
-    if not scans_sources(metadata):
+    scanning = scans_sources(metadata)
+    skills = metadata.get("skills")
+    if not scanning and not (isinstance(skills, list) and "report-finding" in skills):
         return None
 
     sources: Dict[str, dict] = {}
@@ -209,7 +211,12 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             if report.get("id") or report.get("limit_reached"):
                 findings.append(report)
             continue
-        if name not in {"list_goal_sources", "read_goal_source", "intake_goal_source", "propose_company_project"}:
+        if not scanning or name not in {
+            "list_goal_sources",
+            "read_goal_source",
+            "intake_goal_source",
+            "propose_company_project",
+        }:
             continue
         args = tool.get("tool_args") or {}
         if tool.get("tool_call_error"):
@@ -302,6 +309,9 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                     "created": created,
                 },
             )
+
+    if not scanning:
+        return {"findings": findings} if findings else None
 
     # An unknown index has no document to identify its Source. A full catalog and
     # the same successful index selection on every readable Source cover every possibility.

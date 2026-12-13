@@ -115,8 +115,26 @@ def _proposal(tool: Any) -> Any:
 
 
 def _recovered_proposal(tool: Any, later_tools: Any) -> bool:
-    """Whether a proposal refused for its evidence hash was made again, unchanged but for the hashes, and saved."""
-    # Only the hash refusal is recovered; any other refusal of a proposal stays a failed run.
+    """A corrected hash or a separate saved Task for every rejected Slack thread settles the refusal."""
+    from agno.company.slack_source import _ONE_THREAD_PER_TASK
+
+    if tool.get("result") == _ONE_THREAD_PER_TASK:
+        args = tool.get("tool_args") or {}
+        remaining = set(args.get("evidence_links") or [])
+        if len(remaining) < 2 or not args.get("source_id"):
+            return False
+        for later in later_tools:
+            if later.get("tool_name") != "intake_goal_source" or later.get("tool_call_error"):
+                continue
+            retry = later.get("tool_args") or {}
+            links = retry.get("evidence_links") or []
+            if retry.get("source_id") != args["source_id"] or len(links) != 1:
+                continue
+            if _object(later.get("result")).get("id"):
+                remaining.discard(links[0])
+        return not remaining
+
+    # A hash retry must leave the rest of the proposal unchanged.
     if tool.get("result") != "Proposal evidence changed; read the Source again before proposing work":
         return False
     return any(
@@ -238,11 +256,12 @@ def _routine_result(output, *, child_run=False):
         output = output.to_dict()
     # A Team member or Workflow step can list Sources for another component to read.
     # Its guardrail checks refusals. The enclosing run checks coverage.
-    if child_run and isinstance(output, dict) and scans_sources(output.get("metadata") or {}):
+    scanning = isinstance(output, dict) and scans_sources(output.get("metadata") or {})
+    if child_run and scanning:
         return _operation_failure(output, intake=True), None
     report = intake_report(output) if isinstance(output, dict) else None
-    error = _operation_failure(output, intake=report is not None)
-    if report is not None:
+    error = _operation_failure(output, intake=scanning)
+    if scanning and report is not None:
         if error:
             report["outcome"] = "failed"
             if error != report["content"]:

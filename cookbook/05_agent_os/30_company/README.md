@@ -63,7 +63,12 @@ Use `skills=["scan-sources", "report-finding"]` for discoveries only. Include
 `"propose-task"` if the Routine should also propose work. Adding `report-finding`
 to a template keeps the template’s tools. A Finding can cite several Slack
 threads. Each Slack Task proposal must cite one thread so repeat scans can
-recognize the same work.
+recognize the same work. If a Routine groups threads by mistake, it can recover
+by proposing a Task for each thread separately in the same run.
+
+When a Routine reports a Finding, the run output includes its ID, key and
+whether it was newly created under `output.findings`. This also works without
+`scan-sources`.
 
 ### Sync a declared Goal on deploy
 

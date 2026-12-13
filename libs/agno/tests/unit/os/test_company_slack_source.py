@@ -620,6 +620,26 @@ def test_an_empty_scan_says_the_channel_was_read_and_a_refused_read_fails(slack)
         browse_source(source(), "run-1", slack=ACCESS)
 
 
+def test_only_later_tasks_for_the_rejected_threads_recover_a_grouped_proposal(slack):
+    first, second = link(slack.old), link(slack.report)
+
+    def proposal(*links, source_id="bugs"):
+        return dict(tool_name="intake_goal_source", tool_args=dict(source_id=source_id, evidence_links=list(links)))
+
+    refused = dict(proposal(first, second), tool_call_error=True, result="Cite one Slack thread per Task proposal")
+    saved = dict(proposal(first), result={"id": "task-1"})
+    matched = dict(proposal(second), result={"id": "task-2"})
+    assert _routine_failure({"tools": [refused, saved, matched]}) is None
+    assert _routine_failure({"tools": [matched, refused, saved]})
+    for unrelated in (
+        saved,
+        dict(proposal(second, source_id="other"), result={"id": "task-2"}),
+        dict(proposal(second), result={}),
+        dict(matched, tool_call_error=True),
+    ):
+        assert _routine_failure({"tools": [refused, saved, unrelated]})
+
+
 def test_what_a_person_is_told_when_slack_cannot_be_read():
     with pytest.raises(ValueError, match="needs a Slack interface on AgentOS"):
         browse_source(source(), "run-1", slack=SlackAccess(interfaces=[]))

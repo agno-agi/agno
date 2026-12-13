@@ -16,6 +16,7 @@ DEFAULT_LOOKBACK_HOURS = 24
 MAX_LOOKBACK_HOURS = 168
 MAX_THREADS = 200
 MAX_REPLIES = 200
+_ONE_THREAD_PER_TASK = "Cite one Slack thread per Task proposal"
 
 _CHANNEL_NAME = re.compile(r"#[^\s#@,<>]{1,80}")
 _CHANNEL_ID = re.compile(r"[CG][A-Z0-9]{5,}")
@@ -682,7 +683,7 @@ def slack_proposal_key(source: Dict[str, Any], links: List[str], access: Optiona
     """
     threads = set(_threads(links))
     if len(threads) != 1:
-        raise ValueError("Cite one Slack thread per Task proposal")
+        raise ValueError(_ONE_THREAD_PER_TASK)
     (thread,) = threads
     config = source.get("config") or {}
     team_id = config.get("team_id") or _workspace(_current(access), source["reference"], None).team_id
