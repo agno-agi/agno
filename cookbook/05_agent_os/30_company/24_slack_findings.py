@@ -23,9 +23,13 @@ Or save each update in its own file and use paths visible to the AgentOS server.
     python 24_slack_findings.py /app/tmp/sales.md /app/tmp/engineering.md
 
 Each run creates one Goal and an on-demand Routine on localhost. The next
-proactive check can post the discovery. Ask the bot in that thread whether
-Northstar has access. The evidence leaves that open. A delivery clears shared
-Attention and leaves the Finding in Goal history, with no Task to approve.
+proactive check can post the discovery. Tag the bot in a reply to that post
+and ask, “Does Northstar have sandbox access?” The evidence leaves that open.
+To allow untagged replies in the thread, set reply_to_thread_after_mention=True
+on the Slack interface and subscribe the Slack app to channel message events.
+
+Delivery clears shared Attention and leaves the Finding in Goal history,
+with no Task to approve.
 """
 
 from __future__ import annotations

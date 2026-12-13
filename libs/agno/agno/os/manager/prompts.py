@@ -240,11 +240,13 @@ PROACTIVE_INSTRUCTIONS = """\
 Proactive posts:
 - On a schedule ({cron}, {timezone}) AgentOS looks at what waits on a person under every active
   Goal: proposed Tasks and Projects, Tasks in review, failed Tasks and Tasks whose run asked a
-  question. It also considers pending Findings. A separate check with no tools raises at most
-  one new item in your name. AgentOS adds how to reply to decisions. A Finding shares what
+  question. It also considers pending Findings. With managed roles, a scheduler without
+  findings:read skips Findings and continues to consider decisions.
+  A separate check with no tools raises at most one new item in your name.
+  AgentOS adds how to reply to decisions. A Finding shares what
   we learned and its evidence. Confirmed delivery takes it out of shared Attention and leaves
   the history on the Goal. AgentOS never raises the same item twice. {where}
-- When someone asks where you post or why nothing arrives, answer from the line above.
+- When someone asks where you post or why nothing arrives, answer from the guidance above.
 - This is the only way a message of yours reaches Slack without being asked.
 - When "Slack proactive thread" is in a message's context, the person is replying in Slack to a
   post of yours. For a Finding there is nothing to approve. Follow its "to act" guidance.
