@@ -188,6 +188,20 @@ async def test_progress_finishes_before_view_and_mark_is_only_on_the_view():
     assert not stream_text(client)
 
 
+@pytest.mark.asyncio
+async def test_stopping_progress_suppresses_view_and_background_redelivery():
+    from .test_slack_executor import tool_started
+
+    ctx = make_ctx(agent=make_streaming_entity([tool_started(), content(dashboard().to_markdown())]))
+    client = make_client()
+    client.chat_stopStream.side_effect = slack_error("stopped_by_user")
+    with patch.object(executor, "live_reply_mark", AsyncMock(return_value=reply_mark("r", 1))):
+        await executor.run_event(make_message_event_context(ctx), client, ctx)
+    client.chat_stopStream.assert_awaited_once()
+    client.chat_postMessage.assert_not_awaited()
+    assert ctx.runs.replied("r", 1)
+
+
 @pytest.mark.usefixtures("auth_test_mock")
 def test_signed_button_delivery_reaches_same_thread_and_session():
     from fastapi.testclient import TestClient
@@ -251,3 +265,18 @@ async def test_choice_cannot_bypass_mapping_or_supply_hidden_input():
         payload["actions"][0].update(text={"text": "Something else"}, action_ts="4.1")
         await handlers.handle_view_choice(payload, client, ctx)
         run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_interrupted_view_keeps_error_but_drops_partial_json():
+    from agno.run.agent import RunErrorEvent
+
+    entity = make_streaming_entity(
+        [content(dashboard().to_markdown()[:-15]), RunErrorEvent(run_id="run-1", content="Interrupted")]
+    )
+    ctx = make_ctx(agent=entity)
+    client = make_client()
+    await executor.run_event(make_message_event_context(ctx), client, ctx)
+    assert "slack-view" not in stream_text(client)
+    assert "Interrupted" in stream_text(client)
+    client.chat_postMessage.assert_not_awaited()

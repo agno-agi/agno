@@ -178,8 +178,6 @@ def _run_kwargs(event_context: "EventContext", ctx: "SlackContext", media: tuple
         "videos": videos or None,
         "audio": audio or None,
     }
-    if ctx.generated_views and ctx.markdown:
-        kwargs["dependencies"]["Slack reply format"] = VIEW_FORMAT
     # Only turns that started with Slack result delivery can publish a background result.
     if getattr(ctx.company, "report_background_runs", False) and kwargs["metadata"]:
         kwargs["metadata"]["slack_thread_ts"] = event_context.thread_ts
@@ -428,7 +426,12 @@ async def _render(
                     deciding = False
         state.collect_media(chunk)
         try:
+            buffered = len(state.text_buffer)
             terminal = await process_event(ev, chunk, state, stream) if ev else False
+            # Pauses and failures keep their own notice, never an unfinished view or its buttons.
+            if state.terminal_status and not state.sent_text and ctx.generated_views and ctx.markdown:
+                if is_view_prefix(state.text_buffer[:buffered]):
+                    state.text_buffer = state.text_buffer[buffered:]
             # The first model response can include text before skip_reply. Keep it buffered until
             # a regular tool starts or _finish knows the turn ended without a skip.
             if state.has_content() and not deciding:
@@ -550,7 +553,13 @@ async def _finish(
         chunks=state.resolve_all_pending(state.card_status()) or None,
         metadata=None if view else mark,
     )
-    if view and not event_context.stopped and (not stream.opened or stream.delivered):
+    if view:
+        if event_context.stopped or stream.user_stopped:
+            # A sweep must not publish the view after the requester stopped it.
+            ctx.runs.record_reply(mark)
+            if not stream.ended:
+                await clear_status(client, event_context.channel, event_context.thread_ts)
+            return False
         await post_view(client, event_context, view, mark)
     ctx.runs.record_reply(mark)
     if (stream.delivered or view) and not state.terminal_status:
@@ -648,6 +657,8 @@ async def _prepare(event_context: "EventContext", ctx: "SlackContext", client: A
     if skipped:
         message_text = f"[Skipped files: {', '.join(skipped)}]\n{message_text}"
     run_kwargs = _run_kwargs(event_context, ctx, (files, images, videos, audio))
+    if ctx.generated_views and ctx.markdown:
+        run_kwargs["dependencies"]["Slack reply format"] = VIEW_FORMAT
     entity = ctx.entity
     if isinstance(entity, BaseExternalAgent) and entity.sandbox is not None:
         from agno.sandbox.media import encode_media
