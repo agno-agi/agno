@@ -216,6 +216,51 @@ async def handle_message(payload: Dict[str, Any], client: Any, ctx: SlackContext
     await executor.run_event(event_context, client, ctx)
 
 
+async def handle_view_choice(payload: Dict[str, Any], client: Any, ctx: SlackContext) -> None:
+    """Treat a confirmed, visible answer as a new turn from its sender, never as a pause decision."""
+    if not ctx.generated_views or not ctx.markdown or not ctx.bot_user_id:
+        return
+    message = payload.get("message") or {}
+    actions = payload.get("actions") or []
+    if message.get("user") != ctx.bot_user_id or len(actions) != 1:
+        return
+    action = actions[0]
+    user = (payload.get("user") or {}).get("id")
+    channel = (payload.get("channel") or {}).get("id")
+    thread = message.get("thread_ts")
+    ts = action.get("action_ts")
+    if not (user and channel and thread and ts and message.get("ts")):
+        return
+    if user != action.get("value"):
+        await post_ephemeral(client, channel, user, "Only the person who requested this view can answer here.", thread)
+        return
+    # Never take a hidden prompt, channel or thread from a button value.
+    label = (action.get("text") or {}).get("text")
+    if not label or not any(
+        button.get("action_id") == action.get("action_id")
+        and button.get("value") == user
+        and (button.get("text") or {}).get("text") == label
+        and button.get("confirm")
+        for block in message.get("blocks") or []
+        if block.get("type") == "actions"
+        for button in block.get("elements") or []
+    ):
+        return
+    if ctx.dedupe.is_duplicate(f"choice:{channel}:{message['ts']}:{ts}"):
+        return
+    event = {
+        "type": "app_mention" if ctx.reply_to_mentions_only else "message",
+        "channel": channel,
+        "thread_ts": thread,
+        "ts": ts,
+        "user": user,
+        "text": f"I chose {label}",
+    }
+    if channel.startswith("D"):
+        event["channel_type"] = "im"
+    await handle_message({"event": event, "team_id": (payload.get("team") or {}).get("id")}, client, ctx)
+
+
 async def handle_app_home_opened(payload: Dict[str, Any], client: Any, ctx: SlackContext) -> None:
     event = payload.get("event") or {}
     # The agent view's Messages tab; a thread gets its prompts from assistant_thread_started

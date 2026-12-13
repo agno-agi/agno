@@ -1,5 +1,14 @@
 # Test Log: 17_slack
 
+## Generated views · 2026-12-13
+
+The generated views example in README.md ran offline. The reply round-tripped
+through the Slack parser with all three chart values and the three follow-up
+buttons. A signed test request with a simulated Slack client verified the
+reply thread and session. This did not exercise a human click.
+
+## Earlier examples
+
 Tested on 2026-11-12 against a real Slack workspace, with a development Slack app
 reached through a cloudflared tunnel, `slack_bolt` 1.30 and `slack_sdk` 3.43.
 

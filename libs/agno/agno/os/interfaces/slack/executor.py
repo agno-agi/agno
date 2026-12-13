@@ -57,6 +57,7 @@ from agno.os.interfaces.slack.security import can_act
 from agno.os.interfaces.slack.state import StreamState
 from agno.os.interfaces.slack.stream import SlackStream, StreamStopped
 from agno.os.interfaces.slack.types import tool_args, tool_name, truncate
+from agno.os.interfaces.slack.views import VIEW_FORMAT, is_view_prefix, parse_view, post_view
 from agno.os.job_queue import (
     WORKER_LOST_REPLY,
     acontinue_via_queue,
@@ -177,6 +178,8 @@ def _run_kwargs(event_context: "EventContext", ctx: "SlackContext", media: tuple
         "videos": videos or None,
         "audio": audio or None,
     }
+    if ctx.generated_views and ctx.markdown:
+        kwargs["dependencies"]["Slack reply format"] = VIEW_FORMAT
     # Only turns that started with Slack result delivery can publish a background result.
     if getattr(ctx.company, "report_background_runs", False) and kwargs["metadata"]:
         kwargs["metadata"]["slack_thread_ts"] = event_context.thread_ts
@@ -439,7 +442,10 @@ async def _render(
                         # The title is the message without the bot's mention, not with the bot's name in its place
                         title = html.unescape(strip_bot_mention(event_context.event.get("text", ""), ctx.bot_user_id))
                         await set_title(client, event_context.channel, event_context.thread_ts, title)
-                await stream.append(markdown_text=state.flush())
+                # A view is a single final Block Kit message. Hold its prefix even across token boundaries.
+                if state.sent_text or not (ctx.generated_views and ctx.markdown and is_view_prefix(state.text_buffer)):
+                    state.sent_text = True
+                    await stream.append(markdown_text=state.flush())
         except StreamStopped:
             # The user stopped the reply in Slack, possibly on another worker: stop the run, post nothing
             event_context.stopped = True
@@ -533,13 +539,21 @@ async def _finish(
     draft = state.take_intermediate()
     if draft:
         state.append_content(draft)
-    await stream.stop(
-        markdown_text=state.flush() if state.has_content() else None,
-        chunks=state.resolve_all_pending(state.card_status()) or None,
-        metadata=mark,
+    remaining = state.flush()
+    view = (
+        parse_view(remaining)
+        if ctx.generated_views and ctx.markdown and not state.sent_text and not state.terminal_status
+        else None
     )
+    await stream.stop(
+        markdown_text=None if view else remaining or None,
+        chunks=state.resolve_all_pending(state.card_status()) or None,
+        metadata=None if view else mark,
+    )
+    if view and not event_context.stopped and (not stream.opened or stream.delivered):
+        await post_view(client, event_context, view, mark)
     ctx.runs.record_reply(mark)
-    if stream.delivered and not state.terminal_status:
+    if (stream.delivered or view) and not state.terminal_status:
         await _record_checked_results(event_context, ctx, state.checked_results)
     if not stream.ended or state.terminal_status == "workflow_paused":
         await clear_status(client, event_context.channel, event_context.thread_ts)
@@ -810,7 +824,11 @@ async def post_response(
     if getattr(response, "reasoning_content", None):
         rc = str(response.reasoning_content)
         await _reply(client, ctx, event_context, "*Reasoning:*\n> " + rc.replace("\n", "\n> "))
-    await _reply(client, ctx, event_context, content, metadata)
+    view = parse_view(content) if ctx.generated_views and ctx.markdown and status == RunStatus.completed else None
+    if view:
+        await post_view(client, event_context, view, metadata)
+    else:
+        await _reply(client, ctx, event_context, content, metadata)
     ctx.runs.record_reply(metadata)
     if content.strip() and status == RunStatus.completed:
         await _record_checked_results(event_context, ctx, _checked_slack_results(response, event_context.thread_ts))
