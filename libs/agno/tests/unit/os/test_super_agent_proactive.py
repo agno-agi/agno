@@ -2673,6 +2673,34 @@ def test_finding_post_preserves_evidence_without_asking_for_approval(system, tmp
         restarted.close()
 
 
+def test_finding_title_stays_out_of_schedule_history(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from agno.company.routines import _CompanyScheduleExecutor
+
+    auth = Authorization(verification_keys=[TOKEN_SECRET], algorithm="HS256")
+    system = System(tmp_path, authorization=auth)
+    try:
+        asyncio.run(auth._aprovision_service_accounts(system.os._service_account_db))
+        row = pilot_finding(system)
+        executor = _CompanyScheduleExecutor(
+            system.os, system.app, base_url="http://agentos", internal_service_token="t"
+        )
+        system.model.plans.append(json.dumps({"item": 1, "message": row["title"]}))
+        run = asyncio.run(executor.execute(ensure(system), system.db, release_schedule=False))
+        assert run["output"]["posted"] == 1 and row["title"] in system.slack.posts[0]["text"]
+        client = TestClient(system.app)
+        reader = headers(["schedules:read"], user="sam")
+        assert client.get("/company/findings/pilot", headers=reader).status_code == 403
+        history = f"/schedules/{PROACTIVE_SCHEDULE_ID}/runs"
+        for path in (history, f"{history}/{run['id']}"):
+            response = client.get(path, headers=reader)
+            assert response.status_code == 200 and run["id"] in response.text
+            assert row["title"] not in response.text
+    finally:
+        system.close()
+
+
 @pytest.mark.parametrize("change", ["acknowledge", "archive"])
 def test_finding_settled_while_choosing_stays_quiet(system, change):
     pilot_finding(system)
@@ -2720,6 +2748,59 @@ def test_late_search_for_an_unconfirmed_finding_stops_without_resending(system):
     assert system.slack.calls.count("conversations.history") == 1
     assert system.slack.calls.count("chat.postMessage") == 1
     assert system.db.get_findings(pending_only=True)[1] == 1
+
+
+@pytest.mark.parametrize("interruption", ["ratelimited", "timeout", "page_budget", "after_miss"])
+def test_interrupted_late_finding_search_resumes(system, interruption):
+    pilot_finding(system)
+    system.slack.fails_after_taking = TimeoutError()
+    assert system.check(item=1, message="pilot")["status"] == "failed"
+    system.slack.fails_after_taking = None
+    if interruption == "after_miss":
+        # Slack did not show the post on the first pass. The next pass fails just before the cutoff.
+        late = system.slack.messages.pop()
+        assert tally(system.check(), waiting=1)
+        system.slack.messages.append(late)
+    else:
+        system.age(2)
+    if interruption == "page_budget":
+        system.slack.pages_before = proactive._HISTORY_PAGES
+    else:
+        system.slack.refuses["conversations.history"] = (
+            slack_refusal("ratelimited") if interruption == "ratelimited" else TimeoutError()
+        )
+    assert system.check()["output"]["posted"] == 0
+    assert system.db.get_findings(pending_only=True)[1] == 1
+    system.slack.refuses.clear()
+    system.age(3)
+    assert tally(system.check())
+    if interruption == "page_budget":
+        assert system.slack.cursors[-1] == str(proactive._HISTORY_PAGES)
+    assert system.db.get_finding("pilot")["delivery"]["message_ts"] == system.slack.messages[0]["ts"]
+    assert len(system.slack.posts) == 1
+
+
+def test_verified_finding_reply_clears_attention_after_history_search_stops(system):
+    pilot_finding(system)
+    system.slack.fails_after_taking = TimeoutError()
+    assert system.check(item=1, message="pilot")["status"] == "failed"
+    system.slack.fails_after_taking = None
+    system.age(2)
+    late = system.slack.messages.pop()
+    assert tally(system.check(), waiting=1)
+    system.slack.messages.append(late)
+    ts = late["ts"]
+    assert system.thread(ts, "another-channel") is None
+    assert system.thread(f"{int(time.time())}.000000") is None
+    assert system.db.get_findings(pending_only=True)[1] == 1
+    assert system.thread(ts)["item id"] == "pilot"
+    saved = system.db.get_finding("pilot")
+    assert saved["delivery"]["message_ts"] == ts and saved["delivery"]["channel_id"] == CHANNEL_ID
+    assert saved["acknowledged_at"] is None and system.db.get_findings(pending_only=True)[1] == 0
+    assert tally(system.check())
+    assert system.receipts()[0]["state"] == "posted"
+    assert system.slack.calls.count("conversations.history") == 1 and len(system.slack.posts) == 1
+    assert system.thread(ts)["item id"] == "pilot" and system.db.get_finding("pilot") == saved
 
 
 @pytest.mark.asyncio

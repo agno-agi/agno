@@ -76,7 +76,7 @@ _LISTED = 500
 # Pages of channel history, and seconds, one search for a sent post may take at one check.
 _HISTORY_PAGES = 20
 _SEARCH_SECONDS = 120
-# Seconds after a send for which a post whose delivery is unsure is looked for in the channel.
+# After this many seconds, stop searching once a full pass has found no post.
 _CONFIRM_SECONDS = 24 * 60 * 60
 # Characters of an item's brief or result a check is shown, and Tasks under way it is told of per status.
 _DETAIL_SHOWN = 700
@@ -722,7 +722,7 @@ async def _aconfirmed_here(
     mark = _marked(first)
     for receipt in unsure:
         if mark is not None and receipt.get("id") == mark:
-            # The post is in Slack. The next check records that; this reply is answered now.
+            # Only the scheduled check writes the shared receipts file.
             return {**receipt, "state": "posted", "ts": thread_ts, "at": receipt.get("claimed_at")}
     return None
 
@@ -953,6 +953,9 @@ async def _aproactive_thread(
 
         # Give the sender only what the channel already saw. Tools check access to any further history.
         active = await _call(db, "get_finding", receipt["item_id"])
+        # A verified thread can confirm delivery even after channel history searches have stopped.
+        if not (active or {}).get("delivery"):
+            await _arecord_delivery(db, receipt)
         return {
             "original post": receipt["text"],
             "posted": _when(receipt.get("at"), config.timezone),
@@ -1355,39 +1358,52 @@ def _marked(message: Dict[str, Any]) -> Optional[str]:
     return (metadata.get("event_payload") or {}).get(_POST_EVENT_ID)
 
 
-async def _areconcile(destination: _Destination, receipts: List[Dict[str, Any]]) -> bool:
+async def _areconcile(db: Any, destination: _Destination, receipts: List[Dict[str, Any]]) -> bool:
     """Look in the channel for posts whose delivery is unsure. True when any receipt changed.
 
     Finding the post confirms it. Not finding it shows nothing: Slack may show the post later, or on a
     page already read. So a post that may have reached Slack is never sent again, and its decision stays quiet.
     """
+    from agno.company.execution import _call
+
     changed = False
     for receipt in receipts:
+        if receipt.get("state") != "sending":
+            continue
+        if receipt.get("kind") == "finding":
+            # A reply may already have verified the post and recorded delivery on the Finding.
+            finding = await _call(db, "get_finding", receipt["item_id"])
+            delivery = (finding or {}).get("delivery")
+            if delivery and delivery["channel_id"] == receipt["channel_id"]:
+                receipt.update(state="posted", ts=delivery["message_ts"], at=delivery["delivered_at"], recorded=True)
+                receipt.pop("error", None)
+                receipt.pop("search_cursor", None)
+                receipt.pop("search_complete", None)
+                changed = True
+                continue
         age = time.time() - (receipt.get("claimed_at") or 0)
-        if receipt.get("state") != "sending" or age < _SETTLE_SECONDS:
+        if age < _SETTLE_SECONDS or (age >= _CONFIRM_SECONDS and receipt.get("search_complete")):
             continue
-        # A daily schedule or downtime can put even the first search outside the retry window.
-        # Only a previous unsuccessful search sets the error on a sending receipt.
-        if age >= _CONFIRM_SECONDS and receipt.get("error"):
-            continue
-        reached = receipt.get("search_cursor")
+        before = receipt.copy()
+        # An interrupted search needs another check even if an earlier pass found nothing.
+        receipt.pop("search_complete", None)
         try:
             ts = await asyncio.wait_for(_afind_posted(destination, receipt), timeout=_SEARCH_SECONDS)
+            if ts is None:
+                receipt["search_complete"] = True
             problem = None if ts is not None else "Slack did not confirm it, and it is not in the channel"
         except Exception as exc:
             ts, problem = None, str(exc)[:300] or type(exc).__name__ or "unknown"
-        changed = changed or receipt.get("search_cursor") != reached
         if ts is not None:
             receipt.pop("error", None)
             receipt.update(state="posted", ts=ts, at=receipt.get("claimed_at"))
-            changed = True
         elif not receipt.get("error"):
             receipt["error"] = problem
-            changed = True
             log_warning(
                 f"A proactive post for {receipt.get('title')!r} may or may not be in Slack, so it is not sent again: "
                 f"{problem}"
             )
+        changed = changed or receipt != before
     return changed
 
 
@@ -1673,7 +1689,7 @@ async def _acheck(
         nonlocal version
         version = await store.asave(receipts + withheld, version)
 
-    changed = await _areconcile(destination, receipts)
+    changed = await _areconcile(db, destination, receipts)
     for receipt in receipts:
         # Also finish a write interrupted after Slack confirmed delivery.
         if await _arecord_delivery(db, receipt):
@@ -1745,7 +1761,9 @@ async def _acheck(
                 destination.problem = error
         else:
             counts["posted"] += 1
-            said["raised"] = receipt.get("title")
+            # Schedule history is readable without findings:read.
+            if receipt.get("kind") != "finding":
+                said["raised"] = receipt.get("title")
 
     # A post chosen earlier that Slack refused is sent now, with no model run. It is this check's one post.
     for receipt in [receipt for receipt in receipts if receipt.get("state") == "unsent"]:
