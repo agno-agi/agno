@@ -4,18 +4,37 @@ import time
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field, field_serializer, field_validator
 
+from agno.company.attention import _web_link
 from agno.company.intake import _current_reads
 from agno.company.routines import _RoutineAuthorization
 
 _INCOMPLETE_EVIDENCE = "Cite only complete documents read with read_goal_source in this run"
+_REPORTING_PERMISSIONS = (("findings", "read"), ("findings", "write"), ("sources", "read"))
+
+
+def _require_reporting(authority: Any) -> None:
+    if authority is not None:
+        for resource, action in _REPORTING_PERMISSIONS:
+            authority.require(resource, action)
+
+
+async def _arequire_reporting(authority: Any) -> None:
+    if authority is not None:
+        for resource, action in _REPORTING_PERMISSIONS:
+            await authority.arequire(resource, action)
 
 
 class FindingEvidence(BaseModel):
     source_id: str
     link: str
     content_hash: str
+
+    # Keep the original link in storage for matching evidence on later reads.
+    @field_serializer("link", when_used="json")
+    def _public_link(self, link: str) -> Optional[str]:
+        return _web_link(link)
 
 
 class FindingDelivery(BaseModel):
@@ -25,8 +44,6 @@ class FindingDelivery(BaseModel):
 
 
 class Finding(BaseModel):
-    model_config = ConfigDict(str_strip_whitespace=True)
-
     id: str
     goal_id: str
     routine_id: str
@@ -43,6 +60,11 @@ class Finding(BaseModel):
     delivery: Optional[FindingDelivery] = None
     acknowledged_at: Optional[int] = None
     acknowledged_by: Optional[str] = None
+
+    @field_validator("key", "title", "finding", "why_it_matters", "uncertainty", "recommendation", mode="before")
+    @classmethod
+    def _trim_text(cls, value: Any) -> Any:
+        return value.strip() if isinstance(value, str) else value
 
 
 def _evidence(context: Any, links: List[str]) -> List[FindingEvidence]:

@@ -133,6 +133,9 @@ def _recovered_finding(tool: Any, later_tools: Any) -> bool:
     if tool.get("result") != _INCOMPLETE_EVIDENCE:
         return False
     key = (tool.get("tool_args") or {}).get("key")
+    if not isinstance(key, str):
+        return False
+    key = key.strip()
     for later in later_tools:
         if later.get("tool_name") == "report_finding" and not later.get("tool_call_error"):
             report = _object(later.get("result"))
@@ -278,11 +281,16 @@ class _RoutineResultGuardrail(BaseGuardrail):
         self.check(run_input, run_output, run_context)
 
 
-def _findings_only(run_context: Any = None) -> bool:
+def _reporting_routine(run_context: Any = None) -> Optional["_RoutineAuthorization"]:
     from agno.run.authorization import current_authorization
 
     authority = current_authorization() or getattr(run_context, "authorization", None)
-    return isinstance(authority, _RoutineAuthorization) and authority.findings_only
+    return authority if isinstance(authority, _RoutineAuthorization) and authority.finding_run_id else None
+
+
+def _findings_only(run_context: Any = None) -> bool:
+    routine = _reporting_routine(run_context)
+    return routine is not None and routine.findings_only
 
 
 def _run_kind(run_context: Any = None) -> Optional[str]:

@@ -19,6 +19,7 @@ from agno.os.manager.prompts import (
     COMPANY_INSTRUCTIONS,
     DOCS_INSTRUCTIONS,
     EARLIER_TURNS_INSTRUCTIONS,
+    FINDING_ROUTINE_INSTRUCTIONS,
     FINISHED_WORK_ON_ASKING_INSTRUCTIONS,
     FINISHED_WORK_REPORTS_INSTRUCTIONS,
     FOCUSED_EXECUTION_INSTRUCTIONS,
@@ -46,6 +47,7 @@ from agno.os.manager.prompts import (
     RULES_INSTRUCTIONS,
     SANDBOX_CHANGES_INSTRUCTIONS,
     SOURCE_INSTRUCTIONS,
+    TASK_ROUTINE_INSTRUCTIONS,
 )
 from agno.registry._reserved import BUILDER_ID, RESERVED_MANAGER_IDS, RESERVED_MEMBER_IDS, _listed
 from agno.run.authorization import _caller_authorization, requires_permission
@@ -242,6 +244,14 @@ class _ManagerInstructions:
         if proactive:
             base = [*base, proactive]
         authority = _caller_authorization(run_context)
+        if self.company is not None:
+            from agno.company.findings import _require_reporting
+
+            try:
+                _require_reporting(authority)
+                base.append(FINDING_ROUTINE_INSTRUCTIONS)
+            except PermissionError:
+                base.append(TASK_ROUTINE_INSTRUCTIONS)
         # One entry past the limit shows that more exist. Nothing after it is listed or checked.
         rows: List[Dict[str, Any]] = []
         more = False
@@ -272,6 +282,14 @@ class _ManagerInstructions:
         if proactive:
             base = [*base, proactive]
         authority = _caller_authorization(run_context)
+        if self.company is not None:
+            from agno.company.findings import _arequire_reporting
+
+            try:
+                await _arequire_reporting(authority)
+                base.append(FINDING_ROUTINE_INSTRUCTIONS)
+            except PermissionError:
+                base.append(TASK_ROUTINE_INSTRUCTIONS)
         rows: List[Dict[str, Any]] = []
         more = False
         try:

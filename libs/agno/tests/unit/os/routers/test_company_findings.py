@@ -73,24 +73,25 @@ async def test_pilot(tmp_path, monkeypatch, enabled):
 
     monkeypatch.setattr("agno.company.slack_source.slack_binding", lambda *args: None)
     monkeypatch.setattr("agno.company.slack_source.slack_documents", documents)
-    system.os._mini_agent.model = ScriptedModel(
-        [
-            ("list_goal_sources", {"goal_id": "pilots"}),
-            ("list_goal_findings", {"goal_id": "pilots"}),
-            ("read_goal_source", {"source_id": "sales", "path": "1700000000.000100"}),
-            ("read_goal_source", {"source_id": "engineering", "path": "1700000001.000100"}),
-            ("report_finding", PILOT),
-        ]
-    )
+    steps = [
+        ("list_goal_sources", {"goal_id": "pilots"}),
+        ("read_goal_source", {"source_id": "sales", "path": "1700000000.000100"}),
+        ("read_goal_source", {"source_id": "engineering", "path": "1700000001.000100"}),
+    ]
+    if enabled:
+        steps.insert(1, ("list_goal_findings", {"goal_id": "pilots"}))
+        steps.append(("report_finding", PILOT))
+    else:
+        system.authz.set_role_scopes("routines", [scope for scope in ROUTINES if not scope.startswith("findings:")])
+    system.os._mini_agent.model = ScriptedModel(steps)
     schedule = system.db.get_schedule_by_name("pilots.watch")
     run = await fire(system, schedule)
-    if not enabled:
-        assert run["status"] == "failed" and "report-finding" in run["error"], run
-        assert system.db.get_findings()[1] == 0
-        return
     assert run["status"] == "success", run
     assert calls == ["sales", "engineering"]
     saved, total = system.db.get_findings()
+    if not enabled:
+        assert total == 0
+        return
     assert total == 1 and system.db.get_tasks()[1] == 0
     row = saved[0]
     assert [e["link"] for e in row["evidence"]] == [SALES, ENG]
@@ -138,7 +139,7 @@ async def test_upgrade_and_retry_after_finishing_a_document(tmp_path):
     ]
     await _start_company(system.os)
     document = dict(source_id="sales", path=path.name)
-    report = ("report_finding", dict(PILOT, evidence_links=[path.as_uri()]))
+    report = ("report_finding", dict(PILOT, key=" acme-sandbox ", evidence_links=[path.as_uri()]))
     system.os._mini_agent.model = ScriptedModel(
         [
             ("list_goal_sources", {"goal_id": "pilots"}),
@@ -151,7 +152,12 @@ async def test_upgrade_and_retry_after_finishing_a_document(tmp_path):
     )
     run = await fire(system, system.db.get_schedule_by_name("pilots.watch"))
     assert run["status"] == "success", run
-    assert system.db.get_findings()[1] == 1
+    (saved,), total = system.db.get_findings()
+    assert total == 1 and saved["key"] == PILOT["key"]
+    assert saved["evidence"][0]["link"] == path.as_uri()
+    tools = CompanyTools(system.db)
+    for history in (tools.list_goal_findings("pilots"), await tools.alist_goal_findings("pilots")):
+        assert json.loads(history)["data"][0]["evidence"] == [dict(saved["evidence"][0], link=None)]
 
 
 def test_only_a_confirmed_retry_of_the_same_finding_recovers_a_citation_error():
@@ -164,16 +170,28 @@ def test_only_a_confirmed_retry_of_the_same_finding_recovers_a_citation_error():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("proposals", [False, True])
-async def test_proposals_require_propose_task_when_reporting_findings(tmp_path, proposals):
+@pytest.mark.parametrize(
+    "skills,template,instructions,expected_tool",
+    [
+        (["scan-sources", "propose-task"], None, None, "intake_goal_source"),
+        (["report-finding"], None, None, None),
+        (["report-finding", "propose-task"], None, None, "intake_goal_source"),
+        (["report-finding"], "intake", None, "intake_goal_source"),
+        (["report-finding"], "summary", None, "summarize_company_goal"),
+        (["report-finding"], "refresh", None, "refresh_company_goal"),
+        (["report-finding"], "intake", "Report discoveries only.", None),
+    ],
+)
+async def test_routine_tools_follow_skills_and_active_template(tmp_path, skills, template, instructions, expected_tool):
     system = authorized_system(tmp_path)
     await system.authz._aprovision_service_accounts(system.db)
-    skills = ["report-finding"] + (["propose-task"] if proposals else [])
-    system.os.company.goals = [
-        Goal(
-            id="pilots", name="Pilots", routines=[Routine(name="watch", skills=skills, service_account=routine_worker)]
-        )
-    ]
+    routine = Routine(
+        name="watch", skills=skills, template=template, instructions=instructions, service_account=routine_worker
+    )
+    path = tmp_path / "pilot.md"
+    path.write_text("Acme is missing credentials.")
+    source = Source(id="sales", type="markdown", reference=str(path))
+    system.os.company.goals = [Goal(id="pilots", name="Pilots", sources=[source], routines=[routine])]
     await _start_company(system.os)
     snapshots = []
 
@@ -182,15 +200,33 @@ async def test_proposals_require_propose_task_when_reporting_findings(tmp_path, 
         return {"goal_id": "pilots"}
 
     mini = system.os._mini_agent
-    mini.model = ScriptedModel([("list_goal_findings", observe)])
+
+    def propose(results):
+        doc = json.loads(results[-1].content)
+        return dict(
+            source_id="sales",
+            title="Check Acme credentials",
+            brief="Check whether Acme has received credentials.",
+            proposal_key="acme-access",
+            evidence_links=[doc["link"]],
+            evidence_hashes={doc["link"]: doc["content_hash"]},
+        )
+
+    steps = [("list_goal_sources", observe), ("read_goal_source", dict(source_id="sales", path=path.name))]
+    if expected_tool == "intake_goal_source":
+        steps.append(("intake_goal_source", propose))
+    mini.model = ScriptedModel(steps)
     run = await fire(system, system.db.get_schedule_by_name("pilots.watch"))
     assert run["status"] == "success", run
+    assert system.db.get_tasks()[1] == (1 if expected_tool == "intake_goal_source" else 0)
     ctx = RunContext(run_id="run", session_id="session", authorization=restore_authorization(system.app, snapshots[0]))
     (toolkit,) = mini.tools(ctx)
-    assert ("intake_goal_source" in toolkit.functions) is proposals
-    assert ("propose_company_project" in toolkit.functions) is proposals
-    if proposals:
+    for name in ("list_goal_findings", "report_finding"):
+        assert (name in toolkit.functions) == ("report-finding" in skills)
+    if expected_tool:
+        assert expected_tool in toolkit.functions
         return
+    assert {"intake_goal_source", "propose_company_project"}.isdisjoint(toolkit.functions)
 
     # Named executors can carry the full toolkit, including across a restored run.
     tools = CompanyTools(system.db)
@@ -252,7 +288,7 @@ def test_shared_attention_and_history(tmp_path, db_type):
         items = "/company/attention/items"
         counts = "/company/attention/counts"
         reader = headers("alex", "findings:read")
-        sam = headers("sam", "findings:read", "findings:acknowledge")
+        sam = headers(" sam ", "findings:read", "findings:acknowledge")
         for route in (history, detail):
             assert client.get(route, headers=headers("alex", "goals:read", "tasks:read")).status_code == 403
         assert client.get(items, headers=headers("alex", "tasks:read")).json()["data"] == []
@@ -277,7 +313,11 @@ def test_shared_attention_and_history(tmp_path, db_type):
         assert client.post(ack, headers=reader).status_code == 403
         assert client.post(ack, headers=headers("alex", "findings:acknowledge")).status_code == 403
         row = client.post(ack, headers=sam, json={"user_id": "other"}).json()
-        assert row["acknowledged_by"] == "sam" and row["acknowledged_at"]
+        assert row["acknowledged_by"] == " sam " and row["acknowledged_at"]
+        assert row["evidence"] == [
+            dict(source_id="sales", link=SALES, content_hash="abc"),
+            dict(source_id="notes", link=None, content_hash="def"),
+        ]
         assert client.post(ack, headers=headers("alex", "findings:read", "findings:acknowledge")).json() == row
         assert client.get(counts, headers=reader).json()["total_count"] == 0
         assert client.get(detail, headers=reader).json() == row
@@ -321,6 +361,9 @@ async def test_citations_and_bound_goal(tmp_path, asynchronous):
     ctx.authorization = None
     ctx.metadata = {"skills": ["report-finding"]}
     with pytest.raises(PermissionError):
+        await report()
+    ctx.authorization = _RoutineAuthorization(None, "watch", "pilots")
+    with pytest.raises(PermissionError, match="report-finding"):
         await report()
     ctx.authorization = auth
     with pytest.raises(PermissionError):

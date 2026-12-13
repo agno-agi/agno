@@ -55,8 +55,15 @@ any permissions you intend to deny.
 | Routine worker | `{"upsert":["findings:read","findings:write"]}` |
 | Reader who can acknowledge Findings | `{"upsert":["findings:read","findings:acknowledge"]}` |
 
+Super Agent checks the caller’s permissions before creating a Routine with
+`report-finding`. Without Findings access, it defaults to scanning Sources
+and proposing Tasks. Existing Routines keep their configured skills.
+
 Use `skills=["scan-sources", "report-finding"]` for discoveries only. Include
-`"propose-task"` if the Routine should also propose work.
+`"propose-task"` if the Routine should also propose work. Adding `report-finding`
+to a template keeps the template’s tools. A Finding can cite several Slack
+threads. Each Slack Task proposal must cite one thread so repeat scans can
+recognize the same work.
 
 ### Sync a declared Goal on deploy
 

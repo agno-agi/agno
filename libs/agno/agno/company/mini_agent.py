@@ -236,23 +236,27 @@ class _KindTools:
     Iterating yields every toolkit, so AgentOS startup reaches each one as it does a plain list.
     """
 
-    def __init__(self, routine: List[Any], findings: List[Any], task: List[Any], run_tools: List[Any]):
+    def __init__(
+        self, routine: List[Any], mixed: List[Any], findings: List[Any], task: List[Any], run_tools: List[Any]
+    ):
         self.routine = routine
+        self.mixed = mixed
         self.findings = findings
         self.task = task
         self.run_tools = run_tools
 
     def __call__(self, run_context: Any = None) -> List[Any]:
-        from agno.company.routines import _findings_only, _run_kind
+        from agno.company.routines import _reporting_routine, _run_kind
 
-        if _findings_only(run_context):
-            return list(self.findings)
+        reporting = _reporting_routine(run_context)
+        if reporting is not None:
+            return list(self.findings if reporting.findings_only else self.mixed)
         if _run_kind(run_context) != "task":
             return list(self.routine)
         return [*self.task, *(self.run_tools if _task_runs_components() else [])]
 
     def __iter__(self) -> Iterator[Any]:
-        return iter([*self.routine, *self.findings, *self.task, *self.run_tools])
+        return iter([*self.routine, *self.mixed, *self.findings, *self.task, *self.run_tools])
 
 
 class _KindInstructions:
@@ -318,17 +322,20 @@ def _build_mini_agent(agent_os: Any, model: Any, tool_call_limit: Optional[int])
     if agent_os.registry is None:
         agent_os.registry = Registry()
     catalog = agent_os.db if isinstance(agent_os.db, BaseDb) and not isinstance(agent_os.db, AsyncBaseDb) else None
+
+    def routine_tools(*excluded: str) -> CompanyTools:
+        return CompanyTools(
+            db,
+            user_isolation=isolation,
+            decision_tools=False,
+            interfaces=agent_os.interfaces,
+            # A Routine proposes a Task with intake_goal_source.
+            exclude_tools=["propose_company_task", "update_goal_objective", *excluded],
+        )
+
     tools = _KindTools(
-        routine=[
-            CompanyTools(
-                db,
-                user_isolation=isolation,
-                decision_tools=False,
-                interfaces=agent_os.interfaces,
-                # A Routine proposes a Task with intake_goal_source.
-                exclude_tools=["propose_company_task", "update_goal_objective"],
-            )
-        ],
+        routine=[routine_tools("list_goal_findings", "report_finding")],
+        mixed=[routine_tools()],
         findings=[
             CompanyTools(
                 db,

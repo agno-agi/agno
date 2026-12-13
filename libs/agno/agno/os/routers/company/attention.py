@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Literal, Optional, Tuple, get_args
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ValidationError, field_validator
 
-from agno.company.attention import DecisionKind, decision_kind
+from agno.company.attention import DecisionKind, _web_link, decision_kind
 from agno.company.execution import _call, _executor, _ExecutorAuthorization
 from agno.db.schemas.service_accounts import SERVICE_ACCOUNT_PRINCIPAL_PREFIX
 from agno.db.schemas.tasks import task_run_id, task_waiting_since
@@ -58,10 +58,7 @@ class AttentionSource(BaseModel):
     reference: Optional[str] = None
     link: Optional[str] = None
 
-    @field_validator("link", mode="before")
-    @classmethod
-    def _web_link(cls, link: Any) -> Optional[str]:
-        return link if isinstance(link, str) and link.startswith(("http://", "https://")) else None
+    _filter_link = field_validator("link", mode="before")(_web_link)
 
 
 class AttentionItem(BaseModel):

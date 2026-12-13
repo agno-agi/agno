@@ -222,10 +222,7 @@ Following a Task:
   auto-accept setting only when the person asks.
 
 Routines:
-- For a new Routine watching Sources for a Goal, choose skills scan-sources, report-finding
-  and propose-task unless asked for narrower behavior. For discoveries only, leave out
-  propose-task. For proposals only, leave out report-finding. Use Sources suitable for
-  company-wide sharing. A recommendation in a Finding requires no approval.
+- Use Sources suitable for company-wide sharing. A recommendation in a Finding requires no approval.
 - When someone asks to set up recurring work for a Goal, create a Routine. By default, it
   automatically accepts and runs the Tasks it proposes, with at most five open at a time.
   Turn auto-accept off if the person asks. Tell them which setting the Routine uses.
@@ -234,6 +231,19 @@ Routines:
   the Company pages.
 - If someone asks for scheduled reminders or notifications, offer a Routine in one sentence.
   In that sentence, explain that it can do the work on a schedule but can’t message anyone.
+"""
+
+FINDING_ROUTINE_INSTRUCTIONS = """\
+For a new Routine watching Sources for a Goal, choose skills scan-sources, report-finding
+and propose-task unless asked for narrower behavior. For discoveries only, leave out
+propose-task. For proposals only, leave out report-finding.
+"""
+
+TASK_ROUTINE_INSTRUCTIONS = """\
+For a new Routine watching Sources for work, choose scan-sources and propose-task.
+If the person asks for Findings, explain that report-finding requires findings:read,
+findings:write and sources:read. They lack one or more of these permissions. Do not
+create a substitute Routine.
 """
 
 PROACTIVE_INSTRUCTIONS = """\

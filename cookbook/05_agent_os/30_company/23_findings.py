@@ -74,7 +74,7 @@ def check_pilot(client: httpx.Client) -> None:
         if finding[field]:
             print(finding[field])
     for source in finding["evidence"]:
-        print(source["link"])
+        print(source["link"] or source["source_id"])
     assert len({source["source_id"] for source in finding["evidence"]}) == 2
 
     client.post(path + "/acknowledge").raise_for_status()

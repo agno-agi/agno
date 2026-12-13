@@ -469,6 +469,33 @@ def routine_names(os):
 
 
 @pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("nested", [False, True])
+def test_finding_routine_checks_the_creators_permissions_before_saving(platform, use_async, nested):
+    os, ids = platform
+    scopes = [*ROUTINE_WRITE, f"agents:{MINI_AGENT_ID}:run", "sources:read"]
+    routine = dict(name="watch", skills=["scan-sources", "report-finding"])
+    tool = "create_company_goal" if nested else "create_goal_routine"
+    args = dict(name="Pilots", routines=[routine]) if nested else dict(goal_id="{goal}", **routine)
+
+    def prompt():
+        with authorization_scope(lambda: authority(scopes)):
+            instructions = os.manager.instructions
+            return " ".join(asyncio.run(instructions.__acall__()) if use_async else instructions())
+
+    before = company_records(os), routine_names(os)
+    for missing in ("findings:read", "findings:write"):
+        assert "choose scan-sources and propose-task" in prompt()
+        result = run_tool(os, ids, tool, args, scopes, use_async)
+        assert f"Permission required: {missing}" in str(result.content), result.content
+        assert (company_records(os), routine_names(os)) == before
+        scopes.append(missing)
+
+    assert "choose skills scan-sources, report-finding" in prompt()
+    result = run_tool(os, ids, tool, args, scopes, use_async)
+    assert len(routine_names(os)) == len(before[1]) + 1, result.content
+
+
+@pytest.mark.parametrize("use_async", [False, True])
 def test_routine_tool_needs_run_permission_on_mini_agent(platform, use_async):
     # Running Super Agent in chat is not permission to run Mini Agent unattended.
     os, ids = platform

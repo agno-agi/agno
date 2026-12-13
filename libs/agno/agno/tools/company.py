@@ -427,6 +427,14 @@ def _page(result, limit, page, **notes):
     )
 
 
+def _findings_page(result, limit, page):
+    from agno.company.findings import Finding
+
+    rows, total = result
+    public_rows = [Finding.model_validate(row).model_dump(mode="json") for row in rows]
+    return _page((public_rows, total), limit, page)
+
+
 class CompanyTools(Toolkit):
     """Company-wide reads, proposals and human-requested setup, following StudioTools injection.
 
@@ -570,6 +578,7 @@ class CompanyTools(Toolkit):
 
     def _routine_check(self, routine, run_context):
         """Chat-side checks on the composed schedule; the manager runs them before any write."""
+        from agno.company.findings import _require_reporting
         from agno.tools.scheduler import _manager_member_refusal, archived_endpoint_refusal
 
         def check(fields):
@@ -579,12 +588,15 @@ class CompanyTools(Toolkit):
             authority = _authority(run_context)
             if authority is not None:
                 authority.require(routine.executor_type + "s", "run", routine.executor_id)
+                if "report-finding" in routine.skills:
+                    _require_reporting(authority)
             if archived_endpoint_refusal(self._schedule_db, fields["endpoint"], user_id=self._scoped_user(run_context)):
                 raise ValueError("Routine executor is archived; restore the component first")
 
         return check
 
     def _aroutine_check(self, routine, run_context):
+        from agno.company.findings import _arequire_reporting
         from agno.tools.scheduler import _manager_member_refusal, aarchived_endpoint_refusal
 
         async def check(fields):
@@ -594,6 +606,8 @@ class CompanyTools(Toolkit):
             authority = _authority(run_context)
             if authority is not None:
                 await authority.arequire(routine.executor_type + "s", "run", routine.executor_id)
+                if "report-finding" in routine.skills:
+                    await _arequire_reporting(authority)
             if await aarchived_endpoint_refusal(
                 self._schedule_db, fields["endpoint"], user_id=self._scoped_user(run_context)
             ):
@@ -1950,7 +1964,7 @@ class CompanyTools(Toolkit):
         if not 1 <= limit <= 100 or page < 1:
             raise ValueError("Use limit 1 to 100 and a positive page")
         result = self.db.get_findings(goal_id=goal_id, acknowledged=acknowledged, limit=limit, page=page)
-        return _page(result, limit, page)
+        return _findings_page(result, limit, page)
 
     @requires_permission()
     def report_finding(
@@ -2040,8 +2054,7 @@ class CompanyTools(Toolkit):
         A Slack channel's index lists the threads started within its window, newest first, each
         with the start of its first message and its reply count; each path is one thread. Read
         the threads that may matter to this Goal. A Finding may cite several threads across
-        Sources. For Task proposals, use one thread per Task unless the Routine asks to
-        group related reports from the same Source.
+        Sources. For Task proposals, cite one Slack thread per Task.
         Page with offset/limit (1..100) and next_offset. Pass a returned path to
         read one document: max_chars (1..16000) caps content, next_content_offset
         continues it. content_hash identifies the full reader document; compare
@@ -2288,7 +2301,7 @@ class CompanyTools(Toolkit):
         result = await _call(
             self.db, "get_findings", goal_id=goal_id, acknowledged=acknowledged, limit=limit, page=page
         )
-        return _page(result, limit, page)
+        return _findings_page(result, limit, page)
 
     @requires_permission()
     async def areport_finding(
@@ -2379,8 +2392,7 @@ class CompanyTools(Toolkit):
         A Slack channel's index lists the threads started within its window, newest first, each
         with the start of its first message and its reply count; each path is one thread. Read
         the threads that may matter to this Goal. A Finding may cite several threads across
-        Sources. For Task proposals, use one thread per Task unless the Routine asks to
-        group related reports from the same Source.
+        Sources. For Task proposals, cite one Slack thread per Task.
         Page with offset/limit (1..100) and next_offset. Pass a returned path to
         read one document: max_chars (1..16000) caps content, next_content_offset
         continues it. content_hash identifies the full reader document; compare
