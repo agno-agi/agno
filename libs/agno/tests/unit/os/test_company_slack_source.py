@@ -2033,3 +2033,58 @@ async def test_blocked_move_waits_to_create_explicit_slack_replacement(tmp_path,
     for _ in range(2):
         await arehydrate_goal(db, goal, trusted=True)
         assert destinations() == {"feed": "#support", "replacement": "#issues", operator["id"]: "#random"}
+
+
+def test_two_slack_sources_one_proactive_finding(tmp_path, monkeypatch):
+    """Read two Slack threads through a Routine and deliver once, even if it reports the same key again."""
+    from agno.company.bootstrap import _start_company
+    from tests.unit.os.routers.test_company_findings import PILOT
+    from tests.unit.os.routers.test_company_manager_routines import ScriptedModel as RoutineModel
+    from tests.unit.os.test_company_declared_routine_auth import fire
+    from tests.unit.os.test_super_agent_proactive import CHANNEL, CHANNEL_ID, TOKEN, System
+
+    monkeypatch.setenv(proactive.CHANNEL_ENV, CHANNEL)
+    system = System(tmp_path)
+    try:
+        system.slack.token = TOKEN
+        FakeSlack.channels = [{"id": CHANNEL_ID, "name": CHANNEL.lstrip("#")}]
+        sources, calls, links = [], [], []
+        for name, channel_id, stamp, update in (
+            ("sales", "C0SALES", ts(90), "Acme is waiting for production credentials."),
+            ("engineering", "C0ENGINEERING", ts(60), "Pilot integrations can run in the sandbox."),
+        ):
+            FakeSlack.channels.append({"name": name, "id": channel_id})
+            message = {"user": "U0ALICE", "type": "message", "ts": stamp, "text": update}
+            FakeSlack.history[channel_id] = FakeSlack.threads[stamp] = [message]
+            sources.append(Source(id=name, type="slack", reference="#" + name))
+            calls.append(("read_goal_source", {"source_id": name, "path": stamp}))
+            links.append(f"https://acme.slack.com/archives/{channel_id}/p{stamp.replace('.', '')}")
+
+        system.os.company.goals = [
+            Goal(
+                id="pilots",
+                name="Customer pilots",
+                sources=sources,
+                routines=[Routine(name="watch", skills=["scan-sources", "report-finding"])],
+            )
+        ]
+        assert asyncio.run(_start_company(system.os))
+        system.os._mini_agent.model = RoutineModel([*calls, ("report_finding", dict(PILOT, evidence_links=links))])
+        schedule = system.db.get_schedule_by_name("pilots.watch")
+        first = asyncio.run(fire(system, schedule))
+        assert first["status"] == "success", first["error"]
+        assert system.db.get_findings(pending_only=True)[1] == 1
+        assert system.check(item=1, message="Pilot update")["output"]["posted"] == 1
+        again = asyncio.run(fire(system, schedule))
+        assert again["status"] == "success", again["error"]
+        assert again["output"]["findings"] == [dict(first["output"]["findings"][0], created=False)]
+        quiet = system.check()["output"]
+        assert quiet["posted"] == quiet["model_runs"] == 0
+        (post,) = system.slack.posts
+        assert post["channel"] == CHANNEL_ID and all(link in post["text"] for link in links)
+        (saved,) = system.db.get_findings()[0]
+        assert saved["delivery"]["message_ts"] == system.slack.messages[0]["ts"]
+        assert saved["acknowledged_at"] is None and system.db.get_findings(pending_only=True)[1] == 0
+        assert not system.db.get_tasks()[0]
+    finally:
+        system.close()

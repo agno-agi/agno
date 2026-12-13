@@ -1,10 +1,20 @@
+### Slack Findings — December 13, 2026
+
+**Status:** PASS
+
+**Description:** Ran an on-demand Routine with a live model and PostgreSQL. Sales and Engineering each posted one fictional update in separate Slack test channels. The proactive destination was a third channel. Sales was about to release a testing slot because production credentials were delayed. Engineering had confirmed sandbox support for both checks on the agenda.
+
+**Result:** The Routine saved one Finding with both Slack permalinks and identified sandbox access as unknown. The first proactive check posted it once. Both links in the actual Slack message opened the correct original posts. The delivery receipt cleared shared Attention without a human acknowledgement or Task. A repeat scan retained the same Finding ID and receipt. The second proactive check made zero model calls and sent zero posts.
+
+---
+
 ### 24_slack_findings.py — local AgentOS with Slack delivery
 
 **Status:** PASS with two Markdown Sources and a live Slack destination. The initial same-channel Source setup returned HTTP 422 as designed.
 
 **Description:** The API refused to use the proactive destination as a Slack Source. Reused the demo Goal with the same two fictional updates in Markdown files. Ran the on-demand Routine against PostgreSQL and triggered the proactive check. Verified a follow-up question and an explicit request for a backlog Task in the Slack thread.
 
-**Result:** The Finding cited both files and identified sandbox access as unknown. One post cleared shared Attention without recording a human acknowledgement. The repeat scan kept one Finding and the next check made zero model calls and zero posts. Super Agent answered the untagged question without creating work. The later request created one unassigned, unstarted Task under the Goal with the Finding ID in its brief. Archived the test Task. Two distinct Slack input channels remain untested live.
+**Result:** The Finding cited both files and identified sandbox access as unknown. One post cleared shared Attention without recording a human acknowledgement. The repeat scan kept one Finding and the next check made zero model calls and zero posts. Super Agent answered the untagged question without creating work. The later request created one unassigned, unstarted Task under the Goal with the Finding ID in its brief. Archived the test Task.
 
 ---
 
