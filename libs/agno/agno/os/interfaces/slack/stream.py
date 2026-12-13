@@ -87,6 +87,10 @@ class SlackStream:
         return self.ended or self._posted
 
     @property
+    def user_stopped(self) -> bool:
+        return self._user_stopped
+
+    @property
     def closed(self) -> bool:
         return self._closed
 
