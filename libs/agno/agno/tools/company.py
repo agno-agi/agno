@@ -19,7 +19,14 @@ from agno.company.declarations import Goal, Routine, RoutineSkill, Source
 from agno.company.intake import corrected_proposal_source, retry_source, scans_sources
 from agno.company.manager import AsyncCompanyManager, CompanyManager
 from agno.company.playbook import PageNotFound
-from agno.company.routines import _findings_only, _require_routine_goal, _RoutineAuthorization, _run_kind
+from agno.company.routines import (
+    _FINDINGS_ONLY_NOTE,
+    _findings_only,
+    _findings_only_config,
+    _require_routine_goal,
+    _RoutineAuthorization,
+    _run_kind,
+)
 from agno.company.sources import SourceNotFound, SourceUnavailable, is_remote_git
 from agno.db.base import AsyncBaseDb
 from agno.db.schemas.goals import ObjectiveChanged
@@ -247,9 +254,13 @@ def _conversation_workspace(run_context):
     return (getattr(run_context, "metadata", None) or {}).get("slack_team_id")
 
 
-def _reads_slack(sources):
-    """Whether any of a Goal's Sources is a Slack channel, so its new Routines only propose."""
-    return any((source["type"] if isinstance(source, dict) else source.type) == "slack" for source in sources)
+def _skip_auto_accept(schedule, sources):
+    """Explain why a new Routine in chat should have no personal auto-accept grant."""
+    if _findings_only_config(schedule["payload"]["metadata"]):
+        return _FINDINGS_ONLY_NOTE
+    if any((source["type"] if isinstance(source, dict) else source.type) == "slack" for source in sources):
+        return _SLACK_PROPOSAL_ONLY
+    return None
 
 
 def _chat_sources(sources, agent, team, run_context):
@@ -753,7 +764,7 @@ class CompanyTools(Toolkit):
                 By default, each Routine can accept and run Tasks under the caller's permissions,
                 with at most five open at once. Proposals without a Project wait for a person, and
                 so does every proposal in a Goal that has a GitHub Source. With a Slack channel
-                Source, each Routine only proposes.
+                Source, each Routine only proposes. Findings-only Routines leave auto-accept off.
                 Finished work goes to In review. Report when each Routine runs from routines_run, and
                 its setting and which proposals wait for a person from routines_auto_accept.
             leave_auto_accept_off: True only when the person asks for auto-accept off: the Routines'
@@ -803,13 +814,10 @@ class CompanyTools(Toolkit):
         except Exception:
             manager.discard_goal(goal_id, source_ids=source_ids, schedule_ids=schedule_ids, user_id=identity)
             raise
-        # A Goal that reads a Slack channel gets Routines that only propose.
-        slack = _reads_slack(goal.sources)
         notes = {
-            routine.name: _SLACK_PROPOSAL_ONLY
-            if slack
-            else _github_wait(_auto_accept_left_off(leave_auto_accept_off), goal.sources)
-            for routine, _ in plans
+            routine.name: _skip_auto_accept(fields, goal.sources)
+            or _github_wait(_auto_accept_left_off(leave_auto_accept_off), goal.sources)
+            for routine, fields in plans
         }
         return _public_json(_with_auto_accept_notes(_with_setup(manager.get(goal_id), added, plans), notes))
 
@@ -836,7 +844,7 @@ class CompanyTools(Toolkit):
         By default, the Routine can accept and run Tasks under the caller's permissions, with at most
         five open at once. Proposals without a Project wait for a person, and so does every proposal
         in a Goal that has a GitHub Source. Report the setting, limits and how to turn it off using auto_accept from
-        the result.
+        the result. Findings-only Routines leave auto-accept off.
 
         Args:
             executor_type: agent, team or workflow. Null with a null executor_id runs it on Mini Agent.
@@ -868,10 +876,7 @@ class CompanyTools(Toolkit):
             agent_os=self._agent_os_ref() if self._agent_os_ref else None,
         )
         rows, sources = manager.list_sources(goal_id=goal_id, limit=100)
-        if _reads_slack(rows):
-            note = _SLACK_PROPOSAL_ONLY
-        else:
-            note = _github_wait(_auto_accept_left_off(leave_auto_accept_off), rows)
+        note = _skip_auto_accept(row, rows) or _github_wait(_auto_accept_left_off(leave_auto_accept_off), rows)
         return _public_json(
             {**_with_source_note(row, routine, sources), "runs": _routine_runs(routine), "auto_accept": note}
         )
@@ -906,7 +911,7 @@ class CompanyTools(Toolkit):
                 By default, each Routine can accept and run Tasks under the caller's permissions,
                 with at most five open at once. Proposals without a Project wait for a person, and
                 so does every proposal in a Goal that has a GitHub Source. With a Slack channel
-                Source, each Routine only proposes.
+                Source, each Routine only proposes. Findings-only Routines leave auto-accept off.
                 Finished work goes to In review. Report when each Routine runs from routines_run, and
                 its setting and which proposals wait for a person from routines_auto_accept.
             leave_auto_accept_off: True only when the person asks for auto-accept off: the Routines'
@@ -959,12 +964,9 @@ class CompanyTools(Toolkit):
             await manager.discard_goal(goal_id, source_ids=source_ids, schedule_ids=schedule_ids, user_id=identity)
             raise
         agent_os = self._agent_os_ref() if self._agent_os_ref else None
-        # A Goal that reads a Slack channel gets Routines that only propose.
-        slack = _reads_slack(goal.sources)
         notes = {
-            routine.name: _SLACK_PROPOSAL_ONLY
-            if slack
-            else _github_wait(
+            routine.name: _skip_auto_accept(row, goal.sources)
+            or _github_wait(
                 await _adefault_auto_accept(agent_os, row, leave_auto_accept_off, _agno_run_context), goal.sources
             )
             for routine, row in written
@@ -994,7 +996,7 @@ class CompanyTools(Toolkit):
         By default, the Routine can accept and run Tasks under the caller's permissions, with at most
         five open at once. Proposals without a Project wait for a person, and so does every proposal
         in a Goal that has a GitHub Source. Report the setting, limits and how to turn it off using auto_accept from
-        the result.
+        the result. Findings-only Routines leave auto-accept off.
 
         Args:
             executor_type: agent, team or workflow. Null with a null executor_id runs it on Mini Agent.
@@ -1033,13 +1035,9 @@ class CompanyTools(Toolkit):
         )
         rows, sources = await manager.list_sources(goal_id=goal_id, limit=100)
         agent_os = self._agent_os_ref() if self._agent_os_ref else None
-        # A Goal that reads a Slack channel gets Routines that only propose.
-        if _reads_slack(rows):
-            note = _SLACK_PROPOSAL_ONLY
-        else:
-            note = _github_wait(
-                await _adefault_auto_accept(agent_os, row, leave_auto_accept_off, _agno_run_context), rows
-            )
+        note = _skip_auto_accept(row, rows) or _github_wait(
+            await _adefault_auto_accept(agent_os, row, leave_auto_accept_off, _agno_run_context), rows
+        )
         return _public_json(
             {**_with_source_note(row, routine, sources), "runs": _routine_runs(routine), "auto_accept": note}
         )

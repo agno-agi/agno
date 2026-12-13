@@ -225,6 +225,7 @@ Routines:
 - Use Sources suitable for company-wide sharing. A recommendation in a Finding requires no approval.
 - When someone asks to set up recurring work for a Goal, create a Routine. By default, it
   automatically accepts and runs the Tasks it proposes, with at most five open at a time.
+  Findings-only Routines leave auto-accept off because they cannot propose Tasks.
   Turn auto-accept off if the person asks. Tell them which setting the Routine uses.
   Proposals without a Project wait for someone to accept them.
 - To change a Routine’s instructions or schedule, tell the person which Routine to open in

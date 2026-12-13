@@ -1720,8 +1720,12 @@ Routine(..., auto_accept=AutoAccept(default_executor="codex-engineer"))
 Routine(..., auto_accept=AutoAccept(default_executor="codex-engineer", executors=["writer"]))
 ```
 
-**On by default for a Routine a person creates.** A Routine gets `AutoAccept()` when a
-person creates it and says nothing of `auto_accept`: through `POST /company/routines`,
+**Findings-only Routines default to off.** They cannot propose Tasks, so they
+need no personal grant. Any member with permission to run the Routine can
+trigger it. Existing Routines keep their saved setting.
+
+**Routines that propose work default to on.** A Routine gets `AutoAccept()` when a
+person omits `auto_accept` in `POST /company/routines`,
 `POST /company/setup`, or Super Agent's `create_goal_routine` and `create_company_goal`.
 The policy is authorized as that person and stored with their grant, exactly as when
 they turn it on afterwards, so the Routine's accepted work runs under their permissions

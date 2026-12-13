@@ -288,6 +288,14 @@ def _reporting_routine(run_context: Any = None) -> Optional["_RoutineAuthorizati
     return authority if isinstance(authority, _RoutineAuthorization) and authority.finding_run_id else None
 
 
+def _findings_only_config(metadata: Dict[str, Any]) -> bool:
+    """Use the same rule when choosing the default policy and the tools available at run time."""
+    skills = metadata.get("skills") or []
+    # Custom instructions replace the template in the Routine message.
+    uses_template = metadata.get("template") and not metadata.get("instructions")
+    return "report-finding" in skills and "propose-task" not in skills and not uses_template
+
+
 def _findings_only(run_context: Any = None) -> bool:
     routine = _reporting_routine(run_context)
     return routine is not None and routine.findings_only
@@ -687,6 +695,9 @@ async def _set_auto_accept_as(agent_os: Any, authority: Any, user_id: Any, routi
     saved = replace(authority, enforce_tools=False) if authority is not None else None
     with authorization_scope(lambda: saved):
         return await agent_os._routine_api_update(routine_id, RoutineUpdate(auto_accept=auto_accept), request)
+
+
+_FINDINGS_ONLY_NOTE = "Auto-accept is off. This Routine only reports Findings and cannot propose Tasks."
 
 
 def _auto_accept_note(policy: Any, reason: Optional[str], turn_off: str, turn_on: str) -> str:
