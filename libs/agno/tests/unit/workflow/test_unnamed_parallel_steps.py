@@ -1,6 +1,9 @@
 import pytest
 
+from agno.workflow.condition import Condition
+from agno.workflow.loop import Loop
 from agno.workflow.parallel import Parallel
+from agno.workflow.router import Router
 from agno.workflow.step import Step
 from agno.workflow.steps import Steps
 from agno.workflow.types import StepInput, StepOutput
@@ -81,6 +84,64 @@ def test_two_unnamed_parallel_groups_inside_steps_container():
                     Parallel(_make_reader("catering", "Tea and fruit"), _make_reader("access", "Lift access")),
                     Step(name="summarize", executor=_summarize),
                 ]
+            )
+        ],
+    )
+    response = workflow.run("plan event")
+    assert response.content == "venue=Cedar Room;time=09:30;catering=Tea and fruit;access=Lift access"
+
+
+def test_two_unnamed_parallel_groups_inside_loop():
+    workflow = Workflow(
+        name="unnamed-parallels-in-loop",
+        steps=[
+            Loop(
+                name="loop",
+                max_iterations=1,
+                steps=[
+                    Parallel(_make_reader("venue", "Cedar Room"), _make_reader("time", "09:30")),
+                    Parallel(_make_reader("catering", "Tea and fruit"), _make_reader("access", "Lift access")),
+                    Step(name="summarize", executor=_summarize),
+                ],
+            )
+        ],
+    )
+    response = workflow.run("plan event")
+    assert response.content == "venue=Cedar Room;time=09:30;catering=Tea and fruit;access=Lift access"
+
+
+def test_two_unnamed_parallel_groups_inside_condition():
+    workflow = Workflow(
+        name="unnamed-parallels-in-condition",
+        steps=[
+            Condition(
+                name="cond",
+                evaluator=True,
+                steps=[
+                    Parallel(_make_reader("venue", "Cedar Room"), _make_reader("time", "09:30")),
+                    Parallel(_make_reader("catering", "Tea and fruit"), _make_reader("access", "Lift access")),
+                    Step(name="summarize", executor=_summarize),
+                ],
+            )
+        ],
+    )
+    response = workflow.run("plan event")
+    assert response.content == "venue=Cedar Room;time=09:30;catering=Tea and fruit;access=Lift access"
+
+
+def test_two_unnamed_parallel_groups_inside_router():
+    route_steps = [
+        Parallel(_make_reader("venue", "Cedar Room"), _make_reader("time", "09:30")),
+        Parallel(_make_reader("catering", "Tea and fruit"), _make_reader("access", "Lift access")),
+        Step(name="summarize", executor=_summarize),
+    ]
+    workflow = Workflow(
+        name="unnamed-parallels-in-router",
+        steps=[
+            Router(
+                name="router",
+                selector=lambda step_input: route_steps,
+                choices=route_steps,
             )
         ],
     )
