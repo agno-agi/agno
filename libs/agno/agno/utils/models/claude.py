@@ -606,6 +606,41 @@ def _validate_cache_ttl_order(blocks: List[Dict[str, Any]]) -> None:
             seen_5m = True
 
 
+# Statuses Anthropic accepts on a tool_result block. "running" answers a slow tool call
+# right away so Claude keeps working; the final result for the same tool_use_id follows in a
+# later user message. "completed" is the same as leaving status out, and "failed" is the same
+# as is_error: true.
+_TOOL_RESULT_STATUSES: Tuple[str, ...] = ("running", "completed", "failed")
+
+
+def _tool_result_status(message: Message) -> Optional[str]:
+    """Read an Anthropic async tool-result status carried on a tool message.
+
+    The status lives in ``provider_data["tool_result_status"]`` rather than in a new field on
+    ``Message``, because it is an Anthropic-only concept and every other provider ignores it.
+
+    Args:
+        message: The tool message whose result is being formatted.
+
+    Returns:
+        The status to send with the tool_result block, or None when the message carries no
+        status. A value Anthropic does not document is dropped with a warning instead of being
+        sent, since the API rejects a tool_result block it cannot parse.
+    """
+    if not message.provider_data:
+        return None
+    status = message.provider_data.get("tool_result_status")
+    if status is None:
+        return None
+    if status not in _TOOL_RESULT_STATUSES:
+        log_warning(
+            f"Ignoring unsupported Anthropic tool_result status {status!r}; "
+            f"expected one of {', '.join(_TOOL_RESULT_STATUSES)}"
+        )
+        return None
+    return status
+
+
 def format_messages(
     messages: List[Message],
     compress_tool_results: bool = False,
@@ -772,13 +807,15 @@ def format_messages(
                 tool_payload: Union[str, List[Any]] = normalized_blocks
             else:
                 tool_payload = str(tool_result)
-            content.append(
-                {
-                    "type": "tool_result",
-                    "tool_use_id": message.tool_call_id,
-                    "content": tool_payload,
-                }
-            )
+            tool_result_block: Dict[str, Any] = {
+                "type": "tool_result",
+                "tool_use_id": message.tool_call_id,
+                "content": tool_payload,
+            }
+            status = _tool_result_status(message)
+            if status is not None:
+                tool_result_block["status"] = status
+            content.append(tool_result_block)
 
         # Skip empty assistant responses
         if message.role == "assistant" and not content:
