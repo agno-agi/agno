@@ -616,6 +616,14 @@ def test_speech_settings_that_do_not_fit_the_model_raise_at_init(kwargs, name):
         ({"text_to_speech_format": "wav"}, ("gpt-realtime-2.1-mini", "alloy", "wav")),
         ({"text_to_speech_voice": "alloy"}, ("gpt-realtime-2.1-mini", "alloy", "wav")),
         ({"text_to_speech_voice": "echo", "text_to_speech_format": "wav"}, ("gpt-realtime-2.1-mini", "echo", "wav")),
+        # Offered by both APIs, so a configuration that names only the voice stays on the default.
+        ({"text_to_speech_voice": "ash"}, ("gpt-realtime-2.1-mini", "ash", "wav")),
+        ({"text_to_speech_voice": "coral"}, ("gpt-realtime-2.1-mini", "coral", "wav")),
+        ({"text_to_speech_voice": "sage"}, ("gpt-realtime-2.1-mini", "sage", "wav")),
+        ({"text_to_speech_voice": "cedar"}, ("gpt-realtime-2.1-mini", "cedar", "wav")),
+        ({"text_to_speech_voice": "ballad"}, ("gpt-realtime-2.1-mini", "ballad", "wav")),
+        ({"text_to_speech_voice": "verse"}, ("gpt-realtime-2.1-mini", "verse", "wav")),
+        ({"text_to_speech_voice": "marin"}, ("gpt-realtime-2.1-mini", "marin", "wav")),
         ({}, ("gpt-realtime-2.1-mini", "alloy", "wav")),
     ],
 )
@@ -637,6 +645,86 @@ def test_legacy_model_without_format_keeps_mp3(model):
         result = OpenAITools(api_key="test-key", text_to_speech_model=model).generate_speech(None, "hello")
     assert client.return_value.audio.speech.create.call_args.kwargs["response_format"] == "mp3"
     assert result.audios[0].mime_type == "audio/mp3"
+
+
+# The voices OpenAI documents for each model that /v1/audio/speech still serves until January 6, 2027.
+_GPT_4O_MINI_TTS_VOICES = (
+    "alloy",
+    "ash",
+    "ballad",
+    "coral",
+    "echo",
+    "fable",
+    "nova",
+    "onyx",
+    "sage",
+    "shimmer",
+    "verse",
+    "marin",
+    "cedar",
+)
+_TTS_1_VOICES = ("alloy", "ash", "coral", "echo", "fable", "onyx", "nova", "sage", "shimmer")
+_REALTIME_VOICES = ("alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar")
+# Offered by gpt-4o-mini-tts alone: neither tts-1 nor a Realtime model speaks with them.
+_GPT_4O_MINI_TTS_ONLY_VOICES = ("ballad", "verse", "marin", "cedar")
+
+
+@pytest.mark.parametrize("model", ["tts-1", "tts-1-hd"])
+@pytest.mark.parametrize("voice", _TTS_1_VOICES)
+def test_tts_1_models_accept_every_voice_openai_documents_for_them(model, voice):
+    """A voice OpenAI lists for tts-1 and tts-1-hd keeps constructing, as it did before the defaults moved."""
+    with patch("agno.tools.openai.log_warning") as warn:
+        tools = OpenAITools(api_key="test-key", text_to_speech_model=model, text_to_speech_voice=voice)
+    assert (tools.tts_model, tools.tts_voice) == (model, voice)
+    assert "January 6, 2027" in warn.call_args[0][0]
+
+
+@pytest.mark.parametrize("model", ["tts-1", "tts-1-hd"])
+@pytest.mark.parametrize("voice", _GPT_4O_MINI_TTS_ONLY_VOICES)
+def test_tts_1_models_reject_the_voices_only_the_newer_models_offer(model, voice):
+    with pytest.raises(ValueError, match="Invalid text-to-speech voice"):
+        OpenAITools(api_key="test-key", text_to_speech_model=model, text_to_speech_voice=voice)
+
+
+@pytest.mark.parametrize("model", ["gpt-4o-mini-tts", "gpt-4o-mini-tts-2025-03-20", "gpt-4o-mini-tts-2025-12-15"])
+@pytest.mark.parametrize("voice", _GPT_4O_MINI_TTS_VOICES)
+@pytest.mark.parametrize("audio_format", ["mp3", "wav"])
+def test_gpt_4o_mini_tts_keeps_the_speech_endpoint_request_it_always_sent(model, voice, audio_format):
+    """gpt-4o-mini-tts is not served by the Realtime API; naming it keeps the request that worked before."""
+    with patch("agno.tools.openai.OpenAIClient") as mock_client, patch("agno.tools.openai.log_warning") as warn:
+        mock_client.return_value.audio.speech.create.return_value = SimpleNamespace(content=b"speech bytes")
+        tools = OpenAITools(
+            api_key="test-key",
+            text_to_speech_model=model,
+            text_to_speech_voice=voice,
+            text_to_speech_format=audio_format,
+        )
+        result = tools.generate_speech(agent=None, text_input=TEXT)
+    mock_client.return_value.audio.speech.create.assert_called_once_with(
+        model=model, voice=voice, input=TEXT, response_format=audio_format
+    )
+    assert not mock_client.return_value.realtime.connect.called
+    warn.assert_called_once()
+    assert "January 6, 2027" in warn.call_args[0][0]
+    (audio,) = result.audios
+    assert audio.content == b"speech bytes"
+    assert audio.mime_type == f"audio/{audio_format}"
+    assert audio.format is None
+
+
+@pytest.mark.parametrize("model", ["gpt-realtime-2.1-mini", "gpt-realtime-2.1"])
+@pytest.mark.parametrize("voice", _REALTIME_VOICES)
+def test_realtime_models_accept_every_voice_openai_documents_for_them(model, voice, realtime_socket):
+    with patch("agno.tools.openai.log_warning") as warn:
+        tools = OpenAITools(api_key="test-key", text_to_speech_model=model, text_to_speech_voice=voice)
+    assert (tools.tts_model, tools.tts_voice, tools.tts_format) == (model, voice, "wav")
+    warn.assert_not_called()
+
+
+@pytest.mark.parametrize("voice", ["fable", "onyx", "nova"])
+def test_realtime_models_reject_the_voices_only_the_speech_endpoint_offered(voice):
+    with pytest.raises(ValueError, match="Invalid text-to-speech voice"):
+        OpenAITools(api_key="test-key", text_to_speech_model="gpt-realtime-2.1-mini", text_to_speech_voice=voice)
 
 
 @pytest.mark.parametrize("model", ["tts-1", "tts-1-hd"])

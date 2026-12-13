@@ -22,15 +22,37 @@ except (ModuleNotFoundError, ImportError):
 # The Realtime models speak with these voices; OpenAI documents no others for them.
 _REALTIME_VOICES = ("alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar")
 _REALTIME_MODELS = ("gpt-realtime-2.1-mini", "gpt-realtime-2.1")
-# /v1/audio/speech served these models, voices and formats. OpenAI shuts the models down on January 6, 2027.
-_SPEECH_API_MODELS = ("tts-1", "tts-1-hd")
-_SPEECH_API_VOICES = ("alloy", "echo", "fable", "onyx", "nova", "shimmer")
+# Models /v1/audio/speech served, with the voices OpenAI documents for each. OpenAI shuts the models down on January 6, 2027.
+_GPT_4O_MINI_TTS_VOICES = (
+    "alloy",
+    "ash",
+    "ballad",
+    "coral",
+    "echo",
+    "fable",
+    "nova",
+    "onyx",
+    "sage",
+    "shimmer",
+    "verse",
+    "marin",
+    "cedar",
+)
+_TTS_1_VOICES = ("alloy", "ash", "coral", "echo", "fable", "onyx", "nova", "sage", "shimmer")
+_SPEECH_API_MODEL_VOICES: Dict[str, tuple[str, ...]] = {
+    "gpt-4o-mini-tts": _GPT_4O_MINI_TTS_VOICES,
+    "gpt-4o-mini-tts-2025-03-20": _GPT_4O_MINI_TTS_VOICES,
+    "gpt-4o-mini-tts-2025-12-15": _GPT_4O_MINI_TTS_VOICES,
+    "tts-1": _TTS_1_VOICES,
+    "tts-1-hd": _TTS_1_VOICES,
+}
 _SPEECH_API_FORMATS = ("mp3", "opus", "aac", "flac", "wav", "pcm")
+# Voices only /v1/audio/speech offered: no Realtime model speaks with them.
 _SPEECH_API_ONLY_VOICES = ("fable", "onyx", "nova")
 OpenAIVoice = Literal[
     "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar", "fable", "onyx", "nova"
 ]
-OpenAITTSModel = Literal["gpt-realtime-2.1-mini", "gpt-realtime-2.1", "tts-1", "tts-1-hd"]
+OpenAITTSModel = Literal["gpt-realtime-2.1-mini", "gpt-realtime-2.1", "gpt-4o-mini-tts", "tts-1", "tts-1-hd"]
 # Realtime answers with bare PCM16 at 24 kHz, so generate_speech wraps it in a WAV header and returns that; the
 # retiring models answer in any of the other formats.
 OpenAITTSFormat = Literal["wav", "mp3", "opus", "aac", "flac", "pcm"]
@@ -181,7 +203,8 @@ class OpenAITools(Toolkit):
         transcription_model (str): Model to use for transcription. Default is "gpt-transcribe".
         text_to_speech_voice (OpenAIVoice): Voice to use for TTS. Default is "alloy".
         text_to_speech_model (OpenAITTSModel): Realtime model to use for TTS. Default is "gpt-realtime-2.1-mini".
-            "tts-1" and "tts-1-hd" keep using /v1/audio/speech, which OpenAI shuts down on January 6, 2027.
+            "gpt-4o-mini-tts" (and its snapshots), "tts-1" and "tts-1-hd" are not served by the Realtime API. Naming one of
+            them keeps using /v1/audio/speech, which OpenAI shuts down on January 6, 2027.
             When the model is left out, a voice or a format that only /v1/audio/speech offered ("fable", "onyx",
             "nova", or any format other than "wav") selects "tts-1", so an existing speech configuration keeps working.
         text_to_speech_format (OpenAITTSFormat): Audio format for TTS. A Realtime model answers with "wav" only.
@@ -229,15 +252,15 @@ class OpenAITools(Toolkit):
         self.tts_format = (
             text_to_speech_format
             if text_to_speech_format is not None
-            else ("mp3" if self.tts_model in _SPEECH_API_MODELS else "wav")
+            else ("mp3" if self.tts_model in _SPEECH_API_MODEL_VOICES else "wav")
         )
         if all or enable_speech_generation:
             voices: tuple[str, ...]
             formats: tuple[str, ...]
             if self.tts_model in _REALTIME_MODELS:
                 voices, formats = _REALTIME_VOICES, ("wav",)
-            elif self.tts_model in _SPEECH_API_MODELS:
-                voices, formats = _SPEECH_API_VOICES, _SPEECH_API_FORMATS
+            elif self.tts_model in _SPEECH_API_MODEL_VOICES:
+                voices, formats = _SPEECH_API_MODEL_VOICES[self.tts_model], _SPEECH_API_FORMATS
                 log_warning(
                     f"{self.tts_model} is shut down by OpenAI on January 6, 2027; "
                     "switch text_to_speech_model to a Realtime model before then"
@@ -245,7 +268,7 @@ class OpenAITools(Toolkit):
             else:
                 raise ValueError(
                     f"Invalid text-to-speech model {self.tts_model!r}. "
-                    f"Please choose from {', '.join(_REALTIME_MODELS + _SPEECH_API_MODELS)}."
+                    f"Please choose from {', '.join(_REALTIME_MODELS + tuple(_SPEECH_API_MODEL_VOICES))}."
                 )
             for value, options, name in (
                 (self.tts_voice, voices, "voice"),
