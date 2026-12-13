@@ -40,6 +40,59 @@ hands each event to the interface. The demo environment installs both.
 | `super_agent.py` | Super Agent starts Company Tasks and posts their results back to the thread |
 | `authorize_senders.py` | Each sender runs as their own user in the user directory, with the role they hold there |
 
+## Generated views
+
+Ask for a dashboard, a chart or interactive choices in a channel thread.
+For example, try “Show a bar chart of open items for Juniper (2), Alder (12)
+and Cedar (0). Include the total and let me choose a project to discuss.”
+
+The Slack interface describes a small reply format to the agent through its
+run dependencies. The agent decides whether to use it. Ordinary text still
+streams. A complete view appears together once the data has been validated.
+Set `Slack(..., generated_views=False)` to disable it. It also needs
+`markdown=True` (the default).
+
+An agent or workflow can also return the following string directly.
+
+```python
+from agno.os.interfaces.slack import SlackChart, SlackView
+
+reply = SlackView(
+    title="Release review",
+    metrics={"Open items": "14", "Blocked projects": "1"},
+    charts=[
+        SlackChart(
+            type="bar",
+            title="Open items by project",
+            labels=["Juniper", "Alder", "Cedar"],
+            series={"Open": [2, 12, 0]},
+        )
+    ],
+    sections={"Needs attention": "Alder is blocked."},
+    question="Which project should we discuss?",
+    choices=["Juniper", "Alder", "Cedar"],
+).to_markdown()
+```
+
+Use the whole reply for the view. It can include a summary, up to ten
+metrics, two [native charts](https://docs.slack.dev/reference/block-kit/blocks/data-visualization-block/),
+one rectangular table of strings (100 rows by 20 columns at most), ten
+sections and one question. Bar, line and area charts take up to 12 series
+with one value per label (up to 20). A pie takes one series with at most
+12 positive values. Labels and series names have a 20-character limit.
+Slack receives a text version of the data for clients that only read text.
+If Slack rejects the layout, the interface retries as text. An invalid
+view shows a request to try a smaller or simpler reply.
+
+Everyone in the conversation can see the view and the answer. Only the
+requester can send one of the two to five choices (up to 30 characters each).
+Enable the interaction URL below. After confirmation the agent gets
+“I chose Alder” as a new turn in the original thread under the sender's
+usual permissions. The agent needs conversation history to interpret answers.
+Use choice buttons for conversation. For approvals and collecting input,
+use the dedicated human-in-the-loop examples below. The generated view
+accepts no custom actions, callback URLs or arbitrary Block Kit.
+
 ## Slack App Setup
 
 ### 1. Create the App from the Manifest

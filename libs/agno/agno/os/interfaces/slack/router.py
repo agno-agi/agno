@@ -29,8 +29,10 @@ from agno.os.interfaces.slack.handlers import (
     handle_assistant_thread_started,
     handle_message,
     handle_session_stopped,
+    handle_view_choice,
 )
 from agno.os.interfaces.slack.ids import ACTION_CHECK_STATUS, ACTION_ROW_APPROVE, ACTION_ROW_REJECT, ACTION_SUBMIT
+from agno.os.interfaces.slack.views import CHOICE_PREFIX
 from agno.team import RemoteTeam, Team
 from agno.utils.log import log_error, log_warning
 from agno.workflow import RemoteWorkflow, Workflow
@@ -122,6 +124,7 @@ def _build_bolt_app(ctx: SlackContext) -> AsyncApp:
     app.action(ACTION_ROW_REJECT)(_listener(hitl.handle_row_reject))
     app.action(ACTION_CHECK_STATUS)(_listener(hitl.handle_check_status))
     app.action(ACTION_SUBMIT)(_listener(hitl.handle_submit))
+    app.action(re.compile(rf"^{CHOICE_PREFIX}[0-4]$"))(_listener(handle_view_choice))
 
     return app
 
@@ -161,6 +164,7 @@ def attach_routes(
     users: Optional[Dict[str, str]] = None,
     context: Optional[SlackContext] = None,
     reply_to_thread_after_mention: bool = False,
+    generated_views: bool = True,
 ) -> APIRouter:
     """
     Mount the Slack event and interaction routes on the router.
@@ -185,6 +189,7 @@ def attach_routes(
             reply_to_mentions_only=reply_to_mentions_only,
             reply_to_thread_after_mention=reply_to_thread_after_mention,
             streaming=streaming,
+            generated_views=generated_views,
             loading_messages=loading_messages,
             task_display_mode=task_display_mode,
             loading_text=loading_text,
