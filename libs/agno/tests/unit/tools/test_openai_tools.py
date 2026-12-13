@@ -7,7 +7,9 @@ import json
 import threading
 import wave
 from types import SimpleNamespace
+from typing import get_args
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -421,18 +423,19 @@ class FakeRealtimeSocket:
 @pytest.fixture
 def realtime_socket(monkeypatch):
     """Route OpenAI().realtime.connect() to a scripted socket and keep what was sent over it."""
-    # The SDK opens the socket at one private name. Newer releases route both sync and async
-    # connections through openai.lib._websocket._connect_sync; 1.106.0 (the floor of the openai
-    # extra) has no such module and imports websockets.sync.client.connect inside
-    # Realtime.connect. Patch whichever this installed SDK uses, so the floor is tested too.
-    try:
-        socket_module = importlib.import_module("openai.lib._websocket")
-        connect_name = "_connect_sync"
-    except ImportError:
-        socket_module = pytest.importorskip("websockets.sync.client")
-        connect_name = "connect"
-    if not hasattr(socket_module, connect_name):
-        pytest.skip("this openai version opens Realtime sockets another way")
+    # Newer SDKs use a private sync connector. The 1.106.0 connection manager imports connect directly.
+    for module_name, connect_name in (
+        ("openai.lib._websocket", "_connect_sync"),
+        ("websockets.sync.client", "connect"),
+    ):
+        try:
+            socket_module = importlib.import_module(module_name)
+        except ImportError:
+            continue
+        if hasattr(socket_module, connect_name):
+            break
+    else:
+        pytest.skip("no supported Realtime socket connector installed")
 
     def install(frames=None, never_answer=False):
         socket = FakeRealtimeSocket(frames or [], never_answer)
@@ -504,7 +507,7 @@ def test_generate_speech_sends_the_voice_and_model_that_were_configured(realtime
     tools = OpenAITools(api_key="test-key", text_to_speech_voice="marin", text_to_speech_model="gpt-realtime-2.1")
     result = tools.generate_speech(agent=None, text_input="Hello there")
 
-    assert "model=gpt-realtime-2.1" in socket.calls[0]["url"]
+    assert parse_qs(urlsplit(socket.calls[0]["url"]).query)["model"] == ["gpt-realtime-2.1"]
     assert socket.sent[0]["session"]["audio"]["output"]["voice"] == "marin"
     (channels, sample_width, rate), frames = _wav_frames(result.audios[0].content)
     assert (channels, sample_width, rate) == (1, 2, 24000)
@@ -596,6 +599,10 @@ def test_generate_speech_does_not_warn_for_the_same_words(realtime_socket, trans
         ({"text_to_speech_model": "gpt-realtime-2.1", "text_to_speech_format": "pcm"}, "format"),
         ({"text_to_speech_model": "gpt-realtime-2.1", "text_to_speech_format": "opus"}, "format"),
         ({"text_to_speech_model": "tts-1", "text_to_speech_voice": "cedar"}, "voice"),
+        ({"text_to_speech_model": "gpt-4o-mini-tts", "text_to_speech_voice": "unknown"}, "voice"),
+        ({"text_to_speech_model": "gpt-4o-mini-tts-2025-03-20", "text_to_speech_format": "ogg"}, "format"),
+        ({"text_to_speech_model": "gpt-4o-mini-tts-2025-12-15", "text_to_speech_format": ""}, "format"),
+        ({"text_to_speech_voice": "marin", "text_to_speech_format": "mp3"}, "voice"),
         ({"text_to_speech_model": "tts-2"}, "model"),
     ],
 )
@@ -638,7 +645,17 @@ def test_settings_without_a_model_select_the_api_that_offers_them(kwargs, expect
         warn.assert_not_called()
 
 
-@pytest.mark.parametrize("model", ["tts-1", "tts-1-hd"])
+_MINI_TTS_MODELS = ("gpt-4o-mini-tts", "gpt-4o-mini-tts-2025-03-20", "gpt-4o-mini-tts-2025-12-15")
+_REALTIME_MODELS = ("gpt-realtime-2.1-mini", "gpt-realtime-2.1")
+
+
+def test_speech_model_literal_matches_supported_models():
+    from agno.tools.openai import OpenAITTSModel
+
+    assert set(get_args(OpenAITTSModel)) == {*_REALTIME_MODELS, *_MINI_TTS_MODELS, "tts-1", "tts-1-hd"}
+
+
+@pytest.mark.parametrize("model", ["tts-1", "tts-1-hd", *_MINI_TTS_MODELS])
 def test_legacy_model_without_format_keeps_mp3(model):
     with patch("agno.tools.openai.OpenAIClient") as client:
         client.return_value.audio.speech.create.return_value = SimpleNamespace(content=b"mp3 bytes")
@@ -665,8 +682,8 @@ _GPT_4O_MINI_TTS_VOICES = (
 )
 _TTS_1_VOICES = ("alloy", "ash", "coral", "echo", "fable", "onyx", "nova", "sage", "shimmer")
 _REALTIME_VOICES = ("alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar")
-# Offered by gpt-4o-mini-tts alone: neither tts-1 nor a Realtime model speaks with them.
-_GPT_4O_MINI_TTS_ONLY_VOICES = ("ballad", "verse", "marin", "cedar")
+# Offered by both Realtime and gpt-4o-mini-tts, but not by tts-1 or tts-1-hd.
+_UNSUPPORTED_TTS_1_VOICES = ("ballad", "verse", "marin", "cedar")
 
 
 @pytest.mark.parametrize("model", ["tts-1", "tts-1-hd"])
@@ -680,13 +697,13 @@ def test_tts_1_models_accept_every_voice_openai_documents_for_them(model, voice)
 
 
 @pytest.mark.parametrize("model", ["tts-1", "tts-1-hd"])
-@pytest.mark.parametrize("voice", _GPT_4O_MINI_TTS_ONLY_VOICES)
+@pytest.mark.parametrize("voice", _UNSUPPORTED_TTS_1_VOICES)
 def test_tts_1_models_reject_the_voices_only_the_newer_models_offer(model, voice):
     with pytest.raises(ValueError, match="Invalid text-to-speech voice"):
         OpenAITools(api_key="test-key", text_to_speech_model=model, text_to_speech_voice=voice)
 
 
-@pytest.mark.parametrize("model", ["gpt-4o-mini-tts", "gpt-4o-mini-tts-2025-03-20", "gpt-4o-mini-tts-2025-12-15"])
+@pytest.mark.parametrize("model", _MINI_TTS_MODELS)
 @pytest.mark.parametrize("voice", _GPT_4O_MINI_TTS_VOICES)
 @pytest.mark.parametrize("audio_format", ["mp3", "wav"])
 def test_gpt_4o_mini_tts_keeps_the_speech_endpoint_request_it_always_sent(model, voice, audio_format):
@@ -712,19 +729,26 @@ def test_gpt_4o_mini_tts_keeps_the_speech_endpoint_request_it_always_sent(model,
     assert audio.format is None
 
 
-@pytest.mark.parametrize("model", ["gpt-realtime-2.1-mini", "gpt-realtime-2.1"])
+@pytest.mark.parametrize("model", _REALTIME_MODELS)
 @pytest.mark.parametrize("voice", _REALTIME_VOICES)
 def test_realtime_models_accept_every_voice_openai_documents_for_them(model, voice, realtime_socket):
-    with patch("agno.tools.openai.log_warning") as warn:
+    socket = realtime_socket(_completed_frames())
+    with patch("openai.resources.audio.speech.Speech.create") as speech, patch("agno.tools.openai.log_warning") as warn:
         tools = OpenAITools(api_key="test-key", text_to_speech_model=model, text_to_speech_voice=voice)
+        result = tools.generate_speech(agent=None, text_input=TEXT)
     assert (tools.tts_model, tools.tts_voice, tools.tts_format) == (model, voice, "wav")
+    assert parse_qs(urlsplit(socket.calls[0]["url"]).query)["model"] == [model]
+    assert socket.sent[0]["session"]["audio"]["output"]["voice"] == voice
+    assert result.audios[0].mime_type == "audio/wav"
+    speech.assert_not_called()
     warn.assert_not_called()
 
 
+@pytest.mark.parametrize("model", _REALTIME_MODELS)
 @pytest.mark.parametrize("voice", ["fable", "onyx", "nova"])
-def test_realtime_models_reject_the_voices_only_the_speech_endpoint_offered(voice):
+def test_realtime_models_reject_the_voices_only_the_speech_endpoint_offered(model, voice):
     with pytest.raises(ValueError, match="Invalid text-to-speech voice"):
-        OpenAITools(api_key="test-key", text_to_speech_model="gpt-realtime-2.1-mini", text_to_speech_voice=voice)
+        OpenAITools(api_key="test-key", text_to_speech_model=model, text_to_speech_voice=voice)
 
 
 @pytest.mark.parametrize("model", ["tts-1", "tts-1-hd"])
@@ -771,7 +795,10 @@ def test_a_failing_speech_endpoint_request_is_reported():
 
 
 def test_speech_settings_are_not_validated_when_speech_generation_is_disabled():
-    tools = OpenAITools(
-        api_key="test-key", enable_speech_generation=False, text_to_speech_voice="nova", text_to_speech_format="mp3"
-    )
+    settings = dict(enable_speech_generation=False, text_to_speech_model="tts-1", text_to_speech_voice="marin")
+    with patch("agno.tools.openai.log_warning") as warn:
+        tools = OpenAITools(api_key="test-key", **settings)
+    warn.assert_not_called()
     assert "generate_speech" not in tools.functions
+    with pytest.raises(ValueError, match="Invalid text-to-speech voice"):
+        OpenAITools(api_key="test-key", all=True, **settings)

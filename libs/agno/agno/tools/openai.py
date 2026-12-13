@@ -52,7 +52,15 @@ _SPEECH_API_ONLY_VOICES = ("fable", "onyx", "nova")
 OpenAIVoice = Literal[
     "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar", "fable", "onyx", "nova"
 ]
-OpenAITTSModel = Literal["gpt-realtime-2.1-mini", "gpt-realtime-2.1", "gpt-4o-mini-tts", "tts-1", "tts-1-hd"]
+OpenAITTSModel = Literal[
+    "gpt-realtime-2.1-mini",
+    "gpt-realtime-2.1",
+    "gpt-4o-mini-tts",
+    "gpt-4o-mini-tts-2025-03-20",
+    "gpt-4o-mini-tts-2025-12-15",
+    "tts-1",
+    "tts-1-hd",
+]
 # Realtime answers with bare PCM16 at 24 kHz, so generate_speech wraps it in a WAV header and returns that; the
 # retiring models answer in any of the other formats.
 OpenAITTSFormat = Literal["wav", "mp3", "opus", "aac", "flac", "pcm"]
