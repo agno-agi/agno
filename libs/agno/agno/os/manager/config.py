@@ -20,9 +20,11 @@ class Proactive:
 
     OSManager(proactive=True) is this with every default. On a schedule AgentOS reads what waits on
     a person under every active Goal: a proposed Task or Project, a Task in review, a failed Task,
-    a Task whose run asked a question. It also considers pending Findings. New items go to one model run
-    with no tools. It raises at most one item per check. A Finding includes evidence and needs
-    no approval. Confirmed delivery clears shared Attention and keeps the Finding on the Goal.
+    a Task whose run asked a question. It also considers pending Findings. With managed roles,
+    grant findings:read to existing scheduler roles to enable Finding posts.
+    New items go to one model run with no tools. It raises at most one item per check.
+    A Finding includes evidence and needs no approval. Confirmed delivery clears shared
+    Attention and keeps the Finding on the Goal.
     Each decision is raised once. Nothing new means no model run and no post.
     Reply in the thread and tag the bot to act on the item. When Slack thread follow-ups are
     enabled, its opening post also lets people reply without tagging it.

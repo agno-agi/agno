@@ -4,6 +4,8 @@ Use a development instance with OSManager(proactive=True), the scheduler running
 and a Slack interface serving Super Agent. AGENTOS_PROACTIVE_CHANNEL on the server
 sets the destination for the whole company. Invite the bot to the destination
 and the source channels. Only use channels safe to share with that audience.
+With managed roles, check that the scheduler role has findings:read. Existing
+roles keep their permissions on upgrade and can still post decisions without it.
 The destination cannot also be a Source. With only one channel, use two
 Markdown files as input and reserve the channel for delivery.
 

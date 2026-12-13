@@ -1115,7 +1115,11 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
             # Super Agent's proactive check runs in this process.
             from agno.os.manager.proactive import _run_proactive_check
 
-            return await _run_proactive_check(self.agent_os, schedule)
+            # Existing scheduler roles can keep posting decisions without access to Findings.
+            include_findings = account is None or await account._allows_scopes(
+                self.agent_os._authz_role_store.provider, ["findings:read"]
+            )
+            return await _run_proactive_check(self.agent_os, schedule, include_findings=include_findings)
         if schedule.id != _AUTOMATION_SCHEDULE_ID:
             from agno.run.authorization import AUTHORIZATION_KEY
 

@@ -573,7 +573,8 @@ def test_the_schedule_executor_runs_the_check_in_this_process(system, monkeypatc
 
     ran = []
 
-    async def check(agent_os, schedule):
+    async def check(agent_os, schedule, *, include_findings):
+        assert include_findings
         ran.append((agent_os, schedule.id))
         return {"status": "success"}
 
@@ -2695,15 +2696,83 @@ def test_refusal_leaves_a_finding_pending_and_retries_once(system):
     assert len(system.slack.posts) == 1
 
 
-def test_lost_finding_confirmation_is_recovered_without_sending_again(system):
+@pytest.mark.parametrize("days", [0, 1, 3])
+def test_lost_finding_confirmation_is_recovered_without_sending_again(system, days):
     pilot_finding(system)
     system.slack.fails_after_taking = TimeoutError()
     assert system.check(item=1, message="pilot")["status"] == "failed"
     assert system.db.get_findings(pending_only=True)[1] == 1
     system.slack.fails_after_taking = None
+    system.age(days)
     assert system.check()["output"]["posted"] == 0
     assert system.db.get_findings(pending_only=True)[1] == 0
     assert len(system.slack.posts) == 1
+
+
+def test_late_search_for_an_unconfirmed_finding_stops_without_resending(system):
+    pilot_finding(system)
+    system.slack.refuses["chat.postMessage"] = TimeoutError()
+    assert system.check(item=1, message="pilot")["status"] == "failed"
+    system.slack.refuses.clear()
+    system.age(2)
+    for _ in range(2):
+        assert system.check()["output"]["posted"] == 0
+    assert system.slack.calls.count("conversations.history") == 1
+    assert system.slack.calls.count("chat.postMessage") == 1
+    assert system.db.get_findings(pending_only=True)[1] == 1
+
+
+@pytest.mark.asyncio
+async def test_scheduler_needs_live_findings_access_for_discovery_and_retry(tmp_path, monkeypatch):
+    from agno.company.routines import _CompanyScheduleExecutor
+    from agno.os.authz import Role
+
+    auth = Authorization(
+        roles=[Role("owner", scopes=["agent_os:admin"])], verification_keys=[TOKEN_SECRET], algorithm="HS256"
+    )
+    system = System(tmp_path, authorization=auth)
+    try:
+        await auth._aprovision_service_accounts(system.os._service_account_db)
+        defaults = await auth.aget_role_scopes("scheduler")
+        assert "findings:read" in defaults
+        decisions_only = [scope for scope in defaults if scope != "findings:read"]
+        executor = _CompanyScheduleExecutor(
+            system.os, system.app, base_url="http://agentos", internal_service_token="t"
+        )
+        schedule = Schedule.from_dict(await proactive._ensure_proactive_schedule(system.os))
+        row = pilot_finding(system)
+
+        async def check(message=None):
+            if message:
+                system.model.plans.append(json.dumps({"item": 1, "message": message}))
+            return await executor._call_endpoint(schedule)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(system.db, "get_findings", Mock(side_effect=AssertionError("read without permission")))
+            await auth.aset_role_scopes("scheduler", decisions_only)
+            assert tally(await check(), waiting=0, model_runs=0)
+
+        await auth.aset_role_scopes("scheduler", defaults)
+        system.slack.refuses["chat.postMessage"] = slack_refusal("not_in_channel")
+        assert (await check("pilot"))["status"] == "failed"
+        system.slack.refuses.clear()
+
+        # Losing access also suspends delivery of a previously refused post.
+        await auth.aset_role_scopes("scheduler", decisions_only)
+        system.propose()
+        with monkeypatch.context() as patch:
+            patch.setattr(system.db, "get_finding", Mock(side_effect=AssertionError("retry without permission")))
+            assert tally(await check(FOUND), waiting=1, new=1, posted=1, model_runs=1)
+        assert row["title"] not in system.model.runs[-1]["sent"]
+        assert REPLY_LINE in system.slack.posts[0]["markdown_text"]
+        assert system.db.get_finding(row["id"])["delivery"] is None
+
+        await auth.aset_role_scopes("scheduler", defaults)
+        assert tally(await check(), waiting=2, posted=1, model_runs=0)
+        assert row["title"] in system.slack.posts[1]["text"]
+        assert system.db.get_finding(row["id"])["delivery"] is not None
+    finally:
+        system.close()
 
 
 def test_a_finding_shares_the_limit_with_decisions_and_can_be_left_in_attention(system):

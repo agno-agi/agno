@@ -498,7 +498,7 @@ async def _apages(db: Any, method: str, **filters: Any) -> List[Dict[str, Any]]:
     return rows
 
 
-async def _adecisions(agent_os: Any) -> List[Dict[str, Any]]:
+async def _adecisions(agent_os: Any, *, include_findings: bool = True) -> List[Dict[str, Any]]:
     """What waits on a person under every active Goal, longest wait first.
 
     Work under no Goal, or under an archived one, is left out: nothing reaches Slack unless a Goal holds it.
@@ -529,11 +529,12 @@ async def _adecisions(agent_os: Any) -> List[Dict[str, Any]]:
         for kind, row in found
         if kind is not None and row.get("goal_id") in goals and row.get("deleted_at") is None
     ]
-    try:
-        findings = await _apages(db, "get_findings", pending_only=True)
-    except NotImplementedError:
-        findings = []
-    decisions.extend(_finding(row, goals[row["goal_id"]]) for row in findings if row["goal_id"] in goals)
+    if include_findings:
+        try:
+            findings = await _apages(db, "get_findings", pending_only=True)
+        except NotImplementedError:
+            findings = []
+        decisions.extend(_finding(row, goals[row["goal_id"]]) for row in findings if row["goal_id"] in goals)
     return sorted(decisions, key=lambda decision: decision["waiting_since"] or 0)
 
 
@@ -1362,11 +1363,12 @@ async def _areconcile(destination: _Destination, receipts: List[Dict[str, Any]])
     """
     changed = False
     for receipt in receipts:
-        claimed = receipt.get("claimed_at") or 0
-        if (
-            receipt.get("state") != "sending"
-            or not time.time() - _CONFIRM_SECONDS < claimed <= time.time() - _SETTLE_SECONDS
-        ):
+        age = time.time() - (receipt.get("claimed_at") or 0)
+        if receipt.get("state") != "sending" or age < _SETTLE_SECONDS:
+            continue
+        # A daily schedule or downtime can put even the first search outside the retry window.
+        # Only a previous unsuccessful search sets the error on a sending receipt.
+        if age >= _CONFIRM_SECONDS and receipt.get("error"):
             continue
         reached = receipt.get("search_cursor")
         try:
@@ -1573,7 +1575,7 @@ async def _asend(destination: _Destination, receipt: Dict[str, Any], store: _Pro
     return None
 
 
-async def _run_proactive_check(agent_os: Any, schedule: Any) -> Dict[str, Any]:
+async def _run_proactive_check(agent_os: Any, schedule: Any, *, include_findings: bool = True) -> Dict[str, Any]:
     """Run one check. Returns what the schedule's run record keeps."""
     config = _setting(agent_os)
     if config is None or agent_os._manager is None:
@@ -1588,7 +1590,7 @@ async def _run_proactive_check(agent_os: Any, schedule: Any) -> Dict[str, Any]:
     from agno.fs.errors import VersionConflictError
 
     try:
-        return await _acheck(agent_os, schedule, config, destination, store)
+        return await _acheck(agent_os, schedule, config, destination, store, include_findings=include_findings)
     except (_LeaseLost, VersionConflictError):
         # A post this check had begun may be in Slack. Later checks look for it and do not send it again.
         return _result("failed", error="This check ran past its lease and stopped. The next check goes on from it.")
@@ -1651,16 +1653,32 @@ async def _arecord_delivery(db: Any, receipt: Dict[str, Any]) -> bool:
 
 
 async def _acheck(
-    agent_os: Any, schedule: Any, config: Proactive, destination: _Destination, store: _ProactiveReceipts
+    agent_os: Any,
+    schedule: Any,
+    config: Proactive,
+    destination: _Destination,
+    store: _ProactiveReceipts,
+    *,
+    include_findings: bool,
 ) -> Dict[str, Any]:
     db = agent_os._company_db
     receipts, version = await store.aload()
+    # Keep earlier Finding receipts intact while their reads, retries and delivery writes are suspended.
+    withheld = []
+    if not include_findings:
+        withheld = [r for r in receipts if r.get("item_type") == "finding"]
+        receipts = [r for r in receipts if r.get("item_type") != "finding"]
+
+    async def save() -> None:
+        nonlocal version
+        version = await store.asave(receipts + withheld, version)
+
     changed = await _areconcile(destination, receipts)
     for receipt in receipts:
         # Also finish a write interrupted after Slack confirmed delivery.
         if await _arecord_delivery(db, receipt):
             changed = True
-    decisions = await _adecisions(agent_os)
+    decisions = await _adecisions(agent_os, include_findings=include_findings)
     current = {decision["key"]: decision for decision in decisions}
     kept = await _akept(db, receipts, current)
     changed = changed or len(kept) != len(receipts)
@@ -1698,12 +1716,11 @@ async def _acheck(
         return True
 
     async def send(receipt: Dict[str, Any]) -> None:
-        nonlocal version
         # The item is read again right before the post: a person may have settled it in the meantime.
         if not await _astill(db, receipt):
             receipts.remove(receipt)
             counts["dropped"] += 1
-            version = await store.asave(receipts, version)
+            await save()
             return
         if receipt.get("state") == "unsent" and await in_thread(current.get(receipt["key"], receipt)):
             return
@@ -1716,11 +1733,11 @@ async def _acheck(
             channel_id=destination.channel_id,
             bot_user_id=destination.bot_user_id,
         )
-        version = await store.asave(receipts, version)
+        await save()
         error = await _asend(destination, receipt, store)
-        version = await store.asave(receipts, version)
+        await save()
         if await _arecord_delivery(db, receipt):
-            version = await store.asave(receipts, version)
+            await save()
         if error is not None:
             errors.append(error)
             if receipt.get("state") == "unsent":
@@ -1793,10 +1810,10 @@ async def _acheck(
             if chosen is not None:
                 await send(chosen)
             else:
-                version = await store.asave(receipts, version)
+                await save()
             changed = False
     if changed:
-        version = await store.asave(receipts, version)
+        await save()
     # The run record holds counts and what was posted. What was shown and passed over stays in the receipts.
     output = {**counts, **said, "channel": destination.channel_id}
     if errors:
