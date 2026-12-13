@@ -1,7 +1,7 @@
 # Triggers
 
 An interface runs an agent from a chat. A trigger runs an agent, team or workflow from an event:
-a new GitHub issue, or a time.
+a new GitHub issue, a message in a Slack channel, or a time.
 
 ```python
 from agno.os import AgentOS
@@ -35,6 +35,7 @@ agent_os = AgentOS(
 | File | What it shows |
 | --- | --- |
 | `github_issues.py` | A new issue starts Issue Triager; a reply on the issue continues the same session. |
+| `slack_messages.py` | A message in a Slack channel starts Bug Triager, with no mention; a reply in its thread continues the same session. |
 | `schedule.py` | A cron expression starts Digest Writer. |
 
 ## How a trigger behaves
@@ -47,7 +48,7 @@ agent_os = AgentOS(
 | `continue_on` | Events that only continue a conversation the trigger started. A comment on an issue the trigger handled is a new turn in that issue's session. A comment on any other issue starts nothing. |
 | `prepare` | A function called with the event before the run. Return `False` to skip the event, or a string to replace the input for it. |
 
-- **Sessions.** Events about the same issue or pull request share one session for a trigger. A `Schedule` trigger gets a new session each time.
+- **Sessions.** Events about the same issue, pull request or Slack thread share one session for a trigger. A `Schedule` trigger gets a new session each time.
 - **Who may start a run.** By default only people GitHub shows as an owner, member or collaborator of the repository. `github.on(..., allow="anyone")` lets every sender through. Events from bots are ignored.
 - **Filters.** `github.on(..., labels=["bug"])` takes only issues that carry one of the labels.
 - **Runs start in the background.** GitHub is answered `202` once the run is accepted, with the run id and session id for each trigger.
@@ -80,6 +81,47 @@ export OPENAI_API_KEY=...
 
 Without GitHub, `github_issues.py --check` sends the same deliveries in process and prints what each one started.
 
+## Slack
+
+```python
+slack = Slack()                                   # no agent: it only hands events to triggers
+
+Trigger(
+    name="bug-reports",
+    on=slack.on("message", channels=["#bugs"]),   # a new top-level message
+    agent=triager,
+    input="A bug was reported. Triage it.",
+    continue_on="message.reply",                  # a reply in that thread
+)
+```
+
+| Event | When |
+| --- | --- |
+| `message` | A person posts a new top-level message in a channel the bot is in. |
+| `message.reply` | A person replies in a thread. |
+
+- `channels` takes ids (`C0123ABC`) or names written with `#`. A name costs one lookup for each channel a message arrives in.
+- Edits, joins, direct messages and messages from apps are never events, so the agent's own reply starts nothing.
+- The run is given the message's `channel` and `thread_ts`, which is what `SlackTools.send_message_thread` needs to reply in the thread.
+- A `Slack(agent=...)` that already chats keeps doing so. Messages that mention the bot stay with that agent and are not events for triggers.
+- Slack is answered before the run starts, so a run that could not start shows only in the server log.
+
+Set up the Slack app:
+
+1. At api.slack.com/apps, create an app for your workspace.
+2. Under **OAuth & Permissions**, add the bot scopes `channels:history`, `chat:write` and `channels:read` (`groups:history` and `groups:read` too for private channels). Install the app and copy the bot token into `SLACK_TOKEN`.
+3. Copy **Signing Secret** from **Basic Information** into `SLACK_SIGNING_SECRET`.
+4. Start the server and `ngrok http 7777`. Under **Event Subscriptions**, set the Request URL to the tunnel URL followed by `/slack/events`, and subscribe to the bot event `message.channels` (`message.groups` for private channels).
+5. Invite the bot to the channel: `/invite @your-app`.
+
+```bash
+export SLACK_CHANNEL="#bugs"
+export OPENAI_API_KEY=...
+.venv/bin/python cookbook/05_agent_os/34_triggers/slack_messages.py
+```
+
+Post in the channel: Bug Triager replies in the thread. Reply there and it answers again in the same session. `slack_messages.py --check` does the same in process, without Slack. The Slack packages come with `agno[slack]`.
+
 ## The agent answering itself
 
 `github_issues.py` posts with a personal token, so GitHub sends the agent's own comment back as a comment by a person, and `continue_on` would start another turn for it. The cookbook ends each comment with a hidden marker and skips those in `prepare`. Posting through a GitHub App avoids this: its comments come from a bot account, which the interface ignores.
@@ -97,5 +139,5 @@ Without GitHub, `github_issues.py --check` sends the same deliveries in process 
 ## Not in this version
 
 - No stored log of deliveries and no replay from AgentOS; use GitHub's Recent Deliveries to redeliver.
-- GitHub and `Schedule` are the only sources. Slack, email and a generic webhook come later with their own `.on(...)`; `Trigger` stays the same.
+- GitHub, Slack messages and `Schedule` are the only sources. Slack reactions, email and a generic webhook come later with their own `.on(...)`; `Trigger` stays the same.
 - Triggers are declared in code. There is no API or UI page to create one.

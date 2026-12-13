@@ -1,6 +1,6 @@
 from dataclasses import fields
 from ssl import SSLContext
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Union
 
 from fastapi.routing import APIRouter
 
@@ -10,7 +10,11 @@ from agno.os.interfaces.base import BaseInterface
 from agno.os.interfaces.slack.context import SlackContext, build_context
 from agno.os.interfaces.slack.executor import aclose_runs
 from agno.os.interfaces.slack.router import attach_routes
+from agno.os.interfaces.slack.triggers import EVENT_KINDS, SlackEvent, channel_refusal, describe, parse_message
 from agno.team import RemoteTeam, Team
+from agno.triggers.source import Delivery, EventField
+from agno.triggers.trigger import Events
+from agno.utils.log import log_error
 from agno.workflow import RemoteWorkflow, Workflow
 
 if TYPE_CHECKING:
@@ -34,7 +38,16 @@ _RUNTIME_FIELDS = {
 
 
 class Slack(BaseInterface):
+    """Serve an agent, team or workflow in Slack, and hand channel messages to triggers.
+
+    With no agent, team or workflow, Slack only is a source for triggers:
+    ``slack.on("message", channels=["#bugs"])`` names the events a trigger listens for.
+    """
+
     type = "slack"
+
+    # Deliveries go to triggers too, beside the agent the interface serves, if any.
+    accepts_triggers = True
 
     # Verifies the Slack request signature (X-Slack-Signature) in its router, so it is
     # excluded from the central auth layer.
@@ -136,8 +149,12 @@ class Slack(BaseInterface):
         self.default_role = default_role
         self.authorize_senders = authorize_senders
 
-        if not (self.agent or self.team or self.workflow):
-            raise ValueError("Slack requires an agent, team, or workflow")
+        # Set by AgentOS: the triggers that listen to this interface, and the event kinds they name.
+        self.triggers: Optional[Any] = None
+        self.events: set = set()
+        # Whether a trigger filters on a channel's name, which takes a lookup for each new channel.
+        self._names_channels = False
+        self._channel_names: Dict[str, str] = {}
 
         self.ctx: SlackContext = self._build_context()
         self._background_delivery: Optional["BackgroundDelivery"] = None
@@ -178,9 +195,89 @@ class Slack(BaseInterface):
             users=self.users,
             default_role=self.default_role,
             authorize_senders=self.authorize_senders,
+            source_only=not (self.agent or self.team or self.workflow),
         )
 
+    @property
+    def id(self) -> str:
+        """The source id triggers point at: "slack", or "slack/<prefix>" for one mounted elsewhere."""
+        name = self.prefix.strip("/")
+        return "slack" if name == "slack" else f"slack/{name}"
+
+    def on(self, *events: str, channels: Optional[Union[str, Sequence[str]]] = None) -> Events:
+        """The events a trigger listens for, e.g. ``Trigger(on=slack.on("message", channels=["#bugs"]), ...)``.
+
+        Args:
+            events: "message", a new top-level message in a channel the bot is in, and "message.reply",
+                a reply in a thread. Messages from apps, edits and direct messages are never events.
+            channels: Only messages in these channels, by id ("C0123ABC") or by name with its "#" ("#bugs").
+        """
+        if not events or not all(kind in EVENT_KINDS for kind in events):
+            raise ValueError(f'on() takes event kinds from {list(EVENT_KINDS)}, e.g. slack.on("message")')
+        if isinstance(channels, str):
+            channels = [channels]
+        filters: Dict[str, Any] = {}
+        if channels:
+            filters["channels"] = list(channels)
+            # A name takes one lookup for each channel a message arrives in; an id takes none.
+            self._names_channels = self._names_channels or any(channel.startswith("#") for channel in channels)
+        return Events(source_id=self.id, kinds=tuple(events), filters=filters, source=self)
+
+    # -- What the trigger runtime asks of a source --
+
+    def check(self, event: SlackEvent, filters: Dict[str, Any]) -> Optional[str]:
+        """Why a message does not pass a trigger's filter (its channels), or None."""
+        return channel_refusal(event, filters.get("channels"))
+
+    def describe(self, event: SlackEvent) -> List[EventField]:
+        """The message as a run reads it."""
+        return describe(event)
+
+    def run_metadata(self, event: SlackEvent) -> Dict[str, Any]:
+        return {"channel_id": event.channel, "thread_id": event.thread_ts, "message_ts": event.ts}
+
+    async def _channel_name(self, channel: str, client: Any) -> Optional[str]:
+        if channel not in self._channel_names:
+            try:
+                info = await client.conversations_info(channel=channel)
+                self._channel_names[channel] = str((info.get("channel") or {}).get("name") or "")
+            except Exception as exc:
+                # Not cached: the next message asks again. A filter on the channel's id still works.
+                log_error(f"Slack channel {channel} could not be read for its name: {type(exc).__name__}: {exc}")
+                return None
+        return self._channel_names[channel] or None
+
+    async def _deliver(self, body: Dict[str, Any], client: Any) -> None:
+        """Hand a verified channel message to the triggers declared on AgentOS."""
+        event = parse_message(body)
+        if event is None or self.triggers is None or event.kind not in self.events:
+            return
+        raw = body.get("event") or {}
+        if self.ctx.bot_user_id and event.user == self.ctx.bot_user_id:
+            return
+        mentions_bot = bool(self.ctx.bot_user_id and f"<@{self.ctx.bot_user_id}>" in event.text)
+        if self.ctx.entity is not None and (mentions_bot or not self.ctx.reply_to_mentions_only):
+            # The agent this interface serves answers the message itself.
+            return
+        if self._names_channels:
+            name = await self._channel_name(event.channel, client)
+            if name:
+                event = SlackEvent(**{**event.__dict__, "channel_name": name})
+        try:
+            await self.triggers.areceive(
+                self,
+                Delivery(source_id=self.id, delivery_id=event.event_id, kind=event.kind, key=event.key, event=event),
+            )
+        except Exception as exc:
+            # Slack was already answered: the failure is logged, and the runs that did start stand.
+            log_error(f"Slack {raw.get('type')} {event.event_id} did not start its trigger runs: {exc}")
+
     def get_router(self, use_async: bool = True, **kwargs) -> APIRouter:
+        if self.ctx.entity is None and self.triggers is None:
+            raise ValueError(
+                "Slack requires an agent, team, or workflow, or a trigger that listens to it: "
+                'Trigger(on=slack.on("message"), ...)'
+            )
         # Settings are read when the router is built; the runs, caches and Bolt app are kept
         settings = self._build_context()
         # Bolt and the bot ids were built from the old credentials, so attach_routes rebuilds them
@@ -192,6 +289,7 @@ class Slack(BaseInterface):
         self.router = attach_routes(
             router=APIRouter(prefix=self.prefix, tags=self.tags),  # type: ignore
             context=self.ctx,
+            deliver=self._deliver if self.triggers is not None else None,
         )
         # Without AgentOS nothing else closes the interface
         self.router.add_event_handler("shutdown", self.aclose)

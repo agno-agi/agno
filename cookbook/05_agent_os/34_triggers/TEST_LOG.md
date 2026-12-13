@@ -20,6 +20,26 @@
 
 ---
 
+### slack_messages.py --check (2026-12-14)
+
+**Status:** PASS
+
+**Description:** Sends five signed Slack events in process to an AgentOS with a `Slack()` that serves no agent and one trigger on `message` in one channel that continues on `message.reply`: a new message, a reply in its thread, a message in another channel, a reply in a thread the trigger never saw, and another app's message. The bot's `auth.test` is answered locally. The agent runs on `gpt-5.6-luna` with no tools. Run with `.venv/bin/python`; the demo environment did not have the Slack packages.
+
+**Result:** The message started a run that rated the report high severity and asked for what was missing. The reply started a second run in the same session, which used the first turn. The other three events started nothing. Two runs in one session.
+
+---
+
+### slack_messages.py, served for a real Slack app
+
+**Status:** NOT RUN
+
+**Description:** Serving for a Slack app through ngrok, posting in the channel and replying in the thread, with the agent answering through `SlackTools`.
+
+**Result:** Not run yet.
+
+---
+
 ### github_issues.py, served for a real repository webhook
 
 **Status:** NOT RUN
