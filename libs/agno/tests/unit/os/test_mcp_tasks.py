@@ -254,6 +254,54 @@ async def test_a_task_that_cannot_be_read_is_an_internal_error_not_missing(db, m
     assert raised.value.error.code == INTERNAL_ERROR and "not found" not in str(raised.value)
 
 
+async def test_a_poll_reads_the_stored_run_once(db, monkeypatch):
+    from fastmcp_tasks.client import _send_get
+
+    from agno.agents import _hitl
+
+    release = asyncio.Event()
+    worker = _worker(db, release)
+    reads: list = []
+    real_db_call = _hitl.db_call
+
+    async def counting_db_call(database, name, *args, **kwargs):
+        if name == "get_run":
+            reads.append(args[0])
+        return await real_db_call(database, name, *args, **kwargs)
+
+    async with Client(build_mcp_server(worker), mode="auto") as client:
+        started = await call_tool_task(client, "run_agent", {"agent_id": "writer", "message": "poll me"})
+        await _wait_for(started, "working")
+        monkeypatch.setattr(_hitl, "db_call", counting_db_call)
+        assert (await _send_get(client.session, started.task_id)).status == "working"
+        monkeypatch.setattr(_hitl, "db_call", real_db_call)
+        release.set()
+        await _wait_for(started, "completed")
+    # The update time and the continuation claim come from the same read
+    assert reads == [TaskHandle.decode(started.task_id).run_id]
+
+
+async def test_a_poll_is_not_audited_but_an_answer_is(db, monkeypatch):
+    import agno.os.mcp as os_mcp
+
+    checks: list = []
+
+    async def recording_scopes(method, path, *, check_only=False):
+        checks.append((method, path.rsplit("/", 1)[-1], check_only))
+        return True
+
+    monkeypatch.setattr(os_mcp, "_require_tool_scopes", recording_scopes)
+    worker = _hitl_worker(db)
+    async with Client(build_mcp_server(worker), mode="auto", elicitation_handler=_approve) as client:
+        started = await call_tool_task(client, "run_agent", {"agent_id": "writer", "message": "clean up"})
+        await _wait_for(started, "input_required")
+        assert "done: deleted a.txt" in _text(await started.result())
+    task_checks = [(method, check_only) for method, last, check_only in checks if method == "GET" or last == "continue"]
+    # Polls ask without writing an audit row; the answer is checked and audited
+    assert ("GET", True) in task_checks and ("GET", False) not in task_checks
+    assert ("POST", False) in task_checks
+
+
 def test_task_handles_round_trip():
     handle = TaskHandle("agents", "id/with:odd chars", "session", "run")
     assert TaskHandle.decode(handle.encode()) == handle

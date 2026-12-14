@@ -1721,29 +1721,36 @@ def _call_tool_result(tool_result: Any) -> Dict[str, Any]:
     return call_result.model_dump(by_alias=True, mode="json", exclude_none=True)
 
 
-async def _task_last_updated(component: Any, handle: "mcp_tasks.TaskHandle", run: Any) -> str:
-    """When the run last changed, from its stored row: a poll that finds nothing new reports the same time."""
+async def _stored_run_row(component: Any, handle: "mcp_tasks.TaskHandle") -> Optional[Dict[str, Any]]:
+    """The run's stored row, read once per poll: it holds the update time and the continuation claim."""
     from agno.agents._hitl import db_call
 
-    row = None
-    if callable(getattr(getattr(component, "db", None), "get_run", None)):
-        try:
-            row = await db_call(component.db, "get_run", handle.run_id, deserialize=False)
-        except Exception:
-            row = None
-    stamp = row.get("updated_at") if isinstance(row, dict) else None
+    if not callable(getattr(getattr(component, "db", None), "get_run", None)):
+        return None
+    try:
+        row = await db_call(component.db, "get_run", handle.run_id, deserialize=False)
+    except Exception:
+        return None
+    return row if isinstance(row, dict) else None
+
+
+def _task_last_updated(row: Optional[Dict[str, Any]], run: Any) -> str:
+    """When the run last changed, from its stored row: a poll that finds nothing new reports the same time."""
+    stamp = row.get("updated_at") if row else None
     return mcp_tasks.iso_time(stamp or getattr(run, "created_at", None))
 
 
-async def _stopped_continuation_message(component: Any, handle: "mcp_tasks.TaskHandle") -> Optional[str]:
+def _stopped_continuation_message(
+    component: Any, handle: "mcp_tasks.TaskHandle", row: Optional[Dict[str, Any]]
+) -> Optional[str]:
     """How to resume a running task whose continuation stopped renewing its claim (its worker likely died)."""
     from agno.agents import _hitl
 
     if not run_service._claims_atomically(component):
         return None
-    # The claim is not part of the loaded run, so read the stored row
-    _, data = await run_service.read_paused_run(component, handle.run_id, handle.session_id, None)
-    if data is None or not _hitl.claim_is_stale(data):
+    # The claim is not part of the loaded run: it is in the stored row's data
+    data = row.get("run_data") if row else None
+    if not isinstance(data, dict) or data.get("session_id") != handle.session_id or not _hitl.claim_is_stale(data):
         return None
     return (
         "The run's continuation stopped responding, so its worker likely stopped. Recover it with continue_run, "
@@ -1811,9 +1818,13 @@ def _make_task_methods(
         try:
             # A hand-built id cannot reach a component this server does not publish
             require_published(f"tasks/{method}", handle.component_type, handle.component_id)
-            await _require_tool_scopes(
-                method, f"/{handle.component_type}/{handle.component_id}/runs/{handle.run_id}{suffix}"
-            )
+            path = f"/{handle.component_type}/{handle.component_id}/runs/{handle.run_id}{suffix}"
+            if method == "GET":
+                # A poll asks every few seconds: checked without an audit row; update and cancel are audited
+                if not await _require_tool_scopes(method, path, check_only=True):
+                    raise Exception(f"The caller may not read run {handle.run_id}")
+            else:
+                await _require_tool_scopes(method, path)
             component = await _resolve_run_component(
                 os,
                 handle.component_type,
@@ -1844,14 +1855,15 @@ def _make_task_methods(
     async def get(ctx: Any, params: mcp_tasks.GetTaskParams) -> mcp_tasks.GetTaskResult:
         handle, component, run = await reach(params.task_id, "GET", "")
         status = run.status
+        row = await _stored_run_row(component, handle)
         fields: Dict[str, Any] = {
             "task_id": params.task_id,
             "created_at": mcp_tasks.iso_time(getattr(run, "created_at", None)),
-            "last_updated_at": await _task_last_updated(component, handle, run),
+            "last_updated_at": _task_last_updated(row, run),
             "ttl_ms": None,
         }
         if status in (RunStatus.pending, RunStatus.running):
-            stopped = await _stopped_continuation_message(component, handle) if status == RunStatus.running else None
+            stopped = _stopped_continuation_message(component, handle, row) if status == RunStatus.running else None
             return mcp_tasks.GetTaskResult(status="working", status_message=stopped, **fields)
         if status == RunStatus.cancelled:
             return mcp_tasks.GetTaskResult(status="cancelled", **fields)
