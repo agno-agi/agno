@@ -823,3 +823,33 @@ async def test_a_steer_for_another_run_is_left_alone(manager):
     scene.assert_steered()
     assert other.id not in [m.id for m in scene.stored().messages]
     assert [s.id for s in manager.get_pending_steers("another-run")] == [other.id]
+
+
+# -- The response cache -------------------------------------------------------
+
+
+@pytest.mark.parametrize("mode", ["run", "arun", "stream", "astream"])
+@pytest.mark.parametrize("steered", ["after the batch", "after the answer"])
+@pytest.mark.asyncio
+async def test_a_response_a_steer_changed_is_not_cached(mode: str, steered: str, tmp_path):
+    # The cache is keyed on the run's input: a later run with that input has no steer to answer.
+    scene = _Scene() if steered == "after the batch" else _Scene(model=_SteeredWhileAnswering())
+    scene.model.cache_response, scene.model.cache_dir = True, str(tmp_path)
+
+    await _run_in(scene, mode)
+
+    assert len(scene.steers) == 1
+    assert any(("user", STEER) in call for call in scene.model.calls)
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("mode", ["run", "arun", "stream", "astream"])
+@pytest.mark.asyncio
+async def test_a_response_no_steer_changed_is_still_cached(mode: str, tmp_path):
+    scene = _Scene(plan=[])
+    scene.model.cache_response, scene.model.cache_dir = True, str(tmp_path)
+
+    await _run_in(scene, mode)
+
+    assert scene.steers == []
+    assert len(list(tmp_path.iterdir())) == 1
