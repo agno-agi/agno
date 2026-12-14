@@ -39,6 +39,7 @@ hands each event to the interface. The demo environment installs both.
 | `sandbox_review.py` | A sandboxed Codex reviewer in a Docker container, with native approvals |
 | `super_agent.py` | Super Agent starts Company Tasks and posts their results back to the thread |
 | `authorize_senders.py` | Each sender runs as their own user in the user directory, with the role they hold there |
+| `authorize_apps.py` | A protected bot runs another app as its service account (`allowed_apps=`) and is capped by its own (`service_account=True`) |
 
 ## Slack App Setup
 
@@ -369,16 +370,55 @@ agent_os.interfaces.append(
   sign-in, with the directory's default role if one is set.
 - **Every message.** The user's role and disabled switch are read again, so a
   change an admin makes applies to the next message. The same holds when a
-  paused run is resumed and before a Task's result is posted back.
+  paused run is resumed and before a Task's result is posted back. Slack
+  membership and guest status are read from Slack at most every 10 minutes, so
+  a change made in Slack can take that long to apply; disabling the user in the
+  user directory applies at once.
 - **Not allowed.** The sender gets a private reply that says to ask their admin.
   For Super Agent the reply asks for platform access.
 - **Guests and people from other organizations** (shared channels) start
   disabled. An admin enables them in the user directory.
-- **Other apps** are not run. Map an app in `users=` to run it as a principal.
+- **Other apps** are not run. Map an app in `users=` to run it as a principal,
+  or list it in `allowed_apps=` (next section).
 - `users=` still names the senders it lists, and `default_role=` is the role of a
   sender who holds none.
 
 Without `authorize_senders` nothing changes: see the next sections.
+
+## Other Apps and the Bot's Own Service Account
+
+`authorize_apps.py` lets a coordinator app talk to a protected reviewer:
+
+```python
+Slack(
+    agent=reviewer,
+    authorize_senders=True,
+    respond_to_other_apps=True,
+    allowed_apps={"A0123ABC": "coordinator-bot"},
+    service_account=True,
+)
+```
+
+- **`allowed_apps=`** maps the Slack app ID of each other app allowed to talk to
+  the bot to the name of a service account. The app runs as `sa:<name>`, with
+  that account's scopes, as a request with its token does, with or without
+  `authorize_senders`. Any other app is not run, and an app whose account is
+  missing, revoked or expired is not run either. An app cannot see a private
+  reply, so a refusal is only logged. An app `users=` maps keeps its mapping.
+  It applies with `respond_to_other_apps=True`, to an agent, team or workflow
+  other than Super Agent.
+- **`service_account=`** is this bot's own service account, by name, or `True`
+  for `slack-<its Slack app ID>` in lowercase. Every run through the bot, whoever
+  asks, must also be allowed by that account's scopes, so the bot can do no more
+  than its account, even for an admin. A run saved for later, such as a queued
+  run, a schedule or a Task, keeps the cap. A sender is told privately when the
+  account is missing, revoked or expired, or does not cover the agent. Stop and
+  Task delivery are not capped.
+
+Create each account as an admin, with the scopes it needs:
+`POST /service-accounts {"name": "coordinator-bot", "scopes": [{"scope": "agents:<id>:run"}]}`.
+A schedule a run starts is checked against the bot's account when it fires, so
+the account also needs to read its target (e.g. `agents:<id>:read`).
 
 ## Workspace Search Action
 

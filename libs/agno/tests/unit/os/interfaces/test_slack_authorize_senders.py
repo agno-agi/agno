@@ -7,7 +7,7 @@ store and the checks are the ones a deployment runs. Only Slack's Web API is a f
 import itertools
 import time
 from typing import Any, Dict, List, Optional, Tuple
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import jwt
 import pytest
@@ -24,11 +24,12 @@ from agno.models.response import ModelResponse
 from agno.os import AgentOS, OSManager
 from agno.os.authz import PLATFORM, READ, RUN, Authorization, Role, UserDirectory
 from agno.os.authz.run_context import restore_authorization
-from agno.os.interfaces.slack import Slack, security
+from agno.os.interfaces.slack import Slack, executor, security
 from agno.os.interfaces.slack.handlers import handle_message
 from agno.os.interfaces.slack.helpers import resolve_slack_user
+from agno.run.authorization import InterfaceAuthorization
 
-from .conftest import BOT_USER_ID, make_async_client_mock, make_event_body
+from .conftest import BOT_ID, BOT_USER_ID, make_async_client_mock, make_event_body, make_service_account
 
 SECRET = "slack-directory-users-secret-at-least-256-bits-long"
 OS_ID = "slack-directory-users-os"
@@ -55,6 +56,11 @@ EXTERNAL = _member("U_EXT", "ext@other.com", team_id="T_OTHER")
 GRID_MEMBER = _member("U_GRID", "grid@example.com", team_id="T_HOME", enterprise_user={"teams": [WORKSPACE]})
 APP_USER = _member("U_APP", None, is_bot=True)
 MEMBERS = {m["id"]: m for m in (ALICE, BOB, UNCONFIRMED, GUEST, EXTERNAL, GRID_MEMBER, APP_USER)}
+# bots.info: this bot, and another app's bot that posts through a webhook
+BOTS = {
+    BOT_ID: {"id": BOT_ID, "app_id": "A0SELF", "name": "helper"},
+    "B_HOOK": {"id": "B_HOOK", "app_id": "A_APP", "name": "hook"},
+}
 
 
 class _FixtureModel(Model):
@@ -142,15 +148,20 @@ class _System:
         self.ctx.bot_user_id = BOT_USER_ID
         self.web = TestClient(self.app)
         self.users_info = AsyncMock(side_effect=self._users_info)
+        self.bots_info = AsyncMock(side_effect=self._bots_info)
         self.last_event_context: Any = None
 
     async def _users_info(self, user: str) -> Dict[str, Any]:
         return {"ok": True, "user": MEMBERS[user]}
 
+    async def _bots_info(self, bot: str) -> Dict[str, Any]:
+        return {"ok": True, "bot": BOTS[bot]}
+
     async def send(self, member: Optional[Dict[str, Any]], **event_fields: Any) -> Tuple[List[str], List[str]]:
         """Handle one Slack message. Returns the answers posted and the private replies to the sender."""
         client = make_async_client_mock()
         client.users_info = self.users_info
+        client.bots_info = self.bots_info
         number = next(_message_number)
         body = make_event_body(
             user=member["id"] if member else "",
@@ -159,7 +170,9 @@ class _System:
             team_id=WORKSPACE,
             **event_fields,
         )
-        await handle_message(body, client, self.ctx)
+        with patch.object(executor, "run_event", wraps=executor.run_event) as run_event:
+            await handle_message(body, client, self.ctx)
+        self.last_event_context = run_event.call_args.args[0] if run_event.called else None
         answers = [call.kwargs.get("text") for call in client.chat_postMessage.call_args_list]
         private = [call.kwargs.get("text") for call in client.chat_postEphemeral.call_args_list]
         return answers, private
@@ -475,3 +488,148 @@ async def test_authority_saved_with_a_run_reads_the_senders_role_when_it_is_used
     system.give_role("alice@example.com", "member")
     with pytest.raises(PermissionError):
         await restore_authorization(system.app, saved).arequire("teams", "run", "superagent")
+
+
+# ----------------------------------------------------------------- other apps and the bot's own service account
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("authorize_senders", [True, False], ids=["authorize-senders", "without-authorize-senders"])
+async def test_allowed_apps_runs_each_app_as_its_service_account(tmp_path, authorize_senders):
+    system = _System(
+        tmp_path,
+        roles=[member_role()],
+        user_directory=UserDirectory(default_role="member"),
+        authorize_senders=authorize_senders,
+        respond_to_other_apps=True,
+        allowed_apps={"A_APP": "reviewbot"},
+    )
+    make_service_account(system.app, "reviewbot", ["agents:helper:run"])
+    assert await system.send(APP_USER, bot_id="B_APP", app_id="A_APP") == RAN
+    assert system.last_event_context.user_id == "sa:reviewbot"
+    # A webhook's event names no app id, so its bot's bots.info record names the app
+    assert await system.send(None, bot_id="B_HOOK", subtype="bot_message") == RAN
+    # An app allowed_apps does not list is not run, and no app becomes a user in the directory
+    assert await system.send(APP_USER, bot_id="B_APP", app_id="A_OTHER") == ([], [])
+    assert system.web.get("/users", headers=ADMIN).json()["meta"]["total_count"] == 1  # the admin
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "scopes, revoked", [(["agents:helper:run"], True), (["agents:other:run"], False)], ids=["revoked", "other-agent"]
+)
+async def test_an_app_whose_service_account_does_not_allow_the_run_is_not_run(tmp_path, scopes, revoked):
+    system = _System(tmp_path, respond_to_other_apps=True, allowed_apps={"A_APP": "reviewbot"})
+    make_service_account(system.app, "reviewbot", scopes, revoked=revoked)
+    assert await system.send(APP_USER, bot_id="B_APP", app_id="A_APP") == ([], [])
+
+
+@pytest.mark.asyncio
+async def test_an_app_users_maps_runs_as_its_mapping(tmp_path):
+    system = _System(
+        tmp_path,
+        roles=[member_role()],
+        respond_to_other_apps=True,
+        users={"U_APP": "alice-on-the-web"},
+        allowed_apps={"A_ELSE": "reviewbot"},
+    )
+    system.authz.assign("alice-on-the-web", "member")
+    assert await system.send(APP_USER, bot_id="B_APP", app_id="A_APP") == RAN
+    assert system.last_event_context.user_id == "alice-on-the-web"
+
+
+@pytest.mark.asyncio
+async def test_bot_service_account_caps_every_run(tmp_path):
+    system = _System(
+        tmp_path,
+        roles=[member_role(), platform_role()],
+        user_directory=UserDirectory(default_role="platform"),
+        service_account="slack-bot",
+    )
+    make_service_account(system.app, "slack-bot", ["agents:helper:run"])
+    assert await system.send(ALICE) == RAN
+    authority = system.last_event_context.authority
+    assert isinstance(authority, InterfaceAuthorization)
+    # Alice may write Tasks, but every run through this bot is also checked against its own service account
+    await authority.arequire("agents", "run", "helper")
+    await authority.caller.arequire("tasks", "write")
+    with pytest.raises(PermissionError):
+        await authority.arequire("tasks", "write")
+    # A restored run, such as a background or queued one, keeps the cap
+    restored = restore_authorization(system.app, authority.snapshot())
+    await restored.arequire("agents", "run", "helper")
+    with pytest.raises(PermissionError):
+        await restored.arequire("tasks", "write")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "scopes, revoked, refusal",
+    [
+        (None, False, security._BOT_ACCOUNT_MESSAGE),
+        (["agents:helper:run"], True, security._BOT_ACCOUNT_MESSAGE),
+        (["agents:other:run"], False, security._BOT_NO_ACCESS_MESSAGE.format(name="Helper")),
+    ],
+    ids=["missing", "revoked", "other-agent"],
+)
+async def test_bot_whose_service_account_cannot_run_the_agent_refuses(tmp_path, scopes, revoked, refusal):
+    system = _System(
+        tmp_path,
+        roles=[member_role()],
+        user_directory=UserDirectory(default_role="member"),
+        service_account="slack-bot",
+    )
+    if scopes is not None:
+        make_service_account(system.app, "slack-bot", scopes, revoked=revoked)
+    assert await system.send(ALICE) == ([], [refusal])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("account", ["created", "missing", "unknown-app"])
+async def test_bot_service_account_true_uses_the_account_named_after_its_app(tmp_path, account):
+    system = _System(
+        tmp_path, roles=[member_role()], user_directory=UserDirectory(default_role="member"), service_account=True
+    )
+    system.ctx.bot_id = BOT_ID
+    if account == "created":
+        make_service_account(system.app, "slack-a0self", ["agents:helper:run"])
+    if account == "unknown-app":
+        system.bots_info.side_effect = RuntimeError("ratelimited")
+    # Switched on, a bot whose account cannot be found refuses rather than run uncapped
+    assert await system.send(ALICE) == (RAN if account == "created" else ([], [security._BOT_ACCOUNT_MESSAGE]))
+
+
+@pytest.mark.asyncio
+async def test_bot_service_account_caps_an_otherwise_unchecked_run(tmp_path):
+    system = _System(tmp_path, roles=[member_role()], authorize_senders=False, service_account="slack-bot")
+    make_service_account(system.app, "slack-bot", ["agents:helper:run"])
+    assert await system.send(ALICE) == RAN
+    event_context = system.last_event_context
+    authority = event_context.authority
+    # The sender is still the run's caller, so Company tools see a person; only the bot's account is checked
+    assert not authority.service_account and authority.context.principal_id == event_context.user_id
+    await authority.arequire("agents", "run", "helper")
+    with pytest.raises(PermissionError):
+        await authority.arequire("tasks", "write")
+    with pytest.raises(PermissionError):
+        await restore_authorization(system.app, authority.snapshot()).arequire("tasks", "write")
+    # A paused run's context reused by an approval click is capped once more, never nested
+    client = make_async_client_mock()
+    assert await security.cap_to_bot(system.ctx, event_context, client, event_context.owner, event_context.thread_ts)
+    assert isinstance(event_context.authority, InterfaceAuthorization)
+    assert not isinstance(event_context.authority.caller, InterfaceAuthorization)
+
+
+@pytest.mark.asyncio
+async def test_bot_service_account_caps_a_users_mapped_run_as_the_mapped_user(tmp_path):
+    system = _System(
+        tmp_path,
+        authorization=False,
+        authorize_senders=False,
+        users={"U_ALICE": "alice-on-the-web"},
+        service_account="slack-bot",
+    )
+    make_service_account(system.app, "slack-bot", ["agents:helper:run"])
+    assert await system.send(ALICE) == RAN
+    # Without authorization only the bot's account decides, still for the user users= maps the sender to
+    assert system.last_event_context.authority.context.principal_id == "alice-on-the-web"

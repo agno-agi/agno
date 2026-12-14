@@ -241,11 +241,17 @@ async def resolve_slack_user(
 
 
 async def resolve_slack_bot(
-    async_client: Any, bot_id: str, errors: Optional[Set[str]] = None
+    async_client: Any,
+    bot_id: str,
+    errors: Optional[Set[str]] = None,
+    bots: Optional[Dict[str, Any]] = None,
 ) -> Tuple[str, Optional[str]]:
+    """Resolve a Slack bot ID to (bot_id, name). The bots.info record is put into bots when given."""
     try:
         resp = await async_client.bots_info(bot=bot_id)
         bot = resp.get("bot", {}) if resp else {}
+        if bots is not None and bot:
+            bots[bot_id] = bot
         return (bot_id, bot.get("name") or None)
     except Exception as e:
         log_warning(f"Failed to resolve Slack bot {bot_id}: {str(e)}")
@@ -399,6 +405,18 @@ class LookupCache:
         if name:
             self.set(key, (resolved_id, name))
         return resolved_id, name
+
+    async def bot(self, async_client: Any, bot_id: str) -> Optional[Dict[str, Any]]:
+        """The bots.info record of a Slack bot, or None when Slack cannot be asked for it."""
+        key = f"bot_record:{bot_id}"
+        record = self.get(key)
+        if record is None:
+            bots: Dict[str, Any] = {}
+            await resolve_slack_bot(async_client, bot_id, None, bots)
+            record = bots.get(bot_id)
+            if record is not None:
+                self.set(key, record)
+        return record
 
     async def sender_name(self, async_client: Any, user_id: str, bot_id: str) -> Optional[str]:
         # A user-token post carries both ids; the human is the sender, as for the run's owner

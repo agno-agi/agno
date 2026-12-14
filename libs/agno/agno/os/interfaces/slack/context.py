@@ -1,7 +1,7 @@
 import html
 from dataclasses import dataclass, field, replace
 from ssl import SSLContext
-from typing import Any, Dict, List, Literal, Optional, Set
+from typing import Any, Dict, List, Literal, Optional, Set, Union
 
 try:
     from slack_sdk.web.async_client import AsyncWebClient
@@ -53,6 +53,8 @@ class SlackContext:
     users: Optional[Dict[str, str]] = None
     default_role: Optional[str] = None
     authorize_senders: bool = False
+    allowed_apps: Optional[Dict[str, str]] = None
+    service_account: Optional[Union[bool, str]] = None
     company: Any = None
     lookup_cache: LookupCache = field(default_factory=LookupCache)
     bot_names: BotNameResolver = field(default_factory=BotNameResolver)
@@ -100,6 +102,8 @@ def build_context(
     default_role: Optional[str] = None,
     authorize_senders: bool = False,
     reply_to_thread_after_mention: bool = False,
+    allowed_apps: Optional[Dict[str, str]] = None,
+    service_account: Optional[Union[bool, str]] = None,
 ) -> SlackContext:
     """Build the SlackContext from the Slack(...) arguments; see Slack.__init__ for each one.
 
@@ -146,6 +150,8 @@ def build_context(
         users=users,
         default_role=default_role,
         authorize_senders=authorize_senders,
+        allowed_apps=allowed_apps,
+        service_account=service_account,
     )
 
 
