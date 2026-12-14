@@ -137,6 +137,8 @@ SCHEDULER: List[str] = [
     "schedules:run",
     "goals:read",
     "findings:read",
+    "findings:write",
+    "findings:acknowledge",
     "projects:read",
     "projects:write",
     "tasks:read",

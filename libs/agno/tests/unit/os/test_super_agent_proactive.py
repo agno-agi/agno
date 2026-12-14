@@ -532,16 +532,22 @@ async def test_startup_warns_only_when_active_checks_skip_findings(tmp_path, mon
     system = System(tmp_path, setting=setting != "off", authorization=auth)
     try:
         if setting != "fresh":
-            # An earlier installation and an admin removing this grant leave the same stored role.
+            # An earlier installation and an admin removing these grants leave the same stored role.
             await auth._aprovision_service_accounts(system.os._service_account_db)
-            await auth.aset_role_scopes("scheduler", [scope for scope in SCHEDULER if scope != "findings:read"])
+            await auth.aset_role_scopes(
+                "scheduler", [scope for scope in SCHEDULER if not scope.startswith("findings:")]
+            )
         if setting == "paused":
             await proactive._ensure_proactive_schedule(system.os)
             system.db.update_schedule(PROACTIVE_SCHEDULE_ID, enabled=False)
             warned.clear()
         async with system.app.router.lifespan_context(system.app):
             scopes = await auth.aget_role_scopes("scheduler")
-            assert ("findings:read" in scopes) == (setting == "fresh")
+            finding_scopes = {scope for scope in scopes if scope.startswith("findings:")}
+            if setting == "fresh":
+                assert finding_scopes == {"findings:read", "findings:write", "findings:acknowledge"}
+            else:
+                assert not finding_scopes
             if setting == "upgraded":
                 assert system.db.get_schedule(PROACTIVE_SCHEDULE_ID)["enabled"]
                 assert len(warned) == 1
@@ -2846,8 +2852,7 @@ async def test_scheduler_needs_live_findings_access_for_discovery_and_retry(tmp_
     try:
         await auth._aprovision_service_accounts(system.os._service_account_db)
         defaults = await auth.aget_role_scopes("scheduler")
-        assert "findings:read" in defaults
-        decisions_only = [scope for scope in defaults if scope != "findings:read"]
+        decisions_only = [scope for scope in defaults if not scope.startswith("findings:")]
         executor = _CompanyScheduleExecutor(
             system.os, system.app, base_url="http://agentos", internal_service_token="t"
         )
@@ -2879,7 +2884,8 @@ async def test_scheduler_needs_live_findings_access_for_discovery_and_retry(tmp_
         assert REPLY_LINE in system.slack.posts[0]["markdown_text"]
         assert system.db.get_finding(row["id"])["delivery"] is None
 
-        await auth.aset_role_scopes("scheduler", defaults)
+        # Sharing and recording Slack delivery only require read access.
+        await auth.aset_role_scopes("scheduler", [*decisions_only, "findings:read"])
         assert tally(await check(), waiting=2, posted=1, model_runs=0)
         assert row["title"] in system.slack.posts[1]["text"]
         assert system.db.get_finding(row["id"])["delivery"] is not None
