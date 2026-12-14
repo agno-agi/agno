@@ -437,6 +437,33 @@ class CancellationStage(str, Enum):
         return value
 
 
+class RunErrorCause(str, Enum):
+    """Why an ERROR run failed, when AgentOS failed it instead of the run failing by itself.
+
+    ``worker_lost``: the durable queue failed the run because the worker executing it stopped
+    renewing its lease (a crash, a kill) and no attempt was left to run it again.
+
+    ``worker_shutdown``: the worker executing the run was shut down, the run did not finish in
+    the time a shutdown waits, and no attempt was left to run it again.
+
+    Absent (``None``) means the run failed on its own or the cause was not recorded.
+    Values are a wire contract: extend, never rename.
+    """
+
+    worker_lost = "worker_lost"
+    worker_shutdown = "worker_shutdown"
+
+    @classmethod
+    def coerce(cls, value: Any) -> Any:
+        """A stored value as the enum when it is a known member, else as is."""
+        if isinstance(value, str) and not isinstance(value, cls):
+            try:
+                return cls(value)
+            except ValueError:
+                return value
+        return value
+
+
 # Canonical set of run statuses excluded when rebuilding message history/context.
 # Single source of truth: session.get_messages (agent + team) and the DB-level
 # bounded-history read (agno.db.utils.HISTORY_SKIP_STATUSES) both derive from this,

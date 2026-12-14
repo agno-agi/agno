@@ -5,7 +5,7 @@ from typing import Any, Callable, Dict, Generic, List, Literal, Optional, Set, T
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from agno.company.declarations import CompanyDeclarations
+from agno.company.declarations import CompanyDeclarations, RoutineSkill
 
 # Tags carried by the built-in MCP tools, exposed here so callers (and the IDE) can see
 # the valid values for ``MCPConfig.include_tags`` / ``exclude_tags`` without reading
@@ -610,10 +610,18 @@ class MemoryConfig(MemoryDomainConfig):
     dbs: Optional[List[DatabaseConfig[MemoryDomainConfig]]] = None
 
 
+class RoutineSkillConfig(BaseModel):
+    name: RoutineSkill = Field(description="The value to send in a Routine's skills.")
+    description: str
+
+
 class CompanySectionConfig(CompanyDomainConfig):
     """Company database and table configuration exposed to clients."""
 
     dbs: List[DatabaseConfig[CompanyDomainConfig]] = Field(default_factory=list)
+    routine_skills: List[RoutineSkillConfig] = Field(
+        default_factory=list, description="Built-in skills a Routine can select, in declared order. Set by AgentOS."
+    )
 
 
 class LearningConfig(LearningDomainConfig):

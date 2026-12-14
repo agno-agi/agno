@@ -294,6 +294,9 @@ class S3CheckpointStore:
         removed is reported missing even while a copy lingers here. The lease checks the
         cached bytes against the digest, once; an entry that fails that check is dropped
         and fetched again, and one evicted between the fill and the lease is fetched again.
+        One evicted after the lease, by a peer sharing this cache_dir, is left alone: the
+        lease already holds a verified hard link, and touching the now-gone canonical name
+        for the LRU clock is pointless for an entry that is already gone.
         The returned stack holds the lease; closing it releases the lease, never the object.
         """
         assert self.cache is not None
@@ -302,20 +305,25 @@ class S3CheckpointStore:
         for attempt in range(2):
             if not target.exists():
                 self._fill(reference)
-            stack = ExitStack()
-            try:
-                path = stack.enter_context(self.cache.open_archive(reference))
-            except CheckpointObjectNotFound:
-                if attempt:
-                    raise
-                continue
-            except SandboxError:
-                if attempt:
-                    raise
-                self.cache.delete(reference)
-                continue
-            os.utime(target)
-            return stack, path
+            with ExitStack() as stack:
+                try:
+                    path = stack.enter_context(self.cache.open_archive(reference))
+                except CheckpointObjectNotFound:
+                    if attempt:
+                        raise
+                    continue
+                except SandboxError:
+                    if attempt:
+                        raise
+                    self.cache.delete(reference)
+                    continue
+                try:
+                    os.utime(target)
+                except FileNotFoundError:
+                    # A peer evicted the canonical name after this lease was taken; the
+                    # leased hard link is still valid, and the LRU timestamp no longer matters.
+                    pass
+                return stack.pop_all(), path
         raise AssertionError("unreachable")
 
     def _fill(self, reference: CheckpointRef) -> None:

@@ -145,6 +145,8 @@ class ModelProviderError(AgnoError):
         "content_too_large",
         "request too large",
         "input too long",
+        # Bedrock: "Input is too long for requested model."
+        "input is too long",
         "prompt is too long",
         "prompt too long",
         "exceeds the model",
@@ -166,6 +168,9 @@ class ModelProviderError(AgnoError):
 
         self.type = "model_provider_error"
         self.error_id = "model_provider_error"
+        # The response a non-streamed tool loop had gathered when a later model call failed: the
+        # tool executions, media and session state of the calls that succeeded before it.
+        self.partial_response: Optional[Any] = None
 
     @classmethod
     def classify(cls, error: "ModelProviderError") -> "ModelProviderError":
@@ -546,6 +551,21 @@ class RunNotContinuableError(ValueError):
     Subclasses ``ValueError`` so existing SDK callers that catch ``ValueError``
     keep working; the OS layer maps it to HTTP 409.
     """
+
+
+class AgentBusyError(AgnoError):
+    """Raised when an agent that runs one piece of work at a time is asked to start a second.
+
+    A Codex agent signed in with a ChatGPT sign-in (auth.json) refreshes it while it works, and two runs
+    refreshing it at once can invalidate it. The OS layer maps this to HTTP 409. The durable queue
+    puts a run that meets it back in the queue, to start when the agent is free.
+    """
+
+    def __init__(self, message: str, agent_id: Optional[str] = None):
+        super().__init__(message, 409)
+        self.agent_id = agent_id
+        self.type = "agent_busy"
+        self.error_id = "agent_busy"
 
 
 class SessionBusyError(AgnoError):
