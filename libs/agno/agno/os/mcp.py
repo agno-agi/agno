@@ -1941,7 +1941,7 @@ def _make_task_methods(
 
             raise MCPError(code=INVALID_PARAMS, message="Task update not applied: " + "; ".join(problems) + ".")
         with _caller_authorization():
-            if await _continue_through_queue(component, handle, asked):
+            if await _continue_through_queue(os, component, handle, asked):
                 return mcp_tasks.UpdateTaskResult()
             user_id = getattr(stored or run, "user_id", None)
             claimed = asyncio.Event()
@@ -2001,18 +2001,40 @@ def _caller_authorization() -> Iterator[None]:
         yield
 
 
-async def _continue_through_queue(component: Any, handle: "mcp_tasks.TaskHandle", asked: List[Any]) -> bool:
+async def _continue_through_queue(
+    os: "AgentOS", component: Any, handle: "mcp_tasks.TaskHandle", asked: List[Any]
+) -> bool:
     """Continue a run that rode the durable queue through its ticket. False when it has no ticket.
 
     The ticket moves from paused to queued in one atomic step, so a second answer attaches to the
     continuation already accepted instead of running the run again.
     """
-    from agno.os.job_queue import acontinue_via_queue, get_active_queue_worker
+    from agno.os.job_queue import (
+        acontinue_via_queue,
+        component_is_queueable,
+        get_active_queue_worker,
+        payload_is_queueable,
+    )
 
     queue_worker = get_active_queue_worker()
     if queue_worker is None:
         return False
     payload = {"updated_tools": [requirement.tool_execution.to_dict() for requirement, _, _ in asked], "kwargs": {}}
+    # The checks the REST continue route makes before it requeues a ticket
+    if not (
+        component_is_queueable(component, handle.component_id, os.agents, os.db) and payload_is_queueable(payload)
+    ):
+        # A run that never rode the queue takes the claim path; one that did is the queue's to continue
+        if await _ticket_status(handle.run_id) is None:
+            return False
+        from mcp.shared.exceptions import MCPError
+        from mcp_types import INVALID_REQUEST
+
+        raise MCPError(
+            code=INVALID_REQUEST,
+            message=f"Run {handle.run_id} runs on the durable queue, but its agent or this answer cannot be queued "
+            "now, so it cannot be continued here.",
+        )
     outcome = await acontinue_via_queue(
         queue_worker,
         handle.run_id,

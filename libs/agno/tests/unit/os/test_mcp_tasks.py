@@ -574,6 +574,39 @@ async def test_a_queued_paused_run_continues_through_its_ticket(db):
     assert DELETED == ["a.txt"]
 
 
+async def test_an_answer_the_queue_cannot_take_is_refused_and_the_run_keeps_asking(db, monkeypatch):
+    from fastmcp_tasks.client import _send_update
+    from mcp.shared.exceptions import MCPError
+
+    import agno.os.job_queue as job_queue
+
+    store = InMemoryQueueStore()
+    worker = _hitl_worker(db)
+    queue = QueueWorker(store, lambda *a, **k: worker.agents[0], QueueConfig(durable=True), worker_id="w")
+    queue._running = True
+    set_active_queue_worker(queue)
+    try:
+        async with Client(build_mcp_server(worker), mode="auto") as client:
+            started = await call_tool_task(client, "run_agent", {"agent_id": "writer", "message": "clean up"})
+            await queue._claim_burst()
+            await asyncio.gather(*queue._in_flight.values())
+            asking = await _wait_for(started, "input_required")
+            [key] = asking.input_requests
+            run_id = TaskHandle.decode(started.task_id).run_id
+
+            # Since the run started, its agent became one a queue worker cannot rebuild
+            monkeypatch.setattr(job_queue, "component_is_queueable", lambda *args, **kwargs: False)
+            answer = {key: {"action": "accept", "content": {"confirm": True}}}
+            with pytest.raises(MCPError, match="cannot be queued now"):
+                await _send_update(client.session, started.task_id, answer)
+            # The ticket was not requeued, and the run still asks
+            assert store._jobs[run_id]["status"] == "paused"
+            assert (await started.status()).status == "input_required"
+    finally:
+        set_active_queue_worker(None)
+    assert DELETED == []
+
+
 async def test_an_agent_exposed_as_its_own_tool_runs_as_a_task(db, started_tasks):
     agent = Agent(id="writer", model=WaitingModel(), db=db, telemetry=False)
     worker = AgentOS(agents=[agent], mcp=MCPConfig(tools=[agent], enable_tasks=True), telemetry=False)
