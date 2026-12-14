@@ -1089,7 +1089,9 @@ def slack_conversation(channel="C0BUGS", name="bugs", team="T0ACME"):
         channel_name=name,
         event={"user": "U0ALICE"},
     )
-    started = _run_kwargs(event, SimpleNamespace(entity=object(), company=None, generated_views=False), ((), (), (), ()))
+    started = _run_kwargs(
+        event, SimpleNamespace(entity=object(), company=None, generated_views=False), ((), (), (), ())
+    )
     context = chat()
     context.metadata, context.dependencies = started["metadata"], started["dependencies"]
     assert context.dependencies["Slack channel_id"] == channel and context.metadata["slack_team_id"] == team

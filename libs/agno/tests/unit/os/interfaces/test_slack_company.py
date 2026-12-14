@@ -202,6 +202,7 @@ def _delivery(
         runs=SimpleNamespace(spawn=asyncio.ensure_future),
         failing=set(),
         markdown=markdown,
+        generated_views=True,
         unfurl_links=True,
         unfurl_media=True,
     )
