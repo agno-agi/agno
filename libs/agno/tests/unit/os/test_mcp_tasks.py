@@ -78,17 +78,17 @@ class PlainClient(Client):
 @pytest.fixture
 def started_tasks(monkeypatch) -> list:
     """The runs a tool call started as tasks."""
-    import agno.os.mcp as mcp_mod
+    from agno.os import mcp_tasks
 
     started: list = []
-    start = mcp_mod._start_agent_task
+    start = mcp_tasks.start_agent_task
 
     async def recording_start(*args: Any, **kwargs: Any) -> Any:
         created = await start(*args, **kwargs)
         started.append(created)
         return created
 
-    monkeypatch.setattr(mcp_mod, "_start_agent_task", recording_start)
+    monkeypatch.setattr(mcp_tasks, "start_agent_task", recording_start)
     return started
 
 
