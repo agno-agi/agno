@@ -447,7 +447,7 @@ the budget governs every published tool, not just the built-in ones.
 
 **Description:** AgentOS with `MCPConfig(default_tools=True, enable_tasks=True)` serves an agent (`gpt-5.6-luna`) with a `requires_confirmation` tool (`publish_report`). The client starts `run_agent` as a task with `fastmcp_tasks.call_tool_task` on `mode="auto"`, polls it, and answers its question through an async `elicitation_handler`. Run on 2026-12-08.
 
-**Result:** Approve: the task returned at once as `working`, moved to `input_required` with "Allow publish_report to run with {...}?", and after `y` (sent with `tasks/update`) completed with the report and "Published: yes." Cancel: `tasks/cancel` while working; `tasks/get` said `working` until the run reached its next checkpoint, then `cancelled`. No errors in the server log.
+**Result:** Approve: the task returned at once as `working`, moved to `input_required` with "Allow publish_report to run with {...}?", and after `y` (sent with `tasks/update`) completed with the report and "Published: yes." Cancel: `tasks/cancel` while working; `tasks/get` said `working` until the run reached its next checkpoint, then `cancelled`. No errors in the server log. Re-run 2026-12-14 after moving the task methods into `mcp_tasks.py`: the server logged the warning that tasks are on without a durable queue; approve completed with the report and "Published: Yes."; cancel went `working` then `cancelled`. No errors in the server log.
 
 ---
 
@@ -457,6 +457,6 @@ the budget governs every published tool, not just the built-in ones.
 
 **Description:** The report agent (`gpt-5.6-luna`) with `MCPConfig(enable_tasks=True)` and `QueueConfig(durable=True)` on Postgres (pgvector on 5532). Two workers ran on ports 7777 and 7778 against the same database; `tasks_client.py` was run once against each and approved the publish. Run on 2026-12-10.
 
-**Result:** Each worker logged "Agent queued: report-agent", so the task's run was a durable job, not an in-process background run. Each task went `working`, then `input_required` with the `publish_report` confirmation, and after `y` completed with the report and "Published successfully." `ai.agno_jobs` shows both jobs `completed` with attempt 2: the leg up to the pause, and the continuation after the answer. With SQLite the server refuses to start, as a durable queue needs a store that claims jobs atomically.
+**Result:** Each worker logged "Agent queued: report-agent", so the task's run was a durable job, not an in-process background run. Each task went `working`, then `input_required` with the `publish_report` confirmation, and after `y` completed with the report and "Published successfully." `ai.agno_jobs` shows both jobs `completed` with attempt 2: the leg up to the pause, and the continuation after the answer. With SQLite the server refuses to start, as a durable queue needs a store that claims jobs atomically. Re-run 2026-12-14 after moving the task methods into `mcp_tasks.py`, two workers on 7777 and 7778 with the client on 7778: neither worker logged the no-durable-queue warning; approve completed with "Published successfully." and its job shows `completed`, attempt 2, with the answer on the ticket (the continuation went through the queue); cancel ended `cancelled`. No errors in either log.
 
 ---

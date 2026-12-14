@@ -808,18 +808,69 @@ async def test_a_pause_the_task_cannot_ask_about_keeps_it_working_until_continue
                 await asyncio.sleep(0.05)
 
         await asyncio.wait_for(paused(), 5)
-        # Not finished, so never a stale terminal result: it names the run for continue_run
+        # Not finished, so never a stale terminal result: it says how to continue the run
         status = await task.status()
         assert status.status == "working"
-        assert handle.run_id in status.status_message
+        message = status.status_message
+        for needed in ("continue_run", "agent_id writer", f"run_id {handle.run_id}", f"session_id {handle.session_id}"):
+            assert needed in message
+        assert "requirements" in message and "its result" in message
 
-        # Someone continues the run elsewhere; the task then completes with the run's real result
+        # Continued over MCP exactly as the message says; the task then completes with the run's real result
         run = await agent.aget_run_output(run_id=handle.run_id, session_id=handle.session_id)
         [requirement] = run.active_requirements
         requirement.set_external_execution_result("invoice sent")
-        await agent.acontinue_run(run_id=handle.run_id, session_id=handle.session_id, requirements=run.requirements)
+        await client.call_tool(
+            "continue_run",
+            {
+                "agent_id": "writer",
+                "run_id": handle.run_id,
+                "session_id": handle.session_id,
+                "requirements": [requirement.to_dict()],
+            },
+        )
         await _wait_for(task, "completed")
         assert "done: invoice sent" in _text(await task.result())
+
+
+async def test_a_queued_pause_the_task_cannot_ask_about_points_to_the_rest_route(db):
+    from fastmcp.exceptions import ToolError
+
+    agent = Agent(id="writer", model=InvoiceModel(), tools=[send_invoice], db=db, telemetry=False)
+    worker = AgentOS(agents=[agent], mcp=MCPConfig(default_tools=True, enable_tasks=True), telemetry=False)
+    store = InMemoryQueueStore()
+    queue = QueueWorker(store, lambda *a, **k: worker.agents[0], QueueConfig(durable=True), worker_id="w")
+    queue._running = True
+    set_active_queue_worker(queue)
+    try:
+        async with Client(build_mcp_server(worker), mode="auto") as client:
+            task = await call_tool_task(client, "run_agent", {"agent_id": "writer", "message": "invoice acme"})
+            await queue._claim_burst()
+            await asyncio.gather(*queue._in_flight.values())
+            handle = TaskHandle.decode(task.task_id)
+            assert store._jobs[handle.run_id]["status"] == "paused"
+
+            status = await task.status()
+            assert status.status == "working"
+            # The queue owns the continuation: the message names the REST route that requeues it
+            message = status.status_message
+            assert f"POST /agents/writer/runs/{handle.run_id}/continue" in message and "background=true" in message
+            assert "continue_run" not in message
+
+            # As the message says, continue_run cannot continue a queued run
+            run = await agent.aget_run_output(run_id=handle.run_id, session_id=handle.session_id)
+            [requirement] = run.active_requirements
+            requirement.set_external_execution_result("invoice sent")
+            arguments = {
+                "agent_id": "writer",
+                "run_id": handle.run_id,
+                "session_id": handle.session_id,
+                "requirements": [requirement.to_dict()],
+            }
+            with pytest.raises(ToolError, match="durable queue"):
+                await client.call_tool("continue_run", arguments)
+    finally:
+        set_active_queue_worker(None)
 
 
 async def test_an_answer_that_fails_before_its_claim_is_reported(db, monkeypatch):

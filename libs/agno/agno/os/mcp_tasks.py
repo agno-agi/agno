@@ -381,11 +381,23 @@ def _stopped_continuation_message(component: Any, handle: "TaskHandle", row: Opt
     )
 
 
-def _handed_off_message(handle: "TaskHandle") -> str:
-    return (
+def _handed_off_message(handle: "TaskHandle", on_queue: bool) -> str:
+    """How to continue a pause the task cannot ask about: everything the continue call needs."""
+    pause = (
         "The run is paused for something this task cannot ask about, such as an admin approval or an "
-        f"external tool result. It goes on once continued: continue_run with run_id {handle.run_id} and "
-        f"session_id {handle.session_id}."
+        "external tool result. Resolve it, then continue the run, and this task completes with its result. "
+    )
+    rest = (
+        f"POST /agents/{handle.component_id}/runs/{handle.run_id}/continue with session_id {handle.session_id}, "
+        "background=true and tools holding the resolved tool calls (an approved admin approval needs no tools)"
+    )
+    if on_queue:
+        # The queue owns a queued run's continuation: continue_run refuses it, the REST route requeues it
+        return pause + f"It runs on the durable queue, so continue it over REST: {rest}."
+    return pause + (
+        f"Call continue_run with agent_id {handle.component_id}, run_id {handle.run_id}, session_id "
+        f"{handle.session_id} and requirements holding the resolved requirements (for an external tool, its "
+        f"result), or over REST: {rest}."
     )
 
 
@@ -497,14 +509,16 @@ def make_task_methods(
             )
         if status == RunStatus.paused:
             # An accepted answer is already queued, though the run has not left its pause yet
-            if await _ticket_status(handle.run_id) in ("queued", "running"):
+            ticket = await _ticket_status(handle.run_id)
+            if ticket in ("queued", "running"):
                 return GetTaskResult(status="working", **fields)
             asked = _task_questions(deps, os, component, run)
             if asked is not None:
                 return GetTaskResult(status="input_required", input_requests=_input_requests(asked), **fields)
             # Not this client's to answer (an admin approval, say): the run, and so the task, goes on
             # once it is continued, so the task is not finished and never reports a stale result
-            return GetTaskResult(status="working", status_message=_handed_off_message(handle), **fields)
+            handoff = _handed_off_message(handle, on_queue=ticket is not None)
+            return GetTaskResult(status="working", status_message=handoff, **fields)
         result = _call_tool_result(build_run_tool_result(run, result_mode))
         return GetTaskResult(status="completed", result=result, **fields)
 
