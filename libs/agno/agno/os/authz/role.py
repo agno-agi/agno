@@ -78,7 +78,6 @@ PLATFORM: List[str] = [
     "findings:read",
     "findings:write",
     "sources:read",
-    "findings:acknowledge",
     "sources:write",
     "sources:delete",
     "routines:read",

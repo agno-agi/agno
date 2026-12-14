@@ -18,6 +18,11 @@ def scans_sources(metadata: Dict[str, Any]) -> bool:
     return metadata.get("template") == "intake" or (isinstance(skills, list) and "scan-sources" in skills)
 
 
+def _reports_findings(metadata: Dict[str, Any]) -> bool:
+    skills = metadata.get("skills")
+    return isinstance(skills, list) and "report-finding" in skills
+
+
 def legacy_read_skip(tool):
     """An in-flight scan may contain a read recorded before skips were structured."""
     if (
@@ -182,9 +187,10 @@ def _ignored_instructions(message):
 
 
 def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Compute Intake coverage and Task counts from tool results."""
+    """Collect Findings for reporting Routines and compute coverage and Task counts only for scans."""
     metadata = output.get("metadata") or {}
-    if not scans_sources(metadata):
+    scanning = scans_sources(metadata)
+    if not scanning and not _reports_findings(metadata):
         return None
 
     sources: Dict[str, dict] = {}
@@ -209,7 +215,12 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             if report.get("id") or report.get("limit_reached"):
                 findings.append(report)
             continue
-        if name not in {"list_goal_sources", "read_goal_source", "intake_goal_source", "propose_company_project"}:
+        if not scanning or name not in {
+            "list_goal_sources",
+            "read_goal_source",
+            "intake_goal_source",
+            "propose_company_project",
+        }:
             continue
         args = tool.get("tool_args") or {}
         if tool.get("tool_call_error"):
@@ -302,6 +313,9 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                     "created": created,
                 },
             )
+
+    if not scanning:
+        return {"findings": findings} if findings else None
 
     # An unknown index has no document to identify its Source. A full catalog and
     # the same successful index selection on every readable Source cover every possibility.

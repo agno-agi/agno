@@ -1,8 +1,8 @@
-### 24_slack_findings.py — December 14, 2026
+### 25_slack_findings.py — December 14, 2026
 
 **Status:** PASS
 
-**Description:** Ran `cookbook/05_agent_os/30_company/24_slack_findings.py` with mocked HTTP responses using the Finding evidence serializer from `48b057f714`.
+**Description:** Ran `cookbook/05_agent_os/30_company/25_slack_findings.py` with mocked HTTP responses. Rechecked both input modes against the merged Goal, Source and Routine request models and Finding evidence serializer.
 
 **Result:** Reproduced two `None` lines for Markdown evidence before the fix. The example now prints both Source IDs when the API hides local file links and both original permalinks for Slack evidence.
 
@@ -18,7 +18,7 @@
 
 ---
 
-### 24_slack_findings.py — local AgentOS with Slack delivery
+### 25_slack_findings.py — local AgentOS with Slack delivery
 
 **Status:** PASS with two Markdown Sources and a live Slack destination. The initial same-channel Source setup returned HTTP 422 as designed.
 
@@ -28,13 +28,25 @@
 
 ---
 
-### 24_slack_findings.py
+### 25_slack_findings.py
 
 **Status:** PASS (request contract)
 
 **Description:** Ran the two-channel example with an HTTP mock. Checked the Goal, Source and Routine requests against the AgentOS request models.
 
 **Result:** Both channels validated and the Routine used on-demand execution with auto-accept disabled. Rechecked after adding file input and verified the refusal message and Goal reuse with mocked responses. The example printed the Goal history URL, repeat trigger and evidence. This check used no Slack workspace.
+
+---
+
+# Agent Findings — December 14, 2026
+
+### 24_agent_findings.py
+
+**Status:** PASS
+
+**Description:** Ran `check_pilot` in `cookbook/05_agent_os/30_company/24_agent_findings.py` with a scripted model and temporary SQLite. No OpenAI request was made.
+
+**Result:** The agent read the Markdown Source and reported a Finding with its own agent and run IDs. Both Routine fields were empty. A second run acknowledged all Findings on the Goal as Sam, keeping the original Finding in history.
 
 ---
 

@@ -2022,7 +2022,7 @@ class BaseDb(ABC):
         raise NotImplementedError("Company goals not supported by the configured database")
 
     def create_finding(self, data: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], bool]:
-        """Return the saved Finding and whether it is new, or (None, False) at the Routine limit."""
+        """Return the saved Finding and whether it is new, or (None, False) at the run limit."""
         raise NotImplementedError("Company Findings are not supported by the configured database")
 
     def get_findings(
@@ -2043,6 +2043,12 @@ class BaseDb(ABC):
 
     def acknowledge_finding(self, finding_id: str, user_id: Optional[str]) -> Optional[Dict[str, Any]]:
         """Record the first acknowledgement and return the current Finding."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    def acknowledge_goal_findings(
+        self, goal_id: str, user_id: Optional[str], *, finding_id: Optional[str] = None
+    ) -> int:
+        """Acknowledge one or all Findings on a Goal and return the number newly acknowledged."""
         raise NotImplementedError("Company Findings are not supported by the configured database")
 
     def record_finding_delivery(self, finding_id: str, delivery: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -4323,7 +4329,7 @@ class AsyncBaseDb(ABC):
         raise NotImplementedError("Company goals not supported by the configured database")
 
     async def create_finding(self, data: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], bool]:
-        """Return the saved Finding and whether it is new, or (None, False) at the Routine limit."""
+        """Return the saved Finding and whether it is new, or (None, False) at the run limit."""
         raise NotImplementedError("Company Findings are not supported by the configured database")
 
     async def get_findings(
@@ -4344,6 +4350,12 @@ class AsyncBaseDb(ABC):
 
     async def acknowledge_finding(self, finding_id: str, user_id: Optional[str]) -> Optional[Dict[str, Any]]:
         """Record the first acknowledgement and return the current Finding."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    async def acknowledge_goal_findings(
+        self, goal_id: str, user_id: Optional[str], *, finding_id: Optional[str] = None
+    ) -> int:
+        """Acknowledge one or all Findings on a Goal and return the number newly acknowledged."""
         raise NotImplementedError("Company Findings are not supported by the configured database")
 
     async def record_finding_delivery(self, finding_id: str, delivery: Dict[str, Any]) -> Optional[Dict[str, Any]]:

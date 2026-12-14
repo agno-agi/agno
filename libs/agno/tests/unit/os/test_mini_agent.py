@@ -148,6 +148,7 @@ def test_runner_holds_company_tools_and_routine_skills_only(tmp_path):
     assert {"refresh_company_goal", "summarize_company_goal", "intake_goal_source"} <= set(
         runner.tools.routine[0].functions
     )
+    assert {"report_finding", "list_goal_findings"}.isdisjoint(runner.tools.routine[0].functions)
     assert sorted(skill.name for skill in runner.skills.get_all_skills()) == [
         "intake",
         "propose-task",
@@ -164,7 +165,8 @@ def test_runner_holds_company_tools_and_routine_skills_only(tmp_path):
 @pytest.mark.parametrize("skill", ["intake", "propose-task", "refresh", "report-finding", "scan-sources", "summary"])
 def test_every_tool_a_packaged_skill_names_is_on_the_runner(tmp_path, skill):
     os = build(tmp_path)
-    functions = set(os._mini_agent.tools.routine[0].functions)
+    tools = os._mini_agent.tools
+    functions = set((tools.findings if skill == "report-finding" else tools.routine)[0].functions)
     text = load_routine_skills().get_skill(skill).instructions
     named = set(re.findall(r"\b[a-z]+(?:_[a-z]+)*_(?:company|goal)_[a-z_]+\b", text))
     assert named, text

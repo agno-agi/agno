@@ -16,11 +16,11 @@ Post these as two top-level messages in the last hour, in one or two test channe
 
 Run this file with the Source channel names as arguments, e.g.
 
-    python 24_slack_findings.py '#dev-sales' '#dev-engineering'
+    python 25_slack_findings.py '#dev-sales' '#dev-engineering'
 
 Or save each update in its own file and use paths visible to the AgentOS server.
 
-    python 24_slack_findings.py /app/tmp/sales.md /app/tmp/engineering.md
+    python 25_slack_findings.py /app/tmp/sales.md /app/tmp/engineering.md
 
 Each run creates one Goal and an on-demand Routine on localhost. The next
 proactive check can post the discovery. Tag the bot in a reply to that post

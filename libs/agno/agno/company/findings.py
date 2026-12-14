@@ -1,19 +1,55 @@
-"""Build a Finding from documents the reporting Routine actually read."""
+"""Build a Finding from documents read during the reporting run."""
 
 import time
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field, field_serializer, field_validator
 
+from agno.company.attention import _web_link
+from agno.company.execution import _ExecutorAuthorization
 from agno.company.intake import _current_reads
-from agno.company.routines import _RoutineAuthorization
+from agno.company.routines import _require_routine_goal, _RoutineAuthorization
+
+_INCOMPLETE_EVIDENCE = "Cite only complete documents read with read_goal_source in this run"
+_REPORTING_PERMISSIONS = (("findings", "read"), ("findings", "write"), ("sources", "read"))
+
+
+def _can_acknowledge(authority: Any) -> bool:
+    if isinstance(authority, _RoutineAuthorization):
+        return bool(authority.goal_id)
+    return not isinstance(authority, _ExecutorAuthorization)
+
+
+def _check_acknowledgement(authority, goal_id, finding_id, all_findings):
+    if not _can_acknowledge(authority):
+        raise PermissionError("Task runs cannot acknowledge Findings")
+    _require_routine_goal(goal_id, authority)
+    if not goal_id or bool(finding_id) == (all_findings is True):
+        raise ValueError("Specify a Goal and either a finding_id or all_findings=true")
+
+
+def _require_reporting(authority: Any) -> None:
+    if authority is not None:
+        for resource, action in _REPORTING_PERMISSIONS:
+            authority.require(resource, action)
+
+
+async def _arequire_reporting(authority: Any) -> None:
+    if authority is not None:
+        for resource, action in _REPORTING_PERMISSIONS:
+            await authority.arequire(resource, action)
 
 
 class FindingEvidence(BaseModel):
     source_id: str
     link: str
     content_hash: str
+
+    # Keep the original link in storage for matching evidence on later reads.
+    @field_serializer("link", when_used="json")
+    def _public_link(self, link: str) -> Optional[str]:
+        return _web_link(link)
 
 
 class FindingDelivery(BaseModel):
@@ -23,12 +59,12 @@ class FindingDelivery(BaseModel):
 
 
 class Finding(BaseModel):
-    model_config = ConfigDict(str_strip_whitespace=True)
-
     id: str
     goal_id: str
-    routine_id: str
-    schedule_run_id: str
+    routine_id: Optional[str] = None
+    schedule_run_id: Optional[str] = None
+    agent_id: Optional[str] = None
+    team_id: Optional[str] = None
     run_id: str
     key: str = Field(min_length=1, max_length=160)
     title: str = Field(min_length=1, max_length=255)
@@ -41,6 +77,11 @@ class Finding(BaseModel):
     delivery: Optional[FindingDelivery] = None
     acknowledged_at: Optional[int] = None
     acknowledged_by: Optional[str] = None
+
+    @field_validator("key", "title", "finding", "why_it_matters", "uncertainty", "recommendation", mode="before")
+    @classmethod
+    def _trim_text(cls, value: Any) -> Any:
+        return value.strip() if isinstance(value, str) else value
 
 
 def _evidence(context: Any, links: List[str]) -> List[FindingEvidence]:
@@ -64,18 +105,28 @@ def _evidence(context: Any, links: List[str]) -> List[FindingEvidence]:
         progress[link] = (reference, end, end == doc["content_length"])
 
     if not selected or any(link not in progress or not progress[link][2] for link in selected):
-        raise ValueError("Cite only complete documents read with read_goal_source in this run")
+        raise ValueError(_INCOMPLETE_EVIDENCE)
     return [progress[link][0] for link in selected]
 
 
-def _build_finding(context, authority, evidence_links, **fields):
-    if not isinstance(authority, _RoutineAuthorization) or not authority.finding_run_id:
-        raise PermissionError("Only a Routine configured with report-finding can report Findings")
+def _build_finding(context, authority, evidence_links, *, goal_id=None, agent=None, team=None, **fields):
+    routine = authority if isinstance(authority, _RoutineAuthorization) else None
+    if routine is not None:
+        if not routine.finding_run_id or not routine.routine_id or not routine.goal_id:
+            raise PermissionError("This Routine requires the report-finding skill to report Findings")
+        goal_id = goal_id or routine.goal_id
+    if not goal_id:
+        raise ValueError("Pass goal_id to report a Finding outside a Routine")
+    _require_routine_goal(goal_id, authority)
+    if not getattr(context, "run_id", None):
+        raise ValueError("Reporting a Finding requires a run context")
     return Finding(
         id=str(uuid4()),
-        goal_id=authority.goal_id,
-        routine_id=authority.routine_id,
-        schedule_run_id=authority.finding_run_id,
+        goal_id=goal_id,
+        routine_id=routine.routine_id if routine else None,
+        schedule_run_id=routine.finding_run_id if routine else None,
+        agent_id=getattr(agent, "id", None),
+        team_id=getattr(team, "id", None),
         run_id=context.run_id,
         created_at=int(time.time()),
         evidence=_evidence(context, evidence_links),

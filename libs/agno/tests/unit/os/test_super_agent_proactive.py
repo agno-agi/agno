@@ -2651,19 +2651,21 @@ def test_a_models_own_searches_servers_and_stores_are_left_out_of_the_check(sett
     assert all(getattr(model, name) == value for name, value in settings.items())
 
 
-def pilot_finding(system):
+def pilot_finding(system, reporter="routine"):
     from tests.unit.os.routers.test_company_findings import PILOT
 
     links = PILOT["evidence_links"]
     for name in ("sales", "engineering"):
         system.db.create_source(dict(id=name, goal_id=GOAL, reference="#" + name, type="slack", created_at=1))
+    origin = (
+        {"routine_id": "watch", "schedule_run_id": "tick"} if reporter == "routine" else {f"{reporter}_id": "watch"}
+    )
     row, _ = system.db.create_finding(
         dict(
             id="pilot",
             goal_id=GOAL,
-            routine_id="watch",
+            **origin,
             run_id="run",
-            schedule_run_id="tick",
             created_at=1,
             evidence=[
                 dict(source_id=name, link=link, content_hash="abc")
@@ -2675,10 +2677,11 @@ def pilot_finding(system):
     return row
 
 
-def test_finding_post_preserves_evidence_without_asking_for_approval(system, tmp_path):
+@pytest.mark.parametrize("reporter", ["routine", "agent", "team"])
+def test_finding_post_preserves_evidence_without_asking_for_approval(system, tmp_path, reporter):
     from fastapi.testclient import TestClient
 
-    row = pilot_finding(system)
+    row = pilot_finding(system, reporter)
     client = TestClient(system.app)
     counts = "/company/attention/counts?kind=finding"
     assert client.get(counts).json()["total_count"] == 1
@@ -2695,8 +2698,10 @@ def test_finding_post_preserves_evidence_without_asking_for_approval(system, tmp
     saved = client.get("/company/findings/pilot").json()
     assert saved["delivery"]["message_ts"] == ts and saved["delivery"]["channel_id"] == CHANNEL_ID
     assert saved["acknowledged_at"] is None
+    assert saved[f"{reporter}_id"] == "watch"
     reply = system.thread(ts)
     assert reply["item"] == "Finding" and reply["goal id"] == GOAL and reply["item id"] == "pilot"
+    assert "acknowledge_goal_findings" in reply["to act"] and "finding_id" in reply["to act"]
     assert "requested action" not in reply and reply["original post"] == post["text"]
     assert system.thread(ts, "another-channel") is None
     assert not system.db.get_tasks()[0]
@@ -2738,14 +2743,14 @@ def test_finding_title_stays_out_of_schedule_history(tmp_path):
         system.close()
 
 
-@pytest.mark.parametrize("change", ["acknowledge", "archive"])
+@pytest.mark.parametrize("change", ["acknowledge", "acknowledge_all", "archive"])
 def test_finding_settled_while_choosing_stays_quiet(system, change):
     pilot_finding(system)
-    system.model.meanwhile = (
-        (lambda: system.db.acknowledge_finding("pilot", "Sam"))
-        if change == "acknowledge"
-        else (lambda: system.db.delete_goal(GOAL))
-    )
+    system.model.meanwhile = {
+        "acknowledge": lambda: system.db.acknowledge_finding("pilot", "Sam"),
+        "acknowledge_all": lambda: system.db.acknowledge_goal_findings(GOAL, "Sam"),
+        "archive": lambda: system.db.delete_goal(GOAL),
+    }[change]
     assert system.check(item=1, message="pilot")["output"]["dropped"] == 1
     assert not system.slack.posts
 

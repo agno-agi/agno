@@ -10525,6 +10525,18 @@ class PostgresDb(BaseDb):
         with self.Session() as sess, sess.begin():
             return acknowledge_finding(sess, goals, table, finding_id, user_id)
 
+    def acknowledge_goal_findings(
+        self, goal_id: str, user_id: Optional[str], *, finding_id: Optional[str] = None
+    ) -> int:
+        from agno.db.sql.findings import acknowledge_goal_findings
+
+        table = self._get_table("findings")
+        goals = self._get_table("goals")
+        if table is None or goals is None:
+            return 0
+        with self.Session() as sess, sess.begin():
+            return acknowledge_goal_findings(sess, goals, table, goal_id, user_id, finding_id)
+
     def record_finding_delivery(self, finding_id: str, delivery: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         from agno.db.sql.findings import record_finding_delivery
 

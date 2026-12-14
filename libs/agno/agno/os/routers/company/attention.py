@@ -6,8 +6,9 @@ from typing import Any, Dict, List, Literal, Optional, Tuple, get_args
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ValidationError, field_validator
 
-from agno.company.attention import DecisionKind, decision_kind
+from agno.company.attention import DecisionKind, _web_link, decision_kind
 from agno.company.execution import _call, _executor, _ExecutorAuthorization
+from agno.company.findings import _can_acknowledge
 from agno.db.schemas.service_accounts import SERVICE_ACCOUNT_PRINCIPAL_PREFIX
 from agno.db.schemas.tasks import task_run_id, task_waiting_since
 from agno.os.auth import INTERNAL_SCHEDULER_USER_ID, get_authentication_dependency
@@ -26,7 +27,7 @@ class AttentionAction(BaseModel):
     attempt: Optional[int] = None
 
 
-CreatorType = Literal["user", "routine", "schedule", "service_account", "unknown"]
+CreatorType = Literal["user", "routine", "agent", "team", "schedule", "service_account", "unknown"]
 
 
 class AttentionCreator(BaseModel):
@@ -37,6 +38,11 @@ class AttentionCreator(BaseModel):
 def _created_by(row: Dict[str, Any]) -> AttentionCreator:
     if row.get("origin") == "routine" or row.get("routine_id"):
         return AttentionCreator(type="routine", id=row.get("routine_id"))
+    if "finding" in row:
+        if row.get("agent_id"):
+            return AttentionCreator(type="agent", id=row["agent_id"])
+        if row.get("team_id"):
+            return AttentionCreator(type="team", id=row["team_id"])
     history = row.get("transitions") or []
     if history and (creator := history[0].get("created_by")):
         return AttentionCreator(**creator)
@@ -51,17 +57,14 @@ def _created_by(row: Dict[str, Any]) -> AttentionCreator:
 
 
 class AttentionSource(BaseModel):
-    """A Source a Routine cited in a Task or Finding."""
+    """A Source cited in a Task or Finding."""
 
     source_id: str
     type: Optional[str] = None
     reference: Optional[str] = None
     link: Optional[str] = None
 
-    @field_validator("link", mode="before")
-    @classmethod
-    def _web_link(cls, link: Any) -> Optional[str]:
-        return link if isinstance(link, str) and link.startswith(("http://", "https://")) else None
+    _filter_link = field_validator("link", mode="before")(_web_link)
 
 
 class AttentionItem(BaseModel):
@@ -224,34 +227,36 @@ def get_attention_router(agent_os: Any) -> APIRouter:
         data = []
         authority = request_authorization(request)
         can_write = not isinstance(authority, _ExecutorAuthorization) and await _allowed(authority, "tasks", "write")
-        can_acknowledge = not isinstance(authority, _ExecutorAuthorization) and await _allowed(
-            authority, "findings", "acknowledge"
-        )
+        can_acknowledge = _can_acknowledge(authority) and await _allowed(authority, "findings", "write")
         can_read_sources = await _allowed(authority, "sources", "read")
-        # Each Source is read once for the page, however many Tasks were proposed from it.
+        # Tasks and Findings can cite the same Source many times on one page.
         known: Dict[str, Dict[str, Any]] = {}
 
         async def sources(row: Dict[str, Any]) -> List[AttentionSource]:
-            # Only a Routine saves evidence the OS wrote. A person can write evidence on their own Task by hand.
             if "finding" in row:
-                return [AttentionSource.model_validate(item) for item in row["evidence"]]
-            if not can_read_sources or row.get("origin") != "routine":
-                return []
-            task = await _call(agent_os._company_db, "get_task", row["id"]) or {}
+                # Findings readers can see the citations independently of Source access.
+                evidence = row["evidence"]
+            else:
+                # A person can write evidence on their own Task by hand.
+                if not can_read_sources or row.get("origin") != "routine":
+                    return []
+                task = await _call(agent_os._company_db, "get_task", row["id"]) or {}
+                evidence = task.get("evidence") or []
             found_sources = []
-            for record in task.get("evidence") or []:
+            for record in evidence:
                 try:
                     source = AttentionSource.model_validate(record)
                 except ValidationError:
                     continue
+                found_sources.append(source)
+                if not can_read_sources:
+                    continue
                 if source.source_id not in known:
-                    # An archived Source keeps its name on the work it proposed.
                     known[source.source_id] = (
                         await _call(agent_os._company_db, "get_source", source.source_id, include_deleted=True) or {}
                     )
                 saved = known[source.source_id]
                 source.type, source.reference = saved.get("type"), saved.get("reference")
-                found_sources.append(source)
             return found_sources
 
         for kind, row, attempt, since, creator, recipient in found[(page - 1) * limit : page * limit]:

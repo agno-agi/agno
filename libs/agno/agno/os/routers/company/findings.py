@@ -4,8 +4,8 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from agno.company.execution import _call, _ExecutorAuthorization
-from agno.company.findings import Finding
+from agno.company.execution import _call
+from agno.company.findings import Finding, _can_acknowledge
 from agno.company.routines import _require_routine_goal
 from agno.os.auth import get_authentication_dependency
 from agno.os.authz.run_context import request_authorization
@@ -57,8 +57,20 @@ def get_findings_router(agent_os: Any) -> APIRouter:
 
     @router.post("/findings/{finding_id}/acknowledge", response_model=Finding)
     async def acknowledge_finding(request: Request, finding_id: str):
-        if isinstance(request_authorization(request), _ExecutorAuthorization):
-            raise HTTPException(403, "Company executors cannot acknowledge Findings")
+        if not _can_acknowledge(request_authorization(request)):
+            raise HTTPException(403, "Task runs cannot acknowledge Findings")
+        row = await call("get_finding", finding_id)
+        check_goal(request, row["goal_id"])
         return await call("acknowledge_finding", finding_id, resolve_run_user_id(request))
+
+    @router.post("/goals/{goal_id}/findings/acknowledge")
+    async def acknowledge_goal_findings(request: Request, goal_id: str):
+        """Acknowledge all outstanding Findings on this Goal, including delivered ones."""
+        if not _can_acknowledge(request_authorization(request)):
+            raise HTTPException(403, "Task runs cannot acknowledge Findings")
+        check_goal(request, goal_id)
+        await call("get_goal", goal_id)
+        count = await call("acknowledge_goal_findings", goal_id, resolve_run_user_id(request))
+        return {"acknowledged": count}
 
     return router
