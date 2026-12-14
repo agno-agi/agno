@@ -46,7 +46,8 @@ whoever created the Goal. User isolation does not restrict Company records.
 It starts as `null` and resets when the reader changes. A successful index
 scan or document read updates it, including reads outside Routines. Listing
 Sources, echoing a website URL without fetching it and failed reads leave it
-unchanged. Reads preserve the Source's edit time in `updated_at`.
+unchanged. Reads preserve the Source's edit time in `updated_at`. If AgentOS
+cannot save the timestamp, it logs a warning and still returns the read result.
 
 In `GET /company/routines/{id}/runs`, a run that reported Findings includes
 `output.findings`. Each reported Finding has an `id`, `key` and `created` flag.

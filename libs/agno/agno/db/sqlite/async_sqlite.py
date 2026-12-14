@@ -7072,11 +7072,9 @@ class AsyncSqliteDb(AsyncBaseDb):
         if user_id is not None:
             stmt = stmt.where(table.c.user_id == user_id)
         async with self.async_session_factory() as sess, sess.begin():
-            # Reserve the write lock before deciding which reader settings and read time to keep.
-            await sess.execute(text("BEGIN IMMEDIATE"))
-            condition = stmt.whereclause
-            assert condition is not None
-            existing = (await sess.execute(select(table).where(condition))).mappings().first()
+            # Lock and read the row together, even when the driver already started a transaction.
+            lock = stmt.values(updated_at=table.c.updated_at).returning(table)
+            existing = (await sess.execute(lock)).mappings().first()
             if existing is None:
                 return None
             fields = source_update_fields(existing, fields)

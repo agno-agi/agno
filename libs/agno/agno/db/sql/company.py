@@ -636,12 +636,30 @@ def create_company_source(
     return source_record(sess.execute(table.insert().values(**source_data).returning(table)).one()._mapping)
 
 
+def _lock_goal_for_source_read(sess, goals, goal_id):
+    """Keep the usual lock order, but don't make a reader wait seconds to save activity."""
+    connection = sess.connection()
+    if connection.dialect.name == "postgresql":
+        connection.exec_driver_sql("SET LOCAL lock_timeout = '100ms'")
+        return lock_goal(sess, goals, goal_id)
+
+    # SQLite's busy timeout belongs to the pooled connection. Restore it even on a lock error.
+    timeout = connection.exec_driver_sql("PRAGMA busy_timeout").scalar_one()
+    if timeout <= 100:
+        return lock_goal(sess, goals, goal_id)
+    connection.exec_driver_sql("PRAGMA busy_timeout = 100")
+    try:
+        lock_goal(sess, goals, goal_id)
+    finally:
+        connection.exec_driver_sql(f"PRAGMA busy_timeout = {int(timeout)}")
+
+
 def record_source_read(sess, goals, table, source, read_at):
     """Record a successful read only if the same reader is still active."""
     if read_at <= (source.get("last_read_at") or 0):
         return
     try:
-        lock_goal(sess, goals, source["goal_id"])
+        _lock_goal_for_source_read(sess, goals, source["goal_id"])
     except GoalUnavailable:
         return
     active = (table.c.id == source["id"], table.c.deleted_at.is_(None))

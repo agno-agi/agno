@@ -2,13 +2,14 @@
 
 import asyncio
 import inspect
+import sys
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import text
+from sqlalchemy import create_engine, text
 
 from agno.agent import Agent
 from agno.company import Goal, Source
@@ -164,6 +165,9 @@ async def test_source_last_read_tracks_the_current_reader(heartbeat, tmp_path):
     await call("browse_source", key, "scan", path=path.name, max_chars=3)
     (read,), _ = await call("list_sources", goal_id=goal["id"])
     assert read["last_read_at"] >= indexed["last_read_at"]
+    # A delayed write from the original snapshot must not move the stored timestamp backwards.
+    await _call(db, "record_source_read", source, read["last_read_at"] - 1)
+    assert (await call("get_source", key)) == read
     assert (await call("edit_source", key, reference=str(path))) == read
 
     replacement = tmp_path / "next.md"
@@ -197,16 +201,57 @@ async def test_source_reads_without_activity_tracking(heartbeat, tmp_path, monke
 
 
 @pytest.mark.asyncio
+async def test_source_reads_survive_a_locked_goal(heartbeat, tmp_path, monkeypatch):
+    from agno.company.execution import _call
+
+    db, _, call = heartbeat
+    path = tmp_path / "release.md"
+    path.write_text("New release")
+    goal = await call("create", name="Docs")
+    source = await call("create_source", goal_id=goal["id"], type="markdown", reference=str(path))
+    warning = Mock()
+    monkeypatch.setattr("agno.company.manager.log_warning", warning)
+    goals = await _call(db, "_get_table", "goals")
+    driver = "sqlite" if isinstance(db, (SqliteDb, AsyncSqliteDb)) else "postgresql+psycopg"
+    other = create_engine(db.db_engine.url.set(drivername=driver))
+    try:
+        with other.begin() as conn:
+            conn.execute(goals.update().where(goals.c.id == goal["id"]).values(updated_at=goals.c.updated_at))
+            index = await asyncio.wait_for(call("browse_source", source["id"], "scan"), timeout=3)
+            assert index["data"][0]["path"] == path.name
+            docs = await asyncio.wait_for(call("read_source", source["id"], "scan"), timeout=3)
+            assert docs[0]["content_hash"]
+    finally:
+        other.dispose()
+    assert warning.call_count == 2
+    assert (await call("get_source", source["id"]))["last_read_at"] is None
+    await call("read_source", source["id"], "retry")
+    assert (await call("get_source", source["id"]))["last_read_at"] is not None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("adapter", [SqliteDb, AsyncSqliteDb])
 @pytest.mark.parametrize("writer", ["first_read", "edit"])
-async def test_sqlite_source_update_serializes_reader_changes(adapter, writer, tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "driver_transaction",
+    [False, pytest.param(True, marks=pytest.mark.skipif(sys.version_info < (3, 12), reason="sqlite3 autocommit"))],
+)
+async def test_sqlite_source_update_serializes_reader_changes(
+    adapter, writer, driver_transaction, tmp_path, monkeypatch
+):
     from sqlalchemy.exc import OperationalError
+    from sqlalchemy.ext.asyncio import create_async_engine
 
     from agno.company.execution import _call
     from agno.db.schemas import sources
 
     path = tmp_path / "sources.db"
-    db = adapter(db_file=str(path))
+    if driver_transaction:
+        url = f"sqlite:///{path}" if adapter is SqliteDb else f"sqlite+aiosqlite:///{path}"
+        engine = create_engine if adapter is SqliteDb else create_async_engine
+        db = adapter(db_engine=engine(url, connect_args={"autocommit": False}))
+    else:
+        db = adapter(db_file=str(path))
     # Fail immediately if the other connection holds the write lock.
     other = SqliteDb(db_url=f"sqlite:///{path}?timeout=0")
     try:
