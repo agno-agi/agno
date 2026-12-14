@@ -46,12 +46,12 @@ def test_team_delegation():
 def test_respond_directly():
     """Test basic functionality of a coordinator team."""
 
-    english_agent = Agent(name="English Agent", model=OpenAIChat("gpt-5-mini"), role="Answer in English")
-    spanish_agent = Agent(name="Spanish Agent", model=OpenAIChat("gpt-5-mini"), role="Answer in Spanish")
+    english_agent = Agent(name="English Agent", model=OpenAIChat("gpt-5.6-luna"), role="Answer in English")
+    spanish_agent = Agent(name="Spanish Agent", model=OpenAIChat("gpt-5.6-luna"), role="Answer in Spanish")
 
     team = Team(
         name="Translation Team",
-        model=OpenAIChat("gpt-5-mini"),
+        model=OpenAIChat("gpt-5.6-luna"),
         determine_input_for_members=False,
         respond_directly=True,
         members=[english_agent, spanish_agent],
