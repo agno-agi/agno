@@ -518,18 +518,6 @@ def test_setting_a_reranker_on_the_vector_db_warns_that_it_is_deprecated(monkeyp
     assert any("deprecated" in message for message in messages)
 
 
-@pytest.mark.asyncio
-async def test_arerank_forwards_a_keyword_only_limit():
-    class KeywordOnlyReranker(Reranker):
-        def rerank(self, query, documents, *, limit=None):
-            return list(reversed(documents))[:limit]
-
-    docs = [Document(id=str(i), content=f"d{i}") for i in range(4)]
-    out = await KeywordOnlyReranker().arerank("q", docs, limit=2)
-    assert [d.content for d in out] == ["d3", "d2"]
-
-
-
 def test_clearing_the_vector_db_reranker_does_not_warn(monkeypatch):
     import agno.vectordb.base as vectordb_base
 
@@ -583,5 +571,16 @@ async def test_arerank_forwards_a_keyword_only_limit():
 
     docs = [Document(id=str(i), content=f"d{i}") for i in range(4)]
     out = await KeywordOnlyReranker().arerank("q", docs, limit=2)
+    assert [d.content for d in out] == ["d3", "d2"]
+
+
+@pytest.mark.asyncio
+async def test_arerank_forwards_a_positional_only_limit():
+    class PositionalOnlyReranker(Reranker):
+        def rerank(self, query, documents, limit=None, /):
+            return list(reversed(documents))[:limit]
+
+    docs = [Document(id=str(i), content=f"d{i}") for i in range(4)]
+    out = await PositionalOnlyReranker().arerank("q", docs, limit=2)
     assert [d.content for d in out] == ["d3", "d2"]
 
