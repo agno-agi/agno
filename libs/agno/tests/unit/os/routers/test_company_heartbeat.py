@@ -69,7 +69,7 @@ def test_config_lists_routine_skills_for_selection(system):
     assert response.status_code == 200, response.text
     skills = response.json()["company"]["routine_skills"]
     # Templates are skills too, but a Routine cannot select them.
-    assert [skill["name"] for skill in skills] == ["scan-sources", "propose-task"]
+    assert [skill["name"] for skill in skills] == ["scan-sources", "report-finding", "propose-task"]
     library = load_routine_skills()
     for skill in skills:
         assert skill == {"name": skill["name"], "description": library.get_skill(skill["name"]).description}

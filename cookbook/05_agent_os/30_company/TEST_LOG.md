@@ -1,3 +1,27 @@
+# Agent Findings — December 14, 2026
+
+### 24_agent_findings.py
+
+**Status:** PASS
+
+**Description:** Ran `check_company` and `check_pilot` in `cookbook/05_agent_os/30_company/24_agent_findings.py` with scripted models and temporary SQLite databases. No OpenAI request was made.
+
+**Result:** The agent saved a company-wide observation about CSV exports before any Goal or Source existed. In a separate database it read the Markdown Source and reported a Goal Finding with its own agent and run IDs. Both Routine fields were empty. A second run acknowledged all Findings on the Goal as Sam, keeping the original Finding in history.
+
+---
+
+# Findings — December 12, 2026
+
+### 23_findings.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/05_agent_os/30_company/23_findings.py` on a local AgentOS with SQLite, OpenAI Responses and fictional Sales and Engineering updates in two Markdown files.
+
+**Result:** The Routine connected the credentials delay to sandbox testing and flagged the unknown access. It cited both files. After acknowledgement and another scan, the Goal retained one Finding, Attention was empty and no Task was created. I repeated the run after removing the pilot example from the skill. The model again connected the two updates, recommended checking whether the sandbox covers Acme and left one Finding after the second scan. No Slack workspace was used.
+
+---
+
 # Routine skills — December 10, 2026
 
 ### 08_custom_routines.py
