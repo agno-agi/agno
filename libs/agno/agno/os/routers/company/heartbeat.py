@@ -849,6 +849,7 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
     @router.post("/setup", status_code=201)
     async def setup(body: Setup, request: Request, response: Response, _: bool = Depends(auth)):
         from agno.company.bootstrap import arehydrate_goal
+        from agno.company.findings import _arequire_reporting
         from agno.os.routers.run_permissions import _require_endpoint_permission
         from agno.run.authorization import current_authorization
 
@@ -860,6 +861,8 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             if authority is not None:
                 await authority.arequire("schedules", "write")
                 await authority.arequire("routines", "write")
+                if any("report-finding" in routine.skills for routine in body.routines):
+                    await call(_arequire_reporting, authority)
             for declaration in body.routines:
                 fields = await call(
                     _schedule_fields, "company-setup", declaration, agent_os.registry, agent_os=agent_os

@@ -777,9 +777,11 @@ class CompanyManager:
         sort_order: Optional[str] = None,
         has_goal: Optional[bool] = None,
         needs_input: Optional[bool] = None,
+        routine_id: Optional[str] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List across Goals, filtering status and owner before pagination.
 
+        routine_id selects Tasks proposed by the Routine across all its runs.
         has_goal=False lists only records with no Goal, and True only records with one.
         needs_input=True lists only Tasks in review whose run ended with a question for a person.
         """
@@ -799,6 +801,7 @@ class CompanyManager:
             sort_order=sort_order,
             has_goal=has_goal,
             needs_input=needs_input,
+            routine_id=routine_id,
         )
 
     def update_task(
@@ -2016,9 +2019,11 @@ class AsyncCompanyManager:
         sort_order: Optional[str] = None,
         has_goal: Optional[bool] = None,
         needs_input: Optional[bool] = None,
+        routine_id: Optional[str] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List across Goals, filtering status and owner before pagination.
 
+        routine_id selects Tasks proposed by the Routine across all its runs.
         has_goal=False lists only records with no Goal, and True only records with one.
         needs_input=True lists only Tasks in review whose run ended with a question for a person.
         """
@@ -2038,6 +2043,7 @@ class AsyncCompanyManager:
             sort_order=sort_order,
             has_goal=has_goal,
             needs_input=needs_input,
+            routine_id=routine_id,
         )
 
     async def update_task(

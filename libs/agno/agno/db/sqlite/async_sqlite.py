@@ -6922,6 +6922,7 @@ class AsyncSqliteDb(AsyncBaseDb):
         *,
         goal_id: Optional[str] = None,
         company_only: bool = False,
+        routine_id: Optional[str] = None,
         acknowledged: Optional[bool] = None,
         pending_only: bool = False,
         limit: Optional[int] = 20,
@@ -6935,7 +6936,7 @@ class AsyncSqliteDb(AsyncBaseDb):
             return [], 0
         async with self.async_session_factory() as sess:
             return await sess.run_sync(
-                list_findings, goals, table, goal_id, acknowledged, pending_only, limit, page, company_only
+                list_findings, goals, table, goal_id, acknowledged, pending_only, limit, page, company_only, routine_id
             )
 
     async def get_finding(self, finding_id: str) -> Optional[Dict[str, Any]]:
@@ -7622,6 +7623,7 @@ class AsyncSqliteDb(AsyncBaseDb):
         sort_order: Optional[str] = None,
         has_goal: Optional[bool] = None,
         needs_input: Optional[bool] = None,
+        routine_id: Optional[str] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         from agno.db.schemas.goals import company_sort
         from agno.db.schemas.tasks import FAILED_RUN_TASK_STATUSES
@@ -7651,6 +7653,8 @@ class AsyncSqliteDb(AsyncBaseDb):
             stmt = stmt.where(needs_input_filter(table, needs_input))
         if session_id is not None:
             stmt = stmt.where(table.c.session_id == session_id)
+        if routine_id is not None:
+            stmt = stmt.where(table.c.routine_id == routine_id)
         if goal_id is not None:
             stmt = stmt.where(table.c.goal_id == goal_id)
         if has_goal is not None:
