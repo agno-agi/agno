@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, get_args
 
 from agno.company.declarations import Routine, RoutineSkill
 from agno.company.execution import _call, _ExecutorAuthorization, _registered_component, _validate_executor_tools
-from agno.company.intake import _object, intake_report, legacy_read_skip, scans_sources
+from agno.company.intake import _object, _reports_findings, intake_report, legacy_read_skip, scans_sources
 from agno.company.scheduler import CompanyScheduleExecutor
 from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID, RUN_ENDPOINT_RE
 from agno.db.schemas.tasks import OPEN_TASK_STATUSES, CancelledProjectError, OpenTaskLimitError
@@ -163,13 +163,13 @@ def _recovered_finding(tool: Any, later_tools: Any) -> bool:
     return False
 
 
-def _operation_failure(output: Any, *, intake: bool = False) -> Optional[str]:
+def _operation_failure(output: Any, *, intake: bool = False, reporting: bool = False) -> Optional[str]:
     """Read structured execution results, never infer success from model prose."""
     if hasattr(output, "to_dict"):
         output = output.to_dict()
     if isinstance(output, list):
         for child in output:
-            error = _operation_failure(child, intake=intake)
+            error = _operation_failure(child, intake=intake, reporting=reporting)
             if error:
                 return error
     elif isinstance(output, dict):
@@ -177,10 +177,9 @@ def _operation_failure(output: Any, *, intake: bool = False) -> Optional[str]:
         for index, tool in enumerate(tools):
             if intake and legacy_read_skip(tool):
                 continue
-            if (
-                intake
-                and tool.get("tool_call_error")
-                and tool.get("tool_name") in {"list_goal_sources", "propose_company_project"}
+            if tool.get("tool_call_error") and (
+                ((intake or reporting) and tool.get("tool_name") == "list_goal_sources")
+                or (intake and tool.get("tool_name") == "propose_company_project")
             ):
                 return tool["tool_name"] + " failed: " + str(tool.get("result") or "Company operation failed")
             if tool.get("tool_call_error") and tool.get("tool_name") in {
@@ -240,7 +239,7 @@ def _operation_failure(output: Any, *, intake: bool = False) -> Optional[str]:
         if output.get("success") is False:
             return str(output.get("error") or "Routine step failed")
         for key in ("member_responses", "step_results", "steps", "step_executor_runs"):
-            error = _operation_failure(output.get(key), intake=intake)
+            error = _operation_failure(output.get(key), intake=intake, reporting=reporting)
             if error:
                 return error
         # Native delegation can return a failed child as a successful tool call.
@@ -256,11 +255,12 @@ def _routine_result(output, *, child_run=False):
         output = output.to_dict()
     # A Team member or Workflow step can list Sources for another component to read.
     # Its guardrail checks refusals. The enclosing run checks coverage.
-    scanning = isinstance(output, dict) and scans_sources(output.get("metadata") or {})
+    metadata = (output.get("metadata") or {}) if isinstance(output, dict) else {}
+    scanning = scans_sources(metadata)
     if child_run and scanning:
         return _operation_failure(output, intake=True), None
     report = intake_report(output) if isinstance(output, dict) else None
-    error = _operation_failure(output, intake=scanning)
+    error = _operation_failure(output, intake=scanning, reporting=_reports_findings(metadata))
     if scanning and report is not None:
         if error:
             report["outcome"] = "failed"
@@ -268,7 +268,7 @@ def _routine_result(output, *, child_run=False):
                 report["content"] = error + "\n\n" + report["content"]
         if report["outcome"] == "failed":
             error = report["content"]
-        elif (output.get("metadata") or {}).get("template") != "intake":
+        elif metadata.get("template") != "intake":
             # Only the Intake template replaces the executor's answer with its formatted report.
             del report["content"]
     return error, report

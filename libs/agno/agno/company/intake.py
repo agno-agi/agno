@@ -18,6 +18,11 @@ def scans_sources(metadata: Dict[str, Any]) -> bool:
     return metadata.get("template") == "intake" or (isinstance(skills, list) and "scan-sources" in skills)
 
 
+def _reports_findings(metadata: Dict[str, Any]) -> bool:
+    skills = metadata.get("skills")
+    return isinstance(skills, list) and "report-finding" in skills
+
+
 def legacy_read_skip(tool):
     """An in-flight scan may contain a read recorded before skips were structured."""
     if (
@@ -185,8 +190,7 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Collect Findings for reporting Routines and compute coverage and Task counts only for scans."""
     metadata = output.get("metadata") or {}
     scanning = scans_sources(metadata)
-    skills = metadata.get("skills")
-    if not scanning and not (isinstance(skills, list) and "report-finding" in skills):
+    if not scanning and not _reports_findings(metadata):
         return None
 
     sources: Dict[str, dict] = {}

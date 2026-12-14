@@ -9,7 +9,7 @@ from agno.company import Goal, Routine, Source
 from agno.company.bootstrap import _start_company
 from agno.company.execution import _call
 from agno.company.findings import _INCOMPLETE_EVIDENCE
-from agno.company.routines import _operation_failure, _RoutineAuthorization
+from agno.company.routines import _operation_failure, _routine_failure, _RoutineAuthorization
 from agno.db.sqlite import AsyncSqliteDb, SqliteDb
 from agno.knowledge.document import Document
 from agno.models.message import Message
@@ -120,6 +120,26 @@ async def test_pilot(tmp_path, monkeypatch, skills, template):
     system.authz.set_role_scopes("routines", [scope for scope in ROUTINES if scope != "findings:write"])
     denied = await fire(system, schedule)
     assert denied["status"] == "failed" and "findings:write" in denied["error"]
+
+    # A refused Source list can be the only tool call if the agent stops at the refusal.
+    system.authz.set_role_scopes("routines", [scope for scope in ROUTINES if scope != "sources:read"])
+    system.os._mini_agent.model = ScriptedModel([("list_goal_sources", {"goal_id": "pilots"})])
+    denied = await fire(system, schedule)
+    last = system.db.get_latest_schedule_runs([schedule["id"]])[schedule["id"]]
+    assert last["id"] == denied["id"]
+    assert last["status"] == denied["status"] == "failed"
+    assert "list_goal_sources failed" in last["error"] and "sources:read" in last["error"]
+
+
+def test_reporting_checks_delegated_source_lists_without_enabling_scan_checks():
+    def failure(skill, tool):
+        refusal = dict(tool_name=tool, tool_call_error=True, result="Permission denied")
+        step = {"member_responses": [{"tools": [refusal]}]}
+        return _routine_failure({"metadata": {"skills": [skill]}, "step_executor_runs": [step]})
+
+    assert failure("report-finding", "list_goal_sources") == "list_goal_sources failed: Permission denied"
+    assert failure("propose-task", "list_goal_sources") is None
+    assert failure("report-finding", "propose_company_project") is None
 
 
 @pytest.mark.asyncio
