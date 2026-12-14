@@ -70,7 +70,7 @@ def insert_finding(session, goals, table, sources, data):
     return dict(row), True
 
 
-def list_findings(session, goals, table, goal_id, acknowledged, pending_only, limit, page, company_only):
+def list_findings(session, goals, table, goal_id, acknowledged, pending_only, limit, page, company_only, routine_id):
     if page < 1 or (limit is not None and limit < 1):
         raise ValueError("limit and page must be positive")
     query = _visible(select(table), goals, table)
@@ -78,6 +78,8 @@ def list_findings(session, goals, table, goal_id, acknowledged, pending_only, li
         query = query.where(table.c.goal_id.is_(None))
     if goal_id is not None:
         query = query.where(table.c.goal_id == goal_id)
+    if routine_id is not None:
+        query = query.where(table.c.routine_id == routine_id)
     if pending_only:
         query = query.where(table.c.acknowledged_at.is_(None), table.c.delivery.is_(None))
     if acknowledged is not None:
