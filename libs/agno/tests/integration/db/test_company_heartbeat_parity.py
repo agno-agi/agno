@@ -230,6 +230,93 @@ async def test_source_reads_survive_a_locked_goal(heartbeat, tmp_path, monkeypat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("heartbeat", ["postgres", "async_postgres"], indirect=True)
+async def test_postgres_source_reads_share_the_goal_lock(heartbeat):
+    from sqlalchemy.exc import OperationalError
+    from sqlalchemy.orm import Session
+
+    from agno.company.execution import _call
+    from agno.db.sql.company import record_source_read
+
+    db, _, call = heartbeat
+    goal = await call("create", name="Docs")
+    first = await call("create_source", goal_id=goal["id"], type="markdown", reference="first.md")
+    second = await call("create_source", goal_id=goal["id"], type="markdown", reference="second.md")
+    goals = await _call(db, "_get_table", "goals")
+    sources = await _call(db, "_get_table", "sources")
+    other = create_engine(db.db_engine.url.set(drivername="postgresql+psycopg"))
+    try:
+        with Session(other) as sess, sess.begin():
+            # Keep the first activity write open while another Source records its read.
+            record_source_read(sess, goals, sources, first, 100)
+            await _call(db, "record_source_read", second, 200)
+            assert (await call("get_source", second["id"]))["last_read_at"] == 200
+
+            # An archive must still wait for the first reader to finish.
+            with pytest.raises(OperationalError) as blocked, other.begin() as conn:
+                conn.execute(text("SET LOCAL lock_timeout = '100ms'"))
+                conn.execute(goals.update().where(goals.c.id == goal["id"]).values(deleted_at=300))
+            assert blocked.value.orig.sqlstate == "55P03"
+    finally:
+        other.dispose()
+    assert (await call("get_source", first["id"]))["last_read_at"] == 100
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("adapter", [SqliteDb, AsyncSqliteDb])
+async def test_sqlite_source_activity_limits_commit_wait_and_restores_timeout(adapter, tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    from sqlalchemy import event
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from sqlalchemy.pool import StaticPool
+
+    from agno.company.execution import _call
+
+    path = tmp_path / "activity.db"
+    doc = tmp_path / "release.md"
+    doc.write_text("New release")
+    sync = adapter is SqliteDb
+    engine = create_engine if sync else create_async_engine
+    url = f"sqlite:///{path}" if sync else f"sqlite+aiosqlite:///{path}"
+    db = adapter(db_engine=engine(url, poolclass=StaticPool, connect_args={"timeout": 4, "check_same_thread": False}))
+    manager = CompanyManager(db) if sync else AsyncCompanyManager(db)
+
+    @event.listens_for(db.db_engine if sync else db.db_engine.sync_engine, "connect")
+    def rollback_journal(connection, _):
+        cursor = connection.cursor()
+        cursor.execute("PRAGMA journal_mode = DELETE")
+        cursor.close()
+
+    async def busy_timeout():
+        if sync:
+            with db.db_engine.connect() as conn:
+                return conn.exec_driver_sql("PRAGMA busy_timeout").scalar_one()
+        async with db.db_engine.connect() as conn:
+            return (await conn.exec_driver_sql("PRAGMA busy_timeout")).scalar_one()
+
+    try:
+        goal = await _call(manager, "create", name="Docs")
+        source = await _call(manager, "create_source", goal_id=goal["id"], type="markdown", reference=str(doc))
+        assert await busy_timeout() == 4000
+        # A shared reader permits the UPDATE in rollback journal mode but blocks its commit.
+        with closing(sqlite3.connect(path)) as reader:
+            assert reader.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+            reader.execute("BEGIN")
+            reader.execute("SELECT count(*) FROM sqlite_master").fetchone()
+            page = await asyncio.wait_for(_call(manager, "browse_source", source["id"], "scan"), timeout=2)
+            assert page["data"][0]["path"] == doc.name
+        assert await busy_timeout() == 4000
+        assert (await _call(manager, "get_source", source["id"]))["last_read_at"] is None
+        await _call(manager, "read_source", source["id"], "retry")
+        assert (await _call(manager, "get_source", source["id"]))["last_read_at"] is not None
+        assert await busy_timeout() == 4000
+    finally:
+        await _call(db, "close")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("adapter", [SqliteDb, AsyncSqliteDb])
 @pytest.mark.parametrize("writer", ["first_read", "edit"])
 @pytest.mark.parametrize(

@@ -7038,14 +7038,14 @@ class AsyncSqliteDb(AsyncBaseDb):
             return [source_record(row._mapping) for row in rows], total
 
     async def record_source_read(self, source: Dict[str, Any], read_at: int) -> None:
-        from agno.db.sql.company import record_source_read
+        from agno.db.sql.company import record_sqlite_source_read
 
         goals = await self._get_table(table_type="goals")
         table = await self._get_table(table_type="sources")
         if table is None or goals is None:
             return
-        async with self.async_session_factory() as sess, sess.begin():
-            await sess.run_sync(record_source_read, goals, table, source, read_at)
+        async with self.db_engine.connect() as connection:
+            await connection.run_sync(record_sqlite_source_read, goals, table, source, read_at)
 
     async def edit_source(
         self, original: Dict[str, Any], reference: str, config: Optional[Dict[str, Any]], *, binding: bool = False

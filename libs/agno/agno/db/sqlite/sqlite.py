@@ -9502,14 +9502,14 @@ class SqliteDb(BaseDb):
             return [source_record(row._mapping) for row in rows], total
 
     def record_source_read(self, source: Dict[str, Any], read_at: int) -> None:
-        from agno.db.sql.company import record_source_read
+        from agno.db.sql.company import record_sqlite_source_read
 
         goals = self._get_table(table_type="goals")
         table = self._get_table(table_type="sources")
         if table is None or goals is None:
             return
-        with self.Session() as sess, sess.begin():
-            record_source_read(sess, goals, table, source, read_at)
+        with self.db_engine.connect() as connection:
+            record_sqlite_source_read(connection, goals, table, source, read_at)
 
     def edit_source(
         self, original: Dict[str, Any], reference: str, config: Optional[Dict[str, Any]], *, binding: bool = False

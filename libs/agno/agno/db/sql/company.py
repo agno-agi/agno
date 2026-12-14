@@ -636,32 +636,40 @@ def create_company_source(
     return source_record(sess.execute(table.insert().values(**source_data).returning(table)).one()._mapping)
 
 
-def _lock_goal_for_source_read(sess, goals, goal_id):
-    """Keep the usual lock order, but don't make a reader wait seconds to save activity."""
-    connection = sess.connection()
-    if connection.dialect.name == "postgresql":
-        connection.exec_driver_sql("SET LOCAL lock_timeout = '100ms'")
-        return lock_goal(sess, goals, goal_id)
+def record_sqlite_source_read(connection, goals, table, source, read_at):
+    """Keep SQLite's short busy timeout through commit, which can also wait for readers."""
+    from sqlalchemy.orm import Session
 
-    # SQLite's busy timeout belongs to the pooled connection. Restore it even on a lock error.
-    timeout = connection.exec_driver_sql("PRAGMA busy_timeout").scalar_one()
-    if timeout <= 100:
-        return lock_goal(sess, goals, goal_id)
-    connection.exec_driver_sql("PRAGMA busy_timeout = 100")
+    if read_at <= (source.get("last_read_at") or 0):
+        return
+    timeout = None
     try:
-        lock_goal(sess, goals, goal_id)
+        with Session(bind=connection) as sess, sess.begin():
+            timeout = sess.connection().exec_driver_sql("PRAGMA busy_timeout").scalar_one()
+            if timeout > 100:
+                connection.exec_driver_sql("PRAGMA busy_timeout = 100")
+            record_source_read(sess, goals, table, source, read_at)
     finally:
-        connection.exec_driver_sql(f"PRAGMA busy_timeout = {int(timeout)}")
+        # The adapter holds this connection until its original timeout is restored.
+        if timeout is not None and timeout > 100 and not connection.invalidated:
+            connection.exec_driver_sql(f"PRAGMA busy_timeout = {int(timeout)}")
 
 
 def record_source_read(sess, goals, table, source, read_at):
     """Record a successful read only if the same reader is still active."""
     if read_at <= (source.get("last_read_at") or 0):
         return
-    try:
-        _lock_goal_for_source_read(sess, goals, source["goal_id"])
-    except GoalUnavailable:
-        return
+    if sess.get_bind().dialect.name == "postgresql":
+        # Readers of different Sources can share the Goal lock. An archive still has to wait.
+        sess.connection().exec_driver_sql("SET LOCAL lock_timeout = '100ms'")
+        goal = select(goals.c.id).where(goals.c.id == source["goal_id"], goals.c.deleted_at.is_(None))
+        if sess.execute(goal.with_for_update(read=True)).first() is None:
+            return
+    else:
+        try:
+            lock_goal(sess, goals, source["goal_id"])
+        except GoalUnavailable:
+            return
     active = (table.c.id == source["id"], table.c.deleted_at.is_(None))
     row = sess.execute(select(table).where(*active).with_for_update()).mappings().first()
     if row is None:
