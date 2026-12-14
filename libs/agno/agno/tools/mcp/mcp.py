@@ -856,49 +856,59 @@ class MCPTools(Toolkit):
         # Initialize with the new session
         await self.initialize()
 
+    def _detach_connection(self) -> Tuple[Any, Any]:
+        """Forget the current connection and return its contexts so the caller can close them.
+
+        Runs before anything is awaited: a cancelled anyio scope raises again at every
+        await, so state cleared after the first await would be skipped and the next
+        connect() would reuse a closed session.
+        """
+        session_context, context = self._session_context, self._context
+        if session_context is not None:
+            # Only a session this toolkit opened dies with its context. A session
+            # passed in by the caller stays theirs and stays attached.
+            self.session = None
+        self._session_context = None
+        self._context = None
+        self._active_contexts = []
+        self._initialized = False
+        return session_context, context
+
     async def close(self) -> None:
-        """Close the MCP connection and clean up resources"""
+        """Close the MCP connection and clean up resources.
+
+        Cleanup errors are ignored. Cancellation is re-raised once cleanup is done.
+        """
         if not self._initialized:
             return
 
         import warnings
+
+        session_context, context = self._detach_connection()
+        cancelled: Optional[asyncio.CancelledError] = None
 
         # Suppress async generator cleanup warnings
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", category=RuntimeWarning, message=".*async_generator.*")
             warnings.filterwarnings("ignore", message=".*cancel scope.*")
 
-            try:
-                # Clean up all per-run sessions first
-                run_ids = list(self._run_sessions.keys())
-                for run_id in run_ids:
-                    await self.cleanup_run_session(run_id)
+            # Clean up all per-run sessions first
+            for run_id in list(self._run_sessions.keys()):
+                await self.cleanup_run_session(run_id)
 
-                # Clean up the main session
-                if self._session_context is not None:
-                    try:
-                        await self._session_context.__aexit__(None, None, None)
-                    except BaseException:
-                        pass  # Silently ignore cleanup errors (including CancelledError)
-                    finally:
-                        self.session = None
-                        self._session_context = None
+            # Clean up the main session
+            for open_context in (session_context, context):
+                if open_context is None:
+                    continue
+                try:
+                    await open_context.__aexit__(None, None, None)
+                except asyncio.CancelledError as e:
+                    cancelled = e
+                except BaseException:
+                    pass  # Silently ignore cleanup errors
 
-                if self._context is not None:
-                    try:
-                        await self._context.__aexit__(None, None, None)
-                    except BaseException:
-                        pass  # Silently ignore cleanup errors (including CancelledError)
-                    finally:
-                        self._context = None
-            except BaseException:
-                pass  # Silently ignore all cleanup errors
-            finally:
-                self.session = None
-                self._session_context = None
-                self._context = None
-                self._active_contexts = []
-                self._initialized = False
+        if cancelled is not None:
+            raise cancelled
 
     async def __aenter__(self) -> "MCPTools":
         await self._connect()
@@ -906,25 +916,13 @@ class MCPTools(Toolkit):
 
     async def __aexit__(self, _exc_type, _exc_val, _exc_tb):
         """Exit the async context manager."""
+        session_context, context = self._detach_connection()
         try:
-            if self._session_context is not None:
-                try:
-                    await self._session_context.__aexit__(_exc_type, _exc_val, _exc_tb)
-                finally:
-                    self.session = None
-                    self._session_context = None
-
-            if self._context is not None:
-                try:
-                    await self._context.__aexit__(_exc_type, _exc_val, _exc_tb)
-                finally:
-                    self._context = None
+            if session_context is not None:
+                await session_context.__aexit__(_exc_type, _exc_val, _exc_tb)
         finally:
-            self.session = None
-            self._session_context = None
-            self._context = None
-            self._active_contexts = []
-            self._initialized = False
+            if context is not None:
+                await context.__aexit__(_exc_type, _exc_val, _exc_tb)
 
     async def build_tools(self) -> None:
         """Build the tools for the MCP toolkit"""
