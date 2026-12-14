@@ -462,28 +462,6 @@ streams. A complete view appears together once the data has been validated.
 Set `Slack(..., generated_views=False)` to disable it. It also needs
 `markdown=True` (the default).
 
-An agent or workflow can also return the following string directly.
-
-```python
-from agno.os.interfaces.slack import SlackChart, SlackView
-
-reply = SlackView(
-    title="Release review",
-    metrics={"Open items": "14", "Blocked projects": "1"},
-    charts=[
-        SlackChart(
-            type="bar",
-            title="Open items by project",
-            labels=["Juniper", "Alder", "Cedar"],
-            series={"Open": [2, 12, 0]},
-        )
-    ],
-    sections={"Needs attention": "Alder is blocked."},
-    question="Which project should we discuss?",
-    choices=["Juniper", "Alder", "Cedar"],
-).to_markdown()
-```
-
 Start the reply with the view. Text after the view's closing fence is
 posted as the next message. The view can include a summary, up to ten
 metrics, two [native charts](https://docs.slack.dev/reference/block-kit/blocks/data-visualization-block/),

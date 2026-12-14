@@ -4,9 +4,9 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
-from agno.os.interfaces.slack import SlackChart, SlackView, executor, handlers
+from agno.os.interfaces.slack import executor, handlers
 from agno.os.interfaces.slack.durable import reply_mark
-from agno.os.interfaces.slack.views import parse_view
+from agno.os.interfaces.slack.views import SlackChart, SlackView, parse_view
 
 from .conftest import make_client, make_ctx, make_message_event_context, slack_error
 from .test_slack_executor import content, make_streaming_entity, posted, stream_text
