@@ -494,3 +494,30 @@ def test_the_text_of_an_interrupted_call_is_taken_out_of_the_content(accumulated
     from agno.run.steer import without_interrupted_text
 
     assert without_interrupted_text(accumulated, interrupted) == expected
+
+
+@pytest.mark.asyncio
+async def test_a_batch_that_is_left_stops_the_calls_still_running():
+    unwound: List[str] = []
+
+    async def _waits() -> str:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.sleep(0)
+            unwound.append("waits")
+        return "never"
+
+    async def _returns() -> str:
+        return "done"
+
+    batch = ToolBatchInterrupt(RunInterrupt(RUN_ID))
+    waiting, finished = batch.start(_waits()), batch.start(_returns())
+    batch.watch([waiting, finished])
+    await asyncio.sleep(0.01)
+
+    await batch.aclose()
+
+    # The call was stopped and has unwound by the time the batch is closed. A call that ended keeps its result.
+    assert waiting.cancelled() and unwound == ["waits"]
+    assert finished.result() == "done"

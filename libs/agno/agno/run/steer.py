@@ -253,9 +253,22 @@ class ToolBatchInterrupt:
             call.stop()
 
     async def aclose(self) -> None:
+        """End the batch. A call that still runs is stopped, and waited for until it has unwound.
+
+        A batch whose calls all ended has none. One is left when the batch was left first: the task
+        it runs in was cancelled, as a member's is when a steer stops its team. A tool that yields
+        its output runs in a task of its own, which nothing else would stop then.
+        """
+        ending: List["asyncio.Future[Any]"] = []
+        for call in self._calls:
+            if call.task is not None and not call.task.done():
+                call.task.cancel()
+                ending.append(call.task)
         if self._watcher is not None:
             self._watcher.cancel()
-            await asyncio.gather(self._watcher, return_exceptions=True)
+            ending.append(self._watcher)
+        if ending:
+            await asyncio.gather(*ending, return_exceptions=True)
 
 
 _ITEM, _ERROR, _END, _STOPPED = "item", "error", "end", "stopped"

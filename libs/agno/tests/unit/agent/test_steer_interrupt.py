@@ -587,6 +587,44 @@ async def test_interrupt_keeps_the_member_that_had_finished_its_parallel_task(st
     assert stored_tasks.get_task(open_task.id).status != TaskStatus.completed
 
 
+@pytest.mark.parametrize("how", DELEGATIONS)
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.asyncio
+async def test_interrupt_stops_a_generator_tool_of_a_member(how: str, stream: bool):
+    # The member reads what the tool yields from a queue, while the tool runs in a task of its own.
+    # Stopping the member is not enough: that task is stopped with it.
+    signals = _Signals()
+    done: List[str] = []
+
+    @tool
+    async def report() -> AsyncIterator[str]:
+        """Streams its output, and waits in between."""
+        yield "started"
+        signals.waiting.set()
+        try:
+            await signals.release.wait()
+        except asyncio.CancelledError:
+            signals.cancelled.append("report")
+            raise
+        done.append("report")
+        yield "finished"
+
+    member_model = _Model(signals, tools=[("report", {})])
+    member = Agent(id="member", name="Member", model=member_model, tools=[report], telemetry=False)
+    team, leader = _team_that_delegates(signals, how, member)
+    before = asyncio.all_tasks()
+
+    run, steer, _ = await _steer_while_waiting(team, signals, stream=stream)
+
+    assert run.content.startswith("answer to the steer")
+    assert signals.cancelled == ["report"]
+    # Nothing the member started is still running, and the tool does not carry on once it could.
+    assert [task for task in asyncio.all_tasks() - before if not task.done()] == []
+    signals.release.set()
+    await asyncio.sleep(0.05)
+    assert done == []
+
+
 # -- A model call -------------------------------------------------------------
 
 
