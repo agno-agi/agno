@@ -2029,16 +2029,17 @@ class BaseDb(ABC):
         self,
         *,
         goal_id: Optional[str] = None,
+        company_only: bool = False,
         acknowledged: Optional[bool] = None,
         pending_only: bool = False,
         limit: Optional[int] = 20,
         page: int = 1,
     ) -> Tuple[List[Dict[str, Any]], int]:
-        """List Findings under active Goals, newest first. Pending excludes delivered and acknowledged items."""
+        """List visible Findings, newest first. Use company_only for Findings without a Goal."""
         raise NotImplementedError("Company Findings are not supported by the configured database")
 
     def get_finding(self, finding_id: str) -> Optional[Dict[str, Any]]:
-        """Read a Finding on an active Goal."""
+        """Read a company-wide Finding or one on an active Goal."""
         raise NotImplementedError("Company Findings are not supported by the configured database")
 
     def acknowledge_finding(self, finding_id: str, user_id: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -2046,9 +2047,9 @@ class BaseDb(ABC):
         raise NotImplementedError("Company Findings are not supported by the configured database")
 
     def acknowledge_goal_findings(
-        self, goal_id: str, user_id: Optional[str], *, finding_id: Optional[str] = None
+        self, goal_id: Optional[str], user_id: Optional[str], *, finding_id: Optional[str] = None
     ) -> int:
-        """Acknowledge one or all Findings on a Goal and return the number newly acknowledged."""
+        """Acknowledge one or all Findings in one scope. None selects only Findings without a Goal."""
         raise NotImplementedError("Company Findings are not supported by the configured database")
 
     def record_finding_delivery(self, finding_id: str, delivery: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -4336,16 +4337,17 @@ class AsyncBaseDb(ABC):
         self,
         *,
         goal_id: Optional[str] = None,
+        company_only: bool = False,
         acknowledged: Optional[bool] = None,
         pending_only: bool = False,
         limit: Optional[int] = 20,
         page: int = 1,
     ) -> Tuple[List[Dict[str, Any]], int]:
-        """List Findings under active Goals, newest first. Pending excludes delivered and acknowledged items."""
+        """List visible Findings, newest first. Use company_only for Findings without a Goal."""
         raise NotImplementedError("Company Findings are not supported by the configured database")
 
     async def get_finding(self, finding_id: str) -> Optional[Dict[str, Any]]:
-        """Read a Finding on an active Goal."""
+        """Read a company-wide Finding or one on an active Goal."""
         raise NotImplementedError("Company Findings are not supported by the configured database")
 
     async def acknowledge_finding(self, finding_id: str, user_id: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -4353,9 +4355,9 @@ class AsyncBaseDb(ABC):
         raise NotImplementedError("Company Findings are not supported by the configured database")
 
     async def acknowledge_goal_findings(
-        self, goal_id: str, user_id: Optional[str], *, finding_id: Optional[str] = None
+        self, goal_id: Optional[str], user_id: Optional[str], *, finding_id: Optional[str] = None
     ) -> int:
-        """Acknowledge one or all Findings on a Goal and return the number newly acknowledged."""
+        """Acknowledge one or all Findings in one scope. None selects only Findings without a Goal."""
         raise NotImplementedError("Company Findings are not supported by the configured database")
 
     async def record_finding_delivery(self, finding_id: str, delivery: Dict[str, Any]) -> Optional[Dict[str, Any]]:

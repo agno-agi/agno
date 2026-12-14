@@ -103,6 +103,7 @@ def _added_source(row: Dict[str, Any]) -> str:
 _OptionalString = Annotated[Optional[str], BeforeValidator(_empty_to_none)]
 _OptionalInt = Annotated[Optional[int], BeforeValidator(_empty_to_none)]
 _OptionalBool = Annotated[Optional[bool], BeforeValidator(_empty_to_none)]
+_OptionalEvidenceLinks = Annotated[Optional[List[str]], BeforeValidator(_empty_to_none)]
 _OptionalSourceConfig = Annotated[Optional[Dict[str, Union[str, int, List[str]]]], BeforeValidator(_empty_to_none)]
 _OptionalContext = Annotated[Optional[List[ContextRef]], BeforeValidator(_empty_to_none)]
 _OptionalRoutineSkills = Annotated[Optional[List[RoutineSkill]], BeforeValidator(_empty_to_none)]
@@ -1943,32 +1944,37 @@ class CompanyTools(Toolkit):
     @requires_permission()
     def list_goal_findings(
         self,
-        goal_id: str,
+        goal_id: _OptionalString = None,
         acknowledged: _OptionalBool = None,
         limit: _OptionalInt = 20,
         page: _OptionalInt = 1,
         _agno_run_context: Optional[Any] = None,
     ) -> str:
-        """Read what we learned about this Goal, newest first.
+        """Read Findings in one scope, newest first.
 
         Args:
+            goal_id: Goal to read. Null selects only company-wide Findings, or the configured Goal in a Routine.
             acknowledged: True for acknowledged Findings, false for unacknowledged ones, including deliveries, null for all history.
             limit: Findings per page from 1 to 100. Null uses 20.
             page: One-based page number. Null uses 1.
         """
+        from agno.company.findings import _finding_goal
+
         _permission("findings", "read", _agno_run_context)
-        _require_routine_goal(goal_id, _authority(_agno_run_context))
+        goal_id = _finding_goal(_empty_to_none(goal_id), _authority(_agno_run_context))
         limit = 20 if limit is None else limit
         page = 1 if page is None else page
         if not 1 <= limit <= 100 or page < 1:
             raise ValueError("Use limit 1 to 100 and a positive page")
-        result = self.db.get_findings(goal_id=goal_id, acknowledged=acknowledged, limit=limit, page=page)
+        result = self.db.get_findings(
+            goal_id=goal_id, company_only=goal_id is None, acknowledged=acknowledged, limit=limit, page=page
+        )
         return _findings_page(result, limit, page)
 
     @requires_permission()
     def acknowledge_goal_findings(
         self,
-        goal_id: str,
+        goal_id: _OptionalString = None,
         finding_id: _OptionalString = None,
         all_findings: _OptionalBool = False,
         _agno_run_context: Optional[Any] = None,
@@ -1977,15 +1983,18 @@ class CompanyTools(Toolkit):
         Only use when the user or Routine explicitly asks for acknowledgement.
 
         Args:
-            finding_id: ID of one Finding on this Goal. Null when acknowledging all.
-            all_findings: True only when asked to acknowledge every Finding on this Goal. Otherwise false.
+            goal_id: Goal to update. Null selects only company-wide Findings, or the configured Goal in a Routine.
+            finding_id: ID of one Finding in this scope. Null when acknowledging all.
+            all_findings: True only when asked to acknowledge every Finding in this scope. Otherwise false.
         """
-        from agno.company.findings import _check_acknowledgement
+        from agno.company.findings import _check_acknowledgement, _finding_goal
 
         _permission("findings", "write", _agno_run_context)
         _permission("findings", "read", _agno_run_context)
         finding_id = _empty_to_none(finding_id)
-        _check_acknowledgement(_authority(_agno_run_context), goal_id, finding_id, all_findings)
+        authority = _authority(_agno_run_context)
+        _check_acknowledgement(authority, finding_id, all_findings)
+        goal_id = _finding_goal(_empty_to_none(goal_id), authority)
         count = self.db.acknowledge_goal_findings(goal_id, _identity(_agno_run_context), finding_id=finding_id)
         return _public_json({"acknowledged": count})
 
@@ -1996,7 +2005,7 @@ class CompanyTools(Toolkit):
         title: str,
         finding: str,
         why_it_matters: str,
-        evidence_links: List[str],
+        evidence_links: _OptionalEvidenceLinks = None,
         uncertainty: _OptionalString = None,
         recommendation: _OptionalString = None,
         _agno_run_context: Optional[Any] = None,
@@ -2004,19 +2013,21 @@ class CompanyTools(Toolkit):
         _agno_agent: Optional[Any] = None,
         _agno_team: Optional[Any] = None,
     ) -> str:
-        """Report a company-wide discovery on a Goal. Reuse a stable key for the same discovery.
-        Cite complete documents from this Goal read with read_goal_source in this run.
+        """Share a discovery with the company. Reuse a stable key for the same discovery in the same scope.
         Report at most three new Findings per run.
 
         Args:
-            goal_id: Required outside a Routine. A report-finding Routine uses its configured Goal.
+            goal_id: Goal for this discovery. Null for a company-wide Finding. Routines always use their configured Goal.
+            evidence_links: Cite complete documents read with read_goal_source in this run. Required on a Goal.
+                For a company-wide observation without a Source, pass null and explain the basis in the finding.
             uncertainty: What the evidence leaves open. Null if nothing is uncertain.
             recommendation: A suggested next step without creating a Task. Null if none.
         """
         from agno.company.findings import _build_finding, _report_result
 
         _permission("findings", "write", _agno_run_context)
-        _permission("sources", "read", _agno_run_context)
+        if evidence_links or goal_id or isinstance(_authority(_agno_run_context), _RoutineAuthorization):
+            _permission("sources", "read", _agno_run_context)
         data = _build_finding(
             _agno_run_context,
             _authority(_agno_run_context),
@@ -2308,36 +2319,44 @@ class CompanyTools(Toolkit):
     @requires_permission()
     async def alist_goal_findings(
         self,
-        goal_id: str,
+        goal_id: _OptionalString = None,
         acknowledged: _OptionalBool = None,
         limit: _OptionalInt = 20,
         page: _OptionalInt = 1,
         _agno_run_context: Optional[Any] = None,
     ) -> str:
-        """Read what we learned about this Goal, newest first.
+        """Read Findings in one scope, newest first.
 
         Args:
+            goal_id: Goal to read. Null selects only company-wide Findings, or the configured Goal in a Routine.
             acknowledged: True for acknowledged Findings, false for unacknowledged ones, including deliveries, null for all history.
             limit: Findings per page from 1 to 100. Null uses 20.
             page: One-based page number. Null uses 1.
         """
         from agno.company.execution import _call
+        from agno.company.findings import _finding_goal
 
         await _apermission("findings", "read", _agno_run_context)
-        _require_routine_goal(goal_id, _authority(_agno_run_context))
+        goal_id = _finding_goal(_empty_to_none(goal_id), _authority(_agno_run_context))
         limit = 20 if limit is None else limit
         page = 1 if page is None else page
         if not 1 <= limit <= 100 or page < 1:
             raise ValueError("Use limit 1 to 100 and a positive page")
         result = await _call(
-            self.db, "get_findings", goal_id=goal_id, acknowledged=acknowledged, limit=limit, page=page
+            self.db,
+            "get_findings",
+            goal_id=goal_id,
+            company_only=goal_id is None,
+            acknowledged=acknowledged,
+            limit=limit,
+            page=page,
         )
         return _findings_page(result, limit, page)
 
     @requires_permission()
     async def aacknowledge_goal_findings(
         self,
-        goal_id: str,
+        goal_id: _OptionalString = None,
         finding_id: _OptionalString = None,
         all_findings: _OptionalBool = False,
         _agno_run_context: Optional[Any] = None,
@@ -2346,16 +2365,19 @@ class CompanyTools(Toolkit):
         Only use when the user or Routine explicitly asks for acknowledgement.
 
         Args:
-            finding_id: ID of one Finding on this Goal. Null when acknowledging all.
-            all_findings: True only when asked to acknowledge every Finding on this Goal. Otherwise false.
+            goal_id: Goal to update. Null selects only company-wide Findings, or the configured Goal in a Routine.
+            finding_id: ID of one Finding in this scope. Null when acknowledging all.
+            all_findings: True only when asked to acknowledge every Finding in this scope. Otherwise false.
         """
         from agno.company.execution import _call
-        from agno.company.findings import _check_acknowledgement
+        from agno.company.findings import _check_acknowledgement, _finding_goal
 
         await _apermission("findings", "write", _agno_run_context)
         await _apermission("findings", "read", _agno_run_context)
         finding_id = _empty_to_none(finding_id)
-        _check_acknowledgement(_authority(_agno_run_context), goal_id, finding_id, all_findings)
+        authority = _authority(_agno_run_context)
+        _check_acknowledgement(authority, finding_id, all_findings)
+        goal_id = _finding_goal(_empty_to_none(goal_id), authority)
         count = await _call(
             self.db, "acknowledge_goal_findings", goal_id, _identity(_agno_run_context), finding_id=finding_id
         )
@@ -2368,7 +2390,7 @@ class CompanyTools(Toolkit):
         title: str,
         finding: str,
         why_it_matters: str,
-        evidence_links: List[str],
+        evidence_links: _OptionalEvidenceLinks = None,
         uncertainty: _OptionalString = None,
         recommendation: _OptionalString = None,
         _agno_run_context: Optional[Any] = None,
@@ -2376,12 +2398,13 @@ class CompanyTools(Toolkit):
         _agno_agent: Optional[Any] = None,
         _agno_team: Optional[Any] = None,
     ) -> str:
-        """Report a company-wide discovery on a Goal. Reuse a stable key for the same discovery.
-        Cite complete documents from this Goal read with read_goal_source in this run.
+        """Share a discovery with the company. Reuse a stable key for the same discovery in the same scope.
         Report at most three new Findings per run.
 
         Args:
-            goal_id: Required outside a Routine. A report-finding Routine uses its configured Goal.
+            goal_id: Goal for this discovery. Null for a company-wide Finding. Routines always use their configured Goal.
+            evidence_links: Cite complete documents read with read_goal_source in this run. Required on a Goal.
+                For a company-wide observation without a Source, pass null and explain the basis in the finding.
             uncertainty: What the evidence leaves open. Null if nothing is uncertain.
             recommendation: A suggested next step without creating a Task. Null if none.
         """
@@ -2389,7 +2412,8 @@ class CompanyTools(Toolkit):
         from agno.company.findings import _build_finding, _report_result
 
         await _apermission("findings", "write", _agno_run_context)
-        await _apermission("sources", "read", _agno_run_context)
+        if evidence_links or goal_id or isinstance(_authority(_agno_run_context), _RoutineAuthorization):
+            await _apermission("sources", "read", _agno_run_context)
         data = _build_finding(
             _agno_run_context,
             _authority(_agno_run_context),

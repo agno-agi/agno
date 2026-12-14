@@ -7,47 +7,75 @@ from sqlalchemy import func, select
 from agno.db.sql.company import active_parents, lock_goal
 
 
+def _visible(stmt, goals, table):
+    # The Goals table is created lazily and may not exist in a company with only direct reports.
+    if goals is None:
+        return stmt.where(table.c.goal_id.is_(None))
+    return active_parents(stmt, table, goals)
+
+
 def insert_finding(session, goals, table, sources, data):
-    # All writers, including Goal archive, take this lock before checking the key and run limit.
-    goal_id = data["goal_id"]
-    lock_goal(session, goals, goal_id)
-    existing = (
-        session.execute(select(table).where(table.c.goal_id == goal_id, table.c.key == data["key"])).mappings().first()
-    )
-    if existing:
-        return dict(existing), False
-    schedule_run_id = data.get("schedule_run_id")
+    from agno.db.schemas.goals import GoalUnavailable
+
+    goal_id, key = data.get("goal_id"), data.get("key")
+    postgres = session.get_bind().dialect.name == "postgresql"
+    if goal_id is not None:
+        if goals is None:
+            raise GoalUnavailable("Goal is missing or archived")
+        lock_goal(session, goals, goal_id)
+    elif postgres:
+        # There is no parent row to lock. Serialize concurrent reports of this company key.
+        if key is not None:
+            session.execute(select(func.pg_advisory_xact_lock(func.hashtext("company-finding:" + key))))
+    else:
+        # Acquire SQLite's write lock before reading the key and run count, even on an empty table.
+        session.execute(table.update().where(False).values(id=table.c.id))
+
+    if key is not None:
+        query = select(table).where(table.c.goal_id == goal_id, table.c.key == key)
+        existing = session.execute(query).mappings().first()
+        if existing:
+            return dict(existing), False
+
+    schedule_run_id, run_id = data.get("schedule_run_id"), data.get("run_id")
     if schedule_run_id is not None:
         # Members and steps of a Routine share the same allowance.
         scope = (table.c.goal_id == goal_id) & (table.c.schedule_run_id == schedule_run_id)
-    else:
-        # A single agent run can report on several Goals. SQLite already holds a write lock.
-        run_id = data["run_id"]
-        if session.get_bind().dialect.name == "postgresql":
+    elif run_id is not None:
+        # A single agent run can report across Goals and company-wide.
+        if postgres:
             session.execute(select(func.pg_advisory_xact_lock(func.hashtext("finding:" + run_id))))
         scope = table.c.schedule_run_id.is_(None) & (table.c.run_id == run_id)
-    count = session.scalar(select(func.count()).select_from(table).where(scope))
-    if count >= 3:
+    else:
+        scope = None
+    if scope is not None and session.scalar(select(func.count()).select_from(table).where(scope)) >= 3:
         return None, False
 
-    ids = {item["source_id"] for item in data["evidence"]}
-    if not ids or sources is None:
-        raise ValueError("A Finding requires evidence")
-    active = select(sources.c.id).where(
-        sources.c.goal_id == goal_id, sources.c.deleted_at.is_(None), sources.c.id.in_(ids)
-    )
-    if set(session.scalars(active)) != ids:
-        raise ValueError("Finding evidence must come from active Sources on this Goal")
+    ids = {item["source_id"] for item in data.get("evidence") or []}
+    if goal_id is not None and not ids:
+        raise ValueError("A Finding on a Goal requires evidence")
+    if ids:
+        if sources is None or goals is None:
+            raise ValueError("Finding evidence requires active Sources")
+        active = select(sources.c.id).where(sources.c.deleted_at.is_(None), sources.c.id.in_(ids))
+        if goal_id is not None:
+            active = active.where(sources.c.goal_id == goal_id)
+        else:
+            active = active_parents(active, sources, goals)
+        if set(session.scalars(active)) != ids:
+            raise ValueError("Finding evidence must come from active Sources" + (" on this Goal" if goal_id else ""))
     # New discoveries start pending. Omit the JSON column so the database stores SQL NULL.
     data = {k: v for k, v in data.items() if k not in ("delivery", "acknowledged_at", "acknowledged_by")}
     row = session.execute(table.insert().values(**data).returning(table)).mappings().one()
     return dict(row), True
 
 
-def list_findings(session, goals, table, goal_id, acknowledged, pending_only, limit, page):
+def list_findings(session, goals, table, goal_id, acknowledged, pending_only, limit, page, company_only):
     if page < 1 or (limit is not None and limit < 1):
         raise ValueError("limit and page must be positive")
-    query = active_parents(select(table), table, goals)
+    query = _visible(select(table), goals, table)
+    if company_only:
+        query = query.where(table.c.goal_id.is_(None))
     if goal_id is not None:
         query = query.where(table.c.goal_id == goal_id)
     if pending_only:
@@ -65,7 +93,7 @@ def list_findings(session, goals, table, goal_id, acknowledged, pending_only, li
 
 
 def read_finding(session, goals, table, finding_id):
-    query = active_parents(select(table).where(table.c.id == finding_id), table, goals)
+    query = _visible(select(table).where(table.c.id == finding_id), goals, table)
     row = session.execute(query).mappings().first()
     return dict(row) if row else None
 
@@ -74,7 +102,7 @@ def _acknowledge(session, goals, table, where, user_id):
     # Record only the first acknowledgement, even when two people click together.
     stmt = table.update().where(where, table.c.acknowledged_at.is_(None))
     return session.execute(
-        active_parents(stmt, table, goals).values(acknowledged_at=int(time.time()), acknowledged_by=user_id)
+        _visible(stmt, goals, table).values(acknowledged_at=int(time.time()), acknowledged_by=user_id)
     ).rowcount
 
 

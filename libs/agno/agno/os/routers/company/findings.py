@@ -29,21 +29,31 @@ def get_findings_router(agent_os: Any) -> APIRouter:
 
     def check_goal(request, goal_id):
         try:
-            _require_routine_goal(goal_id, request_authorization(request))
+            _require_routine_goal(goal_id, request_authorization(request), company_wide=goal_id is None)
         except PermissionError as exc:
             raise HTTPException(403, str(exc)) from exc
 
+    @router.get("/findings", response_model=PaginatedResponse[Finding])
     @router.get("/goals/{goal_id}/findings", response_model=PaginatedResponse[Finding])
     async def list_findings(
         request: Request,
-        goal_id: str,
+        goal_id: Optional[str] = None,
         acknowledged: Optional[bool] = None,
         page: int = Query(1, ge=1),
         limit: int = Query(20, ge=1, le=100),
     ):
+        """List one Goal's Findings, or only company-wide Findings when no Goal is specified."""
         check_goal(request, goal_id)
-        await call("get_goal", goal_id)
-        rows, total = await call("get_findings", goal_id=goal_id, acknowledged=acknowledged, page=page, limit=limit)
+        if goal_id is not None:
+            await call("get_goal", goal_id)
+        rows, total = await call(
+            "get_findings",
+            goal_id=goal_id,
+            company_only=goal_id is None,
+            acknowledged=acknowledged,
+            page=page,
+            limit=limit,
+        )
         return PaginatedResponse[Finding](
             data=rows,
             meta=PaginationInfo(page=page, limit=limit, total_count=total, total_pages=(total + limit - 1) // limit),
@@ -63,13 +73,15 @@ def get_findings_router(agent_os: Any) -> APIRouter:
         check_goal(request, row["goal_id"])
         return await call("acknowledge_finding", finding_id, resolve_run_user_id(request))
 
+    @router.post("/findings/acknowledge")
     @router.post("/goals/{goal_id}/findings/acknowledge")
-    async def acknowledge_goal_findings(request: Request, goal_id: str):
-        """Acknowledge all outstanding Findings on this Goal, including delivered ones."""
+    async def acknowledge_goal_findings(request: Request, goal_id: Optional[str] = None):
+        """Acknowledge all outstanding Findings in this scope, including delivered ones."""
         if not _can_acknowledge(request_authorization(request)):
             raise HTTPException(403, "Task runs cannot acknowledge Findings")
         check_goal(request, goal_id)
-        await call("get_goal", goal_id)
+        if goal_id is not None:
+            await call("get_goal", goal_id)
         count = await call("acknowledge_goal_findings", goal_id, resolve_run_user_id(request))
         return {"acknowledged": count}
 

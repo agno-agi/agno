@@ -9373,10 +9373,10 @@ class SqliteDb(BaseDb):
         from agno.db.sql.findings import insert_finding
 
         table = self._get_table_on_first_use("findings", self.findings_table_name)
-        sources = self._get_table("sources")
+        sources = self._get_table("sources") if data.get("evidence") else None
         goals = self._get_table("goals")
-        if table is None or goals is None:
-            raise ValueError("A Finding requires an active Goal")
+        if table is None:
+            raise ValueError("Findings table unavailable")
         with self.Session() as sess, sess.begin():
             return insert_finding(sess, goals, table, sources, data)
 
@@ -9384,6 +9384,7 @@ class SqliteDb(BaseDb):
         self,
         *,
         goal_id: Optional[str] = None,
+        company_only: bool = False,
         acknowledged: Optional[bool] = None,
         pending_only: bool = False,
         limit: Optional[int] = 20,
@@ -9393,17 +9394,17 @@ class SqliteDb(BaseDb):
 
         table = self._get_table("findings")
         goals = self._get_table("goals")
-        if table is None or goals is None:
+        if table is None:
             return [], 0
         with self.Session() as sess:
-            return list_findings(sess, goals, table, goal_id, acknowledged, pending_only, limit, page)
+            return list_findings(sess, goals, table, goal_id, acknowledged, pending_only, limit, page, company_only)
 
     def get_finding(self, finding_id: str) -> Optional[Dict[str, Any]]:
         from agno.db.sql.findings import read_finding
 
         table = self._get_table("findings")
         goals = self._get_table("goals")
-        if table is None or goals is None:
+        if table is None:
             return None
         with self.Session() as sess:
             return read_finding(sess, goals, table, finding_id)
@@ -9413,19 +9414,19 @@ class SqliteDb(BaseDb):
 
         table = self._get_table("findings")
         goals = self._get_table("goals")
-        if table is None or goals is None:
+        if table is None:
             return None
         with self.Session() as sess, sess.begin():
             return acknowledge_finding(sess, goals, table, finding_id, user_id)
 
     def acknowledge_goal_findings(
-        self, goal_id: str, user_id: Optional[str], *, finding_id: Optional[str] = None
+        self, goal_id: Optional[str], user_id: Optional[str], *, finding_id: Optional[str] = None
     ) -> int:
         from agno.db.sql.findings import acknowledge_goal_findings
 
         table = self._get_table("findings")
         goals = self._get_table("goals")
-        if table is None or goals is None:
+        if table is None:
             return 0
         with self.Session() as sess, sess.begin():
             return acknowledge_goal_findings(sess, goals, table, goal_id, user_id, finding_id)
@@ -9435,7 +9436,7 @@ class SqliteDb(BaseDb):
 
         table = self._get_table("findings")
         goals = self._get_table("goals")
-        if table is None or goals is None:
+        if table is None:
             return None
         with self.Session() as sess, sess.begin():
             return record_finding_delivery(sess, goals, table, finding_id, delivery)

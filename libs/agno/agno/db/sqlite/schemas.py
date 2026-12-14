@@ -362,24 +362,26 @@ LEARNINGS_TABLE_SCHEMA = {
 
 FINDINGS_TABLE_SCHEMA = {
     "id": {"type": String, "primary_key": True},
-    "goal_id": {"type": String, "nullable": False},
+    "goal_id": {"type": String, "nullable": True},
     "routine_id": {"type": String, "nullable": True},
     "schedule_run_id": {"type": String, "nullable": True, "index": True},
     "agent_id": {"type": String, "nullable": True},
     "team_id": {"type": String, "nullable": True},
-    "run_id": {"type": String, "nullable": False, "index": True},
-    "key": {"type": String, "nullable": False},
-    "title": {"type": Text, "nullable": False},
+    "run_id": {"type": String, "nullable": True, "index": True},
+    "key": {"type": String, "nullable": True},
+    "title": {"type": Text, "nullable": True},
     "finding": {"type": Text, "nullable": False},
-    "why_it_matters": {"type": Text, "nullable": False},
+    "why_it_matters": {"type": Text, "nullable": True},
     "uncertainty": {"type": Text, "nullable": True},
     "recommendation": {"type": Text, "nullable": True},
-    "evidence": {"type": JSON, "nullable": False},
+    "evidence": {"type": JSON, "nullable": True},
     "created_at": {"type": BigInteger, "nullable": False},
     "acknowledged_at": {"type": BigInteger, "nullable": True, "index": True},
     "acknowledged_by": {"type": String, "nullable": True},
     "delivery": {"type": JSON, "nullable": True},
     "_unique_constraints": [{"name": "uq_finding", "columns": ["goal_id", "key"]}],
+    # A composite unique constraint allows repeated keys when goal_id is NULL.
+    "_partial_unique_indexes": [{"name": "uq_company_key", "columns": ["key"], "where": "goal_id IS NULL"}],
 }
 
 SOURCES_TABLE_SCHEMA = {

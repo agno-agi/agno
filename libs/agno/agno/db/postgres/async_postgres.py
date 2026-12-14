@@ -499,13 +499,13 @@ class AsyncPostgresDb(AsyncBaseDb):
 
             # Add multi-column unique constraints with table-specific names
             for constraint in schema_unique_constraints:
-                constraint_name = f"{table_name}_{constraint['name']}"
+                constraint_name = bound_index_name(type(self).__name__, f"{table_name}_{constraint['name']}")
                 constraint_columns = constraint["columns"]
                 table.append_constraint(UniqueConstraint(*constraint_columns, name=constraint_name))
 
             # Add indexes to the table definition
             for idx_col in indexes:
-                idx_name = f"idx_{table_name}_{idx_col}"
+                idx_name = bound_index_name(type(self).__name__, f"idx_{table_name}_{idx_col}")
                 table.append_constraint(Index(idx_name, idx_col))
 
             # Composite indexes
@@ -523,7 +523,7 @@ class AsyncPostgresDb(AsyncBaseDb):
                 if missing:
                     raise ValueError(f"Partial unique index references missing columns in {table_name}: {missing}")
 
-                idx_name = f"{table_name}_{idx_config['name']}"
+                idx_name = bound_index_name(type(self).__name__, f"{table_name}_{idx_config['name']}")
                 Index(
                     idx_name,
                     *[table.c[c] for c in idx_columns],
@@ -7751,10 +7751,10 @@ class AsyncPostgresDb(AsyncBaseDb):
         from agno.db.sql.findings import insert_finding
 
         table = await self._get_table_on_first_use("findings", self.findings_table_name)
-        sources = await self._get_table("sources")
+        sources = await self._get_table("sources") if data.get("evidence") else None
         goals = await self._get_table("goals")
-        if table is None or goals is None:
-            raise ValueError("A Finding requires an active Goal")
+        if table is None:
+            raise ValueError("Findings table unavailable")
         async with self.async_session_factory() as sess, sess.begin():
             return await sess.run_sync(insert_finding, goals, table, sources, data)
 
@@ -7762,6 +7762,7 @@ class AsyncPostgresDb(AsyncBaseDb):
         self,
         *,
         goal_id: Optional[str] = None,
+        company_only: bool = False,
         acknowledged: Optional[bool] = None,
         pending_only: bool = False,
         limit: Optional[int] = 20,
@@ -7771,17 +7772,19 @@ class AsyncPostgresDb(AsyncBaseDb):
 
         table = await self._get_table("findings")
         goals = await self._get_table("goals")
-        if table is None or goals is None:
+        if table is None:
             return [], 0
         async with self.async_session_factory() as sess:
-            return await sess.run_sync(list_findings, goals, table, goal_id, acknowledged, pending_only, limit, page)
+            return await sess.run_sync(
+                list_findings, goals, table, goal_id, acknowledged, pending_only, limit, page, company_only
+            )
 
     async def get_finding(self, finding_id: str) -> Optional[Dict[str, Any]]:
         from agno.db.sql.findings import read_finding
 
         table = await self._get_table("findings")
         goals = await self._get_table("goals")
-        if table is None or goals is None:
+        if table is None:
             return None
         async with self.async_session_factory() as sess:
             return await sess.run_sync(read_finding, goals, table, finding_id)
@@ -7791,19 +7794,19 @@ class AsyncPostgresDb(AsyncBaseDb):
 
         table = await self._get_table("findings")
         goals = await self._get_table("goals")
-        if table is None or goals is None:
+        if table is None:
             return None
         async with self.async_session_factory() as sess, sess.begin():
             return await sess.run_sync(acknowledge_finding, goals, table, finding_id, user_id)
 
     async def acknowledge_goal_findings(
-        self, goal_id: str, user_id: Optional[str], *, finding_id: Optional[str] = None
+        self, goal_id: Optional[str], user_id: Optional[str], *, finding_id: Optional[str] = None
     ) -> int:
         from agno.db.sql.findings import acknowledge_goal_findings
 
         table = await self._get_table("findings")
         goals = await self._get_table("goals")
-        if table is None or goals is None:
+        if table is None:
             return 0
         async with self.async_session_factory() as sess, sess.begin():
             return await sess.run_sync(acknowledge_goal_findings, goals, table, goal_id, user_id, finding_id)
@@ -7813,7 +7816,7 @@ class AsyncPostgresDb(AsyncBaseDb):
 
         table = await self._get_table("findings")
         goals = await self._get_table("goals")
-        if table is None or goals is None:
+        if table is None:
             return None
         async with self.async_session_factory() as sess, sess.begin():
             return await sess.run_sync(record_finding_delivery, goals, table, finding_id, delivery)

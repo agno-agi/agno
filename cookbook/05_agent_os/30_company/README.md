@@ -9,7 +9,7 @@ PostgreSQL is supported for production, with the same sync and async methods.
 | [`10_customer_feedback/`](10_customer_feedback/README.md) | Live GPT-6.1 Sol feedback review, human acceptance, and a saved product brief through the AgentOS UI. |
 | `21_github_source.py` | A GitHub repository's issues as a Source: a Routine on Mini Agent proposes Tasks with an issue link as evidence, and a second run proposes nothing twice. With `--chat`, a person asks Super Agent to monitor the repository and it creates the Goal, the Source and the Routine. Needs PostgreSQL and `OPENAI_API_KEY`. |
 | [`23_findings.py`](23_findings.py) | Connect two pilot updates, inspect the evidence, acknowledge a Finding and scan again. Uses temporary SQLite and `OPENAI_API_KEY`. |
-| [`24_agent_findings.py`](24_agent_findings.py) | Report a Finding in an ordinary agent run, then ask the agent to acknowledge all Findings on the Goal. Uses temporary SQLite and `OPENAI_API_KEY`. |
+| [`24_agent_findings.py`](24_agent_findings.py) | Report a company-wide observation, then report and acknowledge a Finding on a Goal. Uses temporary SQLite and `OPENAI_API_KEY`. |
 
 Run with the development environment:
 
@@ -41,11 +41,23 @@ whoever created the Goal. User isolation does not restrict Company records.
 ### Report and acknowledge Findings
 
 Super Agent and agents with `CompanyTools` can report a Finding directly.
-Pass `goal_id` to `report_finding` and cite complete documents read with
-`read_goal_source` in that run. Direct reports record the agent or team and
-run ID. A Routine with `report-finding` uses its configured Goal and also
-records the Routine and schedule run IDs. Each run can add up to three new
-Findings. Members and steps in one Routine share that limit.
+For a company-wide observation, omit `goal_id`. You can report before any
+Goals or Sources exist. Explain the basis of the observation in the Finding.
+If you cite Sources, use complete documents read with `read_goal_source` in
+the current run. To report on a Goal, pass its `goal_id` and cite at least
+one document from its Sources.
+
+Each key identifies one discovery within a Goal or within company-wide
+history. Direct reports record the agent or team and run ID. A Routine
+always uses its configured Goal and records its Routine and schedule run IDs.
+The three-Finding limit covers a whole run, including reports across scopes.
+Members and steps in one Routine share that limit.
+
+Outside a Routine, `list_goal_findings()` and `GET /company/findings` return
+only Findings without a Goal. Pass a Goal ID or use
+`GET /company/goals/{goal_id}/findings` for one Goal. Shared Attention shows
+both. At the database level, `get_findings()` lists both and
+`get_findings(company_only=True)` filters to company-wide observations.
 
 With `findings:read` and `findings:write`, an agent or Routine can call
 `acknowledge_goal_findings(goal_id="pilots", finding_id="...")` for one Finding
@@ -55,6 +67,9 @@ in the Routine instructions. Acknowledgement clears shared Attention for everyon
 and preserves the first acknowledgement, delivery receipts and Goal history.
 The corresponding requests are `POST /company/findings/{id}/acknowledge` and
 `POST /company/goals/{goal_id}/findings/acknowledge`.
+To acknowledge only company-wide Findings, use
+`acknowledge_goal_findings(all_findings=True)` outside a Routine or
+`POST /company/findings/acknowledge`.
 
 ### Enable Findings on an existing deployment
 
@@ -63,7 +78,7 @@ check the role of the user or service account that runs the Routine. It needs
 `findings:read` and `findings:write` alongside its existing Goal and Source access.
 Readers need `findings:read` to see Findings and their evidence. Grant
 `findings:write` to anyone who should also report or acknowledge Findings.
-Reporting requires `sources:read` to read the evidence.
+Reporting with citations requires `sources:read`.
 
 As an administrator, inspect `GET /authz/roles/{slug}` first. To add missing
 permissions, use `PATCH /authz/roles/{slug}/scopes` with the appropriate role name

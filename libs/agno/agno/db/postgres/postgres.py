@@ -585,7 +585,7 @@ class PostgresDb(BaseDb):
 
             # Multi-column unique constraints
             for constraint in schema_unique_constraints:
-                constraint_name = f"{table_name}_{constraint['name']}"
+                constraint_name = bound_index_name(type(self).__name__, f"{table_name}_{constraint['name']}")
                 constraint_columns = constraint["columns"]
 
                 missing = [c for c in constraint_columns if c not in table.c]
@@ -598,7 +598,7 @@ class PostgresDb(BaseDb):
             for idx_col in indexes:
                 if idx_col not in table.c:
                     raise ValueError(f"Index references missing column in {table_name}: {idx_col}")
-                idx_name = f"idx_{table_name}_{idx_col}"
+                idx_name = bound_index_name(type(self).__name__, f"idx_{table_name}_{idx_col}")
                 Index(idx_name, table.c[idx_col])  # Correct way; do NOT append as constraint
 
             # Composite indexes
@@ -617,7 +617,7 @@ class PostgresDb(BaseDb):
                 if missing:
                     raise ValueError(f"Partial unique index references missing columns in {table_name}: {missing}")
 
-                idx_name = f"{table_name}_{idx_config['name']}"
+                idx_name = bound_index_name(type(self).__name__, f"{table_name}_{idx_config['name']}")
                 Index(
                     idx_name,
                     *[table.c[c] for c in idx_columns],
@@ -10480,10 +10480,10 @@ class PostgresDb(BaseDb):
         from agno.db.sql.findings import insert_finding
 
         table = self._get_table_on_first_use("findings", self.findings_table_name)
-        sources = self._get_table("sources")
+        sources = self._get_table("sources") if data.get("evidence") else None
         goals = self._get_table("goals")
-        if table is None or goals is None:
-            raise ValueError("A Finding requires an active Goal")
+        if table is None:
+            raise ValueError("Findings table unavailable")
         with self.Session() as sess, sess.begin():
             return insert_finding(sess, goals, table, sources, data)
 
@@ -10491,6 +10491,7 @@ class PostgresDb(BaseDb):
         self,
         *,
         goal_id: Optional[str] = None,
+        company_only: bool = False,
         acknowledged: Optional[bool] = None,
         pending_only: bool = False,
         limit: Optional[int] = 20,
@@ -10500,17 +10501,17 @@ class PostgresDb(BaseDb):
 
         table = self._get_table("findings")
         goals = self._get_table("goals")
-        if table is None or goals is None:
+        if table is None:
             return [], 0
         with self.Session() as sess:
-            return list_findings(sess, goals, table, goal_id, acknowledged, pending_only, limit, page)
+            return list_findings(sess, goals, table, goal_id, acknowledged, pending_only, limit, page, company_only)
 
     def get_finding(self, finding_id: str) -> Optional[Dict[str, Any]]:
         from agno.db.sql.findings import read_finding
 
         table = self._get_table("findings")
         goals = self._get_table("goals")
-        if table is None or goals is None:
+        if table is None:
             return None
         with self.Session() as sess:
             return read_finding(sess, goals, table, finding_id)
@@ -10520,19 +10521,19 @@ class PostgresDb(BaseDb):
 
         table = self._get_table("findings")
         goals = self._get_table("goals")
-        if table is None or goals is None:
+        if table is None:
             return None
         with self.Session() as sess, sess.begin():
             return acknowledge_finding(sess, goals, table, finding_id, user_id)
 
     def acknowledge_goal_findings(
-        self, goal_id: str, user_id: Optional[str], *, finding_id: Optional[str] = None
+        self, goal_id: Optional[str], user_id: Optional[str], *, finding_id: Optional[str] = None
     ) -> int:
         from agno.db.sql.findings import acknowledge_goal_findings
 
         table = self._get_table("findings")
         goals = self._get_table("goals")
-        if table is None or goals is None:
+        if table is None:
             return 0
         with self.Session() as sess, sess.begin():
             return acknowledge_goal_findings(sess, goals, table, goal_id, user_id, finding_id)
@@ -10542,7 +10543,7 @@ class PostgresDb(BaseDb):
 
         table = self._get_table("findings")
         goals = self._get_table("goals")
-        if table is None or goals is None:
+        if table is None:
             return None
         with self.Session() as sess, sess.begin():
             return record_finding_delivery(sess, goals, table, finding_id, delivery)
