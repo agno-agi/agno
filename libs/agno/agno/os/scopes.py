@@ -148,6 +148,8 @@ class AgentOSScope(str, Enum):
     - service_accounts:read - List service accounts
     - service_accounts:write - Mint service account tokens
     - service_accounts:delete - Revoke service account tokens
+    - triggers:read - List the declared triggers and the events they handled
+    - triggers:write - Replay a trigger event
 
     Per-Resource Scopes (with resource ID):
     - agents:<agent-id>:read - Read specific agent
@@ -593,6 +595,11 @@ def get_default_scope_mappings(*, company: bool = False) -> Dict[str, List[str]]
         "POST /service-accounts": ["service_accounts:write"],
         "GET /service-accounts": ["service_accounts:read"],
         "DELETE /service-accounts/*": ["service_accounts:delete"],
+        # Trigger endpoints
+        "GET /triggers": ["triggers:read"],
+        "GET /triggers/events": ["triggers:read"],
+        "GET /triggers/events/*": ["triggers:read"],
+        "POST /triggers/events/*/replay": ["triggers:write"],
         # Schedule endpoints
         "GET /schedules": ["schedules:read"],
         "GET /schedules/*": ["schedules:read"],

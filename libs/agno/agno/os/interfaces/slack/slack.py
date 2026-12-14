@@ -1,4 +1,4 @@
-from dataclasses import fields, replace
+from dataclasses import asdict, fields, replace
 from ssl import SSLContext
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Union
 
@@ -268,6 +268,12 @@ class Slack(BaseInterface):
         if event.ts:
             metadata.update(thread_id=event.thread_ts, message_ts=event.ts)
         return metadata
+
+    def dump(self, event: SlackEvent) -> Dict[str, Any]:
+        return asdict(event)
+
+    def load(self, stored: Dict[str, Any]) -> SlackEvent:
+        return SlackEvent(**stored)
 
     async def _channel_name(self, channel: str, client: Any) -> Optional[str]:
         if channel not in self._channel_names:

@@ -53,9 +53,35 @@ agent_os = AgentOS(
 - **Who may start a run.** By default only people GitHub shows as an owner, member or collaborator of the repository. `github.on(..., allow="anyone")` lets every sender through. Events from bots are ignored.
 - **Filters.** `github.on(..., labels=["bug"])` takes only issues that carry one of the labels.
 - **Runs start in the background.** GitHub is answered `202` once the run is accepted, with the run id and session id for each trigger.
-- **Redeliveries.** A delivery GitHub sends twice starts one run. Across a restart this holds only with a durable queue: `AgentOS(queue=QueueConfig(durable=True))`.
+- **Redeliveries.** A delivery that is sent twice starts one run, also after a restart: each event a trigger is asked about is recorded, and a delivery reaches a trigger once.
 - **Replies.** A trigger posts nothing by itself. The agent replies with its own tools, as Issue Triager does with `comment_on_issue`.
 - **Schedules.** A `Schedule` trigger turns the scheduler on and is stored as a schedule named after the trigger. Remove it from the code and it is turned off at the next start.
+
+## The event log
+
+Every event a trigger is asked about is recorded in `agno_trigger_events` on the AgentOS database (PostgreSQL or SQLite): what arrived, what the trigger did with it, and the run it started. An event two triggers listen for is two records.
+
+| Status | Meaning |
+| --- | --- |
+| `started` | The event started a run. |
+| `continued` | The event added a turn to a conversation the trigger had started. |
+| `ignored` | The trigger listens for the kind and did not take this event; `reason` says why. What the sender wrote is not kept, and the record is deleted after 7 days. |
+| `failed` | The run could not be started; `reason` says why. A redelivery or a replay tries again. |
+| `pending` | The trigger has the event and has not answered. One left like this was cut off, e.g. by a restart. |
+
+| Endpoint | Scope | What it returns |
+| --- | --- | --- |
+| `GET /triggers` | `triggers:read` | The triggers declared on this AgentOS. |
+| `GET /triggers/events` | `triggers:read` | The recorded events, newest first. Filter with `trigger_name`, `status` and `event_key`. |
+| `GET /triggers/events/{id}` | `triggers:read` | One event, with what its source stored. |
+| `POST /triggers/events/{id}/replay` | `triggers:write` | Runs the event again as a new event that names the one it replays. |
+
+```bash
+curl "http://localhost:7777/triggers/events?status=failed"
+curl -X POST "http://localhost:7777/triggers/events/<event id>/replay"
+```
+
+A replay is how a Slack event that failed is run again, since Slack has nothing to redeliver. An ignored event cannot be replayed, because its content was not kept. On a database that does not store trigger events, triggers still work: nothing is recorded, these endpoints answer 503, and a redelivery is only recognized within the running process.
 
 ## Set up a repository webhook
 
@@ -113,7 +139,7 @@ Any other name is refused when the trigger is declared.
 - Edits, joins, direct messages and messages from apps are never events, so the agent's own reply starts nothing.
 - The run is given the message's `channel` and `thread_ts`, which is what `SlackTools.send_message_thread` needs to reply in the thread.
 - A `Slack(agent=...)` that already chats keeps doing so. Messages that mention the bot stay with that agent and are not events for triggers, so `app_mention` fires only for a `Slack()` with no agent.
-- Slack is answered before the run starts, so a run that could not start shows only in the server log.
+- Slack is answered before the run starts, so a run that could not start is not reported to Slack. It is recorded as `failed` in the event log and can be replayed from there.
 
 Set up the Slack app:
 
@@ -143,10 +169,10 @@ Post in the channel: Bug Triager replies in the thread. Reply there and it answe
 | `200` with `"status": "ignored"`, reason "is not handled" | No trigger names that event in `on` or `continue_on`. |
 | `202` with a trigger `"status": "ignored"`, reason "not shown as a member" | The sender is outside the repository. Use `allow="anyone"` to let them through. |
 | `202` with reason "has started nothing for owner/name#N" | A `continue_on` event for an issue the trigger never started. |
-| `500` "could not be recorded" | The run was refused. The server log names the trigger and the reason. Redeliver from Recent Deliveries. |
+| `500` "could not be recorded" | The run was refused. The event is recorded as `failed` with the reason. Redeliver from Recent Deliveries, or replay it. |
 
 ## Not in this version
 
-- No stored log of deliveries and no replay from AgentOS; use GitHub's Recent Deliveries to redeliver.
+- Nothing follows a run once it has started, so there is no `on_complete`, retry or timeout on a trigger. The run's own status is read from its session.
 - GitHub, Slack and `Schedule` are the only sources. Email and a generic webhook come later with their own `.on(...)`; `Trigger` stays the same.
-- Triggers are declared in code. There is no API or UI page to create one.
+- Triggers are declared in code. The API reads them and their events; it does not create one, and there is no UI page yet.

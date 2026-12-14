@@ -224,6 +224,7 @@ class PostgresDb(BaseDb):
         approvals_table: Optional[str] = None,
         auth_tokens_table: Optional[str] = None,
         service_accounts_table: Optional[str] = None,
+        trigger_events_table: Optional[str] = None,
         mcp_oauth_clients_table: Optional[str] = None,
         mcp_oauth_transactions_table: Optional[str] = None,
         mcp_oauth_codes_table: Optional[str] = None,
@@ -331,6 +332,7 @@ class PostgresDb(BaseDb):
             approvals_table=approvals_table,
             auth_tokens_table=auth_tokens_table,
             service_accounts_table=service_accounts_table,
+            trigger_events_table=trigger_events_table,
             mcp_oauth_clients_table=mcp_oauth_clients_table,
             mcp_oauth_transactions_table=mcp_oauth_transactions_table,
             mcp_oauth_codes_table=mcp_oauth_codes_table,
@@ -405,6 +407,7 @@ class PostgresDb(BaseDb):
             sandbox_table=data.get("sandbox_table"),
             approvals_table=data.get("approvals_table"),
             service_accounts_table=data.get("service_accounts_table"),
+            trigger_events_table=data.get("trigger_events_table"),
             id=data.get("id"),
         )
 
@@ -450,6 +453,7 @@ class PostgresDb(BaseDb):
             (self.schedule_runs_table_name, "schedule_runs"),
             (self.approvals_table_name, "approvals"),
             (self.service_accounts_table_name, "service_accounts"),
+            (self.trigger_events_table_name, "trigger_events"),
             (self.tool_results_table_name, "tool_results"),
         ]
 
@@ -962,6 +966,14 @@ class PostgresDb(BaseDb):
                 create_table_if_not_found=create_table_if_not_found,
             )
             return self.service_accounts_table
+
+        if table_type == "trigger_events":
+            self.trigger_events_table = self._get_or_create_table(
+                table_name=self.trigger_events_table_name,
+                table_type="trigger_events",
+                create_table_if_not_found=create_table_if_not_found,
+            )
+            return self.trigger_events_table
 
         if table_type == "compactions":
             self.compactions_table = self._get_or_create_table(
@@ -10192,6 +10204,88 @@ class PostgresDb(BaseDb):
         except Exception as e:
             log_debug(f"Error deleting service account: {e}")
             return False
+
+    # --- Trigger events ---
+
+    def create_trigger_event(self, event: Dict[str, Any]) -> Dict[str, Any]:
+        from agno.db.sql import triggers as trigger_sql
+
+        table = self._get_table(table_type="trigger_events", create_table_if_not_found=True)
+        if table is None:
+            raise RuntimeError("Failed to get or create the trigger events table")
+        # Not caught: a unique violation tells the caller this trigger already has the delivery.
+        with self.Session() as sess, sess.begin():
+            sess.execute(trigger_sql.insert_event(table, event))
+        return event
+
+    def get_trigger_event(self, event_id: str) -> Optional[Dict[str, Any]]:
+        from agno.db.sql import triggers as trigger_sql
+
+        try:
+            table = self._get_table(table_type="trigger_events")
+            if table is None:
+                return None
+            with self.Session() as sess:
+                row = (sess.execute(trigger_sql.select_event(table, event_id))).fetchone()
+                return dict(row._mapping) if row else None
+        except Exception as e:
+            log_error(f"Error getting trigger event: {e}")
+            raise
+
+    def get_trigger_events(
+        self,
+        os_id: Optional[str] = None,
+        trigger_name: Optional[str] = None,
+        status: Optional[str] = None,
+        event_key: Optional[str] = None,
+        delivery_id: Optional[str] = None,
+        limit: int = 20,
+        page: int = 1,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        from agno.db.sql import triggers as trigger_sql
+
+        filters = dict(
+            os_id=os_id, trigger_name=trigger_name, status=status, event_key=event_key, delivery_id=delivery_id
+        )
+        try:
+            table = self._get_table(table_type="trigger_events")
+            if table is None:
+                return [], 0
+            with self.Session() as sess:
+                total = (sess.execute(trigger_sql.count_events(table, **filters))).scalar() or 0
+                rows = (sess.execute(trigger_sql.select_events(table, limit=limit, page=page, **filters))).fetchall()
+                return [dict(row._mapping) for row in rows], int(total)
+        except Exception as e:
+            log_error(f"Error listing trigger events: {e}")
+            raise
+
+    def update_trigger_event(self, event_id: str, **kwargs: Any) -> Optional[Dict[str, Any]]:
+        from agno.db.sql import triggers as trigger_sql
+
+        try:
+            table = self._get_table(table_type="trigger_events")
+            if table is None:
+                return None
+            with self.Session() as sess, sess.begin():
+                sess.execute(trigger_sql.update_event(table, event_id, kwargs))
+            return self.get_trigger_event(event_id)
+        except Exception as e:
+            log_error(f"Error updating trigger event: {e}")
+            raise
+
+    def delete_trigger_events(self, before: int, status: Optional[str] = None) -> int:
+        from agno.db.sql import triggers as trigger_sql
+
+        try:
+            table = self._get_table(table_type="trigger_events")
+            if table is None:
+                return 0
+            with self.Session() as sess, sess.begin():
+                result = sess.execute(trigger_sql.delete_events(table, before, status))
+                return int(result.rowcount or 0)  # type: ignore[attr-defined]
+        except Exception as e:
+            log_error(f"Error deleting trigger events: {e}")
+            raise
 
     # --- Authorization ---
     # Thin delegations to agno.db.sql.authz (shared with the other SQLAlchemy backend);

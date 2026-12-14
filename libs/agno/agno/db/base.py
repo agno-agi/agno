@@ -335,6 +335,7 @@ class BaseDb(ABC):
         approvals_table: Optional[str] = None,
         auth_tokens_table: Optional[str] = None,
         service_accounts_table: Optional[str] = None,
+        trigger_events_table: Optional[str] = None,
         mcp_oauth_clients_table: Optional[str] = None,
         mcp_oauth_transactions_table: Optional[str] = None,
         mcp_oauth_codes_table: Optional[str] = None,
@@ -412,6 +413,7 @@ class BaseDb(ABC):
         self.approvals_table_name = approvals_table or "agno_approvals"
         self.auth_tokens_table_name = auth_tokens_table or "agno_auth_tokens"
         self.service_accounts_table_name = service_accounts_table or "agno_service_accounts"
+        self.trigger_events_table_name = trigger_events_table or "agno_trigger_events"
         # Built-in MCP OAuth authorization server store (see agno.os.mcp_auth_builtin).
         self.mcp_oauth_clients_table_name = mcp_oauth_clients_table or "agno_mcp_oauth_clients"
         self.mcp_oauth_transactions_table_name = mcp_oauth_transactions_table or "agno_mcp_oauth_transactions"
@@ -543,6 +545,7 @@ class BaseDb(ABC):
             "approvals_table": self.approvals_table_name,
             "auth_tokens_table": self.auth_tokens_table_name,
             "service_accounts_table": self.service_accounts_table_name,
+            "trigger_events_table": self.trigger_events_table_name,
             "mcp_oauth_clients_table": self.mcp_oauth_clients_table_name,
             "mcp_oauth_transactions_table": self.mcp_oauth_transactions_table_name,
             "mcp_oauth_codes_table": self.mcp_oauth_codes_table_name,
@@ -588,6 +591,7 @@ class BaseDb(ABC):
             approvals_table=data.get("approvals_table"),
             auth_tokens_table=data.get("auth_tokens_table"),
             service_accounts_table=data.get("service_accounts_table"),
+            trigger_events_table=data.get("trigger_events_table"),
             mcp_oauth_clients_table=data.get("mcp_oauth_clients_table"),
             mcp_oauth_transactions_table=data.get("mcp_oauth_transactions_table"),
             mcp_oauth_codes_table=data.get("mcp_oauth_codes_table"),
@@ -2926,6 +2930,36 @@ class BaseDb(ABC):
         """Hard-delete a service account by ID. Returns True if deleted."""
         raise NotImplementedError
 
+    # --- Trigger events: what each trigger did with each event it was asked about ---
+
+    def create_trigger_event(self, event: Dict[str, Any]) -> Dict[str, Any]:
+        """Record an event for a trigger. Raises a unique violation when this trigger already has the delivery."""
+        raise NotImplementedError
+
+    def get_trigger_event(self, event_id: str) -> Optional[Dict[str, Any]]:
+        raise NotImplementedError
+
+    def get_trigger_events(
+        self,
+        os_id: Optional[str] = None,
+        trigger_name: Optional[str] = None,
+        status: Optional[str] = None,
+        event_key: Optional[str] = None,
+        delivery_id: Optional[str] = None,
+        limit: int = 20,
+        page: int = 1,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        """One page of trigger events, newest first, and how many match in all."""
+        raise NotImplementedError
+
+    def update_trigger_event(self, event_id: str, **kwargs: Any) -> Optional[Dict[str, Any]]:
+        """Change an event's status, reason, run_id, session_id or stored event."""
+        raise NotImplementedError
+
+    def delete_trigger_events(self, before: int, status: Optional[str] = None) -> int:
+        """Delete the events recorded before a time, of one status when given. Returns how many."""
+        raise NotImplementedError
+
     # Optional transcript storage for external agents.
 
     def append_transcript_entries(
@@ -2991,6 +3025,7 @@ class AsyncBaseDb(ABC):
         approvals_table: Optional[str] = None,
         auth_tokens_table: Optional[str] = None,
         service_accounts_table: Optional[str] = None,
+        trigger_events_table: Optional[str] = None,
     ):
         self.id = id or str(uuid4())
         self.session_table_name = session_table or "agno_sessions"
@@ -3061,6 +3096,7 @@ class AsyncBaseDb(ABC):
         self.approvals_table_name = approvals_table or "agno_approvals"
         self.auth_tokens_table_name = auth_tokens_table or "agno_auth_tokens"
         self.service_accounts_table_name = service_accounts_table or "agno_service_accounts"
+        self.trigger_events_table_name = trigger_events_table or "agno_trigger_events"
         # Authorization tables. Renameable like any other agno table; implemented by the
         # async SQLAlchemy backends (AsyncPostgresDb, AsyncSqliteDb) the same way the sync
         # backends implement them, so authz works under an async db too.
@@ -3109,6 +3145,7 @@ class AsyncBaseDb(ABC):
             "approvals_table": self.approvals_table_name,
             "auth_tokens_table": self.auth_tokens_table_name,
             "service_accounts_table": self.service_accounts_table_name,
+            "trigger_events_table": self.trigger_events_table_name,
         }
         # The deprecated metrics_table is kept only when it was renamed, so loading a database that never set it does
         # not warn
@@ -3147,6 +3184,7 @@ class AsyncBaseDb(ABC):
             approvals_table=data.get("approvals_table"),
             auth_tokens_table=data.get("auth_tokens_table"),
             service_accounts_table=data.get("service_accounts_table"),
+            trigger_events_table=data.get("trigger_events_table"),
         )
 
     async def _table_if_created(self, table_type: str, recheck_after: float = 60.0) -> Optional[Any]:
@@ -4897,6 +4935,36 @@ class AsyncBaseDb(ABC):
 
     async def delete_service_account(self, service_account_id: str) -> bool:
         """Hard-delete a service account by ID. Returns True if deleted."""
+        raise NotImplementedError
+
+    # --- Trigger events: what each trigger did with each event it was asked about ---
+
+    async def create_trigger_event(self, event: Dict[str, Any]) -> Dict[str, Any]:
+        """Record an event for a trigger. Raises a unique violation when this trigger already has the delivery."""
+        raise NotImplementedError
+
+    async def get_trigger_event(self, event_id: str) -> Optional[Dict[str, Any]]:
+        raise NotImplementedError
+
+    async def get_trigger_events(
+        self,
+        os_id: Optional[str] = None,
+        trigger_name: Optional[str] = None,
+        status: Optional[str] = None,
+        event_key: Optional[str] = None,
+        delivery_id: Optional[str] = None,
+        limit: int = 20,
+        page: int = 1,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        """One page of trigger events, newest first, and how many match in all."""
+        raise NotImplementedError
+
+    async def update_trigger_event(self, event_id: str, **kwargs: Any) -> Optional[Dict[str, Any]]:
+        """Change an event's status, reason, run_id, session_id or stored event."""
+        raise NotImplementedError
+
+    async def delete_trigger_events(self, before: int, status: Optional[str] = None) -> int:
+        """Delete the events recorded before a time, of one status when given. Returns how many."""
         raise NotImplementedError
 
     # -------------------------------------------------------------------------

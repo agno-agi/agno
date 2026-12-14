@@ -1,0 +1,115 @@
+"""Each event a trigger is asked about is recorded, read through the API, and can be replayed."""
+
+import pytest
+from fastapi.testclient import TestClient
+
+from agno.agent import Agent
+from agno.db.sqlite import AsyncSqliteDb, SqliteDb
+from agno.os import AgentOS
+from agno.os.interfaces.github import GitHub
+from agno.triggers import Trigger
+
+from .conftest import REPOSITORY, SECRET, comment_payload, deliver, issue_payload, outcomes, wait_for_runs
+
+
+def build(db, model):
+    agent = Agent(id="triager", name="Triager", model=model, db=db, add_history_to_context=True, telemetry=False)
+    github = GitHub(repositories=REPOSITORY, webhook_secret=SECRET)
+    trigger = Trigger(
+        name="triage-issues",
+        on=github.on("issues.opened"),
+        agent=agent,
+        input="Triage this issue.",
+        continue_on="issue_comment.created",
+    )
+    return AgentOS(id="test-os", agents=[agent], db=db, interfaces=[github], triggers=[trigger], telemetry=False)
+
+
+@pytest.fixture(params=["sqlite", "async_sqlite"])
+def db(request, tmp_path):
+    if request.param == "sqlite":
+        return SqliteDb(db_file=str(tmp_path / "triggers.db"))
+    return AsyncSqliteDb(db_file=str(tmp_path / "triggers_async.db"))
+
+
+@pytest.fixture
+def client(db, model):
+    with TestClient(build(db, model).get_app()) as test_client:
+        yield test_client
+
+
+def events(client, **params):
+    response = client.get("/triggers/events", params=params)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_a_started_run_and_an_ignored_event_are_both_recorded(client, model):
+    started = outcomes(deliver(client, issue_payload(), delivery="d-1"))[0]
+    deliver(client, issue_payload(number=8, association="NONE", sender="mallory"), delivery="d-2")
+    wait_for_runs(model, 1)
+
+    listed = events(client)
+
+    assert listed["meta"]["total_count"] == 2
+    by_status = {row["status"]: row for row in listed["data"]}
+    ignored, first = by_status["ignored"], by_status["started"]
+    assert first["id"] == started["event_id"] and first["status"] == "started"
+    assert first["run_id"] == started["run_id"] and first["event_key"] == f"{REPOSITORY}#7"
+    assert first["target_id"] == "triager" and first["kind"] == "issues.opened"
+    assert ignored["status"] == "ignored" and "mallory is not shown as a member" in ignored["reason"]
+    # What the sender wrote is kept for a run, and not for an event that started nothing.
+    assert client.get(f"/triggers/events/{first['id']}").json()["event"]["issue"]["title"] == "Export fails"
+    assert client.get(f"/triggers/events/{ignored['id']}").json()["event"] is None
+    assert events(client, status="ignored")["meta"]["total_count"] == 1
+    assert events(client, event_key=f"{REPOSITORY}#7")["data"][0]["id"] == first["id"]
+
+
+def test_a_redelivery_after_a_restart_starts_no_second_run(db, model):
+    with TestClient(build(db, model).get_app()) as first_process:
+        first = outcomes(deliver(first_process, issue_payload(), delivery="d-1"))[0]
+        wait_for_runs(model, 1)
+
+    # A new process on the same database: nothing is remembered in memory.
+    with TestClient(build(db, model).get_app()) as second_process:
+        response = deliver(second_process, issue_payload(), delivery="d-1")
+
+        (again,) = outcomes(response)
+        assert again["duplicate"] is True and again["run_id"] == first["run_id"]
+        assert events(second_process)["meta"]["total_count"] == 1
+    assert len(model.inputs) == 1
+
+
+def test_a_replay_runs_the_event_again_as_a_new_event(client, model):
+    first = outcomes(deliver(client, issue_payload(), delivery="d-1"))[0]
+    wait_for_runs(model, 1)
+
+    response = client.post(f"/triggers/events/{first['event_id']}/replay")
+
+    assert response.status_code == 202, response.text
+    replayed = response.json()
+    assert replayed["status"] == "started" and replayed["run_id"] != first["run_id"]
+    # The same issue, so the same conversation.
+    assert replayed["session_id"] == first["session_id"]
+    wait_for_runs(model, 2)
+    stored = client.get(f"/triggers/events/{replayed['event_id']}").json()
+    assert stored["replay_of"] == first["event_id"] and stored["delivery_id"].startswith("d-1#replay-")
+
+
+def test_an_ignored_or_unknown_event_cannot_be_replayed(client, model):
+    ignored = outcomes(deliver(client, comment_payload(number=99), event="issue_comment"))[0]
+
+    assert client.post(f"/triggers/events/{ignored['event_id']}/replay").status_code == 409
+    assert client.post("/triggers/events/tev_missing/replay").status_code == 404
+    assert client.get("/triggers/events/tev_missing").status_code == 404
+    assert client.get("/triggers/events", params={"status": "nope"}).status_code == 422
+    assert model.inputs == []
+
+
+def test_the_declared_triggers_are_listed(client):
+    (listed,) = client.get("/triggers").json()
+
+    assert listed["name"] == "triage-issues" and listed["source_id"] == "github"
+    assert listed["events"] == ["issues.opened"] and listed["continue_on"] == ["issue_comment.created"]
+    assert listed["target_type"] == "agent" and listed["target_id"] == "triager"
+    assert listed["filters"] == {"allow": "members"}

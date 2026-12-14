@@ -52,6 +52,14 @@ class TriggerSource(Protocol):
         """Source-specific metadata for the run."""
         ...
 
+    def dump(self, event: Any) -> Dict[str, Any]:
+        """The event as it is stored: JSON, and enough for ``load`` to rebuild it."""
+        ...
+
+    def load(self, stored: Dict[str, Any]) -> Any:
+        """The event object rebuilt from what ``dump`` stored."""
+        ...
+
 
 # The "<" of anything that reads as an event tag, opening or closing, in any case and with any
 # spacing. The full-width and small forms of "<" are included: they read the same.

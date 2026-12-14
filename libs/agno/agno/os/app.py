@@ -261,6 +261,9 @@ async def interface_lifespan(_, agent_os: "AgentOS"):
     """Starts the interfaces' background work on startup and closes their running work (e.g. A2A tasks) on shutdown."""
     for interface in agent_os.interfaces:
         await interface.astart()
+    if agent_os._trigger_runtime is not None:
+        # Ignored trigger events only explain why nothing ran; old ones are dropped at each start.
+        await agent_os._trigger_runtime.aprune()
 
     yield
 
@@ -1233,6 +1236,10 @@ class AgentOS:
                     agent_os=self,
                 )
             )
+            if self._trigger_runtime is not None:
+                from agno.os.routers.triggers import get_triggers_router
+
+                updated_routers.append(get_triggers_router(self, self.settings))
             updated_routers.append(get_approval_router(os_db=self.db, settings=self.settings))
             updated_routers.append(get_service_accounts_router(os_db=self._service_account_db, settings=self.settings))
             updated_routers.extend(self._admin_api_routers())
@@ -2460,6 +2467,10 @@ class AgentOS:
                     agent_os=self,
                 )
             )
+            if self._trigger_runtime is not None:
+                from agno.os.routers.triggers import get_triggers_router
+
+                routers.append(get_triggers_router(self, self.settings))
             routers.append(get_approval_router(os_db=self.db, settings=self.settings))
             routers.append(get_service_accounts_router(os_db=self._service_account_db, settings=self.settings))
         else:

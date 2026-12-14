@@ -1,3 +1,4 @@
+from dataclasses import asdict
 from os import getenv
 from typing import Any, Dict, List, Optional, Sequence, Union
 
@@ -174,6 +175,12 @@ class GitHub(BaseInterface):
         if event.installation_id is not None:
             metadata["installation_id"] = event.installation_id
         return metadata
+
+    def dump(self, event: GitHubEvent) -> Dict[str, Any]:
+        return asdict(event)
+
+    def load(self, stored: Dict[str, Any]) -> GitHubEvent:
+        return GitHubEvent(**stored)
 
     async def _deliver(self, event: GitHubEvent) -> Optional[Dict[str, Any]]:
         """Hand a verified, watched event to the triggers declared on AgentOS."""
