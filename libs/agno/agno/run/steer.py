@@ -627,6 +627,16 @@ class ToolBatchCallback(BaseToolBatchCallback):
     def __call__(self, model_response: Any) -> None:
         self._store(model_response, take_steers(self.run_response, self.messages, self.role, self.steered))
 
+    def steers_wait(self) -> bool:
+        """Whether steers wait for the run. Takes none in. False when the manager cannot be asked."""
+        if not self.run_id:
+            return False
+        try:
+            return bool(_steering_manager.get_pending_steers(self.run_id))
+        except Exception as e:
+            log_warning(f"Could not look for the steers of run {self.run_id}: {e}")
+            return False
+
     def before_stop(self, model_response: Any) -> bool:
         """Take in the steers sent while the model answered. True when there are some: the model is called once more."""
         before = len(self.messages)
@@ -664,6 +674,16 @@ class AsyncToolBatchCallback(BaseToolBatchCallback):
 
     async def __call__(self, model_response: Any) -> None:
         await self._store(model_response, await atake_steers(self.run_response, self.messages, self.role, self.steered))
+
+    async def steers_wait(self) -> bool:
+        """Async variant of :meth:`ToolBatchCallback.steers_wait`."""
+        if not self.run_id:
+            return False
+        try:
+            return bool(await _steering_manager.aget_pending_steers(self.run_id))
+        except Exception as e:
+            log_warning(f"Could not look for the steers of run {self.run_id}: {e}")
+            return False
 
     async def before_stop(self, model_response: Any) -> bool:
         """Async variant of :meth:`ToolBatchCallback.before_stop`."""

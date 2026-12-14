@@ -162,6 +162,20 @@ def _handle_agent_exception(a_exc: AgentRunException, additional_input: Optional
             m.stop_after_tool_call = True
 
 
+def _steers_wait(after_tool_results: Any) -> bool:
+    """Whether steers wait for the run that is about to be answered from the cache.
+
+    A cached answer is the answer to the run's input alone, and returning it ends the model loop
+    before any point where a steer is taken in. With a steer waiting the model is asked instead.
+    """
+    return isinstance(after_tool_results, ToolBatchCallback) and after_tool_results.steers_wait()
+
+
+async def _asteers_wait(after_tool_results: Any) -> bool:
+    """Async variant of :func:`_steers_wait`."""
+    return isinstance(after_tool_results, AsyncToolBatchCallback) and await after_tool_results.steers_wait()
+
+
 def _steered_before_stop(after_tool_results: Any, model_response: ModelResponse) -> bool:
     """Whether the run took a steer in where the model loop was about to stop: the model is called once more.
 
@@ -756,7 +770,7 @@ class Model(ABC):
             cache_key = self._get_model_cache_key(messages, stream=False, response_format=response_format, tools=tools)
             cached_data = self._get_cached_model_response(cache_key)
 
-            if cached_data:
+            if cached_data and not _steers_wait(after_tool_results):
                 log_info("Cache hit for model response")
                 return self._model_response_from_cache(cached_data)
 
@@ -1002,7 +1016,7 @@ class Model(ABC):
             cache_key = self._get_model_cache_key(messages, stream=False, response_format=response_format, tools=tools)
             cached_data = self._get_cached_model_response(cache_key)
 
-            if cached_data:
+            if cached_data and not await _asteers_wait(after_tool_results):
                 log_info("Cache hit for model response")
                 return self._model_response_from_cache(cached_data)
 
@@ -1539,7 +1553,7 @@ class Model(ABC):
             cache_key = self._get_model_cache_key(messages, stream=True, response_format=response_format, tools=tools)
             cached_data = self._get_cached_model_response(cache_key)
 
-            if cached_data:
+            if cached_data and not _steers_wait(after_tool_results):
                 log_info("Cache hit for streaming model response")
                 # Yield cached responses
                 for response in self._streaming_responses_from_cache(cached_data["streaming_responses"]):
@@ -1836,7 +1850,7 @@ class Model(ABC):
             cache_key = self._get_model_cache_key(messages, stream=True, response_format=response_format, tools=tools)
             cached_data = self._get_cached_model_response(cache_key)
 
-            if cached_data:
+            if cached_data and not await _asteers_wait(after_tool_results):
                 log_info("Cache hit for async streaming model response")
                 # Yield cached responses
                 for response in self._streaming_responses_from_cache(cached_data["streaming_responses"]):
