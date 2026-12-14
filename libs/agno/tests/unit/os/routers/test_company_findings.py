@@ -13,7 +13,7 @@ from agno.company.routines import _operation_failure, _routine_failure, _Routine
 from agno.db.sqlite import AsyncSqliteDb, SqliteDb
 from agno.knowledge.document import Document
 from agno.models.message import Message
-from agno.os import AgentOS, CompanyConfig
+from agno.os import AgentOS, CompanyConfig, OSManager
 from agno.os.authz import ROUTINES
 from agno.os.authz.run_context import restore_authorization
 from agno.os.config import AuthorizationConfig
@@ -343,6 +343,38 @@ async def test_routine_tools_follow_skills_and_active_template(tmp_path, skills,
             getattr(tools, name)(_agno_run_context=ctx, **args)
         with pytest.raises(PermissionError, match="propose-task"):
             await getattr(tools, "a" + name)(_agno_run_context=ctx, **args)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("paged", [False, True])
+async def test_super_agent_can_cite_large_source_reads_with_offloading(tmp_path, paged):
+    path = tmp_path / "pilot.md"
+    # Both the longest permitted page and an escaped default-size page exceed the offload threshold.
+    path.write_text("文" * 8001 if paged else "a" * 16000, encoding="utf-8")
+    source = Source(id="sales", type="markdown", reference=str(path))
+    document = dict(source_id=source.id, path=path.name)
+    report = ("report_finding", dict(PILOT, goal_id="pilots", evidence_links=[path.as_uri()]))
+    steps = [("read_goal_source", document if paged else dict(document, max_chars=16000)), report]
+    if paged:
+        steps.extend([("read_goal_source", dict(document, content_offset=8000)), report])
+    db = SqliteDb(db_file=str(tmp_path / "company.db"))
+    os = AgentOS(
+        db=db,
+        company=CompanyConfig(model=ScriptedModel(), goals=[Goal(id="pilots", name="Pilots", sources=[source])]),
+        manager=OSManager(model=ScriptedModel(steps), access_docs=False, offload_tool_results=True),
+        telemetry=False,
+    )
+    os.get_app()
+    await _start_company(os)
+    run = await os.manager.arun("Report on the pilot", user_id="alice", session_id="chat")
+    reports = [tool for tool in run.tools if tool.tool_name == "report_finding"]
+    if paged:
+        assert reports[0].tool_call_error and _INCOMPLETE_EVIDENCE in reports[0].result
+    assert not reports[-1].tool_call_error, reports[-1].result
+    assert json.loads(reports[-1].result)["created"]
+    (saved,), total = db.get_findings()
+    assert total == 1 and saved["evidence"][0]["link"] == path.as_uri()
+    db.close()
 
 
 @pytest.mark.parametrize("db_type", [SqliteDb, AsyncSqliteDb])
