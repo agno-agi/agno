@@ -706,6 +706,21 @@ class TestRestoredAuthority:
         assert _decisions(ctx) == [("access.denied", "U999", CONTINUE)]
 
     @pytest.mark.asyncio
+    async def test_only_a_submit_by_someone_who_may_not_decide_is_recorded(self, tmp_path):
+        _, _, ctx = _sender_os(tmp_path, audit=True)
+        client = make_async_client_mock()
+
+        with patch.object(hitl, "continue_run", new=FakeContinue()):
+            await hitl.handle_row_approve(_row_payload(ACTION_ROW_APPROVE, user="U999"), client, ctx)
+            await hitl.handle_row_reject(_row_payload(ACTION_ROW_REJECT, user="U999"), client, ctx)
+            await hitl.handle_submit(_submit_payload(_approved_blocks(), user="U999", owner=OWNER), client, ctx)
+            await hitl.handle_submit(_submit_payload(_approved_blocks(), user="U999", owner=OWNER), client, ctx)
+
+        # Every click is refused. Deny submits nothing; Approve on the card's only row submits it, as Submit does
+        assert _ephemerals(client) == [hitl._NOT_ALLOWED_MESSAGE] * 4
+        assert _decisions(ctx) == [("access.denied", "U999", CONTINUE)] * 3
+
+    @pytest.mark.asyncio
     async def test_a_refused_continue_keeps_its_allowed_row(self, tmp_path):
         _, _, ctx = _sender_os(tmp_path, audit=True)
         # A refused continue leaves the run paused, so each read finds its request undecided

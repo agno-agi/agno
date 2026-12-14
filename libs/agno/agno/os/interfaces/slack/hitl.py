@@ -116,6 +116,7 @@ async def _decider_context(
     awaiting_ts: Optional[str],
     card_blocks: List[Dict[str, Any]],
     team_id: Optional[str] = None,
+    record: bool = True,
 ) -> Optional[EventContext]:
     """The paused event context of run_id when user may decide on it; posts the ephemeral and returns None otherwise."""
     # Remote entities keep their runs on the remote AgentOS
@@ -147,7 +148,9 @@ async def _decider_context(
 
     if not await can_act(ctx, user, event_context, client):
         await post_ephemeral(client, channel, user, _NOT_ALLOWED_MESSAGE, thread_ts)
-        await arecord_click(ctx, event_context, user, allowed=False, action="continue", client=client)
+        # Only a click that submits is recorded, so repeated row clicks do not flood the decision log
+        if record:
+            await arecord_click(ctx, event_context, user, allowed=False, action="continue", client=client)
         return None
 
     # The owner's authority is checked again on every decision: a disabled or revoked owner's run does not resume
@@ -166,7 +169,7 @@ async def _decider_context(
 
 
 async def _decidable_row(
-    payload: Dict[str, Any], client: AsyncWebClient, ctx: SlackContext
+    payload: Dict[str, Any], client: AsyncWebClient, ctx: SlackContext, approve: bool = False
 ) -> Optional[RowActionContext]:
     """The clicked row when its user may decide on the run; None otherwise."""
     row = extract_row_action_context(payload)
@@ -174,6 +177,10 @@ async def _decidable_row(
         return None
     user = (payload.get("user") or {}).get("id") or ""
     thread_ts = (payload.get("message") or {}).get("thread_ts") or row.card_ts
+    # A row click submits nothing, unless it is the Approve that completes the card and submits it
+    submits = (
+        approve and select_confirmation_row(row, selected="approve", include_reason_input=False).should_auto_submit
+    )
     event_context = await _decider_context(
         client,
         ctx,
@@ -185,6 +192,7 @@ async def _decidable_row(
         card_ts=row.card_ts,
         awaiting_ts=row.awaiting_ts,
         card_blocks=(payload.get("message") or {}).get("blocks") or [],
+        record=submits,
     )
     if event_context is None:
         return None
@@ -313,7 +321,7 @@ def _replace_admin_card(blocks: List[Dict[str, Any]], card: Dict[str, Any]) -> L
 
 
 async def handle_row_approve(payload: Dict[str, Any], client: AsyncWebClient, ctx: SlackContext) -> None:
-    row = await _decidable_row(payload, client, ctx)
+    row = await _decidable_row(payload, client, ctx, approve=True)
     if row is None:
         return
 
