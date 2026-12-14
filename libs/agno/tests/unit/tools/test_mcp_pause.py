@@ -1287,6 +1287,8 @@ async def test_a_continue_without_a_reply_keeps_the_link_open(server_command, tm
         await agent.arun("connect my accounts", session_id="s1")
         run = await agent.aget_last_run_output(session_id="s1")
         [asked] = run.active_requirements
+        # A link pause says why it paused, as every other pause does
+        assert run.content == "I have tools to execute, but I need you to open a link."
         await agent.acontinue_run(
             run_id=run.run_id, session_id="s1", requirements=[RunRequirement.from_dict(asked.to_dict())]
         )
