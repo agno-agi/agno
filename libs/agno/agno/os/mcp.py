@@ -1796,13 +1796,17 @@ def _input_requests(asked: List[Any]) -> Dict[str, Any]:
     }
 
 
-def _make_task_methods(os: "AgentOS", result_mode: str, verify_run_ownership: Any) -> Dict[str, Any]:
+def _make_task_methods(
+    os: "AgentOS", result_mode: str, verify_run_ownership: Any, require_published: Any
+) -> Dict[str, Any]:
     """tasks/get, tasks/update and tasks/cancel, served from the stored run each task id names."""
 
     async def reach(task_id: str, method: str, suffix: str) -> Tuple[mcp_tasks.TaskHandle, Any, Any]:
         """The run a task names, after the checks cancel_run makes. Any failure reads as not found."""
         handle = mcp_tasks.TaskHandle.decode(task_id)
         try:
+            # A hand-built id cannot reach a component this server does not publish
+            require_published(f"tasks/{method}", handle.component_type, handle.component_id)
             await _require_tool_scopes(
                 method, f"/{handle.component_type}/{handle.component_id}/runs/{handle.run_id}{suffix}"
             )
@@ -3472,14 +3476,6 @@ def build_mcp_server(
     # Component resolution + ownership gate shared by continue_run and cancel_run.
     _verify_run_ownership = _make_run_ownership_verifier(os)
 
-    # Agent runs as MCP tasks: AgentOS serves the tasks extension from the runs it stores
-    tasks_enabled = _tasks_enabled(os)
-    if tasks_enabled:
-        task_methods = _make_task_methods(os, result_mode, _verify_run_ownership)
-        mcp.add_extension(
-            mcp_tasks.AgentOSTasks(get=task_methods["get"], cancel=task_methods["cancel"], update=task_methods["update"])
-        )
-
     # The ride-along pair is bounded to the publication list. When continue_run/
     # cancel_run would not register at all without exposures -- neither "core" (whose
     # generic run tools reach the whole roster anyway) nor "lifecycle" (an explicit
@@ -3512,6 +3508,25 @@ def build_mcp_server(
             f"{tool_name} on this server only acts on runs of its published components; "
             f"{singular} {component_id!r} is not one of them. Use the REST API to manage "
             "other components' runs."
+        )
+
+    # Agent runs as MCP tasks: AgentOS serves the tasks extension from the runs it stores
+    tasks_enabled = _tasks_enabled(os)
+    if tasks_enabled:
+        # Tasks resume and cancel runs too: without the roster-wide run tools, only published components' runs
+        published_task_targets: "Optional[set]" = (
+            None
+            if {"core", "lifecycle"} & tags_without_ride_along
+            else {(kind, getattr(component, "id", None)) for kind, component, _ in exposure_entries}
+        )
+
+        def _require_published_task(method: str, component_type: str, component_id: str) -> None:
+            if published_task_targets is not None and (component_type, component_id) not in published_task_targets:
+                raise Exception(f"{method}: {component_type}/{component_id} is not published on this server")
+
+        task_methods = _make_task_methods(os, result_mode, _verify_run_ownership, _require_published_task)
+        mcp.add_extension(
+            mcp_tasks.AgentOSTasks(get=task_methods["get"], cancel=task_methods["cancel"], update=task_methods["update"])
         )
 
     @register_builtin_tool(

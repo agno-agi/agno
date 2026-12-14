@@ -83,7 +83,8 @@ class UpdateTaskParams(RequestParams):
 class TaskHandle:
     """The run a task id names. Every tasks method checks the caller may reach it, as cancel_run does."""
 
-    component_type: Literal["agents", "teams", "workflows"]
+    # Only agent runs are tasks: a hand-built id for a team or workflow run is not found
+    component_type: Literal["agents"]
     component_id: str
     session_id: str
     run_id: str
@@ -105,7 +106,7 @@ class TaskHandle:
             raw = base64.urlsafe_b64decode(task_id + "=" * (-len(task_id) % 4))
             data = json.loads(raw)
             # Any JSON decodes: only an object can be a handle
-            if not isinstance(data, dict) or data.get("v") != _HANDLE_VERSION or data.get("type") not in ("agents", "teams", "workflows"):
+            if not isinstance(data, dict) or data.get("v") != _HANDLE_VERSION or data.get("type") != "agents":
                 raise ValueError
             return cls(str(data["type"]), str(data["id"]), str(data["session"]), str(data["run"]))  # type: ignore[arg-type]
         except (binascii.Error, ValueError, KeyError, TypeError, UnicodeDecodeError):

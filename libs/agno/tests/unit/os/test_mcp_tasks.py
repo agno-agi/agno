@@ -240,7 +240,19 @@ def test_task_handles_round_trip():
 
 @pytest.mark.parametrize(
     "decoded",
-    ["[]", '["agents"]', '"text"', "1", "null", '{"v": 1}', '{"v": 1, "type": "agents", "id": 1}', "not json"],
+    [
+        "[]",
+        '["agents"]',
+        '"text"',
+        "1",
+        "null",
+        '{"v": 1}',
+        '{"v": 1, "type": "agents", "id": 1}',
+        "not json",
+        # Only agent runs are tasks
+        '{"v": 1, "type": "teams", "id": "t", "session": "s", "run": "r"}',
+        '{"v": 1, "type": "workflows", "id": "w", "session": "s", "run": "r"}',
+    ],
 )
 def test_any_other_task_id_is_not_found(decoded):
     import base64
@@ -429,6 +441,38 @@ async def test_an_agent_exposed_as_its_own_tool_runs_as_a_task(db, started_tasks
         await _wait_for(task, "completed")
         assert "answer to exposed" in _text(await task.result())
     assert len(started_tasks) == 1
+
+
+async def test_a_built_task_id_cannot_reach_an_agent_the_server_does_not_publish(db):
+    from fastmcp_tasks.client import _send_cancel, _send_get, _send_update
+    from mcp.shared.exceptions import MCPError
+
+    public = Agent(id="public", model=ScriptedModel(), db=db, telemetry=False)
+    private = Agent(id="writer", model=ScriptedModel(), tools=[delete_file], db=db, telemetry=False)
+    paused = await private.arun("clean up", session_id="s1")
+    assert paused.is_paused
+    task_id = TaskHandle("agents", "writer", "s1", paused.run_id).encode()
+    answer = {paused.active_requirements[0].id: {"action": "accept", "content": {"confirm": True}}}
+
+    # Only "public" is published: the private run is not found, whatever the method
+    worker = AgentOS(agents=[public, private], mcp=MCPConfig(tools=[public], enable_tasks=True), telemetry=False)
+    async with Client(build_mcp_server(worker), mode="auto") as client:
+        for send in (
+            lambda: _send_get(client.session, task_id),
+            lambda: _send_update(client.session, task_id, answer),
+            lambda: _send_cancel(client.session, task_id),
+        ):
+            with pytest.raises(MCPError, match="not found"):
+                await send()
+    run = await private.aget_run_output(run_id=paused.run_id, session_id="s1")
+    assert run.status == RunStatus.paused and DELETED == []
+
+    # The same id reaches the run once the server publishes its agent
+    worker = AgentOS(
+        agents=[public, private], mcp=MCPConfig(tools=[public, private], enable_tasks=True), telemetry=False
+    )
+    async with Client(build_mcp_server(worker), mode="auto") as client:
+        assert (await _send_get(client.session, task_id)).status == "input_required"
 
 
 # ---------------------------------------------------------------------------
