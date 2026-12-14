@@ -73,6 +73,7 @@ class SourceResponse(BaseModel):
     config: Optional[Dict[str, Any]] = None
     user_id: Optional[str] = None
     created_at: int
+    last_read_at: Optional[int] = Field(default=None, description="Unix seconds of the latest successful Source read.")
     updated_at: Optional[int] = None
     deleted_at: Optional[int] = None
 

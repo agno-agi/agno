@@ -6,6 +6,7 @@ PostgreSQL is supported for production, with the same sync and async methods.
 | File | What it teaches |
 | --- | --- |
 | `01_manage_goals.py` | Create two owners' Goals, list unscoped or by owner, soft-delete, inspect and restore. |
+| [`07_heartbeat.py`](07_heartbeat.py) | Read a Source, check its last read time and deduplicate a Task across scans without a model call. |
 | [`10_customer_feedback/`](10_customer_feedback/README.md) | Live GPT-6.1 Sol feedback review, human acceptance, and a saved product brief through the AgentOS UI. |
 | `21_github_source.py` | A GitHub repository's issues as a Source: a Routine on Mini Agent proposes Tasks with an issue link as evidence, and a second run proposes nothing twice. With `--chat`, a person asks Super Agent to monitor the repository and it creates the Goal, the Source and the Routine. Needs PostgreSQL and `OPENAI_API_KEY`. |
 | [`23_findings.py`](23_findings.py) | Connect two pilot updates, inspect the evidence, acknowledge a Finding and scan again. Uses temporary SQLite and `OPENAI_API_KEY`. |
@@ -38,6 +39,19 @@ a total. `user_id=None` is unscoped; a string filters by owner before paging.
 The HTTP layer records the authenticated caller as the creator. Company records
 are shared: reads need the read scope and writes need the write or delete scope,
 whoever created the Goal. User isolation does not restrict Company records.
+
+### Inspect Source activity and Routine runs
+
+`GET /company/sources?goal_id={id}` returns `last_read_at` in Unix seconds.
+It starts as `null` and resets when the reader changes. A successful index
+scan or document read updates it, including reads outside Routines. Listing
+Sources, echoing a website URL without fetching it and failed reads leave it
+unchanged. Reads preserve the Source's edit time in `updated_at`.
+
+In `GET /company/routines/{id}/runs`, a run that reported Findings includes
+`output.findings`. Each reported Finding has an `id`, `key` and `created` flag.
+Use `GET /company/findings/{id}` for the full text and evidence. A repeat
+report has `created: false`. A limit notice has `limit_reached: true` and no ID.
 
 ### Report and acknowledge Findings
 

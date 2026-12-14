@@ -57,12 +57,18 @@ if __name__ == "__main__":
                 "data"
             ][0]
             manager = CompanyManager(db)
+            assert source["last_read_at"] is None
             # Offline stand-in for the reader's decision after inspecting the Source.
             index = manager.browse_source(source["id"], "first-scan")
             selected_path = index["data"][0]["path"]
             evidence = [
                 manager.browse_source(source["id"], "first-scan", path=selected_path)
             ]
+            refreshed = client.get(
+                "/company/sources", params={"goal_id": goal_id}
+            ).json()["data"][0]
+            assert refreshed["last_read_at"] >= source["created_at"]
+            assert refreshed["updated_at"] == source["updated_at"]
             proposal = dict(
                 title="Document the new API",
                 brief="Explain the released API with an example.",

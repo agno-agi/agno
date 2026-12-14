@@ -1328,7 +1328,10 @@ class CompanyManager:
             _require_routine_goal(source["goal_id"])
         if source is None or self.get(source["goal_id"]) is None:
             raise LookupError("Source not found")
-        return read_source(self._slack_bound(source), run_id, links=links, fresh=fresh, slack=self.slack)
+        source = self._slack_bound(source)
+        documents = read_source(source, run_id, links=links, fresh=fresh, slack=self.slack)
+        self.db.record_source_read(source, int(time.time()))
+        return documents
 
     def browse_source(
         self,
@@ -1352,7 +1355,10 @@ class CompanyManager:
         if source is None or self.get(source["goal_id"]) is None:
             raise SourceNotFound("Source not found")
         source = self._slack_bound(source)
-        return browse_source(source, run_id, path, pattern, offset, limit, content_offset, max_chars, self.slack)
+        page = browse_source(source, run_id, path, pattern, offset, limit, content_offset, max_chars, self.slack)
+        if page.get("source_type") != "website":
+            self.db.record_source_read(source, int(time.time()))
+        return page
 
     def intake(
         self,
@@ -2576,7 +2582,9 @@ class AsyncCompanyManager:
         if source is None or await self.get(source["goal_id"]) is None:
             raise LookupError("Source not found")
         source = await self._slack_bound(source)
-        return await aread_source(source, run_id, links=links, fresh=fresh, slack=self.slack)
+        documents = await aread_source(source, run_id, links=links, fresh=fresh, slack=self.slack)
+        await self.db.record_source_read(source, int(time.time()))
+        return documents
 
     async def browse_source(
         self,
@@ -2600,7 +2608,10 @@ class AsyncCompanyManager:
         if source is None or await self.get(source["goal_id"]) is None:
             raise SourceNotFound("Source not found")
         source = await self._slack_bound(source)
-        return await abrowse_source(source, run_id, path, pattern, offset, limit, content_offset, max_chars, self.slack)
+        page = await abrowse_source(source, run_id, path, pattern, offset, limit, content_offset, max_chars, self.slack)
+        if page.get("source_type") != "website":
+            await self.db.record_source_read(source, int(time.time()))
+        return page
 
     async def intake(
         self,

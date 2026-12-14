@@ -1,3 +1,13 @@
+### 07_heartbeat.py — December 14, 2026
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/05_agent_os/30_company/07_heartbeat.py` against temporary SQLite with the AgentOS HTTP client and no model calls.
+
+**Result:** The Source started with a null `last_read_at`. After reading it, the API returned a timestamp and preserved `updated_at`. The repeat scan kept one Task.
+
+---
+
 ### 25_slack_findings.py — December 14, 2026
 
 **Status:** PASS

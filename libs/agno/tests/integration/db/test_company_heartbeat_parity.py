@@ -142,6 +142,46 @@ async def test_evidence_repeat_failure_completion_and_goal_scope(heartbeat, tmp_
 
 
 @pytest.mark.asyncio
+async def test_source_last_read_tracks_the_current_reader(heartbeat, tmp_path):
+    from agno.company.execution import _call
+
+    db, _, call = heartbeat
+    path = tmp_path / "release.md"
+    path.write_text("New release")
+    goal = await call("create", name="Docs")
+    source = await call("create_source", goal_id=goal["id"], type="markdown", reference=str(path))
+    key = source["id"]
+    assert source["last_read_at"] is None
+    assert (await call("list_sources", goal_id=goal["id"]))[0][0]["last_read_at"] is None
+    with pytest.raises(ValueError):
+        await call("browse_source", key, "scan", path=path.name, content_offset=9999)
+    assert (await call("get_source", key))["last_read_at"] is None
+
+    await call("browse_source", key, "scan")
+    indexed = await call("get_source", key)
+    assert indexed["last_read_at"] >= source["created_at"]
+    assert indexed == {**source, "last_read_at": indexed["last_read_at"]}
+    await call("browse_source", key, "scan", path=path.name, max_chars=3)
+    (read,), _ = await call("list_sources", goal_id=goal["id"])
+    assert read["last_read_at"] >= indexed["last_read_at"]
+    assert (await call("edit_source", key, reference=str(path))) == read
+
+    replacement = tmp_path / "next.md"
+    replacement.write_text("Another release")
+    edited = await call("edit_source", key, reference=str(replacement))
+    assert edited["last_read_at"] is None
+    # A read that finished after the edit still belongs to the previous reader.
+    await _call(db, "record_source_read", read, read["last_read_at"] + 1)
+    assert (await call("get_source", key))["last_read_at"] is None
+    await call("read_source", key, "next")
+    latest = await call("get_source", key)
+    assert latest["last_read_at"] >= read["last_read_at"]
+    assert latest["config"] == edited["config"] and latest["updated_at"] == edited["updated_at"]
+    changed = await _call(db, "update_source", key, reference=str(path))
+    assert changed["last_read_at"] is None
+
+
+@pytest.mark.asyncio
 async def test_source_paging_soft_delete_and_restart(heartbeat, tmp_path):
     db, manager, call = heartbeat
     declaration = Goal(name="Declared", sources=[Source(type="markdown", reference=str(tmp_path / "x.md"))])
@@ -860,8 +900,12 @@ async def test_agent_website_source_reuse_provenance_conflicts_and_archive(heart
         "agno.knowledge.reader.website_reader.WebsiteReader.read",
         lambda *args, **kwargs: [Document(content="A released capability needs documentation")],
     )
+    await call("browse_source", first["id"], "index")
+    assert (await call("get_source", first["id"]))["last_read_at"] is None
     observed = await call("read_source", first["id"], "observed")
     assert observed[0]["content_hash"]
+    reused = await add()
+    assert reused["last_read_at"] and reused["config"] == first["config"]
     assert (await call("list_sources", goal_id=goal["id"]))[1] == 1
     await call("delete_source", first["id"], user_id="owner")
     with pytest.raises(ValueError, match=first["id"]):
