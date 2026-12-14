@@ -545,7 +545,7 @@ async def test_startup_warns_only_when_active_checks_skip_findings(tmp_path, mon
             scopes = await auth.aget_role_scopes("scheduler")
             finding_scopes = {scope for scope in scopes if scope.startswith("findings:")}
             if setting == "fresh":
-                assert finding_scopes == {"findings:read", "findings:write", "findings:acknowledge"}
+                assert finding_scopes == {"findings:read", "findings:write"}
             else:
                 assert not finding_scopes
             if setting == "upgraded":
