@@ -120,11 +120,17 @@ def test_database_resolution_once_and_override(tmp_path):
         agent_os.resync(client.app)
         client.app.openapi_schema = None
         paths = {
-            path: methods
+            path: set(methods)
             for path, methods in client.app.openapi()["paths"].items()
             if path.startswith("/company/goals") and "/wiki" not in path
         }
-        assert sum(len(methods) for methods in paths.values()) == 6
+        assert paths == {
+            "/company/goals": {"get", "post"},
+            "/company/goals/{goal_id}": {"get", "patch", "delete"},
+            "/company/goals/{goal_id}/restore": {"post"},
+            "/company/goals/{goal_id}/findings": {"get"},
+            "/company/goals/{goal_id}/findings/acknowledge": {"post"},
+        }
         assert client.get("/company/goals").status_code == 200
     default.close()
     override.close()

@@ -168,6 +168,47 @@ async def test_render_typo_followed_by_saved_task(intake, github, monkeypatch, i
         assert [call[2][1] for call in calls[typo + 2 :] if call[0] == "read"] == ["issues/7"]
 
 
+@pytest.mark.parametrize("intake", [{"skills": ["scan-sources", "propose-task"]}], indirect=True)
+@pytest.mark.parametrize("retry_both", [False, True])
+async def test_grouped_slack_proposal_needs_a_saved_task_for_each_thread(intake, monkeypatch, retry_both):
+    from agno.knowledge.document import Document
+
+    def documents(source, access, paths):
+        return [
+            Document(
+                name=ts,
+                content=f"Report {ts}",
+                meta_data={"url": "https://acme.slack.com/archives/C0BUGS/p" + ts.replace(".", "")},
+            )
+            for ts in paths
+        ]
+
+    def bind(source, access):
+        if not (source.get("config") or {}).get("channel_id"):
+            return {"team_id": "T0ACME", "channel_id": "C0BUGS"}
+
+    monkeypatch.setattr("agno.company.slack_source.slack_binding", bind)
+    monkeypatch.setattr("agno.company.slack_source.slack_documents", documents)
+
+    def grouped(results):
+        docs = [json.loads(result.content) for result in results[-2:]]
+        return dict(
+            propose(results),
+            evidence_links=[doc["link"] for doc in docs],
+            evidence_hashes={doc["link"]: doc["content_hash"] for doc in docs},
+        )
+
+    first, second = read("bugs", "1700000000.000100"), read("bugs", "1700000001.000100")
+    steps = [first, second, ("intake_goal_source", grouped), first, ("intake_goal_source", propose)]
+    if retry_both:
+        steps.extend([second, ("intake_goal_source", propose)])
+    # Unread Sources still make a recovered scan partial.
+    run = await scan(intake, steps, "partial" if retry_both else "failed")
+    assert intake.db.get_tasks(goal_id="triage")[1] == (2 if retry_both else 1)
+    if not retry_both:
+        assert "Cite one Slack thread per Task proposal" in run.content
+
+
 async def test_github_proposals_and_disconnected_slack(intake, github):  # noqa: F811
     github.pages = [[item(i) for i in range(1, 23)]]
     steps = [read("repo", limit=30), read("bugs"), read("feedback")]
