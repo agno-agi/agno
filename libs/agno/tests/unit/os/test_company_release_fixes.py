@@ -1737,7 +1737,8 @@ def test_the_file_tools_say_that_every_file_is_shared():
         "The tool asks for confirmation",
         "If the person declines, drop the proposal and don’t suggest that rule again",
         # A Routine runs on Mini Agent or a named component, and never on Super Agent.
-        "Mini Agent or a named component runs those instructions on a schedule to propose work",
+        "Mini Agent or a named component runs those instructions on a schedule to find opportunities and propose work",
+        "For discoveries only, leave out propose-task. For proposals only, leave out report-finding.",
         # A Task goes where it belongs, and related Tasks filed alone are offered a Project.
         "Before adding a Task, list the Goals and Projects so you can put it in the right place",
         "offer once to move them into a Project",
