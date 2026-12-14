@@ -54,11 +54,21 @@ always uses its configured Goal and records its Routine and schedule run IDs.
 The three-Finding limit covers a whole run, including reports across scopes.
 Members and steps in one Routine share that limit.
 
-Outside a Routine, `list_goal_findings()` and `GET /company/findings` return
+Outside a Routine, `list_goal_findings()` and an unfiltered `GET /company/findings` return
 only Findings without a Goal. Pass a Goal ID or use
 `GET /company/goals/{goal_id}/findings` for one Goal. Shared Attention shows
 both. At the database level, `get_findings()` lists both and
 `get_findings(company_only=True)` filters to company-wide observations.
+
+To see one Routine's work across all its runs, use its ID from `GET /company/routines`.
+
+- `GET /company/tasks?routine_id={id}` lists Tasks the Routine proposed.
+- `GET /company/findings?routine_id={id}` lists Findings the Routine reported.
+- `GET /company/goals/{goal_id}/findings?routine_id={id}` restricts those Findings to one Goal.
+
+The filter applies before pagination and combines with `status` for Tasks or
+`acknowledged` for Findings. Repeated reports of the same record appear once.
+See [the heartbeat example](07_heartbeat.py) for both requests.
 
 With `findings:read` and `findings:write`, an agent or Routine can call
 `acknowledge_goal_findings(goal_id="pilots", finding_id="...")` for one Finding

@@ -248,6 +248,7 @@ def get_tasks_router(
         ),
         status: Optional[TaskStatus] = Query(None),
         project_id: Optional[str] = Query(None),
+        routine_id: Optional[str] = Query(None, description="Tasks proposed by this Routine across its runs."),
         failed: Optional[bool] = Query(None),
         needs_input: Optional[bool] = Query(
             None, description="true lists only Tasks in review whose run ended with a question for a person"
@@ -266,6 +267,7 @@ def get_tasks_router(
             has_goal=has_goal,
             status=status,
             project_id=project_id,
+            routine_id=routine_id,
             failed=failed,
             needs_input=needs_input,
         )

@@ -38,18 +38,20 @@ def get_findings_router(agent_os: Any) -> APIRouter:
     async def list_findings(
         request: Request,
         goal_id: Optional[str] = None,
+        routine_id: Optional[str] = Query(None, description="Findings reported by this Routine across its runs."),
         acknowledged: Optional[bool] = None,
         page: int = Query(1, ge=1),
         limit: int = Query(20, ge=1, le=100),
     ):
-        """List one Goal's Findings, or only company-wide Findings when no Goal is specified."""
+        """Filter by Goal or Routine, or list company-wide Findings when neither is specified."""
         check_goal(request, goal_id)
         if goal_id is not None:
             await call("get_goal", goal_id)
         rows, total = await call(
             "get_findings",
             goal_id=goal_id,
-            company_only=goal_id is None,
+            routine_id=routine_id,
+            company_only=goal_id is None and routine_id is None,
             acknowledged=acknowledged,
             page=page,
             limit=limit,
