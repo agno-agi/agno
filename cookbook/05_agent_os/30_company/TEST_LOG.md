@@ -1,3 +1,13 @@
+### 24_slack_findings.py — December 14, 2026
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/05_agent_os/30_company/24_slack_findings.py` with mocked HTTP responses using the Finding evidence serializer from `48b057f714`.
+
+**Result:** Reproduced two `None` lines for Markdown evidence before the fix. The example now prints both Source IDs when the API hides local file links and both original permalinks for Slack evidence.
+
+---
+
 ### Slack Findings — December 13, 2026
 
 **Status:** PASS

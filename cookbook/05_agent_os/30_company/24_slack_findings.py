@@ -91,7 +91,7 @@ def try_pilot(
     for finding in findings:
         print(finding["title"])
         for evidence in finding["evidence"]:
-            print(evidence["link"])
+            print(evidence["link"] or evidence["source_id"])
     if not findings:
         print("No Finding. Check the channel membership and the age of both messages.")
 
