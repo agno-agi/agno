@@ -75,6 +75,8 @@ def turn_payload(
                 "owner": event_context.owner,
             },
         }
+        if event_context.thread_context is not None:
+            payload[SLACK_KEY]["followup"] = True
         if payload_is_queueable(payload):
             payload["scope"] = resolve_queue_scope(
                 ctx.entity_id,

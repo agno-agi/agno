@@ -623,7 +623,7 @@ def test_every_optional_argument_of_the_chat_tools_is_nullable_in_the_schema(sys
         "confirm_reassign_company_task": {"stops_run_id", "updated_at", "reason"},
         "cancel_company_task": {"reason"},
         "approve_company_project": {"updated_at"},
-        "accept_company_task": {"executor_type", "executor_id"},
+        "accept_company_task": {"executor_type", "executor_id", "start_and_open_pr_in"},
         "review_company_task": {"executor_type", "executor_id"},
         "turn_on_routine_auto_accept": {"default_executor", "kept_policy"},
         "get_company_task_status": {"offset", "run_id"},
@@ -642,9 +642,11 @@ def test_the_schemas_accept_a_never_edited_record_and_refuse_what_is_not_a_task(
 
     schemas = chat_tool_schemas(system.os)
     task = schemas["accept_company_task"]["properties"]["tasks"]["items"]
-    assert set(task["properties"]) == {"title", "task_id", "updated_at"} and task["additionalProperties"] is False
+    assert set(task["properties"]) == {"title", "task_id", "updated_at", "revision"}
+    assert task["additionalProperties"] is False
     assert set(task["required"]) == {"title", "task_id", "updated_at"}
     assert accepts_null(task["properties"]["updated_at"])
+    assert accepts_null(task["properties"]["revision"])
 
     never_edited = {
         "approve_company_project": {"project_name": "Cut subscription churn", "project_id": "p1", "updated_at": None},
@@ -854,7 +856,9 @@ def test_a_task_given_to_a_second_executor_does_not_carry_the_first_executors_at
     assert chained_from(system.writer.model.messages) == "resp_writer_1"
 
     move(system, task_id, "backlog")
-    system.accept(task_id)
+    # The Task keeps the writer in Backlog, so the acceptance names Mini Agent.
+    assert system.db.get_task(task_id)["executor_id"] == "writer"
+    move(system, task_id, "ready", executor_type="agent", executor_id="miniagent")
     mini = ChainingModel("resp_mini_1")
     saved = system.execute(task_id, model=mini)
     # Mini Agent works in a session of its own on the same Task, and the Task lists the writer's too.
@@ -1733,7 +1737,8 @@ def test_the_file_tools_say_that_every_file_is_shared():
         "The tool asks for confirmation",
         "If the person declines, drop the proposal and don’t suggest that rule again",
         # A Routine runs on Mini Agent or a named component, and never on Super Agent.
-        "Mini Agent or a named component runs those instructions on a schedule to propose work",
+        "Mini Agent or a named component runs those instructions on a schedule to find opportunities and propose work",
+        "For discoveries only, leave out propose-task. For proposals only, leave out report-finding.",
         # A Task goes where it belongs, and related Tasks filed alone are offered a Project.
         "Before adding a Task, list the Goals and Projects so you can put it in the right place",
         "offer once to move them into a Project",

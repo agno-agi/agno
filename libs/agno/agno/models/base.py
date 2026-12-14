@@ -2094,9 +2094,27 @@ class Model(ABC):
         """
         function_calls_to_run: List[FunctionCall] = []
         if assistant_message.tool_calls is not None:
+            # Decide before dispatch: asynchronous calls in one batch may run concurrently.
+            exclusive = None
+            if functions and len(assistant_message.tool_calls) > 1:
+                for call in assistant_message.tool_calls:
+                    fn = functions.get(call.get("function", {}).get("name", ""))
+                    if fn and fn.stop_after_tool_call and fn.skip_other_tool_calls:
+                        exclusive = call
+                        break
             for tool_call in assistant_message.tool_calls:
                 _tool_call_id = tool_call.get("id")
                 _tool_call_name = tool_call.get("function", {}).get("name")
+                if exclusive is not None and tool_call is not exclusive:
+                    messages.append(
+                        Message(
+                            role=self.tool_message_role,
+                            tool_call_id=_tool_call_id,
+                            tool_name=_tool_call_name,
+                            content="Not executed because the same response ended the turn.",
+                        )
+                    )
+                    continue
                 _function_call = get_function_call_for_tool_call(tool_call, functions)
                 if _function_call is None:
                     messages.append(
