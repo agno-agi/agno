@@ -8,6 +8,16 @@
 
 ---
 
+### 07_heartbeat.py — Routine history filters, December 14, 2026
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/05_agent_os/30_company/07_heartbeat.py` against temporary SQLite and the local AgentOS HTTP client, without a model call.
+
+**Result:** After two scans, filtering by the Routine ID returned the original Task once and no Findings.
+
+---
+
 ### Slack Findings — December 13, 2026
 
 **Status:** PASS

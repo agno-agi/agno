@@ -6,12 +6,14 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import MetaData, Table, inspect, text
 from sqlalchemy.exc import IntegrityError
 
 from agno.company.execution import _call
 from agno.db.postgres import AsyncPostgresDb, PostgresDb
 from agno.db.sqlite import AsyncSqliteDb, SqliteDb
+from agno.os import AgentOS, CompanyConfig
 
 
 @pytest_asyncio.fixture(params=[SqliteDb, AsyncSqliteDb, PostgresDb, AsyncPostgresDb])
@@ -33,6 +35,53 @@ async def db(tmp_path, request):
             with admin.db_engine.begin() as conn:
                 conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
             admin.close()
+
+
+@pytest.mark.asyncio
+async def test_routine_history_filters_before_pagination(db):
+    for goal in ("pilots", "other"):
+        await _call(db, "create_goal", dict(id=goal, name=goal, created_at=1))
+    await _call(db, "create_source", dict(id="sales", goal_id="pilots", reference="#sales", type="slack", created_at=1))
+    for tick, routine in enumerate(("watch", "another", "watch", None), start=1):
+        record = dict(id=str(tick), created_at=tick, goal_id="pilots", routine_id=routine)
+        await _call(
+            db,
+            "create_task",
+            dict(**record, title="Review pilot", status="done" if tick == 1 else "backlog", transitions=[]),
+        )
+        await _call(
+            db,
+            "create_finding",
+            dict(
+                **record,
+                finding="Pilot update",
+                schedule_run_id=str(tick) if routine else None,
+                evidence=[dict(source_id="sales", link="https://example.com/post", content_hash="abc")],
+            ),
+        )
+    await _call(db, "acknowledge_finding", "1", "sam")
+    os = AgentOS(db=db, company=CompanyConfig(), telemetry=False)
+    async with AsyncClient(transport=ASGITransport(app=os.get_app()), base_url="http://test") as client:
+
+        async def history(path, **params):
+            response = await client.get("/company/" + path, params=params)
+            assert response.status_code == 200, response.text
+            body = response.json()
+            return [row["id"] for row in body["data"]], body["meta"]["total_count"]
+
+        for path in ("tasks", "findings", "goals/pilots/findings"):
+            assert await history(path, routine_id="watch", limit=1) == (["3"], 2)
+            assert await history(path, routine_id="watch", limit=1, page=2) == (["1"], 2)
+            assert await history(path, routine_id="missing") == ([], 0)
+        assert await history("tasks", routine_id="watch", status="done") == (["1"], 1)
+        assert await history("tasks", routine_id="watch", goal_id="other") == ([], 0)
+        assert await history("goals/other/findings", routine_id="watch") == ([], 0)
+        assert await history("findings", routine_id="watch", acknowledged=False) == (["3"], 1)
+        assert await history("findings") == ([], 0)
+        assert await history("goals/pilots/findings") == (["4", "3", "2", "1"], 4)
+        await _call(db, "delete_goal", "pilots")
+        for path in ("tasks", "findings"):
+            assert await history(path, routine_id="watch") == ([], 0)
 
 
 @pytest.mark.asyncio
