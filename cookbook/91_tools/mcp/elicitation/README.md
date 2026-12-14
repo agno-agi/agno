@@ -9,6 +9,7 @@ Answer an MCP server's request for user input, mid tool call, with `elicitation_
 - `pause_server.py` — a local MCP server whose `plan_trip` tool asks two questions in turn, on the 2026-07-28 protocol.
 - `pause_run.py` — an agent whose run pauses on each question and continues with the answer.
 - `pause_agentos.py` — the same agent served by AgentOS, so each question shows as a form in the AgentOS UI.
+- `url_mode/`: a tool that asks the user to open a link instead of filling in a form (URL elicitation).
 
 ## How it works
 
@@ -74,9 +75,11 @@ while response.is_paused:
 - The call's arguments and the server's request state are stored with the run. A continue request cannot change them, and any process with the same database can continue the run.
 - The server's request state expires (10 minutes by default in FastMCP). A late answer fails the tool call, and the model sees the error.
 - The server must ask through `InputRequiredResult`; `ctx.elicit()` needs the open call of `protocol_mode="legacy"`, which cannot pause.
-- The client tells servers it can answer their questions (the `elicitation` capability), so a server that checks before asking, as AgentOS's MCP server does, still asks. If `"auto"` falls back to the older protocol and the server pushes a question over the open call, it is cancelled with a warning.
-- Works for an agent's own run with `acontinue_run`. In a team, a workflow, or with a question that is not a form of strings, numbers and booleans, the tool call returns an error instead.
+- The client tells servers it can answer forms and links (the `elicitation` capability), so a server that checks before asking, as AgentOS's MCP server does, still asks. If `"auto"` falls back to the older protocol and the server pushes a question over the open call, it is cancelled with a warning.
+- Works for an agent's own run with `acontinue_run`. In a team, a workflow, or with a question that is neither a form of strings, numbers and booleans nor a link (see `url_mode/`), the tool call returns an error instead.
 - Not supported with `elicitation_handler`, `enable_tasks` or `session`.
+
+A tool can also ask the user to open a link instead of a form: see [`url_mode/`](url_mode/README.md).
 
 ## Run
 
