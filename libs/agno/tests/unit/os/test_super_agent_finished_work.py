@@ -245,6 +245,15 @@ class System:
             quiet = quiet + 1 if not claimed and now == before else 0
             before = now
 
+    async def drain(self, timeout=10.0):
+        """Wait until every notice has ended, and with it any finished-work report it started."""
+        deadline = time.monotonic() + timeout
+        while run_background._requester_notices:
+            assert time.monotonic() < deadline, "a notice did not end"
+            await self.work()
+            await asyncio.sleep(0.01)
+        await self.settle()
+
     async def finish(self, *names):
         names = names or ("writer",)
         for name in names:
@@ -1785,9 +1794,7 @@ def test_a_finish_the_person_was_told_in_their_own_turn_is_not_reported_again(he
         await held.say("Status?")
         told = held.chat.runs[-1]["sent"][0].count("Changed since your last turn.")
         GATES["report"].set()
-        await held.settle()
-        await asyncio.sleep(0.3)
-        await held.settle()
+        await held.drain()
         after = listed(held)
         await held.say("Thanks")
         return told, after, len(held.reports_stored()), held.chat.runs[-1]["sent"]
@@ -1812,9 +1819,7 @@ def test_work_that_ends_while_a_finished_work_report_is_going_gets_one_of_its_ow
         await held.finish("investigator")
         during = len(held.reports_stored())
         GATES["report"].set()
-        await held.settle()
-        await asyncio.sleep(0.3)
-        await held.settle()
+        await held.drain()
         shown = [run["sent"] for run in held.chat.runs if run["sent"][-1].startswith(FINISHED_WORK_LABEL)]
         return held.row(second)["status"], shown[0][0], during, held.reports_stored(), shown[-1]
 
@@ -1841,9 +1846,7 @@ def test_work_a_going_finished_work_report_will_show_gets_no_second_one(held, mo
         # Two more end while the first finished-work report is going. One finished-work report reports both.
         await held.finish("writer-2", "writer-3")
         GATES["report"].set()
-        await held.settle()
-        await asyncio.sleep(0.3)
-        await held.settle()
+        await held.drain()
         return held.reports_stored(), held.chat.runs[-1]["sent"][0]
 
     reports, block = scenario(steps)
