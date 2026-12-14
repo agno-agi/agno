@@ -489,6 +489,19 @@ class TestWhoMayDecide:
         assert len(fake.calls) == 1
 
     @pytest.mark.asyncio
+    async def test_unmapped_approver_cannot_publish_under_the_owners_identity(self):
+        req = _make_requirement(tool_name="accept_company_task", tool_args={"start_and_open_pr_in": "example/sdk"})
+        entity = _make_entity(_paused_run([req], user_id="alice"))
+        ctx = make_ctx(agent=entity, approvers=["U777"], users={OWNER: "alice"})
+        client = make_async_client_mock()
+        fake = FakeContinue()
+        with patch.object(hitl, "continue_run", new=fake):
+            await hitl.handle_submit(_submit_payload(_approved_blocks(), user="U777"), client, ctx)
+        assert not fake.calls
+        assert len(_ephemerals(client)) == 1 and "not linked" in _ephemerals(client)[0]
+        client.chat_delete.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_parked_event_context_owner_is_used(self):
         entity = _make_entity(_paused_run([_make_requirement()], user_id="someone@example.com"))
         ctx = make_ctx(agent=entity)

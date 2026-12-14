@@ -349,16 +349,23 @@ async def arehydrate_goal(
             row = await _link_created_routine(db, schedule_db, goal_id, schedule.id)
         if trusted and goal.sync_on_deploy and not archived:
             explicit = routine.model_fields_set & {"cron", "timezone", "instructions", "template"}
-            if routine.template is not None:
+            if routine.template is not None or "skills" in routine.model_fields_set:
                 explicit.add("instructions")
+            if routine.skills:
+                explicit.add("template")
             if "executor_id" in routine.model_fields_set:
                 explicit.add("executor")
             # Split declarations can agree on a default while only one explicitly supplies it.
-            explicit.update(routine_sync.matched.get(schedule.id, {}).get("explicit", ()))
+            prior = routine_sync.matched.get(schedule.id, {})
+            explicit.update(prior.get("explicit", ()))
+            instructions_only = prior.get("instructions_only", routine.instructions)
+            if not routine.model_fields_set.isdisjoint({"skills", "template"}):
+                instructions_only = None
             routine_sync.matched[schedule.id] = {
                 **fields,
                 "cron_expr": fields["cron"],
                 "account": routine.service_account,
+                "instructions_only": instructions_only,
                 "explicit": explicit,
                 "first_opt_in": routine.name in routine_sync.initial_names,
             }

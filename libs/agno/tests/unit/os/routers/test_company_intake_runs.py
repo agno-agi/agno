@@ -14,7 +14,7 @@ from tests.unit.os.test_company_declared_routine_auth import authorized_system, 
 
 
 @pytest.fixture
-async def intake(tmp_path):
+async def intake(tmp_path, request):
     system = authorized_system(tmp_path)
     await system.authz._aprovision_service_accounts(system.db)
     system.os.company.goals = [
@@ -26,7 +26,14 @@ async def intake(tmp_path):
                 Source(id="bugs", type="slack", reference="#bugs"),
                 Source(id="feedback", type="slack", reference="#feedback"),
             ],
-            routines=[Routine(name="intake", template="intake", auto_accept=False, service_account=routine_worker)],
+            routines=[
+                Routine(
+                    name="intake",
+                    auto_accept=False,
+                    service_account=routine_worker,
+                    **getattr(request, "param", {"template": "intake"}),
+                )
+            ],
         )
     ]
     assert await _start_company(system.os)
@@ -83,6 +90,12 @@ def run_output(system, run):
     return next(row["output"] for row in response.json()["data"] if row["output"]["content"] == run.content)
 
 
+@pytest.mark.parametrize(
+    "intake",
+    [{"template": "intake"}, {"skills": ["scan-sources", "propose-task"]}],
+    indirect=True,
+    ids=["template", "skills"],
+)
 @pytest.mark.parametrize("indexed", [False, True], ids=["unrelated-later-read", "corrected-id"])
 async def test_render_typo_followed_by_saved_task(intake, github, monkeypatch, indexed):  # noqa: F811
     calls = []
@@ -116,9 +129,12 @@ async def test_render_typo_followed_by_saved_task(intake, github, monkeypatch, i
     run = await scan(intake, steps, "complete" if indexed else "partial")
     (task,) = intake.db.get_tasks(goal_id="triage")[0]
     assert task["evidence"][0]["link"].endswith("/issues/12039" if indexed else "/issues/7")
-    assert f"/company/projects/{task['project_id']}?task={task['id']}" in run.content
-    assert "1 Task proposed from GitHub." in run.content
-    assert ("Source not found" in run.content and "issues/12039" in run.content) == (not indexed)
+    if run.metadata.get("template") == "intake":
+        assert f"/company/projects/{task['project_id']}?task={task['id']}" in run.content
+        assert "1 Task proposed from GitHub." in run.content
+        assert ("Source not found" in run.content and "issues/12039" in run.content) == (not indexed)
+    else:
+        assert run.content == "Review complete"
     output = run_output(intake, run)
     assert output["tasks"] == [
         {
@@ -150,6 +166,47 @@ async def test_render_typo_followed_by_saved_task(intake, github, monkeypatch, i
         assert calls[typo + 2 :] == [("read", "repo", calls[typo][2])]
     else:
         assert [call[2][1] for call in calls[typo + 2 :] if call[0] == "read"] == ["issues/7"]
+
+
+@pytest.mark.parametrize("intake", [{"skills": ["scan-sources", "propose-task"]}], indirect=True)
+@pytest.mark.parametrize("retry_both", [False, True])
+async def test_grouped_slack_proposal_needs_a_saved_task_for_each_thread(intake, monkeypatch, retry_both):
+    from agno.knowledge.document import Document
+
+    def documents(source, access, paths):
+        return [
+            Document(
+                name=ts,
+                content=f"Report {ts}",
+                meta_data={"url": "https://acme.slack.com/archives/C0BUGS/p" + ts.replace(".", "")},
+            )
+            for ts in paths
+        ]
+
+    def bind(source, access):
+        if not (source.get("config") or {}).get("channel_id"):
+            return {"team_id": "T0ACME", "channel_id": "C0BUGS"}
+
+    monkeypatch.setattr("agno.company.slack_source.slack_binding", bind)
+    monkeypatch.setattr("agno.company.slack_source.slack_documents", documents)
+
+    def grouped(results):
+        docs = [json.loads(result.content) for result in results[-2:]]
+        return dict(
+            propose(results),
+            evidence_links=[doc["link"] for doc in docs],
+            evidence_hashes={doc["link"]: doc["content_hash"] for doc in docs},
+        )
+
+    first, second = read("bugs", "1700000000.000100"), read("bugs", "1700000001.000100")
+    steps = [first, second, ("intake_goal_source", grouped), first, ("intake_goal_source", propose)]
+    if retry_both:
+        steps.extend([second, ("intake_goal_source", propose)])
+    # Unread Sources still make a recovered scan partial.
+    run = await scan(intake, steps, "partial" if retry_both else "failed")
+    assert intake.db.get_tasks(goal_id="triage")[1] == (2 if retry_both else 1)
+    if not retry_both:
+        assert "Cite one Slack thread per Task proposal" in run.content
 
 
 async def test_github_proposals_and_disconnected_slack(intake, github):  # noqa: F811
@@ -249,6 +306,31 @@ async def test_explicit_relist_and_corrected_document(intake, github):  # noqa: 
     run = await scan(intake, steps, "partial")
     assert "Source not found" not in run.content
     assert "1 Task proposed from GitHub. Slack skipped" in run.content
+
+
+@pytest.mark.parametrize("answer", ["Three regressions need attention.", {"regressions": 3}])
+def test_summary_scan_keeps_the_executor_answer_and_reports_coverage(answer):
+    from agno.scheduler.executor import terminal_run_result
+
+    data = {
+        "status": "COMPLETED",
+        "metadata": {"goal_id": "g", "template": "summary", "skills": ["scan-sources"]},
+        "content": answer,
+        "tools": [
+            {
+                "tool_name": "list_goal_sources",
+                "tool_args": {"goal_id": "g"},
+                "result": {"data": [{"id": "repo", "readable": True}], "meta": {"total_count": 1}},
+            },
+            {"tool_name": "read_goal_source", "tool_args": {"source_id": "repo"}, "result": {"data": []}},
+        ],
+    }
+    result = terminal_run_result(data, company_routine=True)
+    assert result["status"] == "success"
+    assert result["output"]["content"] == answer
+    assert result["output"]["outcome"] == "complete"
+    assert result["output"]["sources"][0]["read"] is True
+    assert result["output"]["tasks"] == []
 
 
 def test_polling_mixed_version_read_errors():

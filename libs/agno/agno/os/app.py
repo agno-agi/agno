@@ -1292,8 +1292,8 @@ class AgentOS:
                 interface.ctx.authorize_senders,  # type: ignore[attr-defined]
             )
 
-        delivery_keys = {
-            delivery_key(interface)
+        delivery_owners = {
+            delivery_key(interface): getattr(interface, "company")
             for interface in self.interfaces
             if getattr(getattr(interface, "company", None), "deliver", False)
         }
@@ -1314,8 +1314,9 @@ class AgentOS:
                     from agno.os.interfaces.slack.company import CompanyBridge
 
                     key = delivery_key(interface)
-                    interface.company = CompanyBridge(self, deliver=key not in delivery_keys)  # type: ignore[attr-defined]
-                    delivery_keys.add(key)
+                    bridge = CompanyBridge(self, delivery_owner=delivery_owners.get(key))
+                    interface.company = bridge  # type: ignore[attr-defined]
+                    delivery_owners.setdefault(key, bridge)
             interface_router = interface.get_router()
             if getattr(interface, "authenticates_own_requests", False):
                 self._public_interface_routes.extend(
@@ -2468,6 +2469,7 @@ class AgentOS:
                 return JSONResponse(
                     status_code=exc.status_code,
                     content=_error_body(str(exc.detail), exc),
+                    headers=getattr(exc, "headers", None),
                 )
 
             @fastapi_app.exception_handler(MigrationRequiredError)
@@ -3529,6 +3531,12 @@ class AgentOS:
                 domain_config=configured.domain_config if configured else CompanyDomainConfig(display_name=db.id),
                 tables=[db.goals_table_name, db.projects_table_name, db.tasks_table_name, db.sources_table_name],
             )
+        ]
+        from agno.company.routines import routine_skill_choices
+        from agno.os.config import RoutineSkillConfig
+
+        company_config.routine_skills = [
+            RoutineSkillConfig(name=name, description=description) for name, description in routine_skill_choices()
         ]
         return company_config
 

@@ -1064,6 +1064,9 @@ class RunSchema(BaseModel):
 
     @classmethod
     def from_dict(cls, run_dict: Dict[str, Any], *, session: Optional[Dict[str, Any]] = None) -> "RunSchema":
+        from agno.os.utils import public_payload
+
+        run_dict = public_payload(run_dict)
         run_input = get_run_input(run_dict)
         run_response_format = "text" if run_dict.get("content_type", "str") == "str" else "json"
         agent_data = None

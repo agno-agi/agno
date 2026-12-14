@@ -77,25 +77,25 @@ def safe_truncation_index(messages: Sequence[Message], requested_index: int) -> 
     if requested_index <= 0 or requested_index >= len(messages):
         return requested_index
 
-    # Map each tool_call_id to the index of the tool-role message that answers it.
-    result_at: Dict[str, int] = {}
-    for idx, message in enumerate(messages):
-        tool_call_id = getattr(message, "tool_call_id", None)
-        if tool_call_id:
-            result_at[tool_call_id] = idx
+    # Drop the first incomplete exchange and everything after it.
+    unanswered = first_unanswered_tool_call_index(messages[:requested_index])
+    return requested_index if unanswered is None else unanswered
 
-    # Find the earliest assistant within messages[:requested_index] whose
-    # tool_calls are not all answered within messages[:requested_index].
-    for idx in range(requested_index):
-        for tool_call in getattr(messages[idx], "tool_calls", None) or []:
+
+def first_unanswered_tool_call_index(messages: Sequence[Message]) -> Optional[int]:
+    """Index of the first message with a tool call that no later message in the list answers, or None."""
+    # An id can be used again within a run: a result answers the nearest earlier open call with its id.
+    open_calls: Dict[str, List[int]] = {}
+    for idx, message in enumerate(messages):
+        result_id = getattr(message, "tool_call_id", None)
+        if result_id and open_calls.get(result_id):
+            open_calls[result_id].pop()
+        for tool_call in getattr(message, "tool_calls", None) or []:
             call_id = tool_call.get("id") if isinstance(tool_call, dict) else getattr(tool_call, "id", None)
-            if not call_id:
-                continue
-            result_index = result_at.get(call_id)
-            if result_index is None or result_index >= requested_index:
-                # Drop this incomplete exchange (and everything after it).
-                return idx
-    return requested_index
+            if call_id:
+                open_calls.setdefault(call_id, []).append(idx)
+    unanswered = [idx for indices in open_calls.values() for idx in indices]
+    return min(unanswered) if unanswered else None
 
 
 def normalize_tool_messages(messages: List[Message]) -> List[Message]:

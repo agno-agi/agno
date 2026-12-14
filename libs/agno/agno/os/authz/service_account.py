@@ -94,6 +94,24 @@ class ServiceAccount:
         if status != "active":
             raise PermissionError(f"Service account {self.name!r} is {status}")
 
+    async def _allows_scopes(
+        self,
+        provider: "AuthorizationProvider",
+        scopes: List[str],
+        resource_type: Optional[str] = None,
+        resource_id: Optional[str] = None,
+    ) -> bool:
+        from agno.os.authz.provider import AuthorizationContext
+        from agno.os.service_accounts import get_principal
+
+        context = AuthorizationContext(
+            principal_id=get_principal(self.name),
+            roles=[self.role.id],
+            resource_type=resource_type,
+            resource_id=resource_id,
+        )
+        return bool(scopes) and await provider.aauthorize_route(context, scopes)
+
     async def _require_dispatch(
         self,
         db: Any,
@@ -102,17 +120,8 @@ class ServiceAccount:
         resource_type: Optional[str] = None,
         resource_id: Optional[str] = None,
     ) -> None:
-        from agno.os.authz.provider import AuthorizationContext
-        from agno.os.service_accounts import get_principal
-
         await self._require_active(db)
-        context = AuthorizationContext(
-            principal_id=get_principal(self.name),
-            roles=[self.role.id],
-            resource_type=resource_type,
-            resource_id=resource_id,
-        )
-        if not scopes or not await provider.aauthorize_route(context, scopes):
+        if not await self._allows_scopes(provider, scopes, resource_type, resource_id):
             target = f"{resource_type}/{resource_id}" if resource_id else ", ".join(scopes)
             raise PermissionError(
                 f"Scheduler service account {self.name!r} lacks permission for {target or 'unmapped route'}"

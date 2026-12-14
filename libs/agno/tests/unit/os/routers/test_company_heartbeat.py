@@ -63,6 +63,27 @@ def test_routine_scheduler_wrappers(system):
     assert len(client.get("/company/routines").json()["data"]) == 1
 
 
+def test_config_lists_routine_skills_for_selection(system):
+    client, _, _ = system
+    response = client.get("/config")
+    assert response.status_code == 200, response.text
+    skills = response.json()["company"]["routine_skills"]
+    # Templates are skills too, but a Routine cannot select them.
+    assert [skill["name"] for skill in skills] == ["scan-sources", "report-finding", "propose-task"]
+    library = load_routine_skills()
+    for skill in skills:
+        assert skill == {"name": skill["name"], "description": library.get_skill(skill["name"]).description}
+    goal = client.post("/company/goals", json={"name": "Docs"}).json()
+    body = dict(
+        goal_id=goal["id"],
+        name="watch",
+        skills=[skill["name"] for skill in skills],
+        executor_type="agent",
+        executor_id="reader",
+    )
+    assert client.post("/company/routines", json=body).status_code == 201
+
+
 def test_routine_archive_restore_and_delete(system):
     client, _, db = system
     goal = client.post("/company/goals", json={"name": "Docs"}).json()
@@ -1073,6 +1094,60 @@ def test_each_routine_template_targets_the_goal_in_its_message(system, template)
     instructions = load_routine_skills().get_skill(template).instructions
     assert "Goal identified in the message" in instructions
     assert "goal_id in run metadata" not in instructions
+
+
+@pytest.mark.parametrize(
+    "selection,custom,expected",
+    [
+        ({"skills": ["scan-sources", "propose-task"]}, "Choose five issues.", ["scan-sources", "propose-task"]),
+        ({"skills": ["propose-task", "scan-sources"]}, None, ["propose-task", "scan-sources"]),
+        ({"template": "intake"}, "Maintain candidates.", []),
+        ({"template": "intake", "skills": ["scan-sources"]}, "Maintain candidates.", ["scan-sources"]),
+        ({"template": "summary", "skills": ["scan-sources"]}, None, ["scan-sources", "summary"]),
+    ],
+)
+def test_schedule_composes_skills_and_preserves_template_overrides(system, selection, custom, expected):
+    client, _, _ = system
+    goal = client.post("/company/goals", json={"name": "Triage"}).json()
+    create = {"goal_id": goal["id"], "name": "triage", "executor_type": "agent", "executor_id": "reader", **selection}
+    if custom:
+        create["instructions"] = custom
+    response = client.post("/company/routines", json=create)
+    assert response.status_code == 201, response.text
+    row = response.json()
+    library = load_routine_skills()
+    prefix = [f'Operate only on Goal "{goal["id"]}".']
+    sections = [library.get_skill(name).instructions for name in expected]
+    assert row["payload"]["message"] == "\n\n".join(prefix + sections + ([custom] if custom else []))
+    assert row["payload"]["metadata"].get("skills") == selection.get("skills")
+
+    metadata = client.get("/company/routines/" + row["id"]).json()["payload"]["metadata"]
+    if selection.get("skills"):
+        assert metadata["instructions"] == (custom or "")
+    else:
+        assert "instructions" not in metadata
+    updated = client.patch("/company/routines/" + row["id"], json={"instructions": "Track regressions."})
+    assert updated.status_code == 200, updated.text
+    selected = [library.get_skill(name).instructions for name in selection.get("skills", [])]
+    assert updated.json()["payload"]["message"] == "\n\n".join(prefix + selected + ["Track regressions."])
+    if selection.get("skills"):
+        assert updated.json()["payload"]["metadata"]["instructions"] == "Track regressions."
+        path = "/company/routines/" + row["id"]
+        saved = client.patch(path, json={"instructions": updated.json()["payload"]["metadata"]["instructions"]})
+        assert saved.json()["payload"] == updated.json()["payload"]
+        cleared = client.patch(path, json={"instructions": ""})
+        assert cleared.status_code == 200, cleared.text
+        assert cleared.json()["payload"]["metadata"]["instructions"] == ""
+        defaults = [library.get_skill(selection["template"]).instructions] if selection.get("template") else []
+        assert cleared.json()["payload"]["message"] == "\n\n".join(prefix + selected + defaults)
+
+
+@pytest.mark.parametrize("skills", [["missing"], ["scan-sources", "scan-sources"], "scan-sources", []])
+def test_invalid_skill_selection_is_rejected(skills):
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        Routine(name="scan", skills=skills)
 
 
 def test_custom_company_tools_resolve_os_interfaces_and_human_origin(tmp_path, monkeypatch):

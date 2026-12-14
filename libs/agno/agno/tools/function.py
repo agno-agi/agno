@@ -1024,6 +1024,12 @@ class UserInputField:
     field_type: Type
     description: Optional[str] = None
     value: Optional[Any] = None
+    # An optional field may stay empty: it does not hold the requirement open
+    required: bool = True
+
+    @property
+    def is_filled(self) -> bool:
+        return self.value is not None or not self.required
 
     def to_dict(self) -> Dict[str, Any]:
         if isinstance(self.field_type, type):
@@ -1033,12 +1039,16 @@ class UserInputField:
             # PEP 604 unions (e.g. `int | None`) and typing special forms have no
             # __name__; fall back to str() so serialization never crashes.
             serialized_field_type = str(self.field_type)
-        return {
+        data = {
             "name": self.name,
             "field_type": serialized_field_type,
             "description": self.description,
             "value": self.value,
         }
+        # Written only when False, so a required field serializes as it always has
+        if not self.required:
+            data["required"] = False
+        return data
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "UserInputField":
@@ -1055,6 +1065,7 @@ class UserInputField:
             field_type=field_type,
             description=data["description"],
             value=data["value"],
+            required=data.get("required", True),
         )
 
 
@@ -1220,6 +1231,8 @@ RUNTIME_ONLY_FIELDS = (
     "skip_entrypoint_processing",
     "show_result",
     "stop_after_tool_call",
+    # Decides whether the other calls of the same model response run, so it comes back with the tool
+    "skip_other_tool_calls",
     "prepare_confirmation",
     "pre_hook",
     "post_hook",
@@ -1342,6 +1355,8 @@ class Function(BaseModel):
     show_result: bool = False
     # If True, the agent will stop after the function call.
     stop_after_tool_call: bool = False
+    # A terminal opt-out must take precedence over other calls in the same model response.
+    skip_other_tool_calls: bool = Field(default=False, exclude=True, repr=False)
     # Hook that runs before the function is executed.
     # If defined, can accept the FunctionCall instance as a parameter.
     pre_hook: Optional[Callable] = None
