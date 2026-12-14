@@ -63,8 +63,9 @@ both. At the database level, `get_findings()` lists both and
 With `findings:read` and `findings:write`, an agent or Routine can call
 `acknowledge_goal_findings(goal_id="pilots", finding_id="...")` for one Finding
 or `acknowledge_goal_findings(goal_id="pilots", all_findings=True)` for all.
-Routines can only acknowledge Findings on their own Goal. Ask for this explicitly
-in the Routine instructions. Acknowledgement clears shared Attention for everyone
+Routines need the `report-finding` skill and can only acknowledge Findings on their
+own Goal. Ask for this explicitly in the Routine instructions.
+Acknowledgement clears shared Attention for everyone
 and preserves the first acknowledgement, delivery receipts and Goal history.
 The corresponding requests are `POST /company/findings/{id}/acknowledge` and
 `POST /company/goals/{goal_id}/findings/acknowledge`.
@@ -89,7 +90,11 @@ Findings. A scheduled job that acknowledges them needs both permissions.
 
 AgentOS preserves saved role permissions on upgrade. Before enabling `report-finding`,
 check the role of the user or service account that runs the Routine. It needs
-`findings:read` and `findings:write` alongside its existing Goal and Source access.
+`findings:read`, `findings:write` and `sources:read` alongside its existing Goal access.
+The Routine and setup APIs return 403 with the missing permission before saving.
+When an administrator selects a service account, AgentOS checks that account.
+When the administrator clears the selection, it checks the Routine owner.
+Permissions are checked again when the Routine runs.
 Readers need `findings:read` to see Findings and their evidence. Grant
 `findings:write` to anyone who should also report or acknowledge Findings.
 Reporting with citations requires `sources:read`.
