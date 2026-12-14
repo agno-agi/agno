@@ -1215,8 +1215,12 @@ def _url_worker(server_command: str, db: SqliteDb, tool_name: Optional[str]) -> 
 
 
 def _url_reply(run: Any, action: str) -> List[RunRequirement]:
-    """The run's open link requirement as a client sends it back: "continue", "reject", or a REST "rest_reject"."""
+    """The run's open link requirement as a client sends it back: "continue", "reject", or REST "rest_continue"/"rest_reject"."""
     payload = run.active_requirements[0].to_dict()
+    if action == "rest_continue":
+        # A REST client, with no UI for links, continues by naming the action on the tool
+        payload["tool_execution"]["url_action"] = "continue"
+        return [RunRequirement.from_dict(payload)]
     if action == "rest_reject":
         # A REST client declines with the top-level confirmation, as it rejects a confirmation
         payload["confirmation"] = False
@@ -1231,7 +1235,8 @@ def _url_reply(run: Any, action: str) -> List[RunRequirement]:
 
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize(
-    "action,server_saw", [("continue", "accept"), ("reject", "decline"), ("rest_reject", "decline")]
+    "action,server_saw",
+    [("continue", "accept"), ("rest_continue", "accept"), ("reject", "decline"), ("rest_reject", "decline")],
 )
 async def test_a_link_round_pauses_and_the_reply_reaches_the_server(server_command, tmp_path, stream, action, server_saw):
     db = SqliteDb(db_file=str(tmp_path / "runs.db"))

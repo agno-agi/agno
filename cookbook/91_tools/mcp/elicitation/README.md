@@ -96,7 +96,7 @@ for requirement in response.active_requirements:
 - `reject()` declines the links, as it declines a form (a REST client sends `"confirmation": false`); the server is told. Leaving the requirement unanswered (closing the prompt) keeps the run paused.
 - All the links of one round come in one requirement. A round that asks for a link and a form together, or for a link that is not `http(s)`, returns an error to the model instead. A link, then a form in the next round, works.
 - Agno shows the link and never opens it: the user opens it.
-- The AgentOS chat UI and Slack do not show links yet: Slack labels the pause and points the user to AgentOS, and the UI needs an "Open link" action.
+- The AgentOS UI and Slack do not show links yet. In the UI the run shows as paused with nothing to answer; in Slack the pause gets a label and no card. Answer it through the API instead: send the requirement back with `"url_action": "continue"` in its `tool_execution`, or with `"confirmation": false` to decline.
 - Only on the 2026-07-28 protocol. A server on the older protocol that answers with the `-32042` URL-elicitation-required error is not handled yet.
 
 ## Run

@@ -830,7 +830,7 @@ class TestSlackLimits:
         assert awaiting_ts is None
 
 
-def test_a_link_pause_gets_a_label_pointing_to_agentos_and_no_card():
+def test_a_link_pause_gets_a_label_pointing_to_the_api_and_no_card():
     from agno.os.interfaces.slack.pause import pause_labels
 
     link = _make_requirement(
@@ -840,7 +840,7 @@ def test_a_link_pause_gets_a_label_pointing_to_agentos_and_no_card():
     )
     assert link.pause_type == "url_action"
     [label] = pause_labels([link])
-    assert "connect_calendar" in label and "AgentOS" in label
+    assert "connect_calendar" in label and "AgentOS API" in label
     # No form row and no Submit button: Slack cannot resolve it
     assert build_pause_message("A1", [link]) == []
     # And the reply parser ignores it

@@ -19,8 +19,8 @@ PAUSE_LABELS = {
     "user_input": "⏸ *Awaiting input for* `{tool}`…",
     "user_feedback": "⏸ *Awaiting feedback*…",
     "external_execution": "⏸ *Awaiting output for* `{tool}`…",
-    # Slack shows no link pauses yet (MCP URL elicitation): the user opens the link from AgentOS
-    "url_action": "⏸ `{tool}` *asks you to open a link*: continue the run in AgentOS.",
+    # Neither Slack nor the AgentOS UI shows link pauses yet (MCP URL elicitation): only an API client answers them
+    "url_action": "⏸ `{tool}` *asks you to open a link*: this pause can only be answered through the AgentOS API.",
 }
 
 # A pause type Slack does not know yet still gets a label, never a KeyError
