@@ -61,7 +61,10 @@ For a company-wide observation, omit `goal_id`. You can report before any
 Goals or Sources exist. Explain the basis of the observation in the Finding.
 If you cite Sources, use complete documents read with `read_goal_source` in
 the current run. To report on a Goal, pass its `goal_id` and cite at least
-one document from its Sources.
+one document from its Sources. Source pages stay in the conversation even
+when tool results are offloaded. Each read counts toward the tool call limit.
+If a page returns `next_content_offset`, continue reading from that offset
+before citing the document.
 
 Each key identifies one discovery within a Goal or within company-wide
 history. Direct reports record the agent or team and run ID. A Routine
