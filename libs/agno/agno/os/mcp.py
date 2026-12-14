@@ -1884,15 +1884,35 @@ def _make_task_methods(
         asked = _task_questions(os, component, stored or run)
         if asked is None:
             return mcp_tasks.UpdateTaskResult()
+        # Every question is answered in one update: an answer that cannot be used is an error, never a silent OK
+        asked_ids = [requirement.id for requirement, _, _ in asked]
+        problems = []
         responses = {}
-        for key, value in params.input_responses.items():
+        for key, value in (params.input_responses or {}).items():
+            if key not in asked_ids:
+                problems.append(f"{key!r} is not one of this task's questions")
+                continue
             try:
                 responses[key] = mcp_types.ElicitResult.model_validate(value)
             except Exception:
-                continue
-        # Every question is answered in one update; until then the run stays paused
-        if not mcp_elicitation.apply_responses(asked, responses):
-            return mcp_tasks.UpdateTaskResult()
+                problems.append(f"the answer to {key!r} is not an accept, decline or cancel reply")
+        problems += [
+            f"{key!r} is not answered" for key in asked_ids if key not in (params.input_responses or {})
+        ]
+        if not problems and not mcp_elicitation.apply_responses(asked, responses):
+            # A cancel or a declined form leaves the run asking, as the user chose; an accept must fill its form
+            problems = [
+                f"the answer to {requirement.id!r} does not fill its form"
+                for requirement, _, _ in asked
+                if responses[requirement.id].action == "accept" and not requirement.is_resolved()
+            ]
+            if not problems:
+                return mcp_tasks.UpdateTaskResult()
+        if problems:
+            from mcp.shared.exceptions import MCPError
+            from mcp_types import INVALID_PARAMS
+
+            raise MCPError(code=INVALID_PARAMS, message="Task update not applied: " + "; ".join(problems) + ".")
         with _caller_authorization():
             if await _continue_through_queue(component, handle, asked):
                 return mcp_tasks.UpdateTaskResult()

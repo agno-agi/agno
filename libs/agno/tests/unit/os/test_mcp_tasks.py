@@ -388,11 +388,36 @@ async def test_a_cancelled_answer_leaves_the_run_asking(db):
         started = await call_tool_task(client, "run_agent", {"agent_id": "writer", "message": "clean up"})
         asking = await _wait_for(started, "input_required")
         [key] = asking.input_requests
+        # The user dismissed the question: a valid reply, and the run keeps asking
         await _send_update(client.session, started.task_id, {key: {"action": "cancel"}})
         assert (await started.status()).status == "input_required"
-        # An answer to a question that was never asked changes nothing either
-        await _send_update(client.session, started.task_id, {"unknown": {"action": "accept", "content": {"confirm": True}}})
-        assert (await started.status()).status == "input_required"
+    assert DELETED == []
+
+
+@pytest.mark.parametrize(
+    "responses,reason",
+    [
+        ({}, "is not answered"),
+        ({"unknown": {"action": "accept", "content": {"confirm": True}}}, "'unknown' is not one of this task's questions"),
+        ("bad action", "is not an accept, decline or cancel reply"),
+    ],
+)
+async def test_an_update_that_cannot_be_used_is_an_error(db, responses, reason):
+    from fastmcp_tasks.client import _send_update
+    from mcp.shared.exceptions import MCPError
+
+    worker = _hitl_worker(db)
+    async with Client(build_mcp_server(worker), mode="auto") as client:
+        started = await call_tool_task(client, "run_agent", {"agent_id": "writer", "message": "clean up"})
+        asking = await _wait_for(started, "input_required")
+        [key] = asking.input_requests
+        if responses == "bad action":
+            responses = {key: {"action": "banana"}}
+        with pytest.raises(MCPError, match=reason):
+            await _send_update(client.session, started.task_id, responses)
+        # Nothing was applied: the task still asks the same question
+        again = await started.status()
+        assert again.status == "input_required" and list(again.input_requests) == [key]
     assert DELETED == []
 
 
