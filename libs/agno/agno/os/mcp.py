@@ -1802,7 +1802,11 @@ def _make_task_methods(
     """tasks/get, tasks/update and tasks/cancel, served from the stored run each task id names."""
 
     async def reach(task_id: str, method: str, suffix: str) -> Tuple[mcp_tasks.TaskHandle, Any, Any]:
-        """The run a task names, after the checks cancel_run makes. Any failure reads as not found."""
+        """The run a task names, after the checks cancel_run makes.
+
+        A refusal (scopes, ownership, an unpublished or missing component or run) reads as not found, so ids
+        cannot be probed. Any other failure, such as a database error, is an internal error the client can retry.
+        """
         handle = mcp_tasks.TaskHandle.decode(task_id)
         try:
             # A hand-built id cannot reach a component this server does not publish
@@ -1824,8 +1828,15 @@ def _make_task_methods(
             )
             run = await component.aget_run_output(run_id=handle.run_id, session_id=handle.session_id)
         except Exception as e:
-            logger.debug("Task %s is not reachable: %s", task_id, e)
-            raise mcp_tasks.task_not_found(task_id) from None
+            # The checks above refuse with a plain Exception; a failure raises its own type
+            if type(e) is Exception:
+                logger.debug("Task %s is not reachable: %s", task_id, e)
+                raise mcp_tasks.task_not_found(task_id) from None
+            from mcp.shared.exceptions import MCPError
+            from mcp_types import INTERNAL_ERROR
+
+            logger.warning("Task %s could not be read: %s", task_id, e, exc_info=True)
+            raise MCPError(code=INTERNAL_ERROR, message=f"Task {task_id} could not be read; retry.") from None
         if run is None:
             raise mcp_tasks.task_not_found(task_id)
         return handle, component, run

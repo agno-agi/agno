@@ -233,6 +233,27 @@ async def test_an_unknown_or_malformed_task_id_is_not_found(db):
                 await _send_get(client.session, task_id)
 
 
+async def test_a_task_that_cannot_be_read_is_an_internal_error_not_missing(db, monkeypatch):
+    from fastmcp_tasks.client import _send_get
+    from mcp.shared.exceptions import MCPError
+    from mcp_types import INTERNAL_ERROR
+
+    import agno.os.mcp as os_mcp
+
+    worker = _worker(db)
+    task_id = TaskHandle("agents", "writer", "s1", "r1").encode()
+
+    async def database_down(*args, **kwargs):
+        raise ConnectionError("database is down")
+
+    monkeypatch.setattr(os_mcp, "_resolve_run_component", database_down)
+    async with Client(build_mcp_server(worker), mode="auto") as client:
+        with pytest.raises(MCPError) as raised:
+            await _send_get(client.session, task_id)
+    # A live task is not reported missing during a blip: the client can retry it
+    assert raised.value.error.code == INTERNAL_ERROR and "not found" not in str(raised.value)
+
+
 def test_task_handles_round_trip():
     handle = TaskHandle("agents", "id/with:odd chars", "session", "run")
     assert TaskHandle.decode(handle.encode()) == handle
