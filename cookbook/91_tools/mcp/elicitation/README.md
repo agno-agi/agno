@@ -9,8 +9,8 @@ Answer an MCP server's request for user input, mid tool call, with `elicitation_
 - `pause_server.py` — a local MCP server whose `plan_trip` tool asks two questions in turn, on the 2026-07-28 protocol.
 - `pause_run.py` — an agent whose run pauses on each question and continues with the answer.
 - `pause_agentos.py` — the same agent served by AgentOS, so each question shows as a form in the AgentOS UI.
-- `link_server.py` — a local MCP server whose `connect_calendar` tool asks the user to sign in on a web page (URL elicitation). It serves that page itself on `http://127.0.0.1:8765` and reports the calendar connected only once the page was submitted.
-- `link_run.py` — an agent whose run pauses on the link and continues once the user chooses Continue or Decline.
+- `url_mode/link_server.py` — a local MCP server whose `connect_calendar` tool asks the user to sign in on a web page (URL elicitation). It serves that page itself on `http://127.0.0.1:8765` and reports the calendar connected only once the page was submitted.
+- `url_mode/link_run.py` — an agent whose run pauses on the link and continues once the user chooses Continue or Decline.
 
 ## How it works
 
@@ -92,7 +92,7 @@ for requirement in response.active_requirements:
         requirement.confirm()  # or requirement.reject()
 ```
 
-- `confirm()` asks the tool to retry. The server, not Agno, decides whether the step is complete, and may ask again: in `link_run.py`, continuing before pressing Connect on the page asks for the same link again.
+- `confirm()` asks the tool to retry. The server, not Agno, decides whether the step is complete, and may ask again: in `url_mode/link_run.py`, continuing before pressing Connect on the page asks for the same link again.
 - `reject()` declines the links, as it declines a form; the server is told. A REST client sends `"confirmation": true` or `"confirmation": false`, as for a confirmation. Leaving the requirement unanswered (closing the prompt) keeps the run paused.
 - All the links of one round come in one requirement. A round that asks for a link and a form together, or for a link that is not `http(s)`, returns an error to the model instead. A link, then a form in the next round, works.
 - Agno shows the link and never opens it: the user opens it.
@@ -110,7 +110,7 @@ for requirement in response.active_requirements:
 ```
 
 ```bash
-.venvs/demo/bin/python cookbook/91_tools/mcp/elicitation/link_run.py
+.venvs/demo/bin/python cookbook/91_tools/mcp/elicitation/url_mode/link_run.py
 ```
 
 ```bash
