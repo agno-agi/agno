@@ -24,6 +24,7 @@ class InMemoryRunCancellationManager(BaseRunCancellationManager):
     """
 
     DEFAULT_TTL_SECONDS = 60 * 60 * 24  # 1 day, matching RedisRunCancellationManager
+    reaches_other_processes = False
 
     def __init__(self, ttl_seconds: Optional[float] = DEFAULT_TTL_SECONDS):
         self.ttl_seconds = ttl_seconds
@@ -202,6 +203,20 @@ class InMemoryRunCancellationManager(BaseRunCancellationManager):
         async with self._async_lock:
             self._purge_expired()
             return {run_id: cancelled for run_id, (cancelled, _) in self._cancelled_runs.items()}
+
+    def is_executing(self, run_id: str) -> bool:
+        """Whether the run is registered and nobody asked to cancel it. One lookup, not a copy of every run."""
+        with self._lock:
+            self._purge_expired()
+            entry = self._cancelled_runs.get(run_id)
+            return entry is not None and entry[0] is False
+
+    async def ais_executing(self, run_id: str) -> bool:
+        """Whether the run is registered and nobody asked to cancel it (async version)."""
+        async with self._async_lock:
+            self._purge_expired()
+            entry = self._cancelled_runs.get(run_id)
+            return entry is not None and entry[0] is False
 
     def register_member_run(self, team_run_id: str, member_run_id: str) -> None:
         """Record that a member run belongs to a team run for cancel-cascade.

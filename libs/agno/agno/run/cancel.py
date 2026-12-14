@@ -4,11 +4,13 @@ import asyncio
 from dataclasses import replace
 from threading import Lock
 from time import monotonic
-from typing import Any, Dict, Optional, Set
+from typing import Any, Dict, Optional, Set, Tuple
 from uuid import uuid4
 
+from agno.run.base import RunStatus
 from agno.run.cancellation_management.base import BaseRunCancellationManager, RunOwner
 from agno.run.cancellation_management.in_memory_cancellation_manager import InMemoryRunCancellationManager
+from agno.run.steer import adrop_steers, drop_steers
 from agno.utils.log import logger
 
 # Global cancellation manager instance
@@ -60,68 +62,112 @@ def cancellation_manager_explicitly_set() -> bool:
     return _cancellation_manager_explicitly_set
 
 
-# The runs that registered in this process, and when. A cancellation manager shared between
-# processes lists the runs of all of them, so it cannot say a run executes here.
-_local_runs: Dict[str, float] = {}
-# A run whose cleanup was missed is forgotten after the in-memory manager's default TTL.
-_LOCAL_RUN_TTL_SECONDS = 86400.0
+class _LocalRuns:
+    """The executions registered in this process, by run id.
+
+    A cancellation manager shared between processes lists the runs of all of them, so it cannot say
+    a run executes here. It also keeps one registration per run id, whoever registers under it: this
+    says when the last execution under an id has ended, so that an execution that ends while another
+    still runs under the id does not take the registration down.
+    """
+
+    # A run whose cleanup was missed is forgotten after the in-memory manager's default TTL.
+    TTL_SECONDS = 86400.0
+
+    def __init__(self) -> None:
+        # Sync runs register from their own threads.
+        self._lock = Lock()
+        self._registered_at: Dict[str, float] = {}
+        self._executions: Dict[str, Set[str]] = {}
+        # The run ids whose registration an execution of another process holds.
+        self._held_elsewhere: Set[str] = set()
+
+    def _forget(self, run_id: str) -> None:
+        self._registered_at.pop(run_id, None)
+        self._executions.pop(run_id, None)
+        self._held_elsewhere.discard(run_id)
+
+    def add(self, run_id: str, execution_id: Optional[str] = None) -> None:
+        """Note an execution that registers under ``run_id``. One that registers twice is noted once."""
+        now = monotonic()
+        with self._lock:
+            if len(self._registered_at) >= 1024:
+                for stale in [known for known, at in self._registered_at.items() if now - at > self.TTL_SECONDS]:
+                    self._forget(stale)
+            self._registered_at[run_id] = now
+            if execution_id is not None:
+                self._executions.setdefault(run_id, set()).add(execution_id)
+
+    def has(self, run_id: str) -> bool:
+        with self._lock:
+            at = self._registered_at.get(run_id)
+            return at is not None and monotonic() - at <= self.TTL_SECONDS
+
+    def note_holder(self, run_id: str, owner: RunOwner, held_by: Optional[RunOwner]) -> None:
+        """Note whether the registration of ``run_id`` is held by an execution of another process.
+
+        ``owner`` is the execution that just registered and ``held_by`` the owner the manager kept,
+        the first one. An owner that differs in its execution alone, of an execution not known here,
+        is what an execution that died in another process left behind: a retry replaces it.
+        """
+        if held_by is None or held_by == owner:
+            return
+        with self._lock:
+            if held_by.execution_id in self._executions.get(run_id, ()):
+                return
+            if replace(held_by, execution_id=owner.execution_id) != owner:
+                self._held_elsewhere.add(run_id)
+
+    def end(self, run_id: str, execution_id: Optional[str] = None) -> bool:
+        """Note that an execution under ``run_id`` ended. True when the registration is to be taken down.
+
+        It stays while another execution here runs under the id, and when an execution of another
+        process holds it. ``execution_id`` is None when the caller cannot tell which execution ended.
+        """
+        with self._lock:
+            executions = self._executions.get(run_id)
+            if executions:
+                if execution_id is None:
+                    executions.pop()
+                else:
+                    executions.discard(execution_id)
+                if executions:
+                    return False
+            held_elsewhere = run_id in self._held_elsewhere
+            self._forget(run_id)
+            return not held_elsewhere
 
 
-# The executions that registered in this process under a run id another execution held. Each one's
-# cleanup leaves the registration in place: the run id is in use until the last of them has ended.
-_duplicate_executions: Dict[str, Set[Optional[str]]] = {}
-_duplicate_executions_lock = Lock()
+_local_runs = _LocalRuns()
+
+# A run in one of these states cannot be continued under its run id: the steers it never took in are dropped.
+_ENDED_FOR_GOOD = (RunStatus.completed, RunStatus.cancelled)
 
 
-def _note_local_run(run_id: str) -> None:
-    now = monotonic()
-    if len(_local_runs) >= 1024:
-        for stale in [known for known, at in list(_local_runs.items()) if now - at > _LOCAL_RUN_TTL_SECONDS]:
-            _local_runs.pop(stale, None)
-            _duplicate_executions.pop(stale, None)
-    _local_runs[run_id] = now
-
-
-def _execution_id_of(run_response: Any) -> str:
+def _execution_id_of(run_output: Any) -> str:
     """An id for this execution of a run: the same each time it is asked of the same run output."""
-    execution_id = getattr(run_response, "_execution_id", None)
+    execution_id = getattr(run_output, "_execution_id", None)
     if execution_id is None:
         execution_id = uuid4().hex
-        setattr(run_response, "_execution_id", execution_id)
+        setattr(run_output, "_execution_id", execution_id)
     return execution_id
 
 
-def _note_duplicate_execution(run_id: str, owner: RunOwner, held_by: Optional[RunOwner], was_here: bool) -> None:
-    """Note an execution that registered under a run id another execution holds.
-
-    ``held_by`` is the owner the manager kept, the first one. An owner that differs in its execution
-    alone is another execution only when the run was registered in this process already: the manager
-    of another process can still hold the owner of an execution that died there, which a retry replaces.
-    """
-    if held_by is None or held_by == owner:
-        return
-    if not was_here and replace(held_by, execution_id=owner.execution_id) == owner:
-        return
-    with _duplicate_executions_lock:
-        _duplicate_executions.setdefault(run_id, set()).add(owner.execution_id)
+def _as_execution(owner: Optional[RunOwner], run_output: Any) -> Tuple[Optional[RunOwner], Optional[str]]:
+    """The owner with its execution id, and that id. ``run_output`` is the output of the execution registering."""
+    if run_output is None:
+        return owner, owner.execution_id if owner is not None else None
+    execution_id = _execution_id_of(run_output)
+    return (replace(owner, execution_id=execution_id) if owner is not None else None), execution_id
 
 
-def _a_duplicate_execution_ended(run_id: str) -> bool:
-    """Whether this cleanup is one of two executions under the run id: the other still holds the registration."""
-    with _duplicate_executions_lock:
-        duplicates = _duplicate_executions.get(run_id)
-        if not duplicates:
-            return False
-        duplicates.pop()
-        if not duplicates:
-            del _duplicate_executions[run_id]
-        return True
+def _ended_for_good(run_output: Any) -> bool:
+    return getattr(run_output, "status", None) in _ENDED_FOR_GOOD
 
 
 def is_run_registered_here(run_id: str) -> bool:
     """Whether the run registered as executing in this process and has not been cleaned up."""
-    at = _local_runs.get(run_id)
-    return at is not None and monotonic() - at <= _LOCAL_RUN_TTL_SECONDS
+    return _local_runs.has(run_id)
 
 
 async def ais_run_registered_here(run_id: str) -> bool:
@@ -129,28 +175,29 @@ async def ais_run_registered_here(run_id: str) -> bool:
     return is_run_registered_here(run_id)
 
 
-def register_run(run_id: str, owner: Optional[RunOwner] = None) -> None:
+def register_run(run_id: str, owner: Optional[RunOwner] = None, run_output: Any = None) -> None:
     """Register a new run for cancellation tracking. ``owner`` is kept for as long as the run executes.
 
-    The first owner of a run id stays. A second execution that registers under the id while the first
-    holds it does not take the registration down when it ends.
+    ``run_output`` is the output of the execution that registers: it tells this execution from
+    another under the same run id. The first owner of a run id stays. A second execution that
+    registers under the id while the first holds it does not take the registration down when it ends.
     """
-    was_here = is_run_registered_here(run_id)
-    _note_local_run(run_id)
+    owner, execution_id = _as_execution(owner, run_output)
+    _local_runs.add(run_id, execution_id)
     _cancellation_manager.register_run(run_id)
     if owner is not None:
         _cancellation_manager.set_run_owner(run_id, owner)
-        _note_duplicate_execution(run_id, owner, _cancellation_manager.get_run_owner(run_id), was_here)
+        _local_runs.note_holder(run_id, owner, _cancellation_manager.get_run_owner(run_id))
 
 
-async def aregister_run(run_id: str, owner: Optional[RunOwner] = None) -> None:
+async def aregister_run(run_id: str, owner: Optional[RunOwner] = None, run_output: Any = None) -> None:
     """Register a new run for cancellation tracking (async version)."""
-    was_here = is_run_registered_here(run_id)
-    _note_local_run(run_id)
+    owner, execution_id = _as_execution(owner, run_output)
+    _local_runs.add(run_id, execution_id)
     await _cancellation_manager.aregister_run(run_id)
     if owner is not None:
         await _cancellation_manager.aset_run_owner(run_id, owner)
-        _note_duplicate_execution(run_id, owner, await _cancellation_manager.aget_run_owner(run_id), was_here)
+        _local_runs.note_holder(run_id, owner, await _cancellation_manager.aget_run_owner(run_id))
 
 
 def get_run_owner(run_id: str) -> Optional[RunOwner]:
@@ -183,20 +230,27 @@ async def ais_cancelled(run_id: str) -> bool:
     return await _cancellation_manager.ais_cancelled(run_id)
 
 
-def cleanup_run(run_id: str) -> None:
-    """Clean up cancellation tracking for a completed run."""
-    if _a_duplicate_execution_ended(run_id):
+def cleanup_run(run_id: str, run_output: Any = None) -> None:
+    """Clean up cancellation tracking for a run that stopped executing.
+
+    ``run_output`` is the output of the execution that stopped. When it ended for good (completed
+    or cancelled), the steers it never took in are dropped: a paused or failed run keeps them for
+    its continue.
+    """
+    if not _local_runs.end(run_id, getattr(run_output, "_execution_id", None)):
         return
-    _local_runs.pop(run_id, None)
     _cancellation_manager.cleanup_run(run_id)
+    if _ended_for_good(run_output):
+        drop_steers(run_id)
 
 
-async def acleanup_run(run_id: str) -> None:
-    """Clean up cancellation tracking for a completed run (async version)."""
-    if _a_duplicate_execution_ended(run_id):
+async def acleanup_run(run_id: str, run_output: Any = None) -> None:
+    """Clean up cancellation tracking for a run that stopped executing (async version)."""
+    if not _local_runs.end(run_id, getattr(run_output, "_execution_id", None)):
         return
-    _local_runs.pop(run_id, None)
     await _cancellation_manager.acleanup_run(run_id)
+    if _ended_for_good(run_output):
+        await adrop_steers(run_id)
 
 
 def raise_if_cancelled(run_id: str) -> None:

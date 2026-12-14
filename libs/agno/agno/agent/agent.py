@@ -925,14 +925,20 @@ class Agent:
     def steer_run(run_id: str, input: str) -> RunSteer:
         """Send a message to a run while it executes.
 
-        The run takes it in after its current tool batch, as a user message the next
-        model call sees. A run that makes no further tool call never takes it in.
+        The run takes it in after its current tool batch, or once the model has answered
+        when no tool is running, as a user message the next model call sees.
+
+        Fire-and-forget: the steer is held for ``run_id`` whether or not a run executes under it,
+        and the returned ``RunSteer`` says only that it is held. A steer for an unknown or finished
+        run is never taken in and expires with the steering manager's TTL. Check
+        ``agno.run.cancel.is_run_executing(run_id)`` first when that matters; the AgentOS steer
+        endpoint does, and answers 404 or 409 instead.
         """
         return _run.steer_run(run_id, input)
 
     @staticmethod
     async def asteer_run(run_id: str, input: str) -> RunSteer:
-        """Send a message to a run while it executes (async version)."""
+        """Send a message to a run while it executes (async version). Fire-and-forget, like ``steer_run``."""
         return await _run.asteer_run(run_id, input)
 
     # ---------------------------------------------------------------

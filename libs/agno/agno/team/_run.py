@@ -71,7 +71,6 @@ from agno.run.cancel import (
     aregister_run,
     cleanup_member_runs,
     cleanup_run,
-    _execution_id_of,
     get_member_run_ids,
     raise_if_cancelled,
     register_member_run,
@@ -84,7 +83,16 @@ from agno.run.cancellation_management.base import RunOwner
 from agno.run.concurrency import SSE_KEEPALIVE_INTERVAL_SECONDS, background_run_slot
 from agno.run.messages import RunMessages
 from agno.run.status_persist import apersist_run_transition
-from agno.run.steer import aack_steers, ack_steers, astored_steers, atake_steers, stored_steers, take_steers
+from agno.run.steer import (
+    AsyncToolBatchCallback,
+    ToolBatchCallback,
+    aack_steers,
+    ack_steers,
+    astored_steers,
+    atake_steers,
+    stored_steers,
+    take_steers,
+)
 from agno.run.steer import asteer_run as asteer_run_global
 from agno.run.steer import steer_run as steer_run_global
 from agno.run.steering_management.base import RunSteer
@@ -128,11 +136,11 @@ from agno.utils.events import (
     create_team_run_content_completed_event,
     create_team_run_error_event,
     create_team_run_started_event,
-    create_team_run_steered_event,
     create_team_session_summary_completed_event,
     create_team_session_summary_started_event,
     error_type_of,
     handle_event,
+    run_steered_events,
 )
 from agno.utils.hooks import (
     continue_post_hooks,
@@ -166,7 +174,7 @@ if TYPE_CHECKING:
 
 def _owner_of(team: "Team", run_response: TeamRunOutput) -> RunOwner:
     """Who a run belongs to, kept while it executes."""
-    return RunOwner("team", team.id, run_response.session_id, run_response.user_id, _execution_id_of(run_response))
+    return RunOwner("team", team.id, run_response.session_id, run_response.user_id)
 
 
 def cancel_run(run_id: str) -> bool:
@@ -591,7 +599,7 @@ def _run_tasks(
                 except Exception:
                     pass
         _disconnect_connectable_tools(team)
-        cleanup_run(run_response.run_id)  # type: ignore
+        cleanup_run(run_response.run_id, run_response)  # type: ignore
 
     return run_response
 
@@ -1111,7 +1119,7 @@ def _run_tasks_stream(
                     pass
 
         _disconnect_connectable_tools(team)
-        cleanup_run(run_response.run_id)  # type: ignore
+        cleanup_run(run_response.run_id, run_response)  # type: ignore
 
 
 def _run(
@@ -1473,7 +1481,7 @@ def _run(
         # Always disconnect connectable tools
         _disconnect_connectable_tools(team)
         # Always clean up the run tracking
-        cleanup_run(run_response.run_id)  # type: ignore
+        cleanup_run(run_response.run_id, run_response)  # type: ignore
     return run_response  # Defensive fallback for type-checker; all paths return inside the loop
 
 
@@ -1944,7 +1952,7 @@ def _run_stream(
         # Always disconnect connectable tools
         _disconnect_connectable_tools(team)
         # Always clean up the run tracking
-        cleanup_run(run_response.run_id)  # type: ignore
+        cleanup_run(run_response.run_id, run_response)  # type: ignore
 
 
 def run_dispatch(
@@ -2017,9 +2025,6 @@ def run_dispatch(
             team._hooks_normalised = True
 
         session_id, user_id = _initialize_session(team, session_id=session_id, user_id=user_id)
-
-        # Register run for cancellation tracking (after validation succeeds)
-        register_run(run_id, RunOwner("team", team.id, session_id, user_id))  # type: ignore
 
         image_artifacts, video_artifacts, audio_artifacts, file_artifacts = validate_media_object_id(
             images=images, videos=videos, audios=audio, files=files
@@ -2119,6 +2124,9 @@ def run_dispatch(
             input=run_input,
         )
 
+        # Register run for cancellation tracking (after validation succeeds)
+        register_run(run_id, _owner_of(team, run_response), run_response)  # type: ignore
+
         run_response.model = team.model.id if team.model is not None else None
         run_response.model_provider = team.model.provider if team.model is not None else None
 
@@ -2207,7 +2215,7 @@ async def _arun_tasks(
 
     try:
         # Register run for cancellation tracking
-        await aregister_run(run_context.run_id, _owner_of(team, run_response))
+        await aregister_run(run_context.run_id, _owner_of(team, run_response), run_response)
 
         # Setup session
         team_session = await _asetup_session(
@@ -2532,7 +2540,7 @@ async def _arun_tasks(
                     await task
                 except asyncio.CancelledError:
                     pass
-        await acleanup_run(run_response.run_id)  # type: ignore
+        await acleanup_run(run_response.run_id, run_response)  # type: ignore
 
     return run_response
 
@@ -2589,7 +2597,7 @@ async def _arun_tasks_stream(
 
     try:
         # Register run for cancellation tracking
-        await aregister_run(run_context.run_id, _owner_of(team, run_response))
+        await aregister_run(run_context.run_id, _owner_of(team, run_response), run_response)
 
         # Setup session
         team_session = await _asetup_session(
@@ -3099,7 +3107,7 @@ async def _arun_tasks_stream(
             except asyncio.CancelledError:
                 pass
 
-        await acleanup_run(run_response.run_id)  # type: ignore
+        await acleanup_run(run_response.run_id, run_response)  # type: ignore
 
 
 async def _arun(
@@ -3175,7 +3183,7 @@ async def _arun(
 
     try:
         # Register run for cancellation tracking
-        await aregister_run(run_context.run_id, _owner_of(team, run_response))
+        await aregister_run(run_context.run_id, _owner_of(team, run_response), run_response)
 
         # Setup session: read/create, load state, resolve dependencies
         team_session = await _asetup_session(
@@ -3508,7 +3516,7 @@ async def _arun(
                 pass
 
         # Always clean up the run tracking
-        await acleanup_run(run_response.run_id)  # type: ignore
+        await acleanup_run(run_response.run_id, run_response)  # type: ignore
 
     return run_response
 
@@ -3538,7 +3546,7 @@ async def _arun_background(
     from agno.team._storage import _aread_or_create_session, _update_metadata
 
     # 1. Register the run for cancellation tracking (before spawning the task)
-    await aregister_run(run_context.run_id, _owner_of(team, run_response))
+    await aregister_run(run_context.run_id, _owner_of(team, run_response), run_response)
 
     # 2. Set status to PENDING
     run_response.status = RunStatus.pending
@@ -3631,7 +3639,7 @@ async def _arun_background_stream(
 
     from agno.run.background import _BackgroundStream, _execute_background, _spawn_background
 
-    await aregister_run(run_id, _owner_of(team, run_response))
+    await aregister_run(run_id, _owner_of(team, run_response), run_response)
     transport = _BackgroundStream(run_response)
     await transport.register()
 
@@ -3754,7 +3762,7 @@ async def _arun_stream(
 
     try:
         # Register run for cancellation tracking
-        await aregister_run(run_context.run_id, _owner_of(team, run_response))
+        await aregister_run(run_context.run_id, _owner_of(team, run_response), run_response)
 
         # Setup session: read/create, load state, resolve dependencies
         team_session = await _asetup_session(
@@ -4200,7 +4208,7 @@ async def _arun_stream(
                 pass
 
         # Always clean up the run tracking
-        await acleanup_run(run_response.run_id)  # type: ignore
+        await acleanup_run(run_response.run_id, run_response)  # type: ignore
 
 
 def arun_dispatch(  # type: ignore
@@ -4920,7 +4928,7 @@ def _persist_cancelled_team_run_in_background(
             # The _arun finally also cleans up, but on a disconnect that await can be
             # re-cancelled; clean up here too so the run is never left tracked.
             if run_response.run_id:
-                await acleanup_run(run_response.run_id)
+                await acleanup_run(run_response.run_id, run_response)
         except Exception as store_err:
             log_warning(f"Failed to persist cancelled run: {store_err}")
 
@@ -5207,56 +5215,27 @@ def build_team_after_tool_results_callback(
     run_messages: "RunMessages",  # noqa: F821
     run_context: Optional[RunContext] = None,
     steered: Optional[List[RunSteer]] = None,
-    messages: Optional[List[Message]] = None,
-) -> Any:
+) -> ToolBatchCallback:
     """Build the sync ``after_tool_results`` callback the team's model calls after each tool batch.
 
-    The callback takes in the steers sent to the team run (see :mod:`agno.run.steer`):
-    each becomes a user message the leader's next model call sees. ``steered`` collects
-    them, for the caller to report.
-
-    With ``team.checkpoint='tool-batch'`` it then syncs run_response with the in-flight
-    model_response and writes a checkpoint to the session, steers included. A steer is
-    acknowledged only once the stored run is read back and holds it.
-
-    ``messages`` is the list the executing model reads, when that is not ``run_messages.messages``:
-    a fallback model runs on a copy, and gets the callback of that copy from ``for_messages``.
-    A copy is kept only when its attempt succeeds, so the steers taken into it are acknowledged
-    by ``messages_kept`` and a failed attempt leaves them for the next one.
+    It takes in the steers sent to the team run, there and once more before the leader's model
+    stops (see :class:`agno.run.steer.BaseToolBatchCallback`). ``steered`` collects them, for the
+    caller to report. With ``team.checkpoint='tool-batch'`` it then syncs ``run_response`` with the
+    in-flight model response and writes a checkpoint to the session, steers included.
     """
-    checkpointing = team.checkpoint == "tool-batch"
-    live = run_messages.messages if messages is None else messages
-    # A fallback attempt's messages are kept only when the attempt succeeds: its steers are acknowledged then.
-    held: List[str] = []
 
-    def _callback(model_response):
-        taken = take_steers(run_response, live, delivered=steered)
-        if checkpointing:
-            _sync_team_run_response_with_model_response(run_response, run_messages, model_response, live)
-            checkpoint_team_run(team, run_response, session, run_context)
-            if team.db is not None:
-                # A failed or fenced-out checkpoint write is not raised: keep the steers the store does not hold.
-                taken = stored_steers(team.db, run_response.run_id, session.session_id, taken)
-        if messages is None:
-            ack_steers(run_response.run_id, taken)
-        else:
-            held.extend(taken)
+    def _checkpoint(model_response: Any, live: List[Message]) -> None:
+        _sync_team_run_response_with_model_response(run_response, run_messages, model_response, live)
+        checkpoint_team_run(team, run_response, session, run_context)
 
-    def _kept() -> None:
-        ack_steers(run_response.run_id, held)
-
-    if messages is None:
-        # A fallback model runs its loop on its own copy of the messages, and asks for the callback of that copy.
-        setattr(
-            _callback,
-            "for_messages",
-            lambda copy: build_team_after_tool_results_callback(
-                team, run_response, session, run_messages, run_context, steered, copy
-            ),
-        )
-    else:
-        setattr(_callback, "messages_kept", _kept)
-    return _callback
+    return ToolBatchCallback(
+        run_response,
+        run_messages.messages,
+        steered=steered,
+        checkpoint=_checkpoint if team.checkpoint == "tool-batch" else None,
+        db=team.db,
+        session_id=session.session_id,
+    )
 
 
 def abuild_team_after_tool_results_callback(
@@ -5266,42 +5245,21 @@ def abuild_team_after_tool_results_callback(
     run_messages: "RunMessages",  # noqa: F821
     run_context: Optional[RunContext] = None,
     steered: Optional[List[RunSteer]] = None,
-    messages: Optional[List[Message]] = None,
-) -> Any:
+) -> AsyncToolBatchCallback:
     """Async variant of :func:`build_team_after_tool_results_callback`."""
-    checkpointing = team.checkpoint == "tool-batch"
-    live = run_messages.messages if messages is None else messages
-    # A fallback attempt's messages are kept only when the attempt succeeds: its steers are acknowledged then.
-    held: List[str] = []
 
-    async def _callback(model_response):
-        taken = await atake_steers(run_response, live, delivered=steered)
-        if checkpointing:
-            _sync_team_run_response_with_model_response(run_response, run_messages, model_response, live)
-            await acheckpoint_team_run(team, run_response, session, run_context)
-            if team.db is not None:
-                # A failed or fenced-out checkpoint write is not raised: keep the steers the store does not hold.
-                taken = await astored_steers(team.db, run_response.run_id, session.session_id, taken)
-        if messages is None:
-            await aack_steers(run_response.run_id, taken)
-        else:
-            held.extend(taken)
+    async def _checkpoint(model_response: Any, live: List[Message]) -> None:
+        _sync_team_run_response_with_model_response(run_response, run_messages, model_response, live)
+        await acheckpoint_team_run(team, run_response, session, run_context)
 
-    async def _kept() -> None:
-        await aack_steers(run_response.run_id, held)
-
-    if messages is None:
-        # A fallback model runs its loop on its own copy of the messages, and asks for the callback of that copy.
-        setattr(
-            _callback,
-            "for_messages",
-            lambda copy: abuild_team_after_tool_results_callback(
-                team, run_response, session, run_messages, run_context, steered, copy
-            ),
-        )
-    else:
-        setattr(_callback, "messages_kept", _kept)
-    return _callback
+    return AsyncToolBatchCallback(
+        run_response,
+        run_messages.messages,
+        steered=steered,
+        checkpoint=_checkpoint if team.checkpoint == "tool-batch" else None,
+        db=team.db,
+        session_id=session.session_id,
+    )
 
 
 def scrub_run_output_for_storage(team: "Team", run_response: TeamRunOutput) -> bool:
@@ -8513,7 +8471,7 @@ def _continue_run(
     from agno.team._telemetry import log_team_telemetry
     from agno.utils.events import create_team_run_continued_event
 
-    register_run(run_response.run_id, _owner_of(team, run_response))  # type: ignore
+    register_run(run_response.run_id, _owner_of(team, run_response), run_response)  # type: ignore
 
     # Resume the run metrics timer: the run's duration runs from its start to its end, the wait included
     run_response.metrics = run_response.metrics or RunMetrics()
@@ -8698,7 +8656,7 @@ def _continue_run(
                 return run_response
     finally:
         _disconnect_connectable_tools(team)
-        cleanup_run(run_response.run_id)  # type: ignore
+        cleanup_run(run_response.run_id, run_response)  # type: ignore
     return run_response
 
 
@@ -8733,7 +8691,7 @@ def _continue_run_stream(
     from agno.team._telemetry import log_team_telemetry
     from agno.utils.events import create_team_run_continued_event
 
-    register_run(run_response.run_id, _owner_of(team, run_response))  # type: ignore
+    register_run(run_response.run_id, _owner_of(team, run_response), run_response)  # type: ignore
 
     # Resume the run metrics timer: the run's duration runs from its start to its end, the wait included
     run_response.metrics = run_response.metrics or RunMetrics()
@@ -8784,14 +8742,13 @@ def _continue_run_stream(
                     team, run_response, session, run_messages, messages_before, run_context, steered
                 )
                 # A steer taken in at the continue, reported before the model call it steers
-                for steer in steered:
-                    if stream_events:
-                        yield handle_event(  # type: ignore
-                            create_team_run_steered_event(run_response, steer),
-                            run_response,
-                            events_to_skip=team.events_to_skip,
-                            store_events=team.store_events,
-                        )
+                yield from run_steered_events(
+                    run_response,
+                    steered,
+                    stream_events=stream_events,
+                    events_to_skip=team.events_to_skip,  # type: ignore
+                    store_events=team.store_events,
+                )  # type: ignore
                 # Reported once, whichever attempt comes next.
                 steered = None
 
@@ -9029,7 +8986,7 @@ def _continue_run_stream(
                     yield run_response
     finally:
         _disconnect_connectable_tools(team)
-        cleanup_run(run_response.run_id)  # type: ignore
+        cleanup_run(run_response.run_id, run_response)  # type: ignore
 
 
 def _as_run_status(value: Union[RunStatus, str, None]) -> Union[RunStatus, str, None]:
@@ -9900,7 +9857,7 @@ async def _acontinue_run(
                     # loop run with whatever messages survived. Same as sync.
                     _did_snapshot_dispatch = True
 
-                await aregister_run(run_response.run_id, _owner_of(team, run_response))  # type: ignore
+                await aregister_run(run_response.run_id, _owner_of(team, run_response), run_response)  # type: ignore
 
                 # Emit RunContinued event (matching streaming variant behaviour)
                 from agno.utils.events import create_team_run_continued_event
@@ -10235,7 +10192,7 @@ async def _acontinue_run(
         _disconnect_connectable_tools(team)
         await _disconnect_mcp_tools(team)  # type: ignore
         if run_response and run_response.run_id:
-            await acleanup_run(run_response.run_id)
+            await acleanup_run(run_response.run_id, run_response)
     return run_response  # type: ignore
 
 
@@ -10425,7 +10382,7 @@ async def _acontinue_run_stream(
                     # loop run with whatever messages survived. Same as sync.
                     _did_snapshot_dispatch = True
 
-                await aregister_run(run_response.run_id, _owner_of(team, run_response))  # type: ignore
+                await aregister_run(run_response.run_id, _owner_of(team, run_response), run_response)  # type: ignore
 
                 if rerun_pre_hooks and team.pre_hooks is not None and run_response.input is not None:
                     pre_hook_iterator = _aexecute_pre_hooks(
@@ -10607,14 +10564,14 @@ async def _acontinue_run_stream(
                         team, run_response, team_session, run_messages, messages_before, run_context, steered
                     )
                     # A steer taken in at the continue, reported before the model call it steers
-                    for steer in steered:
-                        if stream_events:
-                            yield handle_event(  # type: ignore
-                                create_team_run_steered_event(run_response, steer),
-                                run_response,
-                                events_to_skip=team.events_to_skip,
-                                store_events=team.store_events,
-                            )
+                    for steered_event in run_steered_events(
+                        run_response,
+                        steered,
+                        stream_events=stream_events,
+                        events_to_skip=team.events_to_skip,  # type: ignore
+                        store_events=team.store_events,
+                    ):
+                        yield steered_event  # type: ignore
 
                     # Stream model response
                     if team.output_model is None:
@@ -11013,4 +10970,4 @@ async def _acontinue_run_stream(
         _disconnect_connectable_tools(team)
         await _disconnect_mcp_tools(team)  # type: ignore
         if run_response and run_response.run_id:
-            await acleanup_run(run_response.run_id)
+            await acleanup_run(run_response.run_id, run_response)

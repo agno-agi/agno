@@ -9,8 +9,8 @@ from uuid import uuid4
 class RunSteer:
     """A message sent to a run while it executes.
 
-    The run takes it in at its next tool-batch boundary, as a user message whose
-    ``id`` is the steer's ``id``.
+    The run takes it in after its current tool batch, or once the model has answered
+    when no tool is running, as a user message whose ``id`` is the steer's ``id``.
     """
 
     content: str
@@ -22,8 +22,10 @@ class BaseRunSteeringManager(ABC):
     """Holds the steers sent to runs until each run takes them in.
 
     A steer is read first and acknowledged later, once the run has stored it, so a
-    run that stops in between, or whose write failed, finds it again when it is resumed. Use
-    set_steering_manager() to replace the global instance with your own.
+    run that stops in between, or whose write failed, finds it again when it is resumed.
+    Steers are returned in the order they were added. A run that ends for good drops the
+    steers it never took in. Use set_steering_manager() to replace the global instance
+    with your own.
     """
 
     # Whether a steer held here can be read by a run executing in another process.
@@ -57,4 +59,14 @@ class BaseRunSteeringManager(ABC):
     @abstractmethod
     async def aack_steers(self, run_id: str, steer_ids: Iterable[str]) -> None:
         """Drop the steers a run has stored (async version)."""
+        pass
+
+    @abstractmethod
+    def drop_steers(self, run_id: str) -> int:
+        """Drop every steer held for a run, which ended without taking them in. Returns how many."""
+        pass
+
+    @abstractmethod
+    async def adrop_steers(self, run_id: str) -> int:
+        """Drop every steer held for a run (async version). Returns how many."""
         pass

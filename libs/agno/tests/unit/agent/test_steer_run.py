@@ -1,7 +1,8 @@
-"""A message sent to a run while it executes is taken in after the current tool batch.
+"""A message sent to a run while it executes is taken in after the current tool batch, or after the answer.
 
 Each test runs a real Agent or Team on a scripted model. The first tool steers its own run,
-so the steer arrives while a tool batch is running, in every execution mode.
+so the steer arrives while a tool batch is running, in every execution mode. A model that
+steers its own run while it answers stands for a steer that arrives during the last model call.
 """
 
 import json
@@ -115,6 +116,31 @@ class _FailsAfterItsBatch(_ScriptedModel):
         return super()._next(args, kwargs)
 
 
+REPORT = "the report"
+SUMMARY = "the summary"
+
+
+class _SteeredWhileAnswering(_FallbackModel):
+    """A model whose run is steered while it writes its answer. It answers again once it has read the steer."""
+
+    def __init__(self, plan: Optional[List[List[tuple]]] = None, answers: tuple = (REPORT, SUMMARY)):
+        super().__init__(plan or [])
+        self.steers: List[RunSteer] = []
+        self.answers = answers
+
+    def _next(self, args: tuple, kwargs: Dict[str, Any]) -> ModelResponse:
+        response = super()._next(args, kwargs)
+        if response.tool_calls:
+            return response
+        messages = kwargs.get("messages") or (args[0] if args else [])
+        if any(m.role == "user" and m.content == STEER for m in messages):
+            response.content = self.answers[1]
+        else:
+            self.steers.append(Agent.steer_run(RUN_ID, STEER))
+            response.content = self.answers[0]
+        return response
+
+
 class _Scene:
     """One component whose first tool steers the run and whose second tool looks at what is stored."""
 
@@ -125,11 +151,13 @@ class _Scene:
         plan: Any = None,
         on_fallback: bool = False,
         failing_fallback: bool = False,
+        model: Optional[_SteeredWhileAnswering] = None,
+        **settings: Any,
     ):
-        self.steers: List[RunSteer] = []
+        self.steers: List[RunSteer] = [] if model is None else model.steers
         self.stored_at_second: Any = None
         self.pending_at_second: List[RunSteer] = []
-        self.model = (_FallbackModel if on_fallback else _ScriptedModel)(PLAN if plan is None else plan)
+        self.model = model or (_FallbackModel if on_fallback else _ScriptedModel)(PLAN if plan is None else plan)
 
         @tool
         def first() -> str:
@@ -158,6 +186,7 @@ class _Scene:
             db=InMemoryDb(),
             checkpoint=checkpoint,
             telemetry=False,
+            **settings,
         )
         if on_fallback:
             # The primary model is down, so the scripted model runs the whole loop as its fallback.
@@ -552,7 +581,7 @@ async def test_a_run_holds_its_run_id_only_while_it_executes(component_type: str
     # However often one execution registers, its one cleanup gives the run id back.
     from agno.run import cancel
 
-    monkeypatch.setattr(cancel, "_duplicate_executions", {})
+    monkeypatch.setattr(cancel, "_local_runs", cancel._LocalRuns())
     scene = _Scene(component_type, plan=[[("first", {})]])
     held: List[Any] = []
     scene.component.tools[0].entrypoint = lambda: held.append(cancel.get_run_owner(RUN_ID)) or "first done"
@@ -567,7 +596,7 @@ async def test_a_run_holds_its_run_id_only_while_it_executes(component_type: str
 
     assert await _ended()
     assert [owner.component_id for owner in held] == [scene.component.id]
-    assert cancel._duplicate_executions == {}
+    assert cancel.is_run_registered_here(RUN_ID) is False
 
 
 @pytest.mark.parametrize("component_type", ["agent", "team"])
@@ -576,7 +605,7 @@ async def test_a_run_holds_its_run_id_only_while_it_executes(component_type: str
 async def test_a_continued_run_holds_its_run_id_only_while_it_executes(component_type: str, mode: str, monkeypatch):
     from agno.run import cancel
 
-    monkeypatch.setattr(cancel, "_duplicate_executions", {})
+    monkeypatch.setattr(cancel, "_local_runs", cancel._LocalRuns())
     scene = _Scene(component_type, plan=[[("send_email", {})]])
     paused = await scene.component.arun("go", run_id=RUN_ID, session_id=SESSION_ID)
     assert paused.status == RunStatus.paused and await _ended()
@@ -588,7 +617,7 @@ async def test_a_continued_run_holds_its_run_id_only_while_it_executes(component
 
     assert scene.stored().status == RunStatus.completed
     assert await _ended()
-    assert cancel._duplicate_executions == {}
+    assert cancel.is_run_registered_here(RUN_ID) is False
 
 
 @pytest.mark.parametrize("component_type", ["agent", "team"])
@@ -624,16 +653,150 @@ async def test_a_continue_leaves_the_steer_pending_while_a_tool_still_waits(comp
     assert [s.id for s in manager.get_pending_steers(RUN_ID)] == [steer.id]
 
 
+# -- A steer sent while the model answers --------------------------------------
+
+
+def _assert_steered_after_the_answer(scene: _Scene) -> None:
+    # The model answered, the run took the steer in where it was about to stop, and the model answered again.
+    assert len(scene.model.calls) == 2
+    assert scene.model.calls[1][-1] == ("user", STEER)
+    stored = scene.stored()
+    assert stored.status == RunStatus.completed
+    # The answer the steer came after stays in the messages. The run's content is the next one.
+    assert stored.content == SUMMARY
+    spoken = [(m.role, m.content) for m in stored.messages if m.role in ("user", "assistant")]
+    assert spoken[-3:] == [("assistant", REPORT), ("user", STEER), ("assistant", SUMMARY)]
+    assert [m.id for m in stored.messages].count(scene.steer.id) == 1
+    assert steer_module.get_steering_manager().get_pending_steers(RUN_ID) == []
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.parametrize("checkpoint", [None, "tool-batch"])
+@pytest.mark.parametrize("mode", ["run", "arun", "stream", "astream"])
 @pytest.mark.asyncio
-async def test_a_run_with_no_tool_batch_never_takes_a_steer_in(manager):
+async def test_a_steer_sent_while_the_model_answers_is_taken_in(
+    component_type: str, checkpoint: Optional[str], mode: str
+):
+    scene = _Scene(component_type, checkpoint, model=_SteeredWhileAnswering())
+
+    await _run_in(scene, mode)
+
+    _assert_steered_after_the_answer(scene)
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.parametrize("mode", ["run", "arun", "stream", "astream"])
+@pytest.mark.asyncio
+async def test_a_steer_sent_while_the_model_answers_after_its_tools_is_taken_in(component_type: str, mode: str):
+    scene = _Scene(component_type, model=_SteeredWhileAnswering([[("second", {})]]))
+
+    await _run_in(scene, mode)
+
+    assert len(scene.model.calls) == 3
+    assert scene.model.calls[2][-2:] == [("tool", "second done"), ("user", STEER)]
+    assert scene.stored().content == SUMMARY
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.parametrize("checkpoint", [None, "tool-batch"])
+@pytest.mark.parametrize("mode", ["run", "arun", "stream", "astream"])
+@pytest.mark.asyncio
+async def test_a_fallback_model_takes_in_a_steer_sent_while_it_answered(
+    component_type: str, checkpoint: Optional[str], mode: str
+):
+    scene = _Scene(component_type, checkpoint, on_fallback=True, model=_SteeredWhileAnswering())
+
+    await _run_in(scene, mode)
+
+    _assert_steered_after_the_answer(scene)
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.asyncio
+async def test_stream_reports_a_steer_sent_while_the_model_answered(component_type: str, is_async: bool):
+    scene = _Scene(component_type, model=_SteeredWhileAnswering())
+    kwargs: Dict[str, Any] = dict(run_id=RUN_ID, session_id=SESSION_ID, stream=True, stream_events=True)
+
+    if is_async:
+        events = [event async for event in scene.component.arun("go", **kwargs)]
+    else:
+        events = list(scene.component.run("go", **kwargs))
+
+    _assert_steered_after_the_answer(scene)
+    prefix = "Team" if component_type == "team" else ""
+    names = [e.event for e in events]
+    steered = [e for e in events if e.event == f"{prefix}RunSteered"]
+    assert [(e.steer_id, e.content, e.run_id) for e in steered] == [(scene.steer.id, STEER, RUN_ID)]
+    # Both answers are streamed, the steer is reported between them, and the run completes with the second.
+    position = names.index(f"{prefix}RunSteered")
+    said = [(names.index(e.event, i), e.content) for i, e in enumerate(events) if e.event == f"{prefix}RunContent"]
+    assert [content for _, content in said] == [REPORT, SUMMARY]
+    assert said[0][0] < position < said[1][0]
+    assert names[position + 1] == f"{prefix}ModelRequestStarted"
+    completed = next(e for e in events if e.event == f"{prefix}RunCompleted")
+    assert completed.content == SUMMARY
+
+
+@pytest.mark.parametrize("mode", ["run", "arun", "stream", "astream"])
+@pytest.mark.asyncio
+async def test_a_structured_answer_is_the_one_given_after_the_steer(mode: str):
+    from pydantic import BaseModel
+
+    class Reply(BaseModel):
+        title: str
+
+    answers = (json.dumps({"title": REPORT}), json.dumps({"title": SUMMARY}))
+    scene = _Scene(model=_SteeredWhileAnswering(answers=answers), output_schema=Reply)
+
+    await _run_in(scene, mode)
+
+    # Two answers run together would not parse: the first is superseded. A stored run holds the parsed answer as a dict.
+    assert scene.stored().content == {"title": SUMMARY}
+
+
+@pytest.mark.asyncio
+async def test_a_steer_sent_before_a_run_with_no_tools_is_answered_after_its_first_answer(manager):
     scene = _Scene(plan=[])
     steer = await Agent.asteer_run(RUN_ID, STEER)
 
     done = await scene.component.arun("go", run_id=RUN_ID, session_id=SESSION_ID)
 
     assert done.status == RunStatus.completed
-    assert steer.id not in [m.id for m in done.messages]
-    assert [s.id for s in manager.get_pending_steers(RUN_ID)] == [steer.id]
+    assert len(scene.model.calls) == 2 and scene.model.calls[1][-1] == ("user", STEER)
+    assert [m.id for m in done.messages].count(steer.id) == 1
+    assert manager.get_pending_steers(RUN_ID) == []
+
+
+# -- A steer nobody took in -----------------------------------------------------
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.parametrize("mode", ["run", "arun", "stream", "astream"])
+@pytest.mark.asyncio
+async def test_a_steer_that_arrives_after_the_last_check_is_dropped_when_the_run_completes(
+    component_type: str, mode: str, manager
+):
+    late: List[RunSteer] = []
+
+    def steer_too_late(run_output: Any) -> None:
+        # The model has stopped: nothing reads a steer from here on.
+        late.append(Agent.steer_run(RUN_ID, "too late"))
+
+    scene = _Scene(component_type, plan=[], post_hooks=[steer_too_late])
+
+    await _run_in(scene, mode)
+
+    assert len(late) == 1 and scene.stored().status == RunStatus.completed
+    assert late[0].id not in [m.id for m in scene.stored().messages]
+    assert manager.get_pending_steers(RUN_ID) == []
+
+    # A later run that reuses the run id, of another agent, session and user, is not steered by it.
+    other = _Scene(plan=[[("second", {})]])
+    other.component.id = "component-2"
+    await other.component.arun("go", run_id=RUN_ID, session_id="s2", user_id="another-user")
+
+    assert all(content != "too late" for call in other.model.calls for _, content in call)
 
 
 @pytest.mark.asyncio
