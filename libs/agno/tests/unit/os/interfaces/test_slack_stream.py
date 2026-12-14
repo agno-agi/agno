@@ -496,3 +496,12 @@ class TestTableFallback:
         client.chat_stopStream.return_value = {"message": {"blocks": [extra, table]}}
         await make_stream(client).stop("| A |\n|---|")
         client.chat_update.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_fallback_longer_than_chat_update_takes_is_not_set(self):
+        client = AsyncMock()
+        client.chat_startStream.return_value = {"ts": "111.2"}
+        table = {"type": "table", "rows": [[{"type": "raw_text", "text": "A" * 4_001}]]}
+        client.chat_stopStream.return_value = {"message": {"blocks": [table]}}
+        await make_stream(client).stop("| A |\n|---|")
+        client.chat_update.assert_not_awaited()

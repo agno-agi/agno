@@ -8,7 +8,7 @@ import math
 import time
 from functools import partial
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Set
+from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Set, Tuple, Union
 
 from fastapi import HTTPException
 
@@ -57,7 +57,7 @@ from agno.os.interfaces.slack.security import can_act
 from agno.os.interfaces.slack.state import StreamState
 from agno.os.interfaces.slack.stream import SlackStream, StreamStopped
 from agno.os.interfaces.slack.types import tool_args, tool_name, truncate
-from agno.os.interfaces.slack.views import VIEW_FORMAT, is_view_prefix, parse_view, post_view
+from agno.os.interfaces.slack.views import VIEW_FENCE, VIEW_FORMAT, SlackView, is_view_prefix, parse_view, post_view
 from agno.os.job_queue import (
     WORKER_LOST_REPLY,
     acontinue_via_queue,
@@ -317,6 +317,23 @@ async def _reply(
     )
 
 
+def _split_view(response: Any, content: str) -> Tuple[str, Union[SlackView, str, None], str]:
+    """The text before the reply's view, the view and the text after it, when the model's last answer is one."""
+    view, after = parse_view(content)
+    if view is not None:
+        return "", view, after
+    if VIEW_FENCE not in content:
+        return content, None, ""
+    # Text before a tool call is a message of its own; the answer after the tools can still be a whole view.
+    answer = next(
+        (m.get_content_string() for m in reversed(getattr(response, "messages", None) or []) if m.role == "assistant"),
+        "",
+    ).strip()
+    body = content.rstrip()
+    view, after = parse_view(answer) if answer and body.endswith(answer) else (None, "")
+    return (body[: -len(answer)], view, after) if view is not None else (content, None, "")
+
+
 async def _blocking_run(ctx: "SlackContext", event_context: "EventContext", error: SessionBusyError) -> Any:
     """The stored run that keeps the session busy, or None when it cannot be read."""
     if not error.run_id or not hasattr(ctx.entity, "aget_run_output"):
@@ -379,6 +396,7 @@ async def _render(
     stream: SlackStream,
     *,
     set_thread_title: bool,
+    on_start: Optional[Callable[[], Awaitable[None]]] = None,
 ) -> None:
     """Render a run's events into the stream until its terminal event, then drain the rest unrendered."""
     first = True
@@ -386,6 +404,9 @@ async def _render(
     async for chunk in events:
         if first:
             first = False
+            # The run started, not refused as busy
+            if on_start is not None:
+                await on_start()
             state.lossy_events = event_context.queued
             chunk_run_id = getattr(chunk, "run_id", None)
             if isinstance(ctx.entity, _REMOTE_TYPES) and isinstance(chunk_run_id, str):
@@ -449,6 +470,9 @@ async def _render(
                 if state.sent_text or not (ctx.generated_views and ctx.markdown and is_view_prefix(state.text_buffer)):
                     state.sent_text = True
                     await stream.append(markdown_text=state.flush())
+            # Text before a tool call is already shown; the text after it can still be a whole view.
+            if kind == RunEvent.tool_call_started.value:
+                state.sent_text = False
         except StreamStopped:
             # The user stopped the reply in Slack, possibly on another worker: stop the run, post nothing
             event_context.stopped = True
@@ -543,10 +567,10 @@ async def _finish(
     if draft:
         state.append_content(draft)
     remaining = state.flush()
-    view = (
+    view, after = (
         parse_view(remaining)
         if ctx.generated_views and ctx.markdown and not state.sent_text and not state.terminal_status
-        else None
+        else (None, "")
     )
     await stream.stop(
         markdown_text=None if view else remaining or None,
@@ -560,7 +584,10 @@ async def _finish(
             if not stream.ended:
                 await clear_status(client, event_context.channel, event_context.thread_ts)
             return False
-        await post_view(client, event_context, view, mark)
+        # The reply's last message carries the mark, as when text follows the view
+        await post_view(client, event_context, view, None if after else mark)
+        if after:
+            await _reply(client, ctx, event_context, after, mark)
     ctx.runs.record_reply(mark)
     if (stream.delivered or view) and not state.terminal_status:
         await _record_checked_results(event_context, ctx, state.checked_results)
@@ -625,7 +652,13 @@ async def reply_error(error: BaseException, event_context: "EventContext", clien
         log_error(f"Failed to post Slack error reply: {str(e)}")
 
 
-async def run_event(event_context: "EventContext", client: Any, ctx: "SlackContext") -> None:
+async def run_event(
+    event_context: "EventContext",
+    client: Any,
+    ctx: "SlackContext",
+    *,
+    on_start: Optional[Callable[[], Awaitable[None]]] = None,
+) -> None:
     """Run the entity for one Slack message and render the reply."""
     parked = False
     try:
@@ -639,9 +672,9 @@ async def run_event(event_context: "EventContext", client: Any, ctx: "SlackConte
         with scope:
             # A message with no user (a bot's own post) in a channel has no human recipient, which a stream needs
             if ctx.streaming and (event_context.event.get("user") or event_context.event.get("channel_type") == "im"):
-                parked = await _run_streaming(event_context, client, ctx)
+                parked = await _run_streaming(event_context, client, ctx, on_start=on_start)
             else:
-                parked = await _run_non_streaming(event_context, client, ctx)
+                parked = await _run_non_streaming(event_context, client, ctx, on_start=on_start)
     finally:
         if not parked:
             ctx.runs.unregister(event_context.run_id)
@@ -671,7 +704,12 @@ async def _prepare(event_context: "EventContext", ctx: "SlackContext", client: A
 
 
 async def _run_streaming(
-    event_context: "EventContext", client: Any, ctx: "SlackContext", retried: bool = False
+    event_context: "EventContext",
+    client: Any,
+    ctx: "SlackContext",
+    retried: bool = False,
+    *,
+    on_start: Optional[Callable[[], Awaitable[None]]] = None,
 ) -> bool:
     state = StreamState(entity_type=ctx.entity_type, entity_name=ctx.entity_name)
     stream: Optional[SlackStream] = None
@@ -689,12 +727,12 @@ async def _run_streaming(
         ctx.runs.set_stream(event_context.run_id, stream)
         ctx.runs.mark_started(event_context.run_id)
         events = _start_run(event_context, ctx, message_text, run_kwargs)
-        await _render(events, event_context, client, ctx, state, stream, set_thread_title=True)
+        await _render(events, event_context, client, ctx, state, stream, set_thread_title=True, on_start=on_start)
         return await _finish(event_context, client, ctx, state, stream)
     except SessionBusyError as e:
         # A native approval that expired unanswered is cancelled, and the message runs once more
         if not retried and await _cancel_expired_pause(ctx, event_context, e):
-            return await _run_streaming(event_context, client, ctx, retried=True)
+            return await _run_streaming(event_context, client, ctx, retried=True, on_start=on_start)
         await clear_status(client, event_context.channel, event_context.thread_ts)
         await _reply(client, ctx, event_context, await _busy_message(ctx, event_context, e))
         return False
@@ -710,7 +748,12 @@ async def _run_streaming(
 
 
 async def _run_non_streaming(
-    event_context: "EventContext", client: Any, ctx: "SlackContext", retried: bool = False
+    event_context: "EventContext",
+    client: Any,
+    ctx: "SlackContext",
+    retried: bool = False,
+    *,
+    on_start: Optional[Callable[[], Awaitable[None]]] = None,
 ) -> bool:
     status_cleared = event_context.thread_context is not None
     if not status_cleared:
@@ -732,6 +775,9 @@ async def _run_non_streaming(
             )
         else:
             response = await run
+        # The run started, not refused as busy
+        if on_start is not None:
+            await on_start()
         ctx.runs.mark_finished(event_context.run_id)
         if not response:
             return False
@@ -750,7 +796,7 @@ async def _run_non_streaming(
     except SessionBusyError as e:
         # A native approval that expired unanswered is cancelled, and the message runs once more
         if not retried and await _cancel_expired_pause(ctx, event_context, e):
-            return await _run_non_streaming(event_context, client, ctx, retried=True)
+            return await _run_non_streaming(event_context, client, ctx, retried=True, on_start=on_start)
         await _reply(client, ctx, event_context, await _busy_message(ctx, event_context, e))
         return False
     except Exception as e:
@@ -835,9 +881,17 @@ async def post_response(
     if getattr(response, "reasoning_content", None):
         rc = str(response.reasoning_content)
         await _reply(client, ctx, event_context, "*Reasoning:*\n> " + rc.replace("\n", "\n> "))
-    view = parse_view(content) if ctx.generated_views and ctx.markdown and status == RunStatus.completed else None
+    head, view, after = (
+        _split_view(response, content)
+        if ctx.generated_views and ctx.markdown and status == RunStatus.completed
+        else (content, None, "")
+    )
     if view:
-        await post_view(client, event_context, view, metadata)
+        if head.strip():
+            await _reply(client, ctx, event_context, head)
+        await post_view(client, event_context, view, None if after else metadata)
+        if after:
+            await _reply(client, ctx, event_context, after, metadata)
     else:
         await _reply(client, ctx, event_context, content, metadata)
     ctx.runs.record_reply(metadata)

@@ -1,6 +1,6 @@
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
@@ -22,6 +22,18 @@ def dashboard():
         question="Which project should we compare?",
         choices=["Juniper", "Alder"],
     )
+
+
+def choice_payload(owner, blocks, button=None):
+    payload = {
+        "user": {"id": owner},
+        "channel": {"id": "C1"},
+        "team": {"id": "T1"},
+        "message": {"user": "U_BOT", "ts": "2.1", "thread_ts": "1.1", "text": "Delivery", "blocks": blocks},
+    }
+    if button is not None:
+        payload["actions"] = [dict(button, action_ts="3.1")]
+    return payload
 
 
 @pytest.mark.asyncio
@@ -123,14 +135,8 @@ async def test_confirmed_choice_passes_visible_label_through_authorized_thread_o
     ctx = make_ctx()
     ctx.bot_user_id = "U_BOT"
     event = make_message_event_context(ctx, "dashboard")
-    button = dashboard().blocks(event.owner)[-1]["elements"][0]
-    payload = {
-        "user": {"id": event.owner},
-        "channel": {"id": "C1"},
-        "team": {"id": "T1"},
-        "message": {"user": "U_BOT", "ts": "2.1", "thread_ts": "1.1", "blocks": [dashboard().blocks(event.owner)[-1]]},
-        "actions": [dict(button, action_ts="3.1")],
-    }
+    block = dashboard().blocks(event.owner)[-1]
+    payload = choice_payload(event.owner, [block], block["elements"][0])
     client = make_client()
     with (
         patch.object(handlers.executor, "run_event", new_callable=AsyncMock) as run,
@@ -150,10 +156,10 @@ async def test_confirmed_choice_passes_visible_label_through_authorized_thread_o
 
 def test_view_round_trip_and_reject_untrusted_properties():
     view = dashboard()
-    assert parse_view(view.to_markdown()) == view
-    assert parse_view("Example\n" + view.to_markdown()) is None
-    rejected = parse_view(view.to_markdown().replace('"title":', '"action_id":"submit_pause","title":', 1))
-    assert rejected and not rejected.choices and not rejected.charts
+    assert parse_view(view.to_markdown()) == (view, "")
+    assert parse_view("Example\n" + view.to_markdown()) == (None, "")
+    rejected, _ = parse_view(view.to_markdown().replace('"title":', '"action_id":"submit_pause","title":', 1))
+    assert isinstance(rejected, str) and "Juniper" in rejected
     for bad in [
         {"choices": ["A", "B"]},
         {"table": [["One"], ["A", "B"]]},
@@ -248,14 +254,7 @@ async def test_choice_cannot_bypass_mapping_or_supply_hidden_input():
     ctx = make_ctx(users={"U2": "principal"})
     ctx.bot_user_id = "U_BOT"
     block = dashboard().blocks("U1")[-1]
-    button = block["elements"][0]
-    payload = {
-        "user": {"id": "U1"},
-        "channel": {"id": "C1"},
-        "team": {"id": "T1"},
-        "message": {"user": "U_BOT", "ts": "2.1", "thread_ts": "1.1", "blocks": [block]},
-        "actions": [dict(button, action_ts="3.1")],
-    }
+    payload = choice_payload("U1", [block], block["elements"][0])
     client = make_client()
     with patch.object(handlers.executor, "run_event", new_callable=AsyncMock) as run:
         await handlers.handle_view_choice(payload, client, ctx)
@@ -280,3 +279,192 @@ async def test_interrupted_view_keeps_error_but_drops_partial_json():
     assert "slack-view" not in stream_text(client)
     assert "Interrupted" in stream_text(client)
     client.chat_postMessage.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_view_after_text_and_a_tool_call_still_renders():
+    from .test_slack_executor import tool_started
+
+    source = dashboard().to_markdown()
+    entity = make_streaming_entity([content("Checking the projects."), tool_started()] + [content(c) for c in source])
+    ctx = make_ctx(agent=entity, buffer_size=1)
+    client = make_client()
+    await executor.run_event(make_message_event_context(ctx), client, ctx)
+    assert stream_text(client) == "Checking the projects."
+    assert client.chat_postMessage.await_args.kwargs["blocks"][0]["type"] == "header"
+    assert "slack-view" not in posted(client)[0]
+
+
+@pytest.mark.asyncio
+async def test_non_streaming_view_after_text_and_a_tool_call_still_renders():
+    from agno.models.message import Message
+
+    ctx = make_ctx()
+    client = make_client()
+    source = dashboard().to_markdown()
+    response = SimpleNamespace(
+        images=None,
+        files=None,
+        videos=None,
+        audio=None,
+        content="Checking the projects." + source,
+        messages=[
+            Message(role="assistant", content="Checking the projects."),
+            Message(role="tool", content="Juniper: 2"),
+            Message(role="assistant", content=source),
+        ],
+        reasoning_content=None,
+        status=executor.RunStatus.completed,
+    )
+    await executor.post_response(make_message_event_context(ctx), client, ctx, response)
+    first, view = client.chat_postMessage.await_args_list
+    assert first.kwargs["text"] == "Checking the projects."
+    assert view.kwargs["blocks"][0]["type"] == "header"
+    assert "slack-view" not in view.kwargs["text"]
+
+
+def test_view_accepts_common_model_output():
+    view, after = parse_view(
+        "```slack-view\n"
+        '{"title":"Budget share across every initiative this quarter, by team",'
+        '"metrics":{"Open":14},"table":[["Project","Open","Notes"],["Juniper",2,""]],'
+        '"charts":[{"type":"pie","title":"Share","labels":["Customer Onboarding Revamp","Data Platform Migration"],'
+        '"series":{"Budget":[60,40]}}]}\n```\nSource: CRM export.'
+    )
+    assert isinstance(view, SlackView) and after == "Source: CRM export."
+    assert view.metrics == {"Open": "14"} and view.table[1] == ["Juniper", "2", ""]
+    assert len(view.title) == 50 and all(len(label) <= 20 for label in view.charts[0].labels)
+    assert view.blocks("U1")[-1]["rows"][1][2]["text"] == " "
+
+
+@pytest.mark.asyncio
+async def test_view_slack_cannot_show_still_posts_its_data_as_text():
+    source = '```slack-view\n{"title":"Tickets","charts":[{"type":"pie","title":"Status","labels":["Open","Blocked"],"series":{"Tickets":[2,0]}}]}\n```'
+    ctx = make_ctx(agent=make_streaming_entity([content(source)]))
+    client = make_client()
+    await executor.run_event(make_message_event_context(ctx), client, ctx)
+    message = client.chat_postMessage.await_args.kwargs
+    assert "blocks" not in message
+    assert "Open: 2" in message["text"] and "Blocked: 0" in message["text"]
+
+
+@pytest.mark.asyncio
+async def test_answered_choice_closes_its_buttons_and_runs_once():
+    ctx = make_ctx()
+    ctx.bot_user_id = "U_BOT"
+    event = make_message_event_context(ctx, "dashboard")
+    blocks = dashboard().blocks(event.owner)
+    clicks = [choice_payload(event.owner, blocks, button) for button in blocks[-1]["elements"]]
+    client = make_client()
+
+    async def start(event, *args, on_start):
+        await on_start()
+
+    with (
+        patch.object(handlers.executor, "run_event", new_callable=AsyncMock, side_effect=start) as run,
+        patch.object(handlers, "_authorize_event", new_callable=AsyncMock, return_value=True),
+    ):
+        await asyncio.gather(*(handlers.handle_view_choice(click, client, ctx) for click in clicks))
+    run.assert_awaited_once()
+    # The turn is the view's own message, which a Task's result delivery reads back
+    assert run.await_args.args[0].message_ts == "2.1"
+    updated = client.chat_update.await_args.kwargs
+    assert updated["ts"] == "2.1"
+    assert "actions" not in [b["type"] for b in updated["blocks"]]
+    assert "Chosen: " in str(updated["blocks"][-1])
+    assert updated["blocks"][-1]["block_id"] == blocks[-1]["block_id"]
+
+
+@pytest.mark.asyncio
+async def test_text_after_the_view_is_posted_after_it():
+    source = dashboard().to_markdown() + "\nSource: CRM export."
+    ctx = make_ctx(agent=make_streaming_entity([content(source)]))
+    client = make_client()
+    await executor.run_event(make_message_event_context(ctx), client, ctx)
+    view, after = client.chat_postMessage.await_args_list
+    assert view.kwargs["blocks"][0]["type"] == "header"
+    assert "Source: CRM export." in after.kwargs["text"]
+    response = SimpleNamespace(
+        images=None,
+        files=None,
+        videos=None,
+        audio=None,
+        content=source,
+        reasoning_content=None,
+        status=executor.RunStatus.completed,
+    )
+    client = make_client()
+    await executor.post_response(make_message_event_context(ctx), client, ctx, response)
+    view, after = client.chat_postMessage.await_args_list
+    assert view.kwargs["blocks"][0]["type"] == "header"
+    assert "Source: CRM export." in after.kwargs["text"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refusal", ["refused", "busy"])
+async def test_refused_or_busy_choice_keeps_its_buttons(refusal):
+    from agno.exceptions import SessionBusyError
+
+    async def busy(*args, **kwargs):
+        raise SessionBusyError("busy")
+        yield
+
+    entity = make_streaming_entity()
+    entity.arun = Mock(side_effect=busy)
+    ctx = make_ctx(agent=entity)
+    ctx.bot_user_id = "U_BOT"
+    event = make_message_event_context(ctx, "dashboard")
+    blocks = dashboard().blocks(event.owner)
+    payload = choice_payload(event.owner, blocks, blocks[-1]["elements"][0])
+    client = make_client()
+    with patch.object(handlers, "_authorize_event", new_callable=AsyncMock, return_value=refusal == "busy"):
+        await handlers.handle_view_choice(payload, client, ctx)
+    client.chat_update.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_refused_choice_can_be_answered_again():
+    ctx = make_ctx()
+    ctx.bot_user_id = "U_BOT"
+    event = make_message_event_context(ctx, "dashboard")
+    blocks = dashboard().blocks(event.owner)
+    payload = choice_payload(event.owner, blocks, blocks[-1]["elements"][0])
+    client = make_client()
+
+    async def start(event, *args, on_start):
+        await on_start()
+
+    with (
+        patch.object(handlers.executor, "run_event", new_callable=AsyncMock, side_effect=start) as run,
+        patch.object(handlers, "_authorize_event", new_callable=AsyncMock, side_effect=[False, True, True]),
+    ):
+        await handlers.handle_view_choice(payload, client, ctx)
+        run.assert_not_awaited()
+        await asyncio.gather(*(handlers.handle_view_choice(payload, client, ctx) for _ in range(2)))
+    run.assert_awaited_once()
+    client.chat_update.assert_awaited_once()
+
+
+def test_table_past_slacks_limit_posts_its_data_as_text():
+    view, _ = parse_view(SlackView(title="Rows").to_markdown().replace("}", ',"table":[["' + "x" * 1500 + '"]]}', 1))
+    assert isinstance(view, SlackView)
+    rows = ",".join(f'["{"x" * 1500}"]' for _ in range(7))
+    view, _ = parse_view(SlackView(title="Rows").to_markdown().replace("}", f',"table":[{rows}]}}', 1))
+    assert isinstance(view, str) and "x" * 1500 in view
+
+
+def test_series_names_alike_once_shortened_post_their_data_as_text():
+    chart = '{"type":"bar","title":"Open","labels":["A"],"series":{"Open items this week A":[1],"Open items this week B":[2]}}'
+    view, _ = parse_view(f'```slack-view\n{{"title":"Items","charts":[{chart}]}}\n```')
+    assert isinstance(view, str) and "A: 1" in view and "A: 2" in view
+
+
+@pytest.mark.asyncio
+async def test_choice_while_views_are_off_says_so():
+    ctx = make_ctx(generated_views=False)
+    payload = {"user": {"id": "U1"}, "channel": {"id": "C1"}, "message": {"thread_ts": "1.1"}, "actions": [{}]}
+    client = make_client()
+    with patch.object(handlers.executor, "run_event", new_callable=AsyncMock) as run:
+        await handlers.handle_view_choice(payload, client, ctx)
+    client.chat_postEphemeral.assert_awaited_once()
+    run.assert_not_awaited()

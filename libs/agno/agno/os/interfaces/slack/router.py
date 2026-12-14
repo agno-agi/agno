@@ -31,8 +31,13 @@ from agno.os.interfaces.slack.handlers import (
     handle_session_stopped,
     handle_view_choice,
 )
-from agno.os.interfaces.slack.ids import ACTION_CHECK_STATUS, ACTION_ROW_APPROVE, ACTION_ROW_REJECT, ACTION_SUBMIT
-from agno.os.interfaces.slack.views import CHOICE_PREFIX
+from agno.os.interfaces.slack.ids import (
+    ACTION_CHECK_STATUS,
+    ACTION_ROW_APPROVE,
+    ACTION_ROW_REJECT,
+    ACTION_SUBMIT,
+    ACTION_VIEW_CHOICE_PREFIX,
+)
 from agno.team import RemoteTeam, Team
 from agno.utils.log import log_error, log_warning
 from agno.workflow import RemoteWorkflow, Workflow
@@ -124,7 +129,7 @@ def _build_bolt_app(ctx: SlackContext) -> AsyncApp:
     app.action(ACTION_ROW_REJECT)(_listener(hitl.handle_row_reject))
     app.action(ACTION_CHECK_STATUS)(_listener(hitl.handle_check_status))
     app.action(ACTION_SUBMIT)(_listener(hitl.handle_submit))
-    app.action(re.compile(rf"^{CHOICE_PREFIX}[0-4]$"))(_listener(handle_view_choice))
+    app.action(re.compile(rf"^{ACTION_VIEW_CHOICE_PREFIX}[0-4]$"))(_listener(handle_view_choice))
 
     return app
 

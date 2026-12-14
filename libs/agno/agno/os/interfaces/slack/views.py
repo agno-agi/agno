@@ -2,28 +2,34 @@
 
 from __future__ import annotations
 
+import json
+from functools import partial
 from html import escape
-from typing import TYPE_CHECKING, Annotated, Any, Dict, List, Literal, Optional, Union
+from typing import TYPE_CHECKING, Annotated, Any, Dict, List, Literal, Optional, Tuple, Union
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     StrictFloat,
     StrictInt,
     StringConstraints,
     ValidationError,
+    field_validator,
     model_validator,
 )
 from slack_sdk.errors import SlackApiError
 
-from agno.os.interfaces.slack.helpers import slack_error_code
+from agno.os.interfaces.slack.helpers import slack_delivery_kwargs, slack_error_code
+from agno.os.interfaces.slack.ids import parse_view_choice_block_id, view_choice_action_id, view_choice_block_id
+from agno.os.interfaces.slack.types import truncate
 
 if TYPE_CHECKING:
     from agno.os.interfaces.slack.context import EventContext
 
 VIEW_FENCE = "```slack-view"
-CHOICE_PREFIX = "agno_view_choice:"
 VIEW_FORMAT = (
     "Use ordinary Markdown by default. For a requested chart, dashboard, generated view or interactive choices, "
     "return only one ```slack-view fenced JSON object, ending with ``` on its own line. "
@@ -36,9 +42,41 @@ VIEW_FORMAT = (
     "Choices are 2-5 short conversational answers (30 characters each) to a question, never approvals or commands."
 )
 
-_Short = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20)]
-_Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)]
-_Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1500)]
+# Slack rejects a longer label or title, so it is shortened instead of losing the whole view.
+_LABEL_LIMIT = 20
+_TITLE_LIMIT = 50
+# Slack refuses a table with more text, so a longer one posts its data as text
+_TABLE_CHAR_LIMIT = 10_000
+# The view's text version, which Slack receives with its blocks
+_FALLBACK_CHAR_LIMIT = 12_000
+# Codes Slack gives a layout it refuses; the view is then posted again as text
+_REJECTED_LAYOUT_CODES = frozenset(
+    {"invalid_blocks", "invalid_blocks_format", "msg_blocks_too_long", "invalid_arguments"}
+)
+
+
+def _as_text(value: Any) -> Any:
+    # Models often write a count as a number where the view shows text, such as a table cell.
+    return str(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else value
+
+
+_Short = Annotated[
+    str,
+    BeforeValidator(_as_text),
+    StringConstraints(strip_whitespace=True, min_length=1),
+    AfterValidator(partial(truncate, limit=_LABEL_LIMIT)),
+]
+_Title = Annotated[
+    str,
+    BeforeValidator(_as_text),
+    StringConstraints(strip_whitespace=True, min_length=1),
+    AfterValidator(partial(truncate, limit=_TITLE_LIMIT)),
+]
+_Text = Annotated[
+    str, BeforeValidator(_as_text), StringConstraints(strip_whitespace=True, min_length=1, max_length=1500)
+]
+# A table cell may be empty, as a row with no note.
+_Cell = Annotated[str, BeforeValidator(_as_text), StringConstraints(strip_whitespace=True, max_length=1500)]
 _Choice = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30)]
 _Number = Union[StrictInt, StrictFloat]
 
@@ -55,6 +93,14 @@ class SlackChart(BaseModel):
     title: _Title
     labels: List[_Short] = Field(min_length=1, max_length=20)
     series: Dict[_Short, List[_Number]] = Field(min_length=1, max_length=12)
+
+    @field_validator("series", mode="before")
+    @classmethod
+    def _check_names(cls, value: Any) -> Any:
+        # Names alike once shortened would merge into one series and lose the other's numbers.
+        if isinstance(value, dict) and len({truncate(str(k).strip(), _LABEL_LIMIT) for k in value}) != len(value):
+            raise ValueError("Give each series a name that differs within 20 characters")
+        return value
 
     @model_validator(mode="after")
     def _check_series(self) -> SlackChart:
@@ -91,11 +137,11 @@ class SlackView(BaseModel):
     model_config = ConfigDict(extra="forbid")
     title: _Title
     summary: Optional[_Text] = None
-    metrics: Dict[_Title, Annotated[str, StringConstraints(min_length=1, max_length=100)]] = Field(
-        default_factory=dict, max_length=10
-    )
+    metrics: Dict[
+        _Title, Annotated[str, BeforeValidator(_as_text), StringConstraints(min_length=1, max_length=100)]
+    ] = Field(default_factory=dict, max_length=10)
     charts: List[SlackChart] = Field(default_factory=list, max_length=2)
-    table: List[List[_Text]] = Field(default_factory=list, max_length=100)
+    table: List[List[_Cell]] = Field(default_factory=list, max_length=100)
     sections: Dict[_Title, _Text] = Field(default_factory=dict, max_length=10)
     question: Optional[_Text] = None
     choices: List[_Choice] = Field(default_factory=list, max_length=5)
@@ -106,11 +152,13 @@ class SlackView(BaseModel):
             not 1 <= len(self.table[0]) <= 20 or any(len(row) != len(self.table[0]) for row in self.table)
         ):
             raise ValueError("Use a rectangular table with 1-20 columns")
+        if sum(len(cell) for row in self.table for cell in row) > _TABLE_CHAR_LIMIT:
+            raise ValueError("Keep the table within 10,000 characters")
         if self.choices and (not self.question or len(self.choices) < 2 or len(set(self.choices)) != len(self.choices)):
             raise ValueError("Give a question and at least two distinct choices")
         if any(not label.isprintable() or any(c in label for c in "<>&") for label in self.choices):
             raise ValueError("Use plain, single-line choice labels")
-        if len(self.text()) > 12000:
+        if len(self.text()) > _FALLBACK_CHAR_LIMIT:
             raise ValueError("Keep the view within 12,000 fallback characters")
         return self
 
@@ -139,7 +187,8 @@ class SlackView(BaseModel):
         blocks.extend(chart.block() for chart in self.charts)
         if self.table:
             blocks.append(
-                {"type": "table", "rows": [[{"type": "raw_text", "text": c} for c in row] for row in self.table]}
+                # Slack rejects an empty cell, and a space keeps its row.
+                {"type": "table", "rows": [[{"type": "raw_text", "text": c or " "} for c in row] for row in self.table]}
             )
         for heading, detail in self.sections.items():
             blocks.append({"type": "section", "text": _plain(f"{heading}\n{detail}")})
@@ -149,11 +198,12 @@ class SlackView(BaseModel):
             blocks.append(
                 {
                     "type": "actions",
+                    "block_id": view_choice_block_id(owner),
                     "elements": [
                         {
                             "type": "button",
                             "text": _plain(label),
-                            "action_id": f"{CHOICE_PREFIX}{i}",
+                            "action_id": view_choice_action_id(i),
                             "value": owner,
                             "confirm": {
                                 "title": _plain("Send this answer?"),
@@ -174,42 +224,89 @@ def is_view_prefix(content: str) -> bool:
     return VIEW_FENCE.startswith(prefix) or prefix.startswith(VIEW_FENCE + "\n") or prefix.startswith(VIEW_FENCE + "\r")
 
 
-def parse_view(content: str) -> Optional[SlackView]:
-    """Only an entire marked reply can render controls. Examples inside prose remain code."""
+_INCOMPLETE_VIEW = SlackView(title="Incomplete view", summary="Ask for the data again as a table.")
+
+
+def _fallback_text(data: Any) -> str:
+    """The data of a view Slack cannot show, as plain lines, so the answer is not lost."""
+    if not isinstance(data, dict):
+        return escape(str(data), quote=False)
+    lines: List[str] = []
+    for value in data.values():
+        if isinstance(value, dict):
+            lines.extend(f"{k}: {v}" for k, v in value.items())
+        elif isinstance(value, list):
+            for item in value:
+                if isinstance(item, dict):
+                    # A chart reads as one line per series, each number next to its label.
+                    labels, series = item.get("labels"), item.get("series")
+                    lines.append(str(item.get("title") or ""))
+                    if isinstance(labels, list) and isinstance(series, dict):
+                        lines.extend(
+                            f"{name} — " + ", ".join(f"{label}: {v}" for label, v in zip(labels, values))
+                            for name, values in series.items()
+                            if isinstance(values, list)
+                        )
+                else:
+                    lines.append(", ".join(map(str, item)) if isinstance(item, list) else str(item))
+        else:
+            lines.append(str(value))
+    return escape("\n• ".join(filter(None, lines)), quote=False)
+
+
+def parse_view(content: str) -> Tuple[Union[SlackView, str, None], str]:
+    """Only an entire marked reply can render controls. Examples inside prose remain code.
+
+    A view Slack cannot show returns its plain text instead. The text after the view's closing fence is
+    returned with it.
+    """
     body = content.strip()
     if not body.startswith((VIEW_FENCE + "\n", VIEW_FENCE + "\r")):
-        return None
-    if not body.endswith("```"):
-        return SlackView(title="Incomplete view", summary="Ask for the data again as a table.")
+        return None, ""
+    source = body[len(VIEW_FENCE) :].strip()
     try:
-        return SlackView.model_validate_json(body[len(VIEW_FENCE) : -3].strip())
+        data, end = json.JSONDecoder().raw_decode(source)
+    except ValueError:
+        # A closed view that is not JSON still reaches the reader as text.
+        return (escape(source[:-3].strip(), quote=False) if body.endswith("```") else _INCOMPLETE_VIEW), ""
+    # The view ends at its closing fence; text after it is posted after the view.
+    after = source[end:].lstrip()
+    if not after.startswith("```"):
+        return _INCOMPLETE_VIEW, ""
+    try:
+        return SlackView.model_validate_json(source[:end]), after[3:].strip()
     except ValidationError:
-        # Never post malformed model output as controls or leak a partially generated payload.
-        return SlackView(title="Unable to display this view", summary="Ask for fewer items or a plain table.")
+        # Never post malformed model output as controls; its data still reaches the reader as text.
+        return _fallback_text(data), after[3:].strip()
 
 
-async def post_view(client: Any, event: EventContext, view: SlackView, metadata: Optional[Dict[str, Any]]) -> None:
+def choice_owner(message: Dict[str, Any]) -> Optional[str]:
+    """The Slack user a view's choices were offered to, while open or once answered; None for other messages."""
+    for block in message.get("blocks") or []:
+        owner = parse_view_choice_block_id(str(block.get("block_id") or ""))
+        if owner:
+            return owner
+    return None
+
+
+async def post_view(
+    client: Any, event: EventContext, view: Union[SlackView, str], metadata: Optional[Dict[str, Any]]
+) -> None:
     """Retry without blocks only if Slack explicitly rejected the layout."""
     kwargs: Dict[str, Any] = dict(
         channel=event.channel,
         thread_ts=event.thread_ts,
-        text=view.text(),
-        mrkdwn=False,
-        link_names=False,
-        parse="none",
-        unfurl_links=False,
-        unfurl_media=False,
+        text=view if isinstance(view, str) else view.text(),
+        **slack_delivery_kwargs(False, False, False),
     )
     if metadata:
         kwargs["metadata"] = metadata
+    if isinstance(view, str):
+        await client.chat_postMessage(**kwargs)
+        return
     try:
         await client.chat_postMessage(**kwargs, blocks=view.blocks(event.owner))
     except SlackApiError as exc:
-        if slack_error_code(exc) not in {
-            "invalid_blocks",
-            "invalid_blocks_format",
-            "msg_blocks_too_long",
-            "invalid_arguments",
-        }:
+        if slack_error_code(exc) not in _REJECTED_LAYOUT_CODES:
             raise
         await client.chat_postMessage(**kwargs)

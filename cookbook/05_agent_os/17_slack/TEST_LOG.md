@@ -1,14 +1,5 @@
 # Test Log: 17_slack
 
-## Generated views · 2026-12-13
-
-The generated views example in README.md ran offline. The reply round-tripped
-through the Slack parser with all three chart values and the three follow-up
-buttons. A signed test request with a simulated Slack client verified the
-reply thread and session. This did not exercise a human click.
-
-## Earlier examples
-
 Tested on 2026-11-12 against a real Slack workspace, with a development Slack app
 reached through a cloudflared tunnel, `slack_bolt` 1.30 and `slack_sdk` 3.43.
 
@@ -337,6 +328,20 @@ email as a `member`; Super Agent answers a member with the private reply to ask
 their admin for platform access; after an admin gives `platform` the next message
 runs; a disabled user's next message is refused; the same person signed in on the
 web is the same user. A live run against a Slack workspace is still to do.
+
+---
+
+### README.md (Generated views)
+
+**Status:** PASS
+
+**Description:** Tested on 2026-12-13. The generated views example in README.md
+ran offline. The reply round-tripped through the Slack parser with all three
+chart values and the three follow-up buttons. A signed test request with a
+simulated Slack client verified the reply thread and session.
+
+**Result:** The view and its choices render. This did not exercise a human
+click.
 
 ---
 

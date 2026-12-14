@@ -1,6 +1,7 @@
 import time
 from collections import deque
-from typing import Any, Deque, Dict, Optional
+from functools import partial
+from typing import Any, Awaitable, Callable, Deque, Dict, List, Optional
 
 from agno.agent import Agent
 from agno.os.interfaces.slack import executor
@@ -18,12 +19,15 @@ from agno.os.interfaces.slack.helpers import (
     set_suggested_prompts,
     should_respond,
     slack_error_code,
+    update_message,
 )
 from agno.os.interfaces.slack.security import authorize_run, authorize_sender, authorize_unmapped
 from agno.team import Team
 from agno.utils.log import log_debug, log_warning
 
 _NOT_LINKED_MESSAGE = "Your Slack account is not linked to an account on this AgentOS."
+_CHOICES_OFF_MESSAGE = "These choices are no longer active."
+_NOT_VIEW_OWNER_MESSAGE = "Only the person who requested this view can answer here."
 
 # How long a thread found without this bot stays unasked; the bot can post in it unseen, so it is short
 _THREAD_CLOSED_SECONDS = 60.0
@@ -180,7 +184,13 @@ async def _thread_engages_bot(event_context: EventContext, client: Any, ctx: Sla
     return engaged
 
 
-async def handle_message(payload: Dict[str, Any], client: Any, ctx: SlackContext) -> None:
+async def handle_message(
+    payload: Dict[str, Any],
+    client: Any,
+    ctx: SlackContext,
+    *,
+    on_start: Optional[Callable[[], Awaitable[None]]] = None,
+) -> None:
     event = payload.get("event") or {}
     if not should_process(event, ctx):
         return
@@ -213,26 +223,48 @@ async def handle_message(payload: Dict[str, Any], client: Any, ctx: SlackContext
     if not authorized:
         ctx.runs.unregister(event_context.run_id)
         return
-    await executor.run_event(event_context, client, ctx)
+    await executor.run_event(event_context, client, ctx, on_start=on_start)
+
+
+def _update_view_to_answered(blocks: List[Dict[str, Any]], label: str) -> List[Dict[str, Any]]:
+    """Update view blocks to show the answer in place of the choice buttons."""
+    new_blocks = []
+    for block in blocks:
+        if block.get("type") == "actions":
+            block = {
+                "type": "context",
+                "block_id": block["block_id"],
+                "elements": [{"type": "mrkdwn", "text": f"Chosen: {label}"}],
+            }
+        new_blocks.append(block)
+    return new_blocks
+
+
+async def _show_answer(client: Any, channel: str, ts: str, text: str, blocks: List[Dict[str, Any]]) -> None:
+    await update_message(client, channel, ts, text, blocks)
 
 
 async def handle_view_choice(payload: Dict[str, Any], client: Any, ctx: SlackContext) -> None:
     """Treat a confirmed, visible answer as a new turn from its sender, never as a pause decision."""
-    if not ctx.generated_views or not ctx.markdown or not ctx.bot_user_id:
-        return
     message = payload.get("message") or {}
     actions = payload.get("actions") or []
-    if message.get("user") != ctx.bot_user_id or len(actions) != 1:
-        return
-    action = actions[0]
     user = (payload.get("user") or {}).get("id")
     channel = (payload.get("channel") or {}).get("id")
     thread = message.get("thread_ts")
-    ts = action.get("action_ts")
-    if not (user and channel and thread and ts and message.get("ts")):
+    if not ctx.generated_views or not ctx.markdown:
+        # Choices posted before views were turned off start no turn
+        if user and channel:
+            await post_ephemeral(client, channel, user, _CHOICES_OFF_MESSAGE, thread)
+        return
+    if not ctx.bot_user_id or message.get("user") != ctx.bot_user_id or len(actions) != 1:
+        return
+    action = actions[0]
+    # The turn is the view's own message, so a Task's result delivery finds who chose
+    ts = message.get("ts")
+    if not (user and channel and thread and ts):
         return
     if user != action.get("value"):
-        await post_ephemeral(client, channel, user, "Only the person who requested this view can answer here.", thread)
+        await post_ephemeral(client, channel, user, _NOT_VIEW_OWNER_MESSAGE, thread)
         return
     # Never take a hidden prompt, channel or thread from a button value.
     label = (action.get("text") or {}).get("text")
@@ -246,8 +278,6 @@ async def handle_view_choice(payload: Dict[str, Any], client: Any, ctx: SlackCon
         for button in block.get("elements") or []
     ):
         return
-    if ctx.dedupe.is_duplicate(f"choice:{channel}:{message['ts']}:{ts}"):
-        return
     event = {
         "type": "app_mention" if ctx.reply_to_mentions_only else "message",
         "channel": channel,
@@ -258,7 +288,22 @@ async def handle_view_choice(payload: Dict[str, Any], client: Any, ctx: SlackCon
     }
     if channel.startswith("D"):
         event["channel_type"] = "im"
-    await handle_message({"event": event, "team_id": (payload.get("team") or {}).get("id")}, client, ctx)
+    # The turn's run id is the view's: a second click finds that run, live or stored, and starts none.
+    # The buttons close once the turn starts, as an approval card does after its decision; a refused or busy
+    # turn keeps them.
+    await handle_message(
+        {"event": event, "team_id": (payload.get("team") or {}).get("id")},
+        client,
+        ctx,
+        on_start=partial(
+            _show_answer,
+            client,
+            channel,
+            ts,
+            message.get("text") or label,
+            _update_view_to_answered(message["blocks"], label),
+        ),
+    )
 
 
 async def handle_app_home_opened(payload: Dict[str, Any], client: Any, ctx: SlackContext) -> None:
