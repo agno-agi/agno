@@ -2510,6 +2510,7 @@ class _ClosableClient:
 
     def __init__(self, block_on_exit=None):
         self.exited = False
+        self.entered_exit = asyncio.Event()
         self.block_on_exit = block_on_exit
         self.session = AsyncMock()
         self.session.list_tools.side_effect = self._list_tools
@@ -2524,6 +2525,7 @@ class _ClosableClient:
 
     async def __aexit__(self, exc_type, exc, tb):
         self.exited = True
+        self.entered_exit.set()
         if self.block_on_exit is not None:
             await self.block_on_exit.wait()
         # A cancelled anyio scope raises here, as it does inside the real client.
@@ -2578,8 +2580,7 @@ async def test_close_re_raises_task_cancellation_after_clearing_state():
         assert await tools.connect() is True
 
     task = asyncio.create_task(tools.close())
-    while not client.exited:
-        await asyncio.sleep(0)
+    await client.entered_exit.wait()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

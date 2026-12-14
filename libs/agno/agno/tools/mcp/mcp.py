@@ -194,8 +194,7 @@ def _takes_run_context(handler: Callable[..., Any]) -> bool:
         return False
     if parameter.kind is inspect.Parameter.POSITIONAL_ONLY:
         raise ValueError(
-            "elicitation_handler's run_context parameter must accept a keyword argument: "
-            "it cannot be positional-only."
+            "elicitation_handler's run_context parameter must accept a keyword argument: it cannot be positional-only."
         )
     # *run_context or **run_context only collects arguments: it is not a request for the context either
     return parameter.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
@@ -1142,8 +1141,8 @@ class MCPTools(Toolkit):
                     await open_context.__aexit__(None, None, None)
                 except asyncio.CancelledError as e:
                     cancelled = e
-                except BaseException:
-                    pass  # Silently ignore cleanup errors
+                except BaseException as exc:
+                    log_debug(f"Ignoring MCP cleanup error during close: {exc}")
 
         if cancelled is not None:
             raise cancelled
