@@ -18,6 +18,7 @@ from agno.db.sqlite import SqliteDb
 from agno.models.response import ToolExecution
 from agno.os import AgentOS, CompanyConfig
 from agno.os.authz import Authorization
+from agno.os.interfaces.slack.ids import view_choice_block_id
 from agno.os.interfaces.slack import delivery as delivery_module
 from agno.os.interfaces.slack.company import _RESULT_EVENT, CompanyBridge, TaskDelivery
 from agno.os.interfaces.slack.helpers import LookupCache
@@ -201,6 +202,7 @@ def _delivery(
         runs=SimpleNamespace(spawn=asyncio.ensure_future),
         failing=set(),
         markdown=markdown,
+        generated_views=True,
         unfurl_links=True,
         unfurl_media=True,
     )
@@ -716,6 +718,8 @@ def _authorized_company(
 
 USERS = {"U_ALICE": "alice", "U_BOB": "bob", "U_CAROL": "carol"}
 BOB_REPLY = "1708123456.000200"
+# The bot's generated view whose choice Bob answered
+BOB_VIEW = "1708123456.000300"
 
 
 @pytest.mark.parametrize(
@@ -731,15 +735,51 @@ BOB_REPLY = "1708123456.000200"
         ("bob", "1708123456.000999", "U_ALICE", False),
         # Carol wrote the message but can no longer read Tasks.
         ("carol", THREAD, "U_CAROL", False),
+        # Bob's choice on the view offered to him.
+        ("bob", BOB_VIEW, "U_ALICE", True),
+        # Alice's run naming the view offered to Bob.
+        ("alice", BOB_VIEW, "U_ALICE", False),
     ],
-    ids=["root-message", "reply-under-others-root", "other-users-message", "no-such-message", "access-revoked"],
+    ids=[
+        "root-message",
+        "reply-under-others-root",
+        "other-users-message",
+        "no-such-message",
+        "access-revoked",
+        "choice-on-own-view",
+        "choice-on-others-view",
+    ],
 )
 @pytest.mark.asyncio
 async def test_authorization_posts_only_message_authors_task(tmp_path, run_user, message_ts, root_user, posted):
     db, agent_os = _authorized_company(tmp_path, run_user, message_ts, session_owner="alice")
-    slack = FakeSlack(root_user=root_user, replies=[{"user": "U_BOB", "ts": BOB_REPLY}])
+    view = {
+        "user": BOT,
+        "bot_id": "B1",
+        "ts": BOB_VIEW,
+        "blocks": [{"type": "context", "block_id": view_choice_block_id("U_BOB")}],
+    }
+    slack = FakeSlack(root_user=root_user, replies=[{"user": "U_BOB", "ts": BOB_REPLY}, view])
     await _delivery(agent_os, db, slack, users=USERS).sweep()
     assert bool(slack.posted()) is posted
+
+
+@pytest.mark.asyncio
+async def test_a_choice_is_its_owners_turn_before_any_inbound_request(tmp_path):
+    db, agent_os = _authorized_company(tmp_path, "bob", BOB_VIEW, session_owner="alice")
+    view = {
+        "user": BOT,
+        "bot_id": "B1",
+        "ts": BOB_VIEW,
+        "blocks": [{"type": "context", "block_id": view_choice_block_id("U_BOB")}],
+    }
+    slack = FakeSlack(replies=[view])
+    slack.auth_test = AsyncMock(return_value={"user_id": BOT, "bot_id": "B1"})
+    delivery = _delivery(agent_os, db, slack, users=USERS)
+    delivery.ctx.bot_user_id = None
+    await delivery.sweep()
+    assert slack.posted()
+    slack.auth_test.assert_awaited_once()
 
 
 @pytest.mark.parametrize("run_user, decision", [("alice", "access.allowed"), ("carol", "access.denied")])
@@ -799,6 +839,20 @@ async def test_a_result_retried_after_a_failure_is_recorded_once_posted(tmp_path
     refused = [] if failing == "post" else [("access.denied", "alice", target)]
     assert [m["metadata"]["event_payload"] for m in slack.thread] == [{"task_id": task["id"], "attempt": 1}]
     assert rows == [("access.allowed", "alice", target), *refused]
+
+
+@pytest.mark.asyncio
+async def test_a_second_choice_on_a_view_is_its_owners_turn(tmp_path):
+    from agno.os.interfaces.slack import handlers
+    from agno.os.interfaces.slack.views import SlackView
+
+    # The Task was started from Bob's second choice; both picks are marked on the view, and every button stays
+    db, agent_os = _authorized_company(tmp_path, "bob", BOB_VIEW, session_owner="alice")
+    blocks = SlackView(title="Next", question="What next?", choices=["Review bugs", "Check workload"]).blocks("U_BOB")
+    view = {"user": BOT, "bot_id": "B1", "ts": BOB_VIEW, "blocks": handlers._mark_choices(blocks, [1, 0])}
+    slack = FakeSlack(root_user="U_ALICE", replies=[view])
+    await _delivery(agent_os, db, slack, users=USERS).sweep()
+    assert slack.posted()
 
 
 @pytest.mark.parametrize(

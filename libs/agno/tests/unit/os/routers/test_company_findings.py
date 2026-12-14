@@ -108,6 +108,9 @@ async def test_pilot(tmp_path, monkeypatch, skills, template):
     assert [e["link"] for e in row["evidence"]] == [SALES, ENG]
     assert row["schedule_run_id"] == run["id"] and row["run_id"] == run["run_id"]
     assert run["output"]["findings"] == [dict(id=row["id"], key=PILOT["key"], created=True)]
+    history = system.client.get("/company/routines/" + schedule["id"] + "/runs", headers=system.caller("admin", "role"))
+    assert history.status_code == 200, history.text
+    assert history.json()["data"][0]["output"]["findings"] == run["output"]["findings"]
     if "scan-sources" not in skills:
         assert run["output"]["content"] == "Review complete"
         assert {"outcome", "sources", "tasks"}.isdisjoint(run["output"])

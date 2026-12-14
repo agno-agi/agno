@@ -28,6 +28,7 @@ from agno.os.authz.provider import AuthorizationContext
 from agno.os.event_streams import InMemoryEventStream
 from agno.os.interfaces.slack import Slack, executor
 from agno.os.interfaces.slack import delivery as delivery_module
+from agno.os.interfaces.slack.context import new_event_context
 from agno.os.interfaces.slack.delivery import ReplyDelivery
 from agno.os.interfaces.slack.durable import reply_mark
 from agno.os.interfaces.slack.events import STOPPED_TEXT
@@ -41,7 +42,15 @@ from agno.run.base import RunStatus
 from agno.team import Team
 from agno.tools import tool
 
-from .conftest import SIGNING_SECRET, TOKEN, make_client, make_ctx, make_message_event_context, slack_error
+from .conftest import (
+    SIGNING_SECRET,
+    TOKEN,
+    make_client,
+    make_ctx,
+    make_event_body,
+    make_message_event_context,
+    slack_error,
+)
 from .test_slack_executor import _DANGER_CALL, _SKIP, FakeModel, TextBeforeSkipModel, stream_text
 
 MANAGER_ID = "superagent"
@@ -1155,3 +1164,27 @@ class TestAgentOS:
         assert ticket is not None and ticket["component_id"] == agent_os.manager.id
         assert (ticket["attempt"], ticket["max_attempts"]) == (1, 1)
         assert model.calls == 1
+
+
+async def _abandoned_choice_turn(harness):
+    event_context = new_event_context(make_event_body(text="I chose Alder", ts="100.1"), harness.ctx, 1)
+    event_context.session_id = f"{harness.ctx.entity_id}:{event_context.channel}:{event_context.thread_ts}"
+    harness.ctx.runs.register(event_context)
+    harness.ctx.runs.spawn(run_event(event_context, harness.client, harness.ctx))
+    await harness.wait_for_ticket(event_context.run_id, "queued")
+    await harness.ctx.runs.aclose(timeout=0.05)
+    return event_context
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sweep_sees_choice", [True, False])
+async def test_choice_turn_whose_process_shut_down_is_answered(durable, no_grace, monkeypatch, sweep_sees_choice):
+    harness = durable()
+    event_context = await _abandoned_choice_turn(harness)
+    if not sweep_sees_choice:
+        real = delivery_module.slack_run_id
+        monkeypatch.setattr(delivery_module, "slack_run_id", lambda *a: real(*a[:4]))
+    await harness.worker.start()
+    await harness.wait_for_ticket(event_context.run_id, "completed")
+    await _sweeper(harness, harness.client).sweep()
+    assert _posted(harness.client) == (["final answer"] if sweep_sees_choice else [])

@@ -15,6 +15,7 @@ from agno.os.interfaces.slack.security import (
     resolve_principal_authorization,
     sender_roles,
 )
+from agno.os.interfaces.slack.views import choice_owner
 from agno.utils.log import log_debug
 
 # Slack message metadata event type that marks a Task attempt's result as posted
@@ -111,6 +112,17 @@ class _WorkDelivery(ThreadDelivery):
             roles = await sender_roles(app, self.ctx.default_role, user_id)
         return await self.company.authorize(app, user_id, self.ctx.entity_id, roles)
 
+    async def _bot_user_id(self) -> str:
+        """This bot's Slack user id, read from Slack when no inbound request has set it yet."""
+        # Backfill can precede the first inbound request that normally populates both bot IDs.
+        if not self.ctx.bot_user_id:
+            auth = await self.ctx.web().auth_test()
+            if not auth.get("user_id"):
+                raise RuntimeError("Slack did not return the bot user ID")
+            self.ctx.bot_id = auth.get("bot_id")
+            self.ctx.bot_user_id = auth["user_id"]
+        return self.ctx.bot_user_id
+
     async def _message_author(self, client: Any, channel: str, thread_ts: str, message_ts: str) -> Optional[str]:
         """The agno user id of the message's author, derived as for the event context; None outside the thread."""
         key = f"message_author:{channel}:{message_ts}"
@@ -123,6 +135,10 @@ class _WorkDelivery(ThreadDelivery):
             if message is None:
                 return None
             sender = (message.get("user") or "", message.get("bot_id") or "")
+            owner = choice_owner(message)
+            if owner and sender[0] and sender[0] == await self._bot_user_id():
+                # A choice on this bot's generated view is a turn of the person the view was offered to
+                sender = (owner, "")
             self.ctx.lookup_cache.set(key, sender)
         user, bot_id = sender
         # A member users= leaves out is derived as without users= when a default role is set, or when
@@ -310,16 +326,9 @@ class TaskDelivery(_WorkDelivery):
         if result and (await _TaskStarter(self.company.agent_os).run_evidence(row)).get("evidence") == []:
             parts.append("The run recorded no commands, tool calls or files.")
         if reply is not None:
-            # Backfill can precede the first inbound request that normally populates both bot IDs.
             mention = None
             if not channel.startswith("D"):
-                if not self.ctx.bot_user_id:
-                    auth = await self.ctx.web().auth_test()
-                    if not auth.get("user_id"):
-                        raise RuntimeError("Slack did not return the bot user ID")
-                    self.ctx.bot_id = auth.get("bot_id")
-                    self.ctx.bot_user_id = auth["user_id"]
-                mention = self.ctx.bot_user_id
+                mention = await self._bot_user_id()
             parts.append(f"Reply in this thread{f' with <@{mention}>' if mention else ''} to {reply}.")
         return "\n\n".join(parts)
 
