@@ -118,6 +118,16 @@ def _build_bolt_app(ctx: SlackContext, deliver: Optional[TriggerDelivery] = None
 
     app.event("message")(_on_message)
     app.event("app_mention")(_on_message)
+    if deliver is not None:
+        send = deliver
+
+        async def _on_trigger_event(ack: Any, body: Dict[str, Any], client: Any) -> None:
+            await ack()
+            ctx.runs.spawn(send(body, client))
+
+        # Events only triggers act on. Without triggers they fall to the ack below.
+        app.event("reaction_added")(_on_trigger_event)
+        app.event("member_joined_channel")(_on_trigger_event)
     app.event("app_home_opened")(_listener(handle_app_home_opened))
     app.event("assistant_thread_started")(_listener(handle_assistant_thread_started))
     app.event("agent_session_stopped")(_listener(handle_session_stopped))

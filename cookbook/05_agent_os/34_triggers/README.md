@@ -36,6 +36,7 @@ agent_os = AgentOS(
 | --- | --- |
 | `github_issues.py` | A new issue starts Issue Triager; a reply on the issue continues the same session. |
 | `slack_messages.py` | A message in a Slack channel starts Bug Triager, with no mention; a reply in its thread continues the same session. |
+| `slack_events.py` | A flagged message (an emoji reaction), a mention of the bot and someone joining a channel each start an agent. |
 | `schedule.py` | A cron expression starts Digest Writer. |
 
 ## How a trigger behaves
@@ -95,23 +96,31 @@ Trigger(
 )
 ```
 
-| Event | When |
-| --- | --- |
-| `message` | A person posts a new top-level message in a channel the bot is in. |
-| `message.reply` | A person replies in a thread. |
+| Event | When | Slack's own name? | Subscribe the app to |
+| --- | --- | --- | --- |
+| `message` | A person posts a new top-level message in a channel the bot is in. | Yes, narrowed to top-level messages | `message.channels` |
+| `message.reply` | A person replies in a thread. | No: Slack sends it as a `message` inside a thread | `message.channels` |
+| `app_mention` | A person mentions the bot. | Yes | `app_mention` |
+| `reaction_added` | A person adds an emoji to a message. `reactions=["rotating_light"]` takes only those emoji. | Yes | `reaction_added` |
+| `member_joined_channel` | A person joins a channel the bot is in. | Yes | `member_joined_channel` |
 
+Any other name is refused when the trigger is declared.
+
+- A reaction's run is given the message that was reacted to, and shares a session with that message's thread.
+- A mention is one event, though Slack sends it both as a message and as a mention.
+- A join belongs to no thread, so each one is its own session.
 - `channels` takes ids (`C0123ABC`) or names written with `#`. A name costs one lookup for each channel a message arrives in.
 - Edits, joins, direct messages and messages from apps are never events, so the agent's own reply starts nothing.
 - The run is given the message's `channel` and `thread_ts`, which is what `SlackTools.send_message_thread` needs to reply in the thread.
-- A `Slack(agent=...)` that already chats keeps doing so. Messages that mention the bot stay with that agent and are not events for triggers.
+- A `Slack(agent=...)` that already chats keeps doing so. Messages that mention the bot stay with that agent and are not events for triggers, so `app_mention` fires only for a `Slack()` with no agent.
 - Slack is answered before the run starts, so a run that could not start shows only in the server log.
 
 Set up the Slack app:
 
 1. At api.slack.com/apps, create an app for your workspace.
-2. Under **OAuth & Permissions**, add the bot scopes `channels:history`, `chat:write` and `channels:read` (`groups:history` and `groups:read` too for private channels). Install the app and copy the bot token into `SLACK_TOKEN`.
+2. Under **OAuth & Permissions**, add the bot scopes `channels:history`, `chat:write` and `channels:read` (`groups:history` and `groups:read` too for private channels; `reactions:read` for reactions and `app_mentions:read` for mentions). Install the app and copy the bot token into `SLACK_TOKEN`.
 3. Copy **Signing Secret** from **Basic Information** into `SLACK_SIGNING_SECRET`.
-4. Start the server and `ngrok http 7777`. Under **Event Subscriptions**, set the Request URL to the tunnel URL followed by `/slack/events`, and subscribe to the bot event `message.channels` (`message.groups` for private channels).
+4. Start the server and `ngrok http 7777`. Under **Event Subscriptions**, set the Request URL to the tunnel URL followed by `/slack/events`, and subscribe to the bot events in the table above for the events your triggers name (`message.groups` beside `message.channels` for private channels).
 5. Invite the bot to the channel: `/invite @your-app`.
 
 ```bash
@@ -139,5 +148,5 @@ Post in the channel: Bug Triager replies in the thread. Reply there and it answe
 ## Not in this version
 
 - No stored log of deliveries and no replay from AgentOS; use GitHub's Recent Deliveries to redeliver.
-- GitHub, Slack messages and `Schedule` are the only sources. Slack reactions, email and a generic webhook come later with their own `.on(...)`; `Trigger` stays the same.
+- GitHub, Slack and `Schedule` are the only sources. Email and a generic webhook come later with their own `.on(...)`; `Trigger` stays the same.
 - Triggers are declared in code. There is no API or UI page to create one.

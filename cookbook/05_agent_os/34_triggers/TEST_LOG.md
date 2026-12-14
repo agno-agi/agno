@@ -30,7 +30,17 @@
 
 ---
 
-### slack_messages.py, served for a real Slack app
+### slack_events.py --check (2026-12-14)
+
+**Status:** PASS
+
+**Description:** Sends four signed Slack events in process to an AgentOS with a `Slack()` that serves no agent and three triggers: a thumbsup reaction, a rotating_light reaction, a mention of the bot, and someone joining a channel. The bot's `auth.test` and the read of the reacted message are answered locally. The agents run on `gpt-5.6-luna` with no tools. Run with `.venv/bin/python`.
+
+**Result:** The rotating_light reaction started Escalator, which was given the reacted message ("Payments are failing for every EU card.") and named who should look at it. The mention started Helper, which answered the question. The join started Greeter, which wrote a welcome. The thumbsup reaction started nothing. One run each.
+
+---
+
+### slack_messages.py and slack_events.py, served for a real Slack app
 
 **Status:** NOT RUN
 

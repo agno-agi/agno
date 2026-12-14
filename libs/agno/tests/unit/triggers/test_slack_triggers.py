@@ -13,7 +13,7 @@ from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.os import AgentOS
 from agno.os.interfaces.slack import Slack
-from agno.os.interfaces.slack.triggers import channel_refusal, parse_message
+from agno.os.interfaces.slack.triggers import parse_event, refusal
 from agno.triggers import Trigger
 
 from .conftest import wait_for_runs
@@ -51,25 +51,73 @@ def send(client, body):
     )
 
 
-@pytest.fixture
-def client(tmp_path, model):
+def reaction(name="rotating_light", ts="100.1", channel="C_BUGS", event_id="EvR", user="U_ARJUN"):
+    event = {
+        "type": "reaction_added",
+        "user": user,
+        "reaction": name,
+        "item": {"type": "message", "channel": channel, "ts": ts},
+        "item_user": "U_PRIYA",
+    }
+    return {"type": "event_callback", "team_id": "T1", "event_id": event_id, "event": event}
+
+
+def joined(user="U_NEW", channel="C_BUGS", event_id="EvJ"):
+    event = {"type": "member_joined_channel", "user": user, "channel": channel, "channel_type": "C", "team": "T1"}
+    return {"type": "event_callback", "team_id": "T1", "event_id": event_id, "event": event}
+
+
+def serve(tmp_path, model, triggers):
+    """An AgentOS whose Slack serves no agent, with the triggers the function builds from it."""
     db = SqliteDb(db_file=str(tmp_path / "triggers.db"))
     agent = Agent(id="triager", name="Triager", model=model, db=db, add_history_to_context=True, telemetry=False)
     slack = Slack(token="xoxb-test", signing_secret=SIGNING_SECRET)
-    trigger = Trigger(
-        name="bug-reports",
-        on=slack.on("message", channels=["C_BUGS"]),
-        agent=agent,
-        input="A bug was reported. Triage it.",
-        continue_on="message.reply",
+    agent_os = AgentOS(
+        id="test-os", agents=[agent], db=db, interfaces=[slack], triggers=triggers(slack, agent), telemetry=False
     )
-    agent_os = AgentOS(id="test-os", agents=[agent], db=db, interfaces=[slack], triggers=[trigger], telemetry=False)
-    # The bot's own ids come from one auth.test call; no request leaves the test.
+    # The bot's own ids come from one auth.test call, and a reaction reads its message: no request leaves the test.
     web = AsyncMock()
     web.auth_test = AsyncMock(return_value={"bot_id": "B_SELF", "user_id": "U_SELF"})
-    with patch("agno.os.interfaces.slack.context.AsyncWebClient", return_value=web):
+    replies = AsyncMock(return_value={"messages": [{"text": "Checkout returns 500 on Safari", "ts": "100.1"}]})
+    with (
+        patch("agno.os.interfaces.slack.context.AsyncWebClient", return_value=web),
+        patch("slack_sdk.web.async_client.AsyncWebClient.conversations_replies", replies),
+    ):
         with TestClient(agent_os.get_app()) as test_client:
             yield test_client
+
+
+@pytest.fixture
+def client(tmp_path, model):
+    def triggers(slack, agent):
+        return [
+            Trigger(
+                name="bug-reports",
+                on=slack.on("message", channels=["C_BUGS"]),
+                agent=agent,
+                input="A bug was reported. Triage it.",
+                continue_on="message.reply",
+            )
+        ]
+
+    yield from serve(tmp_path, model, triggers)
+
+
+@pytest.fixture
+def events_client(tmp_path, model):
+    def triggers(slack, agent):
+        return [
+            Trigger(
+                name="escalate",
+                on=slack.on("reaction_added", reactions=[":rotating_light:"]),
+                agent=agent,
+                input="This message was flagged. Escalate it.",
+            ),
+            Trigger(name="ask", on=slack.on("app_mention", "message"), agent=agent, input="Answer this."),
+            Trigger(name="welcome", on=slack.on("member_joined_channel"), agent=agent, input="Welcome them."),
+        ]
+
+    yield from serve(tmp_path, model, triggers)
 
 
 def test_a_message_in_the_channel_starts_a_run_with_what_a_reply_needs(client, model):
@@ -119,14 +167,51 @@ def test_slack_retrying_an_event_starts_no_second_run(client, model):
     assert len(model.inputs) == 1
 
 
+def test_a_chosen_reaction_starts_a_run_with_the_message_it_was_added_to(events_client, model):
+    send(events_client, reaction(name="thumbsup", event_id="Ev1"))
+    send(events_client, reaction(name="rotating_light", event_id="Ev2"))
+
+    wait_for_runs(model, 1)
+    time.sleep(0.2)
+    assert len(model.inputs) == 1
+    sent = model.inputs[0]
+    assert sent.startswith('This message was flagged. Escalate it.\n\n<event source="slack" kind="reaction_added">')
+    assert "reaction: rotating_light" in sent and "reacted by: U_ARJUN" in sent
+    assert "thread_ts: 100.1" in sent and "Checkout returns 500 on Safari" in sent
+
+
+def test_a_mention_is_one_event_though_slack_sends_it_twice(events_client, model):
+    text = "<@U_SELF> what is the status of the export bug?"
+    send(events_client, message(text=text, event_id="Ev1"))
+    send(
+        events_client,
+        message(text=text, event_id="Ev2") | {"event": {**message(text=text)["event"], "type": "app_mention"}},
+    )
+
+    wait_for_runs(model, 1)
+    time.sleep(0.2)
+    assert len(model.inputs) == 1 and 'kind="app_mention"' in model.inputs[0]
+
+
+def test_someone_joining_a_channel_starts_a_run_in_its_own_session(events_client, model):
+    send(events_client, joined(user="U_SELF", event_id="Ev1"))
+    send(events_client, joined(user="U_NEW", event_id="Ev2"))
+
+    wait_for_runs(model, 1)
+    time.sleep(0.2)
+    assert len(model.inputs) == 1
+    assert "user who joined: U_NEW" in model.inputs[0] and "thread_ts" not in model.inputs[0]
+
+
 def test_a_channel_filter_matches_an_id_or_a_name():
-    event = parse_message(message())
+    event = parse_event(message())
     named = type(event)(**{**event.__dict__, "channel_name": "bugs"})
 
     assert event.kind == "message" and event.key == "T1:C_BUGS:100.1"
-    assert channel_refusal(event, ["C_BUGS"]) is None
-    assert channel_refusal(named, ["#bugs"]) is None
-    assert "is not one of" in channel_refusal(named, ["#support"])
+    assert refusal(event, {"channels": ["C_BUGS"]}) is None
+    assert refusal(named, {"channels": ["#bugs"]}) is None
+    assert "is not one of" in refusal(named, {"channels": ["#support"]})
+    assert parse_event(joined()).key is None
 
 
 def test_slack_needs_an_entity_or_a_trigger():
@@ -135,4 +220,6 @@ def test_slack_needs_an_entity_or_a_trigger():
     with pytest.raises(ValueError, match="or a trigger that listens to it"):
         slack.get_router()
     with pytest.raises(ValueError, match="event kinds from"):
-        slack.on("reaction_added")
+        slack.on("file_shared")
+    with pytest.raises(ValueError, match='filters the "reaction_added" event'):
+        slack.on("message", reactions=["eyes"])

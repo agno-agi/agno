@@ -60,7 +60,7 @@ surface.
 | [28_compaction](./28_compaction/) | Keep long sessions inside the context window, and fold a session on demand over the `/compact` route. |
 | [32_github](./32_github/) | Receive a GitHub App's signed deliveries for chosen repositories, hand each new issue or comment to a handler, and act with the App's installation token. |
 | [33_msteams](./33_msteams/) | Serve Microsoft Teams agents, teams, and workflows in personal chats, group chats, and channels, with inbound media. |
-| [34_triggers](./34_triggers/) | Start a run of an agent, team or workflow from an event: a new GitHub issue that later comments continue, a message in a Slack channel that thread replies continue, or a cron schedule. |
+| [34_triggers](./34_triggers/) | Start a run of an agent, team or workflow from an event: a new GitHub issue that later comments continue, a Slack message, mention, reaction or channel join, or a cron schedule. |
 
 ## Canonical ports
 
