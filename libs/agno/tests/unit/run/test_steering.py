@@ -864,6 +864,53 @@ async def test_a_run_that_ended_for_good_drops_the_steers_it_never_took_in(
 
 
 @pytest.mark.asyncio
+async def test_a_background_run_cancelled_before_it_starts_drops_its_steers(installed, manager):
+    # It never executes, so only the background runner can say that it ended for good.
+    from agno.run import cancel
+    from agno.run.agent import RunOutput
+    from agno.run.background import _execute_background
+
+    run = RunOutput(run_id="r1")
+    await cancel.aregister_run("r1", None, run)
+    steer_run("r1", "sent while the run waited for a slot")
+    await cancel.acancel_run("r1")
+
+    async def _never_executes() -> None:
+        raise AssertionError("a cancelled run does not execute")
+
+    async def _transition(final: bool) -> None:
+        pass
+
+    await _execute_background(run, _never_executes, _transition)
+
+    assert run.status == RunStatus.cancelled
+    assert manager.get_pending_steers("r1") == []
+
+
+@pytest.mark.asyncio
+async def test_a_background_run_that_fails_keeps_its_steers(installed, manager):
+    from agno.run import cancel
+    from agno.run.agent import RunOutput
+    from agno.run.background import _execute_background
+
+    run = RunOutput(run_id="r1")
+    await cancel.aregister_run("r1", None, run)
+    steer = steer_run("r1", "sent before the run failed")
+
+    async def _fails() -> None:
+        raise RuntimeError("the provider is down")
+
+    async def _transition(final: bool) -> None:
+        pass
+
+    await _execute_background(run, _fails, _transition)
+
+    assert run.status == RunStatus.error
+    assert manager.get_pending_steers("r1") == [steer]
+    assert cancel.is_run_registered_here("r1") is False
+
+
+@pytest.mark.asyncio
 async def test_a_duplicate_run_that_completes_leaves_the_first_runs_steers(installed, manager):
     from agno.run import cancel
     from agno.run.agent import RunOutput

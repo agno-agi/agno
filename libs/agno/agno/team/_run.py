@@ -9247,8 +9247,8 @@ async def _acontinue_run_background_stream(
             # the run from the session so the cancel is never silently skipped.
             log_info(f"Background continue-run stream {_run_id} cancelled while waiting for a slot")
             producer_terminal = RunStatus.cancelled if take_over_in_place else None
+            cancelled_run: Optional[TeamRunOutput] = None
             try:
-                cancelled_run: Optional[TeamRunOutput] = None
                 if take_over_in_place:
                     cancelled_run = run_response
                 if take_over_in_place and cancelled_run is None:
@@ -9268,7 +9268,8 @@ async def _acontinue_run_background_stream(
                     f"Failed to persist cancelled state for background continue-run stream {_run_id}",
                     exc_info=True,
                 )
-            await acleanup_run(_run_id)
+            # The run it cancelled ended for good: the steers still held for it are dropped
+            await acleanup_run(_run_id, cancelled_run)
         except Exception as e:
             producer_error = e
             refused = isinstance(e, RunNotContinuableError)
