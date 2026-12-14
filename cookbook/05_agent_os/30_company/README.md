@@ -8,6 +8,9 @@ PostgreSQL is supported for production, with the same sync and async methods.
 | `01_manage_goals.py` | Create two owners' Goals, list unscoped or by owner, soft-delete, inspect and restore. |
 | [`10_customer_feedback/`](10_customer_feedback/README.md) | Live GPT-6.1 Sol feedback review, human acceptance, and a saved product brief through the AgentOS UI. |
 | `21_github_source.py` | A GitHub repository's issues as a Source: a Routine on Mini Agent proposes Tasks with an issue link as evidence, and a second run proposes nothing twice. With `--chat`, a person asks Super Agent to monitor the repository and it creates the Goal, the Source and the Routine. Needs PostgreSQL and `OPENAI_API_KEY`. |
+| [`23_findings.py`](23_findings.py) | Connect two pilot updates, inspect the evidence, acknowledge a Finding and scan again. Uses temporary SQLite and `OPENAI_API_KEY`. |
+| [`24_agent_findings.py`](24_agent_findings.py) | Report a company-wide observation, then report and acknowledge a Finding on a Goal. Uses temporary SQLite and `OPENAI_API_KEY`. |
+| [`25_slack_findings.py`](25_slack_findings.py) | Connect updates from separate Slack channels or two Markdown files on a local AgentOS. Super Agent can share the Finding in its proactive channel and answer questions in the thread. |
 
 Run with the development environment:
 
@@ -23,6 +26,10 @@ The routes are `GET` and `POST /company/goals`, `GET`, `PATCH` and
 `DELETE /company/goals/{id}`, and `POST /company/goals/{id}/restore`.
 Lists return `{data, meta}` with `limit` and `page`; reads accept
 `include_deleted=true`. Restore requires `goals:delete`, like deletion.
+Deleting a Goal archives its Routines with it and keeps their run history. It returns 409 while one
+of them is running. Restoring the Goal brings back its Projects, Tasks and those Routines. A Routine
+that was already archived stays archived. A scheduled Routine that was enabled comes back paused;
+resume it with `POST /company/routines/{id}/resume`.
 Read and create/update require `goals:read` and `goals:write` respectively.
 
 `CompanyManager` takes a sync database; `AsyncCompanyManager` takes an async
@@ -31,6 +38,86 @@ a total. `user_id=None` is unscoped; a string filters by owner before paging.
 The HTTP layer records the authenticated caller as the creator. Company records
 are shared: reads need the read scope and writes need the write or delete scope,
 whoever created the Goal. User isolation does not restrict Company records.
+
+### Report and acknowledge Findings
+
+Super Agent and agents with `CompanyTools` can report a Finding directly.
+For a company-wide observation, omit `goal_id`. You can report before any
+Goals or Sources exist. Explain the basis of the observation in the Finding.
+If you cite Sources, use complete documents read with `read_goal_source` in
+the current run. To report on a Goal, pass its `goal_id` and cite at least
+one document from its Sources.
+
+Each key identifies one discovery within a Goal or within company-wide
+history. Direct reports record the agent or team and run ID. A Routine
+always uses its configured Goal and records its Routine and schedule run IDs.
+The three-Finding limit covers a whole run, including reports across scopes.
+Members and steps in one Routine share that limit.
+
+Outside a Routine, `list_goal_findings()` and `GET /company/findings` return
+only Findings without a Goal. Pass a Goal ID or use
+`GET /company/goals/{goal_id}/findings` for one Goal. Shared Attention shows
+both. At the database level, `get_findings()` lists both and
+`get_findings(company_only=True)` filters to company-wide observations.
+
+With `findings:read` and `findings:write`, an agent or Routine can call
+`acknowledge_goal_findings(goal_id="pilots", finding_id="...")` for one Finding
+or `acknowledge_goal_findings(goal_id="pilots", all_findings=True)` for all.
+Routines can only acknowledge Findings on their own Goal. Ask for this explicitly
+in the Routine instructions. Acknowledgement clears shared Attention for everyone
+and preserves the first acknowledgement, delivery receipts and Goal history.
+The corresponding requests are `POST /company/findings/{id}/acknowledge` and
+`POST /company/goals/{goal_id}/findings/acknowledge`.
+To acknowledge only company-wide Findings, use
+`acknowledge_goal_findings(all_findings=True)` outside a Routine or
+`POST /company/findings/acknowledge`.
+
+### Share Findings in Slack
+
+With proactive checks enabled, Super Agent can share a pending Finding on
+an active Goal. Company-wide Findings without a Goal stay in shared Attention
+until acknowledged. Confirmed Slack delivery clears shared Attention for
+the posted Finding and keeps it in Goal history without acknowledging it.
+Tag the bot in the thread to ask a question or explicitly ask it to acknowledge
+that Finding.
+
+The default scheduler role includes `findings:read` and `findings:write`.
+On an existing deployment, the scheduler needs `findings:read` to share
+Findings. A scheduled job that acknowledges them needs both permissions.
+
+### Enable Findings on an existing deployment
+
+AgentOS preserves saved role permissions on upgrade. Before enabling `report-finding`,
+check the role of the user or service account that runs the Routine. It needs
+`findings:read` and `findings:write` alongside its existing Goal and Source access.
+Readers need `findings:read` to see Findings and their evidence. Grant
+`findings:write` to anyone who should also report or acknowledge Findings.
+Reporting with citations requires `sources:read`.
+
+As an administrator, inspect `GET /authz/roles/{slug}` first. To add missing
+permissions, use `PATCH /authz/roles/{slug}/scopes` with the appropriate role name
+and body. An upsert replaces an explicit denial for the same scope, so leave out
+any permissions you intend to deny.
+
+| Role | Example request body |
+| --- | --- |
+| Routine worker or person who can acknowledge Findings | `{"upsert":["findings:read","findings:write"]}` |
+| Reader | `{"upsert":["findings:read"]}` |
+
+Super Agent checks the caller’s permissions before creating a Routine with
+`report-finding`. Without Findings access, it defaults to scanning Sources
+and proposing Tasks. Existing Routines keep their configured skills.
+
+Use `skills=["scan-sources", "report-finding"]` for discoveries only. Include
+`"propose-task"` if the Routine should also propose work. Adding `report-finding`
+to a template keeps the template’s tools. A Finding can cite several Slack
+threads. Each Slack Task proposal must cite one thread so repeat scans can
+recognize the same work. If a Routine groups threads by mistake, it can recover
+by proposing a Task for each thread separately in the same run.
+
+When a Routine reports a Finding, the run output includes its ID, key and
+whether it was newly created under `output.findings`. This also works without
+`scan-sources`.
 
 ### Sync a declared Goal on deploy
 
@@ -968,7 +1055,7 @@ Accept is the rule, and four cases still wait for the person:
 | The executor is one the person may not run | Refused. Nothing is created. |
 | The executor runs in a sandbox, so it can push code | The Task is recorded in Backlog with that executor suggested. `accept_company_task` accepts it, after its confirmation. |
 | More than five Tasks added accepted in one run | The sixth and later are recorded in Backlog. `accept_company_task` accepts them, with one confirmation for all. |
-| The work sends, publishes, pushes or spends | Only the model can tell. Its instructions say to state what the work involves and ask before adding it. |
+| The work sends, publishes, pushes or spends | Super Agent explains the action and asks once. When a tool already asks for confirmation, that confirmation covers the action it shows. |
 
 The count of five is per Super Agent run and held in the serving process. A paused
 run that continues keeps its count. A new message is a new run.
@@ -1029,6 +1116,19 @@ person decides on the record they were shown.
 Nothing is accepted unless every listed Task is a proposal with the title shown.
 Each Task names the `updated_at` the person saw. A Task edited after that is not
 accepted: read it again and request a new confirmation.
+
+For one sandboxed coding Task, Super Agent can pass `start_and_open_pr_in="owner/repo"`
+to `accept_company_task`. Include the Task's `revision` from the proposal or
+`list_company_tasks`. This binds the approval to the brief, evidence and attached
+context even when two edits share the same timestamp. Slack shows the revision,
+repository and a **Start Task** button. The person who clicks it needs the
+permissions to accept the Task and `wiki:read` to start work. AgentOS records
+that person as the approver and starter, including for delegated approvals.
+The executor gets instructions to implement and test
+the change, push a branch, open or update a PR, and return its URL and checks.
+This applies only to that attempt. It does not authorize merging or deploying,
+override restrictions in the brief, or change the coding agent's permissions.
+For review, local-only work or acceptance without starting, leave the argument unset.
 
 A run that pauses and is never answered stays paused. It does not expire and it
 decides nothing. The person can answer it later, or send a new message, which starts
@@ -1674,8 +1774,12 @@ Routine(..., auto_accept=AutoAccept(default_executor="codex-engineer"))
 Routine(..., auto_accept=AutoAccept(default_executor="codex-engineer", executors=["writer"]))
 ```
 
-**On by default for a Routine a person creates.** A Routine gets `AutoAccept()` when a
-person creates it and says nothing of `auto_accept`: through `POST /company/routines`,
+**Findings-only Routines default to off.** They cannot propose Tasks, so they
+need no personal grant. Any member with permission to run the Routine can
+trigger it. Existing Routines keep their saved setting.
+
+**Routines that propose work default to on.** A Routine gets `AutoAccept()` when a
+person omits `auto_accept` in `POST /company/routines`,
 `POST /company/setup`, or Super Agent's `create_goal_routine` and `create_company_goal`.
 The policy is authorized as that person and stored with their grant, exactly as when
 they turn it on afterwards, so the Routine's accepted work runs under their permissions
@@ -1854,9 +1958,7 @@ agent-added website Sources; local files remain human-configured Sources.
 Team executors record the team's injected id in `config.metadata.agent_id`.
 Routine authority is bound to its Goal even with isolation disabled. Ordinary
 schedule mutation routes refuse Company-managed rows; use `/company/routines`.
-An archived Goal cannot dispatch its Routine: the scheduler records the refusal
-and disables the schedule. Owners can still pause it; restore the Goal before
-explicitly resuming the Routine.
+The scheduler also checks the Goal before dispatching a Routine left enabled on an archived Goal by an older deployment.
 
 Repeated Routine Project proposals reuse an identity derived from Goal,
 Routine and proposal name, preserving human edits and archives. Intake's Task
@@ -1874,19 +1976,27 @@ ten minutes. Transport is bounded to one minute. Delivery remains at least once
 across a crash after sending but before recording its receipt; interfaces do not
 provide a common transactional delivery guarantee.
 
-Run `08_custom_routines.py` to create a Routine with instructions and no template
-or initial Sources, then add an attributed website through `CompanyTools`.
+Run `08_custom_routines.py` to create a Routine with `skills=["scan-sources", "propose-task"]`
+and release-specific instructions. Index its local release notes, then add an attributed
+website through `CompanyTools`.
 The example is offline; the integration tests execute custom and search-style
 Routines through the scheduler and durable queue on all four SQL adapters.
 
-`template` is optional. Without one, creation requires nonempty `instructions`.
-With a template, creation copies its Skill text unless explicit instructions are
-supplied. Name, instructions, executor type/id, cron expression and timezone can
+A Routine can supply instructions, skills, a template, or a combination. Agno copies
+the selected skills into the scheduled message in list order, followed by the
+Routine's instructions. `scan-sources` enables the same per-Source coverage report
+as `template="intake"`. A successful skill-based scan keeps the executor's answer
+in `output.content`, with coverage and proposals in `output.sources` and `output.tasks`.
+Use `propose-task` alone for work based on known documents.
+The existing `template=` supplies default instructions when explicit instructions
+are omitted. Name, instructions, executor type/id, cron expression and timezone can
 be edited with PATCH. Executor edits reuse scheduler authorization and target
 checks. If a policy is present, executor edits also recheck the human's permission
 to run the policy executor and re-stamp the grant. Editing instructions preserves
-the policy fingerprint and its spent acceptance budget. Stored instructions are
-not refreshed when Skill files change.
+the policy fingerprint and its spent acceptance budget. Each run uses the saved
+message. Editing instructions on a Routine with `skills` reapplies those skills
+to the new text. On skills Routines, `payload.metadata.instructions` holds the
+authored text and is empty when the skills supply all instructions.
 A Routine with `template: null` never completes Projects automatically, even
 when its policy sets `complete_projects: true`.
 A custom Routine does maintenance only when it calls the Refresh tool, and

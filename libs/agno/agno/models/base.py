@@ -54,6 +54,7 @@ from agno.tools.function import (
     UserFeedbackQuestion,
     UserInputField,
 )
+from agno.tools.input_required import ToolInputRequired
 from agno.utils.log import log_debug, log_error, log_info, log_warning
 from agno.utils.model_retry import backoff_delay, next_retry_delay
 from agno.utils.timer import Timer
@@ -1733,6 +1734,7 @@ class Model(ABC):
                 function_call_results: List[Message] = []
 
                 # Execute function calls
+                tool_call_paused = False
                 async for function_call_response in self.arun_function_calls(
                     function_calls=function_calls_to_run,
                     function_call_results=function_call_results,
@@ -1742,6 +1744,11 @@ class Model(ABC):
                 ):
                     if self.cache_response and isinstance(function_call_response, ModelResponse):
                         streaming_responses.append(function_call_response)
+                    if (
+                        isinstance(function_call_response, ModelResponse)
+                        and function_call_response.event == ModelResponseEvent.tool_call_paused.value
+                    ):
+                        tool_call_paused = True
                     yield function_call_response
 
                 # Add a function call for each successful execution
@@ -1803,6 +1810,10 @@ class Model(ABC):
 
                 # If we have any tool calls that require user input, break the loop
                 if any(fc.function.requires_user_input for fc in function_calls_to_run):
+                    break
+
+                # A tool paused mid-call to ask the user
+                if tool_call_paused:
                     break
 
                 # Check if run_response has requirements (e.g., from member agent HITL)
@@ -1997,9 +2008,27 @@ class Model(ABC):
         """
         function_calls_to_run: List[FunctionCall] = []
         if assistant_message.tool_calls is not None:
+            # Decide before dispatch: asynchronous calls in one batch may run concurrently.
+            exclusive = None
+            if functions and len(assistant_message.tool_calls) > 1:
+                for call in assistant_message.tool_calls:
+                    fn = functions.get(call.get("function", {}).get("name", ""))
+                    if fn and fn.stop_after_tool_call and fn.skip_other_tool_calls:
+                        exclusive = call
+                        break
             for tool_call in assistant_message.tool_calls:
                 _tool_call_id = tool_call.get("id")
                 _tool_call_name = tool_call.get("function", {}).get("name")
+                if exclusive is not None and tool_call is not exclusive:
+                    messages.append(
+                        Message(
+                            role=self.tool_message_role,
+                            tool_call_id=_tool_call_id,
+                            tool_name=_tool_call_name,
+                            content="Not executed because the same response ended the turn.",
+                        )
+                    )
+                    continue
                 _function_call = get_function_call_for_tool_call(tool_call, functions)
                 if _function_call is None:
                     messages.append(
@@ -2194,6 +2223,12 @@ class Model(ABC):
         stop_after_tool_call_from_exception = False
         try:
             function_execution_result = function_call.execute()
+        except ToolInputRequired:
+            # A mid-call pause is resumed by acontinue_run only, so a sync run cannot take one
+            raise ValueError(
+                f"Tool {function_call.function.name} paused mid-call to ask the user, which only an async run "
+                "supports: use arun() and acontinue_run()"
+            )
         except AgentRunException as a_exc:
             # Update additional messages from function call
             _handle_agent_exception(a_exc, additional_input)
@@ -2947,6 +2982,26 @@ class Model(ABC):
                                         function_call_success = False
                                 break
                             async_gen_index += 1
+
+            # The tool paused mid-call to ask the user: the call stays open until the run is continued
+            if isinstance(function_call_success, ToolInputRequired):
+                yield ModelResponse(
+                    tool_executions=[
+                        ToolExecution(
+                            tool_call_id=function_call.call_id,
+                            tool_name=function_call.function.name,
+                            tool_args=function_call.arguments,
+                            toolkit=function_call.function.owning_toolkit,
+                            requires_user_input=True,
+                            user_input_schema=function_call_success.user_input_schema,
+                            resume_state=function_call_success.resume_state,
+                            pause_source=function_call_success.source,
+                            pause_id=function_call_success.pause_id,
+                        )
+                    ],
+                    event=ModelResponseEvent.tool_call_paused.value,
+                )
+                continue
 
             updated_session_state = function_execution_result.updated_session_state
 

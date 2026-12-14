@@ -499,13 +499,13 @@ class AsyncPostgresDb(AsyncBaseDb):
 
             # Add multi-column unique constraints with table-specific names
             for constraint in schema_unique_constraints:
-                constraint_name = f"{table_name}_{constraint['name']}"
+                constraint_name = bound_index_name(type(self).__name__, f"{table_name}_{constraint['name']}")
                 constraint_columns = constraint["columns"]
                 table.append_constraint(UniqueConstraint(*constraint_columns, name=constraint_name))
 
             # Add indexes to the table definition
             for idx_col in indexes:
-                idx_name = f"idx_{table_name}_{idx_col}"
+                idx_name = bound_index_name(type(self).__name__, f"idx_{table_name}_{idx_col}")
                 table.append_constraint(Index(idx_name, idx_col))
 
             # Composite indexes
@@ -523,7 +523,7 @@ class AsyncPostgresDb(AsyncBaseDb):
                 if missing:
                     raise ValueError(f"Partial unique index references missing columns in {table_name}: {missing}")
 
-                idx_name = f"{table_name}_{idx_config['name']}"
+                idx_name = bound_index_name(type(self).__name__, f"{table_name}_{idx_config['name']}")
                 Index(
                     idx_name,
                     *[table.c[c] for c in idx_columns],
@@ -713,6 +713,13 @@ class AsyncPostgresDb(AsyncBaseDb):
                 create_table_if_not_found=create_table_if_not_found,
             )
             return self.learnings_table
+
+        if table_type == "findings":
+            return await self._get_or_create_table(
+                table_name=self.findings_table_name,
+                table_type="findings",
+                create_table_if_not_found=create_table_if_not_found,
+            )
 
         if table_type == "sources":
             return await self._get_or_create_table(
@@ -6939,7 +6946,9 @@ class AsyncPostgresDb(AsyncBaseDb):
             log_error(f"Job queue store: requeue failed for job {job_id}: {e}")
             return False
 
-    async def continue_job(self, job_id: str, continue_payload: Dict[str, Any]) -> Dict[str, Any]:
+    async def continue_job(
+        self, job_id: str, continue_payload: Dict[str, Any], from_failed: bool = False
+    ) -> Dict[str, Any]:
         """Continuation CAS: flip the EXISTING paused ticket back to queued,
         mirroring requeue_job's transition (row-locked read + conditional
         update in one transaction). No new rows, ever - id == run_id is
@@ -6947,6 +6956,10 @@ class AsyncPostgresDb(AsyncBaseDb):
         is REPLACED WHOLESALE with this continue's inputs (never accumulated
         across pause cycles). Budget grant: max_attempts = attempt + 1 -
         exactly one more execution, regardless of the configured retry budget.
+
+        With from_failed, a failed ticket is flipped the same way: the continue
+        of a run whose worker was lost. Like a requeue, it rejoins its session
+        behind every live turn.
 
         Returns {"outcome": "queued" | "attach" | "conflict", "job": row}:
         queued = CAS won; attach = ticket already queued/running (double-click
@@ -6960,19 +6973,29 @@ class AsyncPostgresDb(AsyncBaseDb):
         table = await self._get_table(table_type="jobs")
         if table is None:
             raise RuntimeError("Job queue table not found")
+        from agno.job_queue.session import is_serialized, with_session_seq
+
         now = _db_epoch()
         async with self.async_session_factory() as sess:
             async with sess.begin():
+                if from_failed:
+                    # Same isolation as requeue_job, which sequences a ticket the same way.
+                    await sess.connection(execution_options={"isolation_level": "READ COMMITTED"})
                 row = (await sess.execute(select(table).where(table.c.id == job_id).with_for_update())).fetchone()
                 if row is None:
                     return {"outcome": "conflict", "job": None}
                 job = dict(row._mapping)
-                if job["status"] in ("completed", "failed", "cancelled"):
+                flips_failed = from_failed and job["status"] == "failed"
+                if job["status"] in ("completed", "failed", "cancelled") and not flips_failed:
                     return {"outcome": "conflict", "job": job}
                 if job["status"] in ("queued", "running"):
                     return {"outcome": "attach", "job": job}
                 payload = dict(job.get("payload") or {})
-                payload["continue"] = dict(continue_payload)
+                if flips_failed and is_serialized(job):
+                    payload = dict(with_session_seq(job, await self._q_next_session_seq(sess, table, job))["payload"])
+                payload["continue"] = (
+                    {**continue_payload, "leg_attempt": job["attempt"] + 1} if flips_failed else dict(continue_payload)
+                )
                 values: Dict[str, Any] = {
                     "status": "queued",
                     "payload": payload,
@@ -7722,6 +7745,82 @@ class AsyncPostgresDb(AsyncBaseDb):
         async with self.async_session_factory() as sess, sess.begin():
             await sess.execute(stmt)
 
+    # --- Findings ---
+
+    async def create_finding(self, data: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], bool]:
+        from agno.db.sql.findings import insert_finding
+
+        table = await self._get_table_on_first_use("findings", self.findings_table_name)
+        sources = await self._get_table("sources") if data.get("evidence") else None
+        goals = await self._get_table("goals")
+        if table is None:
+            raise ValueError("Findings table unavailable")
+        async with self.async_session_factory() as sess, sess.begin():
+            return await sess.run_sync(insert_finding, goals, table, sources, data)
+
+    async def get_findings(
+        self,
+        *,
+        goal_id: Optional[str] = None,
+        company_only: bool = False,
+        acknowledged: Optional[bool] = None,
+        pending_only: bool = False,
+        limit: Optional[int] = 20,
+        page: int = 1,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        from agno.db.sql.findings import list_findings
+
+        table = await self._get_table("findings")
+        goals = await self._get_table("goals")
+        if table is None:
+            return [], 0
+        async with self.async_session_factory() as sess:
+            return await sess.run_sync(
+                list_findings, goals, table, goal_id, acknowledged, pending_only, limit, page, company_only
+            )
+
+    async def get_finding(self, finding_id: str) -> Optional[Dict[str, Any]]:
+        from agno.db.sql.findings import read_finding
+
+        table = await self._get_table("findings")
+        goals = await self._get_table("goals")
+        if table is None:
+            return None
+        async with self.async_session_factory() as sess:
+            return await sess.run_sync(read_finding, goals, table, finding_id)
+
+    async def acknowledge_finding(self, finding_id: str, user_id: Optional[str]) -> Optional[Dict[str, Any]]:
+        from agno.db.sql.findings import acknowledge_finding
+
+        table = await self._get_table("findings")
+        goals = await self._get_table("goals")
+        if table is None:
+            return None
+        async with self.async_session_factory() as sess, sess.begin():
+            return await sess.run_sync(acknowledge_finding, goals, table, finding_id, user_id)
+
+    async def acknowledge_goal_findings(
+        self, goal_id: Optional[str], user_id: Optional[str], *, finding_id: Optional[str] = None
+    ) -> int:
+        from agno.db.sql.findings import acknowledge_goal_findings
+
+        table = await self._get_table("findings")
+        goals = await self._get_table("goals")
+        if table is None:
+            return 0
+        async with self.async_session_factory() as sess, sess.begin():
+            return await sess.run_sync(acknowledge_goal_findings, goals, table, goal_id, user_id, finding_id)
+
+    async def record_finding_delivery(self, finding_id: str, delivery: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        from agno.db.sql.findings import record_finding_delivery
+
+        table = await self._get_table("findings")
+        goals = await self._get_table("goals")
+        if table is None:
+            return None
+        async with self.async_session_factory() as sess, sess.begin():
+            return await sess.run_sync(record_finding_delivery, goals, table, finding_id, delivery)
+
     # --- Sources ---
 
     async def create_source(self, source_data: Dict[str, Any], reuse: bool = False) -> Dict[str, Any]:
@@ -7999,8 +8098,9 @@ class AsyncPostgresDb(AsyncBaseDb):
         async with self.async_session_factory() as sess:
             return await sess.run_sync(goal_counts, goals, projects, tasks, sources, goal_ids)
 
-    async def delete_goal(self, goal_id: str, user_id: Optional[str] = None) -> bool:
+    async def delete_goal(self, goal_id: str, user_id: Optional[str] = None, *, schedule_db: Any = None) -> bool:
         from agno.db.sql.company import archive_goal
+        from agno.db.sql.goal_routines import archive_external_goal_schedules, shares_goal_transaction
 
         table = await self._get_table(table_type="goals")
         if table is None:
@@ -8008,8 +8108,15 @@ class AsyncPostgresDb(AsyncBaseDb):
         goals = table
         projects = await self._get_table(table_type="projects", create_table_if_not_found=True)
         tasks = await self._get_table(table_type="tasks", create_table_if_not_found=True)
+        scheduler = self if schedule_db is None else schedule_db
+        local = shares_goal_transaction(self, scheduler)
         async with self.async_session_factory() as sess, sess.begin():
-            return await sess.run_sync(archive_goal, goals, projects, tasks, goal_id, user_id)
+            archived = await sess.run_sync(
+                archive_goal, goals, projects, tasks, goal_id, user_id, scheduler if local else None
+            )
+            if archived and not local:
+                await archive_external_goal_schedules(scheduler, goal_id)
+            return archived
 
     async def restore_goal(self, goal_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         from agno.db.sql.company import restore_goal
@@ -8651,10 +8758,12 @@ class AsyncPostgresDb(AsyncBaseDb):
         expected_job_id: Optional[str] = None,
         start_on_request: bool = False,
         expected_transitions: Optional[List[Dict[str, Any]]] = None,
+        expected_revision: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Apply a lifecycle transition only if the observed state still matches."""
         from agno.db.schemas.tasks import _acceptance_count, task_transition_fields
         from agno.db.sql.company import (
+            checked_task_transition,
             lock_adopted_goal,
             lock_child,
             lock_parent,
@@ -8740,4 +8849,4 @@ class AsyncPostgresDb(AsyncBaseDb):
             if user_id is not None:
                 update = update.where(table.c.user_id == user_id)
             result = (await sess.execute(update.values(**fields).returning(table))).fetchone()
-            return dict(result._mapping) if result else None
+            return checked_task_transition(result, expected_revision)

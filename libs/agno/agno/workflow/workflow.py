@@ -12079,28 +12079,21 @@ _COMPONENT_LIST_PAGE = 100
 _COMPONENT_LIST_CAP = 1000
 
 
-def get_workflows(
+def list_workflow_components(
     db: "BaseDb",
-    registry: Optional["Registry"] = None,
     exclude_component_ids: Optional[Set[str]] = None,
     user_id: Optional[str] = None,
-) -> List["Workflow"]:
+) -> List[Dict[str, Any]]:
     """
-    Get all workflows from the database.
-
-    Sets _version and _stage on each workflow from the component metadata.
+    List the component rows of the stored workflows, without reading their configs.
 
     Args:
-        db: Database to load workflows from
-        registry: Optional registry for rehydrating tools
+        db: Database to list workflows from
         exclude_component_ids: Component IDs to exclude from results.
-        user_id: If set, only load workflows owned by this user, unowned (shared), or published.
+        user_id: If set, only list workflows owned by this user, unowned (shared), or published.
     """
     exclude_component_ids = set(exclude_component_ids or ()) | RESERVED_MANAGER_IDS
-    workflows: List[Workflow] = []
     try:
-        from agno.utils.component_scope import component_owner_scope
-
         # The DB default page is one small page and the catalog can exceed it
         # (other users' published components compete for the same slots), so
         # page until the filtered total is exhausted or the cap is hit.
@@ -12137,29 +12130,71 @@ def get_workflows(
                     f"Workflow listing truncated by safety cap: returning {len(components)} of {total} components"
                 )
                 break
-        for component in components:
-            try:
-                config = db.get_config(component_id=component["component_id"])
-                if config is not None:
-                    workflow_config = config.get("config")
-                    if workflow_config is not None:
-                        component_id = component["component_id"]
-                        if "id" not in workflow_config:
-                            workflow_config["id"] = component_id
-                        # Resolve DB-backed step executors under the workflow's owner scope.
-                        with component_owner_scope(user_id):
-                            # Lenient on purpose: listings must show degraded components so they stay fixable.
-                            workflow = Workflow.from_dict(workflow_config, db=db, registry=registry, strict=False)
-                        workflow.id = component_id
-                        workflow._version = component.get("current_version")
-                        workflow._stage = config.get("stage")
-                        workflows.append(workflow)
-            except Exception as e:
-                component_id = component.get("component_id", "unknown")
-                log_error(f"Error loading Workflow {component_id} from database: {str(e)}")
-                continue
-        return workflows
-
+        return components
     except Exception as e:
         log_error(f"Error loading Workflows from database: {str(e)}")
         return []
+
+
+def get_workflows_from_components(
+    db: "BaseDb",
+    components: List[Dict[str, Any]],
+    registry: Optional["Registry"] = None,
+    user_id: Optional[str] = None,
+) -> List["Workflow"]:
+    """
+    Rebuild workflows from the rows ``list_workflow_components`` returned. Each row costs a
+    config read and a rehydration, and a row that cannot be rebuilt is skipped.
+
+    Args:
+        db: Database to load workflows from
+        components: Component rows to rebuild
+        registry: Optional registry for rehydrating tools
+        user_id: Owner scope the workflows were listed under.
+    """
+    from agno.utils.component_scope import component_owner_scope
+
+    workflows: List[Workflow] = []
+    for component in components:
+        try:
+            config = db.get_config(component_id=component["component_id"])
+            if config is not None:
+                workflow_config = config.get("config")
+                if workflow_config is not None:
+                    component_id = component["component_id"]
+                    if "id" not in workflow_config:
+                        workflow_config["id"] = component_id
+                    # Resolve DB-backed step executors under the workflow's owner scope.
+                    with component_owner_scope(user_id):
+                        # Lenient on purpose: listings must show degraded components so they stay fixable.
+                        workflow = Workflow.from_dict(workflow_config, db=db, registry=registry, strict=False)
+                    workflow.id = component_id
+                    workflow._version = component.get("current_version")
+                    workflow._stage = config.get("stage")
+                    workflows.append(workflow)
+        except Exception as e:
+            component_id = component.get("component_id", "unknown")
+            log_error(f"Error loading Workflow {component_id} from database: {str(e)}")
+            continue
+    return workflows
+
+
+def get_workflows(
+    db: "BaseDb",
+    registry: Optional["Registry"] = None,
+    exclude_component_ids: Optional[Set[str]] = None,
+    user_id: Optional[str] = None,
+) -> List["Workflow"]:
+    """
+    Get all workflows from the database.
+
+    Sets _version and _stage on each workflow from the component metadata.
+
+    Args:
+        db: Database to load workflows from
+        registry: Optional registry for rehydrating tools
+        exclude_component_ids: Component IDs to exclude from results.
+        user_id: If set, only load workflows owned by this user, unowned (shared), or published.
+    """
+    components = list_workflow_components(db=db, exclude_component_ids=exclude_component_ids, user_id=user_id)
+    return get_workflows_from_components(db=db, components=components, registry=registry, user_id=user_id)

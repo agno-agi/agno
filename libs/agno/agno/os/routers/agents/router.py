@@ -1,7 +1,20 @@
 import asyncio
 import contextlib
 import json
-from typing import TYPE_CHECKING, Any, AsyncGenerator, Awaitable, Callable, Dict, List, Literal, Optional, Union, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    AsyncGenerator,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    Literal,
+    Optional,
+    Tuple,
+    Union,
+    cast,
+)
 from uuid import uuid4
 
 from fastapi import (
@@ -45,9 +58,11 @@ from agno.os.job_queue import (
     _new_queued_run_id,
     aaccept_queued_run,
     aattach_waiting_on,
+    acontinue_after_failure,
     acontinue_via_queue,
     araise_if_ticket_owns_continue,
     aticket_poll_fallback,
+    await_continued_leg,
     component_is_queueable,
     ensure_duplicate_matches_component,
     normalize_idempotency_key,
@@ -74,9 +89,13 @@ from agno.os.schema import (
     AgentSummaryResponse,
     BadRequestResponse,
     InternalServerErrorResponse,
+    ListSource,
     NotFoundResponse,
+    PaginatedResponse,
+    StoredComponentRef,
     UnauthenticatedResponse,
     ValidationErrorResponse,
+    paginate_list,
     stored_component_fields,
 )
 from agno.os.settings import AgnoAPISettings
@@ -85,10 +104,12 @@ from agno.os.utils import (
     afinalize_continue_stream,
     allow_draft_preview,
     amark_continue_stream_running,
+    astored_head_frames,
     classify_upload_file,
     factory_row_handle,
     find_factory_by_id,
     format_sse_event,
+    public_payload,
     get_agent_by_id,
     get_request_kwargs,
     is_form_field_omitted,
@@ -561,6 +582,7 @@ async def _resume_stream_generator(
         # PATH 2: Run finished -- replay missed events from the event stream
         total_buffered = await event_stream.get_event_count(run_id)
         missed_events = await event_stream.replay(run_id, last_event_index=last_event_index)
+        head_frames = await astored_head_frames(agent, run_id, session_id, user_id, last_event_index, missed_events)
         log_debug(
             f"Resume PATH 2: run_id={run_id}, status={buffer_status.value}, "
             f"last_event_index={last_event_index}, total_buffered={total_buffered}, "
@@ -571,13 +593,15 @@ async def _resume_stream_generator(
             "event": "replay",
             "run_id": run_id,
             "status": buffer_status.value,
-            "total_events": len(missed_events),
+            "total_events": len(head_frames) + len(missed_events),
             "total_buffered": total_buffered,
             "last_event_index_requested": last_event_index if last_event_index is not None else -1,
             "message": f"Run {buffer_status.value}. Replaying {len(missed_events)} missed events (of {total_buffered} total).",
         }
         yield f"event: replay\ndata: {json.dumps(meta)}\n\n"
 
+        for frame in head_frames:
+            yield frame
         for ev_index, payload in missed_events:
             yield replayed_payload_to_sse(payload, ev_index, run_id)
         return
@@ -588,6 +612,7 @@ async def _resume_stream_generator(
     # event_index, and terminal detection (including a producer that died
     # without writing a sentinel).
     missed_events = await event_stream.replay(run_id, last_event_index=last_event_index)
+    head_frames = await astored_head_frames(agent, run_id, session_id, user_id, last_event_index, missed_events)
     current_count = await event_stream.get_event_count(run_id)
 
     last_replayed_index = last_event_index if last_event_index is not None else -1
@@ -597,12 +622,14 @@ async def _resume_stream_generator(
             "event": "catch_up",
             "run_id": run_id,
             "status": "running",
-            "missed_events": len(missed_events),
+            "missed_events": len(head_frames) + len(missed_events),
             "current_event_count": current_count,
             "message": f"Catching up on {len(missed_events)} missed events.",
         }
         yield f"event: catch_up\ndata: {json.dumps(meta)}\n\n"
 
+        for frame in head_frames:
+            yield frame
         for ev_index, payload in missed_events:
             yield replayed_payload_to_sse(payload, ev_index, run_id)
             last_replayed_index = max(last_replayed_index, ev_index)
@@ -1208,7 +1235,7 @@ def get_agent_router(
                         **kwargs,
                     ),
                 )
-                return run_response.to_dict()
+                return public_payload(run_response.to_dict())
 
             except InputCheckError as e:
                 raise HTTPException(status_code=400, detail=str(e))
@@ -1349,7 +1376,9 @@ def get_agent_router(
             "- PAUSED + tools provided → apply HITL tool results, resume\n"
             "- PAUSED + resolved admin approval (empty tools) → apply resolution, resume\n"
             "- RUNNING / ERROR (no unresolved HITL requirements) → resume from "
-            "last persisted state\n"
+            "last persisted state. A run that rode the durable queue and stopped mid-flight "
+            "is resumed by a queue worker, with or without `background`. Without it the response "
+            "waits for the run, or is a 202 if no worker starts it within 30 seconds\n"
             "- COMPLETED + new tools → continue with appended messages\n\n"
             "**Tools Parameter:**\n"
             "JSON string containing array of tool execution objects with results. Optional — "
@@ -1625,7 +1654,7 @@ def get_agent_router(
                             native_agent, run_id, session_id, user_id, len(submitted.events or []), answered
                         ):
                             if not isinstance(event, RunOutput):
-                                yield f"event: {event.event}\ndata: {event.to_json()}\n\n"
+                                yield format_sse_event(event)
 
                     return StreamingResponse(stored_native_events(), media_type="text/event-stream")
                 return StreamingResponse(
@@ -1666,6 +1695,58 @@ def get_agent_router(
                 detail="Invalid continue_from. Use 'end', 'last_user', or a numeric message index.",
             )
 
+        queue_worker = getattr(request.app.state, "queue_worker", None)
+        continue_payload = {
+            "updated_tools": tools_data,
+            "input": input,
+            "continue_from": continue_from_value,
+            "kwargs": kwargs,
+        }
+        continues_on_queue = (
+            queue_worker is not None
+            and not isinstance(agent, RemoteAgent)
+            and not fork
+            and not regenerate
+            and component_is_queueable(agent, agent_id, os.agents, os.db)
+            and payload_is_queueable(continue_payload)
+        )
+        if continues_on_queue:
+            # A run that rode the queue and stopped mid-flight goes back on its ticket, whatever
+            # background says: background only decides what this response carries.
+            after_failure = await acontinue_after_failure(
+                queue_worker,
+                agent,
+                "agent",
+                getattr(agent, "id", None) or agent_id,
+                run_id,
+                session_id,
+                user_id,
+                continue_payload,
+                stream_requested=stream,
+                replace_original=replace_original,
+                additional_instructions=additional_instructions,
+            )
+            if after_failure is not None:
+                if stream:
+                    return StreamingResponse(
+                        queued_run_tail_streamer(run_id, from_index=after_failure.get("tail_from")),
+                        media_type="text/event-stream",
+                    )
+                if background or not await await_continued_leg(
+                    queue_worker, agent, run_id, session_id, user_id, request=request
+                ):
+                    return JSONResponse(
+                        status_code=202,
+                        # Like a queued run that has not started, with the turn it waits behind.
+                        content=await aattach_waiting_on(
+                            queue_worker, run_id, {"run_id": run_id, "session_id": session_id, "status": "PENDING"}
+                        ),
+                    )
+                continued = await cast(Agent, agent).aget_run_output(run_id, session_id=session_id, user_id=user_id)
+                if continued is None:
+                    raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
+                return continued.to_dict()
+
         if background:
             # Durable continue: CAS the run's EXISTING paused ticket back to
             # queued (same row, same run_id) so the continuation leg survives
@@ -1674,22 +1755,7 @@ def get_agent_router(
             # inside acontinue_run (unknowable at 202 time) and runs that
             # never rode the queue have no ticket to transition; both keep
             # the detached path below.
-            queue_worker = getattr(request.app.state, "queue_worker", None)
-            continue_payload = {
-                "updated_tools": tools_data,
-                "input": input,
-                "continue_from": continue_from_value,
-                "kwargs": kwargs,
-            }
-            agent_is_queueable = component_is_queueable(agent, agent_id, os.agents, os.db)
-            if (
-                queue_worker is not None
-                and not isinstance(agent, RemoteAgent)
-                and agent_is_queueable
-                and not fork
-                and not regenerate
-                and payload_is_queueable(continue_payload)
-            ):
+            if continues_on_queue:
                 run_row = await agent.aget_run_output(run_id, session_id=session_id, user_id=user_id)  # type: ignore[union-attr]
                 if run_row is not None and getattr(run_row, "status", None) == RunStatus.paused:
                     continue_outcome = await acontinue_via_queue(
@@ -1873,7 +1939,7 @@ def get_agent_router(
                         only_if_tracked=True,
                         final_status=getattr(run_response_obj, "status", None),
                     )
-                return run_response_obj.to_dict()
+                return public_payload(run_response_obj.to_dict())
 
             except RunNotFoundError as e:
                 raise HTTPException(status_code=404, detail=str(e))
@@ -2088,7 +2154,7 @@ def get_agent_router(
 
     @router.get(
         "/agents",
-        response_model=List[AgentResponse],
+        response_model=Union[List[AgentResponse], PaginatedResponse[AgentResponse]],
         response_model_exclude_none=True,
         tags=["Agents"],
         operation_id="get_agents",
@@ -2100,7 +2166,13 @@ def get_agent_router(
             "- Model configuration and capabilities\n"
             "- Available tools and their configurations\n"
             "- Session, knowledge, memory, and reasoning settings\n"
-            "- Only meaningful (non-default) configurations are included"
+            "- Only meaningful (non-default) configurations are included\n\n"
+            "**Filtering:** `source=code` lists only agents defined in code, `source=studio` only "
+            "stored (Studio-built) components. Default and `source=all`: both. `published_only=true` leaves "
+            "out stored components that have no published version.\n\n"
+            "**Pagination (opt-in):** pass `page` and/or `limit` to get a `PaginatedResponse` "
+            "(`{data, meta}`). Without them the full list is returned as a plain array. At most 1000 "
+            "stored components are listed, so `total_count` stops there."
         ),
         responses={
             200: {
@@ -2124,7 +2196,17 @@ def get_agent_router(
             }
         },
     )
-    async def get_agents(request: Request) -> List[AgentResponse]:
+    async def get_agents(
+        request: Request,
+        source: Optional[ListSource] = Query(
+            default=None, description="`code`, `studio` or `all` (default): which agents to list."
+        ),
+        page: Optional[int] = Query(default=None, ge=1, description="Page number (1-indexed). Opt-in pagination."),
+        limit: Optional[int] = Query(default=None, ge=1, le=100, description="Agents per page. Opt-in pagination."),
+        published_only: bool = Query(
+            default=False, description="Leave out stored components that have no published version."
+        ),
+    ) -> Union[List[AgentResponse], PaginatedResponse[AgentResponse]]:
         """Return the list of all Agents present in the contextual OS"""
         # Filter agents based on user's scopes (only if authorization is enabled)
         if getattr(request.state, "authorization_enabled", False):
@@ -2148,45 +2230,65 @@ def get_agent_router(
         else:
             accessible_agents = _listed(os.agents)
 
-        agents: List[AgentResponse] = []
-        if accessible_agents:
-            for agent in accessible_agents:
-                if isinstance(agent, Agent):
-                    agents.append(await AgentResponse.from_agent(agent=agent, is_component=False))
-                elif isinstance(agent, AgentFactory):
-                    agents.append(AgentResponse.from_factory(agent))
-                elif isinstance(agent, RemoteAgent):
-                    agents.append(await agent.get_agent_config())
-                else:
-                    # External framework adapter: build a minimal response
-                    agents.append(_external_agent_response(agent, is_component=False))
+        # Code agents first, then stored ones: one ordered list, filtered by
+        # source before slicing, so a page never overlaps or skips across the
+        # two and total_count only counts what the tab shows.
+        entries: List[Any] = []
+        if source != "studio":
+            entries.extend(accessible_agents)
 
-        if os.db and isinstance(os.db, BaseDb):
-            from agno.agent.agent import get_agents
+        if source != "code" and os.db and isinstance(os.db, BaseDb):
+            from agno.agent.agent import list_agent_components
 
             # Exclude the ids this OS serves, which is what the code half
             # above renders. The registry is a superset - it also carries
             # rehydration context this route never lists - so subtracting it
             # would drop a stored agent with nothing left to list it back.
             exclude_ids = {aid for a in os.agents or [] if (aid := getattr(a, "id", None)) is not None}
-            db_agents = get_agents(
-                db=os.db,
-                registry=registry,
-                exclude_component_ids=exclude_ids or None,
-                user_id=get_scoped_user_id(request),
-            )
-            if db_agents:
-                # Apply the same RBAC filtering to DB-loaded agents
-                if getattr(request.state, "authorization_enabled", False):
-                    db_agents = await afilter_resources_by_access(request, db_agents, "agents")
-                for db_agent in db_agents:
-                    if isinstance(db_agent, Agent):
-                        agent_response = await AgentResponse.from_agent(agent=db_agent, is_component=True)
-                    else:
-                        agent_response = _external_agent_response(db_agent, is_component=True)
-                    agents.append(agent_response)
+            # A stored component is published once it has a current version; code ones always list.
+            stored = [
+                StoredComponentRef(id=row["component_id"], row=row)
+                for row in list_agent_components(
+                    db=os.db,
+                    exclude_component_ids=exclude_ids or None,
+                    user_id=get_scoped_user_id(request),
+                )
+                if not published_only or row.get("current_version") is not None
+            ]
+            # Apply the same RBAC filtering to stored agents
+            if stored and getattr(request.state, "authorization_enabled", False):
+                stored = await afilter_resources_by_access(request, stored, "agents")
+            entries.extend(stored)
 
-        return agents
+        # Slice before rebuilding or building responses: a stored agent costs a
+        # config read and a rehydration, and a RemoteAgent a network fetch.
+        page_entries, meta = paginate_list(entries, page, limit)
+
+        page_agents: List[Tuple[Any, bool]] = [
+            (entry, False) for entry in page_entries if not isinstance(entry, StoredComponentRef)
+        ]
+        page_rows = [entry.row for entry in page_entries if isinstance(entry, StoredComponentRef)]
+        if page_rows and isinstance(os.db, BaseDb):
+            from agno.agent.agent import get_agents_from_components
+
+            db_agents = get_agents_from_components(db=os.db, components=page_rows, registry=registry)
+            page_agents.extend((db_agent, True) for db_agent in db_agents)
+
+        agents: List[AgentResponse] = []
+        for agent, is_component in page_agents:
+            if isinstance(agent, Agent):
+                agents.append(await AgentResponse.from_agent(agent=agent, is_component=is_component))
+            elif isinstance(agent, AgentFactory):
+                agents.append(AgentResponse.from_factory(agent))
+            elif isinstance(agent, RemoteAgent):
+                agents.append(await agent.get_agent_config())
+            else:
+                # External framework adapter: build a minimal response
+                agents.append(_external_agent_response(agent, is_component=is_component))
+
+        if meta is None:
+            return agents
+        return PaginatedResponse(data=agents, meta=meta)
 
     @router.get(
         "/agents/{agent_id}",
@@ -2359,7 +2461,9 @@ def get_agent_router(
         if not run_matches_component(run_output, "agents", agent_id):
             raise HTTPException(status_code=404, detail="Run not found")
 
-        return await aattach_waiting_on(getattr(request.app.state, "queue_worker", None), run_id, run_output.to_dict())
+        return await aattach_waiting_on(
+            getattr(request.app.state, "queue_worker", None), run_id, public_payload(run_output.to_dict())
+        )
 
     @router.get(
         "/agents/{agent_id}/runs/{run_id}/checkpoints",
@@ -2687,7 +2791,7 @@ def get_agent_router(
         for run in runs:
             if not run_matches_component(run, "agents", agent_id):
                 continue
-            run_dict = run.to_dict()
+            run_dict = public_payload(run.to_dict())
             if status and run_dict.get("status") != status:
                 continue
             result.append(RunSchema.from_dict(run_dict))
