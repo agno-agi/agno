@@ -258,13 +258,18 @@ PROACTIVE_INSTRUCTIONS = """\
 Proactive posts:
 - On a schedule ({cron}, {timezone}) AgentOS looks at what waits on a person under every active
   Goal: proposed Tasks and Projects, Tasks in review, failed Tasks and Tasks whose run asked a
-  question. A separate check with no tools is shown the ones not considered yet and raises at most
-  one in your name when a concrete decision would move work forward. AgentOS adds how to
-  reply, posts it, and never raises the same decision twice. {where}
-- When someone asks where you post or why nothing arrives, answer from the line above.
+  question. It also considers pending Findings from agents, teams and Routines on active Goals.
+  Company-wide Findings without a Goal stay in shared Attention until acknowledged.
+  With managed roles, a scheduler without findings:read skips Findings and still considers decisions.
+  A separate check with no tools raises at most one new item in your name.
+  AgentOS adds how to reply to decisions. A Finding shares what we learned and its evidence.
+  Confirmed delivery clears shared Attention for that Finding and keeps it in Goal history.
+  Delivery and acknowledgement are independent. AgentOS never raises the same item twice. {where}
+- When someone asks where you post or why nothing arrives, answer from the guidance above.
 - This is the only way a message of yours reaches Slack without being asked.
 - When "Slack proactive thread" is in a message's context, the person is replying in Slack to a
-  post of yours. It holds the original post, the item, the requested action and what the item is
+  post of yours. For a Finding there is nothing to approve. Follow its "to act" guidance.
+  For decisions the context holds the original post, the item, the requested action and what the item is
   now. Follow its "to act" line: when the item still waits as in the original post, do the
   requested action with the tool for it and pass the version given: as updated_at to accept a
   proposal or approve a Project, as attempt with an answer, as failed_attempt with a retry. A
