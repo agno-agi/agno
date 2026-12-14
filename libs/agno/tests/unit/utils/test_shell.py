@@ -42,6 +42,25 @@ def test_decode_subprocess_output_keeps_utf8_text_with_one_bad_byte(monkeypatch)
     assert decode_subprocess_output("café ".encode("utf-8") + bytes([0xE9])) == "café \ufffd"
 
 
+def test_decode_subprocess_output_cp936_bytes_straddling_a_utf8_pair(monkeypatch):
+    # CP936 for two characters can straddle a valid UTF-8 pair across the
+    # character boundary (the middle c4 bc of ce c4 bc fe). That surviving
+    # character must not block the lossless locale reading: the UTF-8
+    # reading replaced two characters and recovered one, so the multi-byte
+    # locale encoding wins.
+    monkeypatch.setattr(locale, "getpreferredencoding", lambda do_setlocale=False: "cp936")
+    assert decode_subprocess_output("\u6587\u4ef6".encode("cp936")) == "\u6587\u4ef6"
+    assert decode_subprocess_output(b"ok " + "\u6587\u4ef6".encode("cp936")) == "ok \u6587\u4ef6"
+
+
+def test_decode_subprocess_output_keeps_utf8_text_with_two_bad_bytes(monkeypatch):
+    # A single-byte locale accepts almost any bytes, so its strict success
+    # is weak evidence: UTF-8 text with two stray bytes stays UTF-8 under
+    # cp1252 instead of being reread as mojibake.
+    monkeypatch.setattr(locale, "getpreferredencoding", lambda do_setlocale=False: "cp1252")
+    assert decode_subprocess_output("caf\u00e9 ".encode("utf-8") + bytes([0xE9, 0xE9])) == "caf\u00e9 \ufffd\ufffd"
+
+
 def test_decode_subprocess_output_normalizes_line_endings():
     # Restores the universal-newline conversion of the old text=True calls.
     assert decode_subprocess_output(b"one\r\ntwo\rthree\n") == "one\ntwo\nthree\n"
