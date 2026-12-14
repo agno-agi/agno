@@ -265,33 +265,6 @@ def _client_class() -> Any:
     return _AgnoClient
 
 
-@functools.lru_cache(maxsize=None)
-def _form_only_transport_options() -> Any:
-    """Transport options whose session tells servers it answers forms only.
-
-    A pausing client turns a form into a user input requirement but cannot show a link yet, so it
-    must not claim URL elicitation. The SDK declares both modes whenever a client has an elicitation
-    callback, so this session narrows what it declares.
-    """
-    from fastmcp.client.transports.base import TransportOptions
-    from mcp import ClientSession
-    from mcp_types import ElicitationCapability, FormElicitationCapability
-
-    # Extend the session class this fastmcp uses by default (older releases use the SDK's own)
-    base_session: Any = getattr(TransportOptions(), "session_class", None) or ClientSession
-
-    class _FormOnlyElicitationSession(base_session):  # type: ignore[misc, valid-type]
-        def _build_capabilities(self, version: str) -> Any:
-            capabilities = super()._build_capabilities(version)
-            if capabilities.elicitation is None:
-                return capabilities
-            return capabilities.model_copy(
-                update={"elicitation": ElicitationCapability(form=FormElicitationCapability())}
-            )
-
-    return TransportOptions(session_class=_FormOnlyElicitationSession)
-
-
 def _build_fastmcp_client(
     transport: str,
     params: dict,
@@ -363,17 +336,13 @@ def _build_fastmcp_client(
 
     client_timeout = _request_timeout(timeout_seconds, timeout)
 
-    client = _client_class()(
+    return _client_class()(
         fastmcp_transport,
         timeout=client_timeout,
         mode=protocol_mode,
         elicitation_handler=elicitation_handler,
         extensions=extensions,
     )
-    if elicitation_handler is _cancel_pushed_question:
-        # A pausing client answers forms only; fastmcp's own proxy sets its session class the same way
-        client._transport_options = _form_only_transport_options()
-    return client
 
 
 class MCPTools(Toolkit):
@@ -560,7 +529,7 @@ class MCPTools(Toolkit):
                     'pause_on_elicitation needs protocol_mode="auto" (a tool can pause only when the server asks '
                     'through InputRequiredResult): drop protocol_mode="legacy", or leave protocol_mode unset.'
                 )
-            # A client with an elicitation callback tells servers it can answer their questions
+            # A client with an elicitation callback tells servers it can answer forms and links
             self._elicitation_callback = _cancel_pushed_question
 
         if session is None and server_params is None:

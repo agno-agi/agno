@@ -3385,6 +3385,10 @@ def _merge_mid_call_answers(run_response: RunOutput, requirements: List[Any]) ->
             tool.confirmed = False
             tool.confirmation_note = answer.tool_execution.confirmation_note
             tool.answered = True
+        elif answer is not None and tool.requires_url_action:
+            # A link is continued with confirmed=True; declining it arrives as confirmed=False, above
+            if answer.tool_execution.confirmed is True:
+                tool.confirmed = True
         elif answer is not None:
             # The round is already pinned by requirement id or pause id: within it, a field is its name
             given = {
