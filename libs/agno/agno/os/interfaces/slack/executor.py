@@ -130,7 +130,7 @@ class DecisionRefused(Exception):
     pass
 
 
-def _slack_dependencies(event_context: "EventContext") -> Dict[str, Any]:
+def _slack_dependencies(event_context: "EventContext", ctx: "SlackContext") -> Dict[str, Any]:
     dependencies: Dict[str, Any] = {
         "Slack channel": f"#{event_context.channel_name}" if event_context.channel_name else event_context.channel,
         "Slack channel_id": event_context.channel,
@@ -147,6 +147,8 @@ def _slack_dependencies(event_context: "EventContext") -> Dict[str, Any]:
     # A reply under a proactive post is given the post, its requested action and what its item is now.
     if event_context.proactive_thread:
         dependencies[PROACTIVE_THREAD_DEPENDENCY] = event_context.proactive_thread
+    if ctx.generated_views and ctx.markdown:
+        dependencies["Slack reply format"] = VIEW_FORMAT
     return dependencies
 
 
@@ -172,7 +174,7 @@ def _run_kwargs(event_context: "EventContext", ctx: "SlackContext", media: tuple
                 "team_id": event_context.team_id,
             },
         ),
-        "dependencies": _slack_dependencies(event_context),
+        "dependencies": _slack_dependencies(event_context, ctx),
         "add_dependencies_to_context": True,
         "files": files or None,
         "images": images or None,
@@ -691,8 +693,6 @@ async def _prepare(event_context: "EventContext", ctx: "SlackContext", client: A
     if skipped:
         message_text = f"[Skipped files: {', '.join(skipped)}]\n{message_text}"
     run_kwargs = _run_kwargs(event_context, ctx, (files, images, videos, audio))
-    if ctx.generated_views and ctx.markdown:
-        run_kwargs["dependencies"]["Slack reply format"] = VIEW_FORMAT
     entity = ctx.entity
     if isinstance(entity, BaseExternalAgent) and entity.sandbox is not None:
         from agno.sandbox.media import encode_media

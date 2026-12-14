@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from functools import partial
-from html import escape
 from typing import TYPE_CHECKING, Annotated, Any, Dict, List, Literal, Optional, Tuple, Union
 
 from pydantic import (
@@ -21,10 +20,25 @@ from pydantic import (
     model_validator,
 )
 from slack_sdk.errors import SlackApiError
+from slack_sdk.models.blocks import (
+    ActionsBlock,
+    ConfirmObject,
+    HeaderBlock,
+    RawTextObject,
+    SectionBlock,
+    TableBlock,
+)
+from slack_sdk.models.blocks.basic_components import PlainTextObject
+from slack_sdk.models.blocks.block_elements import ButtonElement
 
-from agno.os.interfaces.slack.helpers import slack_delivery_kwargs, slack_error_code
-from agno.os.interfaces.slack.ids import parse_view_choice_block_id, view_choice_action_id, view_choice_block_id
-from agno.os.interfaces.slack.types import truncate
+from agno.os.interfaces.slack.helpers import escape_slack_text, slack_delivery_kwargs, slack_error_code
+from agno.os.interfaces.slack.ids import (
+    VIEW_CHOICE_LIMIT,
+    parse_view_choice_block_id,
+    view_choice_action_id,
+    view_choice_block_id,
+)
+from agno.os.interfaces.slack.types import block_to_dict, truncate
 
 if TYPE_CHECKING:
     from agno.os.interfaces.slack.context import EventContext
@@ -81,8 +95,8 @@ _Choice = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, 
 _Number = Union[StrictInt, StrictFloat]
 
 
-def _plain(text: str) -> Dict[str, Any]:
-    return {"type": "plain_text", "text": text, "emoji": False}
+def _plain(text: str) -> PlainTextObject:
+    return PlainTextObject(text=text, emoji=False)
 
 
 class SlackChart(BaseModel):
@@ -122,6 +136,7 @@ class SlackChart(BaseModel):
             chart["segments"] = series[0]["data"]
         else:
             chart.update(series=series, axis_config={"categories": self.labels})
+        # Chart block shipped in Slack API but slack_sdk lacks model class
         return {"type": "data_visualization", "title": self.title, "chart": chart}
 
     def text(self) -> str:
@@ -144,7 +159,7 @@ class SlackView(BaseModel):
     table: List[List[_Cell]] = Field(default_factory=list, max_length=100)
     sections: Dict[_Title, _Text] = Field(default_factory=dict, max_length=10)
     question: Optional[_Text] = None
-    choices: List[_Choice] = Field(default_factory=list, max_length=5)
+    choices: List[_Choice] = Field(default_factory=list, max_length=VIEW_CHOICE_LIMIT)
 
     @model_validator(mode="after")
     def _check_view(self) -> SlackView:
@@ -176,47 +191,46 @@ class SlackView(BaseModel):
             lines.append(self.question)
         if self.choices:
             lines.append(" / ".join(self.choices))
-        return escape("\n• ".join(filter(None, lines)), quote=False)
+        return escape_slack_text("\n• ".join(filter(None, lines)))
 
     def blocks(self, owner: str) -> List[Dict[str, Any]]:
-        blocks: List[Dict[str, Any]] = [{"type": "header", "text": _plain(self.title)}]
+        blocks: List[Any] = [HeaderBlock(text=_plain(self.title))]
         if self.summary:
-            blocks.append({"type": "section", "text": _plain(self.summary)})
+            blocks.append(SectionBlock(text=_plain(self.summary)))
         if self.metrics:
-            blocks.append({"type": "section", "fields": [_plain(f"{k}\n{v}") for k, v in self.metrics.items()]})
+            blocks.append(SectionBlock(fields=[_plain(f"{k}\n{v}") for k, v in self.metrics.items()]))
         blocks.extend(chart.block() for chart in self.charts)
         if self.table:
-            blocks.append(
-                # Slack rejects an empty cell, and a space keeps its row.
-                {"type": "table", "rows": [[{"type": "raw_text", "text": c or " "} for c in row] for row in self.table]}
-            )
+            # Slack rejects an empty cell, and a space keeps its row.
+            blocks.append(TableBlock(rows=[[RawTextObject(text=c or " ") for c in row] for row in self.table]))
         for heading, detail in self.sections.items():
-            blocks.append({"type": "section", "text": _plain(f"{heading}\n{detail}")})
+            blocks.append(SectionBlock(text=_plain(f"{heading}\n{detail}")))
         if self.question:
-            blocks.append({"type": "section", "text": _plain(self.question)})
+            blocks.append(SectionBlock(text=_plain(self.question)))
         if self.choices and owner:
             blocks.append(
-                {
-                    "type": "actions",
-                    "block_id": view_choice_block_id(owner),
-                    "elements": [
-                        {
-                            "type": "button",
-                            "text": _plain(label),
-                            "action_id": view_choice_action_id(i),
-                            "value": owner,
-                            "confirm": {
-                                "title": _plain("Send this answer?"),
-                                "text": _plain(f"Send “I chose {label}” to the agent in this thread."),
-                                "confirm": _plain("Send"),
-                                "deny": _plain("Cancel"),
-                            },
-                        }
+                ActionsBlock(
+                    block_id=view_choice_block_id(owner),
+                    elements=[
+                        ButtonElement(
+                            action_id=view_choice_action_id(i),
+                            text=_plain(label),
+                            value=owner,
+                            confirm=ConfirmObject(
+                                title=_plain("Send this answer?"),
+                                text=_plain(f"Send “I chose {label}” to the agent in this thread."),
+                                confirm=_plain("Send"),
+                                deny=_plain("Cancel"),
+                            ),
+                        )
                         for i, label in enumerate(self.choices)
                     ],
-                }
+                )
             )
-        return blocks
+        return [block_to_dict(b) for b in blocks]
+
+
+_INCOMPLETE_VIEW = SlackView(title="Incomplete view", summary="Ask for the data again as a table.")
 
 
 def is_view_prefix(content: str) -> bool:
@@ -224,13 +238,10 @@ def is_view_prefix(content: str) -> bool:
     return VIEW_FENCE.startswith(prefix) or prefix.startswith(VIEW_FENCE + "\n") or prefix.startswith(VIEW_FENCE + "\r")
 
 
-_INCOMPLETE_VIEW = SlackView(title="Incomplete view", summary="Ask for the data again as a table.")
-
-
 def _fallback_text(data: Any) -> str:
     """The data of a view Slack cannot show, as plain lines, so the answer is not lost."""
     if not isinstance(data, dict):
-        return escape(str(data), quote=False)
+        return escape_slack_text(str(data))
     lines: List[str] = []
     for value in data.values():
         if isinstance(value, dict):
@@ -251,7 +262,7 @@ def _fallback_text(data: Any) -> str:
                     lines.append(", ".join(map(str, item)) if isinstance(item, list) else str(item))
         else:
             lines.append(str(value))
-    return escape("\n• ".join(filter(None, lines)), quote=False)
+    return escape_slack_text("\n• ".join(filter(None, lines)))
 
 
 def parse_view(content: str) -> Tuple[Union[SlackView, str, None], str]:
@@ -268,7 +279,7 @@ def parse_view(content: str) -> Tuple[Union[SlackView, str, None], str]:
         data, end = json.JSONDecoder().raw_decode(source)
     except ValueError:
         # A closed view that is not JSON still reaches the reader as text.
-        return (escape(source[:-3].strip(), quote=False) if body.endswith("```") else _INCOMPLETE_VIEW), ""
+        return (escape_slack_text(source[:-3].strip()) if body.endswith("```") else _INCOMPLETE_VIEW), ""
     # The view ends at its closing fence; text after it is posted after the view.
     after = source[end:].lstrip()
     if not after.startswith("```"):

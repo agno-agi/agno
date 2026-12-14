@@ -37,6 +37,7 @@ from agno.os.interfaces.slack.ids import (
     ACTION_ROW_REJECT,
     ACTION_SUBMIT,
     ACTION_VIEW_CHOICE_PREFIX,
+    VIEW_CHOICE_LIMIT,
 )
 from agno.team import RemoteTeam, Team
 from agno.utils.log import log_error, log_warning
@@ -129,7 +130,7 @@ def _build_bolt_app(ctx: SlackContext) -> AsyncApp:
     app.action(ACTION_ROW_REJECT)(_listener(hitl.handle_row_reject))
     app.action(ACTION_CHECK_STATUS)(_listener(hitl.handle_check_status))
     app.action(ACTION_SUBMIT)(_listener(hitl.handle_submit))
-    app.action(re.compile(rf"^{ACTION_VIEW_CHOICE_PREFIX}[0-4]$"))(_listener(handle_view_choice))
+    app.action(re.compile(rf"^{ACTION_VIEW_CHOICE_PREFIX}[0-{VIEW_CHOICE_LIMIT - 1}]$"))(_listener(handle_view_choice))
 
     return app
 

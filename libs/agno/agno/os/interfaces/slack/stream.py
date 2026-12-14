@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 import asyncio
-from html import escape
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from slack_sdk.errors import SlackApiError
 
 from agno.company.slack_source import slack_message_text
-from agno.os.interfaces.slack.helpers import send_slack_message_async, slack_error_code
+from agno.os.interfaces.slack.helpers import escape_slack_text, send_slack_message_async, slack_error_code
 from agno.utils.log import log_error, log_warning
 
 if TYPE_CHECKING:
@@ -380,7 +379,7 @@ class SlackStream:
                 else:
                     lines.append(slack_message_text({"blocks": [block]}))
             # Slack flattens newlines in the fallback when a message also carries blocks.
-            text = escape("\n• ".join(lines), quote=False)
+            text = escape_slack_text("\n• ".join(lines))
             if not text.strip() or len(text) > _UPDATE_TEXT_LIMIT:
                 return
             # Updating text alone removes the rendered blocks. Omit metadata to retain the delivery mark.

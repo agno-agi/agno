@@ -29,6 +29,11 @@ def slack_error_code(exc: BaseException) -> Optional[str]:
     return None
 
 
+def escape_slack_text(text: str) -> str:
+    # Slack reads &, < and > in plain text as entities and links, so data shows as written only when escaped
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
 def run_error_reply(exc: BaseException, fallback: str, unsupported_files: str) -> str:
     # A media refusal names the adapter class, so it gets a plain line; other input checks say what to change
     if isinstance(exc, UnsupportedMediaError):

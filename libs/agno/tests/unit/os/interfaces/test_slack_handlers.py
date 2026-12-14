@@ -605,7 +605,7 @@ async def test_a_reply_under_a_proactive_post_is_given_its_proactive_thread_from
     ctx = _proactive_ctx(PROACTIVE_THREAD)
     event_context, client = await _reply(ctx)
     ctx.company.proactive_thread.assert_awaited_once_with("C123", POST_TS, event_context.message_ts)
-    assert _slack_dependencies(event_context)[PROACTIVE_THREAD_DEPENDENCY] == PROACTIVE_THREAD
+    assert _slack_dependencies(event_context, ctx)[PROACTIVE_THREAD_DEPENDENCY] == PROACTIVE_THREAD
     # The thread keeps Slack's own conversation, and Slack's history is not read for it.
     assert event_context.session_id == f"agent-1:C123:{POST_TS}"
     assert not client.conversations_replies.called and not client.conversations_history.called
@@ -623,9 +623,9 @@ async def test_a_thread_with_no_proactive_post_yet_is_looked_up_again_at_the_nex
     ctx.company.proactive_thread = AsyncMock(side_effect=[None, PROACTIVE_THREAD])
     first, _ = await _reply(ctx)
     second, _ = await _reply(ctx, ts="1796492900.000200", event_id="Ev2")
-    assert first.proactive_thread is None and PROACTIVE_THREAD_DEPENDENCY not in _slack_dependencies(first)
+    assert first.proactive_thread is None and PROACTIVE_THREAD_DEPENDENCY not in _slack_dependencies(first, ctx)
     # No answer of "none" is kept: the second reply is given the post without waiting for anything to expire.
-    assert _slack_dependencies(second)[PROACTIVE_THREAD_DEPENDENCY] == PROACTIVE_THREAD
+    assert _slack_dependencies(second, ctx)[PROACTIVE_THREAD_DEPENDENCY] == PROACTIVE_THREAD
     assert ctx.company.proactive_thread.await_count == 2
 
 
