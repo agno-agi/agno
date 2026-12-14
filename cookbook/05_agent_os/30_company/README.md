@@ -89,7 +89,11 @@ Findings. A scheduled job that acknowledges them needs both permissions.
 
 AgentOS preserves saved role permissions on upgrade. Before enabling `report-finding`,
 check the role of the user or service account that runs the Routine. It needs
-`findings:read` and `findings:write` alongside its existing Goal and Source access.
+`findings:read`, `findings:write` and `sources:read` alongside its existing Goal access.
+The Routine and setup APIs return 403 with the missing permission before saving.
+When an administrator selects a service account, AgentOS checks that account.
+When the administrator clears the selection, it checks the Routine owner.
+Permissions are checked again when the Routine runs.
 Readers need `findings:read` to see Findings and their evidence. Grant
 `findings:write` to anyone who should also report or acknowledge Findings.
 Reporting with citations requires `sources:read`.

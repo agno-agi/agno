@@ -114,13 +114,40 @@ def get_schedule_router(
 
         return await _caller_is_admin(agent_os, request)
 
+    async def _check_reporting(request, payload, account_name=None):
+        """Validate the runner's live grants before saving work on its behalf."""
+        from agno.company.findings import _arequire_reporting
+        from agno.company.intake import _reports_findings
+        from agno.os.authz.run_context import restore_authorization
+        from agno.run.authorization import AUTHORIZATION_KEY
+
+        if not _reports_findings((payload or {}).get("metadata") or {}):
+            return
+        snapshot = (payload or {}).get(AUTHORIZATION_KEY)
+        if account_name:
+            from agno.os.service_accounts import get_principal
+
+            account = agent_os._authz_role_store.service_accounts[account_name]
+            await account._require_active(agent_os._service_account_db)
+            # Resolve the registered account's current role just as the scheduled run does.
+            snapshot = {
+                "context": {"principal_id": get_principal(account_name)},
+                "company_routine": True,
+                "service_account": True,
+                "routine_service_account": account_name,
+            }
+        await _arequire_reporting(restore_authorization(request.app, snapshot, saved=True))
+
     async def _stamp_run(row, request, *, existing=None, selected=False):
         from agno.company.routine_binding import approves_work, binding_payload, stored_binding
         from agno.db.schemas.scheduler import Schedule
         from agno.run.authorization import AUTHORIZATION_KEY
 
         payload = stamp_authorization(row.get("payload"))
-        if managed_by != "company" or not agent_os.authorization:
+        if managed_by != "company":
+            return payload
+        if not agent_os.authorization:
+            await _check_reporting(request, payload)
             return payload
         schedule = Schedule.from_dict({**row, "payload": payload})
         previous = stored_binding(Schedule.from_dict(existing)) if existing else {}
@@ -131,6 +158,7 @@ def get_schedule_router(
                 # The acceptance policy carries its own grant. Preserve the run grant for unchanged work.
                 return {**(payload or {}), AUTHORIZATION_KEY: existing["payload"][AUTHORIZATION_KEY]}
         if not name and not selected and not previous:
+            await _check_reporting(request, payload)
             return payload
         if name or selected:
             snapshot = (payload or {}).get(AUTHORIZATION_KEY)
@@ -149,6 +177,7 @@ def get_schedule_router(
         if name or (selected and schedule.user_id != resolve_run_user_id(request)):
             # Approval to assign an account never lends the administrator's personal grants to its owner.
             schedule.payload = {**(payload or {}), AUTHORIZATION_KEY: {"context": {"principal_id": schedule.user_id}}}
+        await _check_reporting(request, schedule.payload, name)
         return binding_payload(
             schedule,
             name,

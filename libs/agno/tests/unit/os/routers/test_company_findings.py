@@ -22,6 +22,7 @@ from agno.run.authorization import current_authorization
 from agno.tools.company import CompanyTools
 from tests.unit.os.routers.test_company_attention_page import SECRET, headers
 from tests.unit.os.routers.test_company_manager_routines import ScriptedModel
+from tests.unit.os.test_built_in_wildcards import PLATFORM_USER
 from tests.unit.os.test_company_declared_routine_auth import authorized_system, fire, routine_worker
 
 SALES = "https://acme.slack.com/archives/C0SALES/p1700000000000100"
@@ -145,6 +146,62 @@ def test_reporting_checks_delegated_source_lists_without_enabling_scan_checks():
     assert failure("report-finding", "list_goal_sources") == "list_goal_sources failed: Permission denied"
     assert failure("propose-task", "list_goal_sources") is None
     assert failure("report-finding", "propose_company_project") is None
+
+
+@pytest.mark.parametrize("missing", ["findings:read", "findings:write", "sources:read"])
+def test_rest_checks_reporting_before_saving_setup_or_a_routine(tmp_path, missing):
+    system = authorized_system(tmp_path)
+    system.authz.set_role_scopes("platform", [scope for scope in PLATFORM_USER if scope != missing])
+    headers = system.caller("platform", "role")
+    reporting = dict(name="watch", skills=["scan-sources", "report-finding", "propose-task"])
+    ordinary = dict(name="work", skills=["propose-task"])
+    setup = dict(name="Pilots", routines=[ordinary, reporting])
+    refused = system.client.post("/company/setup", json=setup, headers=headers)
+    assert refused.status_code == 403 and missing in refused.json()["detail"], refused.text
+    assert system.db.get_goal("company-setup") is None
+    assert system.db.get_schedule_by_name("company-setup.work") is None
+
+    created = system.client.post("/company/setup", json=dict(setup, routines=[ordinary]), headers=headers)
+    assert created.status_code == 201, created.text
+    body = dict(reporting, goal_id="company-setup")
+    refused = system.client.post("/company/routines", json=body, headers=headers)
+    assert refused.status_code == 403 and missing in refused.json()["detail"], refused.text
+    assert system.db.get_schedule_by_name("company-setup.watch") is None
+    system.authz.set_role_scopes("platform", PLATFORM_USER)
+    assert system.client.post("/company/routines", json=body, headers=headers).status_code == 201
+
+
+@pytest.mark.asyncio
+async def test_reporting_checks_the_selected_account_and_preserves_the_previous_runner(tmp_path):
+    system = authorized_system(tmp_path)
+    await system.authz._aprovision_service_accounts(system.db)
+    system.db.create_goal(dict(id="pilots", name="Pilots", created_at=1))
+    system.authz.set_role_scopes("routines", [scope for scope in ROUTINES if scope != "findings:write"])
+    admin = system.caller("admin", "role")
+    body = dict(goal_id="pilots", name="watch", skills=["report-finding"])
+    selection = dict(service_account="routine-worker")
+    refused = system.client.post("/company/routines", json={**body, **selection}, headers=admin)
+    assert refused.status_code == 403 and "findings:write" in refused.json()["detail"], refused.text
+    assert system.db.get_schedule_by_name("pilots.watch") is None
+
+    caller = system.caller("platform", "role")
+    created = system.client.post("/company/routines", json=body, headers=caller)
+    assert created.status_code == 201, created.text
+    routine_id = created.json()["id"]
+    url = "/company/routines/" + routine_id
+    before = system.db.get_schedule(routine_id)
+    refused = system.client.patch(url, json=selection, headers=admin)
+    assert refused.status_code == 403 and "findings:write" in refused.json()["detail"], refused.text
+    assert system.db.get_schedule(routine_id) == before
+
+    system.authz.set_role_scopes("routines", ROUTINES)
+    assert system.client.patch(url, json=selection, headers=admin).status_code == 200
+    system.authz.set_role_scopes("platform", [scope for scope in PLATFORM_USER if scope != "findings:read"])
+    refused = system.client.patch(url, json={"service_account": None}, headers=admin)
+    assert refused.status_code == 403 and "findings:read" in refused.json()["detail"], refused.text
+    system.os._mini_agent.model = ScriptedModel([("list_goal_findings", {"goal_id": "pilots"})])
+    run = await fire(system, system.db.get_schedule(routine_id))
+    assert run["status"] == "success" and run["user_id"] == "sa:routine-worker", run
 
 
 @pytest.mark.asyncio
