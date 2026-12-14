@@ -244,15 +244,15 @@ async def test_async_run_takes_a_steer_in_after_the_tool_batch(component_type: s
     scene.assert_steered()
 
 
-async def _run_in(scene: "_Scene", mode: str) -> None:
+async def _run_in(scene: "_Scene", mode: str, run_id: str = RUN_ID, session_id: str = SESSION_ID) -> None:
     if mode == "run":
-        scene.component.run("go", run_id=RUN_ID, session_id=SESSION_ID)
+        scene.component.run("go", run_id=run_id, session_id=session_id)
     elif mode == "arun":
-        await scene.component.arun("go", run_id=RUN_ID, session_id=SESSION_ID)
+        await scene.component.arun("go", run_id=run_id, session_id=session_id)
     elif mode == "stream":
-        list(scene.component.run("go", run_id=RUN_ID, session_id=SESSION_ID, stream=True))
+        list(scene.component.run("go", run_id=run_id, session_id=session_id, stream=True))
     else:
-        async for _ in scene.component.arun("go", run_id=RUN_ID, session_id=SESSION_ID, stream=True):
+        async for _ in scene.component.arun("go", run_id=run_id, session_id=session_id, stream=True):
             pass
 
 
@@ -853,3 +853,47 @@ async def test_a_response_no_steer_changed_is_still_cached(mode: str, tmp_path):
 
     assert scene.steers == []
     assert len(list(tmp_path.iterdir())) == 1
+
+
+def _scene_with_a_cached_answer(tmp_path: Any, **settings: Any) -> _Scene:
+    scene = _Scene(plan=[], **settings)
+    scene.model.cache_response, scene.model.cache_dir = True, str(tmp_path)
+    return scene
+
+
+@pytest.mark.parametrize("mode", ["run", "arun", "stream", "astream"])
+@pytest.mark.asyncio
+async def test_a_cached_answer_is_not_used_while_a_steer_waits(mode: str, tmp_path):
+    # A steer sent before the model is asked (here from a pre-hook) waits when the run reaches the cache.
+    # The cached answer is the answer to the run's input alone, and returning it would end the run unsteered.
+    steers: List[RunSteer] = []
+    warmed: List[bool] = []
+
+    def _steer_the_run(run_input: Any) -> None:
+        if warmed:
+            steers.append(Agent.steer_run(RUN_ID, STEER))
+
+    scene = _scene_with_a_cached_answer(tmp_path, pre_hooks=[_steer_the_run])
+    await _run_in(scene, mode, run_id="warm", session_id="s0")
+    assert len(scene.model.calls) == 1 and len(list(tmp_path.iterdir())) == 1
+    warmed.append(True)
+
+    await _run_in(scene, mode)
+
+    assert scene.model.calls[-1][-1] == ("user", STEER)
+    stored = scene.stored()
+    assert stored.status == RunStatus.completed
+    assert [m.id for m in stored.messages].count(steers[0].id) == 1
+    assert steer_module.get_steering_manager().get_pending_steers(RUN_ID) == []
+
+
+@pytest.mark.parametrize("mode", ["run", "arun", "stream", "astream"])
+@pytest.mark.asyncio
+async def test_a_cached_answer_is_used_when_no_steer_waits(mode: str, tmp_path):
+    scene = _scene_with_a_cached_answer(tmp_path)
+    await _run_in(scene, mode, run_id="warm", session_id="s0")
+
+    await _run_in(scene, mode)
+
+    assert len(scene.model.calls) == 1
+    assert scene.stored().status == RunStatus.completed

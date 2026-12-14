@@ -309,6 +309,21 @@ class _BrokenManager(BaseRunSteeringManager):
 
 
 @pytest.mark.asyncio
+async def test_a_callback_says_whether_steers_wait_without_taking_them_in(manager, monkeypatch):
+    messages: List[Message] = []
+    callback, async_callback = ToolBatchCallback(_run(), messages), AsyncToolBatchCallback(_run(), messages)
+    assert callback.steers_wait() is False and await async_callback.steers_wait() is False
+
+    steer_run(RUN_ID, "change course")
+
+    assert callback.steers_wait() is True and await async_callback.steers_wait() is True
+    assert messages == [] and len(manager.get_pending_steers(RUN_ID)) == 1
+    # A manager that cannot be asked holds no steer, as far as a run can tell.
+    monkeypatch.setattr(steer_module, "_steering_manager", _BrokenManager())
+    assert callback.steers_wait() is False and await async_callback.steers_wait() is False
+
+
+@pytest.mark.asyncio
 async def test_a_manager_fault_never_raises_into_a_run(monkeypatch):
     monkeypatch.setattr(steer_module, "_steering_manager", _BrokenManager())
     messages = _tool_batch()
