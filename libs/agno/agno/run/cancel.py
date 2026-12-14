@@ -234,14 +234,14 @@ def cleanup_run(run_id: str, run_output: Any = None) -> None:
     """Clean up cancellation tracking for a run that stopped executing.
 
     ``run_output`` is the output of the execution that stopped. When it ended for good (completed
-    or cancelled), the steers it never took in are dropped: a paused or failed run keeps them for
+    or cancelled), the steers still held for it are dropped: a paused or failed run keeps them for
     its continue.
     """
     if not _local_runs.end(run_id, getattr(run_output, "_execution_id", None)):
         return
     _cancellation_manager.cleanup_run(run_id)
     if _ended_for_good(run_output):
-        drop_steers(run_id)
+        drop_steers(run_id, run_output)
 
 
 async def acleanup_run(run_id: str, run_output: Any = None) -> None:
@@ -250,7 +250,7 @@ async def acleanup_run(run_id: str, run_output: Any = None) -> None:
         return
     await _cancellation_manager.acleanup_run(run_id)
     if _ended_for_good(run_output):
-        await adrop_steers(run_id)
+        await adrop_steers(run_id, run_output)
 
 
 def raise_if_cancelled(run_id: str) -> None:

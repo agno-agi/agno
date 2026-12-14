@@ -309,6 +309,36 @@ class _BrokenManager(BaseRunSteeringManager):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+async def test_a_run_that_ends_reports_only_the_steers_it_never_took_in(manager, monkeypatch, is_async):
+    warnings: List[str] = []
+    monkeypatch.setattr(steer_module, "log_warning", warnings.append)
+    taken = steer_run(RUN_ID, "taken in, never acknowledged")
+    steer_run(RUN_ID, "arrived after the last check")
+    run = SimpleNamespace(run_id=RUN_ID, messages=[Message(role="user", content=taken.content, id=taken.id)])
+
+    if is_async:
+        await steer_module.adrop_steers(RUN_ID, run)
+    else:
+        steer_module.drop_steers(RUN_ID, run)
+
+    assert manager.get_pending_steers(RUN_ID) == []
+    assert warnings == [f"Run {RUN_ID} ended without taking in 1 steer(s): dropped"]
+
+
+def test_a_run_that_took_every_steer_in_drops_them_quietly(manager, monkeypatch):
+    warnings: List[str] = []
+    monkeypatch.setattr(steer_module, "log_warning", warnings.append)
+    taken = steer_run(RUN_ID, "taken in, never acknowledged")
+    run = SimpleNamespace(run_id=RUN_ID, messages=[Message(role="user", content=taken.content, id=taken.id)])
+
+    steer_module.drop_steers(RUN_ID, run)
+
+    assert manager.get_pending_steers(RUN_ID) == []
+    assert warnings == []
+
+
+@pytest.mark.asyncio
 async def test_a_manager_fault_never_raises_into_a_run(monkeypatch):
     monkeypatch.setattr(steer_module, "_steering_manager", _BrokenManager())
     messages = _tool_batch()

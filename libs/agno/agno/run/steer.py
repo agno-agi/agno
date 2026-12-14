@@ -496,30 +496,43 @@ def without_interrupted_text(accumulated: Any, interrupted: Optional[str]) -> An
     return accumulated[: -len(interrupted)] or None
 
 
-def drop_steers(run_id: Optional[str]) -> None:
-    """Drop the steers a run never took in. Call it when the run has ended for good. Never raises."""
+def _report_dropped(run_id: str, pending: List[RunSteer], dropped: int, run_output: Any) -> None:
+    # A steer the run's messages hold was taken in: only its acknowledgement was missing (a steer
+    # that stopped the run before its first tool result is not acknowledged until the run ends).
+    held = {getattr(message, "id", None) for message in getattr(run_output, "messages", None) or []}
+    missed = dropped - sum(1 for steer in pending if steer.id in held)
+    if missed > 0:
+        log_warning(f"Run {run_id} ended without taking in {missed} steer(s): dropped")
+
+
+def drop_steers(run_id: Optional[str], run_output: Any = None) -> None:
+    """Drop the steers still held for a run. Call it when the run has ended for good. Never raises.
+
+    ``run_output`` is the run that ended. The steers its messages do not hold were never taken in,
+    which is logged.
+    """
     if not run_id:
         return
     try:
+        pending = _steering_manager.get_pending_steers(run_id)
         dropped = _steering_manager.drop_steers(run_id)
     except Exception as e:
         log_warning(f"Could not drop the steers of run {run_id}: {e}")
         return
-    if dropped:
-        log_warning(f"Run {run_id} ended without taking in {dropped} steer(s): dropped")
+    _report_dropped(run_id, pending, dropped, run_output)
 
 
-async def adrop_steers(run_id: Optional[str]) -> None:
+async def adrop_steers(run_id: Optional[str], run_output: Any = None) -> None:
     """Async variant of :func:`drop_steers`."""
     if not run_id:
         return
     try:
+        pending = await _steering_manager.aget_pending_steers(run_id)
         dropped = await _steering_manager.adrop_steers(run_id)
     except Exception as e:
         log_warning(f"Could not drop the steers of run {run_id}: {e}")
         return
-    if dropped:
-        log_warning(f"Run {run_id} ended without taking in {dropped} steer(s): dropped")
+    _report_dropped(run_id, pending, dropped, run_output)
 
 
 def drain_steers(steered: List[RunSteer], reported: Optional[Set[str]] = None) -> Iterator[RunSteer]:

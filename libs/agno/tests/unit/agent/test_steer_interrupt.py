@@ -852,16 +852,40 @@ async def test_the_checkpoint_of_an_interrupted_batch_holds_the_results_and_the_
 
 
 @pytest.mark.asyncio
-async def test_a_steer_taken_in_before_any_tool_result_stays_pending(manager: InMemoryRunSteeringManager):
-    # A retry of such a run starts over from its input, so the stored run does not hold the steer yet.
+async def test_a_steer_taken_in_before_any_tool_result_stays_pending_until_the_run_ends(
+    manager: InMemoryRunSteeringManager, monkeypatch
+):
+    # A retry of such a run starts over from its input, so the stored run does not hold the steer yet:
+    # the steer is not acknowledged while the run executes. A run that completes drops it.
     signals = _Signals()
     model = _Model(signals, hang=True)
     component = _component(signals, model, checkpoint="tool-batch")
+    acknowledged: List[str] = []
+    pending_at_the_end: List[str] = []
+    warnings: List[str] = []
+    ack, drop = manager.ack_steers, manager.drop_steers
+
+    def _ack(run_id: str, steer_ids: Any) -> None:
+        ids = list(steer_ids)
+        acknowledged.extend(ids)
+        ack(run_id, ids)
+
+    def _drop(run_id: str) -> int:
+        pending_at_the_end.extend(s.id for s in manager.get_pending_steers(run_id))
+        return drop(run_id)
+
+    monkeypatch.setattr(manager, "ack_steers", _ack)
+    monkeypatch.setattr(manager, "drop_steers", _drop)
+    monkeypatch.setattr(steer_module, "log_warning", warnings.append)
 
     run, steer, _ = await _steer_while_waiting(component, signals)
 
     assert run.content == "answer to the steer"
-    assert [s.id for s in manager.get_pending_steers(RUN_ID)] == [steer.id]
+    assert acknowledged == []
+    assert pending_at_the_end == [steer.id]
+    assert manager.get_pending_steers(RUN_ID) == []
+    # The run took the steer in: it is not reported as one the run never read.
+    assert warnings == []
 
 
 # -- The sync paths -----------------------------------------------------------
