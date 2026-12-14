@@ -44,6 +44,7 @@ class StreamState:
     skipped: bool = False
     checked_results: List[str] = field(default_factory=list)
     text_buffer: str = ""
+    sent_text: bool = False
     # Set by the first RunContent; RunCompleted content is shown only for a run that streamed none
     content_streamed: bool = False
     # Text the paused run already showed; a continuation's RunCompleted content starts with it

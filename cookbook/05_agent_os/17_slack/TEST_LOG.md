@@ -331,6 +331,20 @@ web is the same user. A live run against a Slack workspace is still to do.
 
 ---
 
+### README.md (Generated views)
+
+**Status:** PASS
+
+**Description:** Tested on 2026-12-13. The generated views example in README.md
+ran offline. The reply round-tripped through the Slack parser with all three
+chart values and the three follow-up buttons. A signed test request with a
+simulated Slack client verified the reply thread and session.
+
+**Result:** The view and its choices render. This did not exercise a human
+click.
+
+---
+
 ### authorize_senders.py: decision audit
 
 **Status:** PASS
