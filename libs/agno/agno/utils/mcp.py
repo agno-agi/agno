@@ -314,18 +314,31 @@ def get_entrypoint_for_tool(
 
                 call_task = asyncio.create_task(_invoke_call_tool())
                 try:
-                    result: CallToolResult = await call_task
-                except (asyncio.CancelledError, BaseException) as exc:
+                    result: CallToolResult = await asyncio.shield(call_task)
+                except BaseException:
                     if not call_task.done():
                         call_task.cancel()
                         try:
                             import anyio
 
+                            cur_task = asyncio.current_task()
                             with anyio.CancelScope(shield=True):
-                                await asyncio.gather(call_task, return_exceptions=True)
+                                while not call_task.done():
+                                    try:
+                                        await asyncio.shield(call_task)
+                                    except asyncio.CancelledError:
+                                        if (
+                                            cur_task is not None
+                                            and hasattr(cur_task, "uncancel")
+                                            and cur_task.cancelling()
+                                        ):
+                                            cur_task.uncancel()
+                                        continue
+                                    except BaseException:
+                                        break
                         except Exception:
                             pass
-                    raise exc
+                    raise
 
             # Return an error if the tool call failed
             if result.is_error:

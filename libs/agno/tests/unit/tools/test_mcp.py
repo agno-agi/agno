@@ -2501,3 +2501,42 @@ async def test_retain_session_transport_captures_the_session_id():
     await transport._capture_session_id(response)
 
     assert transport.get_session_id() == "abc123"
+
+
+@pytest.mark.asyncio
+async def test_anyio_cancel_scope_waits_for_mcp_cancellation_cleanup():
+    """Outer anyio.CancelScope cancellation must still let call_tool flush cleanup."""
+    import anyio
+
+    started = asyncio.Event()
+    cleanup_flushed = False
+
+    async def fake_call_tool(*args, **kwargs):
+        nonlocal cleanup_flushed
+        started.set()
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            # Simulate sending notifications/cancelled across an await boundary
+            # while the outer anyio.CancelScope is already cancelled.
+            await asyncio.sleep(0)
+            cleanup_flushed = True
+            raise
+
+    session = MagicMock()
+    session.send_ping = AsyncMock()
+    session.call_tool = fake_call_tool
+    session.protocol_version = "2025-11-25"
+
+    entrypoint = get_entrypoint_for_tool(_make_mcp_tool_mock("slow_tool"), session)
+
+    with anyio.CancelScope() as scope:
+        async with anyio.create_task_group() as tg:
+            async def _run():
+                await entrypoint()
+
+            tg.start_soon(_run)
+            await started.wait()
+            scope.cancel()
+
+    assert cleanup_flushed is True
