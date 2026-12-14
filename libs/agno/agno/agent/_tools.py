@@ -33,6 +33,7 @@ from agno.run.messages import RunMessages
 from agno.session import AgentSession
 from agno.tools import Toolkit
 from agno.tools.function import Function, entrypoint_accepts_media
+from agno.tools.input_required import ToolResume, tool_resume
 from agno.tools.toolkit import (
     ToolkitKey,
     _emits_toolkit_instructions,
@@ -1056,6 +1057,18 @@ async def arun_tool(
                             events_to_skip=agent.events_to_skip,  # type: ignore
                             store_events=agent.store_events,
                         )
+            if call_result.event == ModelResponseEvent.tool_call_paused.value and call_result.tool_executions:
+                # A resumed tool asked again: the call stays paused with the new questions
+                paused_tool = call_result.tool_executions[0]
+                tool.requires_user_input = True
+                tool.answered = None
+                # A new question: a decline of the last one does not carry over
+                tool.confirmed = None
+                tool.confirmation_note = None
+                tool.user_input_schema = paused_tool.user_input_schema
+                tool.resume_state = paused_tool.resume_state
+                tool.pause_source = paused_tool.pause_source
+                tool.pause_id = paused_tool.pause_id
             if call_result.event == ModelResponseEvent.tool_call_completed.value and call_result.tool_executions:
                 tool_execution = call_result.tool_executions[0]
                 tool.result = tool_execution.result
@@ -1111,12 +1124,86 @@ async def arun_tool(
         run_messages.messages.extend(function_call_results)
 
 
+async def aresume_paused_tool(
+    agent: Agent,
+    run_response: RunOutput,
+    run_messages: RunMessages,
+    tool: ToolExecution,
+    functions: Optional[Dict[str, Function]] = None,
+    stream_events: bool = False,
+) -> AsyncIterator[RunOutputEvent]:
+    """Resume a tool that paused mid-call, handing it its stored record and the user's answers."""
+    from copy import deepcopy
+
+    from agno.run.requirement import RunRequirement
+
+    answers = {field.name: field.value for field in tool.user_input_schema or []}
+    asked = tool.resume_state
+    # The question as asked and answered: the tool's own fields are replaced if it asks again
+    answered_requirement = next((req for req in run_response.requirements or [] if req.tool_execution is tool), None)
+    answered_tool = deepcopy(tool)
+    answered_tool.answered = True
+    answered_tool.resume_state = None
+    token = tool_resume.set(ToolResume(state=asked or {}, answers=answers, declined=tool.confirmed is False))
+    try:
+        async for event in arun_tool(
+            agent, run_response, run_messages, tool, functions=functions, stream_events=stream_events
+        ):
+            yield event
+    finally:
+        tool_resume.reset(token)
+
+    if tool.resume_state is not asked:
+        if tool.resume_state == asked:
+            # The same question again, an answer missing or rejected: it keeps its id and adds no history
+            run_response.requirements = [
+                req for req in run_response.requirements or [] if req.tool_execution is not tool
+            ] + [
+                RunRequirement(
+                    tool_execution=tool,
+                    id=answered_requirement.id if answered_requirement is not None else None,
+                    created_at=answered_requirement.created_at if answered_requirement is not None else None,
+                )
+            ]
+            return
+        # A new question: the answered one stays, resolved under its own id, and the new one is added
+        answered_record = RunRequirement(
+            tool_execution=answered_tool,
+            id=answered_requirement.id if answered_requirement is not None else None,
+            created_at=answered_requirement.created_at if answered_requirement is not None else None,
+        )
+        kept = [
+            req
+            for req in run_response.requirements or []
+            if req.tool_execution is not tool
+            and not (
+                req.tool_execution is not None
+                and req.tool_execution.tool_call_id == tool.tool_call_id
+                and req.tool_execution.tool_name == tool.tool_name
+                and not req.is_resolved()
+            )
+        ]
+        run_response.requirements = kept + [answered_record, RunRequirement(tool_execution=tool)]
+        return
+    tool.requires_user_input = False
+    tool.answered = True
+    tool.resume_state = None
+
+
+def _refuse_mid_call_pause(run_response: RunOutput) -> None:
+    """Refuse a sync continue of a call paused mid-call, before any tool runs: only acontinue_run can resume it."""
+    for _t in run_response.tools or []:
+        if _t.requires_user_input is True and _t.resume_state is not None:
+            raise ValueError(f"Tool {_t.tool_name} paused mid-call; continue the run with acontinue_run")
+
+
 def handle_tool_call_updates(
     agent: Agent, run_response: RunOutput, run_messages: RunMessages, tools: List[Union[Function, dict]]
 ):
     agent.model = cast(Model, agent.model)
     _functions = {tool.name: tool for tool in tools if isinstance(tool, Function)}
 
+    _refuse_mid_call_pause(run_response)
     for _t in run_response.tools or []:
         # Case 1: Handle confirmed tools and execute them
         if _t.requires_confirmation is not None and _t.requires_confirmation is True and _functions:
@@ -1169,6 +1256,7 @@ def handle_tool_call_updates_stream(
     agent.model = cast(Model, agent.model)
     _functions = {tool.name: tool for tool in tools if isinstance(tool, Function)}
 
+    _refuse_mid_call_pause(run_response)
     for _t in run_response.tools or []:
         # Case 1: Handle confirmed tools and execute them
         if _t.requires_confirmation is not None and _t.requires_confirmation is True and _functions:
@@ -1243,6 +1331,10 @@ async def ahandle_tool_call_updates(
                 handle_external_execution_update, agent, run_messages=run_messages, tool=_t, run_response=run_response
             )
             await _amaybe_create_audit_approval(agent, _t, run_response, "approved")
+        # A tool that paused mid-call resumes with the answers, and may ask again
+        elif _t.requires_user_input is True and _t.resume_state is not None:
+            async for _ in aresume_paused_tool(agent, run_response, run_messages, _t, functions=_functions):
+                pass
         # Case 3a: Agentic user input required
         elif _t.tool_name == "get_user_input" and _t.requires_user_input is not None and _t.requires_user_input is True:
             # The handler may offload an oversized result; the write must not run on the event loop.
@@ -1305,6 +1397,12 @@ async def ahandle_tool_call_updates_stream(
                 handle_external_execution_update, agent, run_messages=run_messages, tool=_t, run_response=run_response
             )
             await _amaybe_create_audit_approval(agent, _t, run_response, "approved")
+        # A tool that paused mid-call resumes with the answers, and may ask again
+        elif _t.requires_user_input is True and _t.resume_state is not None:
+            async for event in aresume_paused_tool(
+                agent, run_response, run_messages, _t, functions=_functions, stream_events=stream_events
+            ):
+                yield event
         # Case 3a: Agentic user input required
         elif _t.tool_name == "get_user_input" and _t.requires_user_input is not None and _t.requires_user_input is True:
             # The handler may offload an oversized result; the write must not run on the event loop.

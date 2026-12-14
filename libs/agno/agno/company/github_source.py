@@ -28,6 +28,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
+from agno.company.sources import SourceUnavailable
+from agno.db.schemas.sources import source_revision
 from agno.knowledge.document import Document
 
 API_URL = "https://api.github.com"
@@ -86,18 +88,18 @@ def _get(url: str, token: Optional[str], params: Optional[Dict[str, Any]] = None
         headers["Authorization"] = "Bearer " + token
     try:
         response = httpx.get(url, params=params, headers=headers, timeout=20)
-    except httpx.HTTPError as exc:
-        raise ValueError("GitHub could not be reached") from exc
+    except httpx.TransportError as exc:
+        raise SourceUnavailable("GitHub could not be reached") from exc
     status = response.status_code
     if status == 200:
         return response
     limited = response.headers.get("x-ratelimit-remaining") == "0" or "retry-after" in response.headers
-    if status in (403, 429) and limited:
+    if status == 429 or (status == 403 and limited):
         reset = response.headers.get("x-ratelimit-reset", "")
         until = datetime.fromtimestamp(int(reset), timezone.utc).strftime(" until %H:%M UTC") if reset.isdigit() else ""
         if token:
-            raise ValueError("GitHub rate limit reached" + until)
-        raise ValueError(
+            raise SourceUnavailable("GitHub rate limit reached" + until)
+        raise SourceUnavailable(
             "GitHub rate limit reached"
             + until
             + ": without a token GitHub allows 60 requests an hour for each IP address; "
@@ -107,6 +109,8 @@ def _get(url: str, token: Optional[str], params: Optional[Dict[str, Any]] = None
         raise ValueError("GitHub rejected the Source's token")
     if status in (301, 404, 410):
         raise ValueError("GitHub repository or item not found; a private repository needs a credential_ref")
+    if status == 408 or 500 <= status < 600:
+        raise SourceUnavailable(f"GitHub request failed with status {status}")
     raise ValueError(f"GitHub request failed with status {status}")
 
 
@@ -148,7 +152,7 @@ def _kept(item: Dict[str, Any]) -> Dict[str, Any]:
     """The part of a GitHub item a document is made from."""
     return {
         key: item[key]
-        for key in ("number", "title", "state", "labels", "body", "html_url", "pull_request")
+        for key in ("number", "title", "state", "labels", "body", "html_url", "pull_request", "updated_at")
         if key in item
     }
 
@@ -158,6 +162,20 @@ def _since(config: Dict[str, Any]) -> Optional[datetime]:
     since = datetime.now(timezone.utc) - timedelta(days=config.get("days", DEFAULT_DAYS))
     # GitHub answers a date before 1970 with an empty list, so such a window is sent as no window.
     return since if since.year >= 1971 else None
+
+
+def _matches_filters(item: Dict[str, Any], config: Dict[str, Any]) -> bool:
+    """An explicit item read can succeed outside the index. Only matching items can renew earlier evidence."""
+    state = config.get("state", "open")
+    labels = {label.casefold() for label in _labels(item)}
+    since = _since(config)
+    return (
+        state in ("all", item["state"])
+        and all(label.casefold() in labels for label in config.get("labels") or [])
+        and (
+            since is None or bool(item.get("updated_at") and item["updated_at"] >= since.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        )
+    )
 
 
 def describe(source: Dict[str, Any]) -> str:
@@ -274,7 +292,10 @@ def read_items(source: Dict[str, Any], paths: Optional[List[str]], run_id: Optio
             f"Labels: {', '.join(_labels(item)) or 'none'}\n\n"
             f"{item.get('body') or ''}"
         )
-        documents.append(Document(name=_path(item), content=content, meta_data={"url": item["html_url"]}))
+        metadata: Dict[str, Any] = {"url": item["html_url"]}
+        if source_revision(source):
+            metadata["matches_filters"] = _matches_filters(item, _config(source))
+        documents.append(Document(name=_path(item), content=content, meta_data=metadata))
     return documents
 
 

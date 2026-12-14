@@ -99,7 +99,7 @@ def test_enabling_a_routine_keeps_the_rules_of_the_routine_api(db):
 
         refused = client.post(f"/schedules/{routine_id}/enable", headers=ADMIN)
 
-        # A Routine of an archived Goal cannot run, whoever asks.
+        # A Routine archived with its Goal cannot run, whoever asks.
         assert refused.status_code == 404, refused.text
         assert db.get_schedule(routine_id)["enabled"] is False
         assert client.delete("/schedules/" + routine_id, headers=ADMIN).status_code == 204

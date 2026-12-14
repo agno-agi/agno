@@ -3534,8 +3534,12 @@ def get_mcp_server(
         from starlette.middleware import Middleware as StarletteMiddleware
 
         from agno.os.mcp_auth import MCPIdentityBridgeMiddleware
+        from agno.os.mcp_auth_agno import AgentOSAuth
 
-        inner_middleware: List[Any] = [StarletteMiddleware(MCPIdentityBridgeMiddleware, **_identity_bridge_kwargs(os))]
+        bridge_kwargs = _identity_bridge_kwargs(os)
+        if isinstance(os.mcp_auth, AgentOSAuth):
+            bridge_kwargs["agno_sign_in"] = os.mcp_auth
+        inner_middleware: List[Any] = [StarletteMiddleware(MCPIdentityBridgeMiddleware, **bridge_kwargs)]
         if mcp_config is not None and mcp_config.authorize is not None:
             inner_middleware.append(
                 StarletteMiddleware(

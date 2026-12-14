@@ -44,6 +44,28 @@ reached through a cloudflared tunnel, `slack_bolt` 1.30 and `slack_sdk` 3.43.
 
 ---
 
+### thread_followups.py
+
+**Status:** PASS
+
+**Description:** Untagged replies in a channel thread after the bot is mentioned in it.
+
+**Result:**
+- With thread follow-ups enabled, a local Super Agent using a live model and
+  simulated Slack answered both picnic follow-ups. It called `skip_reply` for
+  thanks, a reaction and two messages addressed to other people. Scripted tests
+  verified one inference on a skip, no sibling tool execution, and no visible
+  reply on either live delivery or replay from a saved queue result.
+- Signed delivery: "My project is Cedar" with a mention, then an untagged "What
+  is my project?" in the thread, was answered "Your project is *Cedar*."
+- Test server, signed delivery: a tagged reply in the middle of a thread opened
+  it to untagged replies, and so did a stored mid-thread mention and a bot post
+  without a mention. An untagged reply in a thread found without the bot got no
+  answer. The bot then posted in that thread, unseen by the cached answer, and an
+  untagged reply was answered once that answer expired after a minute.
+
+---
+
 ### streaming_ux.py
 
 **Status:** PASS

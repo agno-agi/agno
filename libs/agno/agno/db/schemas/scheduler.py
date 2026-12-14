@@ -13,6 +13,7 @@ from agno.utils.dttm import now_epoch_s, to_epoch_s
 # Header the executor stamps with the schedule's owner, so routes scope the call to the owner
 # instead of the caller. Only honoured once the internal service token has authenticated the caller.
 SCHEDULE_OWNER_HEADER: str = "X-Schedule-Owner"
+SCHEDULE_ID_HEADER = "X-Agno-Schedule-Id"
 
 # The user_id the internal scheduler token authenticates as. Reserved: a JWT may never claim it
 # (see ``is_reserved_principal``) and it may not own a schedule.
@@ -193,6 +194,24 @@ SCHEDULE_MUTABLE_COLUMNS = frozenset(
 )
 
 
+def routine_write_condition(row: Dict[str, Any]) -> Dict[str, Any]:
+    """The work, authority and scheduling state a Routine update was based on."""
+    return {
+        key: row.get(key)
+        for key in (
+            "managed_by",
+            "user_id",
+            "name",
+            "method",
+            "endpoint",
+            "payload",
+            "cron_expr",
+            "timezone",
+            "enabled",
+        )
+    }
+
+
 def validate_schedule_update(kwargs: dict) -> None:
     """Refuse update_schedule writes outside the mutable column set."""
     allowed = set(SCHEDULE_MUTABLE_COLUMNS)
@@ -209,6 +228,10 @@ def validate_schedule_update(kwargs: dict) -> None:
             f"update_schedule cannot modify {rejected}: only {sorted(SCHEDULE_MUTABLE_COLUMNS)} are mutable; "
             "ownership, provenance, trigger and lock state move only through their dedicated APIs"
         )
+
+
+class RoutineDispatchChanged(ValueError):
+    """The selected Routine executor changed before its run was reserved."""
 
 
 @dataclass

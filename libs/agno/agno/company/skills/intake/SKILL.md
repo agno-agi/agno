@@ -33,3 +33,7 @@ Leave the executor out unless these instructions name one. If auto_accept metada
 an executor, it is a suggested target,
 not permission to accept work. The server checks the current human authorization
 and its bounds separately; proposals remain Backlog until that check succeeds.
+
+If a read reports a skipped Source, continue scanning the other Sources. Use the
+source_id returned by a corrected document read for its proposal. Report the
+skipped document or channel and the reason alongside the saved Tasks.

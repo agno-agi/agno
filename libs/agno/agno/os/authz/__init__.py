@@ -21,8 +21,9 @@ from agno.os.authz.authorization import Authorization
 from agno.os.authz.engine import PolicyEngine
 from agno.os.authz.fga import FGAAuthorizationProvider, FGAClient
 from agno.os.authz.provider import AuthorizationContext, AuthorizationProvider
-from agno.os.authz.role import PLATFORM, READ, RUN, Role
+from agno.os.authz.role import PLATFORM, READ, ROUTINES, RUN, SCHEDULER, Role
 from agno.os.authz.scope_provider import ScopeAuthorizationProvider
+from agno.os.authz.service_account import ServiceAccount
 from agno.os.authz.user_directory import UserDirectory
 
 __all__ = [
@@ -37,6 +38,9 @@ __all__ = [
     "READ",
     "RUN",
     "PLATFORM",
+    "ROUTINES",
+    "SCHEDULER",
+    "ServiceAccount",
     "PolicyEngine",
     # Fine-grained / relationship-based authz (ReBAC). The provider + port are
     # dependency-free; the OpenFGA adapter (OpenFGAClient) lives behind agno[fga].
