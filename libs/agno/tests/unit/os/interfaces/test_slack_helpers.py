@@ -273,7 +273,15 @@ class TestUploadResponseMediaAsync:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "mime, filename", [("audio/wav; codecs=1", "audio.wav"), ("audio/mpeg; codecs=mp3", "audio.mp3")]
+        "mime, filename",
+        [
+            ("audio/wav; codecs=1", "audio.wav"),
+            ("audio/mpeg; codecs=mp3", "audio.mp3"),
+            ("audio/x-wav", "audio.wav"),
+            ("audio/wave; codecs=1", "audio.wav"),
+            ("audio/mp3", "audio.mp3"),
+            ("audio/ogg", "audio.ogg"),
+        ],
     )
     async def test_audio_mime_parameters_are_not_part_of_filename(self, mime, filename):
         client = AsyncMock()

@@ -495,8 +495,11 @@ async def upload_response_media_async(async_client: Any, response: Any, channel_
                             or (getattr(item, "mime_type", None) or "").split("/")[-1].split(";", 1)[0].strip()
                         )
                         if isinstance(audio_format, str) and audio_format:
-                            # audio/mpeg is MP3; .mpeg identifies video on common systems.
-                            item_default_name = f"audio.{'mp3' if audio_format.lower() == 'mpeg' else audio_format}"
+                            # MIME subtypes are not always conventional filename extensions.
+                            extension = {"mpeg": "mp3", "x-wav": "wav", "wave": "wav"}.get(
+                                audio_format.lower(), audio_format
+                            )
+                            item_default_name = f"audio.{extension}"
                     await async_client.files_upload_v2(
                         channel=channel_id,
                         content=content_bytes,

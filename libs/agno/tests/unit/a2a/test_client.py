@@ -244,8 +244,9 @@ class TestParseTaskResult:
         assert result.content == '{"city": "Paris"}'
 
     @pytest.mark.parametrize("with_uri", [True, False])
-    def test_audio_artifact_keeps_its_mime_type(self, with_uri):
-        """The rebuilt audio keeps audio/wav, so an interface can tell it from an MP3 file."""
+    @pytest.mark.parametrize("mime", ["audio/wav", "audio/x-wav", "audio/wave; codecs=1", "audio/mp3", "audio/mpeg"])
+    def test_audio_artifact_keeps_its_mime_type(self, with_uri, mime):
+        """The rebuilt audio retains the MIME for both inline and URL artifacts."""
         from agno.client.a2a.schemas import Artifact as ClientArtifact
         from agno.client.a2a.utils import map_task_result_to_team_run_output
 
@@ -258,7 +259,7 @@ class TestParseTaskResult:
                 ClientArtifact(
                     artifact_id="audio-0",
                     name="speech.wav",
-                    mime_type="audio/wav",
+                    mime_type=mime,
                     uri="https://example.com/speech.wav" if with_uri else None,
                     content=None if with_uri else b"RIFF",
                 )
@@ -268,7 +269,7 @@ class TestParseTaskResult:
         output = map_task_result_to_team_run_output(task_result, team_id="team")
 
         (audio,) = output.audio
-        assert audio.mime_type == "audio/wav"
+        assert audio.mime_type == mime
         assert audio.url == ("https://example.com/speech.wav" if with_uri else None)
         assert audio.content == (None if with_uri else b"RIFF")
 
