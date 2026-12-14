@@ -2150,23 +2150,21 @@ class Model(ABC):
 
         Never offloaded: failed calls (the model needs the error text
         verbatim), empty results, sub-threshold results, the read-back tools'
-        own output, Company Source pages, and any result that ends the run.
-        A result that ends the run is the answer the caller receives, so a
-        pointer in its place would replace the answer with a reference to it.
-        Only the message content is ever replaced - media on the
-        FunctionExecutionResult is untouched.
+        own output, and any result that ends the run. A result that ends the
+        run is the answer the caller receives, so a pointer in its place would
+        replace the answer with a reference to it. Only the message content is
+        ever replaced - media on the FunctionExecutionResult is untouched.
         """
-        function = function_call.function
-        if not success or not output or function.stop_after_tool_call:
+        if not success or not output:
             return None
-        # Findings verify citations against the Source pages in this run's messages.
-        if function.owning_toolkit == "company" and function.name == "read_goal_source":
+        if function_call.function.stop_after_tool_call:
             return None
-        if not result_store.should_offload(function.name, output):
+        text = output
+        if not result_store.should_offload(function_call.function.name, text):
             return None
-        if function._run_context is None:
+        if function_call.function._run_context is None:
             return None
-        return output
+        return text
 
     def _substitute_tool_result(
         self,

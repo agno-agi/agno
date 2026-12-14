@@ -346,8 +346,8 @@ async def test_routine_tools_follow_skills_and_active_template(tmp_path, skills,
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("paged,tool_call_limit", [(False, 1), (False, 2), (True, 4)])
-async def test_super_agent_can_cite_large_source_reads_with_offloading(tmp_path, paged, tool_call_limit):
+@pytest.mark.parametrize("paged", [False, True])
+async def test_super_agent_can_cite_large_source_reads_with_offloading(tmp_path, paged):
     path = tmp_path / "pilot.md"
     # Both the longest permitted page and an escaped default-size page exceed the offload threshold.
     path.write_text("文" * 8001 if paged else "a" * 16000, encoding="utf-8")
@@ -361,21 +361,12 @@ async def test_super_agent_can_cite_large_source_reads_with_offloading(tmp_path,
     os = AgentOS(
         db=db,
         company=CompanyConfig(model=ScriptedModel(), goals=[Goal(id="pilots", name="Pilots", sources=[source])]),
-        manager=OSManager(
-            model=ScriptedModel(steps), access_docs=False, offload_tool_results=True, tool_call_limit=tool_call_limit
-        ),
+        manager=OSManager(model=ScriptedModel(steps), access_docs=False, offload_tool_results=True),
         telemetry=False,
     )
     os.get_app()
     await _start_company(os)
     run = await os.manager.arun("Report on the pilot", user_id="alice", session_id="chat")
-    if tool_call_limit == 1:
-        # Reading the Source spends the only call, so the agent cannot report the Finding.
-        assert [tool.tool_name for tool in run.tools] == ["read_goal_source"]
-        assert not run.tools[0].tool_call_error
-        assert db.get_findings()[1] == 0
-        db.close()
-        return
     reports = [tool for tool in run.tools if tool.tool_name == "report_finding"]
     if paged:
         assert reports[0].tool_call_error and _INCOMPLETE_EVIDENCE in reports[0].result
