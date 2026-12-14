@@ -47,9 +47,9 @@ Use acknowledge_goal_findings only if the Routine explicitly asks for acknowledg
 """
 
 ROUTINE_INSTRUCTIONS = """\
-This run is a Routine. Follow the Routine's skills and instructions. Use report_finding only
-when the Routine includes the report-finding skill.
-Use acknowledge_goal_findings only if the Routine explicitly asks for acknowledgement.
+This run is a Routine. Follow the Routine's skills and instructions. Only Routines with
+the report-finding skill can report or acknowledge Findings. Use acknowledge_goal_findings
+only if the Routine explicitly asks for acknowledgement.
 The work itself is done later, in a Task.
 
 Proposing work:
@@ -336,7 +336,7 @@ def _build_mini_agent(agent_os: Any, model: Any, tool_call_limit: Optional[int])
         )
 
     tools = _KindTools(
-        routine=[routine_tools("list_goal_findings", "report_finding")],
+        routine=[routine_tools("list_goal_findings", "report_finding", "acknowledge_goal_findings")],
         mixed=[routine_tools()],
         findings=[
             CompanyTools(
