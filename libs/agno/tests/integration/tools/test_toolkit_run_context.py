@@ -63,7 +63,7 @@ class WatchlistTools(Toolkit):
 
 def _build_agent(toolkit: WatchlistTools, db: InMemoryDb, session_id: str) -> Agent:
     return Agent(
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIChat(id="gpt-5.6-luna"),
         db=db,
         session_id=session_id,
         tools=[toolkit],

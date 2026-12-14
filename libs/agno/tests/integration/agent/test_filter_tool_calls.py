@@ -16,7 +16,7 @@ def agent(shared_db):
         return f"The weather in {city} is sunny."
 
     return Agent(
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIChat(id="gpt-5.6-luna"),
         tools=[get_weather],
         db=shared_db,
         instructions="Get the weather for the requested city. Use the get_weather tool.",
@@ -91,7 +91,7 @@ def test_no_filtering(shared_db):
         return f"The weather in {city} is sunny."
 
     agent = Agent(
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIChat(id="gpt-5.6-luna"),
         tools=[get_weather],
         db=shared_db,
         instructions="Get the weather for the requested city.",

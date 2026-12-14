@@ -53,7 +53,7 @@ assistant = Agent(
     name="Assistant",
     id="assistant-agent-2",
     description="A helpful AI assistant with calculator capabilities.",
-    model=OpenAIChat(id="gpt-5-mini"),
+    model=OpenAIChat(id="gpt-5.6-luna"),
     db=db,
     instructions=[
         "You are a helpful AI assistant.",
@@ -72,7 +72,7 @@ researcher = Agent(
     name="Researcher",
     id="researcher-agent-2",
     description="A research assistant with web search capabilities.",
-    model=OpenAIChat(id="gpt-5-mini"),
+    model=OpenAIChat(id="gpt-5.6-luna"),
     update_memory_on_run=True,
     db=db,
     instructions=[
@@ -92,7 +92,7 @@ research_team = Team(
     name="Research Team",
     id="research-team-2",
     description="A team that coordinates research and analysis tasks.",
-    model=OpenAIChat(id="gpt-5-mini"),
+    model=OpenAIChat(id="gpt-5.6-luna"),
     members=[assistant, researcher],
     instructions=[
         "You are a research team that coordinates multiple specialists.",

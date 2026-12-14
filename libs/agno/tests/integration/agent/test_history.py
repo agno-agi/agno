@@ -16,7 +16,7 @@ def agent(shared_db):
         return f"The weather in {city} is sunny."
 
     return Agent(
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIChat(id="gpt-5.6-luna"),
         tools=[get_weather],
         db=shared_db,
         instructions="Route a single question to the travel agent. Don't make multiple requests.",

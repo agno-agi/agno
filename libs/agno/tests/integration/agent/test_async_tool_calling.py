@@ -44,7 +44,7 @@ async def slow_async_generator(run_context: RunContext, data: str) -> AsyncItera
 async def test_concurrent_async_functions_non_stream():
     """Test that async functions execute concurrently in non-stream mode"""
     agent = Agent(
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIChat(id="gpt-5.6-luna"),
         tools=[fast_async_function, slow_async_function],
     )
 
@@ -61,7 +61,7 @@ async def test_concurrent_async_functions_non_stream():
 async def test_concurrent_async_functions_stream():
     """Test that async functions execute concurrently in stream mode"""
     agent = Agent(
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIChat(id="gpt-5.6-luna"),
         tools=[fast_async_function, slow_async_function],
         db=InMemoryDb(),
     )
@@ -91,7 +91,7 @@ async def test_concurrent_async_functions_stream():
 async def test_concurrent_async_generators_non_stream():
     """Test that async generators execute concurrently in non-stream mode"""
     agent = Agent(
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIChat(id="gpt-5.6-luna"),
         db=InMemoryDb(),
         tools=[fast_async_generator, slow_async_generator],
     )
@@ -109,7 +109,7 @@ async def test_concurrent_async_generators_non_stream():
 async def test_concurrent_async_generators_stream():
     """Test that async generators execute concurrently in stream mode"""
     agent = Agent(
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIChat(id="gpt-5.6-luna"),
         db=InMemoryDb(),
         tools=[fast_async_generator, slow_async_generator],
     )
@@ -139,7 +139,7 @@ async def test_concurrent_async_generators_stream():
 async def test_mixed_async_functions_and_generators():
     """Test mixing async functions and async generators"""
     agent = Agent(
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIChat(id="gpt-5.6-luna"),
         db=InMemoryDb(),
         tools=[fast_async_function, slow_async_generator],
     )
@@ -194,7 +194,7 @@ async def test_error_handling_in_async_generators():
 @pytest.mark.asyncio
 async def test_session_state_updates_in_concurrent_async_functions_non_stream():
     agent = Agent(
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIChat(id="gpt-5.6-luna"),
         db=InMemoryDb(),
         tools=[fast_async_function, slow_async_function],
     )
@@ -212,7 +212,7 @@ async def test_session_state_updates_in_concurrent_async_functions_non_stream():
 async def test_session_state_updates_in_concurrent_async_functions_stream():
     """Test that async functions execute concurrently in stream mode"""
     agent = Agent(
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIChat(id="gpt-5.6-luna"),
         db=InMemoryDb(),
         tools=[fast_async_function, slow_async_function],
     )
@@ -234,7 +234,7 @@ async def test_session_state_updates_in_concurrent_async_functions_stream():
 async def test_session_state_updates_in_concurrent_async_generators_non_stream():
     """Test that async generators execute concurrently in non-stream mode"""
     agent = Agent(
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIChat(id="gpt-5.6-luna"),
         db=InMemoryDb(),
         tools=[fast_async_generator, slow_async_generator],
     )
@@ -251,7 +251,7 @@ async def test_session_state_updates_in_concurrent_async_generators_non_stream()
 async def test_session_state_updates_in_concurrent_async_generators_stream():
     """Test that async generators execute concurrently in stream mode"""
     agent = Agent(
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIChat(id="gpt-5.6-luna"),
         db=InMemoryDb(),
         tools=[fast_async_generator, slow_async_generator],
     )
