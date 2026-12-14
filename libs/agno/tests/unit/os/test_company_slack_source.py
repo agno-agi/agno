@@ -620,6 +620,26 @@ def test_an_empty_scan_says_the_channel_was_read_and_a_refused_read_fails(slack)
         browse_source(source(), "run-1", slack=ACCESS)
 
 
+def test_only_later_tasks_for_the_rejected_threads_recover_a_grouped_proposal(slack):
+    first, second = link(slack.old), link(slack.report)
+
+    def proposal(*links, source_id="bugs"):
+        return dict(tool_name="intake_goal_source", tool_args=dict(source_id=source_id, evidence_links=list(links)))
+
+    refused = dict(proposal(first, second), tool_call_error=True, result="Cite one Slack thread per Task proposal")
+    saved = dict(proposal(first), result={"id": "task-1"})
+    matched = dict(proposal(second), result={"id": "task-2"})
+    assert _routine_failure({"tools": [refused, saved, matched]}) is None
+    assert _routine_failure({"tools": [matched, refused, saved]})
+    for unrelated in (
+        saved,
+        dict(proposal(second, source_id="other"), result={"id": "task-2"}),
+        dict(proposal(second), result={}),
+        dict(matched, tool_call_error=True),
+    ):
+        assert _routine_failure({"tools": [refused, saved, unrelated]})
+
+
 def test_what_a_person_is_told_when_slack_cannot_be_read():
     with pytest.raises(ValueError, match="needs a Slack interface on AgentOS"):
         browse_source(source(), "run-1", slack=SlackAccess(interfaces=[]))
@@ -780,6 +800,18 @@ def test_one_thread_is_one_backlog_task_however_often_it_is_scanned(tmp_path, sl
         saved = await call("create_source", goal_id=goal["id"], type="slack", reference="#bugs")
         # The Source is bound to the workspace and channel the name stands for when it is added.
         assert saved["config"] == {"channel_id": "C0BUGS", "team_id": "T0ACME"}
+        # Grouping two threads would let the second one become a new Task on the next scan.
+        links = [link(slack.old), link(slack.report)]
+        grouped = dict(
+            title="Fix exports",
+            brief="Two reports of broken exports",
+            proposal_key="exports",
+            evidence_links=links,
+            evidence_hashes={url: "0" * 64 for url in links},
+        )
+        with pytest.raises(ValueError, match="one Slack thread per Task"):
+            await call("intake", source_id=saved["id"], run_id="grouped", proposal=grouped)
+        assert (await call("list_tasks", goal_id=goal["id"]))[1] == 0
         task = await scan("run-1", "export-500")
         assert task["status"] == "backlog"
         assert [item["link"] for item in task["evidence"]] == [link(slack.report)]
