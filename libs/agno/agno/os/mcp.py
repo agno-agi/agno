@@ -1693,7 +1693,11 @@ async def _start_agent_task(
             reason = "the job queue is full" if accepted["reason"] == "queue_full" else accepted["reason"]
             raise ToolError(f"The run was not accepted: {reason}. Try again later.")
     else:
-        run = await agent.arun(input=message, session_id=session_id, user_id=user_id, stream=False, background=True)
+        # The background run copies the current trace context: detach it from the tool-call span
+        with _detached_trace_context():
+            run = await agent.arun(
+                input=message, session_id=session_id, user_id=user_id, stream=False, background=True
+            )
         # A background run is created with its id
         run_id = str(run.run_id)  # type: ignore[union-attr]
     now = mcp_tasks.iso_time(None)
@@ -3555,6 +3559,15 @@ def build_mcp_server(
 
     # Agent runs as MCP tasks: AgentOS serves the tasks extension from the runs it stores
     tasks_enabled = _tasks_enabled(os)
+    queue_config = getattr(os, "queue", None)
+    if tasks_enabled and not (queue_config is not None and queue_config.durable):
+        from agno.utils.log import log_warning
+
+        log_warning(
+            "MCP tasks are on without a durable queue: a task runs in the process that accepted it, and if "
+            "that process restarts, tasks/get keeps reporting it as working. Set QueueConfig(durable=True) "
+            "for tasks that survive a restart."
+        )
     if tasks_enabled:
         # Tasks resume and cancel runs too: without the roster-wide run tools, only published components' runs
         published_task_targets: "Optional[set]" = (

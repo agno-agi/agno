@@ -379,7 +379,9 @@ AGENTOS_MCP_URL=http://localhost:7778/mcp .venvs/demo/bin/python cookbook/05_age
 - The run is a background run, as REST `background=True` runs are. With a durable queue
   (`QueueConfig(durable=True)`) it is a ticket any worker can claim, carrying the caller's
   authorization, and it survives a restart. Without one it runs on the worker that accepted
-  it. MCP tasks add no requirement beyond the AgentOS queue configuration you already have.
+  it, and a restart of that worker loses it: its task keeps reporting `working`. AgentOS logs
+  a warning at startup when tasks are on without a durable queue. MCP tasks add no
+  requirement beyond the AgentOS queue configuration you already have.
 - Any worker that shares the database answers `tasks/get`, `tasks/update` and `tasks/cancel`.
   Cancelling a run on another worker without a durable queue needs `QueueConfig(redis=...)`,
   as REST cancels do.

@@ -278,6 +278,8 @@ class MCPConfig(BaseModel):
     # Run an agent as an MCP task when a 2026-07-28 client asks: the call returns a task id at once,
     # and the client polls tasks/get and can tasks/cancel. The run is a background run, on the
     # durable queue when one is configured, and needs a database so any worker can report on it.
+    # Only QueueConfig(durable=True) makes a task survive a restart: without it the run lives in the
+    # process that accepted it, and if that process restarts, tasks/get keeps reporting "working".
     enable_tasks: bool = False
 
     @model_validator(mode="before")

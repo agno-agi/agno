@@ -302,6 +302,53 @@ async def test_a_poll_is_not_audited_but_an_answer_is(db, monkeypatch):
     assert ("POST", False) in task_checks
 
 
+@pytest.mark.parametrize("durable", [False, True])
+def test_tasks_without_a_durable_queue_warn_that_they_do_not_survive_a_restart(db, monkeypatch, durable):
+    import agno.utils.log as agno_log
+
+    warnings: list = []
+    monkeypatch.setattr(agno_log, "log_warning", lambda message, *args, **kwargs: warnings.append(message))
+    worker = _worker(db)
+    if durable:
+        worker.queue = QueueConfig(durable=True)
+    build_mcp_server(worker)
+    warned = [message for message in warnings if "durable queue" in message]
+    assert bool(warned) is not durable
+
+
+async def test_a_task_run_starts_outside_the_tool_call_trace(db, monkeypatch):
+    import contextvars
+    from contextlib import contextmanager
+
+    import agno.os.mcp as os_mcp
+
+    detached = contextvars.ContextVar("detached", default=False)
+    started_detached: list = []
+
+    @contextmanager
+    def recording_detach():
+        token = detached.set(True)
+        try:
+            yield
+        finally:
+            detached.reset(token)
+
+    real_arun = Agent.arun
+
+    def recording_arun(self, *args, **kwargs):
+        if kwargs.get("background"):
+            started_detached.append(detached.get())
+        return real_arun(self, *args, **kwargs)
+
+    monkeypatch.setattr(os_mcp, "_detached_trace_context", recording_detach)
+    monkeypatch.setattr(Agent, "arun", recording_arun)
+    async with Client(build_mcp_server(_worker(db)), mode="auto") as client:
+        task = await call_tool_task(client, "run_agent", {"agent_id": "writer", "message": "traced"})
+        await _wait_for(task, "completed")
+    # The background run copies the context it starts in: it starts detached from the tool-call span
+    assert started_detached == [True]
+
+
 def test_task_handles_round_trip():
     handle = TaskHandle("agents", "id/with:odd chars", "session", "run")
     assert TaskHandle.decode(handle.encode()) == handle
