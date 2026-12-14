@@ -22,6 +22,8 @@ class ModelResponseEvent(str, Enum):
     model_request_completed = "ModelRequestCompleted"
     fallback_model_activated = "FallbackModelActivated"
     model_request_interrupted = "ModelRequestInterrupted"
+    # The run took a steer in after the model's answer: the answer is superseded by the next one.
+    steered_after_answer = "SteeredAfterAnswer"
 
 
 @dataclass

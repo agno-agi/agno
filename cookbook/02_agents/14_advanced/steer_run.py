@@ -8,9 +8,9 @@ The run takes the message in after the tool batch it is running, as a user
 message the next model call sees. Nothing that already ran is thrown away, and
 the tool call in flight is not interrupted.
 
-A run that makes no further tool call never takes the message in. The
-RunSteered event tells you it arrived; if the run completes without one, send
-the message as a new run.
+A message sent while the model writes its answer is taken in once the answer
+is done, and the model answers again. The RunSteered event tells you a message
+arrived; if the run completes without one, send the message as a new run.
 """
 
 import asyncio

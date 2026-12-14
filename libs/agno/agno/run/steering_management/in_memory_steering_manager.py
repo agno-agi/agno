@@ -11,8 +11,9 @@ class InMemoryRunSteeringManager(BaseRunSteeringManager):
 
     Args:
         ttl_seconds: How long a steer waits for its run. Defaults to 3600 (1 hour).
-            A steer sent to a run that never reaches another tool batch is dropped
-            after this long. Set to None to disable expiration.
+            A steer nobody takes in or drops (its run never started, or stopped where it
+            can be continued and never was) is dropped after this long. Set to None to
+            disable expiration.
     """
 
     DEFAULT_TTL_SECONDS = 60 * 60  # 1 hour, matching RedisRunSteeringManager
@@ -20,6 +21,7 @@ class InMemoryRunSteeringManager(BaseRunSteeringManager):
 
     def __init__(self, ttl_seconds: Optional[float] = DEFAULT_TTL_SECONDS):
         self.ttl_seconds = ttl_seconds
+        # A dict keeps insertion order, so a run's steers are read in the order they were added.
         self._steers: Dict[str, Dict[str, RunSteer]] = {}
         # The runs waiting for an interrupting steer, each with the loop that waits.
         self._waiters: Dict[str, List[Tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = {}
@@ -77,6 +79,13 @@ class InMemoryRunSteeringManager(BaseRunSteeringManager):
 
     async def aack_steers(self, run_id: str, steer_ids: Iterable[str]) -> None:
         self.ack_steers(run_id, steer_ids)
+
+    def drop_steers(self, run_id: str) -> int:
+        with self._lock:
+            return len(self._steers.pop(run_id, {}))
+
+    async def adrop_steers(self, run_id: str) -> int:
+        return self.drop_steers(run_id)
 
     async def await_interrupt(self, run_id: str, seen: Collection[str] = ()) -> List[str]:
         # Told by add_steer, so a run nobody steers costs nothing while it waits.

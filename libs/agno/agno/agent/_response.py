@@ -49,7 +49,6 @@ from agno.utils.events import (
     create_followups_started_event,
     create_model_request_completed_event,
     create_model_request_started_event,
-    create_run_steered_event,
     create_parser_model_response_completed_event,
     create_parser_model_response_started_event,
     create_reasoning_completed_event,
@@ -61,6 +60,7 @@ from agno.utils.events import (
     create_tool_call_error_event,
     create_tool_call_started_event,
     handle_event,
+    run_steered_events,
 )
 from agno.utils.log import log_debug, log_warning
 from agno.utils.merge_dict import merge_dictionaries
@@ -1082,19 +1082,14 @@ def handle_model_response_stream(
             steered=steered,
         ),
     ):
-        # A steer the run took in after the last tool batch, reported before the model call it steers.
-        while steered:
-            steer = steered.pop(0)
-            if steer.id in reported:
-                continue
-            reported.add(steer.id)
-            if stream_events:
-                yield handle_event(  # type: ignore
-                    create_run_steered_event(run_response, steer),
-                    run_response,
-                    events_to_skip=agent.events_to_skip,  # type: ignore
-                    store_events=agent.store_events,
-                )
+        yield from run_steered_events(
+            run_response,
+            steered,
+            reported,
+            stream_events=stream_events,
+            events_to_skip=agent.events_to_skip,  # type: ignore
+            store_events=agent.store_events,
+        )  # type: ignore
         # Handle LLM request events and compression events from ModelResponse
         if isinstance(model_response_event, ModelResponse):
             if model_response_event.event == ModelResponseEvent.model_request_started.value:
@@ -1271,19 +1266,15 @@ async def ahandle_model_response_stream(
     )  # type: ignore
 
     async for model_response_event in model_response_stream:  # type: ignore
-        # A steer the run took in after the last tool batch, reported before the model call it steers.
-        while steered:
-            steer = steered.pop(0)
-            if steer.id in reported:
-                continue
-            reported.add(steer.id)
-            if stream_events:
-                yield handle_event(  # type: ignore
-                    create_run_steered_event(run_response, steer),
-                    run_response,
-                    events_to_skip=agent.events_to_skip,  # type: ignore
-                    store_events=agent.store_events,
-                )
+        for steered_event in run_steered_events(
+            run_response,
+            steered,
+            reported,
+            stream_events=stream_events,
+            events_to_skip=agent.events_to_skip,  # type: ignore
+            store_events=agent.store_events,
+        ):
+            yield steered_event  # type: ignore
         # Handle LLM request events and compression events from ModelResponse
         if isinstance(model_response_event, ModelResponse):
             if model_response_event.event == ModelResponseEvent.model_request_started.value:
@@ -1428,8 +1419,12 @@ def handle_model_response_chunk(
         )
     else:
         model_response_event = cast(ModelResponse, model_response_event)
-        # If a fallback model was activated, reset accumulated content
-        if model_response_event.event == ModelResponseEvent.fallback_model_activated.value:
+        # If a fallback model was activated, reset accumulated content. So does a steer taken in
+        # after the model's answer: the answer is superseded by the one the model gives next.
+        if model_response_event.event in (
+            ModelResponseEvent.fallback_model_activated.value,
+            ModelResponseEvent.steered_after_answer.value,
+        ):
             model_response.content = None
             model_response.reasoning_content = None
             run_response.content = None

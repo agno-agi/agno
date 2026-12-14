@@ -136,6 +136,12 @@ class _PollingManager(BaseRunSteeringManager):
     async def aack_steers(self, run_id: str, steer_ids: Iterable[str]) -> None:
         pass
 
+    def drop_steers(self, run_id: str) -> int:
+        return 0
+
+    async def adrop_steers(self, run_id: str) -> int:
+        return 0
+
 
 @pytest.mark.asyncio
 async def test_default_wait_looks_until_an_interrupt_is_pending():
@@ -182,7 +188,8 @@ async def test_redis_keeps_whether_a_steer_interrupts(redis_manager):
 
 def test_redis_reads_a_steer_stored_before_the_flag_existed(redis_manager):
     key = redis_manager._get_key(RUN_ID)
-    redis_manager.redis_client.hset(key, "old", json.dumps({"content": "from an older process", "created_at": 1.0}))
+    stored = json.dumps({"id": "old", "content": "from an older process", "created_at": 1.0})
+    redis_manager.redis_client.rpush(key, stored)
 
     assert redis_manager.get_pending_steers(RUN_ID) == [
         RunSteer(content="from an older process", id="old", created_at=1.0)

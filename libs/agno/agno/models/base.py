@@ -46,8 +46,10 @@ from agno.models.response import ModelResponse, ModelResponseEvent, ToolExecutio
 from agno.run.agent import RUN_OUTPUT_EVENT_TYPES, CustomEvent, RunContentEvent, RunOutput, RunOutputEvent
 from agno.run.requirement import RunRequirement
 from agno.run.steer import (
+    AsyncToolBatchCallback,
     RunInterrupt,
     RunInterrupted,
+    ToolBatchCallback,
     ToolBatchInterrupt,
     ainterruptible,
     arun_interruptible,
@@ -158,6 +160,42 @@ def _handle_agent_exception(a_exc: AgentRunException, additional_input: Optional
     if a_exc.stop_execution:
         for m in additional_input:
             m.stop_after_tool_call = True
+
+
+def _steered_before_stop(after_tool_results: Any, model_response: ModelResponse) -> bool:
+    """Whether the run took a steer in where the model loop was about to stop: the model is called once more.
+
+    A steer sent while the model answered would otherwise be accepted and never read. The answer it
+    came after is superseded, so the content gathered so far is dropped: the next answer is the run's.
+    """
+    if not isinstance(after_tool_results, ToolBatchCallback):
+        return False
+    try:
+        steered = after_tool_results.before_stop(model_response)
+    except Exception as e:
+        log_error(f"after_tool_results callback failed before the stop: {e}")
+        return False
+    if steered:
+        model_response.content = None
+        model_response.reasoning_content = None
+        model_response.parsed = None
+    return steered
+
+
+async def _asteered_before_stop(after_tool_results: Any, model_response: ModelResponse) -> bool:
+    """Async variant of :func:`_steered_before_stop`."""
+    if not isinstance(after_tool_results, AsyncToolBatchCallback):
+        return False
+    try:
+        steered = await after_tool_results.before_stop(model_response)
+    except Exception as e:
+        log_error(f"after_tool_results callback failed before the stop: {e}")
+        return False
+    if steered:
+        model_response.content = None
+        model_response.reasoning_content = None
+        model_response.parsed = None
+    return steered
 
 
 @dataclass
@@ -915,7 +953,11 @@ class Model(ABC):
                 # Continue loop to get next response
                 continue
 
-            # No tool calls or finished processing them
+            # No tool calls: the model has answered. A steer sent while it did is taken in here.
+            if _steered_before_stop(after_tool_results, model_response):
+                # A response a steer changed is not cached.
+                steered = True
+                continue
             break
 
         log_debug(f"{self.get_provider()} Response End", center=True, symbol="-")
@@ -1198,7 +1240,11 @@ class Model(ABC):
                     self._drop_superseded_answer(model_response, _answered_before)
                     continue
 
-            # No tool calls or finished processing them
+            # No tool calls: the model has answered. A steer sent while it did is taken in here.
+            if await _asteered_before_stop(after_tool_results, model_response):
+                # A response a steer changed is not cached.
+                steered = True
+                continue
             break
 
         log_debug(f"{self.get_provider()} Async Response End", center=True, symbol="-")
@@ -1706,7 +1752,12 @@ class Model(ABC):
                 # Continue loop to get next response
                 continue
 
-            # No tool calls or finished processing them
+            # No tool calls: the model has answered. A steer sent while it did is taken in here.
+            if _steered_before_stop(after_tool_results, model_response):
+                # A response a steer changed is not cached.
+                steered = True
+                yield ModelResponse(event=ModelResponseEvent.steered_after_answer.value)
+                continue
             break
 
         log_debug(f"{self.get_provider()} Response Stream End", center=True, symbol="-")
@@ -2091,7 +2142,12 @@ class Model(ABC):
                     )
                     continue
 
-            # No tool calls or finished processing them
+            # No tool calls: the model has answered. A steer sent while it did is taken in here.
+            if await _asteered_before_stop(after_tool_results, model_response):
+                # A response a steer changed is not cached.
+                steered = True
+                yield ModelResponse(event=ModelResponseEvent.steered_after_answer.value)
+                continue
             break
 
         log_debug(f"{self.get_provider()} Async Response Stream End", center=True, symbol="-")

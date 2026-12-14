@@ -6,8 +6,20 @@ from typing import Any, List
 import pytest
 
 from agno.models.message import Message
+from agno.run import RunStatus
 from agno.run import steer as steer_module
-from agno.run.steer import ack_steers, asteer_run, astored_steers, atake_steers, steer_run, stored_steers, take_steers
+from agno.run.steer import (
+    AsyncToolBatchCallback,
+    ToolBatchCallback,
+    ack_steers,
+    asteer_run,
+    astored_steers,
+    atake_steers,
+    drain_steers,
+    steer_run,
+    stored_steers,
+    take_steers,
+)
 from agno.run.steering_management import BaseRunSteeringManager, InMemoryRunSteeringManager, RunSteer
 
 RUN_ID = "r1"
@@ -49,6 +61,19 @@ def test_steers_are_pending_oldest_first_until_acknowledged(manager):
     manager.ack_steers(RUN_ID, [second.id, "unknown"])
     assert manager.get_pending_steers(RUN_ID) == []
     assert manager._steers == {}
+
+
+@pytest.mark.asyncio
+async def test_the_steers_of_a_run_are_dropped_together(manager):
+    for content in ("one", "two"):
+        manager.add_steer(RUN_ID, RunSteer(content=content))
+    kept = RunSteer(content="of another run")
+    manager.add_steer("other", kept)
+
+    assert manager.drop_steers(RUN_ID) == 2
+    assert manager.get_pending_steers(RUN_ID) == []
+    assert await manager.adrop_steers(RUN_ID) == 0
+    assert manager.get_pending_steers("other") == [kept]
 
 
 def test_steers_belong_to_their_run(manager):
@@ -145,6 +170,118 @@ def test_a_run_nobody_steered_is_untouched():
     assert len(messages) == 3
 
 
+# The callback a run hands its model: what it does after a tool batch, and before the model stops.
+
+
+def _answered() -> List[Message]:
+    return [Message(role="user", content="go"), Message(role="assistant", content="the report")]
+
+
+async def _call(callback: Any, method: str, *args: Any) -> Any:
+    result = getattr(callback, method)(*args) if method else callback(*args)
+    return await result if isinstance(callback, AsyncToolBatchCallback) else result
+
+
+@pytest.mark.parametrize("callback_type", [ToolBatchCallback, AsyncToolBatchCallback])
+@pytest.mark.asyncio
+async def test_before_the_model_stops_a_pending_steer_is_taken_in(manager, callback_type: Any):
+    messages, steered = _answered(), []  # type: ignore[var-annotated]
+    callback = callback_type(_run(), messages, steered=steered)
+
+    # Nobody steered: the model stops.
+    assert await _call(callback, "before_stop", object()) is False
+    assert len(messages) == 2
+
+    steer = steer_run(RUN_ID, "just the summary")
+    assert await _call(callback, "before_stop", object()) is True
+    assert [(m.role, m.content, m.id) for m in messages[2:]] == [("user", "just the summary", steer.id)]
+    assert steered == [steer]
+    # Without a checkpoint to wait for, the steer is acknowledged when it is taken in.
+    assert manager.get_pending_steers(RUN_ID) == []
+    assert await _call(callback, "before_stop", object()) is False
+
+
+@pytest.mark.parametrize("callback_type", [ToolBatchCallback, AsyncToolBatchCallback])
+@pytest.mark.asyncio
+async def test_a_steer_taken_in_before_the_stop_is_checkpointed_like_one_after_a_batch(manager, callback_type: Any):
+    checkpoints: List[Any] = []
+    db = _Db(_stored_run())
+
+    def _checkpoint(model_response: Any, live: List[Message]) -> None:
+        checkpoints.append((model_response, [m.id for m in live]))
+        db.run = _stored_run(*[m.id for m in live])
+
+    async def _acheckpoint(model_response: Any, live: List[Message]) -> None:
+        _checkpoint(model_response, live)
+
+    messages = _answered()
+    is_async = callback_type is AsyncToolBatchCallback
+    callback = callback_type(
+        _run(), messages, checkpoint=_acheckpoint if is_async else _checkpoint, db=db, session_id="s1"
+    )
+
+    # A stop nobody steered writes no checkpoint: the run is about to be stored anyway.
+    assert await _call(callback, "before_stop", "response") is False
+    assert checkpoints == []
+
+    steer = steer_run(RUN_ID, "just the summary")
+    assert await _call(callback, "before_stop", "response") is True
+    assert checkpoints == [("response", [m.id for m in messages])]
+    assert messages[-1].id == steer.id and manager.get_pending_steers(RUN_ID) == []
+
+
+@pytest.mark.parametrize("callback_type", [ToolBatchCallback, AsyncToolBatchCallback])
+@pytest.mark.asyncio
+async def test_a_steer_taken_in_before_the_stop_is_answered_even_when_its_checkpoint_fails(manager, callback_type: Any):
+    def _checkpoint(model_response: Any, live: List[Message]) -> None:
+        raise ConnectionError("down")
+
+    async def _acheckpoint(model_response: Any, live: List[Message]) -> None:
+        raise ConnectionError("down")
+
+    messages = _answered()
+    is_async = callback_type is AsyncToolBatchCallback
+    callback = callback_type(_run(), messages, checkpoint=_acheckpoint if is_async else _checkpoint)
+    steer = steer_run(RUN_ID, "just the summary")
+
+    # The steer is in the messages, so the model is called again. It was not stored: it stays pending.
+    assert await _call(callback, "before_stop", object()) is True
+    assert messages[-1].id == steer.id
+    assert manager.get_pending_steers(RUN_ID) == [steer]
+
+
+@pytest.mark.parametrize("callback_type", [ToolBatchCallback, AsyncToolBatchCallback])
+@pytest.mark.asyncio
+async def test_a_fallback_attempt_holds_its_steers_until_its_messages_are_kept(manager, callback_type: Any):
+    messages = _tool_batch()
+    callback = callback_type(_run(), messages, role="developer")
+    attempt = callback.for_messages(list(messages))
+    assert type(attempt) is callback_type and attempt.messages is not messages and attempt.role == "developer"
+
+    steer = steer_run(RUN_ID, "change course")
+    await _call(attempt, "", object())
+
+    # The attempt's copy holds the steer. The run's own messages do not, and the steer is still pending.
+    assert attempt.messages[-1].id == steer.id and len(messages) == 3
+    assert manager.get_pending_steers(RUN_ID) == [steer]
+
+    await _call(attempt, "messages_kept")
+    assert manager.get_pending_steers(RUN_ID) == []
+
+
+def test_steers_are_drained_once_each():
+    first, second = RunSteer(content="first"), RunSteer(content="second")
+    reported: set = set()
+
+    steered = [first, second]
+    assert list(drain_steers(steered, reported)) == [first, second] and steered == []
+    # A second fallback model took the first steer in again.
+    steered = [first]
+    assert list(drain_steers(steered, reported)) == [] and steered == []
+    # Without the ids already reported, every steer is yielded.
+    assert list(drain_steers([first])) == [first]
+
+
 class _BrokenManager(BaseRunSteeringManager):
     def add_steer(self, run_id, steer):
         raise ConnectionError("down")
@@ -164,6 +301,12 @@ class _BrokenManager(BaseRunSteeringManager):
     async def aack_steers(self, run_id, steer_ids):
         raise ConnectionError("down")
 
+    def drop_steers(self, run_id):
+        raise ConnectionError("down")
+
+    async def adrop_steers(self, run_id):
+        raise ConnectionError("down")
+
 
 @pytest.mark.asyncio
 async def test_a_manager_fault_never_raises_into_a_run(monkeypatch):
@@ -174,6 +317,8 @@ async def test_a_manager_fault_never_raises_into_a_run(monkeypatch):
     assert await atake_steers(_run(), messages) == []
     ack_steers(RUN_ID, ["s1"])
     await steer_module.aack_steers(RUN_ID, ["s1"])
+    steer_module.drop_steers(RUN_ID)
+    await steer_module.adrop_steers(RUN_ID)
     assert len(messages) == 3
 
 
@@ -294,17 +439,40 @@ def redis_manager():
 
 
 def test_redis_holds_steers_until_acknowledged(redis_manager):
-    first = RunSteer(content="first", created_at=1.0)
-    second = RunSteer(content="second", created_at=2.0)
-    redis_manager.add_steer(RUN_ID, second)
-    redis_manager.add_steer(RUN_ID, first)
+    first, second, third = RunSteer(content="first"), RunSteer(content="second"), RunSteer(content="third")
+    for steer in (first, second, third):
+        redis_manager.add_steer(RUN_ID, steer)
 
-    assert redis_manager.get_pending_steers(RUN_ID) == [first, second]
+    assert redis_manager.get_pending_steers(RUN_ID) == [first, second, third]
     assert redis_manager.get_pending_steers("other") == []
     assert 0 < redis_manager.redis_client.ttl(redis_manager._get_key(RUN_ID)) <= 3600
 
-    redis_manager.ack_steers(RUN_ID, [first.id])
-    assert redis_manager.get_pending_steers(RUN_ID) == [second]
+    redis_manager.ack_steers(RUN_ID, [second.id])
+    assert redis_manager.get_pending_steers(RUN_ID) == [first, third]
+
+
+def test_redis_keeps_the_order_steers_arrived_in_whatever_their_clocks_say(redis_manager):
+    # Two API processes accept one steer each, and the clock of the second runs behind.
+    arrived_first = RunSteer(content="arrived first", created_at=2000.0)
+    arrived_second = RunSteer(content="arrived second", created_at=1000.0)
+    redis_manager.add_steer(RUN_ID, arrived_first)
+    redis_manager.add_steer(RUN_ID, arrived_second)
+
+    assert redis_manager.get_pending_steers(RUN_ID) == [arrived_first, arrived_second]
+
+
+@pytest.mark.asyncio
+async def test_redis_drops_the_steers_of_a_run(redis_manager):
+    for content in ("one", "two"):
+        redis_manager.add_steer(RUN_ID, RunSteer(content=content))
+    kept = RunSteer(content="of another run")
+    redis_manager.add_steer("other", kept)
+
+    assert redis_manager.drop_steers(RUN_ID) == 2
+    assert redis_manager.get_pending_steers(RUN_ID) == []
+    assert redis_manager.drop_steers(RUN_ID) == 0
+    assert await redis_manager.adrop_steers("other") == 1
+    assert redis_manager.get_pending_steers("other") == []
 
 
 @pytest.mark.asyncio
@@ -323,12 +491,12 @@ def test_redis_reads_fail_open_and_adds_raise(redis_manager):
     def down(*args, **kwargs):
         raise ConnectionError("down")
 
-    redis_manager.redis_client.hgetall = down
-    redis_manager.redis_client.hdel = down
+    redis_manager.redis_client.lrange = down
     redis_manager.redis_client.pipeline = down
 
     assert redis_manager.get_pending_steers(RUN_ID) == []
     redis_manager.ack_steers(RUN_ID, ["s1"])
+    assert redis_manager.drop_steers(RUN_ID) == 0
     with pytest.raises(ConnectionError):
         redis_manager.add_steer(RUN_ID, RunSteer(content="x"))
 
@@ -425,6 +593,25 @@ async def test_a_run_is_executing_from_its_registration_to_its_cleanup(cancellat
     assert await _executing("r3") is False
 
 
+@pytest.mark.asyncio
+async def test_the_in_memory_manager_answers_for_one_run_without_listing_them_all(monkeypatch):
+    from agno.run.cancellation_management.in_memory_cancellation_manager import InMemoryRunCancellationManager
+
+    cancellation = InMemoryRunCancellationManager()
+    cancellation.register_run("r1")
+
+    def _listed(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("every active run was copied to answer for one")
+
+    monkeypatch.setattr(cancellation, "get_active_runs", _listed)
+    monkeypatch.setattr(cancellation, "aget_active_runs", _listed)
+
+    assert cancellation.is_executing("r1") is True and await cancellation.ais_executing("r1") is True
+    assert cancellation.is_executing("unknown") is False and await cancellation.ais_executing("unknown") is False
+    cancellation.cancel_run("r1")
+    assert cancellation.is_executing("r1") is False and await cancellation.ais_executing("r1") is False
+
+
 def test_the_module_asks_the_installed_manager_whether_a_run_is_executing():
     from agno.run.cancel import cleanup_run, is_run_executing, register_run
 
@@ -471,8 +658,7 @@ def installed(request, monkeypatch) -> Any:
     from agno.run import cancel
 
     monkeypatch.setattr(cancel, "_cancellation_manager", request.param)
-    monkeypatch.setattr(cancel, "_local_runs", {})
-    monkeypatch.setattr(cancel, "_duplicate_executions", {})
+    monkeypatch.setattr(cancel, "_local_runs", cancel._LocalRuns())
     return request.param
 
 
@@ -521,7 +707,6 @@ async def test_a_run_id_stays_in_use_until_the_last_execution_under_it_has_ended
     await _cleanup(mode, "r1")
     assert cancel.is_run_executing("r1") is False and cancel.is_run_registered_here("r1") is False
     assert cancel.get_run_owner("r1") is None
-    assert cancel._duplicate_executions == {}
 
 
 @pytest.mark.parametrize("mode", ["sync", "async"])
@@ -554,6 +739,136 @@ async def test_a_retry_cleans_up_after_an_execution_that_died_in_another_process
     await _cleanup(mode, "r1")
 
     assert cancel.is_run_executing("r1") is False and cancel.get_run_owner("r1") is None
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.asyncio
+async def test_an_execution_that_is_cleaned_up_twice_ends_once(installed, mode: str):
+    # The cleanup names its execution, so a second cleanup of it does not end the other one.
+    from agno.run import cancel
+    from agno.run.agent import RunOutput
+    from agno.run.cancellation_management.base import RunOwner
+
+    first, second = RunOutput(run_id="r1"), RunOutput(run_id="r1")
+    register = cancel.register_run if mode == "sync" else cancel.aregister_run
+    cleanup = cancel.cleanup_run if mode == "sync" else cancel.acleanup_run
+
+    async def _call(fn: Any, *args: Any) -> None:
+        result = fn(*args)
+        if mode == "async":
+            await result
+
+    await _call(register, "r1", RunOwner("agent", "agent-1", "session-1", "user-1"), first)
+    await _call(register, "r1", RunOwner("agent", "agent-2", "session-2", "user-2"), second)
+    assert cancel.get_run_owner("r1").component_id == "agent-1"
+
+    await _call(cleanup, "r1", second)
+    await _call(cleanup, "r1", second)
+    assert cancel.is_run_executing("r1") is True and cancel.is_run_registered_here("r1") is True
+
+    await _call(cleanup, "r1", first)
+    assert cancel.is_run_executing("r1") is False and cancel.is_run_registered_here("r1") is False
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.asyncio
+async def test_an_execution_leaves_a_registration_another_process_holds(installed, mode: str):
+    # The manager holds the owner of a run of another component, executing in another process.
+    from agno.run import cancel
+    from agno.run.cancellation_management.base import RunOwner
+
+    elsewhere = RunOwner("agent", "agent-1", "session-1", "user-1", "executing-elsewhere")
+    installed.register_run("r1")
+    installed.set_run_owner("r1", elsewhere)
+
+    await _register(mode, "r1", RunOwner("agent", "agent-2", "session-2", "user-2", "executing-here"))
+    assert cancel.is_run_registered_here("r1") is True
+    await _cleanup(mode, "r1")
+
+    assert cancel.is_run_executing("r1") is True and cancel.get_run_owner("r1") == elsewhere
+    assert cancel.is_run_registered_here("r1") is False
+    installed.cleanup_run("r1")
+
+
+def test_executions_register_from_many_threads():
+    from concurrent.futures import ThreadPoolExecutor
+
+    from agno.run.cancel import _LocalRuns
+
+    runs = _LocalRuns()
+
+    def _execute(n: int) -> bool:
+        run_id = f"run-{n % 50}"
+        runs.add(run_id, f"execution-{n}")
+        return runs.end(run_id, f"execution-{n}")
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        list(pool.map(_execute, range(2000)))
+
+    assert not any(runs.has(f"run-{n}") for n in range(50))
+    assert runs._executions == {} and runs._registered_at == {}
+
+
+def test_the_register_derives_the_execution_from_the_run_output(installed):
+    from agno.run import cancel
+    from agno.run.agent import RunOutput
+    from agno.run.cancellation_management.base import RunOwner
+
+    run = RunOutput(run_id="r1")
+    cancel.register_run("r1", RunOwner("agent", "agent-1", "session-1", "user-1"), run)
+
+    assert cancel.get_run_owner("r1").execution_id == cancel._execution_id_of(run)
+    cancel.cleanup_run("r1", run)
+    assert cancel.is_run_executing("r1") is False
+
+
+@pytest.mark.parametrize(
+    "status, dropped",
+    [
+        (RunStatus.completed, True),
+        (RunStatus.cancelled, True),
+        (RunStatus.paused, False),
+        (RunStatus.error, False),
+        (RunStatus.running, False),
+        (None, False),
+    ],
+)
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.asyncio
+async def test_a_run_that_ended_for_good_drops_the_steers_it_never_took_in(
+    installed, manager, mode: str, status: Any, dropped: bool
+):
+    # A paused or failed run can be continued under its run id, and takes its steers in then.
+    from agno.run import cancel
+    from agno.run.agent import RunOutput
+
+    run = RunOutput(run_id="r1")
+    await _register(mode, "r1", None)
+    steer = steer_run("r1", "sent after the run's last check")
+    run.status = status  # type: ignore[assignment]
+
+    if mode == "sync":
+        cancel.cleanup_run("r1", run)
+    else:
+        await cancel.acleanup_run("r1", run)
+
+    assert manager.get_pending_steers("r1") == ([] if dropped else [steer])
+
+
+@pytest.mark.asyncio
+async def test_a_duplicate_run_that_completes_leaves_the_first_runs_steers(installed, manager):
+    from agno.run import cancel
+    from agno.run.agent import RunOutput
+    from agno.run.cancellation_management.base import RunOwner
+
+    first, duplicate = RunOutput(run_id="r1"), RunOutput(run_id="r1", status=RunStatus.completed)
+    cancel.register_run("r1", RunOwner("agent", "agent-1", "session-1", "user-1"), first)
+    cancel.register_run("r1", RunOwner("agent", "agent-2", "session-2", "user-2"), duplicate)
+    steer = steer_run("r1", "for the first run")
+
+    cancel.cleanup_run("r1", duplicate)
+
+    assert manager.get_pending_steers("r1") == [steer]
 
 
 def test_an_execution_keeps_its_id():
