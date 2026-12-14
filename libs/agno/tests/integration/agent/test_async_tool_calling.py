@@ -40,6 +40,11 @@ async def slow_async_generator(run_context: RunContext, data: str) -> AsyncItera
     yield f"Slow generator result: {data}"
 
 
+def _tool_results(response) -> list:
+    """The results the tools returned, which do not depend on how the model words its answer."""
+    return [str(tool.result) for tool in response.tools or []]
+
+
 @pytest.mark.asyncio
 async def test_concurrent_async_functions_non_stream():
     """Test that async functions execute concurrently in non-stream mode"""
@@ -52,9 +57,10 @@ async def test_concurrent_async_functions_non_stream():
 
     assert len(response.messages[1].tool_calls) == 2, "Expected 2 tool calls simultaneously"
 
-    # Verify both functions were called
-    assert "Fast result: test" in response.content
-    assert "Slow result: test" in response.content
+    # Verify both functions ran, from their results: the model may reword them in its answer
+    results = _tool_results(response)
+    assert "Fast result: test" in results
+    assert "Slow result: test" in results
 
 
 @pytest.mark.asyncio
@@ -100,9 +106,10 @@ async def test_concurrent_async_generators_non_stream():
 
     assert len(response.messages[1].tool_calls) == 2, "Expected 2 tool calls simultaneously"
 
-    # Verify both functions were called
-    assert "Fast generator result: test" in response.content
-    assert "Slow generator result: test" in response.content
+    # Verify both functions ran, from their results: the model may reword them in its answer
+    results = _tool_results(response)
+    assert "Fast generator result: test" in results
+    assert "Slow generator result: test" in results
 
 
 @pytest.mark.asyncio
@@ -148,9 +155,10 @@ async def test_mixed_async_functions_and_generators():
 
     assert len(response.messages[1].tool_calls) == 2, "Expected 2 tool calls simultaneously"
 
-    # Verify both functions were called
-    assert "Fast result: test" in response.content
-    assert "Slow generator result: test" in response.content
+    # Verify both functions ran, from their results: the model may reword them in its answer
+    results = _tool_results(response)
+    assert "Fast result: test" in results
+    assert "Slow generator result: test" in results
 
 
 @pytest.mark.flaky(reruns=2)
