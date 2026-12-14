@@ -151,7 +151,7 @@ def _bypass_warnings() -> Iterator[List[str]]:
     messages: List[str] = []
     handler = logging.Handler(level=logging.WARNING)
     handler.emit = lambda record: messages.append(record.getMessage())  # type: ignore[method-assign]
-    loggers = [logging.getLogger(name) for name in ("agno", "agno-team")]
+    loggers = [logging.getLogger(name) for name in ("agno", "agno-team", "agno-workflow")]
     for agno_logger in loggers:
         agno_logger.addHandler(handler)
     try:
