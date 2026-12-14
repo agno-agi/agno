@@ -32,6 +32,7 @@ from agno.os.manager.linked_work import LINKED_WORK_KEY
 from agno.registry import Registry
 from agno.run import RunContext
 from agno.run import background as run_background
+from agno.run import concurrency
 from agno.run.authorization import (
     FINISHED_WORK_REPORT_REFUSAL,
     RunAuthorization,
@@ -309,6 +310,8 @@ def quick(monkeypatch):
     finished_work._latest_run.clear()
     monkeypatch.setattr(finished_work, "SETTLE_SECONDS", 0.02)
     monkeypatch.setattr(finished_work, "_TURN_POLL_SECONDS", 0.02)
+    # A test elsewhere may leave a small background-run cap set; gated runs here would hold every slot.
+    monkeypatch.setattr(concurrency, "_configured_limit", None)
     # The scripted test models stand in for a provider that is sent the linked-work block.
     monkeypatch.setattr(linked_work, "_delivers", lambda model: not getattr(model, "unlisted", False))
     yield
