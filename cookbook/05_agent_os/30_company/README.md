@@ -10,6 +10,7 @@ PostgreSQL is supported for production, with the same sync and async methods.
 | `21_github_source.py` | A GitHub repository's issues as a Source: a Routine on Mini Agent proposes Tasks with an issue link as evidence, and a second run proposes nothing twice. With `--chat`, a person asks Super Agent to monitor the repository and it creates the Goal, the Source and the Routine. Needs PostgreSQL and `OPENAI_API_KEY`. |
 | [`23_findings.py`](23_findings.py) | Connect two pilot updates, inspect the evidence, acknowledge a Finding and scan again. Uses temporary SQLite and `OPENAI_API_KEY`. |
 | [`24_agent_findings.py`](24_agent_findings.py) | Report a company-wide observation, then report and acknowledge a Finding on a Goal. Uses temporary SQLite and `OPENAI_API_KEY`. |
+| [`25_slack_findings.py`](25_slack_findings.py) | Connect updates from separate Slack channels or two Markdown files on a local AgentOS. Super Agent can share the Finding in its proactive channel and answer questions in the thread. |
 
 Run with the development environment:
 
@@ -70,6 +71,19 @@ The corresponding requests are `POST /company/findings/{id}/acknowledge` and
 To acknowledge only company-wide Findings, use
 `acknowledge_goal_findings(all_findings=True)` outside a Routine or
 `POST /company/findings/acknowledge`.
+
+### Share Findings in Slack
+
+With proactive checks enabled, Super Agent can share a pending Finding on
+an active Goal. Company-wide Findings without a Goal stay in shared Attention
+until acknowledged. Confirmed Slack delivery clears shared Attention for
+the posted Finding and keeps it in Goal history without acknowledging it.
+Tag the bot in the thread to ask a question or explicitly ask it to acknowledge
+that Finding.
+
+The default scheduler role includes `findings:read` and `findings:write`.
+On an existing deployment, the scheduler needs `findings:read` to share
+Findings. A scheduled job that acknowledges them needs both permissions.
 
 ### Enable Findings on an existing deployment
 
