@@ -48,6 +48,7 @@ class Lark(BaseInterface):
 
     type = "lark"
 
+    agent: Optional[Union[Agent, RemoteAgent]]
     router: APIRouter
 
     def __init__(
