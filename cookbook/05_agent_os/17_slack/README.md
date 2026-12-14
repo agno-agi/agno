@@ -479,7 +479,12 @@ Everyone in the conversation can see the view and the answer. Only the
 requester can send one of the two to five choices (up to 30 characters each).
 Enable the interaction URL in step 5 of the setup above. After confirmation the agent gets
 "I chose Alder" as a new turn in the original thread under the sender's
-usual permissions. The view then shows the answer in place of its buttons.
+usual permissions. Every button stays on the view with its own label, and
+a line under the buttons lists each choice sent ("Picked: Alder"), so anyone
+reading the thread later sees every option and which were taken.
+The requester can send another choice as a new turn in the same thread.
+Clicking the same choice again does not run it twice. A refused or busy
+choice leaves the view unchanged.
 The agent needs conversation history to interpret answers.
 Use choice buttons for conversation. For approvals and collecting input,
 use the human-in-the-loop examples above. The generated view

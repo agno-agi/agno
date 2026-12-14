@@ -182,10 +182,12 @@ class EventContext:
     stop_notice: Optional[str] = None
     # The run is a durable queue ticket: a worker runs it, and this process only follows its events
     queued: bool = False
+    # The button of a view's choice this turn answers; None for a message
+    choice: Optional[int] = None
 
 
-def new_event_context(body: Dict[str, Any], ctx: SlackContext) -> EventContext:
-    """The event context of a message, built without awaiting so it can register at once."""
+def new_event_context(body: Dict[str, Any], ctx: SlackContext, choice: Optional[int] = None) -> EventContext:
+    """The event context of a message or a view's choice, built without awaiting so it can register at once."""
     event = body.get("event") or {}
     raw = extract_event_context(event)
     team_id = body.get("team_id") or event.get("team") or ""
@@ -193,7 +195,7 @@ def new_event_context(body: Dict[str, Any], ctx: SlackContext) -> EventContext:
     message_ts = event.get("ts", "")
     owner = raw["user"] or raw["bot_id"]
     return EventContext(
-        run_id=slack_run_id(team_id, ctx.entity_id, channel, message_ts),
+        run_id=slack_run_id(team_id, ctx.entity_id, channel, message_ts, choice),
         session_id="",
         channel=channel,
         thread_ts=raw["thread_id"],
@@ -205,6 +207,7 @@ def new_event_context(body: Dict[str, Any], ctx: SlackContext) -> EventContext:
         text=raw["message_text"],
         event=event,
         action_token=raw.get("action_token"),
+        choice=choice,
     )
 
 

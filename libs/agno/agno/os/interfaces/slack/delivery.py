@@ -234,7 +234,7 @@ class ReplyDelivery(ThreadDelivery):
             return None
         team_id, channel, message_ts = (str(slack.get(name) or "") for name in ("team_id", "channel", "message_ts"))
         # Only this interface gives a ticket the id of a Slack message, so no other door can name a thread to post in
-        if row.get("id") != slack_run_id(team_id, self.ctx.entity_id, channel, message_ts):
+        if row.get("id") != slack_run_id(team_id, self.ctx.entity_id, channel, message_ts, slack.get("choice")):
             return None
         return row["id"], int(row.get("attempt") or 0)
 

@@ -228,6 +228,8 @@ def test_signed_button_delivery_reaches_same_thread_and_session():
         patch.object(AsyncWebClient, "assistant_threads_setStatus", new_callable=AsyncMock),
         patch.object(AsyncWebClient, "users_info", new_callable=AsyncMock, return_value={}),
         patch.object(AsyncWebClient, "conversations_info", new_callable=AsyncMock, return_value={}),
+        patch.object(AsyncWebClient, "conversations_replies", new_callable=AsyncMock, return_value={}),
+        patch.object(AsyncWebClient, "chat_update", new_callable=AsyncMock),
         TestClient(build_app(agent)) as client,
     ):
         assert make_signed_request(client, payload, path="/interactions").status_code == 200
@@ -348,31 +350,76 @@ async def test_view_slack_cannot_show_still_posts_its_data_as_text():
     assert "Open: 2" in message["text"] and "Blocked: 0" in message["text"]
 
 
+def view_client():
+    """A client whose view reads return the blocks of its last update, read after a yield, as two clicks race."""
+    client = make_client()
+    view = {"ts": "2.1", "blocks": []}
+
+    async def replies(**kwargs):
+        await asyncio.sleep(0)
+        return {"messages": [dict(view)]}
+
+    async def update(**kwargs):
+        await asyncio.sleep(0)
+        view["blocks"] = kwargs["blocks"]
+
+    client.conversations_replies = AsyncMock(side_effect=replies)
+    client.chat_update = AsyncMock(side_effect=update)
+    return client
+
+
+async def start(event, *args, on_start):
+    await on_start()
+
+
 @pytest.mark.asyncio
-async def test_answered_choice_closes_its_buttons_and_runs_once():
+async def test_same_choice_twice_runs_once_and_lists_it_as_picked():
     ctx = make_ctx()
     ctx.bot_user_id = "U_BOT"
     event = make_message_event_context(ctx, "dashboard")
     blocks = dashboard().blocks(event.owner)
-    clicks = [choice_payload(event.owner, blocks, button) for button in blocks[-1]["elements"]]
-    client = make_client()
-
-    async def start(event, *args, on_start):
-        await on_start()
-
+    click = choice_payload(event.owner, blocks, blocks[-1]["elements"][0])
+    client = view_client()
     with (
         patch.object(handlers.executor, "run_event", new_callable=AsyncMock, side_effect=start) as run,
         patch.object(handlers, "_authorize_event", new_callable=AsyncMock, return_value=True),
     ):
-        await asyncio.gather(*(handlers.handle_view_choice(click, client, ctx) for click in clicks))
+        await asyncio.gather(*(handlers.handle_view_choice(click, client, ctx) for _ in range(2)))
+        # A later click on the picked button finds the same run
+        marked = client.chat_update.await_args.kwargs["blocks"]
+        await handlers.handle_view_choice(choice_payload(event.owner, marked, marked[-2]["elements"][0]), client, ctx)
     run.assert_awaited_once()
     # The turn is the view's own message, which a Task's result delivery reads back
     assert run.await_args.args[0].message_ts == "2.1"
     updated = client.chat_update.await_args.kwargs
     assert updated["ts"] == "2.1"
-    assert "actions" not in [b["type"] for b in updated["blocks"]]
-    assert "Chosen: " in str(updated["blocks"][-1])
-    assert updated["blocks"][-1]["block_id"] == blocks[-1]["block_id"]
+    actions, picked = updated["blocks"][-2:]
+    assert actions["block_id"] == blocks[-1]["block_id"]
+    assert [b["text"]["text"] for b in actions["elements"]] == ["Juniper", "Alder"]
+    assert picked["elements"][0]["text"] == "Picked: Juniper"
+
+
+@pytest.mark.asyncio
+async def test_two_different_choices_run_twice_and_list_both_as_picked():
+    ctx = make_ctx()
+    ctx.bot_user_id = "U_BOT"
+    event = make_message_event_context(ctx, "dashboard")
+    blocks = dashboard().blocks(event.owner)
+    clicks = [choice_payload(event.owner, blocks, button) for button in blocks[-1]["elements"]]
+    client = view_client()
+    with (
+        patch.object(handlers.executor, "run_event", new_callable=AsyncMock, side_effect=start) as run,
+        patch.object(handlers, "_authorize_event", new_callable=AsyncMock, return_value=True),
+    ):
+        await asyncio.gather(*(handlers.handle_view_choice(click, client, ctx) for click in clicks))
+    turns = [call.args[0] for call in run.await_args_list]
+    assert sorted(turn.text for turn in turns) == ["I chose Alder", "I chose Juniper"]
+    assert len({turn.run_id for turn in turns}) == 2
+    assert {turn.message_ts for turn in turns} == {"2.1"}
+    actions, picked = client.chat_update.await_args.kwargs["blocks"][-2:]
+    assert [b["text"]["text"] for b in actions["elements"]] == ["Juniper", "Alder"]
+    # The line lists both picks in the order their turns started
+    assert picked["elements"][0]["text"] == "Picked: " + ", ".join(turn.text.removeprefix("I chose ") for turn in turns)
 
 
 @pytest.mark.asyncio
@@ -402,7 +449,7 @@ async def test_text_after_the_view_is_posted_after_it():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("refusal", ["refused", "busy"])
-async def test_refused_or_busy_choice_keeps_its_buttons(refusal):
+async def test_refused_or_busy_choice_leaves_the_view_unchanged(refusal):
     from agno.exceptions import SessionBusyError
 
     async def busy(*args, **kwargs):
@@ -414,11 +461,13 @@ async def test_refused_or_busy_choice_keeps_its_buttons(refusal):
     ctx = make_ctx(agent=entity)
     ctx.bot_user_id = "U_BOT"
     event = make_message_event_context(ctx, "dashboard")
-    blocks = dashboard().blocks(event.owner)
-    payload = choice_payload(event.owner, blocks, blocks[-1]["elements"][0])
+    # A view with one choice already picked; a second, refused or busy choice leaves it as it is
+    blocks = handlers._mark_choices(dashboard().blocks(event.owner), [0])
+    payload = choice_payload(event.owner, blocks, blocks[-2]["elements"][1])
     client = make_client()
     with patch.object(handlers, "_authorize_event", new_callable=AsyncMock, return_value=refusal == "busy"):
         await handlers.handle_view_choice(payload, client, ctx)
+        await handlers.handle_view_choice({**payload, "user": {"id": "someone-else"}}, client, ctx)
     client.chat_update.assert_not_awaited()
 
 
@@ -429,11 +478,7 @@ async def test_refused_choice_can_be_answered_again():
     event = make_message_event_context(ctx, "dashboard")
     blocks = dashboard().blocks(event.owner)
     payload = choice_payload(event.owner, blocks, blocks[-1]["elements"][0])
-    client = make_client()
-
-    async def start(event, *args, on_start):
-        await on_start()
-
+    client = view_client()
     with (
         patch.object(handlers.executor, "run_event", new_callable=AsyncMock, side_effect=start) as run,
         patch.object(handlers, "_authorize_event", new_callable=AsyncMock, side_effect=[False, True, True]),

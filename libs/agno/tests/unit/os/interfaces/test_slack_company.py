@@ -840,6 +840,20 @@ async def test_a_result_retried_after_a_failure_is_recorded_once_posted(tmp_path
     assert rows == [("access.allowed", "alice", target), *refused]
 
 
+@pytest.mark.asyncio
+async def test_a_second_choice_on_a_view_is_its_owners_turn(tmp_path):
+    from agno.os.interfaces.slack import handlers
+    from agno.os.interfaces.slack.views import SlackView
+
+    # The Task was started from Bob's second choice; both picks are marked on the view, and every button stays
+    db, agent_os = _authorized_company(tmp_path, "bob", BOB_VIEW, session_owner="alice")
+    blocks = SlackView(title="Next", question="What next?", choices=["Review bugs", "Check workload"]).blocks("U_BOB")
+    view = {"user": BOT, "bot_id": "B1", "ts": BOB_VIEW, "blocks": handlers._mark_choices(blocks, [1, 0])}
+    slack = FakeSlack(root_user="U_ALICE", replies=[view])
+    await _delivery(agent_os, db, slack, users=USERS).sweep()
+    assert slack.posted()
+
+
 @pytest.mark.parametrize(
     "users, default_role, posted",
     [

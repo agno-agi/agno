@@ -89,6 +89,9 @@ def test_slack_run_id_is_one_id_per_message_and_instance():
     assert first != slack_run_id("T1", "agent-1", "C1", "2.0")
     assert first != slack_run_id("T1", "agent-1", "C2", "1.0")
     assert first != slack_run_id("T1", "agent-2", "C1", "1.0")
+    # Each choice on a view is its own run
+    assert first != slack_run_id("T1", "agent-1", "C1", "1.0", 0)
+    assert slack_run_id("T1", "agent-1", "C1", "1.0", 0) != slack_run_id("T1", "agent-1", "C1", "1.0", 1)
 
 
 def test_app_mention_and_message_for_one_message_share_a_run_id():
