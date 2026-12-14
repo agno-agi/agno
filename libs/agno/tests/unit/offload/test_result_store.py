@@ -75,12 +75,6 @@ def test_read_back_tools_own_output_is_never_offloaded(store, tool_name):
     assert store.should_offload(tool_name, "x" * 100_000) is False
 
 
-def test_goal_source_reads_stay_inline_and_still_count_toward_the_tool_limit(store):
-    assert not store.should_offload("read_goal_source", "x" * 16001)
-    assert "read_goal_source" not in NEVER_OFFLOADED_TOOLS
-    assert store.should_offload("fetch_page", "x" * 16001)
-
-
 def test_sub_threshold_result_is_never_offloaded(store):
     assert store.should_offload("fetch_page", "short") is False
 

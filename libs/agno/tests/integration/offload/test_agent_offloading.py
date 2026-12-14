@@ -185,6 +185,21 @@ def test_large_result_is_replaced_by_a_small_envelope(db):
     assert "read_result(" in tool_message.content
 
 
+def test_custom_read_goal_source_is_offloaded(db):
+    def read_goal_source() -> str:
+        """Fetch a large page outside the Company toolkit."""
+        return BIG
+
+    agent = Agent(
+        model=ScriptedToolModel(tool_name="read_goal_source"),
+        db=db,
+        tools=[read_goal_source],
+        offload_tool_results=True,
+    )
+    output = agent.run("go", session_id=_sid())
+    assert _tool_messages(output)[0].content.startswith('<result id="res_')
+
+
 def test_the_persisted_session_row_carries_the_envelope_not_the_payload(db):
     agent = Agent(model=ScriptedToolModel(), db=db, tools=[fetch_page], offload_tool_results=True)
     session_id = _sid()
