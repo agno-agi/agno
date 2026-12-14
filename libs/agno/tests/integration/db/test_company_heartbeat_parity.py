@@ -14,7 +14,7 @@ from agno.agent import Agent
 from agno.company import Goal, Source
 from agno.company.bootstrap import arehydrate_goal
 from agno.company.manager import AsyncCompanyManager, CompanyManager
-from agno.db.base import AsyncBaseDb
+from agno.db.base import AsyncBaseDb, BaseDb
 from agno.db.postgres import AsyncPostgresDb, PostgresDb
 from agno.db.sqlite import AsyncSqliteDb, SqliteDb
 from agno.registry import Registry
@@ -179,6 +179,68 @@ async def test_source_last_read_tracks_the_current_reader(heartbeat, tmp_path):
     assert latest["config"] == edited["config"] and latest["updated_at"] == edited["updated_at"]
     changed = await _call(db, "update_source", key, reference=str(path))
     assert changed["last_read_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_source_reads_without_activity_tracking(heartbeat, tmp_path, monkeypatch):
+    db, _, call = heartbeat
+    # An existing adapter can support Sources without implementing the new activity hook.
+    base = AsyncBaseDb if isinstance(db, AsyncBaseDb) else BaseDb
+    monkeypatch.setattr(type(db), "record_source_read", base.record_source_read)
+    path = tmp_path / "release.md"
+    path.write_text("New release")
+    goal = await call("create", name="Docs")
+    source = await call("create_source", goal_id=goal["id"], type="markdown", reference=str(path))
+    assert (await call("browse_source", source["id"], "scan"))["data"][0]["path"] == path.name
+    assert (await call("read_source", source["id"], "scan"))[0]["content_hash"]
+    assert (await call("get_source", source["id"]))["last_read_at"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("adapter", [SqliteDb, AsyncSqliteDb])
+@pytest.mark.parametrize("writer", ["first_read", "edit"])
+async def test_sqlite_source_update_serializes_reader_changes(adapter, writer, tmp_path, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    from agno.company.execution import _call
+    from agno.db.schemas import sources
+
+    path = tmp_path / "sources.db"
+    db = adapter(db_file=str(path))
+    # Fail immediately if the other connection holds the write lock.
+    other = SqliteDb(db_url=f"sqlite:///{path}?timeout=0")
+    try:
+        manager = CompanyManager(other)
+        goal = manager.create(name="Docs")
+        source = manager.create_source(goal_id=goal["id"], type="markdown", reference="old")
+        if writer == "edit":
+            other.record_source_read(source, 1)
+
+        def concurrent_write():
+            if writer == "first_read":
+                other.record_source_read(source, 2)
+            else:
+                manager.edit_source(source["id"], config={"paths": ["release.md"]})
+
+        original = sources.source_update_fields
+
+        def update_fields(row, fields):
+            # A read or edit cannot commit between the snapshot and the partial update.
+            with pytest.raises(OperationalError, match="database is locked"):
+                concurrent_write()
+            return original(row, fields)
+
+        monkeypatch.setattr(sources, "source_update_fields", update_fields)
+        await _call(db, "update_source", source["id"], reference="new")
+        concurrent_write()
+        current = manager.get_source(source["id"])
+        assert current["reference"] == "new" and current["last_read_at"] is None
+        if writer == "edit":
+            assert current["config"]["paths"] == ["release.md"]
+            assert current["config"]["metadata"]["revision"]
+    finally:
+        other.close()
+        await _call(db, "close")
 
 
 @pytest.mark.asyncio

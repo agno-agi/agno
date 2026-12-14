@@ -9531,9 +9531,11 @@ class SqliteDb(BaseDb):
         if user_id is not None:
             stmt = stmt.where(table.c.user_id == user_id)
         with self.Session() as sess, sess.begin():
+            # Reserve the write lock before deciding which reader settings and read time to keep.
+            sess.execute(text("BEGIN IMMEDIATE"))
             condition = stmt.whereclause
             assert condition is not None
-            existing = (sess.execute(select(table).where(condition).with_for_update())).mappings().first()
+            existing = (sess.execute(select(table).where(condition))).mappings().first()
             if existing is None:
                 return None
             fields = source_update_fields(existing, fields)

@@ -2078,8 +2078,8 @@ class BaseDb(ABC):
         raise NotImplementedError("Company sources not supported by the configured database")
 
     def record_source_read(self, source: Dict[str, Any], read_at: int) -> None:
-        """Record a successful read of the current Source without changing its edit time."""
-        raise NotImplementedError("Company sources not supported by the configured database")
+        """Optionally record a successful Source read without changing its edit time."""
+        return None
 
     def edit_source(
         self, original: Dict[str, Any], reference: str, config: Optional[Dict[str, Any]], *, binding: bool = False
@@ -4390,8 +4390,8 @@ class AsyncBaseDb(ABC):
         raise NotImplementedError("Company sources not supported by the configured database")
 
     async def record_source_read(self, source: Dict[str, Any], read_at: int) -> None:
-        """Record a successful read of the current Source without changing its edit time."""
-        raise NotImplementedError("Company sources not supported by the configured database")
+        """Optionally record a successful Source read without changing its edit time."""
+        return None
 
     async def edit_source(
         self, original: Dict[str, Any], reference: str, config: Optional[Dict[str, Any]], *, binding: bool = False
