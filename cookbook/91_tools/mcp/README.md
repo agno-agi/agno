@@ -73,6 +73,10 @@ This example shows how to answer an MCP server's request for user input mid tool
 
 This example shows how to wait for a slow MCP tool that the server runs as a task. With `enable_tasks=True`, `MCPTools` polls the task for up to `task_timeout_seconds` and cancels it on the server if the wait runs out or the run is cancelled. `task_with_input.py` shows a task that stops to ask the user a question through `elicitation_handler`, then carries on. Requires `pip install 'agno[mcp-tasks]'` and `protocol_mode="auto"`.
 
+18. battle.training Agent (`battle_training.py`)
+
+This example connects to the hosted battle.training MCP server (public, no API key for read-only tools) to scout a tank-battle ladder: bot ratings and records, house-baseline comparisons, and match-by-match loss analysis that ends in a verifiable improvement plan. It loads only the arena's read-only scouting tools.
+
 ## Getting Started
 
 ### Prerequisites
@@ -105,6 +109,7 @@ python emem.py
 python peer_cash.py
 python magic_hour.py
 python getyoutubetranscript.py
+python battle_training.py
 ```
 
 ## How It Works
