@@ -235,7 +235,7 @@ def get_attention_router(agent_os: Any) -> APIRouter:
         async def sources(row: Dict[str, Any]) -> List[AttentionSource]:
             if "finding" in row:
                 # Findings readers can see the citations independently of Source access.
-                evidence = row["evidence"]
+                evidence = row["evidence"] or []
             else:
                 # A person can write evidence on their own Task by hand.
                 if not can_read_sources or row.get("origin") != "routine":
@@ -273,8 +273,10 @@ def get_attention_router(agent_os: Any) -> APIRouter:
             reason = (
                 row.get("outcome") if project else row.get("brief") if kind == "proposed" else result.get("content")
             )
+            title = row["name"] if project else row["title"]
             if kind == "finding":
-                reason = row["why_it_matters"]
+                title = title or row["finding"][:255]
+                reason = row["why_it_matters"] or row["finding"]
             if not isinstance(reason, str):
                 reason = next(
                     (entry["reason"] for entry in reversed(row.get("transitions") or []) if entry.get("reason")), None
@@ -284,7 +286,7 @@ def get_attention_router(agent_os: Any) -> APIRouter:
                     kind=kind,
                     record_type=record_type,
                     record_id=row["id"],
-                    title=row["name"] if project else row["title"],
+                    title=title,
                     project_id=row["id"] if project else row.get("project_id"),
                     goal_id=row.get("goal_id"),
                     question=result.get("needs_input") if kind == "needs_input" else None,

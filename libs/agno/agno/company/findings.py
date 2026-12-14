@@ -1,4 +1,4 @@
-"""Build a Finding from documents read during the reporting run."""
+"""Company-wide observations and Goal Findings with verified citations."""
 
 import time
 from typing import Any, Dict, List, Optional
@@ -21,12 +21,21 @@ def _can_acknowledge(authority: Any) -> bool:
     return not isinstance(authority, _ExecutorAuthorization)
 
 
-def _check_acknowledgement(authority, goal_id, finding_id, all_findings):
+def _finding_goal(goal_id: Optional[str], authority: Any) -> Optional[str]:
+    if isinstance(authority, _RoutineAuthorization):
+        if not authority.goal_id:
+            raise PermissionError("A Routine requires a configured Goal")
+        if goal_id is None:
+            goal_id = authority.goal_id
+    _require_routine_goal(goal_id, authority, company_wide=goal_id is None)
+    return goal_id
+
+
+def _check_acknowledgement(authority, finding_id, all_findings):
     if not _can_acknowledge(authority):
         raise PermissionError("Task runs cannot acknowledge Findings")
-    _require_routine_goal(goal_id, authority)
-    if not goal_id or bool(finding_id) == (all_findings is True):
-        raise ValueError("Specify a Goal and either a finding_id or all_findings=true")
+    if bool(finding_id) == (all_findings is True):
+        raise ValueError("Specify either a finding_id or all_findings=true")
 
 
 def _require_reporting(authority: Any) -> None:
@@ -60,23 +69,28 @@ class FindingDelivery(BaseModel):
 
 class Finding(BaseModel):
     id: str
-    goal_id: str
+    goal_id: Optional[str] = None
     routine_id: Optional[str] = None
     schedule_run_id: Optional[str] = None
     agent_id: Optional[str] = None
     team_id: Optional[str] = None
-    run_id: str
-    key: str = Field(min_length=1, max_length=160)
-    title: str = Field(min_length=1, max_length=255)
+    run_id: Optional[str] = None
+    key: Optional[str] = Field(default=None, min_length=1, max_length=160)
+    title: Optional[str] = Field(default=None, min_length=1, max_length=255)
     finding: str = Field(min_length=1)
-    why_it_matters: str = Field(min_length=1)
+    why_it_matters: Optional[str] = Field(default=None, min_length=1)
     uncertainty: Optional[str] = None
     recommendation: Optional[str] = None
-    evidence: List[FindingEvidence] = Field(min_length=1)
+    evidence: List[FindingEvidence] = Field(default_factory=list)
     created_at: int
     delivery: Optional[FindingDelivery] = None
     acknowledged_at: Optional[int] = None
     acknowledged_by: Optional[str] = None
+
+    @field_validator("evidence", mode="before")
+    @classmethod
+    def _empty_evidence(cls, value: Any) -> Any:
+        return [] if value is None else value
 
     @field_validator("key", "title", "finding", "why_it_matters", "uncertainty", "recommendation", mode="before")
     @classmethod
@@ -111,13 +125,9 @@ def _evidence(context: Any, links: List[str]) -> List[FindingEvidence]:
 
 def _build_finding(context, authority, evidence_links, *, goal_id=None, agent=None, team=None, **fields):
     routine = authority if isinstance(authority, _RoutineAuthorization) else None
-    if routine is not None:
-        if not routine.finding_run_id or not routine.routine_id or not routine.goal_id:
-            raise PermissionError("This Routine requires the report-finding skill to report Findings")
-        goal_id = goal_id or routine.goal_id
-    if not goal_id:
-        raise ValueError("Pass goal_id to report a Finding outside a Routine")
-    _require_routine_goal(goal_id, authority)
+    if routine is not None and (not routine.finding_run_id or not routine.routine_id):
+        raise PermissionError("This Routine requires the report-finding skill to report Findings")
+    goal_id = _finding_goal(goal_id, authority)
     if not getattr(context, "run_id", None):
         raise ValueError("Reporting a Finding requires a run context")
     return Finding(
@@ -129,7 +139,7 @@ def _build_finding(context, authority, evidence_links, *, goal_id=None, agent=No
         team_id=getattr(team, "id", None),
         run_id=context.run_id,
         created_at=int(time.time()),
-        evidence=_evidence(context, evidence_links),
+        evidence=_evidence(context, evidence_links or []) if goal_id is not None or evidence_links else [],
         **fields,
     ).model_dump()
 

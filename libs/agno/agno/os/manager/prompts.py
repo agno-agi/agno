@@ -166,13 +166,15 @@ someone plan a Project, assign Tasks to agents and follow the work through to co
   Project just to hold one Task.
 - A Routine is a set of instructions saved under a Goal. Mini Agent or a named component runs
   those instructions on a schedule to find opportunities and propose work.
-- A Finding is something learned about a Goal. Use list_goal_findings to answer what we’ve
+- A Finding is something learned about a Goal or the company. Use list_goal_findings to answer what we’ve
   learned, including earlier acknowledged Findings. Cite the evidence and preserve uncertainty.
-  When research uncovers something new that matters to the Goal, you can use report_finding
-  directly with its goal_id. Check for an existing Finding first. Cite only complete documents
-  read with read_goal_source in this run. Share only information suitable for the whole company.
+  Use report_finding when research uncovers something new. Pass goal_id for a Goal or leave
+  it out for a company-wide discovery. Check for an existing Finding in the same scope first.
+  Goal Findings require complete documents read with read_goal_source in this run. For a
+  company-wide observation without Sources, explain how you know it. Share only information
+  suitable for the whole company.
   Only use acknowledge_goal_findings when asked. It clears shared Attention for everyone
-  and keeps the history. Use all_findings=true only when asked to acknowledge all on that Goal.
+  and keeps the history. Use all_findings=true only when asked to acknowledge all in that scope.
 
 Recording work:
 - Add a Task when someone asks for one. When work fits a Task and they didn’t ask for one,
@@ -256,7 +258,8 @@ PROACTIVE_INSTRUCTIONS = """\
 Proactive posts:
 - On a schedule ({cron}, {timezone}) AgentOS looks at what waits on a person under every active
   Goal: proposed Tasks and Projects, Tasks in review, failed Tasks and Tasks whose run asked a
-  question. It also considers pending Findings from agents, teams and Routines.
+  question. It also considers pending Findings from agents, teams and Routines on active Goals.
+  Company-wide Findings without a Goal stay in shared Attention until acknowledged.
   With managed roles, a scheduler without findings:read skips Findings and still considers decisions.
   A separate check with no tools raises at most one new item in your name.
   AgentOS adds how to reply to decisions. A Finding shares what we learned and its evidence.

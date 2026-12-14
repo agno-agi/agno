@@ -381,6 +381,18 @@ def test_shared_attention_and_history(tmp_path, db_type):
             saved = client.get("/company/findings/" + kind, headers=reader).json()
             assert saved["routine_id"] is None and saved["schedule_run_id"] is None
         bulk = history + "/acknowledge"
+        db.create_finding(dict(id="shared", finding="Three customers requested exports", created_at=3))
+        company = "/company/findings"
+        assert client.get(company, headers=headers("alex", "goals:read")).status_code == 403
+        (shared,) = client.get(company, headers=reader).json()["data"]
+        assert shared["goal_id"] is None and shared["evidence"] == []
+        assert client.get(company + "/shared", headers=reader).json() == shared
+        cards = client.get(items, headers=reader).json()["data"]
+        assert len(cards) == 3
+        assert cards[-1]["title"] == shared["finding"] and cards[-1]["sources"] == []
+        assert client.post(company + "/acknowledge", headers=reader).status_code == 403
+        assert client.post(company + "/acknowledge", headers=sam).json() == {"acknowledged": 1}
+        assert client.get(company, headers=reader).json()["data"][0]["acknowledged_by"] == " sam "
         assert client.post(bulk, headers=reader).status_code == 403
         assert client.post(bulk, headers=sam).json() == {"acknowledged": 2}
         assert client.post(bulk, headers=sam).json() == {"acknowledged": 0}
@@ -423,12 +435,21 @@ async def test_citations_and_bound_goal(tmp_path, asynchronous):
 
     ctx.authorization = None
     ctx.metadata = {"skills": ["report-finding"]}
-    with pytest.raises(ValueError, match="goal_id"):
+    with pytest.raises(ValueError, match="complete documents"):
         await report()
+    shared = json.loads(await report(evidence_links=None))
+    assert shared["created"]
+    assert json.loads(await report(evidence_links=[])) == dict(shared, created=False)
+    company = await tools.alist_goal_findings() if asynchronous else tools.list_goal_findings()
+    (observation,) = json.loads(company)["data"]
+    assert observation["goal_id"] is None and observation["routine_id"] is None
+    assert observation["evidence"] == []
     ctx.authorization = _RoutineAuthorization(None, "watch", "pilots")
     with pytest.raises(PermissionError, match="report-finding"):
         await report(goal_id="pilots")
     ctx.authorization = auth
+    with pytest.raises(ValueError, match="complete documents"):
+        await report(evidence_links=[])
     with pytest.raises(PermissionError, match="configured Goal"):
         await report(goal_id="other")
     with pytest.raises(PermissionError):
@@ -456,6 +477,9 @@ async def test_citations_and_bound_goal(tmp_path, asynchronous):
     await _call(db, "create_goal", dict(id="other", name="Other", created_at=1))
     with pytest.raises(ValueError, match="active Sources on this Goal"):
         await report(goal_id="other")
+    with pytest.raises(ValueError, match="complete documents"):
+        await report(goal_id="pilots", evidence_links=None)
+    assert json.loads(await report(key="company-with-evidence"))["created"]
     ctx.messages = [piece("ab")]
     with pytest.raises(ValueError, match="complete documents"):
         await report(goal_id="pilots")
@@ -473,6 +497,7 @@ async def test_citations_and_bound_goal(tmp_path, asynchronous):
 
     with pytest.raises(PermissionError, match="configured Goal"):
         await acknowledge("other", all_findings=True)
+    assert await acknowledge(None, finding_id=shared["id"]) == 0
     with pytest.raises(ValueError, match="either"):
         await acknowledge()
     with pytest.raises(ValueError, match="either"):
@@ -483,6 +508,7 @@ async def test_citations_and_bound_goal(tmp_path, asynchronous):
         await acknowledge(all_findings=True)
     ctx.authorization = None
     ctx.user_id = "sam"
+    assert await acknowledge(None, all_findings=True) == 2
     assert await acknowledge(finding_id=saved["id"]) == 1
     assert await acknowledge(all_findings=True) == 0
     if asynchronous:

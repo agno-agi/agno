@@ -20,7 +20,7 @@ class Proactive:
 
     OSManager(proactive=True) is this with every default. On a schedule AgentOS reads what waits on
     a person under every active Goal: a proposed Task or Project, a Task in review, a failed Task,
-    a Task whose run asked a question. It also considers pending Findings. With managed roles,
+    a Task whose run asked a question. It also considers pending Findings on active Goals. With managed roles,
     grant findings:read to existing scheduler roles to enable Finding posts.
     New items go to one model run with no tools. It raises at most one item per check.
     A Finding includes evidence and needs no approval. Confirmed delivery clears shared

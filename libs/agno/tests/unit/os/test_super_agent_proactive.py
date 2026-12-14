@@ -2715,6 +2715,13 @@ def test_finding_post_preserves_evidence_without_asking_for_approval(system, tmp
         restarted.close()
 
 
+def test_company_wide_finding_without_a_goal_stays_in_attention(system):
+    system.db.create_finding(dict(id="company", finding="Customers need CSV exports.", created_at=1))
+    assert tally(system.check())
+    assert not system.slack.posts
+    assert system.db.get_findings(company_only=True, pending_only=True)[1] == 1
+
+
 def test_finding_title_stays_out_of_schedule_history(tmp_path):
     from fastapi.testclient import TestClient
 

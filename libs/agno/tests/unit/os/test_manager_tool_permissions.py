@@ -269,6 +269,21 @@ def test_agent_reports_a_finding_directly_from_a_goal_source(platform, use_async
 
 
 @pytest.mark.parametrize("use_async", [False, True])
+def test_super_agent_reports_company_observation_without_source_access(platform, use_async):
+    os, ids = platform
+    args = dict(
+        key="exports",
+        title="Repeated export requests",
+        finding="Three customers asked for exports.",
+        why_it_matters="This changes our priorities.",
+    )
+    result = run_tool(os, ids, "report_finding", args, [*RUN_ONLY, "findings:write"], use_async)
+    (row,), _ = os.db.get_findings(company_only=True)
+    assert row["run_id"] == result.run_id and row["team_id"] == os.manager.id
+    assert row["goal_id"] is None and row["evidence"] == []
+
+
+@pytest.mark.parametrize("use_async", [False, True])
 def test_finding_writer_still_needs_source_access_to_report(platform, use_async):
     os, ids = platform
     args, _ = MOVED_TOOLS["report_finding"]

@@ -1,4 +1,4 @@
-"""Let an agent report a Finding on a Goal during a conversation.
+"""Let an agent report a company-wide Finding or one about a Goal.
 
 Set OPENAI_API_KEY and run this file. The Goal and its Source live in a
 temporary directory. No Routine or scheduler is needed.
@@ -13,6 +13,26 @@ from agno.db.sqlite import SqliteDb
 from agno.models.base import Model
 from agno.models.openai import OpenAIResponses
 from agno.tools.company import CompanyTools
+
+
+def check_company(directory: Path, model: Model) -> None:
+    db = SqliteDb(db_file=str(directory / "observations.db"))
+    researcher = Agent(
+        id="researcher",
+        model=model,
+        tools=[
+            CompanyTools(db, include_tools=["list_goal_findings", "report_finding"])
+        ],
+    )
+    researcher.run(
+        "In my interviews this week, three customers independently asked for CSV exports. "
+        "Record this as a company-wide Finding based on my interview summary. "
+        "There is no Goal or Source. Leave goal_id and evidence_links null."
+    )
+    (saved,), _ = db.get_findings(company_only=True)
+    assert saved["goal_id"] is None and saved["agent_id"] == researcher.id
+    print(saved["finding"])
+    db.close()
 
 
 def check_pilot(directory: Path, model: Model) -> None:
@@ -62,4 +82,6 @@ def check_pilot(directory: Path, model: Model) -> None:
 
 if __name__ == "__main__":
     with TemporaryDirectory() as tmp:
-        check_pilot(Path(tmp), OpenAIResponses(id="gpt-5.6-luna"))
+        model = OpenAIResponses(id="gpt-5.6-luna")
+        check_company(Path(tmp), model)
+        check_pilot(Path(tmp), model)

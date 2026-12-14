@@ -44,9 +44,9 @@
 
 **Status:** PASS
 
-**Description:** Ran `check_pilot` in `cookbook/05_agent_os/30_company/24_agent_findings.py` with a scripted model and temporary SQLite. No OpenAI request was made.
+**Description:** Ran `check_company` and `check_pilot` in `cookbook/05_agent_os/30_company/24_agent_findings.py` with scripted models and temporary SQLite databases. No OpenAI request was made.
 
-**Result:** The agent read the Markdown Source and reported a Finding with its own agent and run IDs. Both Routine fields were empty. A second run acknowledged all Findings on the Goal as Sam, keeping the original Finding in history.
+**Result:** The agent saved a company-wide observation about CSV exports before any Goal or Source existed. In a separate database it read the Markdown Source and reported a Goal Finding with its own agent and run IDs. Both Routine fields were empty. A second run acknowledged all Findings on the Goal as Sam, keeping the original Finding in history.
 
 ---
 
