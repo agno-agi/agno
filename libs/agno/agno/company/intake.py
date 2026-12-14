@@ -302,7 +302,9 @@ def intake_report(output: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 if project_id
                 else f"/company/tasks/{quote(task_id, safe='')}"
             )
-            task_links[task_id] = f"[{task_id}]({link})"
+            # The title reads better than the id in the summary; brackets would end the link text early.
+            label = (result.get("title") or task_id).replace("[", "\\[").replace("]", "\\]")
+            task_links[task_id] = f"[{label}]({link})"
             tasks.setdefault(
                 task_id,
                 {
