@@ -17,7 +17,6 @@ from agno.os.middleware.user_scope import (
 from agno.run.base import RunStatus
 from agno.run.cancel import aget_run_owner, ais_run_executing, ais_run_registered_here, get_cancellation_manager
 from agno.run.cancellation_management.base import RunOwner
-from agno.run.cancellation_management.in_memory_cancellation_manager import InMemoryRunCancellationManager
 from agno.run.steer import asteer_run, get_steering_manager
 from agno.utils.log import log_error
 
@@ -54,11 +53,9 @@ def _unregistered_run_is_out_of_reach() -> bool:
     """Whether a run the cancellation manager does not list as executing cannot take a steer held here.
 
     True when steers stay in this process, or when the cancellation manager lists the runs of every
-    process. An in-memory cancellation manager next to a shared steering manager cannot tell.
+    process. A cancellation manager of one process next to a shared steering manager cannot tell.
     """
-    return not get_steering_manager().reaches_other_processes or not isinstance(
-        get_cancellation_manager(), InMemoryRunCancellationManager
-    )
+    return not get_steering_manager().reaches_other_processes or get_cancellation_manager().reaches_other_processes
 
 
 async def _aread_run_status(db: Any, run_id: str) -> Optional[str]:
@@ -98,15 +95,14 @@ def _held_by_another_process(request: Request, ticket: Optional[Dict[str, Any]])
 def _may_be_claimed_by_another_process(request: Request, ticket: Optional[Dict[str, Any]]) -> bool:
     """Whether the run waits in a queue that workers of other processes claim from, while steers stay in this one.
 
-    No worker holds a queued run yet, so nothing says which process will execute it. Only the
-    in-memory queue is claimed by this process alone.
+    No worker holds a queued run yet, so nothing says which process will execute it. A store says
+    whether other processes claim from it (``reaches_other_processes``); one that does not say is
+    taken to be shared, as the database stores are.
     """
     if ticket is None or ticket.get("status") != "queued" or get_steering_manager().reaches_other_processes:
         return False
-    from agno.job_queue.store import InMemoryQueueStore
-
     queue_worker = getattr(request.app.state, "queue_worker", None)
-    return not isinstance(getattr(queue_worker, "store", None), InMemoryQueueStore)
+    return bool(getattr(getattr(queue_worker, "store", None), "reaches_other_processes", True))
 
 
 # The ticket's name for the component type of each steer route.

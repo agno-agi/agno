@@ -24,6 +24,10 @@ class BaseRunCancellationManager(ABC):
     Use set_cancellation_manager() to replace the global instance with your own.
     """
 
+    # Whether this manager is shared with other processes: it then lists the runs of all of them,
+    # and a run it does not list executes nowhere. Set it to False on a manager of one process.
+    reaches_other_processes: bool = True
+
     @abstractmethod
     def register_run(self, run_id: str) -> None:
         """Register a new run as not cancelled."""

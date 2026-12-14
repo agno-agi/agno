@@ -335,6 +335,62 @@ def test_a_shared_manager_steers_a_run_that_waits_in_a_shared_queue(app: _App, m
     assert len(shared.get_pending_steers(RUN_ID)) == 1
 
 
+def test_a_queue_store_says_for_itself_whether_other_processes_claim_from_it(app: _App, manager):
+    # A custom store of one process is not taken for a shared one because of its class.
+    class _OwnStore:
+        reaches_other_processes = False
+
+        async def get_job(self, job_id: str) -> Dict[str, Any]:
+            return {"id": job_id, "status": "queued"}
+
+    class _Worker:
+        store = _OwnStore()
+
+    app.client.app.state.queue_worker = _Worker()  # type: ignore[attr-defined]
+
+    assert app.steer("agents/agent-1", RUN_ID).status_code == 202
+    assert len(_pending(manager)) == 1
+
+
+@pytest.mark.parametrize(
+    "steers_reach, cancellation_reaches, out_of_reach",
+    [
+        (False, False, True),
+        (False, True, True),
+        (True, True, True),
+        # A cancellation manager of one process cannot say a run it does not list executes nowhere.
+        (True, False, False),
+    ],
+)
+def test_a_cancellation_manager_says_for_itself_whether_it_lists_every_process(
+    monkeypatch, steers_reach: bool, cancellation_reaches: bool, out_of_reach: bool
+):
+    from types import SimpleNamespace
+
+    from agno.os import steering
+    from agno.run import cancel as cancel_module
+
+    class _Steering(InMemoryRunSteeringManager):
+        reaches_other_processes = steers_reach
+
+    monkeypatch.setattr(steer_module, "_steering_manager", _Steering())
+    # Neither in-memory manager nor a subclass of one: only what the manager says of itself counts.
+    custom = SimpleNamespace(reaches_other_processes=cancellation_reaches)
+    monkeypatch.setattr(cancel_module, "_cancellation_manager", custom)
+
+    assert steering._unregistered_run_is_out_of_reach() is out_of_reach
+
+
+def test_the_managers_and_the_queue_store_say_which_processes_they_reach():
+    from agno.run.cancellation_management.base import BaseRunCancellationManager
+    from agno.run.cancellation_management.in_memory_cancellation_manager import InMemoryRunCancellationManager
+
+    # A backend that does not say is taken to be shared.
+    assert BaseRunCancellationManager.reaches_other_processes is True
+    assert InMemoryRunCancellationManager.reaches_other_processes is False
+    assert InMemoryQueueStore.reaches_other_processes is False
+
+
 def _hold_run_with(app: _App, locked_by: str, worker_id: str) -> None:
     """A queue ticket that says a worker is executing the run."""
 
