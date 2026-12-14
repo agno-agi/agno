@@ -285,7 +285,7 @@ def test_a_reply_not_yet_acted_on_is_kept_beside_a_later_one(system):  # noqa: F
 
 
 @pytest.mark.parametrize("origin", ["review", "failed"])
-def test_a_return_to_backlog_ends_the_earlier_replies(system, origin):  # noqa: F811
+def test_a_return_to_backlog_keeps_the_replies_no_attempt_acted_on(system, origin):  # noqa: F811
     client, db, agent_os, queue = system
     _, task = records(client)
     if origin == "review":
@@ -301,7 +301,10 @@ def test_a_return_to_backlog_ends_the_earlier_replies(system, origin):  # noqa: 
         client.post(f"/company/tasks/{task['id']}/transitions", json=body, headers=headers()).raise_for_status()
         if body["reason"] == "Use the old draft":
             assert _review_feedback(db.get_task(task["id"])) == "Use the old draft"
-    assert _review_feedback(db.get_task(task["id"])) is None
+    # The acceptance from Backlog is not a reply, and the one given before it still waits for an attempt.
+    saved = db.get_task(task["id"])
+    assert (saved["status"], saved["executor_id"]) == ("ready", "writer")
+    assert _review_feedback(saved) == "Use the old draft"
 
 
 def test_a_task_with_no_executor_goes_to_mini_agent(system):  # noqa: F811
@@ -1132,6 +1135,30 @@ def tick(agent_os):
     app.state.internal_service_token = token
     executor = _CompanyScheduleExecutor(agent_os, app, base_url="http://test", internal_service_token=token)
     return asyncio.run(executor._tick())
+
+
+def test_answer_in_flight_when_answered_task_returns_to_review(system, monkeypatch):  # noqa: F811
+    client, db, agent_os, queue = system
+    _, task = records(client)
+    started(client, task["id"])
+    asks(db, queue, task["id"], 1, "Which guide?")
+    path = f"/company/tasks/{task['id']}/transitions"
+
+    def answer(reason):
+        return client.post(path, json={"target": "ready", "reason": reason, "attempt": 1}, headers=headers())
+
+    late = Held(monkeypatch, agent_os, lambda: answer("Use draft"))
+    try:
+        assert answer("Use published guide").status_code == 200
+        reopened = client.post(path, json={"target": "in_review", "reason": "Review the answer"}, headers=headers())
+        assert reopened.status_code == 200, reopened.text
+        before = db.get_task(task["id"])
+    finally:
+        response = late.release()
+    assert response.status_code == 409, response.text
+    assert answer("Use draft").status_code == 409
+    assert db.get_task(task["id"]) == before
+    assert [step["reason"] for step in before["transitions"] if step.get("answers")] == ["Use published guide"]
 
 
 def test_a_send_back_read_before_a_later_attempt_asked_does_not_answer_it(system, monkeypatch):  # noqa: F811

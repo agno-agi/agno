@@ -648,6 +648,12 @@ def get_default_scope_mappings(*, company: bool = False) -> Dict[str, List[str]]
                 # Company playbook and learning-decision endpoints. Keep nested
                 # wiki routes before goals/*: matching is first-match and *
                 # spans slashes, so the generic Goal pattern also matches wiki.
+                "GET /company/goals/*/findings": ["findings:read"],
+                "GET /company/findings": ["findings:read"],
+                "POST /company/findings/acknowledge": ["findings:read", "findings:write"],
+                "GET /company/findings/*": ["findings:read"],
+                "POST /company/findings/*/acknowledge": ["findings:read", "findings:write"],
+                "POST /company/goals/*/findings/acknowledge": ["findings:read", "findings:write"],
                 "GET /company/goals/*/wiki": ["wiki:read"],
                 "GET /company/goals/*/wiki/*": ["wiki:read"],
                 "PUT /company/goals/*/wiki/*": ["wiki:write"],
@@ -663,6 +669,7 @@ def get_default_scope_mappings(*, company: bool = False) -> Dict[str, List[str]]
                 # Company Sources, scheduler-backed Routines and first-Goal setup.
                 "GET /company/sources": ["sources:read"],
                 "POST /company/sources": ["sources:write"],
+                "PATCH /company/sources/*": ["sources:write"],
                 "DELETE /company/sources/*": ["sources:delete"],
                 "POST /company/sources/*/restore": ["sources:delete"],
                 "GET /company/routines": ["routines:read"],

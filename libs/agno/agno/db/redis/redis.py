@@ -4568,7 +4568,7 @@ class RedisDb(BaseDb):
                 continue
         return False
 
-    def continue_job(self, job_id: str, continue_payload: Dict[str, Any]) -> Dict[str, Any]:
+    def continue_job(self, job_id: str, continue_payload: Dict[str, Any], from_failed: bool = False) -> Dict[str, Any]:
         """Continuation CAS: flip the EXISTING paused ticket back to queued,
         mirroring requeue_job's WATCH/MULTI transition. No new rows, ever -
         id == run_id is load-bearing. Submit-time payload fields are kept;
@@ -4576,6 +4576,10 @@ class RedisDb(BaseDb):
         (never accumulated across pause cycles). Budget grant: max_attempts =
         attempt + 1 - exactly one more execution, regardless of the configured
         retry budget.
+
+        With from_failed, a failed ticket is flipped the same way: the continue
+        of a run whose worker was lost. Like a requeue, it rejoins its session
+        behind every live turn.
 
         Returns {"outcome": "queued" | "attach" | "conflict", "job": row}:
         queued = CAS won; attach = ticket already queued/running (double-click
@@ -4601,14 +4605,21 @@ class RedisDb(BaseDb):
                         pipe.unwatch()
                         return {"outcome": "conflict", "job": None}
                     job = json.loads(raw if isinstance(raw, str) else raw.decode())
-                    if job["status"] in ("completed", "failed", "cancelled"):
+                    flips_failed = from_failed and job["status"] == "failed"
+                    if job["status"] in ("completed", "failed", "cancelled") and not flips_failed:
                         pipe.unwatch()
                         return {"outcome": "conflict", "job": job}
                     if job["status"] in ("queued", "running"):
                         pipe.unwatch()
                         return {"outcome": "attach", "job": job}
+                    if flips_failed and (job.get("payload") or {}).get("serialize_session") is True:
+                        job = self._q_stamp_session_seq(pipe, job)
                     payload = dict(job.get("payload") or {})
-                    payload["continue"] = dict(continue_payload)
+                    payload["continue"] = (
+                        {**continue_payload, "leg_attempt": job["attempt"] + 1}
+                        if flips_failed
+                        else dict(continue_payload)
+                    )
                     job.update(
                         status="queued",
                         payload=payload,

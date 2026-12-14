@@ -139,6 +139,7 @@ async def _reserve_task(db: Any, job: Dict[str, Any]) -> Optional[Dict[str, Any]
             user_id=payload.get("company_started_by", job.get("user_id")),
             run_db_id=payload["company_run_db_id"],
             session_user_id=job.get("user_id"),
+            automatic_dispatch=payload.get("company_automatic_dispatch"),
             **({"requested_from": payload["company_requested_from"]} if payload.get("company_requested_from") else {}),
             **({"context_sent": payload["company_context_sent"]} if payload.get("company_context_sent") else {}),
         )
@@ -456,6 +457,7 @@ async def _enqueue_ticket(worker: Any, job: Dict[str, Any]) -> Dict[str, Any]:
             "company_task_attempt": submission["attempt"],
             "company_run_db_id": submission["run_db_id"],
             "company_started_by": submission.get("started_by"),
+            "company_automatic_dispatch": submission["automatic_dispatch"],
             **({"company_requested_from": submission["requested_from"]} if submission.get("requested_from") else {}),
             **({"company_context_sent": submission["context_sent"]} if submission.get("context_sent") else {}),
         },
@@ -648,7 +650,9 @@ async def _reservation_recorded(worker: Any, job: Dict[str, Any]) -> bool:
     return task is not None and task.get("job_id") == job["id"]
 
 
-async def _task_input(manager: Any, task: Dict[str, Any], *, accepted_execution: bool = False) -> str:
+async def _task_input(
+    manager: Any, task: Dict[str, Any], *, accepted_execution: bool = False, approved_pr_repo: Optional[str] = None
+) -> str:
     from agno.company.context import _task_context
 
     # Every executor starts with the brief and the evidence. No wiki page, Goal page, Source credential or
@@ -685,6 +689,15 @@ async def _task_input(manager: Any, task: Dict[str, Any], *, accepted_execution:
     # Only the authorized execution route supplies this flag; a Task dictionary
     # or its brief alone does not establish acceptance.
     if accepted_execution:
+        scope = "Preserve the brief's scope and restrictions; acceptance grants no additional permissions."
+        if approved_pr_repo:
+            scope = (
+                f"The person approved delivering this change as a PR in {approved_pr_repo} only. "
+                "Respect any narrower limits in the brief and company rules. Verify the target, investigate, "
+                "implement, test and review the change. Push a dedicated branch and open or update its PR "
+                "without asking again. Address in-scope CI failures and review feedback available during this run. "
+                "Return the verified PR URL, summary and test results. Never merge or deploy."
+            )
         payload["execution_context"] = {
             "stage": "accepted_task_execution",
             "task_id": task["id"],
@@ -692,7 +705,7 @@ async def _task_input(manager: Any, task: Dict[str, Any], *, accepted_execution:
                 "Execute this accepted Task and return its deliverable with verification evidence. "
                 "This is execution, not a request to acknowledge or propose the Task. "
                 "This Task has been started: any line about waiting until someone starts the Task is met. "
-                "Preserve the brief's scope and restrictions; acceptance grants no additional permissions. "
+                f"{scope} "
                 "If instructions conflict or the work cannot be completed within those bounds, "
                 "report the precise blocker and what remains undone. "
                 "State what you checked and how. If a person must decide before you can continue, "
@@ -720,7 +733,7 @@ def _review_feedback(task: Dict[str, Any]) -> Optional[str]:
     A return from review answers a result. A return from In progress is a reply only when it
     answered a run that failed or was cancelled, which its entry records as ended_run: the same move
     withdraws a queued attempt, and the reason of that is a note. A return to Backlog withdraws the
-    acceptance, and the work that is accepted next starts without the earlier replies. A run that failed
+    acceptance, and the work that is accepted next still starts with the earlier replies. A run that failed
     or was cancelled also moves the Task to review, with ended_run on that entry: it acted on no reply,
     so the replies are kept for the next attempt.
 
@@ -737,7 +750,9 @@ def _review_replies(task: Dict[str, Any]) -> List[Dict[str, Any]]:
     replies: List[Dict[str, Any]] = []
     for entry in task.get("transitions") or []:
         origin, target = entry.get("from"), entry.get("target")
-        if target == "backlog" or entry.get("worker_changed") or (target == "in_review" and not entry.get("ended_run")):
+        # Returning Ready work to review on the board leaves its reply for the next attempt.
+        finished_attempt = origin == "in_progress" and target == "in_review" and not entry.get("ended_run")
+        if entry.get("worker_changed") or finished_attempt:
             replies = []
         elif target == "ready" and (origin == "in_review" or (origin == "in_progress" and entry.get("ended_run"))):
             if entry.get("reason"):

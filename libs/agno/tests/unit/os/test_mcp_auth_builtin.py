@@ -369,6 +369,27 @@ async def test_csrf_mismatch_rejected(tmp_path):
     assert response.status_code == 400
 
 
+async def test_two_consent_pages_in_one_browser_both_approve(tmp_path):
+    """Each pending authorization has its own CSRF token, so a second consent page opened
+    in the same browser does not break the first."""
+    db = _db(tmp_path)
+    async with _http_client(_os(_provider(db), db=db)) as client:
+        first_client = (await _register(client)).json()["client_id"]
+        second_client = (await _register(client)).json()["client_id"]
+        _, first_txn, first_csrf, _ = await _start_authorization(client, first_client)
+        _, second_txn, second_csrf, _ = await _start_authorization(client, second_client)
+        first = await _approve(client, first_txn, first_csrf)
+        second = await _approve(client, second_txn, second_csrf)
+        # A token is for one pending authorization: it does not approve another.
+        _, third_txn, _, _ = await _start_authorization(client, first_client)
+        crossed = await _approve(client, third_txn, first_csrf)
+    assert first.status_code == 302
+    assert "code=" in first.headers["location"]
+    assert second.status_code == 302
+    assert "code=" in second.headers["location"]
+    assert crossed.status_code == 400
+
+
 async def test_deny_redirects_with_access_denied(tmp_path):
     db = _db(tmp_path)
     async with _http_client(_os(_provider(db), db=db)) as client:

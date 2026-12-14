@@ -951,6 +951,10 @@ class Gemini(Model):
             else:
                 merged.append(msg)
 
+        # Gemini rejects a request that ends with a model turn, as one does after a reasoning model's output.
+        if merged and merged[-1].role == "model":
+            merged.append(Content(role="user", parts=[Part.from_text(text="continue")]))
+
         return merged, system_message
 
     def _to_function_response_part(self, part: Part) -> Optional[FunctionResponsePart]:

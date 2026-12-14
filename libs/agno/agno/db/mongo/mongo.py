@@ -4182,7 +4182,13 @@ class MongoDb(BaseDb):
             raise e
 
     def update_schedule(
-        self, schedule_id: str, user_id: Optional[str] = None, *, preserve_updated_at: bool = False, **kwargs: Any
+        self,
+        schedule_id: str,
+        user_id: Optional[str] = None,
+        *,
+        preserve_updated_at: bool = False,
+        expected_routine: Optional[Dict[str, Any]] = None,
+        **kwargs: Any,
     ) -> Optional[Dict[str, Any]]:
         from agno.db.schemas.scheduler import validate_schedule_update
 
@@ -4201,6 +4207,8 @@ class MongoDb(BaseDb):
             query: Dict[str, Any] = {"id": schedule_id}
             if user_id is not None:
                 query["user_id"] = user_id
+            if expected_routine is not None:
+                query["$and"] = [{key: {"$eq": value}} for key, value in expected_routine.items()]
             result = collection.update_one(query, {"$set": kwargs})
             if result.matched_count == 0:
                 return None

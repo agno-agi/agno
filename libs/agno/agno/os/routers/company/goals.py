@@ -25,7 +25,7 @@ def get_goals_router(
 ) -> APIRouter:
     """Build Goal routes using native async storage or off-thread sync calls.
 
-    schedule_db holds the Routines' schedules, which deleting a Goal pauses. Left out, it is db.
+    Deleting a Goal archives its Routines in schedule_db, which defaults to db. Restoring it restores them.
     """
     router = APIRouter(
         prefix="/company",
