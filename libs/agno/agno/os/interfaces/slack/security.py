@@ -361,7 +361,7 @@ async def authorize_run(
             )
     except Exception as e:
         return await _arefuse(ctx, event_context, principal, client, user, thread_ts, action, e)
-    # An approval is checked on every click; its allowed row is written by arecord_click once it continues the run
+    # An approval is checked on every click; its allowed row is written by arecord_click when it is submitted
     if action == "run":
         await arecord_slack_decision(ctx, principal, allowed=True)
     return True

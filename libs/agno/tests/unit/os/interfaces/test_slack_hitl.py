@@ -706,6 +706,19 @@ class TestRestoredAuthority:
         assert _decisions(ctx) == [("access.denied", "U999", CONTINUE)]
 
     @pytest.mark.asyncio
+    async def test_a_refused_continue_keeps_its_allowed_row(self, tmp_path):
+        _, _, ctx = _sender_os(tmp_path, audit=True)
+        # A refused continue leaves the run paused, so each read finds its request undecided
+        ctx.entity.aget_run_output = AsyncMock(side_effect=lambda **kwargs: _paused_run([_make_requirement()]))
+
+        with patch.object(hitl, "continue_run", new=FakeContinue(refuse=True)):
+            await hitl.handle_submit(_submit_payload(_approved_blocks(), owner=OWNER), make_async_client_mock(), ctx)
+            await hitl.handle_submit(_submit_payload(_approved_blocks(), owner=OWNER), make_async_client_mock(), ctx)
+
+        # Each permitted click is recorded before it runs, as a retried POST .../continue answered 409 is
+        assert _decisions(ctx) == [("access.allowed", OWNER, CONTINUE)] * 2
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("user, decision", [(OWNER, "access.allowed"), ("U999", "access.denied")])
     async def test_a_click_on_an_unchecked_run_is_recorded(self, tmp_path, user, decision):
         _, _, ctx = _sender_os(tmp_path, audit=True)

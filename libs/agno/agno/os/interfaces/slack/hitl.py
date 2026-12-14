@@ -420,6 +420,7 @@ async def handle_submit(payload: Dict[str, Any], client: AsyncWebClient, ctx: Sl
 
         readonly_blocks = response_blocks(original_blocks, sctx.state_values, requirements)
 
+        # Recorded as the HTTP gate records a permitted /continue: before it runs, so a refused continue keeps its row
         await arecord_click(ctx, event_context, sctx.user_id, allowed=True, action="continue", client=client)
         try:
             decision = await _pr_decision(ctx, event_context, client, sctx.user_id, requirements)
@@ -554,7 +555,7 @@ async def handle_check_status(payload: Dict[str, Any], client: AsyncWebClient, c
             decided.reject(((approval or {}).get("resolution_data") or {}).get("note"))
             decided_text, decided_blocks = "Status: rejected", _replace_admin_card(blocks, card.to_dict())
 
-        # Recorded once the admin has decided and the run continues; a click on a pending approval writes no row
+        # Recorded once the admin has decided, as a permitted /continue; a click on a pending approval writes no row
         await arecord_click(ctx, event_context, user, allowed=True, action="continue", client=client)
         try:
             resumed = await continue_run(
