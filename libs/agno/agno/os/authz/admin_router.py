@@ -509,6 +509,9 @@ def get_roles_router(
             mappings = get_default_scope_mappings()
         raws = {scope for required in mappings.values() for scope in required}
         raws.add("agent_os:admin")
+        # Routines report through a tool, so there is no write route to advertise this scope.
+        if "findings:read" in raws:
+            raws.add("findings:write")
         if getattr(request.app.state, "scheduler_account", None):
             raws.add("schedules:run")
         # A built-in component is reached only by its own scope, never by a type-wide one, so each

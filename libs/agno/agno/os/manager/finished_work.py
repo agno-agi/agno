@@ -77,6 +77,7 @@ READ_TOOLS = frozenset(
         "get_company_goal",
         "list_company_projects",
         "list_company_tasks",
+        "list_goal_findings",
         "list_goal_sources",
         # Company files
         "list_company_files",

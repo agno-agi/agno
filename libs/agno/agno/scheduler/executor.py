@@ -411,8 +411,19 @@ class ScheduleExecutor:
             )
             snapshot["company_routine_unscoped"] = unscoped
             snapshot["company_routine_id"] = schedule.id
-            snapshot["company_goal_id"] = (payload.get("metadata") or {}).get("goal_id")
+            metadata = payload.get("metadata") or {}
+            snapshot["company_goal_id"] = metadata.get("goal_id")
             snapshot["company_routine"] = True
+            # One allowance across every member and step of this Routine execution.
+            active = _active_schedule_run.get()
+            skills = metadata.get("skills") or []
+            snapshot.pop("company_finding_run_id", None)
+            snapshot.pop("company_findings_only", None)
+            if active and isinstance(skills, list) and "report-finding" in skills:
+                from agno.company.routines import _findings_only_config
+
+                snapshot["company_finding_run_id"] = active[1]
+                snapshot["company_findings_only"] = _findings_only_config(metadata)
             has_authority = True
         elif snapshot is not None:
             # The saved authority is the creator's, and nobody is present when the schedule fires.

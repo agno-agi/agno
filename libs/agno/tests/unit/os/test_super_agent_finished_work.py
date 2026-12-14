@@ -1179,6 +1179,8 @@ REFUSED = {
     "add_goal_source",
     "read_goal_source",
     "intake_goal_source",
+    "report_finding",
+    "acknowledge_goal_findings",
     "create_company_goal",
     "update_goal_objective",
     "create_goal_routine",
