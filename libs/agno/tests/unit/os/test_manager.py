@@ -260,6 +260,7 @@ async def test_slack_interfaces_sharing_a_bot_token_post_task_results_once_per_i
     os.get_app()
     assert isinstance(late.company, CompanyBridge) and not late.company.deliver
     assert [interface.company.deliver for interface in (first, second, other_bot)] == [True, False, True]
+    assert second.company._delivery_owner is late.company._delivery_owner is first.company
 
     # Interfaces sharing a token with different users= maps own different Tasks, so each posts its own
     mapped = Slack(

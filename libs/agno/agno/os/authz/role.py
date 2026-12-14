@@ -75,6 +75,8 @@ PLATFORM: List[str] = [
     "tasks:delete",
     "wiki:read",
     "wiki:write",
+    "findings:read",
+    "findings:write",
     "sources:read",
     "sources:write",
     "sources:delete",
@@ -115,6 +117,8 @@ _COMPONENT_RUN_SCOPES: List[str] = [
 ROUTINES: List[str] = [
     *_COMPONENT_RUN_SCOPES,
     "goals:read",
+    "findings:read",
+    "findings:write",
     "sources:read",
     "projects:read",
     "projects:write",
@@ -125,12 +129,14 @@ ROUTINES: List[str] = [
 ]
 
 
-# The scheduler also runs schedules and checks Company Goals, Projects, and Tasks.
+# The scheduler also runs schedules and checks Company Goals, Findings, Projects, and Tasks.
 SCHEDULER: List[str] = [
     *_COMPONENT_RUN_SCOPES,
     "schedules:read",
     "schedules:run",
     "goals:read",
+    "findings:read",
+    "findings:write",
     "projects:read",
     "projects:write",
     "tasks:read",

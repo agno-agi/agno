@@ -21,7 +21,7 @@ hands each event to the interface. The demo environment installs both.
 | File | What it teaches |
 |---|---|
 | `basic.py` | One persistent Agent; DMs versus channel mention filtering |
-| `thread_followups.py` | Untagged replies in a thread answered once the bot is mentioned in it |
+| `thread_followups.py` | Choose which untagged replies to answer after a mention |
 | `streaming_ux.py` | Loading messages, suggested prompts, task cards, long replies, and Stop |
 | `slack_tools.py` | Channel history, threads, workspace search, and file transfer |
 | `user_memory.py` | Cross-thread user memory with resolved Slack identity |
@@ -188,12 +188,30 @@ in channels and ignores other channel messages. Direct messages are always
 answered. With the flag off, ordinary channel messages are answered and the
 duplicate `app_mention` is ignored.
 
-With `reply_to_thread_after_mention=True` as well, a thread in which the bot was
-mentioned or has posted is answered without a mention. The interface reads the
-thread with `conversations.replies` and remembers the answer for ten minutes; a
-thread found without the bot is read again after a minute. Each reply runs as the
-person who sent it. The Slack messages posted before the bot joined a thread are
-not read into its runs.
+With `reply_to_thread_after_mention=True` as well, the bot follows threads
+where it was mentioned or posted. Each untagged follow-up runs as its sender.
+A local Agent or Team sees the opening message and up to eight recent replies,
+including messages from before it joined. It can answer a follow-up or call
+`skip_reply` to leave a side conversation alone. This uses the normal run
+without a separate model call to decide. A skipped run can still appear in
+session history, but Slack shows no loading indicator, tool card or reply.
+The interface holds the first response until a regular tool starts or the
+turn ends, in case the model sends text before calling `skip_reply`.
+If Slack cannot refresh a thread the bot has already joined, the agent can
+still answer or skip using the message and any available session history.
+
+Direct mentions and DMs do not offer `skip_reply`. Workflows, remote components
+and external coding agents keep their existing behavior of answering each
+eligible follow-up because they cannot accept this per-run tool.
+
+With Super Agent and `report_finished_work=True`, a background run started from
+Slack also reports its outcome in the same thread. The reply can include the
+agent's output, so use a thread where everyone may see the result. Durable queue
+delivery can recover missed results after a restart. Structured results appear
+as JSON. If a run fails, Slack points you to AgentOS for the error details.
+A result waits for the turn that started it to finish saving, even if another
+tool takes more than five minutes. Until Slack confirms delivery, Super Agent
+can still report the outcome on the next turn.
 
 Each Slack thread becomes one AgentOS session:
 
@@ -468,15 +486,25 @@ agent_os.interfaces.append(Slack(team=agent_os.manager))
 app = agent_os.get_app()
 ```
 
+- When a Task will open a PR, **Start Task** approves the displayed revision,
+  executor and repository. If the brief or attached context changes, Super Agent
+  needs a new confirmation. A delegated approver uses their own permissions and
+  is recorded as the person who accepted and started the Task. The conversation
+  keeps its original owner.
 - Starting a Task ends the turn with a receipt in the thread. The Task runs in
   its own session on the durable queue.
-- When the Task has a result (in review, done, or cancelled, or its run ended in
-  an error), the result is posted once into the thread that started it, with its
-  recorded evidence count. The posted message carries the Task and attempt in
-  its message metadata, so a restart does not post it again.
-- A result is posted only to the thread whose run started the Task, and only
-  when the run's user wrote the Slack message that started it (read back from
-  Slack). Anyone who asks in a thread gets their own Task's result there.
+- Super Agent replies in the thread that started a Task after checking the sender
+  and their current access. The result shows the outcome and how to respond.
+  Slack metadata identifies the Task and attempt across restarts.
+- When work starts outside Slack, Super Agent can return the result to its
+  original proposal in the configured proactive channel. Everyone in the channel
+  can read the result. Slack also shows the reply in the channel when the Task
+  needs review, asks a question or fails. Other outcomes stay in the thread.
+  The Goal and Project must still allow the post.
+- The proactive check skips a review, retry or question already delivered in that
+  channel. If a thread is eligible, the check allows 15 minutes for delivery
+  before considering a separate channel post. A reply to the result refers
+  to the current attempt.
 - On a durable queue, when a restart cuts a turn off, the thread is told its
   message was not answered, and the reply left streaming is closed.
 
@@ -508,9 +536,10 @@ list replaces the defaults, so keep `/health` and `/docs` in it.
   is posted only into a thread holding a real Slack message by that user, but
   the user id itself is not checked. For shared workspaces, turn on
   `authorization=` with `users=`.
-- **A Task result can be posted twice.** Slack interfaces that share a bot token
-  but differ in `users=` or `resolve_user_identity` each post Task results, so a
-  Task both accept can be posted twice.
+- **A Slack-started Task can get two replies.** Interfaces that share a bot token
+  but use different sender mappings may both accept the same starting message.
+  Only the configured proactive interface handles replies under proposals for
+  work started outside Slack.
 - **An approval decided outside Slack does not post into the thread.** When a
   Claude Code or Codex approval is decided through the AgentOS API or UI, the run
   finishes, but nothing is posted into the Slack thread; the next click on the

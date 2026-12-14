@@ -861,6 +861,13 @@ class SqliteDb(BaseDb):
             )
             return self.learnings_table
 
+        elif table_type == "findings":
+            return self._get_or_create_table(
+                table_name=self.findings_table_name,
+                table_type="findings",
+                create_table_if_not_found=create_table_if_not_found,
+            )
+
         elif table_type == "sources":
             return self._get_or_create_table(
                 table_name=self.sources_table_name,
@@ -9360,6 +9367,80 @@ class SqliteDb(BaseDb):
         with self.Session() as sess, sess.begin():
             sess.execute(stmt)
 
+    # --- Findings ---
+
+    def create_finding(self, data: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], bool]:
+        from agno.db.sql.findings import insert_finding
+
+        table = self._get_table_on_first_use("findings", self.findings_table_name)
+        sources = self._get_table("sources") if data.get("evidence") else None
+        goals = self._get_table("goals")
+        if table is None:
+            raise ValueError("Findings table unavailable")
+        with self.Session() as sess, sess.begin():
+            return insert_finding(sess, goals, table, sources, data)
+
+    def get_findings(
+        self,
+        *,
+        goal_id: Optional[str] = None,
+        company_only: bool = False,
+        acknowledged: Optional[bool] = None,
+        pending_only: bool = False,
+        limit: Optional[int] = 20,
+        page: int = 1,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        from agno.db.sql.findings import list_findings
+
+        table = self._get_table("findings")
+        goals = self._get_table("goals")
+        if table is None:
+            return [], 0
+        with self.Session() as sess:
+            return list_findings(sess, goals, table, goal_id, acknowledged, pending_only, limit, page, company_only)
+
+    def get_finding(self, finding_id: str) -> Optional[Dict[str, Any]]:
+        from agno.db.sql.findings import read_finding
+
+        table = self._get_table("findings")
+        goals = self._get_table("goals")
+        if table is None:
+            return None
+        with self.Session() as sess:
+            return read_finding(sess, goals, table, finding_id)
+
+    def acknowledge_finding(self, finding_id: str, user_id: Optional[str]) -> Optional[Dict[str, Any]]:
+        from agno.db.sql.findings import acknowledge_finding
+
+        table = self._get_table("findings")
+        goals = self._get_table("goals")
+        if table is None:
+            return None
+        with self.Session() as sess, sess.begin():
+            return acknowledge_finding(sess, goals, table, finding_id, user_id)
+
+    def acknowledge_goal_findings(
+        self, goal_id: Optional[str], user_id: Optional[str], *, finding_id: Optional[str] = None
+    ) -> int:
+        from agno.db.sql.findings import acknowledge_goal_findings
+
+        table = self._get_table("findings")
+        goals = self._get_table("goals")
+        if table is None:
+            return 0
+        with self.Session() as sess, sess.begin():
+            return acknowledge_goal_findings(sess, goals, table, goal_id, user_id, finding_id)
+
+    def record_finding_delivery(self, finding_id: str, delivery: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        from agno.db.sql.findings import record_finding_delivery
+
+        table = self._get_table("findings")
+        goals = self._get_table("goals")
+        if table is None:
+            return None
+        with self.Session() as sess, sess.begin():
+            return record_finding_delivery(sess, goals, table, finding_id, delivery)
+
     # --- Sources ---
 
     def create_source(self, source_data: Dict[str, Any], reuse: bool = False) -> Dict[str, Any]:
@@ -10273,10 +10354,11 @@ class SqliteDb(BaseDb):
         expected_job_id: Optional[str] = None,
         start_on_request: bool = False,
         expected_transitions: Optional[List[Dict[str, Any]]] = None,
+        expected_revision: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Apply a lifecycle transition only if the observed state still matches."""
         from agno.db.schemas.tasks import _acceptance_count, task_transition_fields
-        from agno.db.sql.company import lock_child, require_open_room, require_project
+        from agno.db.sql.company import checked_task_transition, lock_child, require_open_room, require_project
 
         table = self._get_table(table_type="tasks")
         if table is None:
@@ -10348,4 +10430,4 @@ class SqliteDb(BaseDb):
             if user_id is not None:
                 update = update.where(table.c.user_id == user_id)
             result = sess.execute(update.values(**fields).returning(table)).fetchone()
-            return dict(result._mapping) if result else None
+            return checked_task_transition(result, expected_revision)
