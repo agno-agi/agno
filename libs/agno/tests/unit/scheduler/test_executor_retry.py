@@ -1,9 +1,10 @@
 """Tests for the ScheduleExecutor retry flow."""
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, create_autospec, patch
 
 import pytest
 
+from agno.db.base import AsyncBaseDb
 from agno.scheduler.executor import ScheduleExecutor
 
 
@@ -202,11 +203,8 @@ class TestAsyncDbSupport:
     @pytest.mark.asyncio
     async def test_async_db_methods(self, executor):
         """Executor should call async DB methods when the adapter uses coroutines."""
-        db = MagicMock()
-        db.create_schedule_run = AsyncMock()
-        db.update_schedule_run = AsyncMock()
-        db.release_schedule = AsyncMock()
-        db.update_schedule = AsyncMock()
+        # The executor inspects the release signature to support older adapters.
+        db = create_autospec(AsyncBaseDb, instance=True)
 
         schedule = {
             "id": "sched-1",
@@ -235,9 +233,9 @@ class TestAsyncDbSupport:
             result = await executor.execute(schedule, db)
 
         assert result["status"] == "success"
-        db.create_schedule_run.assert_called_once()
-        db.update_schedule_run.assert_called_once()
-        db.release_schedule.assert_called_once()
+        db.create_schedule_run.assert_awaited_once()
+        db.update_schedule_run.assert_awaited_once()
+        db.release_schedule.assert_awaited_once()
 
 
 @pytest.mark.asyncio

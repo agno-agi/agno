@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, get_args
 
 from agno.company.declarations import Routine, RoutineSkill
 from agno.company.execution import _call, _ExecutorAuthorization, _registered_component, _validate_executor_tools
-from agno.company.intake import intake_report, legacy_read_skip, scans_sources
+from agno.company.intake import _object, _reports_findings, intake_report, legacy_read_skip, scans_sources
 from agno.company.scheduler import CompanyScheduleExecutor
 from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID, RUN_ENDPOINT_RE
 from agno.db.schemas.tasks import OPEN_TASK_STATUSES, CancelledProjectError, OpenTaskLimitError
@@ -115,8 +115,26 @@ def _proposal(tool: Any) -> Any:
 
 
 def _recovered_proposal(tool: Any, later_tools: Any) -> bool:
-    """Whether a proposal refused for its evidence hash was made again, unchanged but for the hashes, and saved."""
-    # Only the hash refusal is recovered; any other refusal of a proposal stays a failed run.
+    """A corrected hash or a separate saved Task for every rejected Slack thread settles the refusal."""
+    from agno.company.slack_source import _ONE_THREAD_PER_TASK
+
+    if tool.get("result") == _ONE_THREAD_PER_TASK:
+        args = tool.get("tool_args") or {}
+        remaining = set(args.get("evidence_links") or [])
+        if len(remaining) < 2 or not args.get("source_id"):
+            return False
+        for later in later_tools:
+            if later.get("tool_name") != "intake_goal_source" or later.get("tool_call_error"):
+                continue
+            retry = later.get("tool_args") or {}
+            links = retry.get("evidence_links") or []
+            if retry.get("source_id") != args["source_id"] or len(links) != 1:
+                continue
+            if _object(later.get("result")).get("id"):
+                remaining.discard(links[0])
+        return not remaining
+
+    # A hash retry must leave the rest of the proposal unchanged.
     if tool.get("result") != "Proposal evidence changed; read the Source again before proposing work":
         return False
     return any(
@@ -127,13 +145,31 @@ def _recovered_proposal(tool: Any, later_tools: Any) -> bool:
     )
 
 
-def _operation_failure(output: Any, *, intake: bool = False) -> Optional[str]:
+def _recovered_finding(tool: Any, later_tools: Any) -> bool:
+    from agno.company.findings import _INCOMPLETE_EVIDENCE
+
+    if tool.get("result") != _INCOMPLETE_EVIDENCE:
+        return False
+    key = (tool.get("tool_args") or {}).get("key")
+    if not isinstance(key, str):
+        return False
+    key = key.strip()
+    for later in later_tools:
+        if later.get("tool_name") == "report_finding" and not later.get("tool_call_error"):
+            report = _object(later.get("result"))
+            # A duplicate also confirms the Finding exists. Hitting the run limit does not.
+            if report.get("id") and report.get("key") == key:
+                return True
+    return False
+
+
+def _operation_failure(output: Any, *, intake: bool = False, reporting: bool = False) -> Optional[str]:
     """Read structured execution results, never infer success from model prose."""
     if hasattr(output, "to_dict"):
         output = output.to_dict()
     if isinstance(output, list):
         for child in output:
-            error = _operation_failure(child, intake=intake)
+            error = _operation_failure(child, intake=intake, reporting=reporting)
             if error:
                 return error
     elif isinstance(output, dict):
@@ -141,10 +177,9 @@ def _operation_failure(output: Any, *, intake: bool = False) -> Optional[str]:
         for index, tool in enumerate(tools):
             if intake and legacy_read_skip(tool):
                 continue
-            if (
-                intake
-                and tool.get("tool_call_error")
-                and tool.get("tool_name") in {"list_goal_sources", "propose_company_project"}
+            if tool.get("tool_call_error") and (
+                ((intake or reporting) and tool.get("tool_name") == "list_goal_sources")
+                or (intake and tool.get("tool_name") == "propose_company_project")
             ):
                 return tool["tool_name"] + " failed: " + str(tool.get("result") or "Company operation failed")
             if tool.get("tool_call_error") and tool.get("tool_name") in {
@@ -153,6 +188,9 @@ def _operation_failure(output: Any, *, intake: bool = False) -> Optional[str]:
                 "add_goal_source",
                 "read_goal_source",
                 "intake_goal_source",
+                "report_finding",
+                "list_goal_findings",
+                "acknowledge_goal_findings",
                 "propose_company_task",
                 "update_goal_status",
                 "write_company_file",
@@ -162,6 +200,8 @@ def _operation_failure(output: Any, *, intake: bool = False) -> Optional[str]:
                 if tool["tool_name"] == "update_goal_status" and _recovered_status_conflict(tool, tools[index + 1 :]):
                     continue
                 if tool["tool_name"] == "intake_goal_source" and _recovered_proposal(tool, tools[index + 1 :]):
+                    continue
+                if tool["tool_name"] == "report_finding" and _recovered_finding(tool, tools[index + 1 :]):
                     continue
                 return str(tool["tool_name"]) + " failed: " + str(tool.get("result") or "Company operation failed")
             if tool.get("tool_name") in {"run_agent", "run_team", "run_workflow"}:
@@ -200,7 +240,7 @@ def _operation_failure(output: Any, *, intake: bool = False) -> Optional[str]:
         if output.get("success") is False:
             return str(output.get("error") or "Routine step failed")
         for key in ("member_responses", "step_results", "steps", "step_executor_runs"):
-            error = _operation_failure(output.get(key), intake=intake)
+            error = _operation_failure(output.get(key), intake=intake, reporting=reporting)
             if error:
                 return error
         # Native delegation can return a failed child as a successful tool call.
@@ -216,18 +256,20 @@ def _routine_result(output, *, child_run=False):
         output = output.to_dict()
     # A Team member or Workflow step can list Sources for another component to read.
     # Its guardrail checks refusals. The enclosing run checks coverage.
-    if child_run and isinstance(output, dict) and scans_sources(output.get("metadata") or {}):
+    metadata = (output.get("metadata") or {}) if isinstance(output, dict) else {}
+    scanning = scans_sources(metadata)
+    if child_run and scanning:
         return _operation_failure(output, intake=True), None
     report = intake_report(output) if isinstance(output, dict) else None
-    error = _operation_failure(output, intake=report is not None)
-    if report is not None:
+    error = _operation_failure(output, intake=scanning, reporting=_reports_findings(metadata))
+    if scanning and report is not None:
         if error:
             report["outcome"] = "failed"
             if error != report["content"]:
                 report["content"] = error + "\n\n" + report["content"]
         if report["outcome"] == "failed":
             error = report["content"]
-        elif (output.get("metadata") or {}).get("template") != "intake":
+        elif metadata.get("template") != "intake":
             # Only the Intake template replaces the executor's answer with its formatted report.
             del report["content"]
     return error, report
@@ -257,6 +299,26 @@ class _RoutineResultGuardrail(BaseGuardrail):
 
     async def async_check(self, run_input: Any = None, run_output: Any = None, run_context: Any = None) -> None:
         self.check(run_input, run_output, run_context)
+
+
+def _reporting_routine(run_context: Any = None) -> Optional["_RoutineAuthorization"]:
+    from agno.run.authorization import current_authorization
+
+    authority = current_authorization() or getattr(run_context, "authorization", None)
+    return authority if isinstance(authority, _RoutineAuthorization) and authority.finding_run_id else None
+
+
+def _findings_only_config(metadata: Dict[str, Any]) -> bool:
+    """Use the same rule when choosing the default policy and the tools available at run time."""
+    skills = metadata.get("skills") or []
+    # Custom instructions replace the template in the Routine message.
+    uses_template = metadata.get("template") and not metadata.get("instructions")
+    return "report-finding" in skills and "propose-task" not in skills and not uses_template
+
+
+def _findings_only(run_context: Any = None) -> bool:
+    routine = _reporting_routine(run_context)
+    return routine is not None and routine.findings_only
 
 
 def _run_kind(run_context: Any = None) -> Optional[str]:
@@ -487,12 +549,16 @@ class _RoutineAuthorization(_ExecutorAuthorization):
         super().__init__(original)
         self.routine_id = routine_id
         self.service_account_name: Optional[str] = None
+        self.finding_run_id: Optional[str] = None
+        self.findings_only = False
         self.goal_id = goal_id
 
     def snapshot(self) -> Dict[str, Any]:
         return {
             **super().snapshot(),
             "company_routine": True,
+            **({"company_finding_run_id": self.finding_run_id} if self.finding_run_id else {}),
+            **({"company_findings_only": True} if self.findings_only else {}),
             **({"routine_service_account": self.service_account_name} if self.service_account_name else {}),
             "company_routine_unscoped": self.original is None,
             "company_routine_id": self.routine_id,
@@ -649,6 +715,9 @@ async def _set_auto_accept_as(agent_os: Any, authority: Any, user_id: Any, routi
     saved = replace(authority, enforce_tools=False) if authority is not None else None
     with authorization_scope(lambda: saved):
         return await agent_os._routine_api_update(routine_id, RoutineUpdate(auto_accept=auto_accept), request)
+
+
+_FINDINGS_ONLY_NOTE = "Auto-accept is off. This Routine only reports Findings and cannot propose Tasks."
 
 
 def _auto_accept_note(policy: Any, reason: Optional[str], turn_off: str, turn_on: str) -> str:
@@ -1109,9 +1178,11 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
             )
         if schedule.id == PROACTIVE_SCHEDULE_ID:
             # Super Agent's proactive check runs in this process.
-            from agno.os.manager.proactive import _run_proactive_check
+            from agno.os.manager.proactive import _acan_share_findings, _run_proactive_check
 
-            return await _run_proactive_check(self.agent_os, schedule)
+            # Existing scheduler roles can keep posting decisions without access to Findings.
+            include_findings = await _acan_share_findings(self.agent_os)
+            return await _run_proactive_check(self.agent_os, schedule, include_findings=include_findings)
         if schedule.id != _AUTOMATION_SCHEDULE_ID:
             from agno.run.authorization import AUTHORIZATION_KEY
 

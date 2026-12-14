@@ -148,10 +148,12 @@ def test_runner_holds_company_tools_and_routine_skills_only(tmp_path):
     assert {"refresh_company_goal", "summarize_company_goal", "intake_goal_source"} <= set(
         runner.tools.routine[0].functions
     )
+    assert {"report_finding", "list_goal_findings"}.isdisjoint(runner.tools.routine[0].functions)
     assert sorted(skill.name for skill in runner.skills.get_all_skills()) == [
         "intake",
         "propose-task",
         "refresh",
+        "report-finding",
         "scan-sources",
         "summary",
     ]
@@ -160,10 +162,11 @@ def test_runner_holds_company_tools_and_routine_skills_only(tmp_path):
     assert not {"refresh_company_goal", "summarize_company_goal"} & set(company.functions)
 
 
-@pytest.mark.parametrize("skill", ["intake", "propose-task", "refresh", "scan-sources", "summary"])
+@pytest.mark.parametrize("skill", ["intake", "propose-task", "refresh", "report-finding", "scan-sources", "summary"])
 def test_every_tool_a_packaged_skill_names_is_on_the_runner(tmp_path, skill):
     os = build(tmp_path)
-    functions = set(os._mini_agent.tools.routine[0].functions)
+    tools = os._mini_agent.tools
+    functions = set((tools.findings if skill == "report-finding" else tools.routine)[0].functions)
     text = load_routine_skills().get_skill(skill).instructions
     named = set(re.findall(r"\b[a-z]+(?:_[a-z]+)*_(?:company|goal)_[a-z_]+\b", text))
     assert named, text
@@ -493,4 +496,4 @@ def test_packaged_routine_skill_files():
     import agno.company
 
     names = sorted(path.parent.name for path in (Path(agno.company.__file__).parent / "skills").glob("*/SKILL.md"))
-    assert names == ["intake", "propose-task", "refresh", "scan-sources", "summary"]
+    assert names == ["intake", "propose-task", "refresh", "report-finding", "scan-sources", "summary"]
