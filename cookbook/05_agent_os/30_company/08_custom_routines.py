@@ -1,4 +1,4 @@
-"""Create a template-free Routine and save an agent-discovered website Source.
+"""Compose Routine skills with custom instructions and save an agent-discovered website Source.
 
 Run: .venv/bin/python cookbook/05_agent_os/30_company/08_custom_routines.py
 The example makes no model calls, website requests, or outbound deliveries.
@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
-from agno.company import Goal, Routine
+from agno.company import Goal, Routine, Source
 from agno.db.sqlite import SqliteDb
 from agno.os import AgentOS, CompanyConfig
 from agno.run.base import RunContext
@@ -21,16 +21,22 @@ if __name__ == "__main__":
         db = SqliteDb(db_file=str(Path(directory) / "company.db"))
         tools = CompanyTools(db)
         researcher = Agent(id="researcher", tools=[tools], db=db, telemetry=False)
+        release_notes = Path(directory) / "releases.md"
+        release_notes.write_text("# Releases\n\nCurrent deployment is up to date.\n")
         goal = Goal(
             id="research",
             name="Research",
+            sources=[
+                Source(id="releases", type="markdown", reference=str(release_notes))
+            ],
             routines=[
                 Routine(
                     name="watch",
                     executor_type="agent",
                     executor_id="researcher",
-                    instructions="Find relevant release pages. Save useful website Sources. Read selected pages and "
-                    "propose evidence-backed Tasks only for actionable changes. A quiet check needs no Task.",
+                    skills=["scan-sources", "propose-task"],
+                    instructions="Find relevant release pages. Save useful website Sources. Propose a Task "
+                    "only for a release that requires a change to our deployment.",
                 )
             ],
         )
@@ -43,6 +49,11 @@ if __name__ == "__main__":
         with TestClient(agent_os.get_app()) as client:
             routine = client.get("/company/routines").json()["data"][0]
             assert routine["payload"]["metadata"]["template"] is None
+            assert routine["payload"]["metadata"]["skills"] == [
+                "scan-sources",
+                "propose-task",
+            ]
+            assert "intake_goal_source" in routine["payload"]["message"]
             path = "/company/routines/" + routine["id"]
             assert client.get(path).json() == routine
             assert routine["schedule_type"] == "on_demand"
@@ -59,11 +70,16 @@ if __name__ == "__main__":
             assert (
                 manual["schedule_type"] == "on_demand" and manual["next_run_at"] is None
             )
-            assert client.get("/company/sources").json()["data"] == []
+            (release_source,) = client.get("/company/sources").json()["data"]
+            assert release_source["id"] == "releases"
             # The runtime injects these identities during a real agent run.
             context = RunContext(
                 run_id="example-discovery", session_id="example-session"
             )
+            index = json.loads(
+                tools.read_goal_source("releases", _agno_run_context=context)
+            )
+            assert index["data"][0]["path"] == release_notes.name
             arguments = dict(
                 goal_id="research",
                 reference="https://docs.agno.com/",
@@ -73,9 +89,10 @@ if __name__ == "__main__":
             source = json.loads(tools.add_goal_source(**arguments))
             assert json.loads(tools.add_goal_source(**arguments))["id"] == source["id"]
             assert source["config"]["metadata"]["agent_id"] == "researcher"
-            print("Created a custom Routine without a template or initial Sources.")
+            print("Created a custom Routine with a local release notes Source.")
             print("Repeated website discovery reused one attributed Source.")
             assert client.delete("/company/sources/" + source["id"]).status_code == 204
-            assert client.get("/company/sources").json()["data"] == []
+            (release_source,) = client.get("/company/sources").json()["data"]
+            assert release_source["id"] == "releases"
             print("The human archived the discovered Source.")
         db.close()

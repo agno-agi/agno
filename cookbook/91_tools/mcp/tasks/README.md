@@ -11,7 +11,7 @@ Wait for a slow MCP tool that the server runs as a task (the `io.modelcontextpro
 ## How it works
 
 ```python
-MCPTools(..., protocol_mode="auto", enable_tasks=True, task_timeout_seconds=120)
+MCPTools(..., enable_tasks=True, task_timeout_seconds=120)
 ```
 
 - The server answers the call with a task id, and `MCPTools` polls it until the result is ready.
@@ -22,7 +22,7 @@ MCPTools(..., protocol_mode="auto", enable_tasks=True, task_timeout_seconds=120)
 
 Notes:
 
-- Tasks exist only on the 2026-07-28 protocol, so `protocol_mode="auto"` is required.
+- Tasks exist only on the 2026-07-28 protocol, so `enable_tasks=True` uses `protocol_mode="auto"` for you. Passing `protocol_mode="legacy"` with it raises.
 - Not supported with a caller-supplied `session`.
 - Importing `fastmcp-tasks` makes every plain fastmcp `Client` in the process advertise tasks. `MCPTools` without `enable_tasks` is not affected.
 

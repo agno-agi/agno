@@ -401,6 +401,7 @@ class BaseDb(ABC):
         self.goal_declarations_table_name = bound_index_name(
             type(self).__name__, self.goals_table_name, "_declarations"
         )
+        self.findings_table_name = bound_index_name(type(self).__name__, self.goals_table_name, "_findings")
         self.sources_table_name = sources_table or "agno_company_sources"
         self.projects_table_name = projects_table or "agno_company_projects"
         self.tasks_table_name = tasks_table or "agno_company_tasks"
@@ -2020,6 +2021,41 @@ class BaseDb(ABC):
         """Atomically append a Routine id without overwriting Goal metadata."""
         raise NotImplementedError("Company goals not supported by the configured database")
 
+    def create_finding(self, data: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], bool]:
+        """Return the saved Finding and whether it is new, or (None, False) at the run limit."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    def get_findings(
+        self,
+        *,
+        goal_id: Optional[str] = None,
+        company_only: bool = False,
+        acknowledged: Optional[bool] = None,
+        pending_only: bool = False,
+        limit: Optional[int] = 20,
+        page: int = 1,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        """List visible Findings, newest first. Use company_only for Findings without a Goal."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    def get_finding(self, finding_id: str) -> Optional[Dict[str, Any]]:
+        """Read a company-wide Finding or one on an active Goal."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    def acknowledge_finding(self, finding_id: str, user_id: Optional[str]) -> Optional[Dict[str, Any]]:
+        """Record the first acknowledgement and return the current Finding."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    def acknowledge_goal_findings(
+        self, goal_id: Optional[str], user_id: Optional[str], *, finding_id: Optional[str] = None
+    ) -> int:
+        """Acknowledge one or all Findings in one scope. None selects only Findings without a Goal."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    def record_finding_delivery(self, finding_id: str, delivery: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Keep the first confirmed delivery independently of acknowledgement."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
     def create_source(self, source_data: Dict[str, Any], reuse: bool = False) -> Dict[str, Any]:
         """Create a Source; reuse atomically returns an identical reference or refuses conflicting settings."""
         raise NotImplementedError("Company sources not supported by the configured database")
@@ -2132,8 +2168,8 @@ class BaseDb(ABC):
         """Count visible children for a page in one grouped query, including zero statuses."""
         raise NotImplementedError("Company goal counts not supported by the configured database")
 
-    def delete_goal(self, goal_id: str, user_id: Optional[str] = None) -> bool:
-        """Archive a Goal and its children atomically; raise ValueError with active Task ids and titles."""
+    def delete_goal(self, goal_id: str, user_id: Optional[str] = None, *, schedule_db: Any = None) -> bool:
+        """Archive the Goal, Projects and Tasks, and its Routines in the configured schedule database."""
         raise NotImplementedError("Company goals not supported by the configured database")
 
     def restore_goal(self, goal_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
@@ -2328,6 +2364,7 @@ class BaseDb(ABC):
         expected_job_id: Optional[str] = None,
         start_on_request: bool = False,
         expected_transitions: Optional[List[Dict[str, Any]]] = None,
+        expected_revision: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Transition a visible Task and record the caller and reason.
 
@@ -2336,6 +2373,7 @@ class BaseDb(ABC):
         Timestamps are epoch seconds, so same-second writes are indistinguishable.
         expected_status and expected_job_id name the stage and run the caller observed:
         the transition applies only while the Task still holds them. expected_transitions also guards its history.
+        expected_revision guards the approved Task content even for edits within one second.
         start_on_request holds a Task accepted from Backlog until someone starts it.
         """
         raise NotImplementedError("Company tasks not supported by the configured database")
@@ -3048,6 +3086,7 @@ class AsyncBaseDb(ABC):
         self.goal_declarations_table_name = bound_index_name(
             type(self).__name__, self.goals_table_name, "_declarations"
         )
+        self.findings_table_name = bound_index_name(type(self).__name__, self.goals_table_name, "_findings")
         self.sources_table_name = sources_table or "agno_company_sources"
         self.projects_table_name = projects_table or "agno_company_projects"
         self.tasks_table_name = tasks_table or "agno_company_tasks"
@@ -4290,6 +4329,41 @@ class AsyncBaseDb(ABC):
         """Atomically append a Routine id without overwriting Goal metadata."""
         raise NotImplementedError("Company goals not supported by the configured database")
 
+    async def create_finding(self, data: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], bool]:
+        """Return the saved Finding and whether it is new, or (None, False) at the run limit."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    async def get_findings(
+        self,
+        *,
+        goal_id: Optional[str] = None,
+        company_only: bool = False,
+        acknowledged: Optional[bool] = None,
+        pending_only: bool = False,
+        limit: Optional[int] = 20,
+        page: int = 1,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        """List visible Findings, newest first. Use company_only for Findings without a Goal."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    async def get_finding(self, finding_id: str) -> Optional[Dict[str, Any]]:
+        """Read a company-wide Finding or one on an active Goal."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    async def acknowledge_finding(self, finding_id: str, user_id: Optional[str]) -> Optional[Dict[str, Any]]:
+        """Record the first acknowledgement and return the current Finding."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    async def acknowledge_goal_findings(
+        self, goal_id: Optional[str], user_id: Optional[str], *, finding_id: Optional[str] = None
+    ) -> int:
+        """Acknowledge one or all Findings in one scope. None selects only Findings without a Goal."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
+    async def record_finding_delivery(self, finding_id: str, delivery: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Keep the first confirmed delivery independently of acknowledgement."""
+        raise NotImplementedError("Company Findings are not supported by the configured database")
+
     async def create_source(self, source_data: Dict[str, Any], reuse: bool = False) -> Dict[str, Any]:
         """Create a Source; reuse atomically returns an identical reference or refuses conflicting settings."""
         raise NotImplementedError("Company sources not supported by the configured database")
@@ -4404,8 +4478,8 @@ class AsyncBaseDb(ABC):
         """Count visible children for a page in one grouped query, including zero statuses."""
         raise NotImplementedError("Company goal counts not supported by the configured database")
 
-    async def delete_goal(self, goal_id: str, user_id: Optional[str] = None) -> bool:
-        """Archive a Goal and its children atomically; raise ValueError with active Task ids and titles."""
+    async def delete_goal(self, goal_id: str, user_id: Optional[str] = None, *, schedule_db: Any = None) -> bool:
+        """Archive the Goal, Projects and Tasks, and its Routines in the configured schedule database."""
         raise NotImplementedError("Company goals not supported by the configured database")
 
     async def restore_goal(self, goal_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
@@ -4602,6 +4676,7 @@ class AsyncBaseDb(ABC):
         expected_job_id: Optional[str] = None,
         start_on_request: bool = False,
         expected_transitions: Optional[List[Dict[str, Any]]] = None,
+        expected_revision: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Transition a visible Task and record the caller and reason.
 
@@ -4610,6 +4685,7 @@ class AsyncBaseDb(ABC):
         Timestamps are epoch seconds, so same-second writes are indistinguishable.
         expected_status and expected_job_id name the stage and run the caller observed:
         the transition applies only while the Task still holds them. expected_transitions also guards its history.
+        expected_revision guards the approved Task content even for edits within one second.
         start_on_request holds a Task accepted from Backlog until someone starts it.
         """
         raise NotImplementedError("Company tasks not supported by the configured database")

@@ -18,7 +18,7 @@ from agno.db.sqlite import SqliteDb
 from agno.models.base import Model
 from agno.models.message import MessageMetrics
 from agno.models.response import ModelResponse
-from agno.os import AgentOS, OSManager
+from agno.os import AgentOS, CompanyConfig, OSManager
 from agno.os.auth import aprovision_user_with_default_role, provision_user_with_default_role
 from agno.os.authz import PLATFORM, READ, RUN, Authorization, Role, ScopeAuthorizationProvider, UserDirectory
 from agno.os.authz._composite import CompositeAuthorizationProvider
@@ -26,7 +26,6 @@ from agno.os.authz._role_store import RoleChangeRefused
 from agno.os.authz._scope_policy import scope_to_resource_action
 from agno.os.authz.provider import AuthorizationContext, AuthorizationProvider
 from agno.os.config import AuthorizationConfig
-from agno.os.scopes import get_default_scope_mappings
 from agno.registry._reserved import MANAGER_RESOURCES, MANAGER_TEAM_ID
 from agno.tools.workspace import Workspace
 
@@ -134,16 +133,13 @@ def test_the_lists_hold_the_agreed_scopes():
     assert len(set(everything)) == len(everything)
 
 
-def test_every_listed_scope_is_one_the_os_enforces_and_a_role_can_hold():
-    enforced = {scope for required in get_default_scope_mappings(company=True).values() for scope in required}
-    built_ins = {component_id for component_id in MANAGER_RESOURCES}
+def test_every_listed_scope_is_in_the_catalog_and_a_role_can_hold_it(tmp_path):
+    # The catalog also includes permissions enforced by tools without a dedicated HTTP route.
+    client = TestClient(_os(_db(tmp_path), _verified(roles=list(_roles())), company=CompanyConfig()).get_app())
+    catalog = {item["raw"] for item in client.get("/authz/scopes", headers=_admin()).json()}
     for scope in READ + RUN + PLATFORM:
         scope_to_resource_action(scope)  # raises on a scope the role store would refuse
-        parts = scope.split(":")
-        if len(parts) == 3:
-            assert parts[1] in built_ins, scope
-            scope = f"{parts[0]}:{parts[2]}"
-        assert scope in enforced, scope
+        assert scope in catalog, scope
 
 
 # ----------------------------------------------------------------- Authorization(roles=[...])
