@@ -6,8 +6,8 @@ Pause the agent's run when an MCP tool asks the user to open a link, then contin
 
 With pause_on_elicitation=True, a tool that asks the user to finish a step on a
 web page (URL elicitation) pauses the run with a url_action requirement. Show
-the link, let the user open it, then call continue_url_action() to have the
-tool retry, or reject() to decline. The server decides whether the
+the link, let the user open it, then call confirm() to have the tool retry,
+or reject() to decline. The server decides whether the
 step is complete: link_server.py serves a sign-in page on 127.0.0.1:8765 and
 asks again until the user has pressed Connect there.
 
@@ -61,7 +61,7 @@ async def run_agent(message: str) -> None:
                 for link in requirement.tool_execution.url_requests or []:
                     print(f"\n{link['message']}\n  Open: {link['url']}")
                 if ask_continue_or_decline():
-                    requirement.continue_url_action()
+                    requirement.confirm()
                 else:
                     requirement.reject()
             response = await agent.acontinue_run(

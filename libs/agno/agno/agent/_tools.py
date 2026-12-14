@@ -1068,7 +1068,6 @@ async def arun_tool(
                 tool.user_input_schema = paused_tool.user_input_schema
                 tool.requires_url_action = paused_tool.requires_url_action
                 tool.url_requests = paused_tool.url_requests
-                tool.url_action = None
                 tool.resume_state = paused_tool.resume_state
                 tool.pause_source = paused_tool.pause_source
                 tool.pause_id = paused_tool.pause_id
@@ -1141,7 +1140,7 @@ async def aresume_paused_tool(
     from agno.run.requirement import RunRequirement
 
     if tool.requires_url_action:
-        answers: Dict[str, Any] = {"action": tool.url_action}
+        answers: Dict[str, Any] = {"action": "accept" if tool.confirmed is True else None}
     else:
         answers = {field.name: field.value for field in tool.user_input_schema or []}
     asked = tool.resume_state

@@ -154,6 +154,20 @@ SERVER_SOURCE = textwrap.dedent(
         return "replies: " + ", ".join(f"{k}={ctx.input_responses[k].action}" for k in sorted(ctx.input_responses))
 
 
+    @mcp.tool
+    async def sign_in_twice(ctx: Context):
+        # The first accept is too early: the server asks for the same link again
+        state = ctx.request_state
+        if not state:
+            return InputRequiredResult(
+                input_requests={"login": link("Sign in", "https://example.com/login")}, request_state="1"
+            )
+        if state == "1":
+            return InputRequiredResult(
+                input_requests={"login": link("Not finished yet", "https://example.com/login")}, request_state="2"
+            )
+        return f"login {ctx.input_responses['login'].action}"
+
     # A link, then a form
     @mcp.tool
     async def sign_in_then_ask(ctx: Context):
@@ -1217,17 +1231,13 @@ def _url_worker(server_command: str, db: SqliteDb, tool_name: Optional[str]) -> 
 def _url_reply(run: Any, action: str) -> List[RunRequirement]:
     """The run's open link requirement as a client sends it back: "continue", "reject", or REST "rest_continue"/"rest_reject"."""
     payload = run.active_requirements[0].to_dict()
-    if action == "rest_continue":
-        # A REST client, with no UI for links, continues by naming the action on the tool
-        payload["tool_execution"]["url_action"] = "continue"
-        return [RunRequirement.from_dict(payload)]
-    if action == "rest_reject":
-        # A REST client declines with the top-level confirmation, as it rejects a confirmation
-        payload["confirmation"] = False
+    if action in ("rest_continue", "rest_reject"):
+        # A REST client answers with the top-level confirmation, as it answers a confirmation
+        payload["confirmation"] = action == "rest_continue"
         return [RunRequirement.from_dict(payload)]
     requirement = RunRequirement.from_dict(payload)
     if action == "continue":
-        requirement.continue_url_action()
+        requirement.confirm()
     else:
         requirement.reject()
     return [requirement]
@@ -1288,6 +1298,28 @@ async def test_a_continue_without_a_reply_keeps_the_link_open(server_command, tm
         await tools.close()
 
 
+async def test_a_link_asked_again_after_continue_is_open(server_command, tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    agent, tools = _url_worker(server_command, db, "sign_in_twice")
+    try:
+        await agent.arun("sign me in", session_id="s1")
+        run = await agent.aget_last_run_output(session_id="s1")
+        await agent.acontinue_run(run_id=run.run_id, session_id="s1", requirements=_url_reply(run, "continue"))
+        run = await agent.aget_run_output(run.run_id, session_id="s1")
+        # The first confirm does not carry over: the new round waits for its own answer
+        assert run.status == RunStatus.paused
+        [again] = run.active_requirements
+        assert again.needs_url_action and again.tool_execution.confirmed is None
+        assert again.tool_execution.url_requests[0]["message"] == "Not finished yet"
+
+        await agent.acontinue_run(run_id=run.run_id, session_id="s1", requirements=_url_reply(run, "continue"))
+        run = await agent.aget_run_output(run.run_id, session_id="s1")
+        assert run.status == RunStatus.completed
+        assert run.tools[0].result == "login accept"
+    finally:
+        await tools.close()
+
+
 async def test_a_link_then_a_form_pause_in_turn(server_command, tmp_path):
     db = SqliteDb(db_file=str(tmp_path / "runs.db"))
     agent, tools = _url_worker(server_command, db, "sign_in_then_ask")
@@ -1330,17 +1362,23 @@ async def test_a_round_that_cannot_be_asked_returns_why(server_command, tmp_path
         await tools.close()
 
 
-def test_a_link_reply_is_refused_on_another_kind_of_requirement():
+def test_a_link_is_answered_with_confirm_or_reject():
     form = RunRequirement(tool_execution=ToolExecution(tool_name="t", requires_user_input=True))
-    with pytest.raises(ValueError, match="does not ask the user to open a link"):
-        form.continue_url_action()
+    with pytest.raises(ValueError, match="does not require confirmation"):
+        form.confirm()
     link = ToolExecution(tool_name="t", requires_url_action=True, pause_source="mcp_elicitation")
-    declined = RunRequirement(tool_execution=link)
+    continued = RunRequirement(tool_execution=link)
+    assert continued.pause_type == "url_action" and not continued.needs_confirmation
+    continued.confirm()
+    assert continued.is_resolved() and link.confirmed is True
+    declined = RunRequirement(
+        tool_execution=ToolExecution(tool_name="t", requires_url_action=True, pause_source="mcp_elicitation")
+    )
     declined.reject()
-    assert declined.is_resolved() and link.confirmed is False
+    assert declined.is_resolved() and declined.tool_execution.confirmed is False
     # Once declined, the link cannot also be continued
-    with pytest.raises(ValueError, match="does not ask the user to open a link"):
-        declined.continue_url_action()
+    with pytest.raises(ValueError, match="does not require confirmation"):
+        declined.confirm()
 
 
 async def test_a_server_that_checks_the_client_capability_asks_for_the_link(server_command, tmp_path):

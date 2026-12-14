@@ -89,14 +89,14 @@ for requirement in response.active_requirements:
     if requirement.needs_url_action:
         for link in requirement.tool_execution.url_requests:
             print(link["message"], link["url"])
-        requirement.continue_url_action()  # or requirement.reject()
+        requirement.confirm()  # or requirement.reject()
 ```
 
-- `continue_url_action()` asks the tool to retry. The server, not Agno, decides whether the step is complete, and may ask again: in `link_run.py`, continuing before pressing Connect on the page asks for the same link again.
-- `reject()` declines the links, as it declines a form (a REST client sends `"confirmation": false`); the server is told. Leaving the requirement unanswered (closing the prompt) keeps the run paused.
+- `confirm()` asks the tool to retry. The server, not Agno, decides whether the step is complete, and may ask again: in `link_run.py`, continuing before pressing Connect on the page asks for the same link again.
+- `reject()` declines the links, as it declines a form; the server is told. A REST client sends `"confirmation": true` or `"confirmation": false`, as for a confirmation. Leaving the requirement unanswered (closing the prompt) keeps the run paused.
 - All the links of one round come in one requirement. A round that asks for a link and a form together, or for a link that is not `http(s)`, returns an error to the model instead. A link, then a form in the next round, works.
 - Agno shows the link and never opens it: the user opens it.
-- The AgentOS UI and Slack do not show links yet. In the UI the run shows as paused with nothing to answer; in Slack the pause gets a label and no card. Answer it through the API instead: send the requirement back with `"url_action": "continue"` in its `tool_execution`, or with `"confirmation": false` to decline.
+- The AgentOS UI and Slack do not show links yet. In the UI the run shows as paused with nothing to answer; in Slack the pause gets a label and no card. Answer it through the API instead, with `"confirmation": true` or `"confirmation": false`.
 - Only on the 2026-07-28 protocol. A server on the older protocol that answers with the `-32042` URL-elicitation-required error is not handled yet.
 
 ## Run

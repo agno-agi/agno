@@ -80,9 +80,8 @@ class ToolExecution:
 
     # A mid-call pause that asks the user to open links, each {"url", "message"}, instead of a form
     requires_url_action: Optional[bool] = None
+    # Answered like a confirmation: confirmed=True retries the tool (accept), confirmed=False declines
     url_requests: Optional[List[Dict[str, str]]] = None
-    # "continue" once the user is done with the links: the tool retries. Declining is reject() (confirmed=False)
-    url_action: Optional[str] = None
 
     @property
     def is_paused(self) -> bool:
@@ -138,7 +137,6 @@ class ToolExecution:
             pause_id=data.get("pause_id"),
             requires_url_action=data.get("requires_url_action"),
             url_requests=data.get("url_requests"),
-            url_action=data.get("url_action"),
             metrics=ToolCallMetrics.from_dict(data["metrics"]) if data.get("metrics") else None,
             **{"created_at": data["created_at"]} if "created_at" in data else {},
         )

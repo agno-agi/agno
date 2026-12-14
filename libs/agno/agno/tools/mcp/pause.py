@@ -303,8 +303,8 @@ def _ask_again(state: Dict[str, Any], problems: Dict[str, str]) -> ToolInputRequ
 def _resume_url_call(
     state: Dict[str, Any], action: Any
 ) -> Tuple[Dict[str, Any], Dict[str, ElicitResult], Optional[str]]:
-    """Retry a call that asked the user to open links: "continue" accepts them, "decline" declines them."""
-    if action not in ("continue", "decline"):
+    """Retry a call that asked the user to open links with the user's reply: "accept" or "decline"."""
+    if action not in ("accept", "decline"):
         # No reply yet: the same links are asked again, under the same pause id
         raise ToolInputRequired(
             user_input_schema=[],
@@ -313,6 +313,5 @@ def _resume_url_call(
             pause_id=state.get("pause_id"),
             url_requests=state.get("url_requests"),
         )
-    reply = "accept" if action == "continue" else "decline"
-    responses = {request_id: ElicitResult(action=reply) for request_id in state["urls"]}
+    responses = {request_id: ElicitResult(action=action) for request_id in state["urls"]}
     return state["arguments"], responses, state.get("request_state")

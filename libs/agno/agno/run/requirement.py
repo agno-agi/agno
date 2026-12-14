@@ -115,10 +115,8 @@ class RunRequirement:
         """True while the user has not answered a request to open links (MCP URL elicitation)."""
         if not self.tool_execution or not self.tool_execution.requires_url_action:
             return False
-        # Declined with reject(): nothing left to answer
-        if self.tool_execution.confirmed is False:
-            return False
-        return self.tool_execution.url_action is None
+        # Answered with confirm() (continue) or reject() (decline)
+        return self.tool_execution.confirmed is None
 
     @property
     def external_execution_silent(self) -> bool:
@@ -128,6 +126,11 @@ class RunRequirement:
         )
 
     def confirm(self):
+        if self.needs_url_action:
+            # Done with the links: the tool retries, and its server decides if the step is complete
+            self.confirmation = True
+            self.tool_execution.confirmed = True  # type: ignore[union-attr]
+            return
         if not self.needs_confirmation:
             raise ValueError("This requirement does not require confirmation")
         self.confirmation = True
@@ -150,12 +153,6 @@ class RunRequirement:
         if self.tool_execution:
             self.tool_execution.confirmed = False
             self.tool_execution.confirmation_note = note
-
-    def continue_url_action(self) -> None:
-        """Ask the tool to retry once the user is done with the links; the server decides if the step is complete."""
-        if not self.needs_url_action:
-            raise ValueError("This requirement does not ask the user to open a link")
-        self.tool_execution.url_action = "continue"  # type: ignore[union-attr]
 
     def provide_user_input(self, values: Dict[str, Any]) -> None:
         """Provide user input values for a user-input requirement.
