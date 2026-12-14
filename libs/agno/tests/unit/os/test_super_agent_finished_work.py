@@ -208,6 +208,14 @@ class System:
             await asyncio.sleep(0.005)
         raise AssertionError("the turn did not reach the chat gate")
 
+    async def report_going(self, count=1, timeout=10.0):
+        """Wait until this many finished-work reports are held at the report gate, their messages built."""
+        deadline = time.monotonic() + timeout
+        while self.chat.reports_held < count:
+            assert time.monotonic() < deadline, "a finished-work report did not reach the report gate"
+            await self.work()
+            await asyncio.sleep(0.01)
+
     async def start(self, kind="agent", component="writer", **turn):
         """The person asks for a background run. Returns its run id."""
         call = ("start_background_run", {"component_type": kind, "component_id": component, "message": "Go"})
@@ -1631,10 +1639,15 @@ def test_the_lifespan_registers_the_listener_and_takes_it_away(tmp_path):
 class HeldReports(Chat):
     """Super Agent's model, which holds a finished-work report at GATES["report"] and lets every other run through."""
 
+    def __init__(self):
+        super().__init__()
+        self.reports_held = 0
+
     async def ainvoke(self, messages, tools=None, **kwargs):
         fresh = [m for m in messages if not m.from_history and m.role == "user"]
         if any(str(m.content).startswith(FINISHED_WORK_LABEL) for m in fresh):
             if GATES.get("report") is not None:
+                self.reports_held += 1
                 await GATES["report"].wait()
         elif GATES.get("chat") is not None:
             self.held += 1
@@ -1664,6 +1677,7 @@ def test_a_message_sent_while_a_finished_work_report_is_going_keeps_the_work_it_
         GATES["report"] = asyncio.Event()
         await held.start()
         await held.finish("writer")
+        await held.report_going()
         going = [row["status"] for row in held.reports_stored()]
         # The person cannot see that a finished-work report is going, and asks for more work.
         second = await held.start("workflow", "investigator")
@@ -1760,6 +1774,7 @@ def test_a_finished_work_report_that_does_not_finish_keeps_the_work_a_turn_start
         SEEN["report_fails"] = ending == "fails"
         await held.start()
         await held.finish("writer")
+        await held.report_going()
         second = await held.start("workflow", "investigator")
         if ending == "is cancelled":
             report = held.reports_stored()[0]["run_id"]
@@ -1789,6 +1804,7 @@ def test_a_finish_the_person_was_told_in_their_own_turn_is_not_reported_again(he
         await held.start()
         await held.start("workflow", "investigator")
         await held.finish("writer")
+        await held.report_going()
         # The second run ends while the finished-work report for the first is going, and the person asks.
         await held.finish("investigator")
         await held.say("Status?")
@@ -1815,6 +1831,7 @@ def test_work_that_ends_while_a_finished_work_report_is_going_gets_one_of_its_ow
         await held.start()
         second = await held.start("workflow", "investigator")
         await held.finish("writer")
+        await held.report_going()
         # The second run ends while the first finished-work report, which called it running, is still going.
         await held.finish("investigator")
         during = len(held.reports_stored())
@@ -1843,6 +1860,7 @@ def test_work_a_going_finished_work_report_will_show_gets_no_second_one(held, mo
         for name in WRITERS[:3]:
             await held.start("agent", name)
         await held.finish("writer")
+        await held.report_going()
         # Two more end while the first finished-work report is going. One finished-work report reports both.
         await held.finish("writer-2", "writer-3")
         GATES["report"].set()
@@ -1862,6 +1880,7 @@ def test_a_turn_of_the_person_while_a_notice_waits_means_no_finished_work_report
         await held.start()
         await held.start("workflow", "investigator")
         await held.finish("writer")
+        await held.report_going()
         await held.finish("investigator")
         # The person speaks while the second notice waits for the first finished-work report.
         turn = await held.say_held("What is 17 times 23?")
@@ -2192,6 +2211,7 @@ def test_a_conversation_deleted_while_a_finished_work_report_runs_stays_deleted(
         GATES["report"] = asyncio.Event()
         await held.start()
         await held.finish("writer")
+        await held.report_going()
         going = [row["status"] for row in held.reports_stored()]
         # The person deletes the conversation while the finished-work report is going.
         assert held.db.delete_session(CHAT) is True
@@ -2210,6 +2230,7 @@ def test_a_conversation_renamed_while_a_finished_work_report_runs_keeps_its_name
         GATES["report"] = asyncio.Event()
         await held.start()
         await held.finish("writer")
+        await held.report_going()
         await held.os.manager.aset_session_name(session_id=CHAT, session_name="Export failure")
         GATES["report"].set()
         await held.settle()
@@ -2231,6 +2252,7 @@ def test_a_finished_work_report_that_does_not_reply_leaves_the_finish_unreported
         SEEN["report_fails"] = ending == "fails"
         await held.start()
         await held.finish("writer")
+        await held.report_going()
         if ending == "is cancelled":
             await held.os.manager.acancel_run(held.reports_stored()[0]["run_id"])
         GATES["report"].set()
