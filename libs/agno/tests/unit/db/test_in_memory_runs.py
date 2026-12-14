@@ -16,6 +16,7 @@ from agno.db.in_memory.in_memory_db import InMemoryDb
 from agno.models.message import Message
 from agno.run.agent import RunOutput
 from agno.run.base import RunStatus
+from agno.run.status_persist import RunPersistOutcome
 from agno.session import AgentSession
 
 
@@ -253,3 +254,82 @@ class TestParityWithUpsertSession:
         db.upsert_run(run=_make_run("r2", "sy", "two"), session_id="sy", user_id="u1")
         # Both surfaces agree
         assert [r.run_id for r in db.get_runs(session_id="sy")] == ["r1", "r2"]
+
+
+class TestUpdateRunInSession:
+    """The fenced patch of one stored run, with the outcomes of the Postgres adapters."""
+
+    @staticmethod
+    def _db(status: RunStatus = RunStatus.error) -> InMemoryDb:
+        db = InMemoryDb()
+        db.upsert_session(AgentSession(session_id="s1", agent_id="agent-1"))
+        run = _make_run("r1", "s1", "hello")
+        run.status = status
+        db.upsert_run(run, session_id="s1")
+        return db
+
+    def test_patch_keeps_the_rest_of_the_run_and_stamps_the_attempt(self):
+        db = self._db()
+
+        outcome = db.update_run_in_session("s1", "r1", {"status": "pending"}, expected_attempt=1)
+
+        assert outcome is RunPersistOutcome.UPDATED
+        stored = db.get_run("r1", deserialize=False)
+        assert (stored["status"], stored["queue_attempt"], stored["content"]) == ("PENDING", 1, "hello")
+        assert len(stored["messages"]) == 2
+
+    def test_stale_attempt_is_refused_and_a_newer_one_lands(self):
+        db = self._db()
+        assert db.update_run_in_session("s1", "r1", {"status": "RUNNING"}, expected_attempt=2).value == "updated"
+
+        stale = db.update_run_in_session("s1", "r1", {"status": "ERROR"}, expected_attempt=1)
+
+        assert stale is RunPersistOutcome.STALE_ATTEMPT
+        stored = db.get_run("r1", deserialize=False)
+        assert (stored["status"], stored["queue_attempt"]) == ("RUNNING", 2)
+        assert db.update_run_in_session("s1", "r1", {"status": "ERROR"}, expected_attempt=3).value == "updated"
+
+    @pytest.mark.parametrize("terminal", [RunStatus.completed, RunStatus.cancelled])
+    def test_finished_run_is_not_rewritten_to_another_status(self, terminal: RunStatus):
+        db = self._db(terminal)
+
+        outcome = db.update_run_in_session("s1", "r1", {"status": "RUNNING"}, expected_attempt=5)
+
+        assert outcome is RunPersistOutcome.TERMINAL_REFUSED
+        stored = db.get_run("r1", deserialize=False)
+        assert stored["status"] == terminal.value and "queue_attempt" not in stored
+
+    def test_missing_run_session_or_another_owner_is_reported_missing(self):
+        db = self._db()
+        owned = AgentSession(session_id="s2", agent_id="agent-1", user_id="alice")
+        db.upsert_session(owned)
+        db.upsert_run(_make_run("r2", "s2", "hers"), session_id="s2")
+
+        assert db.update_run_in_session("s1", "nope", {"status": "RUNNING"}) is RunPersistOutcome.MISSING
+        assert db.update_run_in_session("nope", "r1", {"status": "RUNNING"}) is RunPersistOutcome.MISSING
+        assert db.update_run_in_session("s2", "r2", {"content": "x"}, user_id="bob") is RunPersistOutcome.MISSING
+        assert db.update_run_in_session("s2", "r2", {"content": "x"}, user_id="alice") is RunPersistOutcome.UPDATED
+
+    def test_content_fills_only_an_empty_run_and_session_data_rides_the_same_write(self):
+        db = self._db()
+
+        db.update_run_in_session("s1", "r1", {"status": "ERROR"}, content_if_absent="failed")
+        db.update_run_in_session("s1", "r1", {"content": None}, content_if_absent="failed", session_data={"k": "v"})
+
+        assert db.get_run("r1", deserialize=False)["content"] == "failed"
+        assert db.get_session("s1", deserialize=False)["session_data"] == {"k": "v"}
+
+    def test_refused_write_leaves_the_session_data_alone(self):
+        db = self._db(RunStatus.completed)
+
+        db.update_run_in_session("s1", "r1", {"status": "ERROR"}, session_data={"k": "v"})
+
+        assert not db.get_session("s1", deserialize=False).get("session_data")
+
+    def test_session_read_after_a_patch_does_not_serve_the_cached_run(self):
+        db = self._db()
+        assert db.get_session("s1").runs[0].status == RunStatus.error
+
+        db.update_run_in_session("s1", "r1", {"status": "RUNNING"})
+
+        assert db.get_session("s1").runs[0].status == RunStatus.running

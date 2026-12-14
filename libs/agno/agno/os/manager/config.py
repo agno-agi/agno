@@ -16,17 +16,20 @@ MANAGER_TEAM_NAME = "Super Agent"
 
 @dataclass
 class Proactive:
-    """Have Super Agent post the company's waiting decisions in Slack, without being asked.
+    """Have Super Agent share decisions and Findings in Slack.
 
     OSManager(proactive=True) is this with every default. On a schedule AgentOS reads what waits on
     a person under every active Goal: a proposed Task or Project, a Task in review, a failed Task,
-    a Task whose run asked a question. The items not considered yet go together to one model run
-    with no tools. It raises at most one decision that would move work forward and explains what
-    a reply would change. Each decision is raised once. Nothing new means no model run and no post.
+    a Task whose run asked a question. It also considers pending Findings on active Goals. With managed roles,
+    grant findings:read to existing scheduler roles to enable Finding posts.
+    New items go to one model run with no tools. It raises at most one item per check.
+    A Finding includes evidence and needs no approval. Confirmed delivery clears shared
+    Attention and keeps the Finding on the Goal.
+    Each decision is raised once. Nothing new means no model run and no post.
     Reply in the thread and tag the bot to act on the item. When Slack thread follow-ups are
     enabled, its opening post also lets people reply without tagging it.
 
-    The channel is the audience. Everyone in it reads the titles and the gist of the decisions
+    The channel is the audience. Everyone in it reads the Findings, evidence links and decisions
     posted there, whether or not they can see those Tasks in AgentOS. A sender's permissions are
     checked when they reply, which is after the post.
 
@@ -116,8 +119,9 @@ class OSManager:
             its own budget, not a shared run-wide budget. Offloaded-result read-back
             tools retain their existing exemption from both limits.
         report_finished_work: Tell a conversation when a Task or background run it started has
-            finished, without waiting for the person's next message. Each report is a
-            model run. Enabled by default; pass False to disable.
+            finished, without waiting for the person's next message. Chat reports use a model
+            run. Slack posts background results directly in the originating thread. Enabled by
+            default. Pass False to disable these reports.
         proactive: Post the company's waiting decisions in a Slack channel without being asked. Off by
             default. True posts to the channel in AGENTOS_PROACTIVE_CHANNEL; pass a Proactive to
             name the channel or the schedule. A model runs only when an item is new.

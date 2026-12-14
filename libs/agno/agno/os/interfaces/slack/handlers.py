@@ -1,6 +1,8 @@
 import time
-from typing import Any, Dict, Optional
+from collections import deque
+from typing import Any, Deque, Dict, Optional
 
+from agno.agent import Agent
 from agno.os.interfaces.slack import executor
 from agno.os.interfaces.slack.context import (
     EventContext,
@@ -18,6 +20,7 @@ from agno.os.interfaces.slack.helpers import (
     slack_error_code,
 )
 from agno.os.interfaces.slack.security import authorize_run, authorize_sender, authorize_unmapped
+from agno.team import Team
 from agno.utils.log import log_debug, log_warning
 
 _NOT_LINKED_MESSAGE = "Your Slack account is not linked to an account on this AgentOS."
@@ -119,30 +122,58 @@ def _engages_bot(message: Dict[str, Any], ctx: SlackContext) -> bool:
 
 
 async def _thread_engages_bot(event_context: EventContext, client: Any, ctx: SlackContext) -> bool:
-    """Whether this bot was mentioned in the thread or posted in it; Slack is asked only when no answer is cached."""
+    """Check engagement and collect the thread for the same run that decides whether to answer."""
     key = _thread_key(event_context.channel, event_context.thread_ts)
     cached = ctx.lookup_cache.get(key)
-    if cached is True:
+    # Only local Agent and Team runs can receive a turn-specific tool.
+    selective = isinstance(ctx.entity, (Agent, Team))
+    if cached is True and not selective:
         return True
-    # A thread found without this bot is cached as the time that answer ends
-    if cached is not None and time.monotonic() < cached:
+    if cached is not True and cached is not None and time.monotonic() < cached:
         return False
-    engaged = False
+    engaged = cached is True
+    root = None
+    recent: Deque[Dict[str, str]] = deque(maxlen=8)
     cursor: Optional[str] = None
     try:
-        while not engaged:
+        while True:
             kwargs: Dict[str, Any] = {"channel": event_context.channel, "ts": event_context.thread_ts, "limit": 200}
+            if selective:
+                kwargs.update(latest=event_context.message_ts, inclusive=False)
             if cursor:
                 kwargs["cursor"] = cursor
             response = await client.conversations_replies(**kwargs)
-            engaged = any(_engages_bot(message, ctx) for message in response.get("messages") or [])
+            for message in response.get("messages") or []:
+                if message.get("ts") == event_context.message_ts:
+                    continue
+                engaged = engaged or _engages_bot(message, ctx)
+                if selective:
+                    sender = message.get("user")
+                    own_post = sender == ctx.bot_user_id or (ctx.bot_id and message.get("bot_id") == ctx.bot_id)
+                    quoted = {
+                        "speaker": "assistant" if own_post else sender or "participant",
+                        "text": (message.get("text") or "")[:800],
+                    }
+                    if root is None:
+                        root = quoted
+                    else:
+                        recent.append(quoted)
             cursor = (response.get("response_metadata") or {}).get("next_cursor")
-            if not cursor:
+            if not cursor or (engaged and not selective):
                 break
+        if engaged and selective:
+            event_context.thread_context = ([root] if root else []) + list(recent)
     except Exception as exc:
-        # A failed lookup is not cached, so the next reply asks again
-        log_warning(f"Slack thread lookup failed: {type(exc).__name__} ({slack_error_code(exc)})")
+        # A failed lookup is not cached, so the next reply asks again; warned once, not per reply
+        if "thread_lookup" not in ctx.failing:
+            log_warning(f"Slack thread lookup failed: {type(exc).__name__} ({slack_error_code(exc)})")
+        ctx.failing.add("thread_lookup")
+        if selective and engaged:
+            # We know the bot joined. Keep the option to skip, without quoting an incomplete thread.
+            event_context.thread_context = []
+            return True
         return False
+    ctx.failing.discard("thread_lookup")
     # A mention accepted during the lookup has already opened the thread
     if engaged or ctx.lookup_cache.get(key) is not True:
         ctx.lookup_cache.set(key, True if engaged else time.monotonic() + _THREAD_CLOSED_SECONDS)
@@ -154,7 +185,9 @@ async def handle_message(payload: Dict[str, Any], client: Any, ctx: SlackContext
     if not should_process(event, ctx):
         return
     responds = should_respond(event, ctx.reply_to_mentions_only)
-    if not responds and not _is_thread_followup(event, ctx):
+    if not responds and (
+        not _is_thread_followup(event, ctx) or not ((event.get("text") or "").strip() or event.get("files"))
+    ):
         return
     event_context = new_event_context(payload, ctx)
     if responds and ctx.reply_to_thread_after_mention and event.get("type") == "app_mention":

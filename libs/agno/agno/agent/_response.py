@@ -38,6 +38,7 @@ from agno.run.requirement import RunRequirement
 from agno.run.team import TEAM_RUN_OUTPUT_EVENT_TYPES, TeamRunOutput, TeamRunOutputEvent
 from agno.session import AgentSession
 from agno.tools.function import Function
+from agno.utils.agent import tool_call_limit_left
 from agno.utils.events import (
     create_compression_completed_event,
     create_compression_started_event,
@@ -1024,10 +1025,15 @@ def handle_model_response_stream(
     stream_events: bool = False,
     session_state: Optional[Dict[str, Any]] = None,
     run_context: Optional[RunContext] = None,
+    continued: bool = False,
 ) -> Iterator[RunOutputEvent]:
     from agno.agent._messages import _recompact_after_overflow
 
     agent.model = cast(Model, agent.model)
+    # A continued run has already spent part of its limit.
+    tool_call_limit = agent.tool_call_limit
+    if continued:
+        tool_call_limit = tool_call_limit_left(tool_call_limit, run_messages.messages, run_response)
 
     reasoning_state = {
         "reasoning_started": False,
@@ -1054,7 +1060,7 @@ def handle_model_response_stream(
         response_format=response_format,
         tools=tools,
         tool_choice=agent.tool_choice,
-        tool_call_limit=agent.tool_call_limit,
+        tool_call_limit=tool_call_limit,
         stream_model_response=stream_model_response,
         run_response=run_response,
         send_media_to_model=agent.send_media_to_model,
@@ -1188,10 +1194,15 @@ async def ahandle_model_response_stream(
     stream_events: bool = False,
     session_state: Optional[Dict[str, Any]] = None,
     run_context: Optional[RunContext] = None,
+    continued: bool = False,
 ) -> AsyncIterator[RunOutputEvent]:
     from agno.agent._messages import _arecompact_after_overflow
 
     agent.model = cast(Model, agent.model)
+    # A continued run has already spent part of its limit.
+    tool_call_limit = agent.tool_call_limit
+    if continued:
+        tool_call_limit = tool_call_limit_left(tool_call_limit, run_messages.messages, run_response)
 
     reasoning_state = {
         "reasoning_started": False,
@@ -1218,7 +1229,7 @@ async def ahandle_model_response_stream(
         response_format=response_format,
         tools=tools,
         tool_choice=agent.tool_choice,
-        tool_call_limit=agent.tool_call_limit,
+        tool_call_limit=tool_call_limit,
         stream_model_response=stream_model_response,
         run_response=run_response,
         send_media_to_model=agent.send_media_to_model,
@@ -1548,11 +1559,25 @@ def handle_model_response_chunk(
             # Add tool calls to the run_response
             tool_executions_list = model_response_event.tool_executions
             if tool_executions_list is not None:
-                # Add tool calls to the agent.run_response
                 if run_response.tools is None:
-                    run_response.tools = tool_executions_list
-                else:
-                    run_response.tools.extend(tool_executions_list)
+                    run_response.tools = []
+                for paused_tool in tool_executions_list:
+                    # A tool that paused mid-call was added when it started: replace that entry
+                    started = next(
+                        (
+                            i
+                            for i, t in enumerate(run_response.tools)
+                            if t.tool_call_id == paused_tool.tool_call_id
+                            and t.tool_name == paused_tool.tool_name
+                            and t.result is None
+                            and not t.is_paused
+                        ),
+                        None,
+                    )
+                    if started is None:
+                        run_response.tools.append(paused_tool)
+                    else:
+                        run_response.tools[started] = paused_tool
                 # Add requirement to the run_response
                 if run_response.requirements is None:
                     run_response.requirements = []

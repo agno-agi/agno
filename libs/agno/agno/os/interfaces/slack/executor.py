@@ -35,6 +35,7 @@ from agno.os.interfaces.slack.durable import (
     waits_behind_stop,
 )
 from agno.os.interfaces.slack.events import STOPPED_TEXT, WORKFLOW_PAUSED_TEXT, _normalize_event, process_event
+from agno.os.interfaces.slack.followups import followup_context, skipped_reply
 from agno.os.interfaces.slack.helpers import (
     build_run_metadata,
     clear_status,
@@ -50,6 +51,7 @@ from agno.os.interfaces.slack.helpers import (
     update_message,
     upload_response_media_async,
 )
+from agno.os.interfaces.slack.message_links import with_linked_messages
 from agno.os.interfaces.slack.pause import finalize_pause, pause_labels, post_pause_card
 from agno.os.interfaces.slack.security import can_act
 from agno.os.interfaces.slack.state import StreamState
@@ -61,6 +63,7 @@ from agno.os.job_queue import (
     araise_if_ticket_owns_continue,
     get_active_queue_worker,
 )
+from agno.os.manager.linked_work import _checked_slack_results, _SlackReceipts
 from agno.os.manager.proactive import PROACTIVE_THREAD_DEPENDENCY
 from agno.os.services.runs import cancel_component_run
 from agno.os.utils import (
@@ -78,7 +81,7 @@ from agno.run.background import (
 )
 from agno.run.base import RunErrorCause, RunStatus
 from agno.team import RemoteTeam, Team
-from agno.utils.log import log_error
+from agno.utils.log import log_error, log_warning
 from agno.workflow import RemoteWorkflow, Workflow
 
 if TYPE_CHECKING:
@@ -138,6 +141,8 @@ def _slack_dependencies(event_context: "EventContext") -> Dict[str, Any]:
     # Only a human sender can be mentioned; a bot sender's id is left out
     if event_context.event.get("user"):
         dependencies["Slack user_id"] = event_context.owner
+    if event_context.thread_context:
+        dependencies["Slack thread context (quoted messages)"] = event_context.thread_context
     # A reply under a proactive post is given the post, its requested action and what its item is now.
     if event_context.proactive_thread:
         dependencies[PROACTIVE_THREAD_DEPENDENCY] = event_context.proactive_thread
@@ -172,6 +177,10 @@ def _run_kwargs(event_context: "EventContext", ctx: "SlackContext", media: tuple
         "videos": videos or None,
         "audio": audio or None,
     }
+    # Only turns that started with Slack result delivery can publish a background result.
+    if getattr(ctx.company, "report_background_runs", False) and kwargs["metadata"]:
+        kwargs["metadata"]["slack_thread_ts"] = event_context.thread_ts
+        kwargs["metadata"]["slack_channel_id"] = event_context.channel
     # A remote run gets its id from the remote AgentOS; the event context is re-keyed from its first event
     if not isinstance(ctx.entity, _REMOTE_TYPES):
         kwargs["run_id"] = event_context.run_id
@@ -198,6 +207,8 @@ def _start_run(event_context: "EventContext", ctx: "SlackContext", message_text:
     payload = turn_payload(ctx, event_context, message_text, kwargs)
     if payload is not None:
         return _follow_stored(_queued_events(ctx, event_context, payload), ctx, event_context)
+    if event_context.thread_context is not None:
+        kwargs["run_context"] = followup_context(event_context.run_id, event_context.session_id, event_context.user_id)
     return entity.arun(message_text, **kwargs)
 
 
@@ -216,7 +227,7 @@ async def _queued_events(
             event_context.queued = False
             raise
         # A stopped turn holds the session until its next step, so a turn behind it says why it waits
-        if await waits_behind_stop(event_context.run_id):
+        if event_context.thread_context is None and await waits_behind_stop(event_context.run_id):
             await post_ephemeral(
                 ctx.web(), event_context.channel, event_context.owner, _WAITS_FOR_STOP_MESSAGE, event_context.thread_ts
             )
@@ -370,6 +381,7 @@ async def _render(
 ) -> None:
     """Render a run's events into the stream until its terminal event, then drain the rest unrendered."""
     first = True
+    deciding = event_context.thread_context is not None
     async for chunk in events:
         if first:
             first = False
@@ -384,10 +396,39 @@ async def _render(
                 state.paused_event = chunk
                 state.terminal_status = "paused"
             continue
+        kind = _normalize_event(str(ev or ""))
+        if (
+            kind == RunEvent.run_completed.value
+            and getattr(chunk, "run_id", None) == event_context.run_id
+            and str(getattr(chunk, "content", None) or "").strip()
+        ):
+            state.checked_results = _checked_slack_results(chunk, event_context.thread_ts)
+        if event_context.thread_context is not None:
+            tool = getattr(chunk, "tool", None)
+            if tool is not None and tool.tool_name == "skip_reply":
+                # Even a tool's start event would create a visible Slack card.
+                if deciding and kind == RunEvent.tool_call_completed.value and not tool.tool_call_error:
+                    state.skipped = True
+                continue
+            if deciding:
+                if kind in (
+                    RunEvent.reasoning_started.value,
+                    RunEvent.reasoning_completed.value,
+                    RunEvent.memory_update_started.value,
+                    RunEvent.memory_update_completed.value,
+                ):
+                    continue
+                if kind == RunEvent.tool_call_started.value:
+                    await start_status(
+                        client, event_context.channel, event_context.thread_ts, ctx.loading_text, ctx.loading_messages
+                    )
+                    deciding = False
         state.collect_media(chunk)
         try:
             terminal = await process_event(ev, chunk, state, stream) if ev else False
-            if state.has_content():
+            # The first model response can include text before skip_reply. Keep it buffered until
+            # a regular tool starts or _finish knows the turn ended without a skip.
+            if state.has_content() and not deciding:
                 # Titles exist only in direct messages
                 if set_thread_title and event_context.event.get("channel_type") == "im":
                     set_thread_title = False
@@ -410,6 +451,24 @@ async def _render(
             async for _ in events:
                 pass
             return
+
+    if deciding and event_context.queued and not state.skipped and not state.terminal_status:
+        # A different replica may have seen the tool events. RunCompleted alone carries no tool calls.
+        run = await ctx.entity.aget_run_output(run_id=event_context.run_id, session_id=event_context.session_id)
+        if run is not None:
+            state.skipped = skipped_reply(run)
+
+
+async def _record_checked_results(event: "EventContext", ctx: "SlackContext", results: List[str]) -> None:
+    # Only a successfully delivered answer can replace the background notification.
+    if not results or not getattr(ctx.company, "report_background_runs", False):
+        return
+    try:
+        receipts = _SlackReceipts(ctx.entity.db, event.session_id, event.thread_ts)
+        for run_id in results:
+            await receipts.arecord(run_id)
+    except Exception as exc:
+        log_warning(f"Could not record background results already sent to Slack: {exc}")
 
 
 async def _finish(
@@ -436,6 +495,9 @@ async def _finish(
 
     # The reply's last message says which attempt of a queued turn it answers, for the sweep that posts missed ones
     mark = await live_reply_mark(event_context)
+    if state.skipped and not state.terminal_status:
+        ctx.runs.record_reply(mark)
+        return False
     if state.terminal_status == "paused" and getattr(paused, "run_id", None) and requirements:
         awaiting_ts = await finalize_pause(
             client=client,
@@ -477,6 +539,8 @@ async def _finish(
         metadata=mark,
     )
     ctx.runs.record_reply(mark)
+    if stream.delivered and not state.terminal_status:
+        await _record_checked_results(event_context, ctx, state.checked_results)
     if not stream.ended or state.terminal_status == "workflow_paused":
         await clear_status(client, event_context.channel, event_context.thread_ts)
     if state.terminal_status != "cancelled":
@@ -560,11 +624,13 @@ async def run_event(event_context: "EventContext", client: Any, ctx: "SlackConte
             ctx.runs.unregister(event_context.run_id)
 
 
-async def _prepare(event_context: "EventContext", ctx: "SlackContext") -> tuple:
+async def _prepare(event_context: "EventContext", ctx: "SlackContext", client: Any) -> tuple:
     files, images, videos, audio, skipped = await download_event_files_async(
         ctx.token, event_context.event, ctx.max_file_size, ctx.ssl
     )
-    message_text = event_context.text
+    message_text = await with_linked_messages(
+        event_context.text, event_context.channel, client, event_context.event.get("attachments")
+    )
     if skipped:
         message_text = f"[Skipped files: {', '.join(skipped)}]\n{message_text}"
     run_kwargs = _run_kwargs(event_context, ctx, (files, images, videos, audio))
@@ -584,9 +650,12 @@ async def _run_streaming(
 ) -> bool:
     state = StreamState(entity_type=ctx.entity_type, entity_name=ctx.entity_name)
     stream: Optional[SlackStream] = None
-    await start_status(client, event_context.channel, event_context.thread_ts, ctx.loading_text, ctx.loading_messages)
+    if event_context.thread_context is None:
+        await start_status(
+            client, event_context.channel, event_context.thread_ts, ctx.loading_text, ctx.loading_messages
+        )
     try:
-        message_text, run_kwargs = await _prepare(event_context, ctx)
+        message_text, run_kwargs = await _prepare(event_context, ctx, client)
         run_kwargs.update(stream=True, stream_events=True)
         if event_context.stopped:
             await clear_status(client, event_context.channel, event_context.thread_ts)
@@ -618,10 +687,13 @@ async def _run_streaming(
 async def _run_non_streaming(
     event_context: "EventContext", client: Any, ctx: "SlackContext", retried: bool = False
 ) -> bool:
-    await start_status(client, event_context.channel, event_context.thread_ts, ctx.loading_text, ctx.loading_messages)
-    status_cleared = False
+    status_cleared = event_context.thread_context is not None
+    if not status_cleared:
+        await start_status(
+            client, event_context.channel, event_context.thread_ts, ctx.loading_text, ctx.loading_messages
+        )
     try:
-        message_text, run_kwargs = await _prepare(event_context, ctx)
+        message_text, run_kwargs = await _prepare(event_context, ctx, client)
         if event_context.stopped:
             return False
         ctx.runs.mark_started(event_context.run_id)
@@ -679,6 +751,9 @@ async def post_response(
     ``metadata`` is a queued turn's reply mark, set on the message that ends the reply. ``strict`` raises
     when a pause could post neither its card nor the notice that stands in for it.
     """
+    if event_context.thread_context is not None and skipped_reply(response):
+        ctx.runs.record_reply(metadata)
+        return False
     status = response.status
     if status == RunStatus.error:
         log_error(f"Error processing message: {response.content}")
@@ -737,6 +812,8 @@ async def post_response(
         await _reply(client, ctx, event_context, "*Reasoning:*\n> " + rc.replace("\n", "\n> "))
     await _reply(client, ctx, event_context, content, metadata)
     ctx.runs.record_reply(metadata)
+    if content.strip() and status == RunStatus.completed:
+        await _record_checked_results(event_context, ctx, _checked_slack_results(response, event_context.thread_ts))
     await upload_response_media_async(client, response, event_context.channel, event_context.thread_ts)
     return False
 

@@ -11,7 +11,14 @@ from agno.tools import Toolkit
 from agno.tools.function import Function
 from agno.tools.mcp.params import SSEClientParams, StreamableHTTPClientParams
 from agno.utils.log import log_debug, log_error, log_warning
-from agno.utils.mcp import MCPSession, get_default_toolkit_name, get_entrypoint_for_tool, ping_session, prepare_command
+from agno.utils.mcp import (
+    MCPSession,
+    current_run_context,
+    get_default_toolkit_name,
+    get_entrypoint_for_tool,
+    ping_session,
+    prepare_command,
+)
 
 if TYPE_CHECKING:
     from agno.agent import Agent
@@ -164,15 +171,49 @@ def _is_fastmcp_client(session: Any) -> bool:
     return isinstance(session, Client)
 
 
+# fastmcp calls a handler with these four arguments, positionally
+_HANDLER_ARGUMENTS = 4
+
+
+def _takes_run_context(handler: Callable[..., Any]) -> bool:
+    """True when the handler declares run_context as its own parameter, beyond the four fastmcp passes."""
+    try:
+        parameters = list(inspect.signature(handler).parameters.values())
+    except (TypeError, ValueError):
+        return False
+    positional = [
+        p for p in parameters if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    parameter = next((p for p in parameters if p.name == "run_context"), None)
+    if parameter is None:
+        return False
+    if parameter.kind is inspect.Parameter.KEYWORD_ONLY:
+        return True
+    # One of the four arguments fastmcp passes, named run_context by the handler: not a request for the context
+    if parameter in positional[:_HANDLER_ARGUMENTS]:
+        return False
+    if parameter.kind is inspect.Parameter.POSITIONAL_ONLY:
+        raise ValueError(
+            "elicitation_handler's run_context parameter must accept a keyword argument: "
+            "it cannot be positional-only."
+        )
+    # *run_context or **run_context only collects arguments: it is not a request for the context either
+    return parameter.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
+
+
 def _wrap_elicitation_handler(handler: Callable[..., Any]) -> Callable[..., Any]:
     """Adapt a sync or async elicitation handler to the async one fastmcp calls."""
-    if inspect.iscoroutinefunction(handler):
+    takes_run_context = _takes_run_context(handler)
+    if inspect.iscoroutinefunction(handler) and not takes_run_context:
         return handler
 
     async def _handler(message: str, response_type: Any, params: Any, context: Any) -> Any:
+        extra = {"run_context": current_run_context.get()} if takes_run_context else {}
+        if inspect.iscoroutinefunction(handler):
+            return await handler(message, response_type, params, context, **extra)
         # A sync handler may block on user input, so it runs off the event loop.
         try:
-            result = await asyncio.to_thread(handler, message, response_type, params, context)
+            result = await asyncio.to_thread(handler, message, response_type, params, context, **extra)
         except asyncio.CancelledError:
             # A thread cannot be cancelled: the handler keeps running and its answer is dropped
             log_warning(
@@ -185,6 +226,17 @@ def _wrap_elicitation_handler(handler: Callable[..., Any]) -> Callable[..., Any]
         return result
 
     return _handler
+
+
+async def _cancel_pushed_question(message: str, response_type: Any, params: Any, context: Any) -> Any:
+    """With pause_on_elicitation: a question pushed over an open call (older protocol) cannot pause the run."""
+    from fastmcp.client.elicitation import ElicitResult
+
+    log_warning(
+        f"MCP server asked {message!r} over an open call, which cannot pause the run: cancelled. "
+        "The server must ask through InputRequiredResult (protocol 2026-07-28)."
+    )
+    return ElicitResult(action="cancel")
 
 
 def _request_timeout(timeout_seconds: float, transport_timeout: Any) -> float:
@@ -211,6 +263,33 @@ def _client_class() -> Any:
         _auto_internal_extensions = False
 
     return _AgnoClient
+
+
+@functools.lru_cache(maxsize=None)
+def _form_only_transport_options() -> Any:
+    """Transport options whose session tells servers it answers forms only.
+
+    A pausing client turns a form into a user input requirement but cannot show a link yet, so it
+    must not claim URL elicitation. The SDK declares both modes whenever a client has an elicitation
+    callback, so this session narrows what it declares.
+    """
+    from fastmcp.client.transports.base import TransportOptions
+    from mcp import ClientSession
+    from mcp_types import ElicitationCapability, FormElicitationCapability
+
+    # Extend the session class this fastmcp uses by default (older releases use the SDK's own)
+    base_session: Any = getattr(TransportOptions(), "session_class", None) or ClientSession
+
+    class _FormOnlyElicitationSession(base_session):  # type: ignore[misc, valid-type]
+        def _build_capabilities(self, version: str) -> Any:
+            capabilities = super()._build_capabilities(version)
+            if capabilities.elicitation is None:
+                return capabilities
+            return capabilities.model_copy(
+                update={"elicitation": ElicitationCapability(form=FormElicitationCapability())}
+            )
+
+    return TransportOptions(session_class=_FormOnlyElicitationSession)
 
 
 def _build_fastmcp_client(
@@ -284,13 +363,17 @@ def _build_fastmcp_client(
 
     client_timeout = _request_timeout(timeout_seconds, timeout)
 
-    return _client_class()(
+    client = _client_class()(
         fastmcp_transport,
         timeout=client_timeout,
         mode=protocol_mode,
         elicitation_handler=elicitation_handler,
         extensions=extensions,
     )
+    if elicitation_handler is _cancel_pushed_question:
+        # A pausing client answers forms only; fastmcp's own proxy sets its session class the same way
+        client._transport_options = _form_only_transport_options()
+    return client
 
 
 class MCPTools(Toolkit):
@@ -322,10 +405,11 @@ class MCPTools(Toolkit):
         tool_name_prefix: Optional[str] = None,
         headers: Optional[dict[str, Any]] = None,
         header_provider: Optional[Callable[..., dict[str, Any]]] = None,
-        protocol_mode: Literal["legacy", "auto"] = "legacy",
+        protocol_mode: Optional[Literal["legacy", "auto"]] = None,
         elicitation_handler: Optional[Callable[..., Any]] = None,
         enable_tasks: bool = False,
         task_timeout_seconds: float = 300,
+        pause_on_elicitation: bool = False,
         **kwargs,
     ):
         """
@@ -358,8 +442,9 @@ class MCPTools(Toolkit):
                 Only relevant with HTTP transports (Streamable HTTP or SSE).
                 Invoked during connect() so secured servers receive auth on the handshake,
                 and again per agent run when run context is available.
-            protocol_mode: Which MCP protocol era to negotiate. "legacy" (the default)
-                keeps the session-based era (<= 2025-11-25), where the connection is
+            protocol_mode: Which MCP protocol era to negotiate. Left unset, it is "auto" with
+                ``enable_tasks`` or ``pause_on_elicitation``, which need it, and "legacy" otherwise.
+                "legacy" keeps the session-based era (<= 2025-11-25), where the connection is
                 long-lived and liveness checks work. "auto" negotiates the newest era both
                 sides support; the 2026-07-28 era is sessionless, so a server that gates on
                 initialize, keeps per-session state, or pushes elicitation/create during an
@@ -370,13 +455,25 @@ class MCPTools(Toolkit):
                 to decline or cancel. On "legacy" the handler runs inside the open tool call,
                 so it must answer within ``timeout_seconds``. A sync handler runs in a thread,
                 which cannot be cancelled: after a timeout it keeps running and its answer is
-                dropped. The handler is shared by every run and receives no Agno run context,
-                so it cannot tell which user or session is asking. Not supported with ``session``.
+                dropped. A handler that adds a ``run_context`` parameter after the four arguments
+                (accepting a keyword argument) receives the ``RunContext`` of the run whose tool asked (run_id,
+                session_id, user_id), or None when no run can be named: on a connection that
+                negotiated the older protocol, a question pushed over the shared connection cannot
+                be tied to a run ("auto" falls back to it with an older server), and a tool call
+                made outside an Agno run has none. A run with its own connection (``header_provider``
+                over HTTP) gets it on either protocol. Not supported with ``session``.
             enable_tasks: If True, a tool the server runs as a task (MCP tasks extension) is
                 awaited up to ``task_timeout_seconds`` and cancelled on the server when the wait
-                ends early or the Agno run is cancelled. Requires ``protocol_mode="auto"`` and
-                ``pip install 'agno[mcp-tasks]'``. Not supported with ``session``.
+                ends early or the Agno run is cancelled. Uses ``protocol_mode="auto"`` (set for you
+                when left unset) and needs ``pip install 'agno[mcp-tasks]'``. Not supported with ``session``.
             task_timeout_seconds: How long to wait for a task to finish when ``enable_tasks`` is True.
+            pause_on_elicitation: If True, a tool that asks the user for input pauses the agent's run
+                instead of failing: the questions arrive as a user input requirement, and
+                ``acontinue_run`` sends the answers back to the server, which may ask again.
+                The server must ask through InputRequiredResult, so this uses
+                ``protocol_mode="auto"`` (set for you when left unset); answers reach it only while its request state is
+                valid. Works for an agent's own run, not yet for teams or workflows. Not
+                supported with ``elicitation_handler``, ``enable_tasks`` or ``session``.
         """
         # Extract these before super().__init__() to bypass early validation
         # (tools aren't available until build_tools() is called)
@@ -419,6 +516,9 @@ class MCPTools(Toolkit):
         self.show_result_tools = show_result_tools or []
         self.refresh_connection = refresh_connection
         self.tool_name_prefix = tool_name_prefix
+        explicit_mode = protocol_mode
+        if protocol_mode is None:
+            protocol_mode = "auto" if (enable_tasks or pause_on_elicitation) else "legacy"
         self.protocol_mode = protocol_mode
 
         if elicitation_handler is not None and session is not None:
@@ -437,10 +537,31 @@ class MCPTools(Toolkit):
         if enable_tasks:
             if session is not None:
                 raise ValueError("enable_tasks is not supported with a caller-supplied session.")
-            if protocol_mode != "auto":
-                raise ValueError('enable_tasks requires protocol_mode="auto": MCP tasks exist only on 2026-07-28.')
+            if explicit_mode == "legacy":
+                raise ValueError(
+                    'enable_tasks needs protocol_mode="auto" (MCP tasks exist only on 2026-07-28): '
+                    'drop protocol_mode="legacy", or leave protocol_mode unset.'
+                )
             if task_timeout_seconds <= 0:
                 raise ValueError(f"task_timeout_seconds must be greater than 0, got {task_timeout_seconds}.")
+
+        self.pause_on_elicitation = pause_on_elicitation
+        if pause_on_elicitation:
+            if elicitation_handler is not None:
+                raise ValueError(
+                    "Use either pause_on_elicitation or elicitation_handler: one pauses the run, the other answers in code."
+                )
+            if enable_tasks:
+                raise ValueError("pause_on_elicitation is not supported with enable_tasks yet.")
+            if session is not None:
+                raise ValueError("pause_on_elicitation is not supported with a caller-supplied session.")
+            if explicit_mode == "legacy":
+                raise ValueError(
+                    'pause_on_elicitation needs protocol_mode="auto" (a tool can pause only when the server asks '
+                    'through InputRequiredResult): drop protocol_mode="legacy", or leave protocol_mode unset.'
+                )
+            # A client with an elicitation callback tells servers it can answer their questions
+            self._elicitation_callback = _cancel_pushed_question
 
         if session is None and server_params is None:
             if transport == "sse" and url is None:
@@ -910,6 +1031,10 @@ class MCPTools(Toolkit):
             await self._safe_cleanup()
         return self._initialized
 
+    def _call_timeout(self) -> float:
+        """The read timeout of one tool call made through the SDK session."""
+        return _request_timeout(self.timeout_seconds, self._connection_params().get("timeout"))
+
     def _connection_params(self, extra_headers: Optional[dict] = None) -> dict:
         """Resolve server_params into a plain dict, filling in the url and merging headers.
 
@@ -957,7 +1082,13 @@ class MCPTools(Toolkit):
             self._elicitation_callback,
             self._extensions,
         )
-        self.session = await self._session_context.__aenter__()  # type: ignore[attr-defined]
+        # The connection's receive loop keeps the context it starts in. Started outside any run, a
+        # question pushed over this shared connection can never be read as another run's.
+        run_context_token = current_run_context.set(None)
+        try:
+            self.session = await self._session_context.__aenter__()  # type: ignore[attr-defined]
+        finally:
+            current_run_context.reset(run_context_token)
         self._active_contexts.append(self._session_context)
 
         # Initialize with the new session
