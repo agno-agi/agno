@@ -21,7 +21,12 @@ from agno.os.interfaces.slack.helpers import (
     slack_error_code,
     update_message,
 )
-from agno.os.interfaces.slack.security import authorize_run, authorize_sender, authorize_unmapped
+from agno.os.interfaces.slack.security import (
+    arecord_slack_decision,
+    authorize_run,
+    authorize_sender,
+    authorize_unmapped,
+)
 from agno.team import Team
 from agno.utils.log import log_debug, log_warning
 
@@ -93,6 +98,7 @@ async def _authorize_event(event_context: EventContext, client: Any, ctx: SlackC
         await post_ephemeral(
             client, event_context.channel, event_context.owner, _NOT_LINKED_MESSAGE, event_context.thread_ts
         )
+        await arecord_slack_decision(ctx, event_context.owner, allowed=False, reason="user_not_linked")
         return False
     if not await authorize_run(ctx, event_context, principal, client, event_context.owner, event_context.thread_ts):
         return False
