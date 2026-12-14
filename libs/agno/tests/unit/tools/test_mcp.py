@@ -2510,30 +2510,32 @@ async def test_await_with_single_cancel_preserves_shielded_cleanup_under_anyio_c
 
     from agno.utils.mcp import _await_with_single_cancel
 
+    started = asyncio.Event()
     cleanup_completed = False
     cancel_count = 0
 
     async def shielded_call():
         nonlocal cleanup_completed, cancel_count
         try:
-            await asyncio.sleep(10)
+            started.set()
+            await asyncio.Event().wait()
         except asyncio.CancelledError:
             cancel_count += 1
             with anyio.CancelScope(shield=True):
-                await asyncio.sleep(0.05)
+                await anyio.lowlevel.checkpoint()
                 cleanup_completed = True
             raise
 
-    with pytest.raises(asyncio.CancelledError):
-        with anyio.CancelScope() as scope:
+    with anyio.CancelScope() as scope:
 
-            async def _cancel_soon():
-                await asyncio.sleep(0.02)
-                scope.cancel()
+        async def _cancel_soon():
+            await started.wait()
+            scope.cancel()
 
-            asyncio.create_task(_cancel_soon())
-            await asyncio.gather(_await_with_single_cancel(shielded_call()))
+        asyncio.create_task(_cancel_soon())
+        await asyncio.gather(_await_with_single_cancel(shielded_call()))
 
+    assert scope.cancelled_caught is True
     assert cancel_count == 1
     assert cleanup_completed is True
 
@@ -2546,16 +2548,21 @@ async def test_get_entrypoint_for_tool_preserves_cancel_notification_under_anyio
 
     from agno.utils.mcp import get_entrypoint_for_tool
 
+    started = asyncio.Event()
     notification_sent = False
 
     class _Session:
+        async def ping(self):
+            return None
+
         async def call_tool(self, name, arguments=None):
             nonlocal notification_sent
             try:
-                await asyncio.sleep(10)
+                started.set()
+                await asyncio.Event().wait()
             except asyncio.CancelledError:
                 with anyio.CancelScope(shield=True):
-                    await asyncio.sleep(0.05)
+                    await anyio.lowlevel.checkpoint()
                     notification_sent = True
                 raise
 
@@ -2568,14 +2575,14 @@ async def test_get_entrypoint_for_tool_preserves_cancel_notification_under_anyio
     tool = MCPTool(name="slow_task", description="slow", inputSchema={"type": "object", "properties": {}})
     entrypoint = get_entrypoint_for_tool(tool, _Session())
 
-    with pytest.raises(asyncio.CancelledError):
-        with anyio.CancelScope() as scope:
+    with anyio.CancelScope() as scope:
 
-            async def _cancel_soon():
-                await asyncio.sleep(0.02)
-                scope.cancel()
+        async def _cancel_soon():
+            await started.wait()
+            scope.cancel()
 
-            asyncio.create_task(_cancel_soon())
-            await asyncio.gather(entrypoint())
+        asyncio.create_task(_cancel_soon())
+        await asyncio.gather(entrypoint())
 
+    assert scope.cancelled_caught is True
     assert notification_sent is True
