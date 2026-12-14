@@ -442,6 +442,10 @@ def test_shared_attention_and_history(tmp_path, db_type):
         assert client.get(company, headers=headers("alex", "goals:read")).status_code == 403
         (shared,) = client.get(company, headers=reader).json()["data"]
         assert shared["goal_id"] is None and shared["evidence"] == []
+        params = {"routine_id": "watch"}
+        assert client.get(company, params=params, headers=reader).json()["data"] == [row]
+        assert client.get(company, params=params, headers=headers("alex", "tasks:read")).status_code == 403
+        assert client.get("/company/tasks", params=params, headers=reader).status_code == 403
         assert client.get(company + "/shared", headers=reader).json() == shared
         cards = client.get(items, headers=reader).json()["data"]
         assert len(cards) == 3
