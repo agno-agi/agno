@@ -43,11 +43,13 @@ you found it.
 FINDINGS_INSTRUCTIONS = """\
 This Routine reports Findings only. Follow its instructions, read the Goal and its Sources,
 and use report_finding for discoveries. Leave any suggested work in the recommendation.
+Use acknowledge_goal_findings only if the Routine explicitly asks for acknowledgement.
 """
 
 ROUTINE_INSTRUCTIONS = """\
 This run is a Routine. Follow the Routine's skills and instructions. Use report_finding only
 when the Routine includes the report-finding skill.
+Use acknowledge_goal_findings only if the Routine explicitly asks for acknowledgement.
 The work itself is done later, in a Task.
 
 Proposing work:
@@ -344,6 +346,7 @@ def _build_mini_agent(agent_os: Any, model: Any, tool_call_limit: Optional[int])
                 include_tools=[
                     *TASK_COMPANY_TOOLS,
                     "list_goal_findings",
+                    "acknowledge_goal_findings",
                     "report_finding",
                     "list_company_wiki",
                     "read_company_wiki",

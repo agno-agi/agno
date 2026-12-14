@@ -77,7 +77,6 @@ PLATFORM: List[str] = [
     "wiki:write",
     "findings:read",
     "findings:write",
-    "findings:acknowledge",
     "sources:read",
     "sources:write",
     "sources:delete",

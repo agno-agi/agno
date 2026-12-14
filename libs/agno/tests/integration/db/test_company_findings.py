@@ -23,15 +23,15 @@ async def test_concurrent_reports_and_acknowledgements(tmp_path, adapter):
     else:
         db = adapter(db_file=str(tmp_path / "pilot.db"))
 
-    async def report(key, tick="tick", goal="pilots", source="sales"):
+    async def report(key, tick="tick", goal="pilots", source="sales", run_id=None):
         return await _call(
             db,
             "create_finding",
             dict(
                 id=str(uuid4()),
                 goal_id=goal,
-                routine_id="watch",
-                run_id=str(uuid4()),
+                routine_id="watch" if tick else None,
+                run_id=run_id or str(uuid4()),
                 schedule_run_id=tick,
                 key=key,
                 title=key,
@@ -82,11 +82,32 @@ async def test_concurrent_reports_and_acknowledgements(tmp_path, adapter):
         assert (await _call(db, "get_findings"))[1] == 1
         assert await _call(db, "get_finding", finding_id) is None
         assert await _call(db, "acknowledge_finding", finding_id, "alex") is None
+        assert await _call(db, "acknowledge_goal_findings", "pilots", "alex") == 0
         with pytest.raises(ValueError, match="archived"):
             await report("another")
         await _call(db, "restore_goal", "pilots")
         assert await _call(db, "get_finding", changed["id"]) == delivered
         assert await _call(db, "get_finding", finding_id) == first
+
+        # A whole-Goal acknowledgement includes delivered Findings and preserves the first actor.
+        assert await _call(db, "acknowledge_goal_findings", "other", "alex", finding_id=changed["id"]) == 0
+        assert await _call(db, "acknowledge_goal_findings", "pilots", "alex") == 3
+        assert await _call(db, "acknowledge_goal_findings", "pilots", "sam") == 0
+        assert await _call(db, "get_finding", finding_id) == first
+        assert (await _call(db, "get_finding", changed["id"]))["delivery"] == receipt
+        assert (await _call(db, "get_findings", goal_id="other", acknowledged=False))[1] == 1
+
+        # Direct reports across Goals share a run limit, independent of any Routine's tick.
+        async def direct(i):
+            goal, source = ("other", "eng") if i % 2 else ("pilots", "sales")
+            return await report(f"direct-{i}", None, goal, source, run_id="tick")
+
+        direct_results = await asyncio.gather(*(direct(i) for i in range(6)))
+        assert sum(created for _, created in direct_results) == 3
+        assert direct_results.count((None, False)) == 3
+        assert (await report("sandbox", None, run_id="tick")) == (first, False)
+        another, created = await report("another", None, run_id="next")
+        assert created and another["routine_id"] is None and another["schedule_run_id"] is None
     finally:
         await _call(db, "close")
         if postgres:

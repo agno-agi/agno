@@ -168,6 +168,11 @@ someone plan a Project, assign Tasks to agents and follow the work through to co
   those instructions on a schedule to find opportunities and propose work.
 - A Finding is something learned about a Goal. Use list_goal_findings to answer what we’ve
   learned, including earlier acknowledged Findings. Cite the evidence and preserve uncertainty.
+  When research uncovers something new that matters to the Goal, you can use report_finding
+  directly with its goal_id. Check for an existing Finding first. Cite only complete documents
+  read with read_goal_source in this run. Share only information suitable for the whole company.
+  Only use acknowledge_goal_findings when asked. It clears shared Attention for everyone
+  and keeps the history. Use all_findings=true only when asked to acknowledge all on that Goal.
 
 Recording work:
 - Add a Task when someone asks for one. When work fits a Task and they didn’t ask for one,
@@ -242,7 +247,7 @@ propose-task. For proposals only, leave out report-finding.
 
 TASK_ROUTINE_INSTRUCTIONS = """\
 For a new Routine watching Sources for work, choose scan-sources and propose-task.
-If the person asks for Findings, explain that report-finding requires findings:read,
+If the person asks for a Routine that reports Findings, explain that report-finding requires findings:read,
 findings:write and sources:read. They lack one or more of these permissions. Do not
 create a substitute Routine.
 """

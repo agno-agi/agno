@@ -7796,6 +7796,18 @@ class AsyncPostgresDb(AsyncBaseDb):
         async with self.async_session_factory() as sess, sess.begin():
             return await sess.run_sync(acknowledge_finding, goals, table, finding_id, user_id)
 
+    async def acknowledge_goal_findings(
+        self, goal_id: str, user_id: Optional[str], *, finding_id: Optional[str] = None
+    ) -> int:
+        from agno.db.sql.findings import acknowledge_goal_findings
+
+        table = await self._get_table("findings")
+        goals = await self._get_table("goals")
+        if table is None or goals is None:
+            return 0
+        async with self.async_session_factory() as sess, sess.begin():
+            return await sess.run_sync(acknowledge_goal_findings, goals, table, goal_id, user_id, finding_id)
+
     async def record_finding_delivery(self, finding_id: str, delivery: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         from agno.db.sql.findings import record_finding_delivery
 

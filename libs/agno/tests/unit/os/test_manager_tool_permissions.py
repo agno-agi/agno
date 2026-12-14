@@ -60,6 +60,18 @@ MOVED_TOOLS = {
     # Removing asks for tasks:write alone; attaching also asks for the permission that reads the reference.
     "update_company_task_context": ({"task_id": "{task}", "remove": []}, "tasks:write"),
     "list_goal_findings": ({"goal_id": "{goal}"}, "findings:read"),
+    "acknowledge_goal_findings": ({"goal_id": "{goal}", "all_findings": True}, "findings:write"),
+    "report_finding": (
+        {
+            "goal_id": "{goal}",
+            "key": "pilot",
+            "title": "Pilot access",
+            "finding": "Testing can start.",
+            "why_it_matters": "We can start earlier.",
+            "evidence_links": ["notes.md"],
+        },
+        "findings:write",
+    ),
     "list_goal_sources": ({"goal_id": "{goal}"}, "sources:read"),
     "add_goal_source": ({"goal_id": "{goal}", "reference": "https://example.com/docs"}, "sources:write"),
     "read_goal_source": ({"source_id": "{source}"}, "sources:read"),
@@ -220,6 +232,49 @@ def company_records(os):
         sum(company.list_sources(goal_id=goal["id"])[1] for goal in goals),
         os.db.get_company()["description"],
     )
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("super_agent", [False, True])
+def test_agent_reports_a_finding_directly_from_a_goal_source(platform, use_async, super_agent):
+    from tests.unit.os.routers.test_company_manager_routines import ScriptedModel
+
+    os, ids = platform
+
+    def finding(results):
+        doc = json.loads(results[-1].content)
+        return dict(MOVED_TOOLS["report_finding"][0], goal_id=ids["goal"], evidence_links=[doc["link"]])
+
+    model = ScriptedModel(
+        [
+            ("read_goal_source", {"source_id": ids["source"], "path": "notes.md"}),
+            ("report_finding", finding),
+        ]
+    )
+    if super_agent:
+        reporter = os.manager
+        reporter.model = model
+    else:
+        reporter = Agent(id="researcher", model=model, tools=[CompanyTools(os.db)])
+    with authorization_scope(lambda: authority(["findings:write", "sources:read"])):
+        run = asyncio.run(reporter.arun("Check pilot access")) if use_async else reporter.run("Check pilot access")
+    rows, total = os.db.get_findings(goal_id=ids["goal"])
+    assert total == 1, run.tools
+    row = rows[0]
+    assert row["routine_id"] is None and row["schedule_run_id"] is None
+    assert row["run_id"] == run.run_id
+    assert row["agent_id"] == (None if super_agent else "researcher")
+    assert row["team_id"] == (reporter.id if super_agent else None)
+    assert row["evidence"][0]["source_id"] == ids["source"]
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_finding_writer_still_needs_source_access_to_report(platform, use_async):
+    os, ids = platform
+    args, _ = MOVED_TOOLS["report_finding"]
+    result = run_tool(os, ids, "report_finding", args, [*RUN_ONLY, "findings:write"], use_async)
+    assert "Permission required: sources:read" in str(result.content)
+    assert os.db.get_findings()[1] == 0
 
 
 def test_matrix_covers_every_tool_super_agent_holds(platform):

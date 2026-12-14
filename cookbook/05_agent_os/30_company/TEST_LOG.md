@@ -1,3 +1,15 @@
+# Agent Findings — December 14, 2026
+
+### 24_agent_findings.py
+
+**Status:** PASS
+
+**Description:** Ran `check_pilot` in `cookbook/05_agent_os/30_company/24_agent_findings.py` with a scripted model and temporary SQLite. No OpenAI request was made.
+
+**Result:** The agent read the Markdown Source and reported a Finding with its own agent and run IDs. Both Routine fields were empty. A second run acknowledged all Findings on the Goal as Sam, keeping the original Finding in history.
+
+---
+
 # Findings — December 12, 2026
 
 ### 23_findings.py

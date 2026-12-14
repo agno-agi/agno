@@ -16,11 +16,17 @@ def insert_finding(session, goals, table, sources, data):
     )
     if existing:
         return dict(existing), False
-    count = session.scalar(
-        select(func.count())
-        .select_from(table)
-        .where(table.c.goal_id == goal_id, table.c.schedule_run_id == data["schedule_run_id"])
-    )
+    schedule_run_id = data.get("schedule_run_id")
+    if schedule_run_id is not None:
+        # Members and steps of a Routine share the same allowance.
+        scope = (table.c.goal_id == goal_id) & (table.c.schedule_run_id == schedule_run_id)
+    else:
+        # A single agent run can report on several Goals. SQLite already holds a write lock.
+        run_id = data["run_id"]
+        if session.get_bind().dialect.name == "postgresql":
+            session.execute(select(func.pg_advisory_xact_lock(func.hashtext("finding:" + run_id))))
+        scope = table.c.schedule_run_id.is_(None) & (table.c.run_id == run_id)
+    count = session.scalar(select(func.count()).select_from(table).where(scope))
     if count >= 3:
         return None, False
 
@@ -64,12 +70,23 @@ def read_finding(session, goals, table, finding_id):
     return dict(row) if row else None
 
 
-def acknowledge_finding(session, goals, table, finding_id, user_id):
+def _acknowledge(session, goals, table, where, user_id):
     # Record only the first acknowledgement, even when two people click together.
-    stmt = table.update().where(table.c.id == finding_id, table.c.acknowledged_at.is_(None))
-    session.execute(
+    stmt = table.update().where(where, table.c.acknowledged_at.is_(None))
+    return session.execute(
         active_parents(stmt, table, goals).values(acknowledged_at=int(time.time()), acknowledged_by=user_id)
-    )
+    ).rowcount
+
+
+def acknowledge_goal_findings(session, goals, table, goal_id, user_id, finding_id):
+    where = table.c.goal_id == goal_id
+    if finding_id is not None:
+        where &= table.c.id == finding_id
+    return _acknowledge(session, goals, table, where, user_id)
+
+
+def acknowledge_finding(session, goals, table, finding_id, user_id):
+    _acknowledge(session, goals, table, table.c.id == finding_id, user_id)
     return read_finding(session, goals, table, finding_id)
 
 

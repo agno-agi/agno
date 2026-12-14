@@ -8,6 +8,7 @@ from pydantic import BaseModel, ValidationError, field_validator
 
 from agno.company.attention import DecisionKind, _web_link, decision_kind
 from agno.company.execution import _call, _executor, _ExecutorAuthorization
+from agno.company.findings import _can_acknowledge
 from agno.db.schemas.service_accounts import SERVICE_ACCOUNT_PRINCIPAL_PREFIX
 from agno.db.schemas.tasks import task_run_id, task_waiting_since
 from agno.os.auth import INTERNAL_SCHEDULER_USER_ID, get_authentication_dependency
@@ -26,7 +27,7 @@ class AttentionAction(BaseModel):
     attempt: Optional[int] = None
 
 
-CreatorType = Literal["user", "routine", "schedule", "service_account", "unknown"]
+CreatorType = Literal["user", "routine", "agent", "team", "schedule", "service_account", "unknown"]
 
 
 class AttentionCreator(BaseModel):
@@ -37,6 +38,11 @@ class AttentionCreator(BaseModel):
 def _created_by(row: Dict[str, Any]) -> AttentionCreator:
     if row.get("origin") == "routine" or row.get("routine_id"):
         return AttentionCreator(type="routine", id=row.get("routine_id"))
+    if "finding" in row:
+        if row.get("agent_id"):
+            return AttentionCreator(type="agent", id=row["agent_id"])
+        if row.get("team_id"):
+            return AttentionCreator(type="team", id=row["team_id"])
     history = row.get("transitions") or []
     if history and (creator := history[0].get("created_by")):
         return AttentionCreator(**creator)
@@ -51,7 +57,7 @@ def _created_by(row: Dict[str, Any]) -> AttentionCreator:
 
 
 class AttentionSource(BaseModel):
-    """A Source a Routine cited in a Task or Finding."""
+    """A Source cited in a Task or Finding."""
 
     source_id: str
     type: Optional[str] = None
@@ -221,9 +227,7 @@ def get_attention_router(agent_os: Any) -> APIRouter:
         data = []
         authority = request_authorization(request)
         can_write = not isinstance(authority, _ExecutorAuthorization) and await _allowed(authority, "tasks", "write")
-        can_acknowledge = not isinstance(authority, _ExecutorAuthorization) and await _allowed(
-            authority, "findings", "acknowledge"
-        )
+        can_acknowledge = _can_acknowledge(authority) and await _allowed(authority, "findings", "write")
         can_read_sources = await _allowed(authority, "sources", "read")
         # Tasks and Findings can cite the same Source many times on one page.
         known: Dict[str, Dict[str, Any]] = {}

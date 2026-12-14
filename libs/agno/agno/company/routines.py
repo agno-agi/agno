@@ -190,6 +190,7 @@ def _operation_failure(output: Any, *, intake: bool = False, reporting: bool = F
                 "intake_goal_source",
                 "report_finding",
                 "list_goal_findings",
+                "acknowledge_goal_findings",
                 "propose_company_task",
                 "update_goal_status",
                 "write_company_file",

@@ -503,6 +503,7 @@ class CompanyTools(Toolkit):
             "intake_goal_source",
             "report_finding",
             "list_goal_findings",
+            "acknowledge_goal_findings",
             "create_company_goal",
             "create_goal_routine",
             "update_goal_objective",
@@ -1965,6 +1966,30 @@ class CompanyTools(Toolkit):
         return _findings_page(result, limit, page)
 
     @requires_permission()
+    def acknowledge_goal_findings(
+        self,
+        goal_id: str,
+        finding_id: _OptionalString = None,
+        all_findings: _OptionalBool = False,
+        _agno_run_context: Optional[Any] = None,
+    ) -> str:
+        """Clear Findings from shared Attention for everyone. History is preserved.
+        Only use when the user or Routine explicitly asks for acknowledgement.
+
+        Args:
+            finding_id: ID of one Finding on this Goal. Null when acknowledging all.
+            all_findings: True only when asked to acknowledge every Finding on this Goal. Otherwise false.
+        """
+        from agno.company.findings import _check_acknowledgement
+
+        _permission("findings", "write", _agno_run_context)
+        _permission("findings", "read", _agno_run_context)
+        finding_id = _empty_to_none(finding_id)
+        _check_acknowledgement(_authority(_agno_run_context), goal_id, finding_id, all_findings)
+        count = self.db.acknowledge_goal_findings(goal_id, _identity(_agno_run_context), finding_id=finding_id)
+        return _public_json({"acknowledged": count})
+
+    @requires_permission()
     def report_finding(
         self,
         key: str,
@@ -1975,11 +2000,16 @@ class CompanyTools(Toolkit):
         uncertainty: _OptionalString = None,
         recommendation: _OptionalString = None,
         _agno_run_context: Optional[Any] = None,
+        goal_id: _OptionalString = None,
+        _agno_agent: Optional[Any] = None,
+        _agno_team: Optional[Any] = None,
     ) -> str:
-        """Report a discovery only in a report-finding Routine. Reuse a stable key on this Goal.
-        Cite complete documents read with read_goal_source this run. Sources may differ.
+        """Report a company-wide discovery on a Goal. Reuse a stable key for the same discovery.
+        Cite complete documents from this Goal read with read_goal_source in this run.
+        Report at most three new Findings per run.
 
         Args:
+            goal_id: Required outside a Routine. A report-finding Routine uses its configured Goal.
             uncertainty: What the evidence leaves open. Null if nothing is uncertain.
             recommendation: A suggested next step without creating a Task. Null if none.
         """
@@ -1991,6 +2021,9 @@ class CompanyTools(Toolkit):
             _agno_run_context,
             _authority(_agno_run_context),
             evidence_links,
+            goal_id=_empty_to_none(goal_id),
+            agent=_agno_agent,
+            team=_agno_team,
             key=key,
             title=title,
             finding=finding,
@@ -2302,6 +2335,33 @@ class CompanyTools(Toolkit):
         return _findings_page(result, limit, page)
 
     @requires_permission()
+    async def aacknowledge_goal_findings(
+        self,
+        goal_id: str,
+        finding_id: _OptionalString = None,
+        all_findings: _OptionalBool = False,
+        _agno_run_context: Optional[Any] = None,
+    ) -> str:
+        """Clear Findings from shared Attention for everyone. History is preserved.
+        Only use when the user or Routine explicitly asks for acknowledgement.
+
+        Args:
+            finding_id: ID of one Finding on this Goal. Null when acknowledging all.
+            all_findings: True only when asked to acknowledge every Finding on this Goal. Otherwise false.
+        """
+        from agno.company.execution import _call
+        from agno.company.findings import _check_acknowledgement
+
+        await _apermission("findings", "write", _agno_run_context)
+        await _apermission("findings", "read", _agno_run_context)
+        finding_id = _empty_to_none(finding_id)
+        _check_acknowledgement(_authority(_agno_run_context), goal_id, finding_id, all_findings)
+        count = await _call(
+            self.db, "acknowledge_goal_findings", goal_id, _identity(_agno_run_context), finding_id=finding_id
+        )
+        return _public_json({"acknowledged": count})
+
+    @requires_permission()
     async def areport_finding(
         self,
         key: str,
@@ -2312,11 +2372,16 @@ class CompanyTools(Toolkit):
         uncertainty: _OptionalString = None,
         recommendation: _OptionalString = None,
         _agno_run_context: Optional[Any] = None,
+        goal_id: _OptionalString = None,
+        _agno_agent: Optional[Any] = None,
+        _agno_team: Optional[Any] = None,
     ) -> str:
-        """Report a discovery only in a report-finding Routine. Reuse a stable key on this Goal.
-        Cite complete documents read with read_goal_source this run. Sources may differ.
+        """Report a company-wide discovery on a Goal. Reuse a stable key for the same discovery.
+        Cite complete documents from this Goal read with read_goal_source in this run.
+        Report at most three new Findings per run.
 
         Args:
+            goal_id: Required outside a Routine. A report-finding Routine uses its configured Goal.
             uncertainty: What the evidence leaves open. Null if nothing is uncertain.
             recommendation: A suggested next step without creating a Task. Null if none.
         """
@@ -2329,6 +2394,9 @@ class CompanyTools(Toolkit):
             _agno_run_context,
             _authority(_agno_run_context),
             evidence_links,
+            goal_id=_empty_to_none(goal_id),
+            agent=_agno_agent,
+            team=_agno_team,
             key=key,
             title=title,
             finding=finding,

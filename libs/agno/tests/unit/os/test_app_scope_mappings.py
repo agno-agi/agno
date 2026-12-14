@@ -88,7 +88,7 @@ def test_assembly_builds_one_map_for_all_consumers(tmp_path, monkeypatch, compan
         catalog = {item["raw"] for item in response.json()}
         assert "custom:read" in catalog
         assert {scope for scope in catalog if scope.startswith("findings:")} == (
-            {"findings:read", "findings:write", "findings:acknowledge"} if company else set()
+            {"findings:read", "findings:write"} if company else set()
         )
         assert {scope for scope in catalog if scope.startswith("goals:")} == (
             {"goals:read", "goals:write", "goals:delete"} if company else set()

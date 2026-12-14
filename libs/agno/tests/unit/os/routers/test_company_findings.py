@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from agno.company import Goal, Routine, Source
 from agno.company.bootstrap import _start_company
-from agno.company.execution import _call
+from agno.company.execution import _call, _ExecutorAuthorization
 from agno.company.findings import _INCOMPLETE_EVIDENCE
 from agno.company.routines import _operation_failure, _routine_failure, _RoutineAuthorization
 from agno.db.sqlite import AsyncSqliteDb, SqliteDb
@@ -110,14 +110,19 @@ async def test_pilot(tmp_path, monkeypatch, skills, template):
     if "scan-sources" not in skills:
         assert run["output"]["content"] == "Review complete"
         assert {"outcome", "sources", "tasks"}.isdisjoint(run["output"])
-    system.db.acknowledge_finding(row["id"], "sam")
+    acknowledge = ("acknowledge_goal_findings", {"goal_id": "pilots", "all_findings": True})
+    system.os._mini_agent.model = ScriptedModel([acknowledge, *steps])
     again = await fire(system, schedule)
     assert again["status"] == "success" and again["output"]["findings"][0]["created"] is False
+    assert system.db.get_finding(row["id"])["acknowledged_by"] == "sa:routine-worker"
     assert system.db.get_findings(acknowledged=False) == ([], 0)
     assert system.db.get_findings()[1] == 1
 
     # A skill cannot substitute for a revoked grant, even for a duplicate.
     system.authz.set_role_scopes("routines", [scope for scope in ROUTINES if scope != "findings:write"])
+    denied = await fire(system, schedule)
+    assert denied["status"] == "failed" and "acknowledge_goal_findings failed" in denied["error"]
+    system.os._mini_agent.model = ScriptedModel(steps)
     denied = await fire(system, schedule)
     assert denied["status"] == "failed" and "findings:write" in denied["error"]
 
@@ -254,6 +259,7 @@ async def test_routine_tools_follow_skills_and_active_template(tmp_path, skills,
     assert system.db.get_tasks()[1] == (1 if expected_tool == "intake_goal_source" else 0)
     ctx = RunContext(run_id="run", session_id="session", authorization=restore_authorization(system.app, snapshots[0]))
     (toolkit,) = mini.tools(ctx)
+    assert "acknowledge_goal_findings" in toolkit.functions
     for name in ("list_goal_findings", "report_finding"):
         assert (name in toolkit.functions) == ("report-finding" in skills)
     if expected_tool:
@@ -321,7 +327,7 @@ def test_shared_attention_and_history(tmp_path, db_type):
         items = "/company/attention/items"
         counts = "/company/attention/counts"
         reader = headers("alex", "findings:read")
-        sam = headers(" sam ", "findings:read", "findings:acknowledge")
+        sam = headers(" sam ", "findings:read", "findings:write")
         for route in (history, detail):
             assert client.get(route, headers=headers("alex", "goals:read", "tasks:read")).status_code == 403
         assert client.get(items, headers=headers("alex", "tasks:read")).json()["data"] == []
@@ -344,19 +350,42 @@ def test_shared_attention_and_history(tmp_path, db_type):
         assert [a["name"] for a in card["actions"]] == ["open", "acknowledge"]
         assert len(client.get(items, headers=reader).json()["data"][0]["actions"]) == 1
         assert client.post(ack, headers=reader).status_code == 403
-        assert client.post(ack, headers=headers("alex", "findings:acknowledge")).status_code == 403
+        assert client.post(ack, headers=headers("alex", "findings:write")).status_code == 403
         row = client.post(ack, headers=sam, json={"user_id": "other"}).json()
         assert row["acknowledged_by"] == " sam " and row["acknowledged_at"]
         assert row["evidence"] == [
             dict(source_id="sales", link=SALES, content_hash="abc"),
             dict(source_id="notes", link=None, content_hash="def"),
         ]
-        assert client.post(ack, headers=headers("alex", "findings:read", "findings:acknowledge")).json() == row
+        assert client.post(ack, headers=headers("alex", "findings:read", "findings:write")).json() == row
         assert client.get(counts, headers=reader).json()["total_count"] == 0
         assert client.get(detail, headers=reader).json() == row
         assert client.get(history, headers=reader).json()["data"] == [row]
         assert client.get(history + "?acknowledged=false", headers=reader).json()["data"] == []
         assert client.get(detail + "2", headers=reader).status_code == 404
+
+        original = db.get_finding("one")
+        for kind in ("agent", "team"):
+            db.create_finding(
+                {
+                    **original,
+                    "id": kind,
+                    "key": kind,
+                    "routine_id": None,
+                    "schedule_run_id": None,
+                    f"{kind}_id": "reporter",
+                }
+            )
+            (direct,) = client.get(items + "?creator_type=" + kind, headers=reader).json()["data"]
+            assert direct["created_by"] == dict(type=kind, id="reporter")
+            saved = client.get("/company/findings/" + kind, headers=reader).json()
+            assert saved["routine_id"] is None and saved["schedule_run_id"] is None
+        bulk = history + "/acknowledge"
+        assert client.post(bulk, headers=reader).status_code == 403
+        assert client.post(bulk, headers=sam).json() == {"acknowledged": 2}
+        assert client.post(bulk, headers=sam).json() == {"acknowledged": 0}
+        assert client.get(counts, headers=reader).json()["total_count"] == 0
+        assert client.get(history, headers=reader).json()["meta"]["total_count"] == 3
     db.close()
 
 
@@ -369,8 +398,9 @@ async def test_citations_and_bound_goal(tmp_path, asynchronous):
     auth.finding_run_id = "tick"
     ctx = RunContext(run_id="run", session_id="session", authorization=auth)
 
-    async def report():
+    async def report(**overrides):
         data = dict(PILOT, evidence_links=[SALES], _agno_run_context=ctx)
+        data.update(overrides)
         return await tools.areport_finding(**data) if asynchronous else tools.report_finding(**data)
 
     def piece(text, offset=0, version="a", run="run"):
@@ -393,12 +423,14 @@ async def test_citations_and_bound_goal(tmp_path, asynchronous):
 
     ctx.authorization = None
     ctx.metadata = {"skills": ["report-finding"]}
-    with pytest.raises(PermissionError):
+    with pytest.raises(ValueError, match="goal_id"):
         await report()
     ctx.authorization = _RoutineAuthorization(None, "watch", "pilots")
     with pytest.raises(PermissionError, match="report-finding"):
-        await report()
+        await report(goal_id="pilots")
     ctx.authorization = auth
+    with pytest.raises(PermissionError, match="configured Goal"):
+        await report(goal_id="other")
     with pytest.raises(PermissionError):
         tools.list_goal_findings("other", _agno_run_context=ctx)
     history = piece("abcd")
@@ -420,9 +452,39 @@ async def test_citations_and_bound_goal(tmp_path, asynchronous):
     await _call(db, "create_goal", dict(id="pilots", name="pilots", created_at=1))
     await _call(db, "create_source", dict(id="sales", goal_id="pilots", reference="#sales", type="slack", created_at=1))
     ctx.messages = [piece("ab"), piece("cd", 2)]
+    ctx.authorization = None
+    await _call(db, "create_goal", dict(id="other", name="Other", created_at=1))
+    with pytest.raises(ValueError, match="active Sources on this Goal"):
+        await report(goal_id="other")
+    ctx.messages = [piece("ab")]
+    with pytest.raises(ValueError, match="complete documents"):
+        await report(goal_id="pilots")
+    ctx.messages = [piece("ab"), piece("cd", 2)]
+    ctx.authorization = auth
     saved = json.loads(await report())
     assert saved["created"]
-    await _call(db, "acknowledge_finding", saved["id"], "sam")
+
+    async def acknowledge(goal_id="pilots", **selection):
+        args = dict(goal_id=goal_id, _agno_run_context=ctx, **selection)
+        result = (
+            await tools.aacknowledge_goal_findings(**args) if asynchronous else tools.acknowledge_goal_findings(**args)
+        )
+        return json.loads(result)["acknowledged"]
+
+    with pytest.raises(PermissionError, match="configured Goal"):
+        await acknowledge("other", all_findings=True)
+    with pytest.raises(ValueError, match="either"):
+        await acknowledge()
+    with pytest.raises(ValueError, match="either"):
+        await acknowledge(finding_id=saved["id"], all_findings=True)
+    ctx.authorization = _ExecutorAuthorization(None, task_id="task")
+    ctx.authorization.goal_id = "pilots"
+    with pytest.raises(PermissionError, match="Task runs"):
+        await acknowledge(all_findings=True)
+    ctx.authorization = None
+    ctx.user_id = "sam"
+    assert await acknowledge(finding_id=saved["id"]) == 1
+    assert await acknowledge(all_findings=True) == 0
     if asynchronous:
         history = await tools.alist_goal_findings("pilots", _agno_run_context=ctx)
     else:
