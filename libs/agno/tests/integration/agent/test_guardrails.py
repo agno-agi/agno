@@ -4,7 +4,7 @@ from agno.agent import Agent
 from agno.exceptions import CheckTrigger, InputCheckError
 from agno.guardrails import OpenAIModerationGuardrail, PIIDetectionGuardrail, PromptInjectionGuardrail
 from agno.media import Image
-from agno.models.openai import OpenAIChat
+from agno.models.openai import OpenAIResponses
 from agno.run.agent import RunInput
 from agno.run.base import RunStatus
 from agno.run.team import TeamRunInput
@@ -39,7 +39,7 @@ def basic_agent():
     """Fixture for basic agent with OpenAI model."""
     return Agent(
         name="Test Agent",
-        model=OpenAIChat(id="gpt-5.6-luna"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         instructions="You are a helpful assistant.",
     )
 
@@ -49,7 +49,7 @@ def guarded_agent_prompt_injection():
     """Fixture for agent with prompt injection protection."""
     return Agent(
         name="Prompt Injection Protected Agent",
-        model=OpenAIChat(id="gpt-5.6-luna"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         pre_hooks=[PromptInjectionGuardrail()],
         instructions="You are a helpful assistant protected against prompt injection.",
     )
@@ -60,7 +60,7 @@ def guarded_agent_pii():
     """Fixture for agent with PII detection protection."""
     return Agent(
         name="PII Protected Agent",
-        model=OpenAIChat(id="gpt-5.6-luna"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         pre_hooks=[PIIDetectionGuardrail()],
         instructions="You are a helpful assistant that protects user privacy.",
     )
@@ -71,7 +71,7 @@ def guarded_agent_pii_masking():
     """Fixture for agent with PII masking protection."""
     return Agent(
         name="PII Masking Agent",
-        model=OpenAIChat(id="gpt-5.6-luna"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         pre_hooks=[PIIDetectionGuardrail(mask_pii=True)],
         instructions="You are a helpful assistant that masks user PII for privacy.",
     )
@@ -82,7 +82,7 @@ def guarded_agent_openai_moderation():
     """Fixture for agent with OpenAI moderation protection."""
     return Agent(
         name="OpenAI Moderated Agent",
-        model=OpenAIChat(id="gpt-5.6-luna"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         pre_hooks=[OpenAIModerationGuardrail()],
         instructions="You are a helpful assistant with content moderation.",
     )
@@ -93,7 +93,7 @@ def multi_guarded_agent():
     """Fixture for agent with multiple guardrails."""
     return Agent(
         name="Multi-Guardrail Agent",
-        model=OpenAIChat(id="gpt-5.6-luna"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         pre_hooks=[
             PromptInjectionGuardrail(),
             PIIDetectionGuardrail(),

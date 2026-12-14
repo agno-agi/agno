@@ -3,7 +3,7 @@ import os
 import pytest
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIChat
+from agno.models.openai import OpenAIResponses
 
 pytestmark = pytest.mark.skipif(not os.getenv("OPENAI_API_KEY"), reason="OPENAI_API_KEY not set")
 
@@ -16,7 +16,7 @@ def agent(shared_db):
         return f"The weather in {city} is sunny."
 
     return Agent(
-        model=OpenAIChat(id="gpt-5.6-luna"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         tools=[get_weather],
         db=shared_db,
         instructions="Route a single question to the travel agent. Don't make multiple requests.",

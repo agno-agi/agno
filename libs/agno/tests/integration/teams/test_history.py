@@ -3,7 +3,7 @@ from uuid import uuid4
 import pytest
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIChat
+from agno.models.openai import OpenAIResponses
 from agno.team import Team
 
 
@@ -15,7 +15,7 @@ def team(shared_db):
         return f"The weather in {city} is sunny."
 
     return Team(
-        model=OpenAIChat(id="gpt-5.6-luna"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         members=[],
         tools=[get_weather],
         db=shared_db,
@@ -35,7 +35,7 @@ def team_with_members(shared_db):
     weather_agent = Agent(
         name="Weather Agent",
         role="Provides weather information",
-        model=OpenAIChat(id="gpt-5.6-luna"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         tools=[get_weather],
     )
 
@@ -45,12 +45,12 @@ def team_with_members(shared_db):
     time_agent = Agent(
         name="Time Agent",
         role="Provides time information",
-        model=OpenAIChat(id="gpt-5.6-luna"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         tools=[get_time],
     )
 
     return Team(
-        model=OpenAIChat(id="gpt-5.6-luna"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         members=[weather_agent, time_agent],
         db=shared_db,
         instructions="Delegate weather questions to Weather Agent and time questions to Time Agent.",
@@ -90,7 +90,7 @@ def test_num_history_runs(shared_db):
         return f"Result: {value}"
 
     team = Team(
-        model=OpenAIChat(id="gpt-5.6-luna"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         members=[],
         tools=[simple_tool],
         db=shared_db,
@@ -126,13 +126,13 @@ def test_add_team_history_to_members(shared_db):
     acknowledge_agent = Agent(
         name="Acknowledge Agent",
         role="Acknowledges all tasks",
-        model=OpenAIChat(id="gpt-5.6-luna"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         db=shared_db,
         instructions="Acknowledge the task that was delegated to you with a simple 'Ack.'",
     )
 
     team = Team(
-        model=OpenAIChat(id="gpt-5.6-luna"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         members=[acknowledge_agent],
         db=shared_db,
         instructions="Delegate all tasks to Acknowledge Agent.",
@@ -170,14 +170,14 @@ def test_add_team_history_to_members_nested_team(shared_db):
         name="Analyst",
         id="analyst",
         role="Internal worker; only acts when the Research Team assigns it a subtask",
-        model=OpenAIChat(id="gpt-5.6-luna"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         instructions="Acknowledge the task with a simple 'Ack.'",
     )
 
     research_team = Team(
         name="Research Team",
         id="research_team",
-        model=OpenAIChat(id="gpt-5.6-luna"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         members=[analyst],
         role="The only member that handles SUB tasks",
     )
@@ -186,12 +186,12 @@ def test_add_team_history_to_members_nested_team(shared_db):
         name="Solo Agent",
         id="solo_agent",
         role="The only member that handles SOLO tasks",
-        model=OpenAIChat(id="gpt-5.6-luna"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         instructions="Acknowledge the task with a simple 'Ack.'",
     )
 
     team = Team(
-        model=OpenAIChat(id="gpt-5.6-luna"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         members=[solo_agent, research_team],
         db=shared_db,
         instructions=[
@@ -241,7 +241,7 @@ def test_share_member_interactions(shared_db):
         name="Agent A",
         role="First agent",
         db=shared_db,
-        model=OpenAIChat(id="gpt-5.6-luna"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         instructions="You are Agent A. Answer questions about yourself.",
     )
 
@@ -249,12 +249,12 @@ def test_share_member_interactions(shared_db):
         name="Agent B",
         role="Second agent",
         db=shared_db,
-        model=OpenAIChat(id="gpt-5.6-luna"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         instructions="You are Agent B. You can see what other agents have said during this conversation.",
     )
 
     team = Team(
-        model=OpenAIChat(id="gpt-5.6-luna"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         members=[agent_a, agent_b],
         db=shared_db,
         instructions="First delegate to Agent A, then delegate to Agent B asking what Agent A said.",
@@ -275,7 +275,7 @@ def test_search_past_sessions(shared_db):
     """Test that the team can search through previous sessions when search_past_sessions=True."""
 
     team = Team(
-        model=OpenAIChat(id="gpt-5.6-luna"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         members=[],
         db=shared_db,
         instructions="You MUST always search through previous sessions using available tools when asked about past conversations. Never ask clarifying questions - just search and respond with what you find.",
@@ -308,14 +308,14 @@ def test_member_history_independent(shared_db):
     agent_a = Agent(
         name="Agent A",
         role="Specialist A",
-        model=OpenAIChat(id="gpt-5.6-luna"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         db=shared_db,
         add_history_to_context=True,  # Agent A has its own history
         store_history_messages=True,
     )
 
     team = Team(
-        model=OpenAIChat(id="gpt-5.6-luna"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         members=[agent_a],
         db=shared_db,
         instructions="Delegate to Agent A for color questions and information, especially if you don't know the answer. Don't answer yourself! You have to delegate.",
