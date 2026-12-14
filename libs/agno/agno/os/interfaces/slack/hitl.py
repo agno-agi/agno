@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from functools import partial
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -36,9 +37,10 @@ from agno.os.interfaces.slack.interactions import (
     parse_submit_payload,
     synthetic_submit_payload,
 )
-from agno.os.interfaces.slack.security import authorize_run, authorize_unmapped, can_act
+from agno.os.interfaces.slack.security import authorize_run, authorize_sender_again, authorize_unmapped, can_act
 from agno.os.interfaces.slack.types import ParsedDecision, RowActionContext, SubmitContext
 from agno.run.approval import aresolve_approval
+from agno.run.authorization import _confirmation_scope
 from agno.run.base import RunStatus
 from agno.run.requirement import RunRequirement
 from agno.utils.log import log_error, log_info
@@ -144,6 +146,10 @@ async def _decider_context(
     # The owner's authority is checked again on every decision: a disabled or revoked owner's run does not resume
     if ctx.users is not None and ctx.users.get(event_context.owner) is not None:
         if not await authorize_run(ctx, event_context, event_context.user_id, client, user, thread_ts):
+            return None
+    elif ctx.authorize_senders:
+        # The run's user is asked again as they are now: disabled, or moved to a role that no longer covers it
+        if not await authorize_sender_again(ctx, event_context, client, user, thread_ts):
             return None
     elif not await authorize_unmapped(ctx, event_context, client, user, thread_ts):
         return None
@@ -321,6 +327,40 @@ async def handle_row_reject(payload: Dict[str, Any], client: AsyncWebClient, ctx
     await update_message(client, row.channel, row.card_ts, "Rejection pending", blocks)
 
 
+async def _pr_decision(
+    ctx: SlackContext, event: EventContext, client: Any, user: str, requirements: List[RunRequirement]
+) -> Optional[Dict[str, Any]]:
+    """Resolve the person approving publication independently of the conversation owner."""
+    from agno.os.interfaces.slack.handlers import _authorize_event
+
+    if user == event.owner:
+        return None
+    approved = [
+        tool.tool_args
+        for req in requirements
+        if (tool := req.tool_execution)
+        and tool.tool_name == "accept_company_task"
+        and tool.confirmed
+        and tool.tool_args
+        and tool.tool_args.get("start_and_open_pr_in")
+    ]
+    if not approved:
+        return None
+    principal = user
+    if ctx.resolve_user_identity and not (ctx.users or {}).get(user):
+        principal, _ = await ctx.lookup_cache.user_identity(client, user)
+    decider = replace(event, owner=user, user_id=principal, event={"user": user}, display_name=None, authority=None)
+    if not await _authorize_event(decider, client, ctx):
+        # The sender check already explained the refusal in Slack.
+        raise PermissionError
+    return {
+        "run_id": event.run_id,
+        "user_id": decider.user_id,
+        "approved": approved,
+        "authority": decider.authority.snapshot() if decider.authority is not None else None,
+    }
+
+
 async def handle_submit(payload: Dict[str, Any], client: AsyncWebClient, ctx: SlackContext) -> None:
     sctx = extract_submit_context(payload)
     if sctx is None:
@@ -372,16 +412,21 @@ async def handle_submit(payload: Dict[str, Any], client: AsyncWebClient, ctx: Sl
         readonly_blocks = response_blocks(original_blocks, sctx.state_values, requirements)
 
         try:
-            resumed = await continue_run(
-                event_context,
-                client,
-                ctx,
-                requirements,
-                decisions=decisions,
-                before_continue=partial(_record_approvals, ctx, sctx, decisions, requirements),
-                on_accepted=partial(_freeze_form, client, sctx, original_blocks, readonly_blocks),
-                clicker=sctx.user_id,
-            )
+            decision = await _pr_decision(ctx, event_context, client, sctx.user_id, requirements)
+        except PermissionError:
+            return
+        try:
+            with _confirmation_scope(decision):
+                resumed = await continue_run(
+                    event_context,
+                    client,
+                    ctx,
+                    requirements,
+                    decisions=decisions,
+                    before_continue=partial(_record_approvals, ctx, sctx, decisions, requirements),
+                    on_accepted=partial(_freeze_form, client, sctx, original_blocks, readonly_blocks),
+                    clicker=sctx.user_id,
+                )
         except DecisionRefused as exc:
             # The card stays live: the decision never reached the run
             await post_ephemeral(

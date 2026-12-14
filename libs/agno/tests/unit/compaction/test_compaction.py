@@ -116,7 +116,7 @@ def test_tool_loop_context_is_measured_once_not_summed_per_call():
     that produces the figure is what is under test.
     """
     from agno.agent import Agent
-    from agno.agent._messages import _estimated_context_tokens
+    from agno.compaction._conversation import _estimated_context_tokens
 
     messages = [
         Message(role="system", content="sys " * 100),
@@ -154,7 +154,7 @@ def test_context_estimate_counts_more_than_history():
     Measuring history alone would leave the trigger blind to that.
     """
     from agno.agent import Agent
-    from agno.agent._messages import _estimated_context_tokens
+    from agno.compaction._conversation import _estimated_context_tokens
 
     history = [Message(role="user", content="hi"), Message(role="assistant", content="hello")]
     with_system = [Message(role="system", content="instructions " * 500)] + history
@@ -179,12 +179,13 @@ def test_context_size_is_estimated_locally_when_not_supplied():
 
 def test_a_threshold_without_replayed_history_is_warned_about(caplog):
     """Compaction folds replayed history; with none, compact_at_tokens never fires."""
-    from agno.agent import Agent, _init
+    from agno.agent import Agent
+    from agno.compaction._setup import set_compaction
 
     def warnings_for(**kwargs):
         caplog.clear()
         with caplog.at_level(logging.WARNING, logger="agno"):
-            _init.set_compaction(Agent(**kwargs))
+            set_compaction(Agent(**kwargs))
         return [r.message for r in caplog.records if "add_history_to_context" in r.message]
 
     assert warnings_for(add_history_to_context=False, compaction=Compaction())
@@ -195,12 +196,13 @@ def test_a_threshold_without_replayed_history_is_warned_about(caplog):
 
 def test_compaction_alongside_session_summaries_is_warned_about(caplog):
     """Both put a summary of the same history into the context."""
-    from agno.agent import Agent, _init
+    from agno.agent import Agent
+    from agno.compaction._setup import set_compaction
 
     def warnings_for(**kwargs):
         caplog.clear()
         with caplog.at_level(logging.WARNING, logger="agno"):
-            _init.set_compaction(Agent(add_history_to_context=True, compaction=Compaction(), **kwargs))
+            set_compaction(Agent(add_history_to_context=True, compaction=Compaction(), **kwargs))
         return [r.message for r in caplog.records if "session summaries" in r.message]
 
     assert warnings_for(add_session_summary_to_context=True)
@@ -210,13 +212,14 @@ def test_compaction_alongside_session_summaries_is_warned_about(caplog):
 def test_a_small_replay_window_is_not_a_misconfiguration(caplog):
     """num_history_runs bounds only what a run sends; compaction reads its own window. A window at
     or below the kept tail overrides nothing, so there is nothing to warn about."""
-    from agno.agent import Agent, _init
+    from agno.agent import Agent
+    from agno.compaction._setup import set_compaction
 
     for window, keep in ((2, 5), (5, 5), (20, 5)):
         caplog.clear()
         agent = Agent(num_history_runs=window, compaction=Compaction(uncompacted_runs=keep))
         with caplog.at_level(logging.WARNING, logger="agno"):
-            _init.set_compaction(agent)
+            set_compaction(agent)
         assert not [r for r in caplog.records if "num_history_runs" in r.message], (window, keep)
         assert agent.num_history_runs == window
 
@@ -224,14 +227,15 @@ def test_a_small_replay_window_is_not_a_misconfiguration(caplog):
 def test_an_agentos_copy_plans_over_the_same_window(caplog):
     """AgentOS deep-copies the agent per request, passing num_history_runs=3 back as if the user had
     set it. Nothing depends on telling the default from a choice, so the copy behaves the same."""
-    from agno.agent import Agent, _init
-    from agno.agent._messages import _compaction_history_runs
+    from agno.agent import Agent
+    from agno.compaction._conversation import _compaction_history_runs
+    from agno.compaction._setup import set_compaction
 
     original = Agent(compaction=Compaction())
     copy = original.deep_copy()
 
     with caplog.at_level(logging.WARNING, logger="agno"):
-        _init.set_compaction(copy)
+        set_compaction(copy)
 
     assert _compaction_history_runs(copy) == _compaction_history_runs(original) == 500
     assert not [r for r in caplog.records if "num_history_runs" in r.message]
@@ -245,7 +249,7 @@ def test_compaction_is_not_starved_by_the_default_history_window():
     outside the window cannot resolve, dropping the summary along with the turns it replaced.
     """
     from agno.agent import Agent
-    from agno.agent._messages import _compaction_history_runs
+    from agno.compaction._conversation import _compaction_history_runs
 
     agent = Agent(compaction=Compaction(uncompacted_runs=5))
 
@@ -257,7 +261,7 @@ def test_compaction_reads_past_any_replay_window():
     """The planner's read is never narrower than what a run sends - those messages are selected from
     it - and otherwise reads wide, whether the window is the default or the user's choice."""
     from agno.agent import Agent
-    from agno.agent._messages import _compaction_history_runs
+    from agno.compaction._conversation import _compaction_history_runs
 
     for window in (2, 3, 50):
         assert _compaction_history_runs(Agent(num_history_runs=window, compaction=Compaction())) == 500
@@ -538,7 +542,7 @@ def test_compaction_is_turned_off_on_a_db_that_cannot_store_records(db_kind, cap
 def test_history_window_untouched_without_compaction():
     """The widening is compaction's business only."""
     from agno.agent import Agent
-    from agno.agent._messages import _compaction_history_runs
+    from agno.compaction._conversation import _compaction_history_runs
 
     assert _compaction_history_runs(Agent()) == 3
 
@@ -1011,6 +1015,116 @@ def test_continuing_a_paused_run_from_the_db_replays_the_fold(use_async):
     assert [m.content for m in model.requests[-1]][: len(sent_by_the_run)] == sent_by_the_run
 
 
+def refusing_model(limit: int, tool_name: str):
+    """A model that refuses any request over ``limit`` tokens as too long, and calls ``tool_name``
+    once in a run whose question asks to delete something."""
+    import json
+
+    from agno.compaction._tokens import estimate_tokens
+    from agno.exceptions import ContextWindowExceededError
+    from agno.metrics import MessageMetrics
+    from agno.models.response import ModelResponse
+
+    model = _RecordingModel.build()
+
+    def invoke(*args, **kwargs):
+        messages = list(kwargs.get("messages") or [])
+        model.requests.append(messages)
+        if estimate_tokens(messages) > limit:
+            raise ContextWindowExceededError("prompt is too long")
+        fresh = [m for m in messages if not m.from_history]
+        question = next(m for m in reversed(fresh) if m.role == "user")
+        if "delete" in str(question.content) and not any(m.role == "tool" for m in fresh):
+            call = {"id": "call_1", "type": "function", "function": {"name": tool_name, "arguments": json.dumps({})}}
+            return ModelResponse(role="assistant", tool_calls=[call], response_usage=MessageMetrics())
+        return ModelResponse(role="assistant", content="answer", response_usage=MessageMetrics())
+
+    model.invoke = invoke
+    return model
+
+
+def pause_after_a_refused_request(owner):
+    """Four short turns, then one whose request is refused as too long, folded down to the summary
+    and its own question, and paused for a confirmation. Returns the paused run."""
+    for i in range(4):
+        owner.run(f"question {i} " + "pad " * 300)
+    paused = owner.run("please delete it " + "pad " * 1200)
+    assert paused.is_paused
+    (row,) = owner.db.get_compactions_for_session("s")
+    question = next(m for m in paused.messages if m.role == "user" and "delete" in str(m.content))
+    assert row["first_kept_message_id"] == question.id
+    for requirement in paused.active_requirements:
+        requirement.confirm()
+    return paused
+
+
+def sends_the_summary_not_the_folded_turns(request) -> bool:
+    texts = [str(m.content) for m in request]
+    return any("SUMMARY" in text for text in texts) and not any(text.startswith("question 0") for text in texts)
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_a_run_folded_on_its_own_question_continues_and_regenerates(use_async):
+    """A fold made after a refused request is anchored on the run's own question, which a run
+    continued from the db or regenerated holds as its input, not as history. Without finding it
+    there, the run was sent the whole unfolded history again and ended in an error."""
+    import asyncio
+
+    from agno.agent import Agent
+    from agno.run.base import RunStatus
+    from agno.tools import tool
+
+    @tool(requires_confirmation=True)
+    def delete() -> str:
+        """Delete it."""
+        return "deleted"
+
+    agent = Agent(
+        model=refusing_model(2000, "delete"),
+        db=_db(),
+        session_id="s",
+        tools=[delete],
+        add_history_to_context=True,
+        num_history_runs=6,
+        compaction=Compaction(on_context_overflow=True, uncompacted_runs=1, model=_StubModel()),
+    )
+    paused = pause_after_a_refused_request(agent)
+
+    kwargs = dict(run_id=paused.run_id, requirements=paused.requirements, session_id="s")
+    continued = asyncio.run(agent.acontinue_run(**kwargs)) if use_async else agent.continue_run(**kwargs)
+    assert continued.status == RunStatus.completed, continued.content
+    assert sends_the_summary_not_the_folded_turns(agent.model.requests[-1])
+
+    kwargs = dict(run_id=paused.run_id, session_id="s", regenerate=True)
+    regenerated = asyncio.run(agent.acontinue_run(**kwargs)) if use_async else agent.continue_run(**kwargs)
+    assert regenerated.status == RunStatus.completed, regenerated.content
+    assert sends_the_summary_not_the_folded_turns(agent.model.requests[-1])
+
+
+def test_a_regenerated_agent_run_replays_the_fold_its_source_run_inherited():
+    """Most runs make no fold and inherit an earlier one. Regenerating such a run sends the summary
+    it was sent, not the whole conversation from the first turn."""
+    from agno.agent import Agent
+
+    agent = Agent(
+        model=_RecordingModel.build(),
+        db=_db(),
+        session_id="s",
+        add_history_to_context=True,
+        compaction=Compaction(compact_at_tokens=3000, uncompacted_runs=4, model=_StubModel()),
+    )
+    for i in range(14):
+        agent.run(f"question {i} " + "pad " * 300)
+    runs = agent.get_session(session_id="s").runs
+    folded_by = {row["run_id"] for row in agent.db.get_compactions_for_session("s")}
+    first_fold = next(i for i, run in enumerate(runs) if run.run_id in folded_by)
+    inherited = next(run for run in runs[first_fold + 1 :] if run.run_id not in folded_by)
+
+    agent.continue_run(run_id=inherited.run_id, session_id="s", regenerate=True, replace_original=False)
+
+    assert sends_the_summary_not_the_folded_turns(agent.model.requests[-1])
+
+
 # --- session deletion -------------------------------------------------------------
 
 
@@ -1030,6 +1144,26 @@ def _folded_session(db, session_id: str, user_id: str):
         agent.run(f"question number {i}")
     assert agent.compact(session_id=session_id, user_id=user_id).compacted
     return agent
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_compact_works_on_an_agent_that_has_not_run_yet(use_async):
+    """compaction=True is resolved when the agent is initialized. A server that restarts and
+    compacts a stored session has not run the agent first."""
+    import asyncio
+
+    from agno.agent import Agent
+
+    db = _db()
+    earlier = Agent(model=_RecordingModel.build(), db=db, session_id="s", add_history_to_context=True)
+    for i in range(8):
+        earlier.run(f"question number {i} " + "pad " * 300)
+
+    agent = Agent(model=_RecordingModel.build(), db=db, session_id="s", add_history_to_context=True, compaction=True)
+    result = asyncio.run(agent.acompact(session_id="s")) if use_async else agent.compact(session_id="s")
+
+    assert result.compacted, result.message
+    assert len(db.get_compactions_for_session("s")) == 1
 
 
 def test_compaction_records_store_the_session_user():
@@ -1052,7 +1186,10 @@ def test_deleting_a_session_deletes_its_compaction_records():
 def test_a_session_recreated_under_the_same_id_inherits_nothing():
     """Records are found by session id. Left behind, they gave the new session the old fold and a
     search tool over the deleted conversation."""
-    from agno.agent._messages import _stored_compaction
+    from functools import partial
+
+    from agno.agent._messages import _own_message_ids
+    from agno.compaction._conversation import _stored_compaction
     from agno.session import AgentSession
 
     db = _db()
@@ -1060,7 +1197,7 @@ def test_a_session_recreated_under_the_same_id_inherits_nothing():
     agent.delete_session(session_id="s1", user_id="alice")
 
     fresh = AgentSession(session_id="s1", user_id="alice", runs=[])
-    assert _stored_compaction(agent, fresh) is None
+    assert _stored_compaction(agent, fresh, own_message_ids=partial(_own_message_ids, agent, fresh)) is None
     assert agent.compaction.tools_for("s1", db) is None
 
 
@@ -1081,7 +1218,7 @@ def test_a_user_scoped_bulk_delete_leaves_other_users_records_alone():
 def test_token_counter_decides_the_threshold():
     """compact_at_tokens is measured with the configured counter, not the local estimate."""
     from agno.agent import Agent
-    from agno.agent._messages import _estimated_context_tokens
+    from agno.compaction._conversation import _estimated_context_tokens
 
     seen = {}
 
@@ -1099,7 +1236,7 @@ def test_token_counter_decides_the_threshold():
 def test_a_failing_token_counter_falls_back_to_the_local_estimate(caplog):
     """A counter is often a network call or third-party code; it must never fail a run."""
     from agno.agent import Agent
-    from agno.agent._messages import _estimated_context_tokens
+    from agno.compaction._conversation import _estimated_context_tokens
 
     def broken(messages, tools):
         raise ConnectionError("count endpoint down")
@@ -1120,7 +1257,7 @@ def test_token_counter_must_be_a_function():
 def test_a_models_own_count_tokens_is_a_valid_counter():
     """Model.count_tokens already takes (messages, tools), so no adapter or provider mapping is needed."""
     from agno.agent import Agent
-    from agno.agent._messages import _estimated_context_tokens
+    from agno.compaction._conversation import _estimated_context_tokens
     from agno.models.openai import OpenAIResponses
 
     class _Counting(OpenAIResponses):
@@ -1137,7 +1274,7 @@ def test_async_runs_count_with_the_token_counter_off_the_event_loop():
     import threading
 
     from agno.agent import Agent
-    from agno.agent._messages import _acompaction_inputs
+    from agno.compaction._conversation import _acompaction_inputs
 
     threads = []
 
@@ -1692,20 +1829,21 @@ def test_reactive_recovery_is_opt_in_on_a_configured_compaction():
     compaction=True is the exception: with no threshold to rely on, the rejection is the
     only thing that can fold, so it is turned on there.
     """
-    from agno.agent import Agent, _init
+    from agno.agent import Agent
+    from agno.compaction._setup import set_compaction
 
     bare = Agent(compaction=True)
-    _init.set_compaction(bare)
+    set_compaction(bare)
     assert bare.compaction.compact_at_tokens is None
     assert bare.compaction.on_context_overflow is True
 
     configured = Agent(compaction=Compaction())
-    _init.set_compaction(configured)
+    set_compaction(configured)
     assert configured.compaction.compact_at_tokens == 150_000
     assert configured.compaction.on_context_overflow is False
 
     opted_in = Agent(compaction=Compaction(on_context_overflow=True))
-    _init.set_compaction(opted_in)
+    set_compaction(opted_in)
     assert opted_in.compaction.on_context_overflow is True
 
 
@@ -1718,24 +1856,26 @@ def test_compaction_true_is_reactive_only():
     Passing a Compaction object opts into the threshold, because someone configuring it has a
     size in mind.
     """
-    from agno.agent import Agent, _init
+    from agno.agent import Agent
+    from agno.compaction._setup import set_compaction
 
     bare = Agent(compaction=True)
-    _init.set_compaction(bare)
+    set_compaction(bare)
     assert bare.compaction.compact_at_tokens is None
     assert bare.compaction.on_context_overflow is True
 
     configured = Agent(compaction=Compaction())
-    _init.set_compaction(configured)
+    set_compaction(configured)
     assert configured.compaction.compact_at_tokens == 150_000
 
 
 def test_compaction_true_never_fires_the_proactive_trigger():
     """The threshold is off, not merely large - a 200k context still does not trip it."""
-    from agno.agent import Agent, _init
+    from agno.agent import Agent
+    from agno.compaction._setup import set_compaction
 
     agent = Agent(compaction=True)
-    _init.set_compaction(agent)
+    set_compaction(agent)
 
     assert agent.compaction.should_compact(_transcript(), context_tokens=200_000, model=None) is False
 
@@ -2787,11 +2927,11 @@ def test_folded_envelope_ids_survive_in_the_summary():
 
 
 def test_grep_returns_numbered_lines_with_context():
-    from agno.compaction.compaction import _grep
+    from agno.compaction.compaction import grep_text
 
     text = "alpha\nbeta\nINC-42 here\ndelta\nepsilon"
 
-    out = _grep(text, "INC-42", context_lines=1)
+    out = grep_text(text, "INC-42", context_lines=1)
 
     assert "3: INC-42 here" in out
     assert "2: beta" in out
@@ -2804,21 +2944,21 @@ def test_search_patterns_are_literal_so_they_cannot_backtrack():
     line and cannot be interrupted; as literal text it is a plain substring search."""
     import time
 
-    from agno.compaction.compaction import _grep
+    from agno.compaction.compaction import grep_text
 
     started = time.perf_counter()
-    result = _grep("a" * 40 + "!", "(a+)+$")
+    result = grep_text("a" * 40 + "!", "(a+)+$")
 
     assert time.perf_counter() - started < 0.5
     assert result == ""
-    assert "port \\d+ here" in _grep("literal port \\d+ here", "port \\d+", context_lines=0)
+    assert "port \\d+ here" in grep_text("literal port \\d+ here", "port \\d+", context_lines=0)
 
 
 def test_search_alternatives_match_any_term_case_insensitively():
-    from agno.compaction.compaction import _grep
+    from agno.compaction.compaction import grep_text
 
     text = "Build hash b7f2\nRotation window: 47 days\nunrelated"
-    out = _grep(text, "build hash|ROTATION window", context_lines=0)
+    out = grep_text(text, "build hash|ROTATION window", context_lines=0)
 
     assert "Build hash b7f2" in out and "Rotation window" in out
     assert "unrelated" not in out
@@ -2826,19 +2966,19 @@ def test_search_alternatives_match_any_term_case_insensitively():
 
 def test_search_context_lines_are_capped():
     """An unbounded context_lines returned the whole archive."""
-    from agno.compaction.compaction import _SEARCH_MAX_CONTEXT_LINES, _grep
+    from agno.compaction.compaction import _SEARCH_MAX_CONTEXT_LINES, grep_text
 
     text = "\n".join(f"line {i}" for i in range(500))
-    out = _grep(text, "line 250", context_lines=100_000)
+    out = grep_text(text, "line 250", context_lines=100_000)
 
     assert len(out.splitlines()) == 2 * _SEARCH_MAX_CONTEXT_LINES + 1
 
 
 def test_a_long_matching_line_is_clipped_around_the_match():
     """A long line came back whole; clipped from the start, a match in the middle would be lost."""
-    from agno.compaction.compaction import _SEARCH_LINE_CHARS, _grep
+    from agno.compaction.compaction import _SEARCH_LINE_CHARS, grep_text
 
-    out = _grep("x" * 150_000 + " SECRET-42 " + "y" * 150_000, "secret-42")
+    out = grep_text("x" * 150_000 + " SECRET-42 " + "y" * 150_000, "secret-42")
 
     assert "SECRET-42" in out
     assert len(out) < _SEARCH_LINE_CHARS + 50
@@ -2846,10 +2986,10 @@ def test_a_long_matching_line_is_clipped_around_the_match():
 
 def test_search_output_is_capped():
     """The result goes into the context window; on a small model an unbounded one overflows it."""
-    from agno.compaction.compaction import _SEARCH_OUTPUT_CHARS, _grep
+    from agno.compaction.compaction import _SEARCH_OUTPUT_CHARS, grep_text
 
     text = "\n".join(f"hit {i} " + "z" * 400 for i in range(5_000))
-    out = _grep(text, "hit", context_lines=0, max_matches=1_000)
+    out = grep_text(text, "hit", context_lines=0, max_matches=1_000)
 
     assert len(out) <= _SEARCH_OUTPUT_CHARS + 100
     assert out.endswith("narrow the search.")
@@ -2873,19 +3013,49 @@ def test_the_search_tool_caps_output_across_folds():
     assert "narrow the search" in out
 
 
+def test_grep_keeps_the_rarest_matches_when_they_do_not_all_fit():
+    """A broad term in the pattern fills the match budget; the rare one is what the model searched for."""
+    from agno.compaction.compaction import grep_text
+
+    lines = [f"deploy step {i}" for i in range(50)]
+    lines.insert(40, "the rotation window is 02:00 UTC")
+    out = grep_text("\n".join(lines), "deploy|rotation window", context_lines=0, max_matches=5)
+
+    assert "41: the rotation window is 02:00 UTC" in out
+    # What is shown still reads top to bottom.
+    numbers = [int(line.split(":")[0]) for line in out.splitlines() if line[:1].isdigit()]
+    assert numbers == sorted(numbers)
+    assert out.endswith("narrow the search.")
+
+
+def test_grep_gives_up_context_before_it_gives_up_a_match():
+    """Wide context around many matches overflows the output; the matches matter more than their context."""
+    from agno.compaction.compaction import grep_text
+
+    lines = [f"deploy step {i} " + "z" * 400 for i in range(60)]
+    lines[50] = "deploy hotfix " + "z" * 400
+    lines[10] = "the rotation window is 02:00 UTC"
+    out = grep_text("\n".join(lines), "deploy|hotfix|rotation window", context_lines=10)
+
+    # The hotfix match sits among dense matches whose merged context alone overflows the output.
+    assert "51: deploy hotfix" in out
+    assert "11: the rotation window is 02:00 UTC" in out
+    assert out.endswith("narrow the search.")
+
+
 def test_grep_falls_back_to_literal_on_bad_regex():
     """The caller is a model; it may send plain text full of regex metacharacters."""
-    from agno.compaction.compaction import _grep
+    from agno.compaction.compaction import grep_text
 
-    assert "found" in _grep("a (unclosed found", "(unclosed", context_lines=0)
+    assert "found" in grep_text("a (unclosed found", "(unclosed", context_lines=0)
 
 
 def test_grep_merges_overlapping_context():
-    from agno.compaction.compaction import _grep
+    from agno.compaction.compaction import grep_text
 
     text = "\n".join(f"hit {i}" for i in range(5))
 
-    out = _grep(text, "hit", context_lines=2)
+    out = grep_text(text, "hit", context_lines=2)
 
     # One merged block, not five overlapping ones.
     assert "--" not in out
@@ -3832,3 +4002,164 @@ def test_a_later_folds_before_is_what_was_sent_not_the_whole_session():
     assert len(records) >= 2
     later = records[-1]
     assert later.tokens_before < whole_session * 0.75  # was the whole session, folded turns included
+
+
+# ---------------------------------------------------------------------------
+# The run after a refused request, and where a stream announces a fold
+# ---------------------------------------------------------------------------
+
+
+def test_a_call_sent_again_after_a_refusal_keeps_what_the_first_call_gathered():
+    """A non-streamed call runs its whole tool loop and returns one response. Sent again after a
+    refusal it starts a new response, so what the tools did before the refusal is carried over."""
+    from agno.exceptions import ContextWindowExceededError
+    from agno.models.fallback import call_model_with_fallback
+    from agno.models.response import ModelResponse, ToolExecution
+
+    before = ToolExecution(tool_call_id="1", tool_name="first_tool")
+    after = ToolExecution(tool_call_id="2", tool_name="second_tool")
+
+    class Model:
+        id = "m"
+        calls = 0
+
+        def response(self, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                error = ContextWindowExceededError("prompt is too long")
+                error.partial_response = ModelResponse(tool_executions=[before], updated_session_state={"k": 1})
+                raise error
+            return ModelResponse(content="done", tool_executions=[after])
+
+    response = call_model_with_fallback(Model(), None, recover_from_overflow=lambda: True, messages=[])
+
+    assert [tool.tool_name for tool in response.tool_executions] == ["first_tool", "second_tool"]
+    assert response.updated_session_state == {"k": 1} and response.content == "done"
+
+
+def test_a_refusal_at_the_first_call_carries_nothing_over():
+    from agno.exceptions import ContextWindowExceededError
+    from agno.models.fallback import call_model_with_fallback
+    from agno.models.response import ModelResponse
+
+    class Model:
+        id = "m"
+        calls = 0
+
+        def response(self, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                raise ContextWindowExceededError("prompt is too long")
+            return ModelResponse(content="done")
+
+    response = call_model_with_fallback(Model(), None, recover_from_overflow=lambda: True, messages=[])
+
+    assert response.content == "done" and not response.tool_executions
+
+
+@pytest.mark.parametrize("stamp", [None, "3.2.1", "3.3.0"])
+def test_the_owner_column_is_added_to_a_table_made_without_it(stamp):
+    """The compactions table has been created since 3.1.2 without an owner column. The 3.3.0
+    migration adds it once: to a table with no version stamp or an earlier one, and to one a 3.3.0
+    development build stamped current."""
+    import asyncio
+
+    from sqlalchemy import text
+
+    from agno.db.migrations.manager import MigrationManager
+    from agno.db.migrations.versions import v3_3_0
+
+    db = _db()
+    with db.Session() as sess, sess.begin():
+        sess.execute(
+            text(
+                "CREATE TABLE agno_compactions (compaction_id VARCHAR PRIMARY KEY, session_id VARCHAR NOT NULL, "
+                "run_id VARCHAR, user_id VARCHAR, first_kept_message_id VARCHAR, summary VARCHAR, "
+                "archived_messages VARCHAR, messages_compacted BIGINT, tokens_before BIGINT, tokens_after BIGINT, "
+                "created_at BIGINT NOT NULL)"
+            )
+        )
+        sess.execute(
+            text(
+                "INSERT INTO agno_compactions (compaction_id, session_id, first_kept_message_id, summary, created_at) "
+                "VALUES ('old', 's', 'm1', 'an earlier summary', 1)"
+            )
+        )
+    if stamp is not None:
+        db.upsert_schema_version("agno_compactions", stamp)
+    assert v3_3_0.compaction_owner_pending(db) is True
+    # Until the migration has run the records cannot be read, and the error says to run it
+    from agno.compaction.archive import CompactionArchive
+    from agno.db.utils import table_schema_mismatch_error
+    from agno.exceptions import MigrationRequiredError
+
+    assert CompactionArchive(db, "s").latest() is None
+    assert isinstance(table_schema_mismatch_error("agno_compactions", "compactions"), MigrationRequiredError)
+
+    asyncio.run(MigrationManager(db).up(table_type="compactions"))
+
+    assert v3_3_0.compaction_owner_pending(db) is False
+    assert db.get_latest_schema_version("agno_compactions") == "3.3.0"
+    (row,) = db.get_compactions_for_session("s")
+    assert row["summary"] == "an earlier summary" and row["owner_id"] is None
+    assert CompactionArchive(db, "s").latest()["compaction_id"] == "old"
+    assert v3_3_0.up(db, "compactions", "agno_compactions") is False
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_a_streamed_agent_run_starts_before_it_announces_its_compaction(use_async):
+    import asyncio
+
+    from agno.agent import Agent
+
+    class Summarizer(_StubModel):
+        async def aresponse(self, messages, **kwargs):
+            return self.response(messages)
+
+    agent = Agent(
+        model=_RecordingModel.build(),
+        db=_db(),
+        session_id="s",
+        add_history_to_context=True,
+        compaction=Compaction(compact_at_tokens=2_000, uncompacted_runs=2, model=Summarizer()),
+    )
+
+    async def astream(text):
+        return [event.event async for event in agent.arun(text, stream=True, stream_events=True)]
+
+    names = []
+    for turn in range(8):
+        text = f"question {turn} " + "pad " * 300
+        if use_async:
+            names += asyncio.run(astream(text))
+        else:
+            names += [event.event for event in agent.run(text, stream=True, stream_events=True)]
+
+    announced = names.index("CompactionStarted")
+    assert names[announced - 1] == "RunStarted"
+    assert names[announced + 1] == "CompactionCompleted"
+
+
+def test_after_folds_an_agent_keeps_both_history_searches():
+    from agno.agent import Agent, _tools
+    from agno.run import RunContext
+    from agno.run.agent import RunOutput
+
+    agent = Agent(
+        model=_RecordingModel.build(),
+        db=_db(),
+        session_id="s",
+        add_history_to_context=True,
+        search_chat_history=True,
+        compaction=Compaction(compact_at_tokens=2_000, search_compacted_messages=True, model=_StubModel()),
+    )
+    folds = sum(agent.run(f"question {i} " + "word " * 480).compaction is not None for i in range(12))
+    assert folds >= 2
+    tools = _tools.get_tools(
+        agent,
+        run_response=RunOutput(run_id="r", session_id="s"),
+        run_context=RunContext(run_id="r", session_id="s"),
+        session=agent.get_session(session_id="s"),  # type: ignore[arg-type]
+    )
+    names = {getattr(tool, "__name__", getattr(tool, "name", "")) for tool in tools}
+    assert {"search_chat_history", "search_compacted_history"} <= names

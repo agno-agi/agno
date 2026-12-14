@@ -1,25 +1,37 @@
 """Synchronous and asynchronous management of Company Goals."""
 
+import asyncio
 import time
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple, cast
 from uuid import uuid4
 
 from agno.company.summary import _serialized_summary
 from agno.db.base import _UNSET_UPDATED_AT, AsyncBaseDb, BaseDb
-from agno.db.schemas.goals import validate_goal_fields
+from agno.db.schemas.goals import _UNSET_OBJECTIVE, same_text, validate_goal_fields
+from agno.db.schemas.projects import (
+    DEFAULT_PROJECT_ID,
+    default_project_row,
+    is_default_project,
+    refuse_default_project,
+)
+from agno.db.utils import is_unique_violation
+from agno.utils.log import log_error
 
 
 def _validate_agent_source(type: str, executor_type: str, executor_id: Optional[str], run_id: Optional[str]) -> None:
-    """An identified agent or team may add website Sources only."""
-    if type != "website":
-        raise PermissionError("Agents may add only website Sources; local repository and path Sources require a human")
+    """An identified agent or team may add website, GitHub and Slack channel Sources only."""
+    if type not in {"website", "github", "slack"}:
+        raise PermissionError(
+            "Agents may add only website, GitHub and Slack channel Sources; "
+            "local repository and path Sources require a human"
+        )
     if executor_type not in {"agent", "team"} or not executor_id or not run_id:
         raise ValueError("Adding a Source requires the calling agent or team and run identity")
 
 
-def _same_text(sent: Optional[str], stored: Optional[str]) -> bool:
-    """Whether two texts have the same words. No text and empty text are the same, and spacing is not compared."""
-    return (sent or "").split() == (stored or "").split()
+# Why a scheduled Routine is paused after its Goal was archived and restored. The scheduler writes the
+# same reason when it meets a Routine left enabled on an archived Goal by an older deployment.
+GOAL_ARCHIVED_REASON = "company_goal_archived"
 
 
 def _routine_provenance(endpoint: str) -> Dict[str, Any]:
@@ -34,6 +46,18 @@ def _without_routine_links(fields: Dict[str, Any]) -> Dict[str, Any]:
     if not isinstance(metadata, dict) or "routine_ids" not in metadata:
         return fields
     return {**fields, "metadata": {key: value for key, value in metadata.items() if key != "routine_ids"}}
+
+
+def _is_live_routine(schedule: Optional[Dict[str, Any]]) -> bool:
+    """A stored schedule that is a Routine and is not archived."""
+    metadata = ((schedule or {}).get("payload") or {}).get("metadata") or {}
+    return schedule is not None and metadata.get("deleted_at") is None
+
+
+def _with_routine_count(goal: Dict[str, Any], counts: Dict[str, Any]) -> Dict[str, Any]:
+    """Routines are schedules linked through the Goal's routine_ids; an archived Goal counts none, like its other children."""
+    routine_ids = (goal.get("metadata") or {}).get("routine_ids") or []
+    return {**counts, "routines": 0 if goal.get("deleted_at") else len(routine_ids)}
 
 
 _AUTOMATIC_DECISIONS = {"active": "approved", "ready": "accepted", "done": "completed"}
@@ -95,7 +119,14 @@ def _at_limit(goal: Dict[str, Any], schedules: List[Optional[Dict[str, Any]]], t
             continue
         open_now = _open_tasks(tasks, schedule["id"])
         if open_now >= max_open:
-            backlog = sum(1 for t in tasks if t.get("routine_id") == schedule["id"] and t["status"] == "backlog")
+            # A proposal in the Default Project waits for a person, not for room under the limit.
+            backlog = sum(
+                1
+                for t in tasks
+                if t.get("routine_id") == schedule["id"]
+                and t["status"] == "backlog"
+                and not is_default_project(t.get("project_id"))
+            )
             waiting.append(
                 {
                     "routine_id": schedule["id"],
@@ -145,11 +176,78 @@ def _waiting_for_a_person(schedules: Any, goal_id: Optional[str]) -> List[Dict[s
     return waiting
 
 
+def _marked(project: Dict[str, Any]) -> Dict[str, Any]:
+    """A Project with is_default, the field a client keys on to show the Default Project apart."""
+    return {**project, "is_default": is_default_project(project["id"])}
+
+
+def _transition_guards(
+    expected_transitions: Optional[List[Dict[str, Any]]], expected_revision: Optional[str]
+) -> Dict[str, Any]:
+    # Keep ordinary transitions compatible with adapters that predate these optional checks.
+    guards: Dict[str, Any] = {}
+    if expected_transitions is not None:
+        guards["expected_transitions"] = expected_transitions
+    if expected_revision is not None:
+        guards["expected_revision"] = expected_revision
+    return guards
+
+
+def _task_goal(goal_id: Optional[str], project: Dict[str, Any]) -> Optional[str]:
+    """The Goal a Task in this Project carries.
+
+    A Task in an ordinary Project carries that Project's Goal, or none when the Project has none.
+    A Task in the Default Project carries the Goal it is given, or none.
+    """
+    if is_default_project(project["id"]):
+        return goal_id
+    if goal_id is not None and project["goal_id"] != goal_id:
+        raise ValueError("Task and Project must belong to the same Goal")
+    return project["goal_id"]
+
+
+def _require_goal_consent(task: Dict[str, Any], project: Dict[str, Any], moved_by: Optional[str]) -> bool:
+    """Refuse a move that gives a Ready Task a Goal unless its accepter makes it.
+
+    A Ready Task runs under its accepter's saved authority, and its Goal decides what that run
+    reads and may write. Where the deployment checks no permissions every caller is trusted, as
+    for any other write there. Returns whether the move gives the Task a Goal: the caller then
+    writes only if the Task is still in the stage this check saw.
+    """
+    from agno.db.schemas.tasks import TASK_MOVE_REFUSAL
+    from agno.run.authorization import current_authorization
+
+    gains_goal = task["goal_id"] is None and project.get("goal_id") is not None
+    if task["status"] == "ready" and gains_goal and current_authorization() is not None:
+        if moved_by is None or moved_by != task.get("accepted_by"):
+            raise PermissionError(TASK_MOVE_REFUSAL["goal"])
+    return gains_goal
+
+
 def _routine_project_id(goal_id: str, routine_id: Optional[str], name: str) -> str:
     """The id of the Project a Routine proposes under this name in a Goal."""
     from uuid import NAMESPACE_URL, uuid5
 
     return str(uuid5(NAMESPACE_URL, f"company-project/{goal_id}/{routine_id}/{name}"))
+
+
+def _proposal_history(status: str) -> List[Dict[str, Any]]:
+    """Record the automation that proposed the work when its identity is available at creation."""
+    from agno.company.routines import _RoutineAuthorization
+    from agno.run.authorization import current_authorization
+    from agno.run.schedule import current_schedule_id
+
+    authority = current_authorization()
+    schedule_id = current_schedule_id()
+    if status == "proposed" and isinstance(authority, _RoutineAuthorization):
+        creator = {"type": "routine", "id": authority.routine_id}
+        reason = "Proposed by a Routine"
+    elif schedule_id is not None or (authority is not None and authority.scheduled):
+        creator = {"type": "schedule", "id": schedule_id}
+        reason = "Created by a schedule"
+    else:
+        return []
+    return [{"target": status, "reason": reason, "created_by": creator, "created_at": int(time.time())}]
 
 
 def _project_proposal_id(goal_id: str, name: str) -> Optional[str]:
@@ -170,11 +268,18 @@ class CompanyManager:
     """
 
     def __init__(
-        self, db: BaseDb, registry: Any = None, schedule_db: Any = None, automation_history_retention_days: int = 30
+        self,
+        db: BaseDb,
+        registry: Any = None,
+        schedule_db: Any = None,
+        automation_history_retention_days: int = 30,
+        slack: Any = None,
     ):
         self.automation_history_retention_days = automation_history_retention_days
         self.db = db
         self.registry = registry
+        # How Slack Sources read: the interfaces holding the bot token, and the channels never read.
+        self.slack = slack
         self.schedule_db = schedule_db if schedule_db is not None else db
 
     def create(
@@ -278,7 +383,7 @@ class CompanyManager:
             schedules.delete(schedule_id, user_id=user_id)
         for source_id in source_ids:
             self.db.delete_source(source_id)
-        self.db.delete_goal(goal_id)
+        self.delete(goal_id)
 
     def get(
         self, goal_id: str, user_id: Optional[str] = None, include_deleted: bool = False
@@ -286,7 +391,7 @@ class CompanyManager:
         """Get a visible Goal, optionally including deleted records."""
         record = self.db.get_goal(goal_id, user_id=user_id, include_deleted=include_deleted)
         if record is not None:
-            record["counts"] = (self.db.get_goal_counts([goal_id]))[goal_id]
+            record["counts"] = _with_routine_count(record, self.db.get_goal_counts([goal_id])[goal_id])
         return record
 
     def list(
@@ -310,41 +415,106 @@ class CompanyManager:
             sort_order=sort_order,
         )
         counts = self.db.get_goal_counts([row["id"] for row in rows])
-        return [{**row, "counts": counts[row["id"]]} for row in rows], total
+        return [{**row, "counts": _with_routine_count(row, counts[row["id"]])} for row in rows], total
 
-    def update(self, goal_id: str, user_id: Optional[str] = None, **fields: Any) -> Optional[Dict[str, Any]]:
-        """Update name, objective or metadata on an active Goal; linked Routine ids are kept."""
+    def update(
+        self,
+        goal_id: str,
+        user_id: Optional[str] = None,
+        expected_objective: Optional[str] = _UNSET_OBJECTIVE,
+        **fields: Any,
+    ) -> Optional[Dict[str, Any]]:
+        """Update name, objective or metadata on an active Goal; linked Routine ids are kept.
+
+        expected_objective is the objective the caller read. With it the Goal is written only while it
+        still holds that text, spacing aside; otherwise ObjectiveChanged is raised with the text it
+        holds now. The database compares and writes in one transaction.
+        """
         validate_goal_fields(fields)
-        return self.db.update_goal(goal_id, user_id=user_id, **_without_routine_links(fields))
+        # Passed only when given: a database written before this argument still takes every other update.
+        expected = {} if expected_objective is _UNSET_OBJECTIVE else {"expected_objective": expected_objective}
+        return self.db.update_goal(goal_id, user_id=user_id, **expected, **_without_routine_links(fields))
 
     def delete(self, goal_id: str, user_id: Optional[str] = None) -> bool:
-        """Archive a Goal and its children atomically; active Tasks raise ValueError."""
-        return self.db.delete_goal(goal_id, user_id=user_id)
+        """Archive a Goal with its Projects, Tasks and Routines; active Tasks or a running Routine raise ValueError."""
+        scheduler = {"schedule_db": self.schedule_db} if self.schedule_db is not self.db else {}
+        return self.db.delete_goal(goal_id, user_id=user_id, **scheduler)
 
     def restore(self, goal_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
-        """Restore a Goal and only children archived by it; return None if already active."""
-        return self.db.restore_goal(goal_id, user_id=user_id)
+        """Restore a Goal and only children archived by it; return None if already active.
+
+        A scheduled Routine that was enabled comes back paused. A person resumes it.
+        """
+        goal = self.db.restore_goal(goal_id, user_id=user_id)
+        return self._prune_routine_links(self._restore_goal_routines(goal)) if goal else goal
+
+    def _restore_goal_routines(self, goal: Dict[str, Any]) -> Dict[str, Any]:
+        """Restore and link again the Routines archived with this Goal; one a person archived stays archived.
+
+        A failure is logged and the Goal stays restored: the Routine can still be restored on its own.
+        """
+        from agno.db.schemas.goals import routine_restored_with_goal
+        from agno.scheduler import ScheduleManager
+        from agno.scheduler.executor import _preserve_updated_at
+
+        try:
+            schedules = ScheduleManager(self.schedule_db)
+            for schedule in schedules.list_all(raise_on_error=False):
+                write = routine_restored_with_goal(schedule.to_dict(), goal["id"])
+                if write is None:
+                    continue
+                # Restoring with the Goal is not an edit, so the Routine keeps its updated_at.
+                preserve = _preserve_updated_at(self.schedule_db, "update_schedule", schedule)
+                if schedules._call("update_schedule", schedule.id, **write, **preserve) is not None:
+                    goal = self.db.add_goal_routine(goal["id"], schedule.id) or goal
+        except Exception as exc:
+            log_error(f"Routines of restored Goal {goal['id']} were not restored: {type(exc).__name__}: {exc}")
+        return goal
+
+    def _prune_routine_links(self, goal: Dict[str, Any]) -> Dict[str, Any]:
+        """Drop links to Routines archived or deleted while the Goal was archived.
+
+        Only an active Goal is written, so those Routines could not leave routine_ids at the time.
+        A failure is logged and the Goal stays restored.
+        """
+        metadata = dict(goal.get("metadata") or {})
+        routine_ids = metadata.get("routine_ids") or []
+        try:
+            live = [i for i in routine_ids if _is_live_routine(self.schedule_db.get_schedule(i))]
+            if live != routine_ids:
+                return self.db.update_goal(goal["id"], metadata={**metadata, "routine_ids": live}) or goal
+        except Exception as exc:
+            log_error(f"Routine links of restored Goal {goal['id']} were not pruned: {type(exc).__name__}: {exc}")
+        return goal
 
     def create_project(
         self,
         *,
-        goal_id: str,
         name: str,
+        goal_id: Optional[str] = None,
         outcome: Optional[str] = None,
         target_date: Optional[int] = None,
         user_id: Optional[str] = None,
         scoped_user_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Create project work; scoped_user_id filters parents while user_id records the creator."""
-        from agno.company.routines import _require_routine_goal
-        from agno.db.schemas.projects import validate_project_fields
+        """Propose a Project, under a Goal or under none. One a Routine proposes carries the Routine's Goal.
 
+        scoped_user_id filters the Goal while user_id records the creator.
+        """
+        from agno.company.routines import _require_routine_goal, _RoutineAuthorization
+        from agno.db.schemas.projects import validate_project_fields
+        from agno.run.authorization import current_authorization
+
+        authority = current_authorization()
+        if goal_id is None and isinstance(authority, _RoutineAuthorization):
+            # A Project a Routine proposes carries the Routine's Goal.
+            goal_id = authority.goal_id
         _require_routine_goal(goal_id)
         fields = {"name": name, "outcome": outcome, "target_date": target_date}
         validate_project_fields(fields)
-        if self.db.get_goal(goal_id, user_id=scoped_user_id) is None:
+        if goal_id is not None and self.db.get_goal(goal_id, user_id=scoped_user_id) is None:
             raise LookupError("Goal not found")
-        proposal_id = _project_proposal_id(goal_id, name)
+        proposal_id = _project_proposal_id(goal_id, name) if goal_id is not None else None
         if proposal_id is not None:
             existing = self.db.get_project(proposal_id, include_deleted=True)
             if existing is not None:
@@ -356,7 +526,7 @@ class CompanyManager:
                 "id": proposal_id or str(uuid4()),
                 "status": "proposed",
                 "user_id": user_id,
-                "transitions": [],
+                "transitions": _proposal_history("proposed"),
                 "created_at": int(time.time()),
                 "updated_at": None,
                 "deleted_at": None,
@@ -364,12 +534,37 @@ class CompanyManager:
             reuse=proposal_id is not None,
         )
 
+    def default_project(self) -> Dict[str, Any]:
+        """The Default Project. It is stored on first use, so every Company database has exactly one."""
+        project = self.db.get_project(DEFAULT_PROJECT_ID, include_deleted=True)
+        if project is None:
+            try:
+                project = self.db.create_project(default_project_row(), reuse=True)
+            except Exception as exc:
+                # Another process stored it first.
+                if not is_unique_violation(exc):
+                    raise
+                project = self.db.get_project(DEFAULT_PROJECT_ID, include_deleted=True)
+        if project is None:
+            raise RuntimeError("The Default Project could not be stored")
+        return _marked(project)
+
+    def _task_project(self, project_id: Optional[str], scoped_user_id: Optional[str]) -> Dict[str, Any]:
+        """The Project a Task goes into: the one named, or the Default Project when none is."""
+        if not project_id or is_default_project(project_id):
+            return self.default_project()
+        project = self.db.get_project(project_id, user_id=scoped_user_id)
+        if project is None:
+            raise LookupError("Project not found")
+        return project
+
     def get_project(
         self, project_id: str, user_id: Optional[str] = None, include_deleted: bool = False
     ) -> Optional[Dict[str, Any]]:
         """Get a visible project, optionally including deleted records."""
         record = self.db.get_project(project_id, user_id=user_id, include_deleted=include_deleted)
         if record is not None:
+            record = _marked(record)
             record["counts"] = (self.db.get_project_counts([project_id]))[project_id]
         return record
 
@@ -383,8 +578,12 @@ class CompanyManager:
         status: Optional[str] = None,
         sort_by: Optional[str] = None,
         sort_order: Optional[str] = None,
+        has_goal: Optional[bool] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
-        """List across Goals, filtering status and owner before pagination."""
+        """List across Goals, filtering status and owner before pagination.
+
+        has_goal=False lists only records with no Goal, and True only records with one.
+        """
         if limit < 1 or page < 1:
             raise ValueError("limit and page must be positive")
         rows, total = self.db.get_projects(
@@ -396,17 +595,19 @@ class CompanyManager:
             status=status,
             sort_by=sort_by,
             sort_order=sort_order,
+            has_goal=has_goal,
         )
         counts = self.db.get_project_counts([row["id"] for row in rows])
-        return [{**row, "counts": counts[row["id"]]} for row in rows], total
+        return [{**_marked(row), "counts": counts[row["id"]]} for row in rows], total
 
     def update_project(
         self, project_id: str, user_id: Optional[str] = None, expected_status: Optional[str] = None, **fields: Any
     ) -> Optional[Dict[str, Any]]:
-        """Update the name, outcome or target date of a visible Project."""
+        """Update the name, outcome or target date of a visible Project. The Default Project is refused."""
         from agno.db.schemas.projects import validate_project_fields
 
         validate_project_fields(fields)
+        refuse_default_project(project_id, "edit")
         if expected_status is not None:
             fields["expected_status"] = expected_status
         return self.db.update_project(project_id, user_id=user_id, **fields)
@@ -414,9 +615,10 @@ class CompanyManager:
     def delete_project(
         self, project_id: str, user_id: Optional[str] = None, updated_before: Optional[int] = None
     ) -> bool:
-        """Archive a Project and its Tasks atomically; active Tasks raise ValueError."""
+        """Archive a Project and its Tasks atomically; active Tasks and the Default Project raise ValueError."""
         from agno.company.routines import _require_routine_goal
 
+        refuse_default_project(project_id, "archive")
         record = self.db.get_project(project_id)
         if record is not None:
             _require_routine_goal(record["goal_id"])
@@ -442,6 +644,7 @@ class CompanyManager:
         from agno.db.schemas.projects import validate_project_completion
         from agno.run.authorization import current_authorization
 
+        refuse_default_project(project_id, "transition")
         if isinstance(current_authorization(), _ExecutorAuthorization):
             raise PermissionError("Routine and Task runs cannot approve, complete or cancel a Project; a human decides")
         if target == "done":
@@ -465,8 +668,8 @@ class CompanyManager:
     def create_task(
         self,
         *,
-        goal_id: str,
         title: str,
+        goal_id: Optional[str] = None,
         brief: Optional[str] = None,
         project_id: Optional[str] = None,
         user_id: Optional[str] = None,
@@ -478,8 +681,21 @@ class CompanyManager:
         executor_id: Optional[str] = None,
         status: str = "backlog",
         accepted_by: Optional[str] = None,
+        context: Optional[List[Any]] = None,
+        start_on_request: bool = False,
     ) -> Dict[str, Any]:
-        """Create task work; scoped_user_id filters parents while user_id records the creator."""
+        """Create a Task. With no project_id it goes into the Default Project.
+
+        start_on_request holds a Task created Ready until someone starts it: the automation tick
+        does not pick it up. It is recorded on the acceptance and kept on the Task, so an
+        acceptance that follows a return to Backlog, or a first one of a Task created in Backlog,
+        is held too.
+
+        In a Project other than the Default one the Task carries that Project's Goal, and a
+        goal_id that differs is refused. In the Default Project it carries the goal_id given, or
+        none. scoped_user_id filters the Goal and the Project while user_id records the creator.
+        context lists what a run of the Task is given beside its brief, as {kind, ref} references.
+        """
         from agno.company.routines import _RoutineAuthorization
         from agno.run.authorization import current_authorization
 
@@ -498,16 +714,16 @@ class CompanyManager:
             "executor_id": executor_id,
         }
         validate_task_fields(fields)
-        if not project_id:
-            raise ValueError("A Task requires a Project")
-        if self.db.get_goal(goal_id, user_id=scoped_user_id) is None:
+        if goal_id is not None and self.db.get_goal(goal_id, user_id=scoped_user_id) is None:
             raise LookupError("Goal not found")
-        if project_id is not None:
-            project = self.db.get_project(project_id, user_id=scoped_user_id)
-            if project is None:
-                raise LookupError("Project not found")
-            if project["goal_id"] != goal_id:
-                raise ValueError("Task and Project must belong to the same Goal")
+        project = self._task_project(project_id, scoped_user_id)
+        goal_id = _task_goal(goal_id, project)
+        fields["project_id"] = project["id"]
+        if context:
+            from agno.company.context import context_entries, require_context_writer
+
+            require_context_writer(None)
+            fields["context"] = context_entries(self.db, context, user_id)
         task = {
             **fields,
             "goal_id": goal_id,
@@ -518,7 +734,7 @@ class CompanyManager:
             **_proposal_origin(),
             "session_id": str(uuid4()),
             "user_id": user_id,
-            "transitions": [],
+            "transitions": _proposal_history("backlog"),
             "created_at": int(time.time()),
             "updated_at": None,
             "deleted_at": None,
@@ -526,10 +742,18 @@ class CompanyManager:
         if status != "backlog":
             from agno.db.schemas.tasks import task_transition_fields
 
-            accepting = {"executor_type": executor_type, "executor_id": executor_id} if status == "ready" else {}
+            accepting: Dict[str, Any] = (
+                {"executor_type": executor_type, "executor_id": executor_id} if status == "ready" else {}
+            )
             if accepting:
                 self._accept_task(task, executor_type, executor_id)
             task.update(task_transition_fields(task, status, "Created in " + status, accepted_by, **accepting))
+            if accepting and start_on_request:
+                task["transitions"][-1]["start_on_request"] = True
+        if start_on_request:
+            # Kept on the Task, so every acceptance from Backlog is held: the first one of a Task
+            # recorded as a proposal, and a later one after a return to Backlog.
+            task["metadata"] = {"start_on_request": True}
         return self.db.create_task(task)
 
     def get_task(
@@ -551,8 +775,14 @@ class CompanyManager:
         session_id: Optional[str] = None,
         sort_by: Optional[str] = None,
         sort_order: Optional[str] = None,
+        has_goal: Optional[bool] = None,
+        needs_input: Optional[bool] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
-        """List across Goals, filtering status and owner before pagination."""
+        """List across Goals, filtering status and owner before pagination.
+
+        has_goal=False lists only records with no Goal, and True only records with one.
+        needs_input=True lists only Tasks in review whose run ended with a question for a person.
+        """
         if limit < 1 or page < 1:
             raise ValueError("limit and page must be positive")
         return self.db.get_tasks(
@@ -567,38 +797,99 @@ class CompanyManager:
             session_id=session_id,
             sort_by=sort_by,
             sort_order=sort_order,
+            has_goal=has_goal,
+            needs_input=needs_input,
         )
 
     def update_task(
-        self, task_id: str, user_id: Optional[str] = None, expected_status: Optional[str] = None, **fields: Any
+        self,
+        task_id: str,
+        user_id: Optional[str] = None,
+        expected_status: Optional[str] = None,
+        moved_by: Optional[str] = None,
+        goal_id: Optional[str] = None,
+        **fields: Any,
     ) -> Optional[Dict[str, Any]]:
-        """Update a Task; outside Backlog only the title changes, the rest requires a return to Backlog."""
-        from agno.db.schemas.tasks import validate_task_fields
+        """Update a Task; outside Backlog only the title and the Project change, the rest requires a
+        return to Backlog.
 
-        validate_task_fields(fields)
+        A project_id of None moves the Task to the Default Project. A Task that has a Goal keeps it,
+        so it moves only to a Project of the same Goal or to the Default Project. A Task with no
+        Goal takes the Goal of the Project it moves into, or goal_id when it moves into or stays in
+        the Default Project. An accepted Task moves while it is Ready, In review or Done, into an
+        active Project, and only a person moves it: moved_by is recorded on its history.
+        """
+        from agno.db.schemas.tasks import MOVABLE_TASK_STATUSES, TASK_MOVE_REFUSAL, validate_task_fields
+
+        validate_task_fields(fields, goal_id=goal_id)
         existing = self.db.get_task(task_id, user_id=user_id)
         if existing is None:
             return None
         if existing["status"] != "backlog":
             # An accepted Task runs under its accepter's permissions, so its brief is part of what was accepted.
-            if "brief" in fields and _same_text(fields["brief"], existing.get("brief")):
+            if "brief" in fields and same_text(fields["brief"], existing.get("brief")):
                 del fields["brief"]
-            if set(fields) - {"title"}:
+            if set(fields) - {"title", "project_id"}:
                 raise ValueError("Accepted task scope requires a return to Backlog")
             if not fields:
                 return existing
+            if "project_id" in fields:
+                from agno.company.execution import _ExecutorAuthorization
+                from agno.run.authorization import current_authorization
+
+                if isinstance(current_authorization(), _ExecutorAuthorization):
+                    raise PermissionError(TASK_MOVE_REFUSAL["automated"])
+                if existing["status"] not in MOVABLE_TASK_STATUSES:
+                    raise ValueError(TASK_MOVE_REFUSAL[existing["status"]])
         elif "brief" in fields and expected_status is None:
             # The write itself checks the stage, so an acceptance that lands first is not overwritten.
             expected_status = "backlog"
-        if "project_id" in fields and not fields["project_id"]:
-            raise ValueError("A Task requires a Project")
-        if fields.get("project_id") is not None:
-            project = self.db.get_project(fields["project_id"], user_id=None)
-            if project is None:
-                raise LookupError("Project not found")
-            if project["goal_id"] != existing["goal_id"]:
-                raise ValueError("Task and Project must belong to the same Goal")
-        return self.db.update_task(task_id, user_id=user_id, expected_status=expected_status, **fields)
+        if "project_id" in fields:
+            # A Task always has a Project: moved out of one, it goes to the Default Project.
+            project = self._task_project(fields["project_id"], None)
+            fields["project_id"] = project["id"]
+            _task_goal(existing["goal_id"], project)
+            if goal_id is not None and goal_id != (existing["goal_id"] or project["goal_id"]):
+                if existing["goal_id"] is not None:
+                    raise ValueError("A Task keeps its Goal")
+                # Refused for a Project of another Goal, as for a Task that already had this one.
+                _task_goal(goal_id, project)
+                if self.db.get_goal(goal_id) is None:
+                    raise LookupError("Goal not found")
+                # The Default Project has no Goal: the Task takes the one named, which storage
+                # is given by name beside the fields.
+                project = {**project, "goal_id": goal_id}
+                fields["goal_id"] = goal_id
+            if _require_goal_consent(existing, project, moved_by) and expected_status is None:
+                # An acceptance that lands after this check is not carried into the Goal unseen.
+                expected_status = existing["status"]
+        return self.db.update_task(
+            task_id, user_id=user_id, expected_status=expected_status, moved_by=moved_by, **fields
+        )
+
+    def change_task_context(
+        self,
+        task_id: str,
+        add: Optional[List[Any]] = None,
+        remove: Optional[List[str]] = None,
+        user_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Attach {kind, ref} references to a Task and remove entries by id, at any status before Done or Cancelled.
+
+        A Task run is refused. A Routine changes only Backlog Tasks of its Goal, with references to its
+        Goal's pages and Tasks and to wiki/. A reference that names nothing is refused. user_id records who added.
+        """
+        from agno.company.context import context_entries, require_context_writer
+
+        existing = self.db.get_task(task_id)
+        if existing is None:
+            raise LookupError("Task not found")
+        stage = require_context_writer(existing)
+        entries = context_entries(self.db, add, user_id)
+        changed = self.db.change_task_context(task_id, add=entries, remove=remove, expected_status=stage)
+        if changed is None:
+            raise ValueError("Task changed while its context was changing")
+        return changed
 
     def delete_task(self, task_id: str, user_id: Optional[str] = None, updated_before: Optional[int] = None) -> bool:
         """Soft-delete a visible task."""
@@ -610,22 +901,10 @@ class CompanyManager:
 
     def _accept_task(self, task: Dict[str, Any], executor_type: Optional[str], executor_id: Optional[str]) -> None:
         """Check that the executor can accept this Task before it enters Ready."""
-        from agno.company.execution import _executor
+        from agno.company.execution import _check_run_database, _executor
 
         component = _executor(self.registry, executor_type, executor_id, accepting=True)
-        from agno.company.sandbox import _accept_checkout, _accept_sandbox, _is_sandboxed
-
-        if _is_sandboxed(component):
-            sources = []
-            page = 1
-            while True:
-                rows, total = self.db.get_sources(goal_id=task["goal_id"], limit=100, page=page)
-                sources.extend(rows)
-                if page * 100 >= total:
-                    break
-                page += 1
-            _accept_sandbox(component, sources)
-        _accept_checkout(component, task)
+        _check_run_database(task, executor_type, executor_id, component)
 
     def transition_task(
         self,
@@ -641,6 +920,9 @@ class CompanyManager:
         auto_accept: Optional[Dict[str, Any]] = None,
         expected_status: Optional[str] = None,
         expected_job_id: Optional[str] = None,
+        start_on_request: bool = False,
+        expected_transitions: Optional[List[Dict[str, Any]]] = None,
+        expected_revision: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Apply an explicit transition; the caller enforces platform authorization."""
         from agno.company.execution import _ExecutorAuthorization
@@ -667,6 +949,8 @@ class CompanyManager:
             auto_accept=auto_accept,
             expected_status=expected_status,
             expected_job_id=expected_job_id,
+            start_on_request=start_on_request,
+            **_transition_guards(expected_transitions, expected_revision),
         )
 
     def _tasks_in(self, goal_id: str, status: str) -> List[Dict[str, Any]]:
@@ -725,7 +1009,9 @@ class CompanyManager:
         counts: Dict[str, Any] = {}
         for name, filters in (
             ("proposals", {"status": "backlog"}),
-            ("in_review", {"status": "in_review"}),
+            # A Task whose run asked a person a question is counted as needing input, not as finished work.
+            ("in_review", {"status": "in_review", "needs_input": False}),
+            ("needs_input", {"needs_input": True}),
             ("failed", {"failed": True}),
         ):
             _, counts[name] = self.list_tasks(goal_id=goal_id, limit=1, **filters)
@@ -756,16 +1042,14 @@ class CompanyManager:
     def get_wiki(self, goal_id: Optional[str] = None):
         """Return a Goal or company wiki; reads are company-wide.
 
-        Default pages are created atomically on first access and never reset.
+        Opening one creates no page: a folder holds what a person or an agent wrote in it.
         """
-        from agno.company.playbook import _seed, _wiki
+        from agno.company.playbook import _wiki
 
         goal = self.get(goal_id) if goal_id is not None else None
         if goal_id is not None and goal is None:
             raise LookupError("Goal not found")
-        provider = _wiki(self.db, goal)
-        _seed(provider, goal)
-        return provider
+        return _wiki(self.db, goal)
 
     def list_wiki(self, goal_id: Optional[str] = None, limit: int = 20, page: int = 1):
         """List wiki pages with the standard Company pagination."""
@@ -777,12 +1061,12 @@ class CompanyManager:
 
     def read_wiki(self, goal_id: Optional[str], path: str):
         """Read a Markdown page and its filesystem version."""
-        from agno.company.playbook import _page_path
+        from agno.company.playbook import PageNotFound, _page_path
 
         provider = self.get_wiki(goal_id)
         result = provider.backend.filesystem.read_with_meta(_page_path(path))
         if result is None:
-            raise LookupError("Wiki page not found")
+            raise PageNotFound("Wiki page not found")
         return result
 
     def write_wiki(
@@ -864,10 +1148,18 @@ class CompanyManager:
 
         fields = dict(type=type, reference=reference, credential_ref=credential_ref, config=config)
         validate_source_fields(fields)
+        if type == "slack":
+            from agno.company.slack_source import bind_slack_channel
+
+            fields["reference"], fields["config"] = bind_slack_channel(reference, config, self.slack)
         goal = self.get(goal_id)
         if goal is None:
             raise LookupError("Goal not found")
         _require_goal_scope(goal)
+        if type == "slack":
+            existing = self._slack_source(goal_id, str(fields["reference"]), cast(Dict[str, Any], fields["config"]))
+            if existing is not None:
+                return existing
         return self.db.create_source(
             {
                 **fields,
@@ -877,8 +1169,56 @@ class CompanyManager:
                 "created_at": int(time.time()),
                 "updated_at": None,
                 "deleted_at": None,
-            }
+            },
+            # One channel is one Source on a Goal, also when two requests arrive together.
+            reuse=type == "slack",
         )
+
+    def _slack_source(
+        self, goal_id: str, reference: str, config: Dict[str, Any], exclude: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
+        """The Goal's Source that already reads a Slack channel, whatever name it was declared or added under."""
+        from agno.company.slack_source import slack_source_for_channel
+
+        page = 1
+        while True:
+            rows, total = self.db.get_sources(goal_id=goal_id, limit=100, page=page)
+            rows = [row for row in rows if row["id"] != exclude]
+            existing = slack_source_for_channel(rows, reference, config, self.slack)
+            if existing is not None or page * 100 >= total:
+                return self._slack_bound(existing) if existing and exclude is None else existing
+            page += 1
+
+    def _slack_bound(self, source: Dict[str, Any]) -> Dict[str, Any]:
+        """Keep a Slack Source declared by name on the channel the name stands for the first time it resolves."""
+        from agno.company.slack_source import slack_binding
+
+        config = slack_binding(source, self.slack)
+        if config is None:
+            return source
+        return self.db.edit_source(source, source["reference"], config, binding=True)
+
+    def edit_source(self, source_id: str, **changes: Any) -> Dict[str, Any]:
+        """Edit the reader in place. Omission preserves a field and null config resets its options."""
+        from agno.company.playbook import _require_goal_scope
+        from agno.company.sources import edited_reader
+        from agno.db.schemas.sources import SourceChanged
+
+        source = self.get_source(source_id)
+        if source is None:
+            raise LookupError("Source not found")
+        _require_goal_scope(source)
+        if self.get(source["goal_id"]) is None:
+            raise LookupError("Goal not found")
+        reference, config = edited_reader(source, changes, self.slack)
+        if source["type"] == "slack" and "reference" in changes:
+            try:
+                duplicate = self._slack_source(source["goal_id"], reference, config, exclude=source_id)
+            except ValueError as exc:
+                raise SourceChanged(str(exc)) from exc
+            if duplicate:
+                raise SourceChanged(f"Source {duplicate['id']} already reads this channel")
+        return self.db.edit_source(source, reference, config)
 
     def add_source(
         self,
@@ -892,32 +1232,43 @@ class CompanyManager:
         config: Optional[Dict[str, Any]] = None,
         user_id: Optional[str] = None,
         scoped_user_id: Optional[str] = None,
+        slack_team_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Add a website discovered by an identified agent or team without widening an existing Source."""
+        """Add a website, GitHub repository or Slack channel for an identified agent or team.
+
+        An existing Source is not widened. slack_team_id is the workspace of the Slack conversation
+        that asked for a channel, when there is one.
+        """
         from agno.company.playbook import _require_goal_scope
         from agno.db.schemas.sources import validate_source_fields
 
         _validate_agent_source(type, executor_type, executor_id, run_id)
         validate_source_fields(dict(type=type, reference=reference, config=config))
+        if type == "slack":
+            from agno.company.slack_source import bind_slack_channel
+
+            reference, config = bind_slack_channel(reference, config, self.slack, slack_team_id)
         goal = self.get(goal_id)
         if goal is None:
             raise LookupError("Goal not found")
         _require_goal_scope(goal)
-        return self.db.create_source(
-            {
-                "id": str(uuid4()),
-                "goal_id": goal_id,
-                "type": type,
-                "reference": reference,
-                "credential_ref": None,
-                "user_id": user_id,
-                "config": {**(config or {}), "metadata": {executor_type + "_id": executor_id, "run_id": run_id}},
-                "created_at": int(time.time()),
-                "updated_at": None,
-                "deleted_at": None,
-            },
-            reuse=True,
-        )
+        if type == "slack":
+            existing = self._slack_source(goal_id, reference, config or {})
+            if existing is not None:
+                return existing
+        row: Dict[str, Any] = {
+            "id": str(uuid4()),
+            "goal_id": goal_id,
+            "type": type,
+            "reference": reference,
+            "credential_ref": None,
+            "user_id": user_id,
+            "config": {**(config or {}), "metadata": {executor_type + "_id": executor_id, "run_id": run_id}},
+            "created_at": int(time.time()),
+            "updated_at": None,
+            "deleted_at": None,
+        }
+        return self.db.create_source(row, reuse=True)
 
     def get_source(self, source_id: str, user_id: Optional[str] = None, include_deleted: bool = False):
         """Read a configured Source."""
@@ -966,7 +1317,7 @@ class CompanyManager:
         _require_goal_scope(goal)
         return self.db.restore_source(source_id)
 
-    def read_source(self, source_id: str, run_id: str, links: Optional[List[str]] = None):
+    def read_source(self, source_id: str, run_id: str, links: Optional[List[str]] = None, fresh: bool = False):
         """Read the configured reader and attach this run's immutable evidence."""
         from agno.company.sources import read_source
 
@@ -977,7 +1328,7 @@ class CompanyManager:
             _require_routine_goal(source["goal_id"])
         if source is None or self.get(source["goal_id"]) is None:
             raise LookupError("Source not found")
-        return read_source(source, run_id, links=links)
+        return read_source(self._slack_bound(source), run_id, links=links, fresh=fresh, slack=self.slack)
 
     def browse_source(
         self,
@@ -991,7 +1342,7 @@ class CompanyManager:
         max_chars: int = 8000,
     ):
         """Page Source discovery or read a bounded fragment with the full document's hash."""
-        from agno.company.sources import browse_source
+        from agno.company.sources import SourceNotFound, browse_source
 
         source = self.get_source(source_id)
         from agno.company.routines import _require_routine_goal
@@ -999,8 +1350,9 @@ class CompanyManager:
         if source is not None:
             _require_routine_goal(source["goal_id"])
         if source is None or self.get(source["goal_id"]) is None:
-            raise LookupError("Source not found")
-        return browse_source(source, run_id, path, pattern, offset, limit, content_offset, max_chars)
+            raise SourceNotFound("Source not found")
+        source = self._slack_bound(source)
+        return browse_source(source, run_id, path, pattern, offset, limit, content_offset, max_chars, self.slack)
 
     def intake(
         self,
@@ -1013,14 +1365,18 @@ class CompanyManager:
         executor_type: Optional[str] = None,
         executor_id: Optional[str] = None,
         project_id: Optional[str] = None,
+        context: Optional[List[Any]] = None,
     ):
-        """Persist an explicit proposal with verified evidence and a stable Source-local identity."""
+        """Persist an explicit proposal with verified evidence and a stable Source-local identity.
+
+        The Task carries the Source's Goal. It goes into project_id, a Project of that Goal, or into
+        the Default Project when none is named. context lists what a run of the Task is given beside
+        its brief; a proposal that already exists keeps the context it has.
+        """
         from agno.company.declarations import IntakeProposal
         from agno.company.sources import _proposal_fields
         from agno.db.schemas.tasks import validate_task_fields
 
-        if not project_id:
-            raise ValueError("A Task requires a Project")
         validate_task_fields({"executor_type": executor_type, "executor_id": executor_id, "project_id": project_id})
 
         source = self.get_source(source_id)
@@ -1030,14 +1386,25 @@ class CompanyManager:
             _require_routine_goal(source["goal_id"])
         if source is None:
             raise LookupError("Source not found")
-        if project_id is not None:
-            project = self.get_project(project_id)
-            if project is None or project["goal_id"] != source["goal_id"]:
-                raise ValueError("Task and Project must belong to the same Goal")
+        # With no Project named, the proposal goes to the Default Project, tagged with the Source's Goal.
+        project = self._task_project(project_id, None)
+        project_id = project["id"]
+        _task_goal(source["goal_id"], project)
         proposal = IntakeProposal.model_validate(proposal)
+        if source["type"] == "slack":
+            from agno.company.slack_source import slack_proposal_key
+
+            # One Task per thread across scans, whatever key the model chose.
+            key = slack_proposal_key(source, proposal.evidence_links, self.slack)
+            proposal = proposal.model_copy(update={"proposal_key": key})
         evidence = self.read_source(source_id, run_id, links=proposal.evidence_links)
-        fields = _proposal_fields(source_id, proposal, evidence)
+        fields = _proposal_fields(source, proposal, evidence)
         routine_id = _proposal_origin().get("routine_id", routine_id)
+        if context:
+            from agno.company.context import context_entries, require_context_writer
+
+            require_context_writer(None)
+            fields["context"] = context_entries(self.db, context, user_id)
         return self.db.create_task(
             {
                 **fields,
@@ -1051,11 +1418,12 @@ class CompanyManager:
                 "routine_id": routine_id,
                 "session_id": str(uuid4()),
                 "user_id": user_id,
-                "transitions": [],
+                "transitions": _proposal_history("backlog"),
                 "created_at": int(time.time()),
                 "updated_at": None,
                 "deleted_at": None,
-            }
+            },
+            proposal_source=source,
         )
 
     def refresh(self, goal_id: str, user_id: Optional[str] = None):
@@ -1136,10 +1504,13 @@ class AsyncCompanyManager:
         registry: Any = None,
         schedule_db: Any = None,
         automation_history_retention_days: int = 30,
+        slack: Any = None,
     ):
         self.automation_history_retention_days = automation_history_retention_days
         self.db = db
         self.registry = registry
+        # How Slack Sources read: the interfaces holding the bot token, and the channels never read.
+        self.slack = slack
         self.schedule_db = schedule_db if schedule_db is not None else db
 
     async def create(
@@ -1243,7 +1614,7 @@ class AsyncCompanyManager:
             await schedules.adelete(schedule_id, user_id=user_id)
         for source_id in source_ids:
             await self.db.delete_source(source_id)
-        await self.db.delete_goal(goal_id)
+        await self.delete(goal_id)
 
     async def get(
         self, goal_id: str, user_id: Optional[str] = None, include_deleted: bool = False
@@ -1251,7 +1622,7 @@ class AsyncCompanyManager:
         """Get a visible Goal, optionally including deleted records."""
         record = await self.db.get_goal(goal_id, user_id=user_id, include_deleted=include_deleted)
         if record is not None:
-            record["counts"] = (await self.db.get_goal_counts([goal_id]))[goal_id]
+            record["counts"] = _with_routine_count(record, (await self.db.get_goal_counts([goal_id]))[goal_id])
         return record
 
     async def list(
@@ -1275,41 +1646,108 @@ class AsyncCompanyManager:
             sort_order=sort_order,
         )
         counts = await self.db.get_goal_counts([row["id"] for row in rows])
-        return [{**row, "counts": counts[row["id"]]} for row in rows], total
+        return [{**row, "counts": _with_routine_count(row, counts[row["id"]])} for row in rows], total
 
-    async def update(self, goal_id: str, user_id: Optional[str] = None, **fields: Any) -> Optional[Dict[str, Any]]:
-        """Update name, objective or metadata on an active Goal; linked Routine ids are kept."""
+    async def update(
+        self,
+        goal_id: str,
+        user_id: Optional[str] = None,
+        expected_objective: Optional[str] = _UNSET_OBJECTIVE,
+        **fields: Any,
+    ) -> Optional[Dict[str, Any]]:
+        """Update name, objective or metadata on an active Goal; linked Routine ids are kept.
+
+        expected_objective is the objective the caller read. With it the Goal is written only while it
+        still holds that text, spacing aside; otherwise ObjectiveChanged is raised with the text it
+        holds now. The database compares and writes in one transaction.
+        """
         validate_goal_fields(fields)
-        return await self.db.update_goal(goal_id, user_id=user_id, **_without_routine_links(fields))
+        # Passed only when given: a database written before this argument still takes every other update.
+        expected = {} if expected_objective is _UNSET_OBJECTIVE else {"expected_objective": expected_objective}
+        return await self.db.update_goal(goal_id, user_id=user_id, **expected, **_without_routine_links(fields))
 
     async def delete(self, goal_id: str, user_id: Optional[str] = None) -> bool:
-        """Archive a Goal and its children atomically; active Tasks raise ValueError."""
-        return await self.db.delete_goal(goal_id, user_id=user_id)
+        """Archive a Goal with its Projects, Tasks and Routines; active Tasks or a running Routine raise ValueError."""
+        scheduler = {"schedule_db": self.schedule_db} if self.schedule_db is not self.db else {}
+        return await self.db.delete_goal(goal_id, user_id=user_id, **scheduler)
 
     async def restore(self, goal_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
-        """Restore a Goal and only children archived by it; return None if already active."""
-        return await self.db.restore_goal(goal_id, user_id=user_id)
+        """Restore a Goal and only children archived by it; return None if already active.
+
+        A scheduled Routine that was enabled comes back paused. A person resumes it.
+        """
+        goal = await self.db.restore_goal(goal_id, user_id=user_id)
+        return await self._prune_routine_links(await self._restore_goal_routines(goal)) if goal else goal
+
+    async def _restore_goal_routines(self, goal: Dict[str, Any]) -> Dict[str, Any]:
+        """Restore and link again the Routines archived with this Goal; one a person archived stays archived.
+
+        A failure is logged and the Goal stays restored: the Routine can still be restored on its own.
+        """
+        from agno.db.schemas.goals import routine_restored_with_goal
+        from agno.scheduler import ScheduleManager
+        from agno.scheduler.executor import _preserve_updated_at
+
+        try:
+            schedules = ScheduleManager(self.schedule_db)
+            for schedule in await schedules.alist_all(raise_on_error=False):
+                write = routine_restored_with_goal(schedule.to_dict(), goal["id"])
+                if write is None:
+                    continue
+                # Restoring with the Goal is not an edit, so the Routine keeps its updated_at.
+                preserve = _preserve_updated_at(self.schedule_db, "update_schedule", schedule)
+                if await schedules._acall("update_schedule", schedule.id, **write, **preserve) is not None:
+                    goal = await self.db.add_goal_routine(goal["id"], schedule.id) or goal
+        except Exception as exc:
+            log_error(f"Routines of restored Goal {goal['id']} were not restored: {type(exc).__name__}: {exc}")
+        return goal
+
+    async def _prune_routine_links(self, goal: Dict[str, Any]) -> Dict[str, Any]:
+        """Drop links to Routines archived or deleted while the Goal was archived.
+
+        Only an active Goal is written, so those Routines could not leave routine_ids at the time.
+        A failure is logged and the Goal stays restored.
+        """
+        from agno.company.execution import _call
+
+        metadata = dict(goal.get("metadata") or {})
+        routine_ids = metadata.get("routine_ids") or []
+        try:
+            live = [i for i in routine_ids if _is_live_routine(await _call(self.schedule_db, "get_schedule", i))]
+            if live != routine_ids:
+                return await self.db.update_goal(goal["id"], metadata={**metadata, "routine_ids": live}) or goal
+        except Exception as exc:
+            log_error(f"Routine links of restored Goal {goal['id']} were not pruned: {type(exc).__name__}: {exc}")
+        return goal
 
     async def create_project(
         self,
         *,
-        goal_id: str,
         name: str,
+        goal_id: Optional[str] = None,
         outcome: Optional[str] = None,
         target_date: Optional[int] = None,
         user_id: Optional[str] = None,
         scoped_user_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Create project work; scoped_user_id filters parents while user_id records the creator."""
-        from agno.company.routines import _require_routine_goal
-        from agno.db.schemas.projects import validate_project_fields
+        """Propose a Project, under a Goal or under none. One a Routine proposes carries the Routine's Goal.
 
+        scoped_user_id filters the Goal while user_id records the creator.
+        """
+        from agno.company.routines import _require_routine_goal, _RoutineAuthorization
+        from agno.db.schemas.projects import validate_project_fields
+        from agno.run.authorization import current_authorization
+
+        authority = current_authorization()
+        if goal_id is None and isinstance(authority, _RoutineAuthorization):
+            # A Project a Routine proposes carries the Routine's Goal.
+            goal_id = authority.goal_id
         _require_routine_goal(goal_id)
         fields = {"name": name, "outcome": outcome, "target_date": target_date}
         validate_project_fields(fields)
-        if await self.db.get_goal(goal_id, user_id=scoped_user_id) is None:
+        if goal_id is not None and await self.db.get_goal(goal_id, user_id=scoped_user_id) is None:
             raise LookupError("Goal not found")
-        proposal_id = _project_proposal_id(goal_id, name)
+        proposal_id = _project_proposal_id(goal_id, name) if goal_id is not None else None
         if proposal_id is not None:
             existing = await self.db.get_project(proposal_id, include_deleted=True)
             if existing is not None:
@@ -1321,7 +1759,7 @@ class AsyncCompanyManager:
                 "id": proposal_id or str(uuid4()),
                 "status": "proposed",
                 "user_id": user_id,
-                "transitions": [],
+                "transitions": _proposal_history("proposed"),
                 "created_at": int(time.time()),
                 "updated_at": None,
                 "deleted_at": None,
@@ -1329,12 +1767,37 @@ class AsyncCompanyManager:
             reuse=proposal_id is not None,
         )
 
+    async def default_project(self) -> Dict[str, Any]:
+        """The Default Project. It is stored on first use, so every Company database has exactly one."""
+        project = await self.db.get_project(DEFAULT_PROJECT_ID, include_deleted=True)
+        if project is None:
+            try:
+                project = await self.db.create_project(default_project_row(), reuse=True)
+            except Exception as exc:
+                # Another process stored it first.
+                if not is_unique_violation(exc):
+                    raise
+                project = await self.db.get_project(DEFAULT_PROJECT_ID, include_deleted=True)
+        if project is None:
+            raise RuntimeError("The Default Project could not be stored")
+        return _marked(project)
+
+    async def _task_project(self, project_id: Optional[str], scoped_user_id: Optional[str]) -> Dict[str, Any]:
+        """The Project a Task goes into: the one named, or the Default Project when none is."""
+        if not project_id or is_default_project(project_id):
+            return await self.default_project()
+        project = await self.db.get_project(project_id, user_id=scoped_user_id)
+        if project is None:
+            raise LookupError("Project not found")
+        return project
+
     async def get_project(
         self, project_id: str, user_id: Optional[str] = None, include_deleted: bool = False
     ) -> Optional[Dict[str, Any]]:
         """Get a visible project, optionally including deleted records."""
         record = await self.db.get_project(project_id, user_id=user_id, include_deleted=include_deleted)
         if record is not None:
+            record = _marked(record)
             record["counts"] = (await self.db.get_project_counts([project_id]))[project_id]
         return record
 
@@ -1348,8 +1811,12 @@ class AsyncCompanyManager:
         status: Optional[str] = None,
         sort_by: Optional[str] = None,
         sort_order: Optional[str] = None,
+        has_goal: Optional[bool] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
-        """List across Goals, filtering status and owner before pagination."""
+        """List across Goals, filtering status and owner before pagination.
+
+        has_goal=False lists only records with no Goal, and True only records with one.
+        """
         if limit < 1 or page < 1:
             raise ValueError("limit and page must be positive")
         rows, total = await self.db.get_projects(
@@ -1361,17 +1828,19 @@ class AsyncCompanyManager:
             status=status,
             sort_by=sort_by,
             sort_order=sort_order,
+            has_goal=has_goal,
         )
         counts = await self.db.get_project_counts([row["id"] for row in rows])
-        return [{**row, "counts": counts[row["id"]]} for row in rows], total
+        return [{**_marked(row), "counts": counts[row["id"]]} for row in rows], total
 
     async def update_project(
         self, project_id: str, user_id: Optional[str] = None, expected_status: Optional[str] = None, **fields: Any
     ) -> Optional[Dict[str, Any]]:
-        """Update the name, outcome or target date of a visible Project."""
+        """Update the name, outcome or target date of a visible Project. The Default Project is refused."""
         from agno.db.schemas.projects import validate_project_fields
 
         validate_project_fields(fields)
+        refuse_default_project(project_id, "edit")
         if expected_status is not None:
             fields["expected_status"] = expected_status
         return await self.db.update_project(project_id, user_id=user_id, **fields)
@@ -1379,9 +1848,10 @@ class AsyncCompanyManager:
     async def delete_project(
         self, project_id: str, user_id: Optional[str] = None, updated_before: Optional[int] = None
     ) -> bool:
-        """Archive a Project and its Tasks atomically; active Tasks raise ValueError."""
+        """Archive a Project and its Tasks atomically; active Tasks and the Default Project raise ValueError."""
         from agno.company.routines import _require_routine_goal
 
+        refuse_default_project(project_id, "archive")
         record = await self.db.get_project(project_id)
         if record is not None:
             _require_routine_goal(record["goal_id"])
@@ -1407,6 +1877,7 @@ class AsyncCompanyManager:
         from agno.db.schemas.projects import validate_project_completion
         from agno.run.authorization import current_authorization
 
+        refuse_default_project(project_id, "transition")
         if isinstance(current_authorization(), _ExecutorAuthorization):
             raise PermissionError("Routine and Task runs cannot approve, complete or cancel a Project; a human decides")
         if target == "done":
@@ -1430,8 +1901,8 @@ class AsyncCompanyManager:
     async def create_task(
         self,
         *,
-        goal_id: str,
         title: str,
+        goal_id: Optional[str] = None,
         brief: Optional[str] = None,
         project_id: Optional[str] = None,
         user_id: Optional[str] = None,
@@ -1443,8 +1914,21 @@ class AsyncCompanyManager:
         executor_id: Optional[str] = None,
         status: str = "backlog",
         accepted_by: Optional[str] = None,
+        context: Optional[List[Any]] = None,
+        start_on_request: bool = False,
     ) -> Dict[str, Any]:
-        """Create task work; scoped_user_id filters parents while user_id records the creator."""
+        """Create a Task. With no project_id it goes into the Default Project.
+
+        start_on_request holds a Task created Ready until someone starts it: the automation tick
+        does not pick it up. It is recorded on the acceptance and kept on the Task, so an
+        acceptance that follows a return to Backlog, or a first one of a Task created in Backlog,
+        is held too.
+
+        In a Project other than the Default one the Task carries that Project's Goal, and a
+        goal_id that differs is refused. In the Default Project it carries the goal_id given, or
+        none. scoped_user_id filters the Goal and the Project while user_id records the creator.
+        context lists what a run of the Task is given beside its brief, as {kind, ref} references.
+        """
         from agno.company.routines import _RoutineAuthorization
         from agno.run.authorization import current_authorization
 
@@ -1463,16 +1947,16 @@ class AsyncCompanyManager:
             "executor_id": executor_id,
         }
         validate_task_fields(fields)
-        if not project_id:
-            raise ValueError("A Task requires a Project")
-        if await self.db.get_goal(goal_id, user_id=scoped_user_id) is None:
+        if goal_id is not None and await self.db.get_goal(goal_id, user_id=scoped_user_id) is None:
             raise LookupError("Goal not found")
-        if project_id is not None:
-            project = await self.db.get_project(project_id, user_id=scoped_user_id)
-            if project is None:
-                raise LookupError("Project not found")
-            if project["goal_id"] != goal_id:
-                raise ValueError("Task and Project must belong to the same Goal")
+        project = await self._task_project(project_id, scoped_user_id)
+        goal_id = _task_goal(goal_id, project)
+        fields["project_id"] = project["id"]
+        if context:
+            from agno.company.context import acontext_entries, require_context_writer
+
+            require_context_writer(None)
+            fields["context"] = await acontext_entries(self.db, context, user_id)
         task = {
             **fields,
             "goal_id": goal_id,
@@ -1483,7 +1967,7 @@ class AsyncCompanyManager:
             **_proposal_origin(),
             "session_id": str(uuid4()),
             "user_id": user_id,
-            "transitions": [],
+            "transitions": _proposal_history("backlog"),
             "created_at": int(time.time()),
             "updated_at": None,
             "deleted_at": None,
@@ -1491,10 +1975,18 @@ class AsyncCompanyManager:
         if status != "backlog":
             from agno.db.schemas.tasks import task_transition_fields
 
-            accepting = {"executor_type": executor_type, "executor_id": executor_id} if status == "ready" else {}
+            accepting: Dict[str, Any] = (
+                {"executor_type": executor_type, "executor_id": executor_id} if status == "ready" else {}
+            )
             if accepting:
                 await self._accept_task(task, executor_type, executor_id)
             task.update(task_transition_fields(task, status, "Created in " + status, accepted_by, **accepting))
+            if accepting and start_on_request:
+                task["transitions"][-1]["start_on_request"] = True
+        if start_on_request:
+            # Kept on the Task, so every acceptance from Backlog is held: the first one of a Task
+            # recorded as a proposal, and a later one after a return to Backlog.
+            task["metadata"] = {"start_on_request": True}
         return await self.db.create_task(task)
 
     async def get_task(
@@ -1516,8 +2008,14 @@ class AsyncCompanyManager:
         session_id: Optional[str] = None,
         sort_by: Optional[str] = None,
         sort_order: Optional[str] = None,
+        has_goal: Optional[bool] = None,
+        needs_input: Optional[bool] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
-        """List across Goals, filtering status and owner before pagination."""
+        """List across Goals, filtering status and owner before pagination.
+
+        has_goal=False lists only records with no Goal, and True only records with one.
+        needs_input=True lists only Tasks in review whose run ended with a question for a person.
+        """
         if limit < 1 or page < 1:
             raise ValueError("limit and page must be positive")
         return await self.db.get_tasks(
@@ -1532,38 +2030,99 @@ class AsyncCompanyManager:
             session_id=session_id,
             sort_by=sort_by,
             sort_order=sort_order,
+            has_goal=has_goal,
+            needs_input=needs_input,
         )
 
     async def update_task(
-        self, task_id: str, user_id: Optional[str] = None, expected_status: Optional[str] = None, **fields: Any
+        self,
+        task_id: str,
+        user_id: Optional[str] = None,
+        expected_status: Optional[str] = None,
+        moved_by: Optional[str] = None,
+        goal_id: Optional[str] = None,
+        **fields: Any,
     ) -> Optional[Dict[str, Any]]:
-        """Update a Task; outside Backlog only the title changes, the rest requires a return to Backlog."""
-        from agno.db.schemas.tasks import validate_task_fields
+        """Update a Task; outside Backlog only the title and the Project change, the rest requires a
+        return to Backlog.
 
-        validate_task_fields(fields)
+        A project_id of None moves the Task to the Default Project. A Task that has a Goal keeps it,
+        so it moves only to a Project of the same Goal or to the Default Project. A Task with no
+        Goal takes the Goal of the Project it moves into, or goal_id when it moves into or stays in
+        the Default Project. An accepted Task moves while it is Ready, In review or Done, into an
+        active Project, and only a person moves it: moved_by is recorded on its history.
+        """
+        from agno.db.schemas.tasks import MOVABLE_TASK_STATUSES, TASK_MOVE_REFUSAL, validate_task_fields
+
+        validate_task_fields(fields, goal_id=goal_id)
         existing = await self.db.get_task(task_id, user_id=user_id)
         if existing is None:
             return None
         if existing["status"] != "backlog":
             # An accepted Task runs under its accepter's permissions, so its brief is part of what was accepted.
-            if "brief" in fields and _same_text(fields["brief"], existing.get("brief")):
+            if "brief" in fields and same_text(fields["brief"], existing.get("brief")):
                 del fields["brief"]
-            if set(fields) - {"title"}:
+            if set(fields) - {"title", "project_id"}:
                 raise ValueError("Accepted task scope requires a return to Backlog")
             if not fields:
                 return existing
+            if "project_id" in fields:
+                from agno.company.execution import _ExecutorAuthorization
+                from agno.run.authorization import current_authorization
+
+                if isinstance(current_authorization(), _ExecutorAuthorization):
+                    raise PermissionError(TASK_MOVE_REFUSAL["automated"])
+                if existing["status"] not in MOVABLE_TASK_STATUSES:
+                    raise ValueError(TASK_MOVE_REFUSAL[existing["status"]])
         elif "brief" in fields and expected_status is None:
             # The write itself checks the stage, so an acceptance that lands first is not overwritten.
             expected_status = "backlog"
-        if "project_id" in fields and not fields["project_id"]:
-            raise ValueError("A Task requires a Project")
-        if fields.get("project_id") is not None:
-            project = await self.db.get_project(fields["project_id"], user_id=None)
-            if project is None:
-                raise LookupError("Project not found")
-            if project["goal_id"] != existing["goal_id"]:
-                raise ValueError("Task and Project must belong to the same Goal")
-        return await self.db.update_task(task_id, user_id=user_id, expected_status=expected_status, **fields)
+        if "project_id" in fields:
+            # A Task always has a Project: moved out of one, it goes to the Default Project.
+            project = await self._task_project(fields["project_id"], None)
+            fields["project_id"] = project["id"]
+            _task_goal(existing["goal_id"], project)
+            if goal_id is not None and goal_id != (existing["goal_id"] or project["goal_id"]):
+                if existing["goal_id"] is not None:
+                    raise ValueError("A Task keeps its Goal")
+                # Refused for a Project of another Goal, as for a Task that already had this one.
+                _task_goal(goal_id, project)
+                if await self.db.get_goal(goal_id) is None:
+                    raise LookupError("Goal not found")
+                # The Default Project has no Goal: the Task takes the one named, which storage
+                # is given by name beside the fields.
+                project = {**project, "goal_id": goal_id}
+                fields["goal_id"] = goal_id
+            if _require_goal_consent(existing, project, moved_by) and expected_status is None:
+                # An acceptance that lands after this check is not carried into the Goal unseen.
+                expected_status = existing["status"]
+        return await self.db.update_task(
+            task_id, user_id=user_id, expected_status=expected_status, moved_by=moved_by, **fields
+        )
+
+    async def change_task_context(
+        self,
+        task_id: str,
+        add: Optional[List[Any]] = None,
+        remove: Optional[List[str]] = None,
+        user_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Attach {kind, ref} references to a Task and remove entries by id, at any status before Done or Cancelled.
+
+        A Task run is refused. A Routine changes only Backlog Tasks of its Goal, with references to its
+        Goal's pages and Tasks and to wiki/. A reference that names nothing is refused. user_id records who added.
+        """
+        from agno.company.context import acontext_entries, require_context_writer
+
+        existing = await self.db.get_task(task_id)
+        if existing is None:
+            raise LookupError("Task not found")
+        stage = require_context_writer(existing)
+        entries = await acontext_entries(self.db, add, user_id)
+        changed = await self.db.change_task_context(task_id, add=entries, remove=remove, expected_status=stage)
+        if changed is None:
+            raise ValueError("Task changed while its context was changing")
+        return changed
 
     async def delete_task(
         self, task_id: str, user_id: Optional[str] = None, updated_before: Optional[int] = None
@@ -1579,22 +2138,10 @@ class AsyncCompanyManager:
         self, task: Dict[str, Any], executor_type: Optional[str], executor_id: Optional[str]
     ) -> None:
         """Check that the executor can accept this Task before it enters Ready."""
-        from agno.company.execution import _executor
+        from agno.company.execution import _check_run_database, _executor
 
         component = _executor(self.registry, executor_type, executor_id, accepting=True)
-        from agno.company.sandbox import _accept_checkout, _accept_sandbox, _is_sandboxed
-
-        if _is_sandboxed(component):
-            sources = []
-            page = 1
-            while True:
-                rows, total = await self.db.get_sources(goal_id=task["goal_id"], limit=100, page=page)
-                sources.extend(rows)
-                if page * 100 >= total:
-                    break
-                page += 1
-            _accept_sandbox(component, sources)
-        _accept_checkout(component, task)
+        _check_run_database(task, executor_type, executor_id, component)
 
     async def transition_task(
         self,
@@ -1610,6 +2157,9 @@ class AsyncCompanyManager:
         auto_accept: Optional[Dict[str, Any]] = None,
         expected_status: Optional[str] = None,
         expected_job_id: Optional[str] = None,
+        start_on_request: bool = False,
+        expected_transitions: Optional[List[Dict[str, Any]]] = None,
+        expected_revision: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Apply an explicit transition; the caller enforces platform authorization."""
         from agno.company.execution import _ExecutorAuthorization
@@ -1636,6 +2186,8 @@ class AsyncCompanyManager:
             auto_accept=auto_accept,
             expected_status=expected_status,
             expected_job_id=expected_job_id,
+            start_on_request=start_on_request,
+            **_transition_guards(expected_transitions, expected_revision),
         )
 
     async def _tasks_in(self, goal_id: str, status: str) -> List[Dict[str, Any]]:
@@ -1698,7 +2250,9 @@ class AsyncCompanyManager:
         counts: Dict[str, Any] = {}
         for name, filters in (
             ("proposals", {"status": "backlog"}),
-            ("in_review", {"status": "in_review"}),
+            # A Task whose run asked a person a question is counted as needing input, not as finished work.
+            ("in_review", {"status": "in_review", "needs_input": False}),
+            ("needs_input", {"needs_input": True}),
             ("failed", {"failed": True}),
         ):
             _, counts[name] = await self.list_tasks(goal_id=goal_id, limit=1, **filters)
@@ -1729,16 +2283,14 @@ class AsyncCompanyManager:
     async def get_wiki(self, goal_id: Optional[str] = None):
         """Return a Goal or company wiki; reads are company-wide.
 
-        Default pages are created atomically on first access and never reset.
+        Opening one creates no page: a folder holds what a person or an agent wrote in it.
         """
-        from agno.company.playbook import _aseed, _wiki
+        from agno.company.playbook import _wiki
 
         goal = await self.get(goal_id) if goal_id is not None else None
         if goal_id is not None and goal is None:
             raise LookupError("Goal not found")
-        provider = _wiki(self.db, goal)
-        await _aseed(provider, goal)
-        return provider
+        return _wiki(self.db, goal)
 
     async def list_wiki(self, goal_id: Optional[str] = None, limit: int = 20, page: int = 1):
         """List wiki pages with the standard Company pagination."""
@@ -1750,12 +2302,12 @@ class AsyncCompanyManager:
 
     async def read_wiki(self, goal_id: Optional[str], path: str):
         """Read a Markdown page and its filesystem version."""
-        from agno.company.playbook import _page_path
+        from agno.company.playbook import PageNotFound, _page_path
 
         provider = await self.get_wiki(goal_id)
         result = await provider.backend.filesystem.aread_with_meta(_page_path(path))
         if result is None:
-            raise LookupError("Wiki page not found")
+            raise PageNotFound("Wiki page not found")
         return result
 
     async def write_wiki(
@@ -1837,10 +2389,21 @@ class AsyncCompanyManager:
 
         fields = dict(type=type, reference=reference, credential_ref=credential_ref, config=config)
         validate_source_fields(fields)
+        if type == "slack":
+            from agno.company.slack_source import bind_slack_channel
+
+            bound = await asyncio.to_thread(bind_slack_channel, reference, config, self.slack)
+            fields["reference"], fields["config"] = bound
         goal = await self.get(goal_id)
         if goal is None:
             raise LookupError("Goal not found")
         _require_goal_scope(goal)
+        if type == "slack":
+            existing = await self._slack_source(
+                goal_id, str(fields["reference"]), cast(Dict[str, Any], fields["config"])
+            )
+            if existing is not None:
+                return existing
         return await self.db.create_source(
             {
                 **fields,
@@ -1850,8 +2413,58 @@ class AsyncCompanyManager:
                 "created_at": int(time.time()),
                 "updated_at": None,
                 "deleted_at": None,
-            }
+            },
+            # One channel is one Source on a Goal, also when two requests arrive together.
+            reuse=type == "slack",
         )
+
+    async def _slack_source(
+        self, goal_id: str, reference: str, config: Dict[str, Any], exclude: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
+        """The Goal's Source that already reads a Slack channel, whatever name it was declared or added under."""
+        from agno.company.slack_source import slack_source_for_channel
+
+        page = 1
+        while True:
+            rows, total = await self.db.get_sources(goal_id=goal_id, limit=100, page=page)
+            rows = [row for row in rows if row["id"] != exclude]
+            existing = await asyncio.to_thread(slack_source_for_channel, rows, reference, config, self.slack)
+            if existing is not None or page * 100 >= total:
+                return await self._slack_bound(existing) if existing and exclude is None else existing
+            page += 1
+
+    async def _slack_bound(self, source: Dict[str, Any]) -> Dict[str, Any]:
+        """Keep a Slack Source declared by name on the channel the name stands for the first time it resolves."""
+        from agno.company.slack_source import slack_binding
+
+        if source["type"] != "slack" or (source.get("config") or {}).get("channel_id"):
+            return source
+        config = await asyncio.to_thread(slack_binding, source, self.slack)
+        if config is None:
+            return source
+        return await self.db.edit_source(source, source["reference"], config, binding=True)
+
+    async def edit_source(self, source_id: str, **changes: Any) -> Dict[str, Any]:
+        """Edit the reader in place. Omission preserves a field and null config resets its options."""
+        from agno.company.playbook import _require_goal_scope
+        from agno.company.sources import edited_reader
+        from agno.db.schemas.sources import SourceChanged
+
+        source = await self.get_source(source_id)
+        if source is None:
+            raise LookupError("Source not found")
+        _require_goal_scope(source)
+        if await self.get(source["goal_id"]) is None:
+            raise LookupError("Goal not found")
+        reference, config = await asyncio.to_thread(edited_reader, source, changes, self.slack)
+        if source["type"] == "slack" and "reference" in changes:
+            try:
+                duplicate = await self._slack_source(source["goal_id"], reference, config, exclude=source_id)
+            except ValueError as exc:
+                raise SourceChanged(str(exc)) from exc
+            if duplicate:
+                raise SourceChanged(f"Source {duplicate['id']} already reads this channel")
+        return await self.db.edit_source(source, reference, config)
 
     async def add_source(
         self,
@@ -1865,32 +2478,44 @@ class AsyncCompanyManager:
         config: Optional[Dict[str, Any]] = None,
         user_id: Optional[str] = None,
         scoped_user_id: Optional[str] = None,
+        slack_team_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Add a website discovered by an identified agent or team without widening an existing Source."""
+        """Add a website, GitHub repository or Slack channel for an identified agent or team.
+
+        An existing Source is not widened. slack_team_id is the workspace of the Slack conversation
+        that asked for a channel, when there is one.
+        """
         from agno.company.playbook import _require_goal_scope
         from agno.db.schemas.sources import validate_source_fields
 
         _validate_agent_source(type, executor_type, executor_id, run_id)
         validate_source_fields(dict(type=type, reference=reference, config=config))
+        if type == "slack":
+            from agno.company.slack_source import bind_slack_channel
+
+            bound = await asyncio.to_thread(bind_slack_channel, reference, config, self.slack, slack_team_id)
+            reference, config = bound
         goal = await self.get(goal_id)
         if goal is None:
             raise LookupError("Goal not found")
         _require_goal_scope(goal)
-        return await self.db.create_source(
-            {
-                "id": str(uuid4()),
-                "goal_id": goal_id,
-                "type": type,
-                "reference": reference,
-                "credential_ref": None,
-                "user_id": user_id,
-                "config": {**(config or {}), "metadata": {executor_type + "_id": executor_id, "run_id": run_id}},
-                "created_at": int(time.time()),
-                "updated_at": None,
-                "deleted_at": None,
-            },
-            reuse=True,
-        )
+        if type == "slack":
+            existing = await self._slack_source(goal_id, reference, config or {})
+            if existing is not None:
+                return existing
+        row: Dict[str, Any] = {
+            "id": str(uuid4()),
+            "goal_id": goal_id,
+            "type": type,
+            "reference": reference,
+            "credential_ref": None,
+            "user_id": user_id,
+            "config": {**(config or {}), "metadata": {executor_type + "_id": executor_id, "run_id": run_id}},
+            "created_at": int(time.time()),
+            "updated_at": None,
+            "deleted_at": None,
+        }
+        return await self.db.create_source(row, reuse=True)
 
     async def get_source(self, source_id: str, user_id: Optional[str] = None, include_deleted: bool = False):
         """Read a configured Source."""
@@ -1939,7 +2564,7 @@ class AsyncCompanyManager:
         _require_goal_scope(goal)
         return await self.db.restore_source(source_id)
 
-    async def read_source(self, source_id: str, run_id: str, links: Optional[List[str]] = None):
+    async def read_source(self, source_id: str, run_id: str, links: Optional[List[str]] = None, fresh: bool = False):
         """Read the configured reader and attach this run's immutable evidence."""
         from agno.company.sources import aread_source
 
@@ -1950,7 +2575,8 @@ class AsyncCompanyManager:
             _require_routine_goal(source["goal_id"])
         if source is None or await self.get(source["goal_id"]) is None:
             raise LookupError("Source not found")
-        return await aread_source(source, run_id, links=links)
+        source = await self._slack_bound(source)
+        return await aread_source(source, run_id, links=links, fresh=fresh, slack=self.slack)
 
     async def browse_source(
         self,
@@ -1964,7 +2590,7 @@ class AsyncCompanyManager:
         max_chars: int = 8000,
     ):
         """Page Source discovery or read a bounded fragment with the full document's hash."""
-        from agno.company.sources import abrowse_source
+        from agno.company.sources import SourceNotFound, abrowse_source
 
         source = await self.get_source(source_id)
         from agno.company.routines import _require_routine_goal
@@ -1972,8 +2598,9 @@ class AsyncCompanyManager:
         if source is not None:
             _require_routine_goal(source["goal_id"])
         if source is None or await self.get(source["goal_id"]) is None:
-            raise LookupError("Source not found")
-        return await abrowse_source(source, run_id, path, pattern, offset, limit, content_offset, max_chars)
+            raise SourceNotFound("Source not found")
+        source = await self._slack_bound(source)
+        return await abrowse_source(source, run_id, path, pattern, offset, limit, content_offset, max_chars, self.slack)
 
     async def intake(
         self,
@@ -1986,14 +2613,18 @@ class AsyncCompanyManager:
         executor_type: Optional[str] = None,
         executor_id: Optional[str] = None,
         project_id: Optional[str] = None,
+        context: Optional[List[Any]] = None,
     ):
-        """Persist an explicit proposal with verified evidence and a stable Source-local identity."""
+        """Persist an explicit proposal with verified evidence and a stable Source-local identity.
+
+        The Task carries the Source's Goal. It goes into project_id, a Project of that Goal, or into
+        the Default Project when none is named. context lists what a run of the Task is given beside
+        its brief; a proposal that already exists keeps the context it has.
+        """
         from agno.company.declarations import IntakeProposal
         from agno.company.sources import _proposal_fields
         from agno.db.schemas.tasks import validate_task_fields
 
-        if not project_id:
-            raise ValueError("A Task requires a Project")
         validate_task_fields({"executor_type": executor_type, "executor_id": executor_id, "project_id": project_id})
 
         source = await self.get_source(source_id)
@@ -2003,14 +2634,25 @@ class AsyncCompanyManager:
             _require_routine_goal(source["goal_id"])
         if source is None:
             raise LookupError("Source not found")
-        if project_id is not None:
-            project = await self.get_project(project_id)
-            if project is None or project["goal_id"] != source["goal_id"]:
-                raise ValueError("Task and Project must belong to the same Goal")
+        # With no Project named, the proposal goes to the Default Project, tagged with the Source's Goal.
+        project = await self._task_project(project_id, None)
+        project_id = project["id"]
+        _task_goal(source["goal_id"], project)
         proposal = IntakeProposal.model_validate(proposal)
+        if source["type"] == "slack":
+            from agno.company.slack_source import slack_proposal_key
+
+            # One Task per thread across scans, whatever key the model chose.
+            key = await asyncio.to_thread(slack_proposal_key, source, proposal.evidence_links, self.slack)
+            proposal = proposal.model_copy(update={"proposal_key": key})
         evidence = await self.read_source(source_id, run_id, links=proposal.evidence_links)
-        fields = _proposal_fields(source_id, proposal, evidence)
+        fields = _proposal_fields(source, proposal, evidence)
         routine_id = _proposal_origin().get("routine_id", routine_id)
+        if context:
+            from agno.company.context import acontext_entries, require_context_writer
+
+            require_context_writer(None)
+            fields["context"] = await acontext_entries(self.db, context, user_id)
         return await self.db.create_task(
             {
                 **fields,
@@ -2024,11 +2666,12 @@ class AsyncCompanyManager:
                 "routine_id": routine_id,
                 "session_id": str(uuid4()),
                 "user_id": user_id,
-                "transitions": [],
+                "transitions": _proposal_history("backlog"),
                 "created_at": int(time.time()),
                 "updated_at": None,
                 "deleted_at": None,
-            }
+            },
+            proposal_source=source,
         )
 
     async def refresh(self, goal_id: str, user_id: Optional[str] = None):

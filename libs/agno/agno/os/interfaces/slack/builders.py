@@ -233,10 +233,41 @@ def _args_text(requirement: RunRequirement) -> str:
     return "\n".join(body_lines) if body_lines else "_(no arguments)_"
 
 
+def _pr_task(requirement: RunRequirement) -> Optional[Tuple[str, str]]:
+    if (
+        tool_name(requirement) != "accept_company_task"
+        or getattr(requirement.tool_execution, "approval_type", None) == "required"
+    ):
+        return None
+    args = tool_args(requirement)
+    if args.get("executor_type") != "agent":
+        return None
+    tasks, repo = args.get("tasks"), args.get("start_and_open_pr_in")
+    if not isinstance(tasks, list) or len(tasks) != 1 or not isinstance(tasks[0], dict):
+        return None
+    if not isinstance(repo, str) or not repo or len(render_arg_value(repo)) > 140:
+        return None
+    return render_arg_value(tasks[0].get("title")), render_arg_value(repo)
+
+
 # The full args of a confirmation whose card body lists only names, so an approver sees what is approved
 def _build_full_args_section(requirement: RunRequirement) -> Optional[SectionBlock]:
     args_text = _args_text(requirement)
-    if len(args_text) <= MAX_CARD_BODY:
+    if _pr_task(requirement):
+        args = tool_args(requirement)
+        task = args["tasks"][0]
+        # Keep the exact decision visible without showing a serialized list of Tasks.
+        details = [
+            ("Executor", render_arg_value(args.get("executor_id"))),
+            ("Task ID", render_arg_value(task.get("task_id"))),
+            ("Version", render_arg_value(task.get("updated_at"))),
+        ]
+        if task.get("revision"):
+            details.append(("Revision", render_arg_value(task["revision"])))
+        if len(render_arg_value(task.get("title"))) > 140:
+            details.insert(0, ("Task", render_arg_value(task["title"])))
+        args_text = "\n".join(_code_span_lines(details, MAX_SECTION_TEXT))
+    elif len(args_text) <= MAX_CARD_BODY:
         return None
     return SectionBlock(
         block_id=f"args:{requirement.id or ''}",
@@ -277,20 +308,26 @@ def _build_confirmation_card(
         )
 
     button_value = encode_row_button_value(req_id, run_id, awaiting_ts, owner)
+    pr_task = _pr_task(requirement)
+    title = f"*{name}*"
+    if pr_task:
+        task_title, repo = pr_task
+        title = f"`{truncate(task_title, 140)}`"
+        body_text = f"Test, push a branch and open a PR in `{repo}`. No merge or deploy."
     return Card(
         block_id=f"rowact:{req_id}:confirmation",
-        title=MarkdownTextObject(text=f"*{name}*"),
+        title=MarkdownTextObject(text=title),
         body=MarkdownTextObject(text=body_text),
         actions=[
             ButtonElement(
                 action_id=ACTION_ROW_APPROVE,
-                text=PlainTextObject(text="Approve", emoji=True),
+                text=PlainTextObject(text="Start Task" if pr_task else "Approve", emoji=True),
                 style="primary",
                 value=button_value,
             ),
             ButtonElement(
                 action_id=ACTION_ROW_REJECT,
-                text=PlainTextObject(text="Deny", emoji=True),
+                text=PlainTextObject(text="Decline" if pr_task else "Deny", emoji=True),
                 style="danger",
                 value=button_value,
             ),

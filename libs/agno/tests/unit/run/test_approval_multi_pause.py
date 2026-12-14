@@ -380,6 +380,20 @@ def test_agent_merge_keeps_executed_call():
     assert run.tools[1] is decided
 
 
+@pytest.mark.parametrize("settled", [{"confirmed": False, "tool_call_error": True}, {"answered": True}])
+def test_agent_merge_keeps_rejected_and_answered_calls(settled):
+    from agno.agent._run import _apply_requirement_tools
+    from agno.models.response import ToolExecution
+    from agno.run.agent import RunOutput
+    from agno.run.requirement import RunRequirement
+
+    stored = ToolExecution(tool_call_id="call_1", tool_name="pay_invoice", requires_confirmation=False, **settled)
+    resent = ToolExecution(tool_call_id="call_1", tool_name="pay_invoice", requires_confirmation=True, **settled)
+    run = RunOutput(run_id="r", tools=[stored])
+    _apply_requirement_tools(run, [RunRequirement(tool_execution=resent)])
+    assert run.tools[0] is stored
+
+
 def test_team_merge_keeps_executed_call():
     from agno.team._run import _merge_tools_preserving_approval
 

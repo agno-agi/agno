@@ -14,6 +14,48 @@ def run_status_string(run_output: Any) -> str:
     return str(value) if value is not None else "COMPLETED"
 
 
+# A tool call's server-only fields: the record a call paused mid-call resumes from. It stays in storage, so
+# any worker can resume the call, but clients never need it and it holds the server's sealed request state.
+_SERVER_ONLY_TOOL_FIELDS = ("resume_state",)
+
+
+def public_tool(tool: Any) -> Any:
+    """A serialized tool call without its server-only fields."""
+    if not isinstance(tool, dict):
+        return tool
+    return {key: value for key, value in tool.items() if key not in _SERVER_ONLY_TOOL_FIELDS}
+
+
+def public_requirement(requirement: Any) -> Any:
+    """A serialized requirement whose tool call has no server-only fields."""
+    if not isinstance(requirement, dict) or not isinstance(requirement.get("tool_execution"), dict):
+        return requirement
+    return {**requirement, "tool_execution": public_tool(requirement["tool_execution"])}
+
+
+def public_run_payload(data: Any) -> Any:
+    """A serialized run or run event, or a list of them, as clients see it. Returns a copy.
+
+    Only known tool call places are cleaned: tools, requirements, a tool call event's tool, and the
+    events and member runs nested in a run. Other data, such as metadata or tool results, is kept as is.
+    """
+    if isinstance(data, list):
+        return [public_run_payload(item) for item in data]
+    if not isinstance(data, dict):
+        return data
+    public = dict(data)
+    if isinstance(public.get("tools"), list):
+        public["tools"] = [public_tool(tool) for tool in public["tools"]]
+    if isinstance(public.get("requirements"), list):
+        public["requirements"] = [public_requirement(requirement) for requirement in public["requirements"]]
+    if str(public.get("event", "")).startswith("ToolCall") and isinstance(public.get("tool"), dict):
+        public["tool"] = public_tool(public["tool"])
+    for key in ("events", "member_responses"):
+        if isinstance(public.get(key), list):
+            public[key] = [public_run_payload(item) for item in public[key]]
+    return public
+
+
 def serialized_paused_requirements(run_output: Any) -> Optional[List[Dict[str, Any]]]:
     """Serialized unresolved requirements when the run is paused, else None."""
     if not getattr(run_output, "is_paused", False):
@@ -25,7 +67,7 @@ def serialized_paused_requirements(run_output: Any) -> Optional[List[Dict[str, A
     serialized: List[Dict[str, Any]] = []
     for requirement in requirements:
         if hasattr(requirement, "to_dict"):
-            serialized.append(requirement.to_dict())
+            serialized.append(public_requirement(requirement.to_dict()))
         elif isinstance(requirement, dict):
-            serialized.append(requirement)
+            serialized.append(public_requirement(requirement))
     return serialized or None

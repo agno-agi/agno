@@ -5,6 +5,8 @@ from typing import Any, Dict, List, Literal, Optional, Union
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from agno.company.context import ContextRef
+from agno.db.schemas.tasks import MAX_TASK_CONTEXT_ENTRIES
 from agno.os.schema import InternalServerErrorResponse
 from agno.registry._reserved import MINI_AGENT_ID
 
@@ -94,6 +96,8 @@ class ProjectCounts(BaseModel):
 
 class GoalCounts(ProjectCounts):
     projects: int = Field(0, description="Non-archived Projects in proposed or active status")
+    routines: int = Field(0, description="Non-archived Routines")
+    sources: int = Field(0, description="Non-archived Sources")
 
 
 class GoalResponse(BaseModel):
@@ -114,7 +118,8 @@ TaskStatus = Literal["backlog", "ready", "in_progress", "in_review", "done", "ca
 
 class ProjectCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    goal_id: str = Field(..., min_length=1)
+    # The Goal this Project serves. Without one the Project stands on its own.
+    goal_id: Optional[str] = Field(None, min_length=1)
     name: str = Field(..., min_length=1)
     outcome: Optional[str] = None
     target_date: Optional[int] = None
@@ -143,7 +148,9 @@ class ProjectUpdate(BaseModel):
 
 class ProjectResponse(BaseModel):
     counts: ProjectCounts = Field(default_factory=ProjectCounts)
-    goal_id: str = Field(..., min_length=1)
+    goal_id: Optional[str] = None
+    # True for the one Default Project: always active, and it refuses edits, transitions and archive.
+    is_default: bool = False
     name: str = Field(..., min_length=1)
     outcome: Optional[str] = None
     target_date: Optional[int] = None
@@ -182,11 +189,15 @@ class TaskCreate(BaseModel):
     executor_type: Optional[Literal["agent", "team", "workflow"]] = None
     executor_id: Optional[str] = Field(None, min_length=1)
     model_config = ConfigDict(extra="forbid")
-    goal_id: str = Field(..., min_length=1)
+    # In a Project the Task takes the Project's Goal. In the Default Project it has this Goal or none.
+    goal_id: Optional[str] = Field(None, min_length=1)
     title: str = Field(..., min_length=1)
     brief: Optional[str] = None
-    project_id: str = Field(..., min_length=1)
+    # Without a Project the Task goes into the Default Project.
+    project_id: Optional[str] = Field(None, min_length=1)
     evidence: Optional[List[Dict[str, Any]]] = None
+    # What a run of the Task is given beside its brief. A reference that names nothing is refused.
+    context: Optional[List[ContextRef]] = Field(None, max_length=MAX_TASK_CONTEXT_ENTRIES)
     # In progress and later stages need a run, so they are reached through POST /company/tasks/{id}/runs.
     status: Literal["backlog", "ready", "cancelled"] = "backlog"
 
@@ -229,6 +240,8 @@ class TaskLastRun(BaseModel):
     session_id: Optional[str] = None
     error: Optional[str] = None
     attempt: Optional[int] = None
+    # What the attempt's input carried of the Task's context: each entry with the version sent.
+    context_sent: List[Dict[str, Any]] = Field(default_factory=list)
 
 
 class TaskTransitionOption(BaseModel):
@@ -247,11 +260,28 @@ class TaskResponse(BaseModel):
 
         return public_task({"transitions": value})["transitions"]
 
-    goal_id: str = Field(..., min_length=1)
+    @field_validator("context", mode="before")
+    @classmethod
+    def stored_context(cls, value):
+        # A Task nothing was attached to stores no list.
+        return value or []
+
+    @model_validator(mode="before")
+    @classmethod
+    def waiting(cls, value):
+        from agno.db.schemas.tasks import task_needs_input, task_waiting_since
+
+        if isinstance(value, dict) and value.get("waiting_since") is None:
+            return {**value, "waiting_since": task_waiting_since(value), "needs_input": task_needs_input(value)}
+        return value
+
+    goal_id: Optional[str] = None
     title: str = Field(..., min_length=1)
     brief: Optional[str] = None
     project_id: Optional[str] = None
     evidence: Optional[List[Dict[str, Any]]] = None
+    # Each entry: id, kind, ref, added_by and added_at.
+    context: List[Dict[str, Any]] = Field(default_factory=list)
     origin: Optional[str] = None
     routine_id: Optional[str] = None
     dedupe_key: Optional[str] = None
@@ -262,6 +292,8 @@ class TaskResponse(BaseModel):
     created_at: int
     updated_at: Optional[int] = None
     deleted_at: Optional[int] = None
+    # When the Task entered its current status.
+    waiting_since: Optional[int] = None
     executor_type: Optional[str] = None
     executor_id: Optional[str] = None
     accepted_by: Optional[str] = None
@@ -271,7 +303,10 @@ class TaskResponse(BaseModel):
     job_id: Optional[str] = None
     sandboxed: bool = False
     metadata: Optional[Dict[str, Any]] = None
+    # A result with needs_input holds the question its run left for a person.
     result: Optional[Dict[str, Any]] = None
+    # Set while the Task waits on a person's answer: the question, the attempt that asked it and the action.
+    needs_input: Optional[Dict[str, Any]] = None
     last_run: Optional[TaskLastRun] = None
     allowed_transitions: List[TaskTransitionOption] = Field(default_factory=list)
 
@@ -290,6 +325,8 @@ class TaskTransition(BaseModel):
 
     executor_type: Optional[Literal["agent", "team", "workflow"]] = None
     executor_id: Optional[str] = Field(None, min_length=1)
+    # The attempt this move answers, required to answer a Task that needs input. Another attempt is refused.
+    attempt: Optional[int] = Field(None, ge=1)
 
     @model_validator(mode="after")
     def validate_executor(self) -> "TaskTransition":
@@ -330,7 +367,7 @@ class WikiReadResponse(BaseModel):
 
 
 class CompanyFileReadResponse(WikiReadResponse):
-    """One read of a file in tasks/ or notes/. A long file takes more than one read."""
+    """One read of a Task's file. A long file takes more than one read."""
 
     # Where the next read starts. Null when this read reached the end of the file.
     next_offset: Optional[int] = None

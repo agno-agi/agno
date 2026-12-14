@@ -1,10 +1,12 @@
 """Router for MCP interface providing Model Context Protocol endpoints."""
 
+import asyncio
 import functools
 import inspect
 import logging
 import re
 from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 from typing import (
     TYPE_CHECKING,
@@ -150,17 +152,21 @@ def _enabled_builtin_tags(config: "Optional[MCPConfig]", has_exposures: bool = F
     return enabled
 
 
-def _builtin_tool_registrar(mcp: FastMCP, enabled_tags: set):
+def _builtin_tool_registrar(mcp: FastMCP, enabled_tags: set, run_tool_note: str = ""):
     """Return a drop-in replacement for ``mcp.tool`` that scopes the built-in tools.
 
     When a tool's tags intersect the enabled set, the tool is registered as usual.
     Otherwise the decorator is a no-op (the function is returned unregistered), so
     scoping happens at registration time without depending on FastMCP tool-removal APIs.
+
+    ``run_tool_note`` is added to the description of run_agent, run_team and run_workflow.
     """
 
     def register(*args: Any, **kwargs: Any):
         tags = kwargs.get("tags") or set()
         if tags & enabled_tags:
+            if run_tool_note and kwargs.get("name") in _RUN_TOOL_NAMES:
+                kwargs["description"] = f"{kwargs['description']} {run_tool_note}"
             title, annotations = tool_presentation(
                 kwargs.get("title"), kwargs.get("annotations"), source=f"built-in tool {kwargs.get('name')!r}"
             )
@@ -654,6 +660,9 @@ def _register_custom_tool(
         else:
             advice = "Rename one of them so each tool name is unique."
         raise ValueError(f'MCP custom tool name "{tool_obj.name}" collides with {claimant}. {advice}')
+    # A name the tool keeps out of a model's schema is not listed; a call that sends it is still taken.
+    for hidden_name in getattr(entrypoint if callable(entrypoint) else tool, "_agno_hidden_params", ()):
+        tool_obj.parameters.get("properties", {}).pop(hidden_name, None)
     mcp.add_tool(tool_obj)
     return tool_obj.name
 
@@ -1067,8 +1076,12 @@ async def _report_progress(ctx: Context, progress: float, message: str, total: O
     """Send a progress notification; a failure here must never break the run.
 
     FastMCP no-ops when the client did not send a progressToken, so this is safe to
-    call unconditionally.
+    call unconditionally. A run that goes on after its call has ended reports nothing:
+    the request the progress belonged to is over.
     """
+    call = _call_of_this_run.get()
+    if call is not None and call["ended"]:
+        return
     try:
         await ctx.report_progress(progress=progress, total=total, message=message)
     except Exception:
@@ -1082,7 +1095,9 @@ def _describe_tool_call_event(event: Any) -> str:
     return f"Tool call {verb}: {tool_name}"
 
 
-async def _consume_agentic_stream(ctx: Context, stream: Any, label: str) -> Union[RunOutput, TeamRunOutput]:
+async def _consume_agentic_stream(
+    ctx: Context, stream: Any, label: str, started: Optional[str] = None
+) -> Union[RunOutput, TeamRunOutput]:
     """Drive a streaming agent/team run and return its final output.
 
     The stream must be created with ``stream=True, stream_events=True,
@@ -1094,7 +1109,7 @@ async def _consume_agentic_stream(ctx: Context, stream: Any, label: str) -> Unio
     final: Optional[Union[RunOutput, TeamRunOutput]] = None
     error_message: Optional[str] = None
     ticks = 0
-    await _report_progress(ctx, 0.0, f"{label} started")
+    await _report_progress(ctx, 0.0, started or f"{label} started")
     async for item in stream:
         if isinstance(item, (RunOutput, TeamRunOutput)):
             final = item
@@ -1139,6 +1154,133 @@ def _detached_trace_context() -> Iterator[None]:
         otel_context.detach(token)
 
 
+# Runs still going after the call that started them has ended, and the cancels sent to stop one.
+# Held here so the event loop keeps them until they end.
+_runs_after_their_call: "set[asyncio.Future[Any]]" = set()
+
+# True while the plain-HTTP tool runner awaits a call. Its time budget is the server's own limit,
+# so a run still going when that call ends is stopped.
+_stop_run_with_the_call: ContextVar[bool] = ContextVar("agno_mcp_stop_run_with_the_call", default=False)
+
+# Set inside a run's task: whether the call that started the run has ended before the run did.
+_call_of_this_run: ContextVar[Optional[Dict[str, bool]]] = ContextVar("agno_mcp_call_of_this_run", default=None)
+
+_RUN_TOOL_NAMES = ("run_agent", "run_team", "run_workflow")
+
+
+def _run_is_stored(component: Any) -> bool:
+    """True when the run can be read after the call has ended: the component writes its runs to a database.
+
+    A remote component's run is stored by the AgentOS it lives on, which applies its own rule when
+    this server's request to it ends.
+    """
+    return not isinstance(component, BaseRemote) and getattr(component, "db", None) is not None
+
+
+def _components(os: "AgentOS") -> List[Any]:
+    return [*(os.agents or []), *(os.teams or []), *(os.workflows or [])]
+
+
+def _every_run_is_stored(os: "AgentOS") -> bool:
+    """True when there is a local component and every one stores its runs: through the AgentOS database or its own."""
+    local = [component for component in _components(os) if not isinstance(component, BaseRemote)]
+    if not local:
+        return False
+    return os.db is not None or all(_run_is_stored(component) for component in local)
+
+
+def _cut_short_note(enabled_tags: set, stored: bool, remote: bool = False) -> str:
+    """What a run tool's description says about a call that ends before its run; empty when runs are not stored.
+
+    ``remote``: some components are remote, whose runs end as the AgentOS they live on decides.
+    """
+    if not stored:
+        return ""
+    if remote:
+        note = (
+            "If a timeout or a stop cuts the call short, a run of a local agent, team or workflow goes on and "
+            "its result is stored; a remote one ends as the AgentOS it runs on decides."
+        )
+    else:
+        note = "If a timeout or a stop cuts the call short, the run goes on and its result is stored."
+    if "session" in enabled_tags:
+        note += " Read it with get_session_runs; get_sessions lists the newest session first."
+    if {"core", "lifecycle"} & enabled_tags:
+        note += " To stop a run, call cancel_run."
+    return note
+
+
+def _keep_until_done(task: "asyncio.Future[Any]") -> None:
+    def done(finished: "asyncio.Future[Any]") -> None:
+        _runs_after_their_call.discard(finished)
+        # Read the outcome so asyncio does not report it as never retrieved. The run has stored it.
+        if not finished.cancelled() and finished.exception() is not None:
+            logger.debug("A run that went on after its MCP call ended failed: %s", finished.exception())
+
+    _runs_after_their_call.add(task)
+    task.add_done_callback(done)
+
+
+async def _cancel_run_by_id(component: Any, run_id: str) -> None:
+    try:
+        await run_service.cancel_component_run(component, run_id, auth_token=None)
+    except Exception:
+        logger.warning("Could not cancel run %s after its MCP call ran out of time", run_id, exc_info=True)
+
+
+async def _stop_the_run(component: Any, run_id: Optional[str], task: "asyncio.Future[Any]") -> None:
+    """Stop a run whose call ran out of the server's own time budget.
+
+    The cancel by id comes first: it reaches the runs of a team's members and a workflow's steps,
+    so a sandbox turn among them sees the intent and stops instead of detaching. Then the task is
+    cancelled, unless the run itself is a sandbox turn, whose task only watches the computer.
+    """
+    if run_id is not None and not isinstance(component, BaseRemote):
+        await _cancel_run_by_id(component, run_id)
+    if run_id is None or getattr(component, "sandbox", None) is None:
+        task.cancel()
+
+
+async def _outlive_the_call(work: Any, component: Any, run_id: Optional[str]) -> Any:
+    """Await a run so that the end of the call does not decide the end of the run.
+
+    A client ends a call early by cancelling it, by its own timeout, or by closing the connection;
+    over streamable HTTP the three are often the same signal. What happens to the run then:
+
+    - The run is stored: it goes on to its end and is stored, so it can be read with
+      get_session_runs. The work is not lost because a client's timer fired. Stopping a run is
+      what cancel_run is for.
+    - The run is not stored: nobody could read the answer, so it is cancelled with the call.
+    - The call ran out of the server's own time budget (the plain-HTTP tool runner): the run is
+      stopped. It is cancelled by its id, which reaches the runs of its members or steps and
+      retires any computer they work on, and then its task is cancelled, which ends a model call
+      at once. A turn in a sandbox keeps its task: the task only watches the computer, and
+      cancelling it would leave the turn working there with the run stored as running for ever.
+
+    The run has a task of its own, so cancelling the call's task cannot reach into it.
+    """
+    call = {"ended": False}
+    marker = _call_of_this_run.set(call)
+    try:
+        # The task copies the context here, so the run sees ``call`` and the caller does not keep it.
+        task = asyncio.ensure_future(work)
+    finally:
+        _call_of_this_run.reset(marker)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        if task.done():
+            raise
+        # No await from here on: the cancellation that ended the call may be delivered again at one.
+        call["ended"] = True
+        _keep_until_done(task)
+        if _stop_run_with_the_call.get():
+            _keep_until_done(asyncio.ensure_future(_stop_the_run(component, run_id, task)))
+        elif not _run_is_stored(component):
+            task.cancel()
+        raise
+
+
 async def _run_agentic_component(
     ctx: Context, component: Any, message: str, user_id: Optional[str], session_id: Optional[str], label: str
 ) -> Union[RunOutput, TeamRunOutput]:
@@ -1150,27 +1292,76 @@ async def _run_agentic_component(
     streaming contract -- in both cases the streaming ``arun`` never yields the final
     output object, so they run non-streaming (no intermediate progress, same result
     contract).
+
+    The run goes on when the call ends early, as ``_outlive_the_call`` describes. Its id is
+    chosen here for the components that take one, so the first progress message can name the
+    run and a run in a sandbox can be cancelled by it.
     """
     from agno.agent.agent import Agent
+    from agno.agents.base import BaseExternalAgent
     from agno.team.team import Team
 
-    with _detached_trace_context():
-        if not isinstance(component, (Agent, Team)):
-            # Forward the caller's bearer token to Remote* proxies (as the REST routers
-            # do) so a protected downstream AgentOS accepts the run; duck-typed protocol
-            # implementations do not take auth_token, so only pass it to BaseRemote.
-            extra = {"auth_token": _forwarded_auth_token()} if isinstance(component, BaseRemote) else {}
-            return await component.arun(message, user_id=user_id, session_id=session_id, **extra)
+    run_id = str(uuid4()) if isinstance(component, (Agent, Team, BaseExternalAgent)) else None
+    started = f"{label} started" + (f": run_id {run_id}, session_id {session_id}" if run_id else "")
 
-        stream = component.arun(
-            message,
-            user_id=user_id,
-            session_id=session_id,
-            stream=True,
-            stream_events=True,
-            yield_run_output=True,
-        )
-        return await _consume_agentic_stream(ctx, stream, label=label)
+    async def run() -> Union[RunOutput, TeamRunOutput]:
+        with _detached_trace_context():
+            if not isinstance(component, (Agent, Team)):
+                # Forward the caller's bearer token to Remote* proxies (as the REST routers
+                # do) so a protected downstream AgentOS accepts the run; duck-typed protocol
+                # implementations do not take auth_token, so only pass it to BaseRemote.
+                extra: Dict[str, Any] = (
+                    {"auth_token": _forwarded_auth_token()} if isinstance(component, BaseRemote) else {}
+                )
+                if run_id is not None:
+                    extra["run_id"] = run_id
+                await _report_progress(ctx, 0.0, started)
+                return await component.arun(message, user_id=user_id, session_id=session_id, **extra)
+
+            stream = component.arun(
+                message,
+                user_id=user_id,
+                session_id=session_id,
+                run_id=run_id,
+                stream=True,
+                stream_events=True,
+                yield_run_output=True,
+            )
+            return await _consume_agentic_stream(ctx, stream, label=label, started=started)
+
+    return await _outlive_the_call(run(), component, run_id)
+
+
+async def _run_workflow(
+    ctx: Context, workflow: Any, message: str, user_id: Optional[str], session_id: str
+) -> WorkflowRunOutput:
+    """Run a workflow for a run tool. The run goes on when the call ends early, as ``_outlive_the_call`` describes."""
+    from agno.workflow.remote import RemoteWorkflow
+
+    remote = isinstance(workflow, RemoteWorkflow)
+    run_id = None if remote else str(uuid4())
+
+    async def run() -> WorkflowRunOutput:
+        # Detach from FastMCP's tool-call span so the workflow run is its own root trace.
+        with _detached_trace_context():
+            if remote:
+                return await workflow.arun(
+                    message, user_id=user_id, session_id=session_id, auth_token=_forwarded_auth_token()
+                )
+            steps = getattr(workflow, "steps", None)
+            total_steps = float(len(steps)) if isinstance(steps, (list, tuple)) and steps else None
+            stream = workflow.arun(
+                message,
+                user_id=user_id,
+                session_id=session_id,
+                run_id=run_id,
+                stream=True,
+                stream_events=True,
+            )
+            started = f"Workflow started: run_id {run_id}, session_id {session_id}"
+            return await _consume_workflow_stream(ctx, workflow, stream, total_steps, user_id, started=started)
+
+    return await _outlive_the_call(run(), workflow, run_id)
 
 
 def _describe_step_event(event: Any, total_steps: Optional[float]) -> str:
@@ -1190,6 +1381,7 @@ async def _consume_workflow_stream(
     stream: Any,
     total_steps: Optional[float],
     user_id: Optional[str],
+    started: str = "Workflow started",
 ) -> WorkflowRunOutput:
     """Drive a streaming workflow run and return its final output.
 
@@ -1211,7 +1403,7 @@ async def _consume_workflow_stream(
     run_id: Optional[str] = None
     session_id: Optional[str] = None
     ticks = 0.0
-    await _report_progress(ctx, 0.0, "Workflow started")
+    await _report_progress(ctx, 0.0, started)
     async for item in stream:
         if isinstance(item, WorkflowRunOutput):
             final = item
@@ -1551,6 +1743,12 @@ _TOOL_NAME_VALID_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 # is part of the tool's calling convention, not something each component should restate.
 _EXPOSED_SESSION_SENTENCE = (
     "Pass the returned session_id back to continue the conversation; omit it to start a new one."
+)
+# Said in every run tool's description when continue_run is registered: a paused result reads like
+# an answer, and the description is what a client model has read before it calls.
+_PAUSED_SENTENCE = (
+    "A result that says the run is paused means the action it waits for has not been done yet: ask the "
+    "person, then call continue_run as the result describes."
 )
 
 
@@ -1901,8 +2099,6 @@ def _make_exposed_workflow_tool(
         user_id: _RunUserId = None,
         session_id: _RunSessionId = None,
     ) -> ToolResult:
-        from agno.workflow.remote import RemoteWorkflow
-
         await _require_tool_scopes("POST", f"/workflows/{component_id}/runs")
         resolved_user_id = _resolve_user_id(user_id)
         workflow = await _resolve_run_component(
@@ -1911,23 +2107,7 @@ def _make_exposed_workflow_tool(
         # Mint a fresh session per call when omitted (matches REST), never the sticky default.
         new_session_id = _session_id_or_new(session_id)
         await _assert_session_writable_mcp(os, workflow, new_session_id, resolved_user_id, SessionType.WORKFLOW)
-        # Detach from FastMCP's tool-call span so the workflow run is its own root trace.
-        with _detached_trace_context():
-            if isinstance(workflow, RemoteWorkflow):
-                run_output = await workflow.arun(
-                    message, user_id=resolved_user_id, session_id=new_session_id, auth_token=_forwarded_auth_token()
-                )
-                return build_run_tool_result(run_output, result_mode, continue_run_available=continue_run_available)
-            steps = getattr(workflow, "steps", None)
-            total_steps = float(len(steps)) if isinstance(steps, (list, tuple)) and steps else None
-            stream = workflow.arun(
-                message,
-                user_id=resolved_user_id,
-                session_id=new_session_id,
-                stream=True,
-                stream_events=True,
-            )
-            run_output = await _consume_workflow_stream(ctx, workflow, stream, total_steps, resolved_user_id)
+        run_output = await _run_workflow(ctx, workflow, message, resolved_user_id, new_session_id)
         return build_run_tool_result(run_output, result_mode, continue_run_available=continue_run_available)
 
     return run_exposed_workflow
@@ -1972,7 +2152,8 @@ def _register_exposed_components(
     taken.update(custom_tool_names or {})
 
     # When neither the default tools nor the lifecycle opt-in registers continue_run,
-    # the paused-result text points the caller at REST instead of a missing tool.
+    # the paused-result text points the caller at REST instead of a missing tool, and
+    # the tool descriptions do not name continue_run.
     continue_run_available = bool({"core", "lifecycle"} & enabled_tags)
     singulars = {"agents": "agent", "teams": "team", "workflows": "workflow"}
 
@@ -2057,6 +2238,8 @@ def _register_exposed_components(
         if not base_description.endswith((".", "!", "?")):
             base_description += "."
         description = f"{base_description} {_EXPOSED_SESSION_SENTENCE}"
+        if continue_run_available:
+            description = f"{description} {_PAUSED_SENTENCE}"
 
         if kind == "workflows":
             fn = _make_exposed_workflow_tool(os, component_id, result_mode, continue_run_available)
@@ -2072,7 +2255,14 @@ def _register_exposed_components(
             fallback_title=component_name or tool_name,
             source=f'as_tool(annotations=...) on {singular} "{component_id}"',
         )
-        mcp.tool(name=tool_name, title=title, description=description, annotations=annotations)(fn)
+        # Last in the description: what happens to the run when the call is cut short.
+        cut_short = _cut_short_note(enabled_tags, _run_is_stored(component))
+        mcp.tool(
+            name=tool_name,
+            title=title,
+            description=f"{description} {cut_short}" if cut_short else description,
+            annotations=annotations,
+        )(fn)
 
 
 # Mandated by the schema's $schema pattern; not hosted until the extension graduates.
@@ -2276,7 +2466,9 @@ async def _call_within_the_budget(coro: Any, timeout_seconds: float) -> Any:
     ``run_agent`` went on driving the model and spending tokens for an answer nobody
     would read. Racing the work against a timer and cancelling the loser stops it for
     real: the cancellation propagates through ``agent.arun`` into the model's own HTTP
-    request, so generation ends rather than finishing unobserved.
+    request, so generation ends rather than finishing unobserved. A run tool passes the
+    cancellation on to its run only while ``_stop_run_with_the_call`` is set, which the
+    caller of this function does; see ``_outlive_the_call``.
 
     A tool that blocks rather than awaits (``time.sleep``, a synchronous driver) is run
     in fastmcp's threadpool, so the event loop keeps serving other requests and the 504
@@ -2434,6 +2626,10 @@ def _register_tool_run_endpoint(
         version = VersionSpec(eq=published.version) if published.version is not None else None
 
         started = time.perf_counter()
+        # This endpoint's budget is the server's own limit: a run still going when it ends is
+        # stopped, where a run whose MCP client went away goes on. Set before the call's task is
+        # made, so the tool reads it.
+        stopping = _stop_run_with_the_call.set(True)
         try:
             result = await _call_within_the_budget(
                 mcp.call_tool(tool_name, arguments, version=version), timeout_seconds
@@ -2463,6 +2659,8 @@ def _register_tool_run_endpoint(
             # The tool ran and failed. That is a result, not a transport failure, so the
             # status stays 200 while the body matches every other failure.
             return _failed("tool_error", str(exc), 200, started=started)
+        finally:
+            _stop_run_with_the_call.reset(stopping)
 
         payload = _tool_result_payload(result)
         payload["durationMs"] = round((time.perf_counter() - started) * 1000)
@@ -2591,7 +2789,15 @@ def build_mcp_server(
 
     # Decorator used to register the built-in tools. Honors ``mcp_config`` scoping;
     # behaves exactly like ``mcp.tool`` when no config (or default config) is provided.
-    register_builtin_tool = _builtin_tool_registrar(mcp, enabled_tags)
+    register_builtin_tool = _builtin_tool_registrar(
+        mcp,
+        enabled_tags,
+        run_tool_note=_cut_short_note(
+            enabled_tags,
+            stored=_every_run_is_stored(os),
+            remote=any(isinstance(component, BaseRemote) for component in _components(os)),
+        ),
+    )
 
     # How the run tools serialize their results ("trimmed" keeps the frontend model's
     # context clean; "full" is the escape hatch for programmatic clients).
@@ -2732,10 +2938,7 @@ def build_mcp_server(
     @register_builtin_tool(
         name="run_agent",
         title="Run Agent",
-        description=(
-            "Run an agent with a message and get its response. If the result status is PAUSED, resolve "
-            "the returned requirements and call continue_run."
-        ),
+        description=f"Run an agent with a message and get its response. {_PAUSED_SENTENCE}",
         tags={"core"},
         annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True},
     )  # type: ignore
@@ -2760,10 +2963,7 @@ def build_mcp_server(
     @register_builtin_tool(
         name="run_team",
         title="Run Team",
-        description=(
-            "Run a team of agents with a message and get its response. If the result status is PAUSED, "
-            "resolve the returned requirements and call continue_run."
-        ),
+        description=f"Run a team of agents with a message and get its response. {_PAUSED_SENTENCE}",
         tags={"core"},
         annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True},
     )  # type: ignore
@@ -2790,8 +2990,7 @@ def build_mcp_server(
         title="Run Workflow",
         description=(
             "Run a workflow with an input message and get its result. Can be long-running: progress is "
-            "reported per step when the client supports it. If the result status is PAUSED, resolve the "
-            "returned requirements and call continue_run."
+            f"reported per step when the client supports it. {_PAUSED_SENTENCE}"
         ),
         tags={"core"},
         annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True},
@@ -2803,31 +3002,13 @@ def build_mcp_server(
         user_id: _RunUserId = None,
         session_id: _RunSessionId = None,
     ) -> ToolResult:
-        from agno.workflow.remote import RemoteWorkflow
-
         await _require_tool_scopes("POST", f"/workflows/{workflow_id}/runs")
         user_id = _resolve_user_id(user_id)
         workflow = await _resolve_run_component(os, "workflows", workflow_id, user_id=user_id, session_id=session_id)
         # Mint a fresh session per call when omitted (matches REST), never the sticky default.
         session_id = _session_id_or_new(session_id)
         await _assert_session_writable_mcp(os, workflow, session_id, user_id, SessionType.WORKFLOW)
-        # Detach from FastMCP's tool-call span so the workflow run is its own root trace.
-        with _detached_trace_context():
-            if isinstance(workflow, RemoteWorkflow):
-                run_output = await workflow.arun(
-                    message, user_id=user_id, session_id=session_id, auth_token=_forwarded_auth_token()
-                )
-                return build_run_tool_result(run_output, result_mode)
-            steps = getattr(workflow, "steps", None)
-            total_steps = float(len(steps)) if isinstance(steps, (list, tuple)) and steps else None
-            stream = workflow.arun(
-                message,
-                user_id=user_id,
-                session_id=session_id,
-                stream=True,
-                stream_events=True,
-            )
-            run_output = await _consume_workflow_stream(ctx, workflow, stream, total_steps, user_id)
+        run_output = await _run_workflow(ctx, workflow, message, user_id, session_id)
         return build_run_tool_result(run_output, result_mode)
 
     # ==================== Run Lifecycle Tools ====================
@@ -2900,16 +3081,21 @@ def build_mcp_server(
                     published_only=False,
                 )
         await _report_progress(ctx, 0.0, f"Continuing run {run_id}")
-        try:
+
+        async def continue_paused() -> Any:
             # Detach from FastMCP's tool-call span so the resumed run is its own root trace.
             with _detached_trace_context():
-                run_output = await run_service.continue_paused_run(
+                return await run_service.continue_paused_run(
                     component,
                     run_id=run_id,
                     session_id=session_id,
                     user_id=user_id,
                     requirements=requirements,
                 )
+
+        try:
+            # The continued run goes on when this call ends early, like a run a run tool started.
+            run_output = await _outlive_the_call(continue_paused(), component, run_id)
         except run_service.RemoteContinuationUnsupported as e:
             raise Exception(str(e))
         return build_run_tool_result(run_output, result_mode)
@@ -3146,7 +3332,12 @@ class _MCPAuthorizeMiddleware:
         self.defer_unauthenticated = defer_unauthenticated
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-        if scope["type"] == "http" and (self.only_path is None or scope.get("path") == self.only_path):
+        from starlette._utils import get_route_path
+
+        # Compare the path under the mount and without one trailing newline, as the router does.
+        if scope["type"] == "http" and (
+            self.only_path is None or get_route_path(scope).removesuffix("\n") == self.only_path
+        ):
             state = scope.get("state") or {}
             if self.defer_unauthenticated and not state.get("authenticated"):
                 await self.app(scope, receive, send)
@@ -3179,7 +3370,8 @@ def _identity_bridge_kwargs(os: "AgentOS") -> Dict[str, Any]:
 
     config = getattr(os, "authorization_config", None)
     admin_scope = getattr(config, "admin_scope", None) if config is not None else None
-    user_isolation = bool(getattr(config, "user_isolation", False)) if config is not None else False
+    # Either AgentOS(user_isolation=True) or the legacy AuthorizationConfig flag turns it on.
+    user_isolation = getattr(os, "user_isolation", False) is True or bool(getattr(config, "user_isolation", False))
     # User directory: mcp_auth exempts /mcp from the parent AuthMiddleware, so the bridge
     # must re-apply the disabled-user kill-switch itself. The directory is a peer of authz
     # (AgentOS(user_directory=...)), so read it from there, not authorization_config.
@@ -3342,8 +3534,12 @@ def get_mcp_server(
         from starlette.middleware import Middleware as StarletteMiddleware
 
         from agno.os.mcp_auth import MCPIdentityBridgeMiddleware
+        from agno.os.mcp_auth_agno import AgentOSAuth
 
-        inner_middleware: List[Any] = [StarletteMiddleware(MCPIdentityBridgeMiddleware, **_identity_bridge_kwargs(os))]
+        bridge_kwargs = _identity_bridge_kwargs(os)
+        if isinstance(os.mcp_auth, AgentOSAuth):
+            bridge_kwargs["agno_sign_in"] = os.mcp_auth
+        inner_middleware: List[Any] = [StarletteMiddleware(MCPIdentityBridgeMiddleware, **bridge_kwargs)]
         if mcp_config is not None and mcp_config.authorize is not None:
             inner_middleware.append(
                 StarletteMiddleware(

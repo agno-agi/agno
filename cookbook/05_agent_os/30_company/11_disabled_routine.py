@@ -26,7 +26,7 @@ if __name__ == "__main__":
                     executor_type="agent",
                     executor_id="reviewer",
                     instructions="Review documentation and propose useful improvements.",
-                    cron_expr="0 9 * * *",
+                    cron="0 9 * * *",
                     enabled=False,
                 ),
             ],

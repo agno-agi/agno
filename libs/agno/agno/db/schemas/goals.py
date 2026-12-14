@@ -1,6 +1,77 @@
 """Validation shared by Goal managers and database adapters."""
 
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple, cast
+
+# Tells an update that names no expected objective from one that expects a Goal with no objective.
+_UNSET_OBJECTIVE = cast(Optional[str], object())
+
+
+class GoalUnavailable(ValueError):
+    """A hierarchy write lost its parent Goal before it acquired the lock."""
+
+
+def routine_archived_with_goal(schedule: Dict[str, Any], goal_id: str, now: int) -> Optional[Dict[str, Any]]:
+    """The schedule write that archives a Routine with its Goal, or None when it is already archived.
+
+    The marker records that the Goal archived it and whether it was enabled, so restoring the Goal
+    brings back only these Routines and leaves the ones a person archived alone.
+    """
+    payload = dict(schedule.get("payload") or {})
+    metadata = dict(payload.get("metadata") or {})
+    if metadata.get("deleted_at") is not None:
+        return None
+    metadata["deleted_at"] = now
+    metadata["archived_by"] = {"type": "goal", "id": goal_id, "enabled": bool(schedule.get("enabled"))}
+    payload.pop("_agno_pending_creation", None)
+    return {"enabled": False, "payload": {**payload, "metadata": metadata}}
+
+
+def routine_restored_with_goal(schedule: Dict[str, Any], goal_id: str) -> Optional[Dict[str, Any]]:
+    """The schedule write that restores a Routine its Goal archived, or None for any other Routine.
+
+    An on-demand Routine returns to the state it had. A scheduled Routine that was enabled returns
+    paused, because its next run time is stale: a person resumes it.
+    """
+    payload = dict(schedule.get("payload") or {})
+    metadata = dict(payload.get("metadata") or {})
+    marker = metadata.get("archived_by")
+    if (
+        schedule.get("managed_by") != "company"
+        or (metadata.get("goal_id") or metadata.get("product_id")) != goal_id
+        or metadata.get("deleted_at") is None
+        or not isinstance(marker, dict)
+        or (marker.get("type"), marker.get("id")) != ("goal", goal_id)
+    ):
+        return None
+    del metadata["deleted_at"], metadata["archived_by"]
+    update: Dict[str, Any] = {"payload": {**payload, "metadata": metadata}}
+    if marker.get("enabled"):
+        if schedule.get("cron_expr"):
+            update["disabled_reason"] = "company_goal_archived"
+        else:
+            update["enabled"] = True
+    return update
+
+
+class ObjectiveChanged(ValueError):
+    """A Goal no longer holds the objective the caller read. Nothing was written."""
+
+    def __init__(self, current: Optional[str]):
+        super().__init__("The Goal's objective changed after it was read")
+        # The objective the Goal holds now.
+        self.current = current
+
+
+def same_text(sent: Optional[str], stored: Optional[str]) -> bool:
+    """Whether two texts have the same words. No text and empty text are the same, and spacing is not compared."""
+    return (sent or "").split() == (stored or "").split()
+
+
+def declaration_value(field: str, value: Optional[str]) -> Optional[str]:
+    """Compare objectives across YAML and editor line endings, retaining meaningful Markdown whitespace."""
+    if field == "objective":
+        return (value or "").replace("\r\n", "\n").rstrip("\n")
+    return value
 
 
 def validate_goal_fields(fields: Dict[str, Any]) -> None:

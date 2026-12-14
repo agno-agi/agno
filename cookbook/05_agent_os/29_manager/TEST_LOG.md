@@ -1,5 +1,85 @@
 # Test log
 
+## Notes are a declared FileSystem, 2026-12-03
+
+### manager_with_resources.py
+
+**Status:** PASS
+
+**Description:** Imported `cookbook/05_agent_os/29_manager/manager_with_resources.py` with `.venv/bin/python`
+and this branch's `agno` on the path, with a placeholder key and no model call. The example declares one
+`FileSystem`, gives it to Super Agent as `OSManager(notes=...)` and puts its tools in the registry as `notes`.
+A note was written through Super Agent's tool as one user and read through the registry's toolkit as another.
+
+**Result:** Super Agent holds seven tools named `notes_...`. The registry toolkit holds the same seven under
+their plain names. The note written as `alice` was read as `bob`. The server was not started and no chat was run.
+
+---
+
+## Compaction, 2026-11-28
+
+### manager_compaction.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/05_agent_os/29_manager/manager_compaction.py` with `.venv/bin/python`,
+`gpt-5.6-luna` and a new SQLite database. Super Agent has `Compaction(compact_at_tokens=20_000, uncompacted_runs=1)`.
+It is told three facts, sent five pasted notes, then asked for the facts.
+
+**Result:** One compaction: 12 messages folded, 18387 -> 5173 tokens. The answer named the contact, the
+account number, the ship date and the depot correctly.
+
+---
+
+## Finished-work reports, 2026-11-26
+
+### manager_finished_work.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/05_agent_os/29_manager/manager_finished_work.py` with `.venv/bin/python`,
+`gpt-5.6-luna`, a new SQLite database, no Company and no durable queue. Super Agent is asked to run
+a 20-second workflow in the background, and then nothing is sent.
+
+**Result:** The first reply came with a receipt. After the workflow ended the conversation held a
+second run, started by AgentOS, whose reply said the Investigator finished and that the export job
+uses the old IAM role. Its input starts with "Finished work report from AgentOS" and its metadata holds
+`agno_finished_work_report` with the run's id and status.
+
+---
+## Background runs from chat, 2026-11-26
+
+### manager_background_runs.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/05_agent_os/29_manager/manager_background_runs.py` with
+`.venv/bin/python`, `gpt-5.6-luna`, a new SQLite database, no Company and no durable queue. Super
+Agent is asked to run a 20-second workflow in the background, then an unrelated question, then
+"Thanks. Anything else?" after the workflow has finished.
+
+**Result:** The first turn took 4.1 seconds and called `start_background_run`; the reply said the
+run was pending. "What is 17 times 23?" was answered in 1.9 seconds with no tool call. The third
+turn called `check_background_run` once and said the Investigator finished, with its finding.
+
+---
+
+## Token scopes count beside roles by default, 2026-11-24
+
+### check_manager_permissions.py
+
+**Status:** PASS
+
+**Description:** `manager_user_access.py` now sets `trust_token_scopes=False`. Token scopes count
+beside managed roles unless that is set, and this example's point is that the role decides alone.
+Re-ran the in-process HTTP checker with a temporary development signing key and no model API key.
+
+**Result:** All seven checks pass, including "An unassigned user cannot discover Super Agent"
+(403) and "An admin token claim cannot grant Alice publishing access" (403). Without the setting
+the first of these returned 200, because the checker's tokens carry `agent_os:admin`. No model calls.
+
+---
+
 ## PR #11394 review, 2026-10-30
 
 ### manager_discovery.py
@@ -850,5 +930,15 @@ provider calls were made.
 **Description:** Super Agent does the work itself with direct tools and has one member, Platform Builder. Ran `manager_diagnostics.py`, `manager_discovery.py` and `check_manager_permissions.py` with a placeholder `OPENAI_API_KEY`. Loaded `basic_manager.py`, `manager_source.py`, `manager_with_resources.py`, `manager_builds_agents.py` and `manager_user_access.py` with `runpy` to build each AgentOS without serving it. Each Super Agent has members `['platform-builder']`, `tool_call_limit` 24 and `num_history_runs` 5. `manager_source.py` has `list_files`, `read_file` and `search_content` on Super Agent.
 
 **Result:** Diagnostics returned overall WARN: 5 checks PASS, 2 SKIP, and authorization disabled WARN. Discovery listed the components. All seven permission checks passed. `manager_with_resources.py` had duplicate `list_files`, `read_file` and `search_content` tools from the notebook and `root`; Super Agent keeps the first, so source reads went to the notebook. The example now sets no `root`, and the construction check found no duplicate tool names. Conversations in the serving examples need a live model and were not run. No model calls were made.
+
+---
+
+### manager_proactive.py (2026-12-05)
+
+**Status:** PASS, with a local stand-in for Slack
+
+**Description:** `OSManager(proactive=True)` with `AGENTOS_PROACTIVE_CHANNEL=#agentos`, Company, the scheduler and a Slack interface on Super Agent. The example adds one proposed Task, "Upgrade to Agno 3.3.2", whose brief says the upstream template pins 3.3.2 and this AgentOS runs 3.3.1. Ran it with `gpt-5.6-luna` and started two checks with `POST /schedules/agno-super-agent-proactive/trigger`. The Slack Web API was a local stand-in that records each call, because no working Slack credentials were on this machine. Ran with `.venv/bin/python`: `.venvs/demo` on this machine has no `slack_bolt`.
+
+**Result:** At startup the channel name was resolved with `auth.test` and `conversations.list`. The first check returned `waiting: 1, new: 1, posted: 1, model_runs: 1, raised: "Upgrade to Agno 3.3.2"` and made one `chat.postMessage` call to the channel's ID: two sentences that say the installation is behind upstream, then "Reply in this thread: <@U0BOT> **start it**". The second check returned `new: 0, posted: 0, model_runs: 0` and made no Slack call. No warning in the log. Not run against a real Slack workspace.
 
 ---

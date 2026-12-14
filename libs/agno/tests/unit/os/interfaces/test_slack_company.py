@@ -12,16 +12,20 @@ from slack_sdk.errors import SlackApiError
 
 from agno.agent import Agent
 from agno.db.json import JsonDb
+from agno.db.schemas import tasks as tasks_schema
 from agno.db.schemas.tasks import task_run_id
 from agno.db.sqlite import SqliteDb
+from agno.models.response import ToolExecution
 from agno.os import AgentOS, CompanyConfig
 from agno.os.authz import Authorization
-from agno.os.interfaces.slack import company as company_module
+from agno.os.interfaces.slack import delivery as delivery_module
 from agno.os.interfaces.slack.company import _RESULT_EVENT, CompanyBridge, TaskDelivery
 from agno.os.interfaces.slack.helpers import LookupCache
 from agno.registry import Registry
+from agno.run.agent import RunOutput
 from agno.run.base import RunStatus
 from agno.run.team import TeamRunOutput
+from agno.session.agent import AgentSession
 from agno.session.team import TeamSession
 from agno.team import Team
 
@@ -31,6 +35,7 @@ SECRET = "slack-company-tests-secret-at-least-32-bytes"
 ENTITY_ID = "superagent"
 THREAD = "1708123456.000100"
 SESSION_ID = f"{ENTITY_ID}:C123:{THREAD}"
+BOT = "U0SUPERAGENT"
 
 
 class FakeSlack:
@@ -45,7 +50,8 @@ class FakeSlack:
         self.users_info = AsyncMock(side_effect=self._users_info)
 
     async def _post(self, **kwargs: Any) -> Dict[str, Any]:
-        self.thread.append({"bot_id": "B1", "text": kwargs["text"], "metadata": kwargs.get("metadata")})
+        text = kwargs.get("markdown_text") or kwargs.get("text")
+        self.thread.append({"bot_id": "B1", "text": text, "metadata": kwargs.get("metadata")})
         return {"ok": True}
 
     async def _replies(self, channel: str, ts: str, cursor: Optional[str] = None, **kwargs: Any):
@@ -61,7 +67,7 @@ class FakeSlack:
         }
 
     async def _users_info(self, user: str) -> Dict[str, Any]:
-        return {"user": {"profile": {"email": self.emails.get(user)}}}
+        return {"user": {"is_email_confirmed": True, "profile": {"email": self.emails.get(user)}}}
 
     def posted(self) -> List[Dict[str, Any]]:
         return [call.kwargs for call in self.chat_postMessage.await_args_list]
@@ -177,19 +183,24 @@ def _delivery(
     users: Optional[Dict[str, str]] = None,
     resolve_user_identity: bool = False,
     default_role: Optional[str] = None,
+    authorize_senders: bool = False,
+    markdown: bool = True,
 ):
     ctx = SimpleNamespace(
         company=CompanyBridge(agent_os),
         entity=Team(id=ENTITY_ID, members=[], db=db),
         entity_id=ENTITY_ID,
+        bot_user_id=BOT,
+        token="xoxb-company-tests",
         users=users,
         default_role=default_role,
+        authorize_senders=authorize_senders,
         resolve_user_identity=resolve_user_identity,
         web=lambda: slack,
         lookup_cache=LookupCache(),
         runs=SimpleNamespace(spawn=asyncio.ensure_future),
         failing=set(),
-        markdown=True,
+        markdown=markdown,
         unfurl_links=True,
         unfurl_media=True,
     )
@@ -234,12 +245,236 @@ async def test_sweep_posts_result_once_to_thread(company):
     [post] = slack.posted()
     assert post["channel"] == "C123" and post["thread_ts"] == THREAD
     assert post["metadata"] == {"event_type": _RESULT_EVENT, "event_payload": {"task_id": task["id"], "attempt": 1}}
-    assert post["text"].startswith(f"'Investigate' (Task {task['id']}, attempt 1): finished, waiting for review")
-    assert "Found it: the old IAM role." in post["text"]
+    # The outcome and how to respond. The Task and attempt stay in the Slack marker.
+    assert post["markdown_text"] == (
+        "**Ready for review · Investigate**\n\n"
+        "Found it: the old IAM role.\n\n"
+        f"Reply in this thread with <@{BOT}> to accept or request changes."
+    )
+    assert "text" not in post and (post["unfurl_links"], post["unfurl_media"]) == (True, True)
     # The marker read starts at the attempt, so a long thread does not hide it.
-    attempt_start = db.get_task(task["id"])["transitions"][-1]["created_at"]
+    attempt_start = [t for t in db.get_task(task["id"])["transitions"] if t.get("attempt")][-1]["created_at"]
     assert slack.marker_reads()[0]["oldest"] == str(attempt_start)
     assert db.get_session(SESSION_ID, None, deserialize=False)["session_data"] == before
+
+
+def _result_text(db: SqliteDb, agent_os: AgentOS, task: Dict[str, Any], channel: str = "C123", **ctx: Any) -> str:
+    """The result as the sweep would post it for the Task as it is stored now."""
+    row = db.get_task(task["id"])
+    return asyncio.run(_delivery(agent_os, db, FakeSlack(), **ctx)._message(row, channel))
+
+
+def _set_task(db: SqliteDb, task: Dict[str, Any], **fields: Any) -> None:
+    """Write a Task's stored fields as a run or a move leaves them."""
+    table = db._get_table(table_type="tasks")
+    with db.Session() as session, session.begin():
+        session.execute(table.update().where(table.c.id == task["id"]).values(**fields))
+
+
+@pytest.mark.parametrize(
+    "status, result, became, reply",
+    [
+        (
+            "in_review",
+            {"status": "COMPLETED", "content": "Which region?", "needs_input": "Which region?"},
+            "Needs your input",
+            "answer it",
+        ),
+        (
+            "in_review",
+            {"status": "ERROR", "content": "The sandbox could not start."},
+            "Failed",
+            "retry it or ask what went wrong",
+        ),
+        (
+            "in_progress",
+            {"status": "ERROR", "content": "The sandbox could not start."},
+            "Failed",
+            "retry it or ask what went wrong",
+        ),
+        (
+            "in_progress",
+            {"status": "CANCELLED", "content": "Stopped."},
+            "Stopped",
+            "start it again",
+        ),
+        ("done", {"status": "COMPLETED", "content": "Found it."}, "Done", None),
+        ("cancelled", {"status": "COMPLETED", "content": "Found it."}, "Cancelled", None),
+    ],
+    ids=["question", "failed-in-review", "failed-in-progress", "stopped", "done", "cancelled"],
+)
+def test_the_result_says_what_became_of_the_task_and_what_a_reply_can_ask_for(company, status, result, became, reply):
+    db, agent_os, task = company
+    _set_task(db, task, status=status, result={"run_id": task_run_id(task["id"], 1), **result})
+    text = _result_text(db, agent_os, task)
+    lines = text.split("\n\n")
+    assert lines[0] == f"**{became} · Investigate**" and lines[1] == result["content"]
+    assert task["id"] not in text
+    # A closed Task asks for no reply, and a question the worker's reply already holds is shown once.
+    asked = [f"Reply in this thread with <@{BOT}> to {reply}."] if reply else []
+    assert lines[2:] == asked
+
+
+def test_a_question_at_the_end_of_a_long_report_is_shown_once(company):
+    db, agent_os, task = company
+    result = {"status": "COMPLETED", "content": "Progress. " * 200 + "Which region?", "needs_input": "Which region?"}
+    _set_task(db, task, result={"run_id": task_run_id(task["id"], 1), **result})
+    text = _result_text(db, agent_os, task)
+    assert text.count("Which region?") == 1 and "Progress." not in text
+
+
+def test_a_long_question_keeps_all_the_options(company):
+    db, agent_os, task = company
+    question = "Choose a regional deployment plan. " * 4 + "\n\n" + "Background. " * 50 + "\n\nA. Europe\nB. Asia"
+    assert 700 < len(question) <= 1000
+    result = {"run_id": task_run_id(task["id"], 1), "status": "COMPLETED", "needs_input": question}
+    _set_task(db, task, result=result)
+    text = _result_text(db, agent_os, task)
+    assert question in text and "Full result" not in text
+
+
+@pytest.mark.asyncio
+async def test_channel_backfill_resolves_the_bot_before_any_inbound_request(company):
+    db, agent_os, task = company
+    slack = FakeSlack()
+    slack.auth_test = AsyncMock(return_value={"user_id": BOT, "bot_id": "B1"})
+    delivery = _delivery(agent_os, db, slack)
+    delivery.ctx.bot_user_id = None
+    await delivery.sweep()
+    (post,) = slack.posted()
+    assert f"with <@{BOT}>" in post["markdown_text"] and not post.get("reply_broadcast")
+    assert delivery.ctx.bot_id == "B1" and delivery.ctx.bot_user_id == BOT
+    await delivery._message(db.get_task(task["id"]), "C123")
+    slack.auth_test.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_cold_channel_reply_waits_for_the_bot_identity_but_a_dm_does_not(company):
+    db, agent_os, task = company
+    slack = FakeSlack()
+    slack.auth_test = AsyncMock(side_effect=TimeoutError("unavailable"))
+    delivery = _delivery(agent_os, db, slack)
+    delivery.ctx.bot_user_id = None
+    assert "Reply in this thread to accept" in await delivery._message(db.get_task(task["id"]), "D123")
+    slack.auth_test.assert_not_awaited()
+    await delivery.sweep()
+    assert not slack.posted() and (task["id"], 1) in delivery._retry
+
+
+@pytest.mark.parametrize("status", ["backlog", "ready"])
+@pytest.mark.parametrize("outcome", ["ERROR", "CANCELLED"])
+@pytest.mark.asyncio
+async def test_a_retained_run_is_not_delivered_after_a_move(company, status, outcome):
+    db, agent_os, task = company
+    row = db.get_task(task["id"])
+    result = {"run_id": row["job_id"], "status": outcome, "content": "Previous attempt"}
+    _set_task(db, task, result=result)
+    for target in ["backlog", "ready"] if status == "ready" else ["backlog"]:
+        executor = {"executor_type": "agent", "executor_id": "writer"} if target == "ready" else {}
+        fields = tasks_schema.task_transition_fields(db.get_task(task["id"]), target, "Reconsider", **executor)
+        _set_task(db, task, **fields)
+    assert db.get_task(task["id"])["result"] == result
+    slack = FakeSlack()
+    delivery = _delivery(agent_os, db, slack)
+    await delivery.sweep()
+    assert not slack.posted() and not delivery._retry and not slack.marker_reads()
+
+
+def test_a_direct_message_needs_no_mention_and_plain_text_has_no_markup(company):
+    db, agent_os, task = company
+    said = "Reply in this thread to accept or request changes."
+    assert said in _result_text(db, agent_os, task, channel="D123")
+    plain = _result_text(db, agent_os, task, markdown=False)
+    assert plain.startswith("Ready for review · Investigate\n\n")
+    assert task["id"] not in plain and "**" not in plain
+
+
+@pytest.mark.asyncio
+async def test_a_plain_text_interface_posts_the_result_as_text(company):
+    db, agent_os, task = company
+    slack = FakeSlack()
+    await _delivery(agent_os, db, slack, markdown=False).sweep()
+    [post] = slack.posted()
+    assert post["text"].startswith("Ready for review · Investigate") and "markdown_text" not in post
+    assert (post["mrkdwn"], post["parse"]) == (False, "none")
+
+
+def test_a_long_reply_is_cut_and_says_where_the_rest_is(company):
+    db, agent_os, task = company
+    _set_task(db, task, result={"run_id": task_run_id(task["id"], 1), "status": "COMPLETED", "content": "x" * 2000})
+    lines = _result_text(db, agent_os, task).split("\n\n")
+    assert lines[1] == "x" * 700 + "…" and lines[2] == "Full result on the Task in AgentOS."
+
+
+def test_task_preview_preserves_the_conclusion_and_pr_link(company):
+    db, agent_os, task = company
+    summary = "The patch fixes only the first case. The remaining cases are fixed locally. Nothing has been pushed."
+    link = "https://github.com/example/site/pull/42"
+    content = summary + "\n\n## Checks\n- **Tests** passed.\n\n" + "Details " * 150 + link
+    _set_task(db, task, result={"run_id": task_run_id(task["id"], 1), "status": "COMPLETED", "content": content})
+    body = _result_text(db, agent_os, task)
+    assert body.split("\n\n")[1:4] == [summary, f"[PR #42]({link})", "Full result on the Task in AgentOS."]
+    assert task["id"] not in body
+
+
+@pytest.mark.asyncio
+async def test_markdown_results_preserve_quotes_and_code_without_enabling_worker_mentions(company):
+    db, agent_os, task = company
+    content = "> Review this line.\n\n```python\na -> b\nif x < y:\n    return x\n```"
+    result = {
+        "run_id": task_run_id(task["id"], 1),
+        "status": "COMPLETED",
+        "content": content + "\n\n<@U123> <!channel> <!subteam^S123|team> @here @@channel",
+    }
+    _set_task(db, task, title="Check x < y <@U456>", result=result)
+    slack = FakeSlack()
+    await _delivery(agent_os, db, slack).sweep()
+    [post] = slack.posted()
+    text = post["markdown_text"]
+    assert "Check x < y" in text and content in text
+    assert "<!" not in text and "@here" not in text and "@channel" not in text
+    assert text.count("<@") == 1 and f"with <@{BOT}>" in text
+
+
+def test_worker_output_cannot_notify_the_channel(company):
+    db, agent_os, task = company
+    result = {
+        "run_id": task_run_id(task["id"], 1),
+        "status": "ERROR",
+        "content": "Access denied. <!channel> <@U123> @here",
+    }
+    _set_task(db, task, result=result)
+    body = _result_text(db, agent_os, task, markdown=False)
+    assert "Access denied." in body and "<!" not in body and "<@U123>" not in body and "@here" not in body
+
+
+def _save_task_run(db: SqliteDb, task: Dict[str, Any], tools: Optional[List[ToolExecution]] = None) -> None:
+    """The run of the Task's attempt as the worker's session stores it."""
+    row = db.get_task(task["id"])
+    run = RunOutput(
+        run_id=row["job_id"], session_id=row["session_id"], agent_id="writer", status=RunStatus.completed, tools=tools
+    )
+    db.upsert_session(AgentSession(session_id=row["session_id"], agent_id="writer", session_data={}))
+    db.upsert_run(run, session_id=row["session_id"], user_id=None)
+
+
+def test_a_run_that_recorded_nothing_says_so_and_one_that_recorded_work_adds_no_line(company):
+    db, agent_os, task = company
+    nothing = "The run recorded no commands, tool calls or files."
+    # The run is not stored yet: nothing is known about what it recorded, so nothing is said.
+    assert nothing not in _result_text(db, agent_os, task)
+    _save_task_run(db, task)
+    lines = _result_text(db, agent_os, task).split("\n\n")
+    assert lines[1:3] == ["Found it: the old IAM role.", nothing] and lines[3].startswith("Reply in this thread")
+    _save_task_run(db, task, tools=[ToolExecution(tool_name="run_shell_command", tool_args={"command": "ls"})])
+    text = _result_text(db, agent_os, task)
+    assert nothing not in text and "evidence" not in text.lower()
+
+
+def test_a_result_of_an_earlier_run_is_not_shown_for_this_attempt(company):
+    db, agent_os, task = company
+    _set_task(db, task, result={"run_id": "an-earlier-run", "status": "COMPLETED", "content": "Old words."})
+    assert "Old words." not in _result_text(db, agent_os, task)
 
 
 @pytest.mark.parametrize(
@@ -269,10 +504,10 @@ async def test_sweep_skips_task_not_started_here(tmp_path, turn):
 # ---------------------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_sweep_retries_failed_post_once(company, monkeypatch):
-    monkeypatch.setattr(company_module, "_RETRY_MIN", 0.0)
+    monkeypatch.setattr(delivery_module, "_RETRY_MIN", 0.0)
     # The sweeps run two minutes after the Task finished, so only a held mark covers it again.
     later = time.time() + 120
-    monkeypatch.setattr(company_module, "time", SimpleNamespace(time=lambda: later, monotonic=time.monotonic))
+    monkeypatch.setattr(delivery_module, "time", SimpleNamespace(time=lambda: later, monotonic=time.monotonic))
     db, agent_os, task = company
     slack = FakeSlack()
     slack.chat_postMessage.side_effect = [
@@ -308,7 +543,7 @@ async def test_marker_found_on_third_page(company):
 async def test_failed_history_read_is_retried_not_posted(company, monkeypatch):
     db, agent_os, task = company
     warnings: List[str] = []
-    monkeypatch.setattr(company_module, "log_warning", warnings.append)
+    monkeypatch.setattr(delivery_module, "log_warning", warnings.append)
     slack = FakeSlack()
     slack.conversations_replies.side_effect = SlackApiError("missing_scope", {"ok": False, "error": "missing_scope"})
     delivery = _delivery(agent_os, db, slack)
@@ -323,7 +558,7 @@ async def test_failed_history_read_is_retried_not_posted(company, monkeypatch):
 async def test_permanent_slack_error_is_not_retried(company, monkeypatch):
     db, agent_os, task = company
     warnings: List[str] = []
-    monkeypatch.setattr(company_module, "log_warning", warnings.append)
+    monkeypatch.setattr(delivery_module, "log_warning", warnings.append)
     slack = FakeSlack()
     slack.chat_postMessage.side_effect = slack_error("not_in_channel")
     delivery = _delivery(agent_os, db, slack)
@@ -337,11 +572,11 @@ async def test_permanent_slack_error_is_not_retried(company, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_post_failing_past_retry_limit_is_given_up(company, monkeypatch):
-    monkeypatch.setattr(company_module, "_RETRY_MIN", 0.0)
-    monkeypatch.setattr(company_module, "_RETRY_LIMIT", 2)
+    monkeypatch.setattr(delivery_module, "_RETRY_MIN", 0.0)
+    monkeypatch.setattr(delivery_module, "_RETRY_LIMIT", 2)
     db, agent_os, task = company
     warnings: List[str] = []
-    monkeypatch.setattr(company_module, "log_warning", warnings.append)
+    monkeypatch.setattr(delivery_module, "log_warning", warnings.append)
     slack = FakeSlack()
     slack.chat_postMessage.side_effect = slack_error("internal_error")
     delivery = _delivery(agent_os, db, slack)
@@ -355,8 +590,8 @@ async def test_post_failing_past_retry_limit_is_given_up(company, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_rate_limited_post_is_not_given_up(company, monkeypatch):
-    monkeypatch.setattr(company_module, "_RETRY_MIN", 0.0)
-    monkeypatch.setattr(company_module, "_RETRY_LIMIT", 2)
+    monkeypatch.setattr(delivery_module, "_RETRY_MIN", 0.0)
+    monkeypatch.setattr(delivery_module, "_RETRY_LIMIT", 2)
     db, agent_os, task = company
     slack = FakeSlack()
     slack.chat_postMessage.side_effect = slack_error("ratelimited")
@@ -408,15 +643,18 @@ async def test_sweep_posts_result_committed_late(tmp_path, monkeypatch):
     db = SqliteDb(db_file=db_file)
     _start_attempt(db, task, "slack-run", "U_ALICE")
     _save_turn(db, "slack-run", "U_ALICE")
-    # The sweeps run a few seconds ahead of the database clock.
-    ahead = time.time() + 5
-    monkeypatch.setattr(company_module, "time", SimpleNamespace(time=lambda: ahead, monotonic=time.monotonic))
+    # The sweeps run ahead of the database clock, by less than the mark overlap.
+    ahead = time.time() + delivery_module._MARK_OVERLAP // 2
+    monkeypatch.setattr(delivery_module, "time", SimpleNamespace(time=lambda: ahead, monotonic=time.monotonic))
     slack = FakeSlack()
     delivery = _delivery(_company_os(db), db, slack)
     await delivery.sweep()
-    # The result lands with an updated_at before the first sweep started, and is first seen on the second.
-    _complete_attempt(db, db.get_task(task["id"]))
-    assert db.get_task(task["id"])["updated_at"] < int(ahead)
+    # The result lands inside the first sweep's overlap, before that sweep started; only the second sees it.
+    committed = int(ahead) - delivery_module._MARK_OVERLAP // 2
+    with monkeypatch.context() as clock:
+        clock.setattr(tasks_schema, "time", SimpleNamespace(time=lambda: committed))
+        _complete_attempt(db, db.get_task(task["id"]))
+    assert db.get_task(task["id"])["updated_at"] == committed
     await delivery.sweep()
     assert len(slack.posted()) == 1
 
@@ -435,9 +673,9 @@ async def test_sweep_skips_tasks_before_mark(company):
 async def test_sweep_posts_result_shifted_onto_a_read_page(company, monkeypatch):
     db, agent_os, task = company
     # Newer Tasks fill the first page; the finished Task is older than the mark overlap, first on the second.
-    older = {**db.get_task(task["id"]), "updated_at": int(time.time()) - 2 * company_module._MARK_OVERLAP}
+    older = {**db.get_task(task["id"]), "updated_at": int(time.time()) - 2 * delivery_module._MARK_OVERLAP}
     # Retention deletes a first-page Task between the reads, so every later row moves up one.
-    limits = _paged_tasks(db, monkeypatch, company_module._PAGE_SIZE, older, delete_on_read=2)
+    limits = _paged_tasks(db, monkeypatch, delivery_module._PAGE_SIZE, older, delete_on_read=2)
     slack = FakeSlack()
     await _delivery(agent_os, db, slack).sweep()
     assert len(limits) == 2
@@ -448,7 +686,7 @@ async def test_sweep_posts_result_shifted_onto_a_read_page(company, monkeypatch)
 @pytest.mark.asyncio
 async def test_multi_page_sweep_doubles_each_read_from_the_top(company, monkeypatch):
     db, agent_os, _ = company
-    page_size = company_module._PAGE_SIZE
+    page_size = delivery_module._PAGE_SIZE
     limits = _paged_tasks(db, monkeypatch, 3 * page_size + page_size // 2)
     await _delivery(agent_os, db, FakeSlack()).sweep()
     # Each read starts from the top with twice the last limit.
@@ -460,8 +698,9 @@ async def test_multi_page_sweep_doubles_each_read_from_the_top(company, monkeypa
 # ---------------------------------------------------------------------------
 def _authorized_company(tmp_path, run_user: str, message_ts: str = THREAD, session_owner: Optional[str] = None):
     auth = Authorization(verification_keys=[SECRET], algorithm="HS256")
-    auth.define_role("asker", ["teams:run", "tasks:read"])
-    auth.define_role("runner", ["teams:run"])
+    # Super Agent is run through its own scope: a type-wide teams:run does not reach it
+    auth.define_role("asker", [f"teams:{ENTITY_ID}:run", "tasks:read"])
+    auth.define_role("runner", [f"teams:{ENTITY_ID}:run"])
     auth.assign("alice", "asker").assign("bob", "asker").assign("carol", "runner")
     auth.assign("slack-bot", "asker").assign("slack-runner", "runner")
     db_file = str(tmp_path / "company.db")
@@ -527,6 +766,57 @@ async def test_unmapped_user_gets_result_through_the_default_role(tmp_path, user
     assert bool(slack.posted()) is posted
 
 
+@pytest.mark.parametrize(
+    "role, disabled, users, default_role, posted",
+    [
+        ("asker", False, None, None, True),
+        # The run's user is asked again before a delayed post: disabled, or moved to a role that cannot read Tasks
+        ("asker", True, None, None, False),
+        ("runner", False, None, None, False),
+        # Their own role decides, not the Slack default role, which is for a sender who holds none
+        ("runner", False, None, "slack-bot", False),
+        (None, False, None, "slack-bot", True),
+        # A sender users= leaves out is their own user
+        ("asker", False, USERS, None, True),
+    ],
+    ids=["own-role", "disabled", "lesser-role", "own-role-not-the-default", "default-role", "not-in-users"],
+)
+@pytest.mark.asyncio
+async def test_a_senders_result_follows_their_own_user_as_it_is_now(
+    tmp_path, role, disabled, users, default_role, posted
+):
+    from agno.os.authz import UserDirectory
+
+    auth = Authorization(verification_keys=[SECRET], algorithm="HS256")
+    auth.define_role("asker", [f"teams:{ENTITY_ID}:run", "tasks:read"])
+    auth.define_role("runner", [f"teams:{ENTITY_ID}:run"])
+    auth.define_role("slack-bot", [f"teams:{ENTITY_ID}:run", "tasks:read"])
+    directory = UserDirectory()
+    db_file = str(tmp_path / "company.db")
+    task = _seed_task(db_file)
+    db = SqliteDb(db_file=db_file)
+    agent_os = AgentOS(
+        id="slack-company",
+        db=db,
+        registry=Registry(agents=[Agent(id="writer", db=db)]),
+        company=CompanyConfig(),
+        authorization=auth,
+        user_directory=directory,
+        telemetry=False,
+    )
+    agent_os._company_app = agent_os.get_app()
+    # Without resolve_user_identity the sender's user is their Slack member id
+    directory.upsert("U_DAVE")
+    if role:
+        auth.assign("U_DAVE", role)
+    directory.set_disabled("U_DAVE", disabled)
+    _finish_attempt(db, task, "run-1", "U_DAVE")
+    _save_turn(db, "run-1", "U_DAVE")
+    slack = FakeSlack(root_user="U_DAVE")
+    await _delivery(agent_os, db, slack, users=users, default_role=default_role, authorize_senders=True).sweep()
+    assert bool(slack.posted()) is posted
+
+
 @pytest.mark.asyncio
 async def test_shutdown_mid_sweep_keeps_access_check(tmp_path):
     db, agent_os = _authorized_company(tmp_path, "carol")
@@ -564,14 +854,19 @@ BOT_MESSAGE = "1708123456.000300"
 @pytest.mark.parametrize(
     "run_user, message_ts, lookup, found",
     [
-        ("alice@example.com", THREAD, "users_info", {"user": {"profile": {"email": "alice@example.com"}}}),
+        (
+            "alice@example.com",
+            THREAD,
+            "users_info",
+            {"user": {"is_email_confirmed": True, "profile": {"email": "alice@example.com"}}},
+        ),
         ("B_HOOK", BOT_MESSAGE, "bots_info", {"bot": {"name": "Deploy hook"}}),
     ],
     ids=["user", "bot"],
 )
 @pytest.mark.asyncio
 async def test_failed_identity_lookup_is_retried(tmp_path, monkeypatch, run_user, message_ts, lookup, found):
-    monkeypatch.setattr(company_module, "_RETRY_MIN", 0.0)
+    monkeypatch.setattr(delivery_module, "_RETRY_MIN", 0.0)
     db_file = str(tmp_path / "company.db")
     task = _seed_task(db_file)
     db = SqliteDb(db_file=db_file)
@@ -611,7 +906,7 @@ async def test_authorization_off_trusts_caller_user_id(tmp_path):
 @pytest.mark.asyncio
 async def test_start_spawns_and_loop_survives_failing_sweep(company, monkeypatch):
     db, agent_os, task = company
-    monkeypatch.setattr(company_module, "_SWEEP_SECONDS", 0.01)
+    monkeypatch.setattr(delivery_module, "_SWEEP_SECONDS", 0.01)
     delivery = _delivery(agent_os, db, FakeSlack())
     sweeps: List[int] = []
 
@@ -632,9 +927,9 @@ async def test_start_spawns_and_loop_survives_failing_sweep(company, monkeypatch
 @pytest.mark.asyncio
 async def test_failing_sweep_logs_once_until_a_sweep_succeeds(company, monkeypatch):
     db, agent_os, task = company
-    monkeypatch.setattr(company_module, "_SWEEP_SECONDS", 0.01)
+    monkeypatch.setattr(delivery_module, "_SWEEP_SECONDS", 0.01)
     errors: List[str] = []
-    monkeypatch.setattr(company_module, "log_error", errors.append)
+    monkeypatch.setattr(delivery_module, "log_error", errors.append)
     delivery = _delivery(agent_os, db, FakeSlack())
     # Three failures, one success, then failures again.
     outcomes = [False, False, False, True, False, False]
@@ -657,9 +952,9 @@ async def test_failing_sweep_logs_once_until_a_sweep_succeeds(company, monkeypat
 @pytest.mark.asyncio
 async def test_loop_stops_when_db_has_no_task_support(company, tmp_path, monkeypatch):
     db, agent_os, _ = company
-    monkeypatch.setattr(company_module, "_SWEEP_SECONDS", 0.01)
+    monkeypatch.setattr(delivery_module, "_SWEEP_SECONDS", 0.01)
     warnings: List[str] = []
-    monkeypatch.setattr(company_module, "log_warning", warnings.append)
+    monkeypatch.setattr(delivery_module, "log_warning", warnings.append)
     agent_os._company_db = JsonDb(db_path=str(tmp_path / "json"))
     delivery = _delivery(agent_os, db, FakeSlack())
     await delivery.start()

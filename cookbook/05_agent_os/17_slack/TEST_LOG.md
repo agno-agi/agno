@@ -44,6 +44,28 @@ reached through a cloudflared tunnel, `slack_bolt` 1.30 and `slack_sdk` 3.43.
 
 ---
 
+### thread_followups.py
+
+**Status:** PASS
+
+**Description:** Untagged replies in a channel thread after the bot is mentioned in it.
+
+**Result:**
+- With thread follow-ups enabled, a local Super Agent using a live model and
+  simulated Slack answered both picnic follow-ups. It called `skip_reply` for
+  thanks, a reaction and two messages addressed to other people. Scripted tests
+  verified one inference on a skip, no sibling tool execution, and no visible
+  reply on either live delivery or replay from a saved queue result.
+- Signed delivery: "My project is Cedar" with a mention, then an untagged "What
+  is my project?" in the thread, was answered "Your project is *Cedar*."
+- Test server, signed delivery: a tagged reply in the middle of a thread opened
+  it to untagged replies, and so did a stored mid-thread mention and a bot post
+  without a mention. An untagged reply in a thread found without the bot got no
+  answer. The bot then posted in that thread, unseen by the cached answer, and an
+  untagged reply was answered once that answer expired after a minute.
+
+---
+
 ### streaming_ux.py
 
 **Status:** PASS
@@ -287,6 +309,25 @@ killed mid-Task; a reply under another user's root message; two Tasks at once
   result there.
 - Signed delivery: two Tasks started at once each posted into their own thread,
   and a SIGTERM or a SIGKILL mid-Task each delivered the outcome exactly once.
+
+---
+
+### authorize_senders.py
+
+**Status:** PASS (startup only; not run against a live Slack workspace)
+
+**Description:** Tested on 2026-11-25. Started with placeholder Slack credentials:
+the app builds, Super Agent is mounted on Slack, and the roles `member` and
+`platform` and the default role are stored. The message flow was not run against
+Slack. It is covered by `libs/agno/tests/unit/os/interfaces/test_slack_authorize_senders.py`,
+which handles real Slack message events against a real AgentOS with only Slack's
+Web API faked.
+
+**Result:** In those tests a first message creates the sender by their confirmed
+email as a `member`; Super Agent answers a member with the private reply to ask
+their admin for platform access; after an admin gives `platform` the next message
+runs; a disabled user's next message is refused; the same person signed in on the
+web is the same user. A live run against a Slack workspace is still to do.
 
 ---
 
