@@ -63,8 +63,9 @@ both. At the database level, `get_findings()` lists both and
 With `findings:read` and `findings:write`, an agent or Routine can call
 `acknowledge_goal_findings(goal_id="pilots", finding_id="...")` for one Finding
 or `acknowledge_goal_findings(goal_id="pilots", all_findings=True)` for all.
-Routines can only acknowledge Findings on their own Goal. Ask for this explicitly
-in the Routine instructions. Acknowledgement clears shared Attention for everyone
+Routines need the `report-finding` skill and can only acknowledge Findings on their
+own Goal. Ask for this explicitly in the Routine instructions.
+Acknowledgement clears shared Attention for everyone
 and preserves the first acknowledgement, delivery receipts and Goal history.
 The corresponding requests are `POST /company/findings/{id}/acknowledge` and
 `POST /company/goals/{goal_id}/findings/acknowledge`.

@@ -316,8 +316,7 @@ async def test_routine_tools_follow_skills_and_active_template(tmp_path, skills,
     assert system.db.get_tasks()[1] == (1 if expected_tool == "intake_goal_source" else 0)
     ctx = RunContext(run_id="run", session_id="session", authorization=restore_authorization(system.app, snapshots[0]))
     (toolkit,) = mini.tools(ctx)
-    assert "acknowledge_goal_findings" in toolkit.functions
-    for name in ("list_goal_findings", "report_finding"):
+    for name in ("list_goal_findings", "report_finding", "acknowledge_goal_findings"):
         assert (name in toolkit.functions) == ("report-finding" in skills)
     if expected_tool:
         assert expected_tool in toolkit.functions
@@ -552,6 +551,13 @@ async def test_citations_and_bound_goal(tmp_path, asynchronous):
         )
         return json.loads(result)["acknowledged"]
 
+    # A named executor can carry the full toolkit. Only the scheduler can enable reporting.
+    ctx.authorization = _RoutineAuthorization(None, "watch", "pilots")
+    with pytest.raises(PermissionError, match="report-finding"):
+        await acknowledge(all_findings=True)
+    with pytest.raises(PermissionError, match="report-finding"):
+        await acknowledge(finding_id=saved["id"])
+    ctx.authorization = auth
     with pytest.raises(PermissionError, match="configured Goal"):
         await acknowledge("other", all_findings=True)
     assert await acknowledge(None, finding_id=shared["id"]) == 0
