@@ -194,6 +194,8 @@ class ModelsLabTools(Toolkit):
 
             eta = result.get("eta")
             media_id = str(uuid4())
+            raw_request_id = result.get("id")
+            request_id = str(raw_request_id).strip() if raw_request_id is not None else ""
 
             # Collect all media artifacts
             all_images = []
@@ -211,14 +213,20 @@ class ModelsLabTools(Toolkit):
                 all_videos.extend(artifacts["videos"])
                 all_audios.extend(artifacts["audios"])
 
-                if self.wait_for_completion and isinstance(eta, int):
-                    if self._wait_for_media(media_id, eta):
-                        log_info("Media generation completed successfully")
-                    else:
-                        logger.warning("Media generation timed out")
+            timed_out = False
+            if url_links and self.wait_for_completion and isinstance(eta, int):
+                if not request_id:
+                    logger.warning("Missing request id in ModelsLab response; skipping status polling")
+                elif self._wait_for_media(request_id, eta):
+                    log_info("Media generation completed successfully")
+                else:
+                    logger.warning("Media generation timed out")
+                    timed_out = True
 
             # Return ToolResult with appropriate media artifacts
-            if self.file_type in [FileType.PNG, FileType.JPG] and eta is None:
+            if timed_out:
+                content_msg = f"{self.file_type.value.capitalize()} generation timed out while waiting for completion (eta was {eta} seconds)"
+            elif self.file_type in [FileType.PNG, FileType.JPG] and eta is None:
                 content_msg = f"Image generated successfully ({self.file_type.value.upper()})"
             elif eta is not None:
                 content_msg = f"{self.file_type.value.capitalize()} has been generated successfully and will be ready in {eta} seconds"
