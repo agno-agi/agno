@@ -32,12 +32,62 @@ _TOKEN_ENV = "AGNO_SANDBOX_RUNTIME_TOKEN"
 _MAX_REQUEST = 1024 * 1024
 _MAX_FRAME = 256 * 1024
 _MAX_RESULT = 1024 * 1024
+
+# A long run's payload is dominated by tool results, not by its answer. Trim them
+# instead of discarding the whole run when the encoded result is over the limit.
+_TRUNCATION_MARKER = "\n\n[tool result truncated by the sandbox runtime]"
+_MIN_TOOL_RESULT_CHARS = 2_000
 _MAX_JOURNAL = 16 * 1024 * 1024
 _TERMINAL_EVENTS = {"RunCompleted", "RunError", "RunCancelled"}
 
 
 def _encode(value: Any) -> bytes:
     return json.dumps(value, allow_nan=False, separators=(",", ":")).encode()
+
+
+def _trim_tool_results(run: Dict[str, Any], cap: int) -> int:
+    """Shorten every tool result and tool message longer than ``cap`` characters."""
+    trimmed = 0
+    tools = run.get("tools")
+    if isinstance(tools, list):
+        for tool in tools:
+            if isinstance(tool, dict):
+                text = tool.get("result")
+                if isinstance(text, str) and len(text) > cap:
+                    tool["result"] = text[:cap] + _TRUNCATION_MARKER
+                    trimmed += 1
+    messages = run.get("messages")
+    if isinstance(messages, list):
+        for message in messages:
+            if isinstance(message, dict) and message.get("role") == "tool":
+                text = message.get("content")
+                if isinstance(text, str) and len(text) > cap:
+                    message["content"] = text[:cap] + _TRUNCATION_MARKER
+                    trimmed += 1
+    return trimmed
+
+
+def _fit_result(result: Dict[str, Any], limit: int = _MAX_RESULT) -> Dict[str, Any]:
+    """Trim oversized tool results so a long run still returns its answer.
+
+    Only tool results and tool messages over the current cap are shortened; the run's
+    answer and every other field are left as they are. The cap halves until the encoded
+    result fits or reaches its floor, so a run that cannot be trimmed still fails loudly.
+    """
+    run = result.get("run")
+    if not isinstance(run, dict):
+        return result
+    cap = limit // 8
+    total = 0
+    while len(_encode(result)) > limit and cap >= _MIN_TOOL_RESULT_CHARS:
+        trimmed = _trim_tool_results(run, cap)
+        if not trimmed:
+            break
+        total += trimmed
+        cap //= 2
+    if total:
+        result["truncated_tool_results"] = total
+    return result
 
 
 def _atomic(path: Path, data: bytes) -> None:
@@ -631,9 +681,10 @@ def _worker(directory: Path) -> None:
                 note = _memory_note(memory_events)
                 if note:
                     result["memory_note"] = note
+            result = _fit_result(result)
             payload = _encode(result)
             if len(payload) > _MAX_RESULT:
-                raise SandboxError("Runtime execution result exceeds its limit")
+                raise SandboxError(f"Runtime execution result exceeds its limit ({len(payload)} bytes > {_MAX_RESULT})")
             _atomic(directory / "result.json", payload)
     except Exception as error:
         result = {
