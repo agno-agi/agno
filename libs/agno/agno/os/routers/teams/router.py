@@ -1,7 +1,7 @@
 import asyncio
 import contextlib
 import json
-from typing import TYPE_CHECKING, Any, AsyncGenerator, List, Literal, Optional, Union
+from typing import TYPE_CHECKING, Any, AsyncGenerator, Dict, List, Literal, Optional, Tuple, Union
 from uuid import uuid4
 
 from fastapi import (
@@ -18,7 +18,6 @@ from fastapi import (
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from agno.db.base import BaseDb, SessionType
-from agno.db.schemas.jobs import QueuedJob
 from agno.exceptions import (
     ComponentRehydrationError,
     InputCheckError,
@@ -39,12 +38,13 @@ from agno.os.checkpoints import build_run_checkpoint_snapshot, list_run_checkpoi
 from agno.os.event_streams import get_event_stream
 from agno.os.job_queue import (
     _new_queued_run_id,
+    aaccept_queued_run,
     aattach_waiting_on,
+    acontinue_after_failure,
     acontinue_via_queue,
-    aenqueue_ticket,
-    aprepare_accepted_or_abort,
     araise_if_ticket_owns_continue,
     aticket_poll_fallback,
+    await_continued_leg,
     component_is_queueable,
     ensure_duplicate_matches_component,
     normalize_idempotency_key,
@@ -52,10 +52,10 @@ from agno.os.job_queue import (
     resolve_queue_scope,
     ticket_status_to_api,
     validate_seam_input,
-    wake_queue_worker,
 )
 from agno.os.middleware.user_scope import (
     SESSION_ID_REQUIRED,
+    SESSION_NOT_FOUND,
     assert_session_matches_component,
     assert_session_writable,
     caller_is_admin,
@@ -70,9 +70,13 @@ from agno.os.routers.teams.schema import TeamResponse
 from agno.os.schema import (
     BadRequestResponse,
     InternalServerErrorResponse,
+    ListSource,
     NotFoundResponse,
+    PaginatedResponse,
+    StoredComponentRef,
     UnauthenticatedResponse,
     ValidationErrorResponse,
+    paginate_list,
 )
 from agno.os.settings import AgnoAPISettings
 from agno.os.utils import (
@@ -80,6 +84,7 @@ from agno.os.utils import (
     afinalize_continue_stream,
     allow_draft_preview,
     amark_continue_stream_running,
+    astored_head_frames,
     classify_upload_file,
     factory_row_handle,
     find_factory_by_id,
@@ -87,6 +92,7 @@ from agno.os.utils import (
     get_request_kwargs,
     get_team_by_id,
     is_form_field_omitted,
+    is_served_from_code,
     parse_files_metadata,
     process_audio,
     process_document,
@@ -101,6 +107,7 @@ from agno.os.utils import (
 )
 from agno.registry import Registry
 from agno.run.agent import RunOutput
+from agno.run.background import RUN_ROUTE_PAYLOAD_KEY, turn_from_run_route
 from agno.run.base import RunStatus
 from agno.run.team import RunErrorEvent as TeamRunErrorEvent
 from agno.run.team import TeamRunOutput
@@ -323,6 +330,7 @@ async def _resume_stream_generator(
         # PATH 2: Run finished -- replay missed events from the event stream
         total_buffered = await event_stream.get_event_count(run_id)
         missed_events = await event_stream.replay(run_id, last_event_index=last_event_index)
+        head_frames = await astored_head_frames(team, run_id, session_id, user_id, last_event_index, missed_events)
         log_debug(
             f"Resume PATH 2: run_id={run_id}, status={buffer_status.value}, "
             f"last_event_index={last_event_index}, total_buffered={total_buffered}, "
@@ -333,13 +341,15 @@ async def _resume_stream_generator(
             "event": "replay",
             "run_id": run_id,
             "status": buffer_status.value,
-            "total_events": len(missed_events),
+            "total_events": len(head_frames) + len(missed_events),
             "total_buffered": total_buffered,
             "last_event_index_requested": last_event_index if last_event_index is not None else -1,
             "message": f"Run {buffer_status.value}. Replaying {len(missed_events)} missed events (of {total_buffered} total).",
         }
         yield f"event: replay\ndata: {json.dumps(meta)}\n\n"
 
+        for frame in head_frames:
+            yield frame
         for ev_index, payload in missed_events:
             yield replayed_payload_to_sse(payload, ev_index, run_id)
         return
@@ -350,6 +360,7 @@ async def _resume_stream_generator(
     # event_index, and terminal detection (including a producer that died
     # without writing a sentinel).
     missed_events = await event_stream.replay(run_id, last_event_index=last_event_index)
+    head_frames = await astored_head_frames(team, run_id, session_id, user_id, last_event_index, missed_events)
     current_count = await event_stream.get_event_count(run_id)
 
     last_replayed_index = last_event_index if last_event_index is not None else -1
@@ -359,12 +370,14 @@ async def _resume_stream_generator(
             "event": "catch_up",
             "run_id": run_id,
             "status": "running",
-            "missed_events": len(missed_events),
+            "missed_events": len(head_frames) + len(missed_events),
             "current_event_count": current_count,
             "message": f"Catching up on {len(missed_events)} missed events.",
         }
         yield f"event: catch_up\ndata: {json.dumps(meta)}\n\n"
 
+        for frame in head_frames:
+            yield frame
         for ev_index, payload in missed_events:
             yield replayed_payload_to_sse(payload, ev_index, run_id)
             last_replayed_index = max(last_replayed_index, ev_index)
@@ -661,6 +674,7 @@ def get_team_router(
             if "metadata" in kwargs:
                 log_warning("Metadata parameter passed in both request state and kwargs, using request state")
             kwargs["metadata"] = metadata
+        turn_from_run_route.set(True)
 
         # No raw message content in logs: user input can carry PII/secrets
         # and belongs in the run record, not the log stream
@@ -802,6 +816,7 @@ def get_team_router(
                     "input": message,
                     "kwargs": kwargs,
                     "stream": True,
+                    RUN_ROUTE_PAYLOAD_KEY: True,
                 }
                 stream_queueable = (
                     queue_worker is not None
@@ -827,18 +842,18 @@ def get_team_router(
                         session_id=queued_session_id,
                         factory_input=factory_input,
                     )
-                    job = QueuedJob(
-                        id=queued_run_id,
-                        component_type="team",
-                        component_id=getattr(team, "id", None) or team_id,
+                    queued_component_id = getattr(team, "id", None) or team_id
+                    enqueue_result = await aaccept_queued_run(
+                        queue_worker,
+                        team,
+                        "team",
+                        queued_component_id,
+                        run_id=queued_run_id,
                         session_id=queued_session_id,
                         user_id=user_id,
                         payload=queued_stream_payload,
-                        max_attempts=queue_worker.config.max_attempts,
-                        deployment_id=queue_worker.config.deployment_id,
                         idempotency_key=normalize_idempotency_key(request.headers.get("idempotency-key")),
-                    ).to_dict()
-                    enqueue_result = await aenqueue_ticket(queue_worker, job, team)
+                    )
                     if enqueue_result["reason"] == "queue_full":
                         raise HTTPException(status_code=429, detail="Job queue is full")
                     if enqueue_result["reason"] == "duplicate":
@@ -848,7 +863,7 @@ def get_team_router(
                                 status_code=409,
                                 detail="Idempotency-Key was already used but the original run could not be retrieved",
                             )
-                        ensure_duplicate_matches_component(existing, "team", job["component_id"], version=version)
+                        ensure_duplicate_matches_component(existing, "team", queued_component_id, version=version)
                         if not (existing.get("payload") or {}).get("stream"):
                             # The key was used by a NON-stream submission: its
                             # run never registers in the event stream, so a
@@ -872,14 +887,6 @@ def get_team_router(
                             _resume_stream_generator(team, existing["id"], None, existing.get("session_id"), user_id),
                             media_type="text/event-stream",
                         )
-                    with contextlib.suppress(Exception):
-                        # Fail-open: the queue row is already committed - a Redis blip
-                        # must not 500 an accepted submission (tails degrade gracefully)
-                        await get_event_stream().register_run(queued_run_id, RunStatus.pending)
-                    await aprepare_accepted_or_abort(
-                        queue_worker, team, "team", queued_run_id, queued_session_id, user_id, message
-                    )
-                    wake_queue_worker(queue_worker)
                     return StreamingResponse(queued_run_tail_streamer(queued_run_id), media_type="text/event-stream")
                 if queue_worker is not None:
                     log_warning(
@@ -922,6 +929,7 @@ def get_team_router(
             queued_payload = {
                 "input": message,
                 "kwargs": kwargs,
+                RUN_ROUTE_PAYLOAD_KEY: True,
             }
             if (
                 queue_worker is not None
@@ -946,27 +954,28 @@ def get_team_router(
                     session_id=queued_session_id,
                     factory_input=factory_input,
                 )
-                job = QueuedJob(
-                    id=queued_run_id,
-                    component_type="team",
-                    component_id=getattr(team, "id", None) or team_id,
+                queued_component_id = getattr(team, "id", None) or team_id
+                # Enqueue FIRST: the committed queue row is the acceptance.
+                # Rejected or duplicate submissions must leave no phantom
+                # PENDING run behind in the session. An accepted one gets its
+                # PENDING run row so pollers find it; a worker that already
+                # claimed the job wins.
+                enqueue_result = await aaccept_queued_run(
+                    queue_worker,
+                    team,
+                    "team",
+                    queued_component_id,
+                    run_id=queued_run_id,
                     session_id=queued_session_id,
                     user_id=user_id,
                     payload=queued_payload,
-                    max_attempts=queue_worker.config.max_attempts,
-                    deployment_id=queue_worker.config.deployment_id,
                     idempotency_key=normalize_idempotency_key(request.headers.get("idempotency-key")),
-                ).to_dict()
-
-                # Enqueue FIRST: the committed queue row is the acceptance.
-                # Rejected or duplicate submissions must leave no phantom
-                # PENDING run behind in the session.
-                enqueue_result = await aenqueue_ticket(queue_worker, job, team)
+                )
                 if enqueue_result["reason"] == "queue_full":
                     raise HTTPException(status_code=429, detail="Job queue is full")
                 if enqueue_result["reason"] == "duplicate" and enqueue_result["job"] is not None:
                     existing = enqueue_result["job"]
-                    ensure_duplicate_matches_component(existing, "team", job["component_id"], version=version)
+                    ensure_duplicate_matches_component(existing, "team", queued_component_id, version=version)
                     return JSONResponse(
                         status_code=202,
                         content={
@@ -986,12 +995,6 @@ def get_team_router(
                         status_code=409,
                         detail="Idempotency-Key was already used but the original run could not be retrieved",
                     )
-                # Accepted: persist the PENDING run row so pollers find it.
-                # Idempotent - a worker that already claimed the job wins.
-                await aprepare_accepted_or_abort(
-                    queue_worker, team, "team", queued_run_id, queued_session_id, user_id, message
-                )
-                wake_queue_worker(queue_worker)
                 return JSONResponse(
                     status_code=202,
                     content={"run_id": queued_run_id, "session_id": queued_session_id, "status": "PENDING"},
@@ -1340,7 +1343,10 @@ def get_team_router(
             "**Use Cases:**\n"
             "- Resume execution after tool approval/rejection\n"
             "- Provide manual tool execution results\n"
-            "- Resume after admin approval (requirements can be empty; resolution fetched from DB)\n\n"
+            "- Resume after admin approval (requirements can be empty; resolution fetched from DB)\n"
+            "- Resume a run that stopped mid-flight. A run that rode the durable queue is resumed "
+            "by a queue worker, with or without `background`. Without it the response waits for "
+            "the run, or is a 202 if no worker starts it within 30 seconds\n\n"
             "**Requirements Parameter:**\n"
             "JSON string containing array of requirement objects with tool execution results.\n"
             "Can be empty when an admin-required approval has been resolved."
@@ -1414,6 +1420,8 @@ def get_team_router(
             if "metadata" in kwargs:
                 log_warning("Metadata parameter passed in both request state and kwargs, using request state")
             kwargs["metadata"] = metadata
+        # Work a continued turn starts records whether its client shows a finished-work report
+        turn_from_run_route.set(True)
 
         # Parse the JSON string manually
         try:
@@ -1551,6 +1559,62 @@ def get_team_router(
                 detail="Invalid continue_from. Use 'end', 'last_user', or a numeric message index.",
             )
 
+        queue_worker = getattr(request.app.state, "queue_worker", None)
+        continue_payload = {
+            "requirements": requirements_data,
+            "input": input,
+            "continue_from": continue_from_value,
+            "kwargs": kwargs,
+        }
+        continues_on_queue = (
+            queue_worker is not None
+            # LIVE, unlike the submit gates' dead twin: the teams continue
+            # endpoint has no up-front remote rejection, so this is what
+            # routes remote teams past the durable branch (and narrows
+            # the union for the row read below)
+            and not isinstance(team, RemoteTeam)
+            and not fork
+            and not regenerate
+            and component_is_queueable(team, team_id, os.teams, os.db)
+            and payload_is_queueable(continue_payload)
+        )
+        if continues_on_queue and not isinstance(team, RemoteTeam):
+            # A run that rode the queue and stopped mid-flight goes back on its ticket, whatever
+            # background says: background only decides what this response carries.
+            after_failure = await acontinue_after_failure(
+                queue_worker,
+                team,
+                "team",
+                getattr(team, "id", None) or team_id,
+                run_id,
+                session_id,
+                user_id,
+                continue_payload,
+                stream_requested=stream,
+                replace_original=replace_original,
+                additional_instructions=additional_instructions,
+            )
+            if after_failure is not None:
+                if stream:
+                    return StreamingResponse(
+                        queued_run_tail_streamer(run_id, from_index=after_failure.get("tail_from")),
+                        media_type="text/event-stream",
+                    )
+                if background or not await await_continued_leg(
+                    queue_worker, team, run_id, session_id, user_id, request=request
+                ):
+                    return JSONResponse(
+                        status_code=202,
+                        # Like a queued run that has not started, with the turn it waits behind.
+                        content=await aattach_waiting_on(
+                            queue_worker, run_id, {"run_id": run_id, "session_id": session_id, "status": "PENDING"}
+                        ),
+                    )
+                continued = await team.aget_run_output(run_id, session_id=session_id, user_id=user_id)
+                if continued is None:
+                    raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
+                return continued.to_dict()
+
         if background:
             # Durable continue: CAS the run's EXISTING paused ticket back to
             # queued (same row, same run_id) so the continuation leg survives
@@ -1559,26 +1623,7 @@ def get_team_router(
             # inside acontinue_run (unknowable at 202 time) and runs that
             # never rode the queue have no ticket to transition; both keep
             # the detached path below.
-            queue_worker = getattr(request.app.state, "queue_worker", None)
-            continue_payload = {
-                "requirements": requirements_data,
-                "input": input,
-                "continue_from": continue_from_value,
-                "kwargs": kwargs,
-            }
-            team_is_queueable = component_is_queueable(team, team_id, os.teams, os.db)
-            if (
-                queue_worker is not None
-                # LIVE, unlike the submit gates' dead twin: the teams continue
-                # endpoint has no up-front remote rejection, so this is what
-                # routes remote teams past the durable branch (and narrows
-                # the union for the row read below)
-                and not isinstance(team, RemoteTeam)
-                and team_is_queueable
-                and not fork
-                and not regenerate
-                and payload_is_queueable(continue_payload)
-            ):
+            if continues_on_queue and not isinstance(team, RemoteTeam):
                 run_row = await team.aget_run_output(run_id, session_id=session_id, user_id=user_id)
                 if run_row is not None and getattr(run_row, "status", None) == RunStatus.paused:
                     continue_outcome = await acontinue_via_queue(
@@ -1824,9 +1869,120 @@ def get_team_router(
 
         return {"session_id": new_session_id, "forked_from_session_id": session_id}
 
+    @router.post(
+        "/teams/{team_id}/sessions/{session_id}/compact",
+        tags=["Teams"],
+        operation_id="compact_team_session",
+        summary="Compact Team Session",
+        description=(
+            "Fold the older history of the team leader's conversation in this session into a summary "
+            "now, without waiting for the context to reach ``compact_at_tokens``. Only the leader's "
+            "conversation is folded; a member's own history is left as it is. The stored transcript "
+            "is never modified - compaction shortens what is sent to the model, not the record.\n\n"
+            "A compaction can legitimately decline, which is reported rather than raised. Check "
+            "``compacted``, and show ``message`` to the user:\n"
+            "- ``compacted`` - the fold happened; ``record`` carries the token counts\n"
+            "- ``not_worth_it`` - with ``enforce_min_fold_ratio``, the span is too small to pay for "
+            "the summary replacing it, so folding would leave the context bigger\n"
+            "- ``nothing_to_fold`` - the kept tail covers the whole conversation\n"
+            "- ``already_compacted`` - a previous fold already covers everything up to the only "
+            "safe cut point\n"
+            "- ``no_history`` - the session exists but has no stored history yet\n"
+            "- ``not_enabled`` - compaction is not configured on this team\n"
+            "- ``summary_failed`` - the summarizer returned nothing"
+        ),
+        responses={
+            200: {
+                "description": "Compaction attempted; see status for the outcome",
+                "content": {
+                    "application/json": {
+                        "examples": {
+                            "compacted": {
+                                "summary": "The fold happened",
+                                "value": {
+                                    "status": "compacted",
+                                    "message": "Compacted 18 messages (15864 -> 3981 tokens).",
+                                    "compacted": True,
+                                    "record": {
+                                        "messages_compacted": 18,
+                                        "tokens_before": 15864,
+                                        "tokens_after": 3981,
+                                        "owner_id": "support-team",
+                                    },
+                                },
+                            },
+                            "declined": {
+                                "summary": "Declined - nothing to fold yet",
+                                "value": {
+                                    "status": "no_history",
+                                    "message": "This session has no stored history yet.",
+                                    "compacted": False,
+                                    "record": None,
+                                },
+                            },
+                        }
+                    }
+                },
+            },
+            400: {"description": "Compaction is not supported for remote teams", "model": BadRequestResponse},
+            404: {"description": "Team or session not found", "model": NotFoundResponse},
+        },
+        dependencies=[Depends(require_resource_access("teams", "run", "team_id"))],
+    )
+    async def compact_team_session(
+        team_id: str,
+        session_id: str,
+        request: Request,
+        user_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        if hasattr(request.state, "user_id") and request.state.user_id is not None:
+            user_id = request.state.user_id
+
+        try:
+            team = get_team_by_id(
+                team_id=team_id,
+                teams=os.teams,
+                db=os.db,
+                registry=registry,
+                create_fresh=True,
+                user_id=get_scoped_user_id(request),
+                strict=False,
+                published_only=False,
+            )
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error(f"Error resolving team '{team_id}': {e}")
+            raise HTTPException(status_code=500, detail="Internal server error")
+        if team is None:
+            raise HTTPException(status_code=404, detail="Team not found")
+        if isinstance(team, RemoteTeam):
+            raise HTTPException(status_code=400, detail="Compaction is not supported for remote teams")
+
+        # Scope the session read to the caller, so one user cannot compact another's session.
+        scoped_user_id = get_scoped_user_id(request)
+        effective_user_id = scoped_user_id or user_id
+
+        # The session must belong to this team: the per-resource gate authorised team_id, not
+        # whichever session id the client named.
+        await verify_run_belongs_to_component(
+            request,
+            getattr(team, "db", None) or os.db,
+            component_type="teams",
+            component_id=team_id,
+            session_id=session_id,
+        )
+        # A missing session is a 404, as on the other session routes. no_history is kept for a
+        # session that exists but has nothing to fold yet.
+        if await team.aget_session(session_id=session_id, user_id=effective_user_id) is None:
+            raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+
+        result = await team.acompact(session_id=session_id, user_id=effective_user_id)
+        return result.to_dict()
+
     @router.get(
         "/teams",
-        response_model=List[TeamResponse],
+        response_model=Union[List[TeamResponse], PaginatedResponse[TeamResponse]],
         response_model_exclude_none=True,
         tags=["Teams"],
         operation_id="get_teams",
@@ -1837,7 +1993,13 @@ def get_team_router(
             "- Team metadata (ID, name, description, execution mode)\n"
             "- Model configuration for team coordination\n"
             "- Team member roster with roles and capabilities\n"
-            "- Knowledge sharing and memory configurations"
+            "- Knowledge sharing and memory configurations\n\n"
+            "**Filtering:** `source=code` lists only teams defined in code, `source=studio` only "
+            "stored (Studio-built) components. Default and `source=all`: both. `published_only=true` leaves "
+            "out stored components that have no published version.\n\n"
+            "**Pagination (opt-in):** pass `page` and/or `limit` to get a `PaginatedResponse` "
+            "(`{data, meta}`). Without them the full list is returned as a plain array. At most 1000 "
+            "stored components are listed, so `total_count` stops there."
         ),
         responses={
             200: {
@@ -1905,7 +2067,17 @@ def get_team_router(
             }
         },
     )
-    async def get_teams(request: Request) -> List[TeamResponse]:
+    async def get_teams(
+        request: Request,
+        source: Optional[ListSource] = Query(
+            default=None, description="`code`, `studio` or `all` (default): which teams to list."
+        ),
+        page: Optional[int] = Query(default=None, ge=1, description="Page number (1-indexed). Opt-in pagination."),
+        limit: Optional[int] = Query(default=None, ge=1, le=100, description="Teams per page. Opt-in pagination."),
+        published_only: bool = Query(
+            default=False, description="Leave out stored components that have no published version."
+        ),
+    ) -> Union[List[TeamResponse], PaginatedResponse[TeamResponse]]:
         """Return the list of all Teams present in the contextual OS"""
         # Filter teams based on user's scopes (only if authorization is enabled)
         if getattr(request.state, "authorization_enabled", False):
@@ -1928,41 +2100,68 @@ def get_team_router(
         else:
             accessible_teams = os.teams or []
 
-        teams = []
-        for team in accessible_teams:
-            if isinstance(team, Team):
-                teams.append(await TeamResponse.from_team(team=team, is_component=False))
-            elif isinstance(team, TeamFactory):
-                teams.append(TeamResponse.from_factory(team))
-            elif isinstance(team, RemoteTeam):
-                teams.append(await team.get_team_config())
+        # Code teams first, then stored ones: one ordered list, filtered by
+        # source before slicing, so a page never overlaps or skips across the
+        # two and total_count only counts what the route renders.
+        entries: List[Any] = []
+        if source != "studio":
+            entries.extend(team for team in accessible_teams if isinstance(team, (Team, TeamFactory, RemoteTeam)))
 
-        # Also load teams from database
-        if os.db and isinstance(os.db, BaseDb):
-            from agno.team.team import get_teams
+        # Also list teams from database
+        scoped_user_id = get_scoped_user_id(request)
+        if source != "code" and os.db and isinstance(os.db, BaseDb):
+            from agno.team.team import list_team_components
 
             # Exclude the ids this OS serves, which is what the code half
             # above renders. The registry is a superset - it also carries
             # rehydration context this route never lists - so subtracting it
             # would drop a stored team with nothing left to list it back.
             exclude_ids = {tid for t in os.teams or [] if (tid := getattr(t, "id", None)) is not None}
-            db_teams = get_teams(
-                db=os.db,
-                registry=registry,
-                exclude_component_ids=exclude_ids or None,
-                user_id=get_scoped_user_id(request),
-            )
-            if db_teams:
-                # Apply the same RBAC filtering to DB-loaded teams: without
-                # it, a caller whose scope excludes a team still saw its
-                # config here (the agents endpoint already filters)
-                if getattr(request.state, "authorization_enabled", False):
-                    db_teams = await afilter_resources_by_access(request, db_teams, "teams")
-                for db_team in db_teams:
-                    team_response = await TeamResponse.from_team(team=db_team, is_component=True)
-                    teams.append(team_response)
+            # A stored component is published once it has a current version; code ones always list.
+            stored = [
+                StoredComponentRef(id=row["component_id"], row=row)
+                for row in list_team_components(
+                    db=os.db,
+                    exclude_component_ids=exclude_ids or None,
+                    user_id=scoped_user_id,
+                )
+                if not published_only or row.get("current_version") is not None
+            ]
+            # Apply the same RBAC filtering to stored teams: without it, a
+            # caller whose scope excludes a team still saw its config here
+            # (the agents endpoint already filters)
+            if stored and getattr(request.state, "authorization_enabled", False):
+                stored = await afilter_resources_by_access(request, stored, "teams")
+            entries.extend(stored)
 
-        return teams
+        # Slice before rebuilding or building responses: a stored team costs a
+        # config read and a rehydration, and a RemoteTeam a network fetch.
+        page_entries, meta = paginate_list(entries, page, limit)
+
+        page_teams: List[Tuple[Any, bool]] = [
+            (entry, False) for entry in page_entries if not isinstance(entry, StoredComponentRef)
+        ]
+        page_rows = [entry.row for entry in page_entries if isinstance(entry, StoredComponentRef)]
+        if page_rows and isinstance(os.db, BaseDb):
+            from agno.team.team import get_teams_from_components
+
+            db_teams = get_teams_from_components(
+                db=os.db, components=page_rows, registry=registry, user_id=scoped_user_id
+            )
+            page_teams.extend((db_team, True) for db_team in db_teams)
+
+        teams: List[TeamResponse] = []
+        for team, is_component in page_teams:
+            if isinstance(team, Team):
+                teams.append(await TeamResponse.from_team(team=team, is_component=is_component))
+            elif isinstance(team, TeamFactory):
+                teams.append(TeamResponse.from_factory(team))
+            elif isinstance(team, RemoteTeam):
+                teams.append(await team.get_team_config())
+
+        if meta is None:
+            return teams
+        return PaginatedResponse(data=teams, meta=meta)
 
     @router.get(
         "/teams/{team_id}",
@@ -2078,7 +2277,8 @@ def get_team_router(
         if isinstance(team, RemoteTeam):
             return await team.get_team_config()
         else:
-            return await TeamResponse.from_team(team=team)
+            # As in the listing: one this OS was given is not a component, even when it was loaded from the db.
+            return await TeamResponse.from_team(team=team, is_component=not is_served_from_code(team_id, os.teams))
 
     @router.get(
         "/teams/{team_id}/runs/{run_id}",

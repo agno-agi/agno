@@ -15,6 +15,7 @@ from agno.os.interfaces.slack.helpers import (
     run_error_reply,
     send_slack_message_async,
     should_respond,
+    stop_streams,
     strip_bot_mention,
     task_id,
     upload_response_media_async,
@@ -203,6 +204,32 @@ class TestSendSlackMessageAsync:
             assert call.kwargs["link_names"] is False
 
 
+class TestStopStreams:
+    @pytest.mark.asyncio
+    async def test_refused_chunks_fall_back_to_a_bare_stop(self):
+        client = AsyncMock()
+        client.chat_stopStream = AsyncMock(side_effect=[RuntimeError("invalid_chunks"), {"ok": True}])
+        card = {"type": "task_card", "task_id": "tc1", "title": "lookup", "status": "in_progress"}
+        await stop_streams(client, "C123", [{"ts": "100.2", "blocks": [card]}], "continued below")
+        assert [call.kwargs["chunks"] for call in client.chat_stopStream.call_args_list] == [
+            [{"type": "task_update", "id": "tc1", "title": "lookup: continued below", "status": "complete"}],
+            None,
+        ]
+
+    @pytest.mark.asyncio
+    async def test_open_tasks_of_a_plan_close_as_complete(self):
+        client = AsyncMock()
+        # In plan mode the cards are the tasks of one plan block
+        tasks = [
+            {"task_id": "tc1", "title": "lookup", "status": "in_progress"},
+            {"task_id": "tc2", "title": "search", "status": "complete"},
+        ]
+        await stop_streams(client, "C123", [{"ts": "100.2", "blocks": [{"type": "plan", "tasks": tasks}]}], "stopped")
+        assert client.chat_stopStream.call_args.kwargs["chunks"] == [
+            {"type": "task_update", "id": "tc1", "title": "lookup: stopped", "status": "complete"}
+        ]
+
+
 class TestUploadResponseMediaAsync:
     @pytest.mark.asyncio
     async def test_all_types_uploaded(self):
@@ -286,6 +313,7 @@ class TestResolveSlackUser:
             return_value={
                 "user": {
                     "name": "ashpreet",
+                    "is_email_confirmed": True,
                     "profile": {
                         "email": "ashpreet@example.com",
                         "display_name": "Ashpreet",
@@ -320,6 +348,7 @@ class TestResolveSlackUser:
             return_value={
                 "user": {
                     "name": "charlie",
+                    "is_email_confirmed": True,
                     "profile": {"email": "charlie@co.com", "display_name": "", "real_name": "Charlie Brown"},
                 }
             }
@@ -335,6 +364,7 @@ class TestResolveSlackUser:
             return_value={
                 "user": {
                     "name": "dave",
+                    "is_email_confirmed": True,
                     "profile": {"email": "dave@co.com", "display_name": "", "real_name": ""},
                 }
             }
@@ -445,17 +475,35 @@ class TestStripBotMention:
         result = strip_bot_mention("hey <@U0APCSS3MDH> what's up", "U0APCSS3MDH")
         assert result == "hey what's up"
 
-    def test_replaces_with_bot_name(self):
-        result = strip_bot_mention("<@U0APCSS3MDH> hello world", "U0APCSS3MDH", "Scout")
-        assert result == "Scout hello world"
+    def test_strips_opening_or_closing_mention_with_bot_name(self):
+        result = strip_bot_mention("<@U0APCSS3MDH> create a project", "U0APCSS3MDH", "Scout")
+        assert result == "create a project"
+        result = strip_bot_mention("create a project for the invoice export <@U0APCSS3MDH>", "U0APCSS3MDH", "Scout")
+        assert result == "create a project for the invoice export"
+        result = strip_bot_mention("create a project for the invoice export <@U0APCSS3MDH>.", "U0APCSS3MDH", "Scout")
+        assert result == "create a project for the invoice export."
+        result = strip_bot_mention("<@U0APCSS3MDH>, create a project", "U0APCSS3MDH", "Scout")
+        assert result == "create a project"
+        result = strip_bot_mention("create a project, <@U0APCSS3MDH>", "U0APCSS3MDH", "Scout")
+        assert result == "create a project"
+
+    def test_backslash_in_bot_name_is_kept_as_written(self):
+        result = strip_bot_mention("hey <@U0APCSS3MDH> add a task", "U0APCSS3MDH", r"Scout \1 \g<0>")
+        assert result == r"hey Scout \1 \g<0> add a task"
 
     def test_replaces_mention_in_middle_with_bot_name(self):
         result = strip_bot_mention("hey <@U0APCSS3MDH> what's up", "U0APCSS3MDH", "Scout")
         assert result == "hey Scout what's up"
 
     def test_preserves_other_mentions_when_replacing_with_name(self):
-        result = strip_bot_mention("<@U0APCSS3MDH> hey <@U999OTHER>", "U0APCSS3MDH", "Scout")
-        assert result == "Scout hey <@U999OTHER>"
+        result = strip_bot_mention("hey <@U0APCSS3MDH> ask <@U999OTHER>", "U0APCSS3MDH", "Scout")
+        assert result == "hey Scout ask <@U999OTHER>"
+
+    def test_repeated_mention_only_with_bot_name(self):
+        result = strip_bot_mention("<@U0APCSS3MDH> <@U0APCSS3MDH>", "U0APCSS3MDH", "Scout")
+        assert result == "Scout"
+        result = strip_bot_mention("<@U0APCSS3MDH>?", "U0APCSS3MDH", "Scout")
+        assert result == "Scout?"
 
     def test_mention_only_with_bot_name(self):
         result = strip_bot_mention("<@U0APCSS3MDH>", "U0APCSS3MDH", "Scout")
@@ -556,7 +604,12 @@ class TestLookupCache:
     @pytest.mark.asyncio
     async def test_failed_user_lookup_not_cached(self):
         client = AsyncMock()
-        client.users_info = AsyncMock(side_effect=[Exception("ratelimited"), {"user": {"profile": {"email": "a@b.c"}}}])
+        client.users_info = AsyncMock(
+            side_effect=[
+                Exception("ratelimited"),
+                {"user": {"is_email_confirmed": True, "profile": {"email": "a@b.c"}}},
+            ]
+        )
         cache = LookupCache()
         with patch("agno.os.interfaces.slack.helpers.log_warning"):
             assert await cache.user_identity(client, "U1") == ("U1", None)

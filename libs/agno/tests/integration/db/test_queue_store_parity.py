@@ -236,6 +236,26 @@ class TestSettlementParity:
         assert stored["status"] == "failed" and stored["error"] == "boom"
 
     @pytest.mark.asyncio
+    async def test_release_hands_back_the_claim_and_its_attempt(self, store):
+        await store.enqueue_job(make_job("r1"))  # max_attempts=1
+        await store.claim_job("w1")
+        assert not await store.release_job("r1", "wrong-worker", 1)
+        assert not await store.release_job("r1", "w1", 2)
+        assert await store.release_job("r1", "w1", 1, 60)
+        stored = await store.get_job("r1")
+        assert stored["status"] == "queued" and stored["attempt"] == 0 and stored["locked_by"] is None
+        assert await store.claim_job("w1") is None, "not claimable before the delay"
+        assert not await store.release_job("r1", "w1", 1), "a queued job has no claim to hand back"
+
+        await store.enqueue_job(make_job("r2"))
+        await store.claim_job("w1")
+        assert await store.release_job("r2", "w1", 1)
+        # The attempt was given back, so the one execution the ticket allows is still there.
+        claimed = await store.claim_job("w1")
+        assert claimed["id"] == "r2" and claimed["attempt"] == 1
+        assert await store.complete_job("r2", "w1", 1, "completed")
+
+    @pytest.mark.asyncio
     async def test_heartbeat_only_refreshes_claim_holder(self, store):
         await store.enqueue_job(make_job("r1"))
         await store.claim_job("w1")
@@ -304,6 +324,29 @@ class TestWaitingLifecycleParity:
         assert cont == {"updated_tools": [{"tool_call_id": "t2"}]}, (
             f"continue block must be replaced wholesale, never accumulated: {cont}"
         )
+
+    @pytest.mark.asyncio
+    async def test_failed_ticket_continues_only_when_asked(self, store):
+        await store.enqueue_job(make_job("r1"))
+        claimed = await store.claim_job("w1")
+        assert await store.complete_job("r1", "w1", claimed["attempt"], "failed", "worker lost")
+
+        assert (await store.continue_job("r1", {"input": "go on"}))["outcome"] == "conflict"
+        result = await store.continue_job("r1", {"input": "go on"}, from_failed=True)
+
+        assert result["outcome"] == "queued"
+        job = result["job"]
+        assert (job["status"], job["max_attempts"]) == ("queued", job["attempt"] + 1)
+        # The leg's attempt rides along: a requeue of the leg can tell it is running the continue again.
+        assert job["payload"]["continue"] == {"input": "go on", "leg_attempt": claimed["attempt"] + 1}
+        assert (await store.continue_job("r1", {"input": "again"}, from_failed=True))["outcome"] == "attach"
+        leg = await store.claim_job("w2")
+        assert leg["id"] == "r1" and leg["attempt"] == claimed["attempt"] + 1
+        assert leg["payload"]["continue"] == {"input": "go on", "leg_attempt": leg["attempt"]}
+
+        # Only a failed ticket: a finished or cancelled one stays as it is.
+        assert await store.complete_job("r1", "w2", leg["attempt"], "completed")
+        assert (await store.continue_job("r1", {}, from_failed=True))["outcome"] == "conflict"
 
     @pytest.mark.asyncio
     async def test_settle_paused_semantics(self, store):
@@ -496,6 +539,42 @@ class TestSyncPostgresContinueJobStamps:
                 f"timestamp stamps must be ints, got {type(job['available_at'])!r}/{type(job['updated_at'])!r}"
             )
             json.dumps(job)
+        finally:
+            engine = sqlalchemy.create_engine(PG_URL)
+            with engine.begin() as conn:
+                conn.execute(sqlalchemy.text(f'DROP TABLE IF EXISTS {db.db_schema}."{db.job_table_name}"'))
+            engine.dispose()
+
+    def test_failed_ticket_continues_only_when_asked(self):
+        import json
+
+        import sqlalchemy
+
+        from agno.db.postgres import PostgresDb
+
+        db = PostgresDb(db_url=PG_URL, job_table=f"parity_sync_{uuid.uuid4().hex[:8]}")
+        try:
+            # Serialized, so the flip also takes a new place in its session.
+            first = make_job("r1")
+            first["payload"]["serialize_session"] = True
+            db.enqueue_job(first)
+            claimed = db.claim_job("w1")
+            assert db.complete_job("r1", "w1", claimed["attempt"], "failed", "worker lost")
+            later = make_job("r2")
+            later["payload"]["serialize_session"] = True
+            db.enqueue_job(later)
+
+            assert db.continue_job("r1", {"input": "go on"})["outcome"] == "conflict"
+            result = db.continue_job("r1", {"input": "go on"}, from_failed=True)
+
+            assert result["outcome"] == "queued"
+            job = result["job"]
+            assert (job["status"], job["max_attempts"]) == ("queued", job["attempt"] + 1)
+            assert job["payload"]["continue"] == {"input": "go on", "leg_attempt": claimed["attempt"] + 1}
+            assert job["payload"]["session_seq"] > db.get_job("r2")["payload"]["session_seq"]
+            json.dumps(job)
+            # The turn accepted while r1 was failed runs first.
+            assert db.claim_job("w2")["id"] == "r2"
         finally:
             engine = sqlalchemy.create_engine(PG_URL)
             with engine.begin() as conn:

@@ -143,6 +143,7 @@ def _determine_tools_for_model(
         _get_delegate_task_function,
         _get_update_user_memory_function,
         _read_past_session_function,
+        _search_chat_history_function,
         _search_past_sessions_function,
         _update_session_state_tool,
         create_add_to_knowledge_tool,
@@ -192,6 +193,8 @@ def _determine_tools_for_model(
 
     if team.read_chat_history:
         _tools.append(_get_chat_history_function(team, session=session, async_mode=async_mode))
+    if team.search_chat_history:
+        _tools.append(_search_chat_history_function(team, session=session, async_mode=async_mode))
 
     if team.memory_manager is not None and team.enable_agentic_memory:
         _tools.append(
@@ -221,6 +224,11 @@ def _determine_tools_for_model(
 
         _tools.append(get_read_result_function(team, run_context=run_context, async_mode=async_mode))
         _tools.append(get_search_result_function(team, run_context=run_context, async_mode=async_mode))
+
+    # Read-only search over the history this session compacted away
+    from agno.team import _compaction
+
+    _tools.extend(_compaction.search_tools(team, session, run_response))
 
     if team.search_past_sessions:
         _tools.append(
@@ -538,6 +546,13 @@ def _get_history_for_member_agent(
 
     if not member_agent_id and not member_team_id:
         return []
+
+    # A member with compaction of its own is given its fold's summary and the turns kept after it
+    from agno.team import _compaction
+
+    compacted = _compaction.member_history(team, session, member_agent)
+    if compacted is not None:
+        return compacted
 
     # Only skip messages from history when system_message_role is NOT a standard conversation role.
     # Standard conversation roles ("user", "assistant", "tool") should never be filtered

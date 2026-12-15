@@ -4,6 +4,7 @@ import pytest
 
 from agno.exceptions import ModelAuthenticationError
 from agno.models.deepseek import DeepSeek
+from agno.models.message import Message
 
 
 def test_default_config():
@@ -111,3 +112,21 @@ def test_deepseek_reasoner_is_thinking():
     params = model.get_request_params()
 
     assert params["extra_body"]["thinking"] == {"type": "enabled"}
+
+
+def test_developer_message_is_sent_as_system():
+    """DeepSeek has no developer role, so a developer message is sent as a system message."""
+    model = DeepSeek(api_key="test")
+
+    formatted = model._format_message(Message(role="developer", content="Reply in one word."))
+
+    assert formatted == {"role": "system", "content": "Reply in one word."}
+
+
+def test_developer_message_is_sent_with_a_role_map_that_does_not_name_it():
+    """A role_map set by the caller that leaves a role out sends that role as written."""
+    model = DeepSeek(api_key="test", role_map={"system": "system", "user": "user"})
+
+    formatted = model._format_message(Message(role="developer", content="Reply in one word."))
+
+    assert formatted == {"role": "developer", "content": "Reply in one word."}

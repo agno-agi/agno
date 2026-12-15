@@ -5,7 +5,7 @@ import pytest
 
 from agno.agent import Agent
 from agno.db.in_memory import InMemoryDb
-from agno.models.openai import OpenAIChat
+from agno.models.openai import OpenAIChat, OpenAIResponses
 from agno.run import RunContext
 from agno.run.base import RunStatus
 
@@ -40,11 +40,16 @@ async def slow_async_generator(run_context: RunContext, data: str) -> AsyncItera
     yield f"Slow generator result: {data}"
 
 
+def _tool_results(response) -> list:
+    """The results the tools returned, which do not depend on how the model words its answer."""
+    return [str(tool.result) for tool in response.tools or []]
+
+
 @pytest.mark.asyncio
 async def test_concurrent_async_functions_non_stream():
     """Test that async functions execute concurrently in non-stream mode"""
     agent = Agent(
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         tools=[fast_async_function, slow_async_function],
     )
 
@@ -52,16 +57,17 @@ async def test_concurrent_async_functions_non_stream():
 
     assert len(response.messages[1].tool_calls) == 2, "Expected 2 tool calls simultaneously"
 
-    # Verify both functions were called
-    assert "Fast result: test" in response.content
-    assert "Slow result: test" in response.content
+    # Verify both functions ran, from their results: the model may reword them in its answer
+    results = _tool_results(response)
+    assert "Fast result: test" in results
+    assert "Slow result: test" in results
 
 
 @pytest.mark.asyncio
 async def test_concurrent_async_functions_stream():
     """Test that async functions execute concurrently in stream mode"""
     agent = Agent(
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         tools=[fast_async_function, slow_async_function],
         db=InMemoryDb(),
     )
@@ -91,7 +97,7 @@ async def test_concurrent_async_functions_stream():
 async def test_concurrent_async_generators_non_stream():
     """Test that async generators execute concurrently in non-stream mode"""
     agent = Agent(
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         db=InMemoryDb(),
         tools=[fast_async_generator, slow_async_generator],
     )
@@ -100,16 +106,17 @@ async def test_concurrent_async_generators_non_stream():
 
     assert len(response.messages[1].tool_calls) == 2, "Expected 2 tool calls simultaneously"
 
-    # Verify both functions were called
-    assert "Fast generator result: test" in response.content
-    assert "Slow generator result: test" in response.content
+    # Verify both functions ran, from their results: the model may reword them in its answer
+    results = _tool_results(response)
+    assert "Fast generator result: test" in results
+    assert "Slow generator result: test" in results
 
 
 @pytest.mark.asyncio
 async def test_concurrent_async_generators_stream():
     """Test that async generators execute concurrently in stream mode"""
     agent = Agent(
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         db=InMemoryDb(),
         tools=[fast_async_generator, slow_async_generator],
     )
@@ -139,7 +146,7 @@ async def test_concurrent_async_generators_stream():
 async def test_mixed_async_functions_and_generators():
     """Test mixing async functions and async generators"""
     agent = Agent(
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         db=InMemoryDb(),
         tools=[fast_async_function, slow_async_generator],
     )
@@ -148,9 +155,10 @@ async def test_mixed_async_functions_and_generators():
 
     assert len(response.messages[1].tool_calls) == 2, "Expected 2 tool calls simultaneously"
 
-    # Verify both functions were called
-    assert "Fast result: test" in response.content
-    assert "Slow generator result: test" in response.content
+    # Verify both functions ran, from their results: the model may reword them in its answer
+    results = _tool_results(response)
+    assert "Fast result: test" in results
+    assert "Slow generator result: test" in results
 
 
 @pytest.mark.flaky(reruns=2)
@@ -194,7 +202,7 @@ async def test_error_handling_in_async_generators():
 @pytest.mark.asyncio
 async def test_session_state_updates_in_concurrent_async_functions_non_stream():
     agent = Agent(
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         db=InMemoryDb(),
         tools=[fast_async_function, slow_async_function],
     )
@@ -212,7 +220,7 @@ async def test_session_state_updates_in_concurrent_async_functions_non_stream():
 async def test_session_state_updates_in_concurrent_async_functions_stream():
     """Test that async functions execute concurrently in stream mode"""
     agent = Agent(
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         db=InMemoryDb(),
         tools=[fast_async_function, slow_async_function],
     )
@@ -234,7 +242,7 @@ async def test_session_state_updates_in_concurrent_async_functions_stream():
 async def test_session_state_updates_in_concurrent_async_generators_non_stream():
     """Test that async generators execute concurrently in non-stream mode"""
     agent = Agent(
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         db=InMemoryDb(),
         tools=[fast_async_generator, slow_async_generator],
     )
@@ -251,7 +259,7 @@ async def test_session_state_updates_in_concurrent_async_generators_non_stream()
 async def test_session_state_updates_in_concurrent_async_generators_stream():
     """Test that async generators execute concurrently in stream mode"""
     agent = Agent(
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         db=InMemoryDb(),
         tools=[fast_async_generator, slow_async_generator],
     )

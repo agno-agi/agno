@@ -1,4 +1,4 @@
-"""FileSystem: a durable, private filesystem for agents.
+"""A durable filesystem for agents, with shared or per-user storage.
 
 To the agent it looks exactly like a normal filesystem toolkit; underneath it is
 a pluggable ``BaseFS`` backend, database by default. Use it for the agent's own
@@ -19,6 +19,7 @@ Attach the tools, and compose its instructions into your own:
 """
 
 from typing import TYPE_CHECKING, Any, List, Optional, Sequence, Tuple, Union
+from weakref import WeakKeyDictionary
 
 from agno.fs._paths import (
     build_chunk,
@@ -48,19 +49,17 @@ backend with no namespace share this one store, which is the intended behavior
 but is rarely what a multi-tenant app wants (see the templated namespaces above).
 """
 
-_DEFAULT_INSTRUCTIONS = """You have your own private, durable filesystem for notes that persist across \
-sessions and runs. Use it to write, maintain and re-read prose that matters later: decisions with their \
-reasoning, running documents on a topic, notes to your future self.
+_DEFAULT_INSTRUCTIONS = """Use this filesystem to keep notes across sessions and runs. You can save \
+decisions and their reasoning, maintain a document or look up what was recorded.
 
 Conventions:
   - Paths are relative, like notes/decisions.md. Group related files in directories.
-  - One topic, one file. Add dated entries as things develop; a note is a living document you maintain, not \
-a log you only append to.
-  - To correct or update part of a file, read it, then call replace_lines with the line numbers you saw. \
-Never append a contradiction of what a note already says: fix the wording in place, in the same turn you \
-learn it was wrong.
-  - To find something, use search_content first: it reports the file and first-match line, which you can \
-pass to read_file as start_line. Then answer from what the note says, not from memory.
+  - Save a new note under the requested title or path. Two notes can cover the same topic. When someone \
+asks you to update a note, use the existing file.
+  - To correct part of an existing file, read it, then call replace_lines with the line numbers you saw. \
+Update the incorrect passage in place so the note gives one current answer.
+  - To find a passage in the notes, use search_content. It reports the file and first-match line, which \
+you can pass to read_file as start_line.
   - To retire a note that is no longer current, move_file it into an archive/ directory. Do not blank it and \
 do not overwrite it: its history may still be needed.
   - Store distilled content, not raw fetched payloads.
@@ -110,7 +109,7 @@ def _as_backend(source: Any) -> BaseFS:
 
 
 class FileSystem:
-    """A durable, private filesystem scoped to one namespace.
+    """A durable filesystem scoped to one namespace.
 
     ``backend`` is a storage backend, or any storage handle FileSystem recognises
     (an agno ``SqliteDb``/``PostgresDb``, wrapped for you); ``namespace`` names this agent's file
@@ -145,6 +144,15 @@ class FileSystem:
     different access to one store, create one FileSystem per access level on
     the same backend and namespace.
 
+    ``description`` is one sentence on what the store is for and when to use
+    it. It leads the toolkit's instructions, and when an agent holds several
+    stores it is also copied onto every tool of the store, so the agent can
+    tell the stores apart by more than their namespace. It is shown as written:
+    to point at a tool, write the name the agent sees, which with several stores
+    is the prefixed one, such as ``fs_1_drafts_write_file``.
+    ``Agent(filesystem=...)`` adds those instructions to the prompt; with a
+    manually attached toolkit, compose ``toolkit.instructions`` yourself.
+
     Cheap to construct and holds no connections; the backend owns the
     engine/pool and is shared across instances.
     """
@@ -162,6 +170,7 @@ class FileSystem:
         allow_delete: bool = False,
         include_tools: Optional[List[str]] = None,
         instructions: Optional[str] = None,
+        description: Optional[str] = None,
     ) -> None:
         if (backend is None) == (db is None):
             raise ValueError("Provide exactly one of backend or db")
@@ -186,12 +195,16 @@ class FileSystem:
         # shared partition: the user is in the key already, and data written
         # before partitions exist under exactly that key.
         self._namespace_carries_user = "user_id" in self._placeholders
+        # The write locks of the toolkits made from this object, by event loop then by file. They are
+        # kept here so those toolkits share them.
+        self._write_locks: Any = WeakKeyDictionary()
         # Agent tool options: they shape the toolkit, not this object's methods.
         self.read_only = read_only
         self.allow_delete = allow_delete
         self.include_tools = list(include_tools) if include_tools is not None else None
         # Stored privately: ``instructions()`` is the method that renders the default text.
         self._instructions = instructions
+        self.description = description
 
     def _copy_tool_options(self, target: "FileSystem") -> "FileSystem":
         """Carry the agent tool options onto a derived instance."""
@@ -199,6 +212,7 @@ class FileSystem:
         target.allow_delete = self.allow_delete
         target.include_tools = list(self.include_tools) if self.include_tools is not None else None
         target._instructions = self._instructions
+        target.description = self.description
         return target
 
     @classmethod
@@ -228,6 +242,7 @@ class FileSystem:
         instance.allow_delete = False
         instance.include_tools = None
         instance._instructions = None
+        instance.description = None
         return instance
 
     @property
@@ -329,6 +344,8 @@ class FileSystem:
             config["include_tools"] = list(self.include_tools)
         if self._instructions is not None:
             config["instructions"] = self._instructions
+        if self.description:
+            config["description"] = self.description
         return config
 
     @classmethod
@@ -368,6 +385,7 @@ class FileSystem:
         allow_delete = bool(data.get("allow_delete", False))
         include_tools: Optional[List[str]] = data.get("include_tools")
         instructions: Optional[str] = data.get("instructions")
+        description: Optional[str] = data.get("description")
         if data.get("namespace_is_normalized") is True:
             restored = cls._from_normalized(
                 backend=backend,
@@ -382,6 +400,7 @@ class FileSystem:
             restored.allow_delete = allow_delete
             restored.include_tools = list(include_tools) if include_tools is not None else None
             restored._instructions = instructions
+            restored.description = description
             return restored
         return cls(
             backend=backend,
@@ -393,6 +412,7 @@ class FileSystem:
             allow_delete=allow_delete,
             include_tools=include_tools,
             instructions=instructions,
+            description=description,
         )
 
     # ------------------------------------------------------------------
@@ -482,6 +502,14 @@ class FileSystem:
             team_id=team_id if team_id is not None else getattr(team, "id", None),
         )
         resolved._require_resolved()
+        if (run_context is not None or agent is not None or team is not None) and not resolved._partition():
+            from agno.fs._reserved import is_reserved
+
+            if is_reserved(resolved.backend, resolved.namespace):
+                raise InvalidPathError(
+                    f"the namespace {resolved.namespace!r} of this database belongs to the Company file system. "
+                    "Give this filesystem another namespace."
+                )
         return resolved
 
     # ------------------------------------------------------------------
@@ -491,12 +519,14 @@ class FileSystem:
     def read(self, path: str) -> Optional[str]:
         """Return the file's content, or ``None`` if it does not exist."""
         namespace = self._require_resolved()
-        return self.backend.read(namespace, normalize_path(path), **self._pk(self.backend.read))
+        return self.backend.read(namespace, normalize_path(path, limits=False), **self._pk(self.backend.read))
 
     def read_with_meta(self, path: str) -> Optional[FileData]:
         """Return content and metadata from one consistent backend read."""
         namespace = self._require_resolved()
-        return self.backend.read_with_meta(namespace, normalize_path(path), **self._pk(self.backend.read_with_meta))
+        return self.backend.read_with_meta(
+            namespace, normalize_path(path, limits=False), **self._pk(self.backend.read_with_meta)
+        )
 
     def write(
         self,
@@ -634,7 +664,11 @@ class FileSystem:
         ``FileExistsError`` if ``dst`` exists and ``overwrite`` is False."""
         namespace = self._require_resolved()
         return self.backend.move(
-            namespace, normalize_path(src), normalize_path(dst), overwrite=overwrite, **self._pk(self.backend.move)
+            namespace,
+            normalize_path(src, limits=False),
+            normalize_path(dst),
+            overwrite=overwrite,
+            **self._pk(self.backend.move),
         )
 
     def delete(self, path: str, *, expected_version: Optional[int] = None) -> bool:
@@ -643,7 +677,7 @@ class FileSystem:
         kwargs = self._pk(self.backend.delete)
         if expected_version is not None:
             kwargs["expected_version"] = expected_version
-        return self.backend.delete(namespace, normalize_path(path), **kwargs)
+        return self.backend.delete(namespace, normalize_path(path, limits=False), **kwargs)
 
     def list(self, directory: str = "") -> List[FileMeta]:
         """List files under ``directory`` (``""`` or ``"."`` = namespace root), sorted by path segments."""
@@ -693,13 +727,13 @@ class FileSystem:
     async def aread(self, path: str) -> Optional[str]:
         """Return the file's content, or ``None`` if it does not exist."""
         namespace = self._require_resolved()
-        return await self.backend.aread(namespace, normalize_path(path), **self._pk(self.backend.read))
+        return await self.backend.aread(namespace, normalize_path(path, limits=False), **self._pk(self.backend.read))
 
     async def aread_with_meta(self, path: str) -> Optional[FileData]:
         """Return content and metadata from one consistent backend read."""
         namespace = self._require_resolved()
         return await self.backend.aread_with_meta(
-            namespace, normalize_path(path), **self._pk(self.backend.read_with_meta)
+            namespace, normalize_path(path, limits=False), **self._pk(self.backend.read_with_meta)
         )
 
     async def awrite(
@@ -840,7 +874,11 @@ class FileSystem:
         ``FileExistsError`` if ``dst`` exists and ``overwrite`` is False."""
         namespace = self._require_resolved()
         return await self.backend.amove(
-            namespace, normalize_path(src), normalize_path(dst), overwrite=overwrite, **self._pk(self.backend.move)
+            namespace,
+            normalize_path(src, limits=False),
+            normalize_path(dst),
+            overwrite=overwrite,
+            **self._pk(self.backend.move),
         )
 
     async def adelete(self, path: str, *, expected_version: Optional[int] = None) -> bool:
@@ -849,7 +887,7 @@ class FileSystem:
         kwargs = self._pk(self.backend.delete)
         if expected_version is not None:
             kwargs["expected_version"] = expected_version
-        return await self.backend.adelete(namespace, normalize_path(path), **kwargs)
+        return await self.backend.adelete(namespace, normalize_path(path, limits=False), **kwargs)
 
     async def alist(self, directory: str = "") -> List[FileMeta]:
         """List files under ``directory`` (``""`` or ``"."`` = namespace root), sorted by path segments."""
@@ -905,6 +943,11 @@ class FileSystem:
         whole attach: the tools arrive with no instructions of their own, and the
         system prompt stays the developer's to order and edit. Pass
         ``add_instructions=True`` to have the toolkit carry them instead.
+
+        ``fs.instructions()`` is the usage text alone. On a store with a
+        ``description``, compose the toolkit's own text, which leads with it:
+        ``toolkit = fs.tools()`` then
+        ``Agent(tools=[toolkit], instructions=[..., toolkit.instructions])``.
 
         The default surface is the notes seven: ``read_file``, ``write_file``,
         ``append_file``, ``replace_lines``, ``list_files``, ``search_content``,

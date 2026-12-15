@@ -36,7 +36,9 @@ class SlackContext:
     runs: SlackRuns
     ssl: Optional[SSLContext] = None
     reply_to_mentions_only: bool = True
+    reply_to_thread_after_mention: bool = False
     streaming: bool = True
+    generated_views: bool = True
     loading_messages: Optional[List[str]] = None
     task_display_mode: str = "plan"
     loading_text: str = "Thinking..."
@@ -51,6 +53,7 @@ class SlackContext:
     approvers: Optional[List[str]] = None
     users: Optional[Dict[str, str]] = None
     default_role: Optional[str] = None
+    authorize_senders: bool = False
     company: Any = None
     lookup_cache: LookupCache = field(default_factory=LookupCache)
     bot_names: BotNameResolver = field(default_factory=BotNameResolver)
@@ -96,11 +99,16 @@ def build_context(
     approvers: Optional[List[str]] = None,
     users: Optional[Dict[str, str]] = None,
     default_role: Optional[str] = None,
+    authorize_senders: bool = False,
+    reply_to_thread_after_mention: bool = False,
+    generated_views: bool = True,
 ) -> SlackContext:
     """Build the SlackContext from the Slack(...) arguments; see Slack.__init__ for each one.
 
     Raises when no agent, team or workflow is given, or the token or the signing secret is missing.
     """
+    if not isinstance(reply_to_thread_after_mention, bool):
+        raise TypeError("reply_to_thread_after_mention must be True or False")
     entity = agent or team or workflow
     if entity is None:
         raise ValueError("Slack requires an agent, team, or workflow")
@@ -123,7 +131,9 @@ def build_context(
         runs=SlackRuns(),
         ssl=ssl,
         reply_to_mentions_only=reply_to_mentions_only,
+        reply_to_thread_after_mention=reply_to_thread_after_mention,
         streaming=streaming,
+        generated_views=generated_views,
         loading_messages=loading_messages,
         task_display_mode=task_display_mode,
         loading_text=loading_text,
@@ -138,6 +148,7 @@ def build_context(
         approvers=approvers,
         users=users,
         default_role=default_role,
+        authorize_senders=authorize_senders,
     )
 
 
@@ -161,13 +172,22 @@ class EventContext:
     display_name: Optional[str] = None
     channel_name: Optional[str] = None
     action_token: Optional[str] = None
+    # What Super Agent posted, the action it asked about, and whether that action still applies
+    proactive_thread: Optional[Dict[str, Any]] = None
+    thread_context: Optional[List[Dict[str, str]]] = None
     authority: Any = None
     streaming_message_ts: List[str] = field(default_factory=list)
     stopped: bool = False
+    # What ends the reply of a stopped run; None when Slack draws its own notice on the message that was stopped
+    stop_notice: Optional[str] = None
+    # The run is a durable queue ticket: a worker runs it, and this process only follows its events
+    queued: bool = False
+    # The button of a view's choice this turn answers; None for a message
+    choice: Optional[int] = None
 
 
-def new_event_context(body: Dict[str, Any], ctx: SlackContext) -> EventContext:
-    """The event context of a message, built without awaiting so it can register at once."""
+def new_event_context(body: Dict[str, Any], ctx: SlackContext, choice: Optional[int] = None) -> EventContext:
+    """The event context of a message or a view's choice, built without awaiting so it can register at once."""
     event = body.get("event") or {}
     raw = extract_event_context(event)
     team_id = body.get("team_id") or event.get("team") or ""
@@ -175,7 +195,7 @@ def new_event_context(body: Dict[str, Any], ctx: SlackContext) -> EventContext:
     message_ts = event.get("ts", "")
     owner = raw["user"] or raw["bot_id"]
     return EventContext(
-        run_id=slack_run_id(team_id, ctx.entity_id, channel, message_ts),
+        run_id=slack_run_id(team_id, ctx.entity_id, channel, message_ts, choice),
         session_id="",
         channel=channel,
         thread_ts=raw["thread_id"],
@@ -187,6 +207,7 @@ def new_event_context(body: Dict[str, Any], ctx: SlackContext) -> EventContext:
         text=raw["message_text"],
         event=event,
         action_token=raw.get("action_token"),
+        choice=choice,
     )
 
 
@@ -225,6 +246,20 @@ async def resolve_context(
     return event_context
 
 
+async def resolve_proactive_thread(event_context: EventContext, ctx: SlackContext) -> None:
+    """Give a reply under a proactive post its proactive thread, from the receipt AgentOS kept when it posted."""
+    company = ctx.company
+    if company is None or not event_context.message_ts or event_context.thread_ts == event_context.message_ts:
+        return
+    # Read at every reply: a post whose delivery was unsure becomes this thread's once a check confirms it.
+    try:
+        event_context.proactive_thread = await company.proactive_thread(
+            event_context.channel, event_context.thread_ts, event_context.message_ts
+        )
+    except Exception as exc:
+        log_warning(f"Could not read the proactive thread for thread {event_context.thread_ts}: {exc}")
+
+
 async def event_context_from_run(
     ctx: SlackContext,
     run_output: Any,
@@ -252,7 +287,7 @@ async def event_context_from_run(
             owner = (response.get("user") or {}).get("id")
         except Exception as e:
             log_warning(f"Failed to look up the Slack user of a run: {str(e)}")
-    if not owner and ctx.users is None and not ctx.resolve_user_identity:
+    if not owner and not ctx.resolve_user_identity and (ctx.users is None or ctx.authorize_senders):
         # Without identity resolution the run's user is the Slack id itself
         owner = user_id
     return EventContext(
