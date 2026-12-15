@@ -28,8 +28,11 @@ _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 def can_pause(run_context: Any, agent: Any, team: Any) -> bool:
-    """True for an agent's own run: only its continue_run can resume a call paused mid-way."""
-    if team is not None or agent is None or getattr(agent, "team_id", None):
+    """True for an agent's or a team's run, a team member's included: their acontinue_run resumes the call.
+
+    A workflow step cannot pause mid-call: a workflow's continue does not resume it.
+    """
+    if agent is None and team is None:
         return False
     return getattr(run_context, "workflow_id", None) is None
 

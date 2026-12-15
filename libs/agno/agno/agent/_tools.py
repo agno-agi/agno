@@ -1133,8 +1133,12 @@ async def aresume_paused_tool(
     tool: ToolExecution,
     functions: Optional[Dict[str, Function]] = None,
     stream_events: bool = False,
+    team_mode: bool = False,
 ) -> AsyncIterator[RunOutputEvent]:
-    """Resume a tool that paused mid-call, handing it its stored record and the user's answers."""
+    """Resume a tool that paused mid-call, handing it its stored record and the user's answers.
+
+    team_mode=True when a team resumes its own tool: ``agent`` and ``run_response`` are then the team's.
+    """
     from copy import deepcopy
 
     from agno.run.requirement import RunRequirement
@@ -1152,7 +1156,13 @@ async def aresume_paused_tool(
     token = tool_resume.set(ToolResume(state=asked or {}, answers=answers, declined=tool.confirmed is False))
     try:
         async for event in arun_tool(
-            agent, run_response, run_messages, tool, functions=functions, stream_events=stream_events
+            agent,
+            run_response,
+            run_messages,
+            tool,
+            functions=functions,
+            stream_events=stream_events,
+            team_mode=team_mode,
         ):
             yield event
     finally:
