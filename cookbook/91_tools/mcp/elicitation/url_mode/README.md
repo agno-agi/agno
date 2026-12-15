@@ -37,11 +37,11 @@ See the parent [README](../README.md) for `pause_on_elicitation` and form pauses
 ```
 
 ```bash
-.venvs/demo/bin/python cookbook/91_tools/mcp/elicitation/url_mode/team_link_run.py
+python cookbook/91_tools/mcp/elicitation/url_mode/team_link_run.py
 ```
 
 ```bash
-.venvs/demo/bin/python cookbook/91_tools/mcp/elicitation/url_mode/team_link_handler.py
+python cookbook/91_tools/mcp/elicitation/url_mode/team_link_handler.py
 ```
 
 Requires `OPENAI_API_KEY`.

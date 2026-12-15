@@ -91,19 +91,19 @@ A tool can also ask the user to open a link instead of a form: see [`url_mode/`]
 ```
 
 ```bash
-.venvs/demo/bin/python cookbook/91_tools/mcp/elicitation/team_agent.py
+python cookbook/91_tools/mcp/elicitation/team_agent.py
 ```
 
 ```bash
-.venvs/demo/bin/python cookbook/91_tools/mcp/elicitation/pause_run.py
+python cookbook/91_tools/mcp/elicitation/pause_run.py
 ```
 
 ```bash
-.venvs/demo/bin/python cookbook/91_tools/mcp/elicitation/team_pause_run.py
+python cookbook/91_tools/mcp/elicitation/team_pause_run.py
 ```
 
 ```bash
-.venvs/demo/bin/python cookbook/91_tools/mcp/elicitation/pause_agentos.py
+python cookbook/91_tools/mcp/elicitation/pause_agentos.py
 ```
 
 Then connect `http://localhost:7777` at https://os.agno.com, open Trip Agent, and ask "Plan me a trip to Lisbon."
