@@ -551,12 +551,15 @@ def make_task_methods(
                 problems.append(f"{key!r} is not one of this task's questions")
                 continue
             try:
-                responses[key] = mcp_types.ElicitResult.model_validate(value)
+                reply = mcp_types.ElicitResult.model_validate(value)
             except Exception:
                 problems.append(f"the answer to {key!r} is not an accept, decline or cancel reply")
+                continue
+            # A task left paused asks again at the next poll: a dismissed question is declined, never re-asked
+            responses[key] = reply.model_copy(update={"action": "decline"}) if reply.action == "cancel" else reply
         problems += [f"{key!r} is not answered" for key in asked_ids if key not in (params.input_responses or {})]
         if not problems and not mcp_elicitation.apply_responses(asked, responses):
-            # A cancel or a declined form leaves the run asking, as the user chose; an accept must fill its form
+            # Declines and cancels resolve their question: only an accept that misses fields is left
             problems = [
                 f"the answer to {requirement.id!r} does not fill its form"
                 for requirement, _, _ in asked

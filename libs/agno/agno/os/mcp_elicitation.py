@@ -114,6 +114,9 @@ def apply_answer(requirement: Any, action: str, content: Optional[Dict[str, Any]
     """Resolve a requirement from the user's answer. False leaves it unresolved, so the run stays paused."""
     content = content or {}
     if requirement.needs_user_input:
+        if action == "decline":
+            _decline_form(requirement, content.get("note") or "The user declined to provide this input.")
+            return True
         if action != "accept":
             return False
         fields = {field.name for field in requirement.user_input_schema or []}
@@ -126,6 +129,16 @@ def apply_answer(requirement: Any, action: str, content: Optional[Dict[str, Any]
     else:
         requirement.reject(note=content.get("note") or None)
     return True
+
+
+def _decline_form(requirement: Any, note: str) -> None:
+    """Reject a form's tool as a declined confirmation is rejected: it does not run, and the model is told."""
+    tool = requirement.tool_execution
+    # A form has no decline of its own: no longer asked, and marked for confirmation, the continue rejects the call
+    tool.requires_user_input = False
+    tool.requires_confirmation = True
+    tool.answered = True
+    requirement.reject(note=note)
 
 
 def answered_requirements(asked: List[Tuple[Any, str, Dict[str, Any]]]) -> List[Dict[str, Any]]:

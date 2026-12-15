@@ -496,18 +496,59 @@ async def test_the_same_answer_twice_continues_the_run_once(db):
     assert DELETED == ["a.txt"]
 
 
-async def test_a_cancelled_answer_leaves_the_run_asking(db):
-    from fastmcp_tasks.client import _send_update
+ORDERED: list = []
 
-    worker = _hitl_worker(db)
-    async with Client(build_mcp_server(worker), mode="auto") as client:
-        started = await call_tool_task(client, "run_agent", {"agent_id": "writer", "message": "clean up"})
-        asking = await _wait_for(started, "input_required")
-        [key] = asking.input_requests
-        # The user dismissed the question: a valid reply, and the run keeps asking
-        await _send_update(client.session, started.task_id, {key: {"action": "cancel"}})
-        assert (await started.status()).status == "input_required"
-    assert DELETED == []
+
+@tool(requires_user_input=True, user_input_fields=["quantity"])
+def place_order(item: str, quantity: Optional[int] = None) -> str:
+    """Place an order.
+
+    Args:
+        item (str): What to order.
+        quantity (int): How many, supplied by the person.
+    """
+    ORDERED.append(f"{quantity} x {item}")
+    return f"ordered {quantity} x {item}"
+
+
+class OrderModel(ScriptedModel):
+    def _next(self, messages: Any) -> ModelResponse:
+        response = ModelResponse(role="assistant", response_usage=MessageMetrics())
+        last_tool = next((m for m in reversed(messages or []) if getattr(m, "role", None) == "tool"), None)
+        if last_tool is None:
+            response.tool_calls = [
+                {"id": "call-1", "type": "function", "function": {"name": "place_order", "arguments": '{"item": "tea"}'}}
+            ]
+        else:
+            response.content = f"done: {last_tool.content}"
+        return response
+
+
+@pytest.mark.parametrize("question", ["confirmation", "form"])
+@pytest.mark.parametrize("reply", ["decline", "cancel"])
+async def test_a_declined_or_dismissed_question_is_asked_once_and_the_call_returns(db, question, reply):
+    from fastmcp.client.elicitation import ElicitResult
+
+    ORDERED.clear()
+    if question == "form":
+        agent = Agent(id="writer", model=OrderModel(), tools=[place_order], db=db, telemetry=False)
+        worker = AgentOS(agents=[agent], mcp=MCPConfig(default_tools=True, enable_tasks=True), telemetry=False)
+    else:
+        worker = _hitl_worker(db)
+    asked = []
+
+    async def handler(message, response_type, params, context):
+        asked.append(message)
+        return ElicitResult(action=reply)
+
+    async with Client(build_mcp_server(worker), mode="auto", elicitation_handler=handler) as client:
+        task = await call_tool_task(client, "run_agent", {"agent_id": "writer", "message": "go"})
+        # A task left paused would ask again at every poll: the reply ends the question instead
+        result = await asyncio.wait_for(task.result(), 10)
+    assert len(asked) == 1
+    # The tool does not run, the model is told, and the run completes
+    assert DELETED == [] and ORDERED == []
+    assert "done:" in _text(result)
 
 
 @pytest.mark.parametrize(

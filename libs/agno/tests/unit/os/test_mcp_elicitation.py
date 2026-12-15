@@ -222,6 +222,24 @@ async def test_user_input_is_asked_as_a_form(monkeypatch, mode):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", MODES)
+async def test_a_declined_form_rejects_the_call_and_the_run_completes(monkeypatch, mode):
+    agent = _order_agent(monkeypatch)
+    asked = []
+
+    async def handler(message, response_type, params, context):
+        asked.append(message)
+        return ElicitResult(action="decline")
+
+    result = await _run(AgentOS(agents=[agent], mcp_server=True, telemetry=False), handler, mode)
+
+    # Declined as a confirmation is: the tool does not run, the model is told, and the run goes on
+    assert len(asked) == 1
+    assert ORDERED == []
+    assert _status(result) == "COMPLETED"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
 async def test_client_without_elicitation_gets_the_paused_result(monkeypatch, mode):
     agent = _delete_agent(monkeypatch)
 
