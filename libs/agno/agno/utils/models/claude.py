@@ -627,7 +627,7 @@ def _tool_result_status(message: Message) -> Optional[str]:
         status. A value Anthropic does not document is dropped with a warning instead of being
         sent, since the API rejects a tool_result block it cannot parse.
     """
-    if not message.provider_data:
+    if not isinstance(message.provider_data, dict):
         return None
     status = message.provider_data.get("tool_result_status")
     if status is None:
