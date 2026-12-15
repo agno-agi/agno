@@ -617,7 +617,8 @@ class SqliteDb(BaseDb):
                 if idx_col not in table.c:
                     raise ValueError(f"Index references missing column in {table_name}: {idx_col}")
                 idx_name = f"idx_{table_name}_{idx_col}"
-                Index(idx_name, table.c[idx_col])  # Correct way; do NOT append as constraint
+                where = table_schema[idx_col].get("index_where")
+                Index(idx_name, table.c[idx_col], sqlite_where=text(where) if where else None)
 
             # Composite indexes
             for idx_config in schema_composite_indexes if attach_constraints else []:

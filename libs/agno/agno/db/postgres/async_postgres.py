@@ -507,7 +507,8 @@ class AsyncPostgresDb(AsyncBaseDb):
             # Add indexes to the table definition
             for idx_col in indexes:
                 idx_name = bound_index_name(type(self).__name__, f"idx_{table_name}_{idx_col}")
-                table.append_constraint(Index(idx_name, idx_col))
+                where = table_schema[idx_col].get("index_where")
+                Index(idx_name, table.c[idx_col], postgresql_where=text(where) if where else None)
 
             # Composite indexes
             for idx_config in schema_composite_indexes:

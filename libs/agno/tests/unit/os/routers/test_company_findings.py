@@ -438,10 +438,13 @@ def test_shared_attention_and_history(tmp_path, db_type):
             dict(source_id="sales", link=SALES, type="slack", reference="#sales"),
             dict(source_id="notes", link=None, type="markdown", reference=str(file)),
         ]
-        # The Goal counts what is still outstanding, like the Inbox.
         goal = "/company/goals/pilots"
-        goal_reader = headers("alex", "goals:read")
-        assert client.get(goal, headers=goal_reader).json()["counts"]["findings"] == 1
+        goal_reader = headers("alex", "goals:read", "findings:read")
+        for access, expected in [(headers("alex", "goals:read"), 0), (goal_reader, 1)]:
+            assert client.get(goal, headers=access).json()["counts"]["findings"] == expected
+            (row,) = client.get("/company/goals", headers=access).json()["data"]
+            assert row["counts"]["findings"] == expected
+        assert client.patch(goal, headers=headers("alex", "goals:write"), json={}).json()["counts"]["findings"] == 0
         assert [a["name"] for a in card["actions"]] == ["open", "acknowledge"]
         assert len(client.get(items, headers=reader).json()["data"][0]["actions"]) == 1
         assert client.post(ack, headers=reader).status_code == 403
@@ -589,6 +592,23 @@ async def test_citations_and_bound_goal(tmp_path, asynchronous):
     ctx.authorization = auth
     saved = json.loads(await report())
     assert saved["created"]
+
+    from agno.os.auth import _default_authorization_provider
+    from agno.os.authz.provider import AuthorizationContext
+    from agno.run.authorization import RunAuthorization
+
+    # A Routine can read all Goals, but only its own Goal's Findings.
+    goal_reader = RunAuthorization(_default_authorization_provider(), AuthorizationContext(scopes=["goals:read"]))
+    detail = tools.aget_company_goal if asynchronous else tools.get_company_goal
+    listing = tools.alist_company_goals if asynchronous else tools.list_company_goals
+    for authority, expected in [(auth, 1), (_RoutineAuthorization(None, "watch", "other"), 0), (goal_reader, 0)]:
+        ctx.authorization = authority
+        goal = detail("pilots", _agno_run_context=ctx)
+        assert json.loads(await goal if asynchronous else goal)["counts"]["findings"] == expected
+        page = listing(_agno_run_context=ctx)
+        rows = json.loads(await page if asynchronous else page)["data"]
+        assert {row["id"]: row["counts"]["findings"] for row in rows} == {"pilots": expected, "other": 0}
+    ctx.authorization = auth
 
     async def acknowledge(goal_id="pilots", **selection):
         args = dict(goal_id=goal_id, _agno_run_context=ctx, **selection)

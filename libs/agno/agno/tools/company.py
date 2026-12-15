@@ -16,6 +16,7 @@ from pydantic import BeforeValidator
 
 from agno.company.context import ContextRef, read_permissions
 from agno.company.declarations import Goal, Routine, RoutineSkill, Source
+from agno.company.findings import _afilter_finding_counts, _filter_finding_counts
 from agno.company.intake import corrected_proposal_source, retry_source, scans_sources
 from agno.company.manager import AsyncCompanyManager, CompanyManager
 from agno.company.playbook import PageNotFound
@@ -821,7 +822,9 @@ class CompanyTools(Toolkit):
             or _github_wait(_auto_accept_left_off(leave_auto_accept_off), goal.sources)
             for routine, fields in plans
         }
-        return _public_json(_with_auto_accept_notes(_with_setup(manager.get(goal_id), added, plans), notes))
+        created = manager.get(goal_id)
+        _filter_finding_counts([created], _authority(_agno_run_context))
+        return _public_json(_with_auto_accept_notes(_with_setup(created, added, plans), notes))
 
     @_hidden_from_model("cron_expr")
     @requires_permission()
@@ -973,7 +976,9 @@ class CompanyTools(Toolkit):
             )
             for routine, row in written
         }
-        return _public_json(_with_auto_accept_notes(_with_setup(await manager.get(goal_id), added, plans), notes))
+        created = await manager.get(goal_id)
+        await _afilter_finding_counts([created], _authority(_agno_run_context))
+        return _public_json(_with_auto_accept_notes(_with_setup(created, added, plans), notes))
 
     @_hidden_from_model("cron_expr")
     @requires_permission()
@@ -1099,7 +1104,9 @@ class CompanyTools(Toolkit):
         page = _empty_to_none(page)
         page = 1 if page is None else page
         _permission("goals", "read", _agno_run_context)
-        return _page(self._sync().list(limit=limit, page=page), limit, page)
+        result = self._sync().list(limit=limit, page=page)
+        _filter_finding_counts(result[0], _authority(_agno_run_context))
+        return _page(result, limit, page)
 
     @requires_permission()
     def get_company_goal(self, goal_id: str, _agno_run_context: Optional[Any] = None) -> str:
@@ -1114,6 +1121,7 @@ class CompanyTools(Toolkit):
         goal = manager.get(goal_id)
         if goal is None:
             raise LookupError("Goal not found")
+        _filter_finding_counts([goal], _authority(_agno_run_context))
         try:
             # The decisions name Projects and Tasks, so they need the caller's read permission on both.
             _permission("projects", "read", _agno_run_context)
@@ -1519,7 +1527,9 @@ class CompanyTools(Toolkit):
         page = _empty_to_none(page)
         page = 1 if page is None else page
         await _apermission("goals", "read", _agno_run_context)
-        return _page(await self._async().list(limit=limit, page=page), limit, page)
+        result = await self._async().list(limit=limit, page=page)
+        await _afilter_finding_counts(result[0], _authority(_agno_run_context))
+        return _page(result, limit, page)
 
     @requires_permission()
     async def aget_company_goal(self, goal_id: str, _agno_run_context: Optional[Any] = None) -> str:
@@ -1534,6 +1544,7 @@ class CompanyTools(Toolkit):
         goal = await manager.get(goal_id)
         if goal is None:
             raise LookupError("Goal not found")
+        await _afilter_finding_counts([goal], _authority(_agno_run_context))
         try:
             # The decisions name Projects and Tasks, so they need the caller's read permission on both.
             await _apermission("projects", "read", _agno_run_context)

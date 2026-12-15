@@ -1293,6 +1293,25 @@ when the parent's own read includes archived records. Managers and HTTP use
 twins, issuing one grouped query for the entire returned page. A warmed list
 page uses three SQL statements in total, regardless of the number of cards.
 
+The Goal count matches `GET /company/goals/{id}/findings?acknowledged=false`.
+Sharing a Finding in Slack clears it from the Inbox. It still counts on the
+Goal until someone acknowledges it. The API and Company tools return zero
+for Findings the caller cannot read, including when the caller lacks `findings:read`.
+
+New Findings tables have a partial index on `goal_id` for unacknowledged rows.
+If your database already has a Findings table, add this index once. For
+PostgreSQL with the default names, run this outside a transaction so writes
+can continue during the build.
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_agno_company_goals_findings_goal_id
+ON ai.agno_company_goals_findings (goal_id)
+WHERE acknowledged_at IS NULL;
+```
+
+For SQLite, omit `CONCURRENTLY` and the `ai.` schema prefix. Adjust the schema
+and table names if you configured a custom database schema or Goals table.
+
 ## Heartbeat
 
 | File | Demonstrates |
