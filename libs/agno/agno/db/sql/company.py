@@ -552,13 +552,20 @@ def restore_project(
 
 
 def goal_counts(
-    sess: Any, goals: Any, projects: Any, tasks: Any, sources: Optional[Any], goal_ids: List[str]
+    sess: Any,
+    goals: Any,
+    projects: Any,
+    tasks: Any,
+    sources: Optional[Any],
+    findings: Optional[Any],
+    goal_ids: List[str],
 ) -> Dict[str, Dict[str, Any]]:
     """One grouped SQL statement for every kind of child on a Goal page."""
     from agno.db.schemas.tasks import TASK_TRANSITIONS
 
     counts: Dict[str, Dict[str, Any]] = {
-        pid: {"projects": 0, "sources": 0, "tasks": dict.fromkeys(TASK_TRANSITIONS, 0)} for pid in goal_ids
+        pid: {"projects": 0, "sources": 0, "findings": 0, "tasks": dict.fromkeys(TASK_TRANSITIONS, 0)}
+        for pid in goal_ids
     }
     if not goal_ids:
         return counts
@@ -594,8 +601,23 @@ def goal_counts(
                 goals,
             )
         )
+    if findings is not None:
+        # Outstanding Findings, as the Inbox counts them; acknowledged ones stay in the Goal's history.
+        queries.append(
+            active_parents(
+                select(
+                    findings.c.goal_id.label("parent_id"),
+                    literal("findings").label("kind"),
+                    func.count().label("total"),
+                )
+                .where(findings.c.goal_id.in_(goal_ids), findings.c.acknowledged_at.is_(None))
+                .group_by(findings.c.goal_id),
+                findings,
+                goals,
+            )
+        )
     for row in sess.execute(union_all(*queries)).mappings():
-        if row["kind"] in ("projects", "sources"):
+        if row["kind"] in ("projects", "sources", "findings"):
             counts[row["parent_id"]][row["kind"]] = row["total"]
         else:
             counts[row["parent_id"]]["tasks"][row["kind"]] = row["total"]

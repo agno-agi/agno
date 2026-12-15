@@ -509,7 +509,13 @@ async def test_response_counts_match_filtered_lists_and_exclude_archives(db):
         await call(m.delete_task, archived["id"])
     await call(m.delete, goal["id"])
     archived_counts = (await call(m.get, goal["id"], include_deleted=True))["counts"]
-    assert archived_counts == {"projects": 0, "routines": 0, "sources": 0, "tasks": dict.fromkeys(statuses, 0)}
+    assert archived_counts == {
+        "projects": 0,
+        "routines": 0,
+        "sources": 0,
+        "findings": 0,
+        "tasks": dict.fromkeys(statuses, 0),
+    }
     await call(m.restore, goal["id"])
     assert (await call(m.get, goal["id"]))["counts"]["projects"] == 2
     assert (await call(m.get, goal["id"]))["counts"]["sources"] == 2
@@ -524,6 +530,27 @@ async def test_first_source_counts_at_once_after_a_goal_page_without_sources(db)
     assert (await call(m.get, goal["id"]))["counts"]["sources"] == 0
     await call(m.create_source, goal_id=goal["id"], type="markdown", reference="/notes/one")
     assert (await call(m.get, goal["id"]))["counts"]["sources"] == 1
+
+
+@pytest.mark.asyncio
+async def test_goal_counts_its_outstanding_findings(db):
+    m = manager(db)
+    goal = await call(m.create, name="Docs")
+    # No Findings table yet: the Goal counts none.
+    assert (await call(m.get, goal["id"]))["counts"]["findings"] == 0
+    source = await call(m.create_source, goal_id=goal["id"], type="markdown", reference="/notes/one")
+    evidence = [dict(source_id=source["id"], link=None, content_hash="abc")]
+    for key in ("one", "two"):
+        finding = dict(
+            id=key, key=key, goal_id=goal["id"], finding="Two notes disagree", created_at=1, evidence=evidence
+        )
+        await call(db.create_finding, finding)
+    assert (await call(m.get, goal["id"]))["counts"]["findings"] == 2
+    # Acknowledged Findings stay in the history but no longer count.
+    await call(db.acknowledge_goal_findings, goal["id"], "sam", finding_id="one")
+    assert (await call(m.get, goal["id"]))["counts"]["findings"] == 1
+    await call(m.delete, goal["id"])
+    assert (await call(m.get, goal["id"], include_deleted=True))["counts"]["findings"] == 0
 
 
 @pytest.mark.asyncio
@@ -579,6 +606,7 @@ async def test_counts_page_query_bound_and_5000_task_performance(db):
                 "projects": 1,
                 "routines": 0,
                 "sources": 0,
+                "findings": 0,
                 "tasks": {
                     "backlog": 200,
                     "ready": 0,

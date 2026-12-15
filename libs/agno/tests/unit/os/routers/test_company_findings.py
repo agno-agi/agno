@@ -438,6 +438,10 @@ def test_shared_attention_and_history(tmp_path, db_type):
             dict(source_id="sales", link=SALES, type="slack", reference="#sales"),
             dict(source_id="notes", link=None, type="markdown", reference=str(file)),
         ]
+        # The Goal counts what is still outstanding, like the Inbox.
+        goal = "/company/goals/pilots"
+        goal_reader = headers("alex", "goals:read")
+        assert client.get(goal, headers=goal_reader).json()["counts"]["findings"] == 1
         assert [a["name"] for a in card["actions"]] == ["open", "acknowledge"]
         assert len(client.get(items, headers=reader).json()["data"][0]["actions"]) == 1
         assert client.post(ack, headers=reader).status_code == 403
@@ -450,6 +454,7 @@ def test_shared_attention_and_history(tmp_path, db_type):
         ]
         assert client.post(ack, headers=headers("alex", "findings:read", "findings:write")).json() == row
         assert client.get(counts, headers=reader).json()["total_count"] == 0
+        assert client.get(goal, headers=goal_reader).json()["counts"]["findings"] == 0
         assert client.get(detail, headers=reader).json() == row
         assert client.get(history, headers=reader).json()["data"] == [row]
         assert client.get(history + "?acknowledged=false", headers=reader).json()["data"] == []
@@ -471,6 +476,7 @@ def test_shared_attention_and_history(tmp_path, db_type):
             assert direct["created_by"] == dict(type=kind, id="reporter")
             saved = client.get("/company/findings/" + kind, headers=reader).json()
             assert saved["routine_id"] is None and saved["schedule_run_id"] is None
+        assert client.get(goal, headers=goal_reader).json()["counts"]["findings"] == 2
         bulk = history + "/acknowledge"
         db.create_finding(dict(id="shared", finding="Three customers requested exports", created_at=3))
         company = "/company/findings"
@@ -491,6 +497,7 @@ def test_shared_attention_and_history(tmp_path, db_type):
         assert client.post(bulk, headers=reader).status_code == 403
         assert client.post(bulk, headers=sam).json() == {"acknowledged": 2}
         assert client.post(bulk, headers=sam).json() == {"acknowledged": 0}
+        assert client.get(goal, headers=goal_reader).json()["counts"]["findings"] == 0
         assert client.get(counts, headers=reader).json()["total_count"] == 0
         assert client.get(history, headers=reader).json()["meta"]["total_count"] == 3
     db.close()

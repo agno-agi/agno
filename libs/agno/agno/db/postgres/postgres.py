@@ -10822,10 +10822,11 @@ class PostgresDb(BaseDb):
         goals = self._get_table(table_type="goals", create_table_if_not_found=True)
         projects = self._get_table(table_type="projects", create_table_if_not_found=True)
         tasks = self._get_table(table_type="tasks", create_table_if_not_found=True)
-        # Counting never creates the table: with none there are no Sources.
+        # Counting never creates these tables: with none there are no Sources or Findings.
         sources = self._table_if_created("sources")
+        findings = self._table_if_created("findings")
         with self.Session() as sess:
-            return goal_counts(sess, goals, projects, tasks, sources, goal_ids)
+            return goal_counts(sess, goals, projects, tasks, sources, findings, goal_ids)
 
     def delete_goal(self, goal_id: str, user_id: Optional[str] = None, *, schedule_db: Any = None) -> bool:
         from agno.db.sql.company import archive_goal

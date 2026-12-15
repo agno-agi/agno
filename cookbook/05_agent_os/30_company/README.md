@@ -1282,7 +1282,9 @@ hold the Goal lock until all child updates finish; bulk-update optimization is
 a separate follow-up. The list-page query bound is independent of archive size.
 
 Goal and Project reads also carry `counts`. A Goal has `counts.projects`
-(the number of proposed or active Projects) and `counts.tasks` with integer
+(the number of proposed or active Projects), `counts.routines` and
+`counts.sources` (non-archived Routines and Sources), `counts.findings`
+(Findings not yet acknowledged) and `counts.tasks` with integer
 `backlog`, `ready`, `in_progress`, `in_review`, `done`, and `cancelled` fields.
 A Project has the same `counts.tasks` object. Missing statuses are zero.
 Archived children and children of archived parents contribute nothing, even
