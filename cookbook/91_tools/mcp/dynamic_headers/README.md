@@ -22,13 +22,13 @@ shutdown.
 Start the MCP server:
 
 ```bash
-.venvs/demo/bin/python cookbook/91_tools/mcp/dynamic_headers/server.py
+python cookbook/91_tools/mcp/dynamic_headers/server.py
 ```
 
 In another terminal, start AgentOS:
 
 ```bash
-.venvs/demo/bin/python cookbook/91_tools/mcp/dynamic_headers/client.py
+python cookbook/91_tools/mcp/dynamic_headers/client.py
 ```
 
 Then create a run:

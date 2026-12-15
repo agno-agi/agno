@@ -281,7 +281,7 @@ def get_entrypoint_for_tool(
                 return result
             if not pause.can_pause(_agno_run_context, _agno_agent, _agno_team):
                 return ToolResult(
-                    content=f"MCP tool '{tool_name}' needs user input, but a workflow step cannot pause for it."
+                    content=f"MCP tool '{tool_name}' needs user input, but a team in a workflow step cannot pause for it yet."
                 )
             paused = pause.input_required(tool_name, arguments, result)
             if isinstance(paused, str):
