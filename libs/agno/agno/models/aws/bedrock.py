@@ -289,19 +289,28 @@ class AwsBedrock(Model):
         if tools is not None:
             for tool_def in tools:
                 func_def = tool_def.get("function", {})
+                parameters = func_def.get("parameters", {})
                 properties = {}
-                required = []
 
-                for param_name, param_info in func_def.get("parameters", {}).get("properties", {}).items():
+                for param_name, param_info in parameters.get("properties", {}).items():
                     properties[param_name] = param_info.copy()
 
                     if "description" not in properties[param_name]:
                         properties[param_name]["description"] = ""
 
-                    if "null" not in (
-                        param_info.get("type") if isinstance(param_info.get("type"), list) else [param_info.get("type")]
-                    ):
-                        required.append(param_name)
+                if "required" in parameters:
+                    required = list(parameters["required"])
+                else:
+                    required = [
+                        param_name
+                        for param_name, param_info in parameters.get("properties", {}).items()
+                        if "null"
+                        not in (
+                            param_info.get("type")
+                            if isinstance(param_info.get("type"), list)
+                            else [param_info.get("type")]
+                        )
+                    ]
 
                 parsed_tools.append(
                     {
