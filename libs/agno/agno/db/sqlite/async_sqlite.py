@@ -31,6 +31,7 @@ from agno.db.schemas.service_accounts import (
     resolve_service_account_sort_column,
     validate_service_account_update,
 )
+from agno.db.schemas.sources import source_record
 from agno.db.sql import authz as authz_sql
 from agno.db.sqlite.schemas import get_table_schema_definition
 from agno.db.sqlite.utils import (
@@ -7005,7 +7006,7 @@ class AsyncSqliteDb(AsyncBaseDb):
             stmt = stmt.where(table.c.deleted_at.is_(None))
         async with self.async_session_factory() as sess:
             result = (await sess.execute(stmt)).fetchone()
-            return dict(result._mapping) if result else None
+            return source_record(result._mapping) if result else None
 
     async def get_sources(
         self,
@@ -7034,7 +7035,17 @@ class AsyncSqliteDb(AsyncBaseDb):
             total = (await sess.execute(select(func.count()).select_from(stmt.subquery()))).scalar() or 0
             stmt = stmt.order_by(table.c.created_at.desc(), table.c.id.desc()).limit(limit).offset((page - 1) * limit)
             rows = (await sess.execute(stmt)).fetchall()
-            return [dict(row._mapping) for row in rows], total
+            return [source_record(row._mapping) for row in rows], total
+
+    async def record_source_read(self, source: Dict[str, Any], read_at: int) -> None:
+        from agno.db.sql.company import record_sqlite_source_read
+
+        goals = await self._get_table(table_type="goals")
+        table = await self._get_table(table_type="sources")
+        if table is None or goals is None:
+            return
+        async with self.db_engine.connect() as connection:
+            await connection.run_sync(record_sqlite_source_read, goals, table, source, read_at)
 
     async def edit_source(
         self, original: Dict[str, Any], reference: str, config: Optional[Dict[str, Any]], *, binding: bool = False
@@ -7052,7 +7063,7 @@ class AsyncSqliteDb(AsyncBaseDb):
     async def update_source(
         self, source_id: str, user_id: Optional[str] = None, **fields: Any
     ) -> Optional[Dict[str, Any]]:
-        from agno.db.schemas.sources import validate_source_fields
+        from agno.db.schemas.sources import source_update_fields
 
         table = await self._get_table(table_type="sources")
         if table is None:
@@ -7061,22 +7072,16 @@ class AsyncSqliteDb(AsyncBaseDb):
         if user_id is not None:
             stmt = stmt.where(table.c.user_id == user_id)
         async with self.async_session_factory() as sess, sess.begin():
-            condition = stmt.whereclause
-            assert condition is not None
-            existing = (await sess.execute(select(table).where(condition).with_for_update())).mappings().first()
+            # Lock and read the row together, even when the driver already started a transaction.
+            lock = stmt.values(updated_at=table.c.updated_at).returning(table)
+            existing = (await sess.execute(lock)).mappings().first()
             if existing is None:
                 return None
-            candidate = {**{key: existing[key] for key in ("type", "reference", "credential_ref", "config")}, **fields}
-            if "config" not in fields and isinstance(candidate.get("config"), dict):
-                candidate["config"] = {key: value for key, value in candidate["config"].items() if key != "metadata"}
-            # Unchanged legacy references need not satisfy a newly introduced URL rule.
-            if "reference" not in fields and candidate["type"] == existing["type"]:
-                candidate.pop("reference", None)
-            validate_source_fields(candidate)
+            fields = source_update_fields(existing, fields)
             result = (
                 await sess.execute(stmt.values(**fields, updated_at=int(time.time())).returning(table))
             ).fetchone()
-            return dict(result._mapping) if result else None
+            return source_record(result._mapping) if result else None
 
     async def delete_source(self, source_id: str, user_id: Optional[str] = None) -> bool:
         table = await self._get_table(table_type="sources")
@@ -7101,7 +7106,7 @@ class AsyncSqliteDb(AsyncBaseDb):
             result = (
                 await sess.execute(stmt.values(deleted_at=None, updated_at=int(time.time())).returning(table))
             ).fetchone()
-            return dict(result._mapping) if result else None
+            return source_record(result._mapping) if result else None
 
     # --- Company details ---
 
