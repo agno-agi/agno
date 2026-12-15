@@ -129,6 +129,8 @@ def test_webhook_signed_under_another_id_than_its_event_is_refused() -> None:
         json.dumps(without(event_json(), "data", "object", "receivedBy")).encode(),
         json.dumps(event_json({"type": "text", "text": ["not", "text"]})).encode(),
         json.dumps(without(event_json(), "apiVersion")).encode(),
+        json.dumps(without(event_json(), "source")).encode(),
+        json.dumps(without(event_json(), "timestamp")).encode(),
         b"[]",
     ],
     ids=[
@@ -138,6 +140,8 @@ def test_webhook_signed_under_another_id_than_its_event_is_refused() -> None:
         "missing-routing-id",
         "malformed-content",
         "no-api-date",
+        "no-event-source",
+        "no-event-timestamp",
         "not-an-envelope",
     ],
 )

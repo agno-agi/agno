@@ -5,8 +5,8 @@ identity and content needed to answer it. The event stream keeps an event whose 
 check, with ``message`` unset, so its cursor can move past it; ``parse_webhook`` rejects such a
 ``message.received`` outright, so the HTTP route can answer 400.
 
-Both read an event only for the API date the client is on: ``read_event`` compares the envelope's
-``apiVersion`` before reading anything else, because an event on another date can have another shape.
+The SDK reads verified webhooks for the client's API date. The stream checks the same date before
+reading a delivery, because an event on another date can have another shape.
 """
 
 from __future__ import annotations
@@ -21,6 +21,8 @@ try:
     from photon_api import EventDecodeError, verify_webhook
 except ImportError:
     raise ImportError("`photonhq-api` not installed. Please install using `pip install 'agno[photon]'`")
+
+from agno.tools.photon._sdk import entry_point
 
 __all__ = ["PhotonApiVersionMismatch", "PhotonEvent", "PhotonMessage", "parse_webhook"]
 
@@ -158,11 +160,11 @@ class PhotonEvent(BaseModel):
 
 
 def read_event(payload: Any, api_version: str, *, seq: int | None = None) -> PhotonEvent:
-    """Read a delivered event envelope written for ``api_version``. Package-internal.
+    """Read a Socket.IO delivery written for ``api_version``. Package-internal.
 
-    The one place the package reads a delivered event for its date, so a dated reader from Photon's
-    SDK can replace the body without changing the callers. Raises ``PhotonApiVersionMismatch`` for
-    another date and ``ValueError`` for an envelope without one.
+    Switch to the SDK's dated reader when it accepts deliveries from an authenticated socket
+    owned by the caller. Raises ``PhotonApiVersionMismatch`` for another date and ``ValueError``
+    for an envelope without one.
     """
     actual = payload.get("apiVersion") if isinstance(payload, Mapping) else None
     if not isinstance(actual, str) or not actual.strip():
@@ -183,11 +185,16 @@ def parse_webhook(
     answered.
     """
     try:
-        verify_webhook(body, headers, secret=secret)
+        envelope = verify_webhook(body, headers, secret=secret)
+        entry_point(api_version).parse_webhook_envelope(envelope)
     except EventDecodeError as error:
+        failure = error.failure
+        if failure.kind == "versionMismatch" and failure.actual.strip():
+            raise PhotonApiVersionMismatch(failure.expected, failure.actual) from None
         raise ValueError(f"Malformed Photon webhook event: {error}") from None
+    # Preserve the signed JSON in PhotonEvent.raw, including fields the SDK does not model.
     payload = json.loads(body)
-    event = read_event(payload, api_version)
+    event = PhotonEvent.from_api(payload)
     data = payload.get("data")
     if not isinstance(data, dict) or not isinstance(data.get("object"), dict):
         raise ValueError("Malformed Photon webhook envelope")

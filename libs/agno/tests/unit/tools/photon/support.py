@@ -41,7 +41,7 @@ NOW = "2026-07-01T00:00:00Z"
 MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024
 WEBHOOK_SECRET = "whsec_" + base64.b64encode(b"webhook-signing-key").decode()
 PNG = b"\x89PNG\r\n\x1a\n" + b"png-body"
-TEXT = {"type": "text", "text": "hi"}
+TEXT = {"type": "text", "text": "hi", "format": "plain"}
 
 JSON = dict[str, Any]
 ClientFactory = Callable[..., PhotonClient]
@@ -209,16 +209,21 @@ def event_json(
     platform: str = "imessage",
 ) -> JSON:
     """A Photon event envelope as the event stream and webhooks deliver it."""
-    message: JSON = {
-        "id": f"pho_msg_{event_id}",
-        "platform": platform,
-        "space": {"id": space_id},
-        "sentBy": {"id": sender_id},
-        "content": dict(content),
-    }
+    message = message_json(
+        f"pho_msg_{event_id}", platform=platform, space_id=space_id, sender_id=sender_id, content=content
+    )
+    del message["acceptance"]
+    message.update(status="received", timestamps={"receivedAt": NOW})
     if receiver_id is not None:
-        message["receivedBy"] = {"id": receiver_id}
-    return {"id": event_id, "type": type, "apiVersion": API_VERSION, "data": {"projectId": PROJECT, "object": message}}
+        message["receivedBy"] = _user_snapshot(receiver_id, "agent")
+    return {
+        "id": event_id,
+        "type": type,
+        "apiVersion": API_VERSION,
+        "source": f"{platform}.photon",
+        "timestamp": NOW,
+        "data": {"projectId": PROJECT, "object": message},
+    }
 
 
 def signed(body: bytes, secret: str = WEBHOOK_SECRET, message_id: str | None = None) -> dict[str, str]:
