@@ -1424,6 +1424,9 @@ class Step:
                                 run_id=executor_run_id,
                                 add_dependencies_to_context=add_dependencies_to_context,
                                 add_session_state_to_context=add_session_state_to_context,
+                                # This step is not streaming: ask the executor for a RunOutput even when
+                                # the agent/team itself was built with stream=True.
+                                stream=False,
                                 **kwargs,
                             )
 
@@ -2159,6 +2162,9 @@ class Step:
                                 run_id=executor_run_id,
                                 add_dependencies_to_context=add_dependencies_to_context,
                                 add_session_state_to_context=add_session_state_to_context,
+                                # This step is not streaming: ask the executor for a RunOutput even when
+                                # the agent/team itself was built with stream=True.
+                                stream=False,
                                 **kwargs,
                             )
 
