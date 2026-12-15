@@ -143,3 +143,43 @@ class TestWorkflowAgentRunMetadata:
 
         assert persisted, "the direct answer must be persisted"
         assert persisted[-1].metadata == STAMP
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("async_mode", [False, True])
+async def test_workflow_agent_stream_forwards_inner_events(async_mode):
+    from agno.run.agent import PreHookStartedEvent, ToolCallStartedEvent
+    from agno.run.team import ToolCallCompletedEvent
+
+    workflow = make_workflow()
+    capture_persisted(workflow)
+    inner_events = [
+        PreHookStartedEvent(step_name="inner"),
+        ToolCallStartedEvent(step_name="inner"),
+        ToolCallCompletedEvent(step_name="inner"),
+    ]
+
+    class StreamingAgent(FakeWorkflowAgent):
+        def run(self, **kwargs):
+            return iter([*inner_events, self._output()])
+
+        def arun(self, **kwargs):
+            async def events():
+                for event in [*inner_events, self._output()]:
+                    yield event
+
+            return events()
+
+    workflow.agent = StreamingAgent()  # type: ignore[assignment]
+    args = dict(
+        agent_input="hi",
+        session=WorkflowSession(session_id="s-1", workflow_id=workflow.id),
+        execution_input=WorkflowExecutionInput(input="hi"),
+        run_context=make_context(),
+    )
+    if async_mode:
+        events = [event async for event in workflow._arun_workflow_agent_stream(**args)]
+    else:
+        events = list(workflow._run_workflow_agent_stream(**args))
+
+    assert [event for event in events if any(event is inner for inner in inner_events)] == inner_events

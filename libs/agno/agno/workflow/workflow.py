@@ -63,6 +63,7 @@ from agno.run.agent import (
 from agno.run.agent import (
     RunErrorEvent as AgentRunErrorEvent,
 )
+from agno.run.base import BaseRunOutputEvent
 from agno.run.cancel import (
     acancel_run as acancel_run_global,
 )
@@ -5902,6 +5903,9 @@ class Workflow:
                     event.workflow_agent = True  # type: ignore
                 yield event  # type: ignore[misc]
 
+            elif isinstance(event, BaseRunOutputEvent):
+                yield event  # type: ignore[misc]
+
             # Capture the final RunOutput (but don't yield it)
             if isinstance(event, RunOutput):
                 agent_response = event
@@ -6311,6 +6315,9 @@ class Workflow:
                     # Broadcast to WebSocket if available (async context only)
                     self._broadcast_to_websocket(event, websocket_handler)
 
+                yield event  # type: ignore[misc]
+
+            elif isinstance(event, BaseRunOutputEvent):
                 yield event  # type: ignore[misc]
 
             # Capture the final RunOutput (but don't yield it)
