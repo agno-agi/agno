@@ -26,11 +26,9 @@ from typing import (
 from uuid import uuid4
 
 import httpx
-from pydantic import ValidationError
 
 try:
-    import photon_api.rpc_generated as rpc
-    from photon_api import ApiError, AsyncPhoton, Photon, PhotonError, ResponseValidationError, UploadFile
+    from photon_api import ApiVersionError, UploadFile
 except ImportError:
     raise ImportError("`photonhq-api` not installed. Please install using `pip install 'agno[photon]'`")
 
@@ -47,6 +45,7 @@ from agno.tools.photon._attachments import (
     response_redirect,
 )
 from agno.tools.photon._results import PhotonToolError
+from agno.tools.photon._sdk import dump, entry_point, input_model, sdk_method, to_tool_error
 from agno.tools.photon.models import EmailOptions, TelegramOptions
 from agno.utils.log import log_debug
 
@@ -61,7 +60,6 @@ _MAX_PAGE = 100
 _CACHE_SIZE = 4096
 _ATTACHMENT_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _FILE_SUFFIX = re.compile(r"\.[A-Za-z0-9]{1,16}")
-_VERSION_ERRORS = ("INVALID_API_VERSION", "RETIRED_API_VERSION")
 
 
 @dataclass(frozen=True)
@@ -141,77 +139,15 @@ class _BoundedCache(Generic[K, V]):
             self._items.popitem(last=False)
 
 
-def _input_model(operation: str) -> Any:
-    name = "".join(part.capitalize() for part in operation.rsplit(".", 1)[-1].split("_")) + "Input"
-    return getattr(rpc, name)
-
-
-def _sdk_method(projects: Any, operation: str) -> Any:
-    target = projects
-    for name in operation.split("."):
-        target = getattr(target, name)
-    return target
-
-
 def _resource_id(user: Mapping[str, Any]) -> str | None:
     """The line or email domain behind an agent user. Shared lines have none."""
     resource: str | None = (user.get("details") or {}).get("resourceId")
     return resource
 
 
-def supported_versions(problem: Any) -> tuple[str, ...] | None:
-    """The API dates listed by a problem document that refuses the requested date, if it lists them."""
-    if not isinstance(problem, Mapping) or problem.get("code") not in _VERSION_ERRORS:
-        return None
-    dates = problem.get("supportedVersions")
-    if not isinstance(dates, list) or not dates or not all(isinstance(value, str) for value in dates):
-        return None
-    return tuple(dates)
-
-
-def to_tool_error(error: Exception) -> PhotonToolError:
-    """Map any failure of a step to the stable error shape the tools return."""
-    if isinstance(error, PhotonToolError):
-        return error
-    if isinstance(error, ApiError):
-        body = error.body if isinstance(error.body, dict) else {}
-        code = body.get("code") or f"HTTP_{error.status}"
-        message = body.get("detail") or body.get("title") or str(error)
-        issues = [issue.get("message") for issue in body.get("issues") or [] if isinstance(issue, dict)]
-        if any(issues):
-            message = f"{message}: " + "; ".join(issue for issue in issues if issue)
-        hint = body.get("remediation")
-        dates = supported_versions(body)
-        if dates:
-            hint = (
-                f"{hint + ' ' if hint else ''}Photon supports the API dates {', '.join(dates)}. "
-                "Pass one as PhotonClient(api_version=...) or PHOTON_API_VERSION."
-            )
-        return PhotonToolError(code, message, hint=hint, status=error.status, request_id=error.request_id)
-    if isinstance(error, ResponseValidationError):
-        # A 2xx whose body the SDK cannot read: the request may well have succeeded, so retrying blindly
-        # could repeat it. Not a transport failure.
-        return PhotonToolError("RESPONSE_INVALID", str(error), request_id=error.request_id)
-    if isinstance(error, PhotonError):
-        return PhotonToolError("TRANSPORT_ERROR", str(error), request_id=error.request_id)
-    if isinstance(error, ValidationError):
-        return PhotonToolError(
-            "INVALID_INPUT", f"The arguments do not match the Photon API: {error.errors()[0]['msg']}"
-        )
-    if isinstance(error, httpx.HTTPError):
-        return PhotonToolError("ATTACHMENT_FETCH_FAILED", "Could not download the attachment URL.")
-    return PhotonToolError("CLIENT_ERROR", f"{type(error).__name__}: {error}")
-
-
 def is_retryable(error: PhotonToolError) -> bool:
     """Whether the same request can succeed later: a lost connection, a timeout, rate limiting, or a 5xx."""
     return error.code == "TRANSPORT_ERROR" or error.status in (408, 429) or (error.status or 0) >= 500
-
-
-def _dump(result: Any) -> Any:
-    if result is None or isinstance(result, bytes):
-        return result
-    return result.model_dump(mode="json", by_alias=True)
 
 
 async def _read_limited(chunks: Any, name: str) -> bytes:
@@ -248,8 +184,9 @@ class Api:
         self._auth = auth
         self._agent_user_id = agent_user_id
         self._timeout_seconds = timeout_seconds
-        self._sync: Photon | None = None
-        self._async: AsyncPhoton | None = None
+        self._sdk = entry_point(api_version)
+        self._sync: Any = None
+        self._async: Any = None
         self._agent_users: dict[str, list[dict[str, Any]]] = {}
         self._spaces: _BoundedCache[str, dict[str, Any]] = _BoundedCache()
         self._senders: _BoundedCache[str, str] = _BoundedCache()
@@ -286,19 +223,19 @@ class Api:
         return options
 
     def _sync_headers(self) -> dict[str, str]:
-        return {"Authorization": f"Bearer {self._token()}", "Photon-Version": self.api_version}
+        return {"Authorization": f"Bearer {self._token()}"}
 
     async def _async_headers(self) -> dict[str, str]:
-        return {"Authorization": f"Bearer {await self._atoken()}", "Photon-Version": self.api_version}
+        return {"Authorization": f"Bearer {await self._atoken()}"}
 
-    def _sync_sdk(self) -> Photon:
+    def _sync_sdk(self) -> Any:
         if self._sync is None:
-            self._sync = Photon(headers=self._sync_headers, **self._sdk_options())
+            self._sync = self._sdk.Photon(headers=self._sync_headers, **self._sdk_options())
         return self._sync
 
-    def _async_sdk(self) -> AsyncPhoton:
+    def _async_sdk(self) -> Any:
         if self._async is None:
-            self._async = AsyncPhoton(headers=self._async_headers, **self._sdk_options())
+            self._async = self._sdk.AsyncPhoton(headers=self._async_headers, **self._sdk_options())
         return self._async
 
     def close(self) -> None:
@@ -333,7 +270,7 @@ class Api:
                 return FetchedAttachment(data, response.headers.get("content-type"))
 
     def _request(self, step: ApiStep) -> Any:
-        model = _input_model(step.operation)
+        model = input_model(self._sdk, step.operation)
         path = model.model_fields.get("path")
         fields = path.annotation.model_fields if path is not None else {}
         aliases = {field.alias or name for name, field in fields.items()}
@@ -356,7 +293,7 @@ class Api:
                         result = step.read()
                     else:
                         log_debug(f"Photon {step.operation}")
-                        result = _dump(_sdk_method(self._sync_sdk().projects, step.operation)(self._request(step)))
+                        result = dump(sdk_method(self._sync_sdk().projects, step.operation)(self._request(step)))
                 except Exception as error:
                     step = plan.throw(to_tool_error(error))
                     continue
@@ -377,8 +314,8 @@ class Api:
                         result = await asyncio.to_thread(step.read)
                     else:
                         log_debug(f"Photon {step.operation}")
-                        method = _sdk_method(self._async_sdk().projects, step.operation)
-                        result = _dump(await method(self._request(step)))
+                        method = sdk_method(self._async_sdk().projects, step.operation)
+                        result = dump(await method(self._request(step)))
                 except Exception as error:
                     step = plan.throw(to_tool_error(error))
                     continue
@@ -397,9 +334,9 @@ class Api:
         """
         step = ApiStep("list_users", {"query": {"pageSize": 1}})
         try:
-            await _sdk_method(self._async_sdk().projects, step.operation)(self._request(step))
-        except ApiError as error:
-            return supported_versions(error.body)
+            await sdk_method(self._async_sdk().projects, step.operation)(self._request(step))
+        except ApiVersionError as error:
+            return error.supported_versions or None
         except Exception as error:
             log_debug(f"Photon could not read the supported API dates: {error}")
         return None

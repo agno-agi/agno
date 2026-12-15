@@ -221,8 +221,14 @@ def event_json(
     return {"id": event_id, "type": type, "apiVersion": API_VERSION, "data": {"projectId": PROJECT, "object": message}}
 
 
-def signed(body: bytes, secret: str = WEBHOOK_SECRET, message_id: str = "msg_1") -> dict[str, str]:
-    """Standard Webhooks signature headers for ``body``."""
+def signed(body: bytes, secret: str = WEBHOOK_SECRET, message_id: str | None = None) -> dict[str, str]:
+    """Standard Webhooks signature headers for ``body``. Photon's ``webhook-id`` is the event's ``id``."""
+    if message_id is None:
+        try:
+            event = json.loads(body)
+        except ValueError:
+            event = None
+        message_id = event["id"] if isinstance(event, dict) and isinstance(event.get("id"), str) else "msg_1"
     timestamp = str(int(time.time()))
     key = base64.b64decode(secret.removeprefix("whsec_"))
     digest = hmac.new(key, f"{message_id}.{timestamp}.".encode() + body, hashlib.sha256).digest()

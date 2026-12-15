@@ -282,7 +282,7 @@ msteams = [
 
 # Dependencies for the Photon toolkit and AgentOS interface; Photon's Python SDK requires Python >= 3.11
 photon = [
-  "photonhq-api>=0.12.0; python_version >= '3.11'",
+  "photonhq-api>=0.13.0,<0.14; python_version >= '3.11'",
   "python-socketio[asyncio_client]>=5.11,<6; python_version >= '3.11'",
   "aiohttp>=3.11,<4; python_version >= '3.11'",
   "pillow>=11.1; python_version >= '3.11'",

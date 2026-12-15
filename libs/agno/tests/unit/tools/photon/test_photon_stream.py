@@ -56,8 +56,8 @@ async def server() -> AsyncIterator[LoopbackStream]:
 
 @pytest.fixture
 def make_stream(make_client: ClientFactory, server: LoopbackStream) -> StreamFactory:
-    def make(auth: Any = None, api_version: str = API_VERSION, **options: Any) -> PhotonEventStream:
-        client = make_client(base_url=server.base_url, api_version=api_version, **({"auth": auth} if auth else {}))
+    def make(auth: Any = None, **options: Any) -> PhotonEventStream:
+        client = make_client(base_url=server.base_url, **({"auth": auth} if auth else {}))
         return PhotonEventStream(client, **{"reconnect_delay_seconds": 0, **options})
 
     return make
@@ -84,11 +84,11 @@ async def test_subscription_carries_the_credential_cursor_and_the_client_api_dat
     async def token() -> str:
         return "token-from-provider"
 
-    stream = make_stream(auth=token, api_version="2027-03-15", cursor_store=MemoryCursorStore(4))
+    stream = make_stream(auth=token, cursor_store=MemoryCursorStore(4))
     async with running(stream, stream.listen(ignore)):
         _, payload = await server.subscribed()
 
-    assert payload == {"startSeq": 4, "apiVersion": "2027-03-15"}
+    assert payload == {"startSeq": 4, "apiVersion": API_VERSION}
     assert server.authorizations == ["Bearer token-from-provider"]
 
 
@@ -369,17 +369,17 @@ async def test_a_refused_api_date_ends_the_stream_with_the_supported_dates(
     server.ack_errors = [frame]
     server.ack = {"ok": False, "error": frame}
     users = photon.get(api_url("/users", server.base_url)).mock(return_value=probe)
-    stream = make_stream(api_version="2026-01-01")
+    stream = make_stream()
 
     with pytest.raises(PhotonApiVersionRejected) as raised:
         await asyncio.wait_for(stream.listen(ignore), TIMEOUT)
 
     error = raised.value
-    assert (error.requested, error.reason, error.supported_versions) == ("2026-01-01", rejection, supported)
+    assert (error.requested, error.reason, error.supported_versions) == (API_VERSION, rejection, supported)
     assert stream.failure is error
     assert ("2027-01-15, 2027-06-01" in str(error)) is (supported is not None)
     [request] = [call.request for call in users.calls]
-    assert request.headers["photon-version"] == "2026-01-01" and request.url.params["pageSize"] == "1"
+    assert request.headers["photon-version"] == API_VERSION and request.url.params["pageSize"] == "1"
 
 
 @pytest.mark.parametrize(

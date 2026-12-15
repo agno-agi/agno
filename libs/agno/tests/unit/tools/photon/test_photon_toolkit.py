@@ -9,7 +9,7 @@ import pytest
 
 pytest.importorskip("photon_api", reason="photonhq-api not installed")
 
-from photon_api.generated.models import Platform as SdkPlatform
+from photon_api.v2026_07_01.generated.models import Platform as SdkPlatform
 
 from agno.tools.photon import PhotonTools
 from agno.tools.photon.models import EmailOptions, Platform, TelegramOptions
@@ -356,7 +356,9 @@ def test_messages_are_projected_for_the_model(
             {"space_id": SPACE, "text": "hi"},
             "POST",
             "/messages",
-            problem(409, code="SPACE_NOT_SENDABLE", title="Not sendable", remediation="Wait for their message."),
+            problem(
+                409, code="SPACE_NOT_SENDABLE", title="Not sendable", remediation={"action": "Wait for their message."}
+            ),
             {"code": "SPACE_NOT_SENDABLE", "message": "Not sendable", "hint": "Wait for their message.", "status": 409},
         ),
         (
@@ -442,6 +444,24 @@ def test_failures_become_error_results(
     assert API_KEY not in result
 
 
+def test_photon_remediation_action_is_the_hint(tools: PhotonTools, photon: MockRouter) -> None:
+    remediation = {"action": "Retry later.", "documentation": "https://photon.codes/docs/problems/upstream-unavailable"}
+    body = {"code": "UPSTREAM_UNAVAILABLE", "status": 503, "title": "Upstream Unavailable", "remediation": remediation}
+    route = photon.get(api_url("/messages/pho_msg_1")).respond(
+        503, json=body, headers={"content-type": "application/problem+json", "retry-after": "0"}
+    )
+
+    error = json.loads(tools.get_message("pho_msg_1"))["error"]
+
+    assert error == {
+        "code": "UPSTREAM_UNAVAILABLE",
+        "message": "Upstream Unavailable",
+        "hint": "Retry later.",
+        "status": 503,
+    }
+    assert route.call_count == 3
+
+
 def test_arguments_photon_rejects_are_invalid_input_without_a_request(tools: PhotonTools, photon: MockRouter) -> None:
     error = json.loads(tools.list_spaces(page_size=cast(int, "many")))["error"]
 
@@ -455,16 +475,20 @@ def test_arguments_photon_rejects_are_invalid_input_without_a_request(tools: Pho
     "arguments,remediation,hint",
     [
         ({"platform": "imessage"}, None, "With space_id, omit platform, created_since, and created_before."),
-        ({"page_token": "stale"}, "Start again without page_token.", "Start again without page_token."),
+        ({"page_token": "stale"}, {"action": "Start again without page_token."}, "Start again without page_token."),
     ],
 )
 def test_rejected_space_filters_get_a_hint_in_tool_terms(
-    tools: PhotonTools, photon: MockRouter, arguments: dict[str, str], remediation: str | None, hint: str
+    tools: PhotonTools,
+    photon: MockRouter,
+    arguments: dict[str, str],
+    remediation: dict[str, str] | None,
+    hint: str,
 ) -> None:
-    body = {"code": "VALIDATION_FAILED", "title": "Request Validation Failed"}
-    photon.get(api_url("/messages")).mock(
-        return_value=problem(422, **body, **({"remediation": remediation} if remediation else {}))
-    )
+    body: dict[str, Any] = {"code": "VALIDATION_FAILED", "title": "Request Validation Failed"}
+    if remediation:
+        body["remediation"] = remediation
+    photon.get(api_url("/messages")).mock(return_value=problem(422, **body))
 
     error = json.loads(tools.list_messages(space_id=SPACE, **arguments))["error"]  # type: ignore[arg-type]
 

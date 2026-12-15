@@ -113,6 +113,13 @@ def test_webhook_with_a_foreign_signature_is_refused() -> None:
         parse_webhook(body, signed(body, other_secret), WEBHOOK_SECRET, api_version=API_VERSION)
 
 
+def test_webhook_signed_under_another_id_than_its_event_is_refused() -> None:
+    body = json.dumps(event_json()).encode()
+
+    with pytest.raises(WebhookVerificationError, match="does not match the event ID"):
+        parse_webhook(body, signed(body, message_id="evt_other"), WEBHOOK_SECRET, api_version=API_VERSION)
+
+
 @pytest.mark.parametrize(
     "body",
     [

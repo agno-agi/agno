@@ -57,9 +57,10 @@ class PhotonClient:
         Args:
             project_id: Photon project id. Defaults to ``PHOTON_PROJECT_ID``.
             api_version: The Photon API date the code is written against, such as ``2026-07-01``.
-                Defaults to ``PHOTON_API_VERSION``; one of the two is required. Every HTTP request
-                sends it as ``Photon-Version``, the event stream subscribes with it, and events on
-                another date are refused.
+                Defaults to ``PHOTON_API_VERSION``; one of the two is required, and the installed
+                photonhq-api must have an entry point for it. Every HTTP request sends it as
+                ``Photon-Version``, the event stream subscribes with it, and events on another date
+                are refused.
             auth: A project API key (``pho_sk_...``), or a function returning a bearer token,
                 called before every request so it can refresh. Defaults to ``PHOTON_API_KEY``.
             agent_user_id: The agent user that sends. Defaults to ``PHOTON_AGENT_USER_ID``, then to

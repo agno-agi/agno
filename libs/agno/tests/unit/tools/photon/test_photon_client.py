@@ -35,6 +35,11 @@ CONFIGURED = {"project_id": PROJECT, "auth": API_KEY}
         ({}, {**CONFIGURED, "api_version": "2026-02-30"}, "YYYY-MM-DD"),
         ({}, {**CONFIGURED, "api_version": "20260701"}, "YYYY-MM-DD"),
         ({"PHOTON_API_VERSION": "latest"}, CONFIGURED, "YYYY-MM-DD"),
+        (
+            {},
+            {**CONFIGURED, "api_version": "2020-01-01"},
+            "no entry point for Photon API date 2020-01-01; it has 2026-07-01",
+        ),
     ],
     ids=[
         "no-project",
@@ -46,6 +51,7 @@ CONFIGURED = {"project_id": PROJECT, "auth": API_KEY}
         "date-not-on-the-calendar",
         "date-without-dashes",
         "environment-date-not-a-date",
+        "date-photonhq-api-has-no-entry-point-for",
     ],
 )
 def test_invalid_configuration_fails_at_construction(
@@ -62,7 +68,7 @@ def test_environment_configures_project_credential_date_url_and_sender(
 ) -> None:
     monkeypatch.setenv("PHOTON_PROJECT_ID", PROJECT)
     monkeypatch.setenv("PHOTON_API_KEY", "pho_sk_env")
-    monkeypatch.setenv("PHOTON_API_VERSION", "2027-03-15")
+    monkeypatch.setenv("PHOTON_API_VERSION", API_VERSION)
     monkeypatch.setenv("PHOTON_API_URL", "https://env.photon.test/")
     monkeypatch.setenv("PHOTON_AGENT_USER_ID", "pho_usr_fixed")
     send = photon.post(api_url("/messages", "https://env.photon.test")).respond(202, json=message_json())
@@ -75,20 +81,20 @@ def test_environment_configures_project_credential_date_url_and_sender(
 
     request = send.calls.last.request
     assert request.headers["authorization"] == "Bearer pho_sk_env"
-    assert request.headers["photon-version"] == "2027-03-15"
+    assert request.headers["photon-version"] == API_VERSION
     assert json.loads(request.content)["senderId"] == "pho_usr_fixed"
 
 
 def test_api_date_argument_wins_over_the_environment_and_is_read_only(
     monkeypatch: pytest.MonkeyPatch, make_client: ClientFactory
 ) -> None:
-    monkeypatch.setenv("PHOTON_API_VERSION", "2027-03-15")
+    monkeypatch.setenv("PHOTON_API_VERSION", "2020-01-01")
 
-    client = make_client(api_version="2026-09-01")
+    client = make_client(api_version=API_VERSION)
 
-    assert client.api_version == "2026-09-01"
+    assert client.api_version == API_VERSION
     with pytest.raises(AttributeError):
-        client.api_version = "2027-03-15"  # type: ignore[misc]
+        client.api_version = "2020-01-01"  # type: ignore[misc]
 
 
 def _provider(kind: str) -> TokenProvider | str:
