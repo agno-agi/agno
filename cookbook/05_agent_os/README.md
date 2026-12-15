@@ -7,24 +7,34 @@ MCP, A2A, AG-UI, Slack, Telegram, WhatsApp, and Microsoft Teams interfaces.
 
 ## Start here
 
-Run the smallest useful AgentOS:
+Serve Agno Assist locally. The agent searches the Agno docs over MCP and stores its sessions in `tmp/agent_os.db`. You need internet access to `https://docs.agno.com/mcp` for the search.
+
+From the repository root, set `OPENAI_API_KEY` and run the example with the [demo environment](../../scripts/demo_setup.sh).
 
 ```bash
 .venvs/demo/bin/python cookbook/05_agent_os/basic.py
 ```
 
-Then open [http://localhost:7777/config](http://localhost:7777/config).
-`GET /config` is the payoff: it describes the registered agent, model,
-database, domains, and enabled interfaces that clients and the control plane
-can use. Open `/openapi.json` or `/docs` to inspect the complete REST route
-surface. To turn off the [API docs and schema](./06_customize/#api-documentation),
-pass `docs_enabled=False` to `AgentOS`.
+Open [the configuration](http://localhost:7777/config) and look for `agno-assist`. In another terminal, ask the agent a question.
+
+```bash
+curl -s http://localhost:7777/agents/agno-assist/runs \
+  -F 'message=How do I enable learning on an Agno agent?' \
+  -F 'stream=false'
+```
+
+Look for the answer in `content` and the documentation search in `tools`. Try asking how to give an agent its own database. Press Ctrl+C in the server terminal to stop AgentOS.
+
+Open [the API docs](http://localhost:7777/docs) to explore the routes or
+[`/openapi.json`](http://localhost:7777/openapi.json) to inspect the schema.
+Pass `docs_enabled=False` to `AgentOS` to turn off the
+[API docs and schema](./06_customize/#api-documentation).
 
 ## Files
 
 | File | Description |
 |---|---|
-| `basic.py` | Serves the canonical one-agent AgentOS with SQLite persistence and the Agno documentation MCP tools. |
+| `basic.py` | Serves Agno Assist with SQLite and the Agno documentation tools. |
 | `TEST_PROMPT.md` | Defines the repeatable live-testing workflow for this cookbook. |
 | `TEST_LOG.md` | Records dated, observed results for the root example. |
 

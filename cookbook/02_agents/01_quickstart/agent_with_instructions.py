@@ -1,32 +1,19 @@
-"""
-Agent With Instructions
-=============================
-
-Agent With Instructions Quickstart.
-"""
+"""Use instructions to turn meeting notes into a list of action items."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
 
-# ---------------------------------------------------------------------------
-# Agent Instructions
-# ---------------------------------------------------------------------------
-instructions = """\
-You are a concise assistant.
-Answer with exactly 3 bullet points when possible.\
-"""
-
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
 agent = Agent(
-    name="Instruction-Tuned Agent",
-    model=OpenAIResponses(id="gpt-5.2"),
-    instructions=instructions,
+    model="openai:gpt-6.1-terra",
+    instructions="""\
+Extract the action items from the meeting notes.
+For each one, name the owner and the deadline. Write "unassigned" for missing owners.
+If a deadline is missing, write "no deadline".
+""",
 )
 
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    agent.print_response("How can I improve my Python debugging workflow?", stream=True)
+    agent.print_response(
+        "Maya will send the draft by Friday. Leo agreed to review it. "
+        "We still need someone to book the room for Monday's workshop.",
+        stream=True,
+    )

@@ -1,14 +1,16 @@
 # Test Log: 00_quickstart
 
-> Tests not yet run. Run each file and update this log.
+### 01_always_learn.py (2026-12-15)
 
-### 01_always_learn.py
+**Status:** PASS
 
-**Status:** PENDING
+**Test mode:** LIVE with `openai:gpt-6.1-terra` and a temporary working directory.
 
-**Description:** Run and validate `01_always_learn.py` example behavior.
+**Command:** `.venvs/demo/bin/python cookbook/08_learning/00_quickstart/01_always_learn.py`
 
-**Result:** Not run yet.
+**Description:** Shared a name, preferred name, job and preference in one session, inspected the stores and asked a second session what it knew. Repeated with fresh SQLite databases.
+
+**Result:** Both final runs recalled Alice Chen, Ali, her research role and her preference for concise answers. The profile showed the two names and memory included the job and preference. An earlier prompt with only a first name left the profile empty, so the example now gives both names explicitly.
 
 ---
 
@@ -31,4 +33,3 @@
 **Result:** Not run yet.
 
 ---
-

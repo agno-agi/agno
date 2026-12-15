@@ -1,50 +1,33 @@
-"""
-Basic Coordination
-=============================
-
-Demonstrates a simple two-member team working together on one task.
-"""
+"""Have a planner and a writer work together on a workshop invitation."""
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIResponses
 from agno.team import Team
 
-# ---------------------------------------------------------------------------
-# Create Members
-# ---------------------------------------------------------------------------
 planner = Agent(
     name="Planner",
-    role="You plan tasks and split work into clear, ordered steps.",
-    model=OpenAIResponses(id="gpt-5-mini"),
+    role="Plan a hands-on workshop with a time budget for each activity.",
+    model="openai:gpt-6.1-terra",
 )
 
 writer = Agent(
     name="Writer",
-    role="You draft concise, readable summaries from the team discussion.",
-    model=OpenAIResponses(id="gpt-5-mini"),
+    role="Turn a workshop agenda into a short invitation for attendees.",
+    model="openai:gpt-6.1-terra",
 )
 
-# ---------------------------------------------------------------------------
-# Create Team
-# ---------------------------------------------------------------------------
 team = Team(
-    model=OpenAIResponses(id="gpt-5-mini"),
-    name="Planning Team",
+    name="Workshop Team",
+    model="openai:gpt-6.1-terra",
     members=[planner, writer],
-    instructions=[
-        "Coordinate with the two members to answer the user question.",
-        "First plan the response, then generate a clear final summary.",
-    ],
-    markdown=True,
+    instructions="""\
+Ask the planner for an agenda, then give that agenda to the writer.
+Return the writer's invitation with the timed agenda.
+""",
     show_members_responses=True,
 )
 
-
-# ---------------------------------------------------------------------------
-# Run Team
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
     team.print_response(
-        "Create a three-step outline for launching a small coding side project.",
+        "Invite new contributors to a 45-minute workshop on their first pull request.",
         stream=True,
     )

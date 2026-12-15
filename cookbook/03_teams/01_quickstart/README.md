@@ -1,16 +1,20 @@
-# 01 quickstart
+# Coordinate two agents
 
-Examples for team workflows in 01_quickstart.
+A planner builds a workshop agenda. A writer uses the agenda to invite new contributors.
 
-## Prerequisites
+From the repository root, set `OPENAI_API_KEY` and run the example with the [demo environment](../../../scripts/demo_setup.sh).
 
-- Load environment variables (for example, OPENAI_API_KEY) via direnv allow.
-- Use .venvs/demo/bin/python to run cookbook examples.
-- Some examples require additional services (for example PostgreSQL, LanceDB, or Infinity server) as noted in file docstrings.
+```bash
+.venvs/demo/bin/python cookbook/03_teams/01_quickstart/01_basic_coordination.py
+```
+
+Look for both members’ responses before the team’s invitation. Change the workshop length from 45 minutes to 20 and see how the plan changes.
 
 ## Files
 
-- 01_basic_coordination.py - Minimal starter example showing two members coordinating on a simple planning task.
+Other examples may require additional services. Check each file before running it.
+
+- [01_basic_coordination.py](01_basic_coordination.py) - Plan a workshop and write an invitation.
 - 02_respond_directly_router_team.py - Demonstrates respond directly router team.
 - 03_delegate_to_all_members.py - Demonstrates delegate to all members.
 - 04_respond_directly_with_history.py - Demonstrates respond directly with history.

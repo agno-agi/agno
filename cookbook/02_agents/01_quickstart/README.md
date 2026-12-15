@@ -1,16 +1,16 @@
-# 01_quickstart
+# Give an agent instructions
 
-Starter examples for creating and running agents with core settings.
+Turn meeting notes into action items. The instructions tell the agent how to handle a missing owner or deadline.
 
-## Files
-- `agent_with_instructions.py` - Demonstrates agent with instructions.
-- `agent_with_tools.py` - Demonstrates agent with tools.
-- `basic_agent.py` - Demonstrates basic agent.
+From the repository root, set `OPENAI_API_KEY` and run the example with the [demo environment](../../../scripts/demo_setup.sh).
 
-## Prerequisites
-- Load environment variables with `direnv allow` (including `OPENAI_API_KEY`).
-- Create the demo environment with `./scripts/demo_setup.sh`, then run cookbooks with `.venvs/demo/bin/python`.
-- Some examples require optional local services (for example pgvector) or provider-specific API keys.
+```bash
+.venvs/demo/bin/python cookbook/02_agents/01_quickstart/agent_with_instructions.py
+```
 
-## Run
-- `.venvs/demo/bin/python cookbook/02_agents/<directory>/<file>.py`
+Maya has a Friday deadline. Leo has no deadline, and the room booking has no owner. Try adding an instruction to put unassigned tasks first.
+
+## Other examples
+
+- [Basic agent](basic_agent.py) replies to a single prompt.
+- [Agent with tools](agent_with_tools.py) uses DuckDuckGo to find a recent headline.

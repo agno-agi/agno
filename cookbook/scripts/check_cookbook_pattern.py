@@ -1,15 +1,5 @@
 #!/usr/bin/env python3
-"""Validate cookbook Python example structure.
-
-This checker enforces a lightweight, teachable pattern for runnable cookbook
-examples:
-1. Module docstring at top.
-2. Sectioned layout using banner comments.
-3. A "Create ..." section and a "Run ..." section, in that order.
-4. Main execution gate: if __name__ == "__main__": (except underscore-prefixed
-   support modules).
-5. No emoji characters in Python source.
-"""
+"""Check cookbook examples for docstrings, main guards and work done on import."""
 
 from __future__ import annotations
 
@@ -21,8 +11,6 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF]")
-MAIN_GATE_RE = re.compile(r'if __name__ == ["\']__main__["\']:')
-SECTION_RE = re.compile(r"^# [-=]+\n# (?P<title>.+?)\n# [-=]+$", re.MULTILINE)
 SKIP_FILE_NAMES = {"__init__.py", "__main__.py"}
 SKIP_DIR_NAMES = {"__pycache__", ".git", ".context"}
 
@@ -49,24 +37,65 @@ def iter_python_files(base_dir: Path, recursive: bool) -> list[Path]:
     return files
 
 
-def find_sections(text: str) -> list[tuple[str, int]]:
-    sections: list[tuple[str, int]] = []
-    for match in SECTION_RE.finditer(text):
-        title = match.group("title").strip()
-        # 1-based line number of the section title line
-        line = text[: match.start()].count("\n") + 2
-        sections.append((title, line))
-    return sections
+def is_main_guard(node: ast.stmt) -> bool:
+    if not isinstance(node, ast.If) or not isinstance(node.test, ast.Compare):
+        return False
+    test = node.test
+    if len(test.ops) != 1 or not isinstance(test.ops[0], ast.Eq):
+        return False
+    left, right = test.left, test.comparators[0]
+    if isinstance(left, ast.Constant):
+        left, right = right, left
+    return (
+        isinstance(left, ast.Name)
+        and left.id == "__name__"
+        and isinstance(right, ast.Constant)
+        and right.value == "__main__"
+    )
 
 
-def find_first_section_line(
-    sections: list[tuple[str, int]], keyword: str
-) -> int | None:
-    needle = re.compile(rf"\b{re.escape(keyword)}\b", re.IGNORECASE)
-    for title, line in sections:
-        if needle.search(title):
-            return line
-    return None
+class ImportCalls(ast.NodeVisitor):
+    """Find direct calls that run a demo or reset its data during import."""
+
+    def __init__(self) -> None:
+        self.calls: list[ast.Call] = []
+
+    def visit_If(self, node: ast.If) -> None:
+        if is_main_guard(node):
+            for statement in node.orelse:
+                self.visit(statement)
+        else:
+            self.generic_visit(node)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        # Decorators and default arguments execute when the function is defined.
+        for decorator in node.decorator_list:
+            self.visit(decorator)
+        self.visit(node.args)
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        self.visit(node.args)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        func = node.func
+        if isinstance(func, ast.Attribute):
+            # Avoid flagging unrelated calls such as subprocess.run().
+            model_run = (
+                func.attr in {"run", "arun"}
+                and isinstance(func.value, ast.Name)
+                and func.value.id.split("_")[-1] in {"agent", "team", "workflow"}
+            )
+            if model_run or func.attr in {
+                "print_response",
+                "aprint_response",
+                "serve",
+                "drop",
+                "drop_table",
+            }:
+                self.calls.append(node)
+        self.generic_visit(node)
 
 
 def validate_file(path: Path) -> list[Violation]:
@@ -96,7 +125,10 @@ def validate_file(path: Path) -> list[Violation]:
             )
         )
 
-    if not path.name.startswith("_") and not MAIN_GATE_RE.search(text):
+    guards = [
+        stmt for stmt in tree.body if isinstance(stmt, ast.If) and is_main_guard(stmt)
+    ]
+    if not path.name.startswith("_") and not guards:
         violations.append(
             Violation(
                 path=path.as_posix(),
@@ -106,47 +138,32 @@ def validate_file(path: Path) -> list[Violation]:
             )
         )
 
-    sections = find_sections(text)
-    if not sections:
+    for guard in guards:
+        if all(
+            isinstance(stmt, ast.Pass)
+            or (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant))
+            for stmt in guard.body
+        ):
+            violations.append(
+                Violation(
+                    path=path.as_posix(),
+                    line=guard.lineno,
+                    code="empty_main_gate",
+                    message="Put the runnable example inside the main guard.",
+                )
+            )
+
+    visitor = ImportCalls()
+    visitor.visit(tree)
+    for call in visitor.calls:
         violations.append(
             Violation(
                 path=path.as_posix(),
-                line=1,
-                code="missing_sections",
-                message="Expected section banners (# --- or # === style).",
+                line=call.lineno,
+                code="call_on_import",
+                message=f"Move {ast.unparse(call.func)}() behind the main guard.",
             )
         )
-    else:
-        create_line = find_first_section_line(sections=sections, keyword="create")
-        run_line = find_first_section_line(sections=sections, keyword="run")
-
-        if create_line is None:
-            violations.append(
-                Violation(
-                    path=path.as_posix(),
-                    line=1,
-                    code="missing_create_section",
-                    message='Missing section title containing the word "Create".',
-                )
-            )
-        if run_line is None:
-            violations.append(
-                Violation(
-                    path=path.as_posix(),
-                    line=1,
-                    code="missing_run_section",
-                    message='Missing section title containing the word "Run".',
-                )
-            )
-        if create_line is not None and run_line is not None and create_line > run_line:
-            violations.append(
-                Violation(
-                    path=path.as_posix(),
-                    line=create_line,
-                    code="section_order",
-                    message='"Create ..." section must appear before "Run ..." section.',
-                )
-            )
 
     for match in EMOJI_RE.finditer(text):
         line = text[: match.start()].count("\n") + 1

@@ -1,4 +1,20 @@
-# Test Log: 05_agent_os
+# AgentOS test log
+
+### basic.py (2026-12-15)
+
+**Status:** PASS
+
+**Test mode:** LIVE with `openai:gpt-6.1-terra` and a temporary working directory.
+
+**Command:** `.venvs/demo/bin/python cookbook/05_agent_os/basic.py`
+
+**Description:** Started AgentOS on a temporary loopback port, checked health and configuration, then posted a question about enabling learning to `/agents/agno-assist/runs`.
+
+**Result:** `/health` returned `ok`. `/config` listed `agno-assist`, database `hello-agent-os-db` and `gpt-6.1-terra`. The agent called `search_docs`, returned a `learning=True` example with documentation links and the server shut down cleanly.
+
+---
+
+## Previous run
 
 Tested on 2026-07-24 against Agno source commit
 `64129408633bb3f4837b2a09a0eb087eddbed86a`.

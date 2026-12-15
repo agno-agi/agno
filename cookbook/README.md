@@ -91,10 +91,10 @@ Hundreds of examples. Copy, paste, run.
 
 ## Quality Standard
 
-Every folder of runnable examples carries a `TEST_LOG.md` recording what was run and what
-came back, and every example file opens with a docstring saying what it is and how to run it.
-Add a `README.md` where a folder needs more than its files can say: prerequisites, a service
-to start, an ordering to follow. Conventions live in [STYLE_GUIDE.md](./STYLE_GUIDE.md).
+Start with the [five reference examples](./STYLE_GUIDE.md#start-with-a-working-example).
+Open each script with a short docstring explaining what the reader will do. Include
+prerequisites, a command to run, the expected result and one variation in the folder's
+`README.md`. Record what you ran and what you observed in `TEST_LOG.md`.
 
 Check cookbook Python structure pattern:
 

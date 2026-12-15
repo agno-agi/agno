@@ -1,4 +1,20 @@
-# Validation run 2026-02-15T00:34:21
+# Team quickstart test log
+
+### 01_basic_coordination.py (2026-12-15)
+
+**Status:** PASS
+
+**Test mode:** LIVE with `openai:gpt-6.1-terra` and a temporary working directory.
+
+**Command:** `.venvs/demo/bin/python cookbook/03_teams/01_quickstart/01_basic_coordination.py`
+
+**Description:** Asked the team to invite new contributors to a 45-minute workshop and inspected the member responses.
+
+**Result:** The planner allocated 45 minutes across seven activities, from choosing an issue to responding to feedback. The writer also returned a response and the team run completed.
+
+---
+
+## Validation run 2026-02-15T00:34:21
 
 ## Pattern Check
 **Status:** PASS
@@ -260,4 +276,3 @@ DEBUG You coordinate a team of specialized AI agents to fulfill the user's
 **Result:** PASS
 
 ---
-
