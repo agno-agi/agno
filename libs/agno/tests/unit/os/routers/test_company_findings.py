@@ -13,7 +13,7 @@ from agno.company.routines import _operation_failure, _routine_failure, _Routine
 from agno.db.sqlite import AsyncSqliteDb, SqliteDb
 from agno.knowledge.document import Document
 from agno.models.message import Message
-from agno.os import AgentOS, CompanyConfig
+from agno.os import AgentOS, CompanyConfig, OSManager
 from agno.os.authz import ROUTINES
 from agno.os.authz.run_context import restore_authorization
 from agno.os.config import AuthorizationConfig
@@ -22,6 +22,7 @@ from agno.run.authorization import current_authorization
 from agno.tools.company import CompanyTools
 from tests.unit.os.routers.test_company_attention_page import SECRET, headers
 from tests.unit.os.routers.test_company_manager_routines import ScriptedModel
+from tests.unit.os.test_built_in_wildcards import PLATFORM_USER
 from tests.unit.os.test_company_declared_routine_auth import authorized_system, fire, routine_worker
 
 SALES = "https://acme.slack.com/archives/C0SALES/p1700000000000100"
@@ -107,6 +108,9 @@ async def test_pilot(tmp_path, monkeypatch, skills, template):
     assert [e["link"] for e in row["evidence"]] == [SALES, ENG]
     assert row["schedule_run_id"] == run["id"] and row["run_id"] == run["run_id"]
     assert run["output"]["findings"] == [dict(id=row["id"], key=PILOT["key"], created=True)]
+    history = system.client.get("/company/routines/" + schedule["id"] + "/runs", headers=system.caller("admin", "role"))
+    assert history.status_code == 200, history.text
+    assert history.json()["data"][0]["output"]["findings"] == run["output"]["findings"]
     if "scan-sources" not in skills:
         assert run["output"]["content"] == "Review complete"
         assert {"outcome", "sources", "tasks"}.isdisjoint(run["output"])
@@ -145,6 +149,62 @@ def test_reporting_checks_delegated_source_lists_without_enabling_scan_checks():
     assert failure("report-finding", "list_goal_sources") == "list_goal_sources failed: Permission denied"
     assert failure("propose-task", "list_goal_sources") is None
     assert failure("report-finding", "propose_company_project") is None
+
+
+@pytest.mark.parametrize("missing", ["findings:read", "findings:write", "sources:read"])
+def test_rest_checks_reporting_before_saving_setup_or_a_routine(tmp_path, missing):
+    system = authorized_system(tmp_path)
+    system.authz.set_role_scopes("platform", [scope for scope in PLATFORM_USER if scope != missing])
+    headers = system.caller("platform", "role")
+    reporting = dict(name="watch", skills=["scan-sources", "report-finding", "propose-task"])
+    ordinary = dict(name="work", skills=["propose-task"])
+    setup = dict(name="Pilots", routines=[ordinary, reporting])
+    refused = system.client.post("/company/setup", json=setup, headers=headers)
+    assert refused.status_code == 403 and missing in refused.json()["detail"], refused.text
+    assert system.db.get_goal("company-setup") is None
+    assert system.db.get_schedule_by_name("company-setup.work") is None
+
+    created = system.client.post("/company/setup", json=dict(setup, routines=[ordinary]), headers=headers)
+    assert created.status_code == 201, created.text
+    body = dict(reporting, goal_id="company-setup")
+    refused = system.client.post("/company/routines", json=body, headers=headers)
+    assert refused.status_code == 403 and missing in refused.json()["detail"], refused.text
+    assert system.db.get_schedule_by_name("company-setup.watch") is None
+    system.authz.set_role_scopes("platform", PLATFORM_USER)
+    assert system.client.post("/company/routines", json=body, headers=headers).status_code == 201
+
+
+@pytest.mark.asyncio
+async def test_reporting_checks_the_selected_account_and_preserves_the_previous_runner(tmp_path):
+    system = authorized_system(tmp_path)
+    await system.authz._aprovision_service_accounts(system.db)
+    system.db.create_goal(dict(id="pilots", name="Pilots", created_at=1))
+    system.authz.set_role_scopes("routines", [scope for scope in ROUTINES if scope != "findings:write"])
+    admin = system.caller("admin", "role")
+    body = dict(goal_id="pilots", name="watch", skills=["report-finding"])
+    selection = dict(service_account="routine-worker")
+    refused = system.client.post("/company/routines", json={**body, **selection}, headers=admin)
+    assert refused.status_code == 403 and "findings:write" in refused.json()["detail"], refused.text
+    assert system.db.get_schedule_by_name("pilots.watch") is None
+
+    caller = system.caller("platform", "role")
+    created = system.client.post("/company/routines", json=body, headers=caller)
+    assert created.status_code == 201, created.text
+    routine_id = created.json()["id"]
+    url = "/company/routines/" + routine_id
+    before = system.db.get_schedule(routine_id)
+    refused = system.client.patch(url, json=selection, headers=admin)
+    assert refused.status_code == 403 and "findings:write" in refused.json()["detail"], refused.text
+    assert system.db.get_schedule(routine_id) == before
+
+    system.authz.set_role_scopes("routines", ROUTINES)
+    assert system.client.patch(url, json=selection, headers=admin).status_code == 200
+    system.authz.set_role_scopes("platform", [scope for scope in PLATFORM_USER if scope != "findings:read"])
+    refused = system.client.patch(url, json={"service_account": None}, headers=admin)
+    assert refused.status_code == 403 and "findings:read" in refused.json()["detail"], refused.text
+    system.os._mini_agent.model = ScriptedModel([("list_goal_findings", {"goal_id": "pilots"})])
+    run = await fire(system, system.db.get_schedule(routine_id))
+    assert run["status"] == "success" and run["user_id"] == "sa:routine-worker", run
 
 
 @pytest.mark.asyncio
@@ -259,8 +319,7 @@ async def test_routine_tools_follow_skills_and_active_template(tmp_path, skills,
     assert system.db.get_tasks()[1] == (1 if expected_tool == "intake_goal_source" else 0)
     ctx = RunContext(run_id="run", session_id="session", authorization=restore_authorization(system.app, snapshots[0]))
     (toolkit,) = mini.tools(ctx)
-    assert "acknowledge_goal_findings" in toolkit.functions
-    for name in ("list_goal_findings", "report_finding"):
+    for name in ("list_goal_findings", "report_finding", "acknowledge_goal_findings"):
         assert (name in toolkit.functions) == ("report-finding" in skills)
     if expected_tool:
         assert expected_tool in toolkit.functions
@@ -287,6 +346,38 @@ async def test_routine_tools_follow_skills_and_active_template(tmp_path, skills,
             getattr(tools, name)(_agno_run_context=ctx, **args)
         with pytest.raises(PermissionError, match="propose-task"):
             await getattr(tools, "a" + name)(_agno_run_context=ctx, **args)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("paged", [False, True])
+async def test_super_agent_can_cite_large_source_reads_with_offloading(tmp_path, paged):
+    path = tmp_path / "pilot.md"
+    # Both the longest permitted page and an escaped default-size page exceed the offload threshold.
+    path.write_text("文" * 8001 if paged else "a" * 16000, encoding="utf-8")
+    source = Source(id="sales", type="markdown", reference=str(path))
+    document = dict(source_id=source.id, path=path.name)
+    report = ("report_finding", dict(PILOT, goal_id="pilots", evidence_links=[path.as_uri()]))
+    steps = [("read_goal_source", document if paged else dict(document, max_chars=16000)), report]
+    if paged:
+        steps.extend([("read_goal_source", dict(document, content_offset=8000)), report])
+    db = SqliteDb(db_file=str(tmp_path / "company.db"))
+    os = AgentOS(
+        db=db,
+        company=CompanyConfig(model=ScriptedModel(), goals=[Goal(id="pilots", name="Pilots", sources=[source])]),
+        manager=OSManager(model=ScriptedModel(steps), access_docs=False, offload_tool_results=True),
+        telemetry=False,
+    )
+    os.get_app()
+    await _start_company(os)
+    run = await os.manager.arun("Report on the pilot", user_id="alice", session_id="chat")
+    reports = [tool for tool in run.tools if tool.tool_name == "report_finding"]
+    if paged:
+        assert reports[0].tool_call_error and _INCOMPLETE_EVIDENCE in reports[0].result
+    assert not reports[-1].tool_call_error, reports[-1].result
+    assert json.loads(reports[-1].result)["created"]
+    (saved,), total = db.get_findings()
+    assert total == 1 and saved["evidence"][0]["link"] == path.as_uri()
+    db.close()
 
 
 @pytest.mark.parametrize("db_type", [SqliteDb, AsyncSqliteDb])
@@ -386,6 +477,10 @@ def test_shared_attention_and_history(tmp_path, db_type):
         assert client.get(company, headers=headers("alex", "goals:read")).status_code == 403
         (shared,) = client.get(company, headers=reader).json()["data"]
         assert shared["goal_id"] is None and shared["evidence"] == []
+        params = {"routine_id": "watch"}
+        assert client.get(company, params=params, headers=reader).json()["data"] == [row]
+        assert client.get(company, params=params, headers=headers("alex", "tasks:read")).status_code == 403
+        assert client.get("/company/tasks", params=params, headers=reader).status_code == 403
         assert client.get(company + "/shared", headers=reader).json() == shared
         cards = client.get(items, headers=reader).json()["data"]
         assert len(cards) == 3
@@ -495,6 +590,13 @@ async def test_citations_and_bound_goal(tmp_path, asynchronous):
         )
         return json.loads(result)["acknowledged"]
 
+    # A named executor can carry the full toolkit. Only the scheduler can enable reporting.
+    ctx.authorization = _RoutineAuthorization(None, "watch", "pilots")
+    with pytest.raises(PermissionError, match="report-finding"):
+        await acknowledge(all_findings=True)
+    with pytest.raises(PermissionError, match="report-finding"):
+        await acknowledge(finding_id=saved["id"])
+    ctx.authorization = auth
     with pytest.raises(PermissionError, match="configured Goal"):
         await acknowledge("other", all_findings=True)
     assert await acknowledge(None, finding_id=shared["id"]) == 0

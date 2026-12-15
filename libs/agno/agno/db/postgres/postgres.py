@@ -75,6 +75,7 @@ from agno.db.schemas.service_accounts import (
     resolve_service_account_sort_column,
     validate_service_account_update,
 )
+from agno.db.schemas.sources import source_record
 from agno.db.sql import authz as authz_sql
 from agno.db.sql import mcp_oauth as mcp_oauth_sql
 from agno.db.utils import (
@@ -10492,6 +10493,7 @@ class PostgresDb(BaseDb):
         *,
         goal_id: Optional[str] = None,
         company_only: bool = False,
+        routine_id: Optional[str] = None,
         acknowledged: Optional[bool] = None,
         pending_only: bool = False,
         limit: Optional[int] = 20,
@@ -10504,7 +10506,9 @@ class PostgresDb(BaseDb):
         if table is None:
             return [], 0
         with self.Session() as sess:
-            return list_findings(sess, goals, table, goal_id, acknowledged, pending_only, limit, page, company_only)
+            return list_findings(
+                sess, goals, table, goal_id, acknowledged, pending_only, limit, page, company_only, routine_id
+            )
 
     def get_finding(self, finding_id: str) -> Optional[Dict[str, Any]]:
         from agno.db.sql.findings import read_finding
@@ -10573,7 +10577,7 @@ class PostgresDb(BaseDb):
             stmt = stmt.where(table.c.deleted_at.is_(None))
         with self.Session() as sess:
             result = sess.execute(stmt).fetchone()
-            return dict(result._mapping) if result else None
+            return source_record(result._mapping) if result else None
 
     def get_sources(
         self,
@@ -10602,7 +10606,17 @@ class PostgresDb(BaseDb):
             total = sess.execute(select(func.count()).select_from(stmt.subquery())).scalar() or 0
             stmt = stmt.order_by(table.c.created_at.desc(), table.c.id.desc()).limit(limit).offset((page - 1) * limit)
             rows = sess.execute(stmt).fetchall()
-            return [dict(row._mapping) for row in rows], total
+            return [source_record(row._mapping) for row in rows], total
+
+    def record_source_read(self, source: Dict[str, Any], read_at: int) -> None:
+        from agno.db.sql.company import record_source_read
+
+        goals = self._get_table(table_type="goals")
+        table = self._get_table(table_type="sources")
+        if table is None or goals is None:
+            return
+        with self.Session() as sess, sess.begin():
+            record_source_read(sess, goals, table, source, read_at)
 
     def edit_source(
         self, original: Dict[str, Any], reference: str, config: Optional[Dict[str, Any]], *, binding: bool = False
@@ -10618,7 +10632,7 @@ class PostgresDb(BaseDb):
             return edit_company_source(sess, goals, table, original, reference, config, binding)
 
     def update_source(self, source_id: str, user_id: Optional[str] = None, **fields: Any) -> Optional[Dict[str, Any]]:
-        from agno.db.schemas.sources import validate_source_fields
+        from agno.db.schemas.sources import source_update_fields
 
         table = self._get_table(table_type="sources")
         if table is None:
@@ -10632,15 +10646,9 @@ class PostgresDb(BaseDb):
             existing = (sess.execute(select(table).where(condition).with_for_update())).mappings().first()
             if existing is None:
                 return None
-            candidate = {**{key: existing[key] for key in ("type", "reference", "credential_ref", "config")}, **fields}
-            if "config" not in fields and isinstance(candidate.get("config"), dict):
-                candidate["config"] = {key: value for key, value in candidate["config"].items() if key != "metadata"}
-            # Unchanged legacy references need not satisfy a newly introduced URL rule.
-            if "reference" not in fields and candidate["type"] == existing["type"]:
-                candidate.pop("reference", None)
-            validate_source_fields(candidate)
+            fields = source_update_fields(existing, fields)
             result = sess.execute(stmt.values(**fields, updated_at=int(time.time())).returning(table)).fetchone()
-            return dict(result._mapping) if result else None
+            return source_record(result._mapping) if result else None
 
     def delete_source(self, source_id: str, user_id: Optional[str] = None) -> bool:
         table = self._get_table(table_type="sources")
@@ -10663,7 +10671,7 @@ class PostgresDb(BaseDb):
             stmt = stmt.where(table.c.user_id == user_id)
         with self.Session() as sess, sess.begin():
             result = sess.execute(stmt.values(deleted_at=None, updated_at=int(time.time())).returning(table)).fetchone()
-            return dict(result._mapping) if result else None
+            return source_record(result._mapping) if result else None
 
     # --- Company details ---
 
@@ -11174,6 +11182,7 @@ class PostgresDb(BaseDb):
         sort_order: Optional[str] = None,
         has_goal: Optional[bool] = None,
         needs_input: Optional[bool] = None,
+        routine_id: Optional[str] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         from agno.db.schemas.goals import company_sort
         from agno.db.schemas.tasks import FAILED_RUN_TASK_STATUSES
@@ -11203,6 +11212,8 @@ class PostgresDb(BaseDb):
             stmt = stmt.where(needs_input_filter(table, needs_input))
         if session_id is not None:
             stmt = stmt.where(table.c.session_id == session_id)
+        if routine_id is not None:
+            stmt = stmt.where(table.c.routine_id == routine_id)
         if goal_id is not None:
             stmt = stmt.where(table.c.goal_id == goal_id)
         if has_goal is not None:

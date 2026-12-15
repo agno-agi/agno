@@ -19,6 +19,7 @@ from agno.db.schemas.goals import (
     same_text,
 )
 from agno.db.schemas.projects import is_default_project, refuse_default_project
+from agno.db.schemas.sources import source_record
 from agno.db.schemas.tasks import (
     MOVABLE_TASK_STATUSES,
     OPEN_TASK_STATUSES,
@@ -631,8 +632,58 @@ def create_company_source(
     if reuse:
         existing = _matching_source(sess, table, source_data)
         if existing is not None:
-            return existing
-    return dict(sess.execute(table.insert().values(**source_data).returning(table)).one()._mapping)
+            return source_record(existing)
+    return source_record(sess.execute(table.insert().values(**source_data).returning(table)).one()._mapping)
+
+
+def record_sqlite_source_read(connection, goals, table, source, read_at):
+    """Keep SQLite's short busy timeout through commit, which can also wait for readers."""
+    from sqlalchemy.orm import Session
+
+    if read_at <= (source.get("last_read_at") or 0):
+        return
+    timeout = None
+    try:
+        with Session(bind=connection) as sess, sess.begin():
+            timeout = sess.connection().exec_driver_sql("PRAGMA busy_timeout").scalar_one()
+            if timeout > 100:
+                connection.exec_driver_sql("PRAGMA busy_timeout = 100")
+            record_source_read(sess, goals, table, source, read_at)
+    finally:
+        # The adapter holds this connection until its original timeout is restored.
+        if timeout is not None and timeout > 100 and not connection.invalidated:
+            connection.exec_driver_sql(f"PRAGMA busy_timeout = {int(timeout)}")
+
+
+def record_source_read(sess, goals, table, source, read_at):
+    """Record a successful read only if the same reader is still active."""
+    if read_at <= (source.get("last_read_at") or 0):
+        return
+    if sess.get_bind().dialect.name == "postgresql":
+        # Readers of different Sources can share the Goal lock. An archive still has to wait.
+        sess.connection().exec_driver_sql("SET LOCAL lock_timeout = '100ms'")
+        goal = select(goals.c.id).where(goals.c.id == source["goal_id"], goals.c.deleted_at.is_(None))
+        if sess.execute(goal.with_for_update(read=True)).first() is None:
+            return
+    else:
+        try:
+            lock_goal(sess, goals, source["goal_id"])
+        except GoalUnavailable:
+            return
+    active = (table.c.id == source["id"], table.c.deleted_at.is_(None))
+    row = sess.execute(select(table).where(*active).with_for_update()).mappings().first()
+    if row is None:
+        return
+    current = source_record(row)
+    if read_at <= (current["last_read_at"] or 0) or any(
+        current[k] != source[k] for k in ("goal_id", "type", "reference", "credential_ref", "config")
+    ):
+        return
+    config = dict(current["config"] or {})
+    config["metadata"] = {**(config.get("metadata") or {}), "last_read_at": read_at}
+    if current["config"] is None:
+        config["metadata"]["null_config"] = True
+    sess.execute(table.update().where(*active).values(config=config))
 
 
 def _matching_source(sess, table, source_data, exclude=None):
@@ -690,8 +741,9 @@ def edit_company_source(sess, goals, table, original, reference, config, binding
     row = sess.execute(stmt).mappings().first()
     if row is None:
         raise LookupError("Source not found")
+    row = source_record(row)
     if reference == row["reference"] and config == row["config"]:
-        return dict(row)
+        return row
     if any(row[key] != original[key] for key in ("type", "reference", "config", "credential_ref")):
         raise SourceChanged("The Source changed. Reload it before editing.")
     # Old deployments may already have two readers for a channel. Binding their original
@@ -709,7 +761,7 @@ def edit_company_source(sess, goals, table, original, reference, config, binding
         .where(table.c.id == row["id"])
         .values(reference=reference, config=config, updated_at=int(time.time()))
     )
-    return dict(sess.execute(changed.returning(table)).mappings().one())
+    return source_record(sess.execute(changed.returning(table)).mappings().one())
 
 
 def require_proposal_source(sess, table, goal_id, source):

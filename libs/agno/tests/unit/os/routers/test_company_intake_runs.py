@@ -540,7 +540,7 @@ def test_workflow_executor_run_preserves_reads_proposals_and_failures(refused):
         tool(
             "intake_goal_source",
             {"source_id": "repo"},
-            {"id": "saved", "project_id": "default", "evidence": [{"run_id": "child"}]},
+            {"id": "saved", "title": "Fix [parser]", "project_id": "default", "evidence": [{"run_id": "child"}]},
         ),
     ]
     if refused:
@@ -557,7 +557,10 @@ def test_workflow_executor_run_preserves_reads_proposals_and_failures(refused):
     assert report == stored["output"]
     assert report["outcome"] == ("failed" if refused else "complete")
     assert bool(error) == refused and ("rejected token" in report["content"]) == refused
-    assert report["content"].endswith("1 Task proposed from GitHub.\n\n[saved](/company/projects/default?task=saved)")
+    # The task's title is the link text, with its brackets escaped.
+    assert report["content"].endswith(
+        "1 Task proposed from GitHub.\n\n[Fix \\[parser\\]](/company/projects/default?task=saved)"
+    )
 
 
 async def test_proposal_typo_requires_evidence_from_the_corrected_read(intake, github):  # noqa: F811
@@ -696,7 +699,7 @@ async def test_workflow_intake_checks_coverage_after_both_steps(tmp_path, refuse
 
     (task,), total = system.db.get_tasks(goal_id="triage")
     assert total == 1 and task["evidence"][0]["run_id"] == result["run_id"]
-    link = f"[{task['id']}](/company/projects/{task['project_id']}?task={task['id']})"
+    link = f"[{task['title']}](/company/projects/{task['project_id']}?task={task['id']})"
     assert result["output"]["content"] == f"1 Task proposed from {path}.\n\n{link}"
 
     repeated = await run_and_check_history(system, schedule)
