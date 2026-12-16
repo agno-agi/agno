@@ -8,6 +8,11 @@ BUILDER_ID = "platform-builder"
 # The restricted agent that runs Company Routines unattended, and the default Routine executor.
 # Served for the scheduler; chat and listings leave it out.
 MINI_AGENT_ID = "miniagent"
+MINI_AGENT_NAME = "Mini Agent"
+# Shown to people choosing an executor. The agent's own instructions live in agno.company.mini_agent.
+MINI_AGENT_DESCRIPTION = (
+    "The built-in agent that runs Company Routines and Tasks unattended. A Routine or Task with no executor runs on it."
+)
 # A former ID of the agent that ran Routines. It stays reserved so a user component cannot claim it.
 LEGACY_PRODUCT_MANAGER_ID = "product-manager-internal"
 # IDs used before 3.2, each with the ID that now does its work. They stay reserved so a user

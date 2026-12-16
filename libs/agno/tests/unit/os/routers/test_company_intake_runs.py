@@ -834,7 +834,7 @@ async def test_goal_counts_its_routines_and_sources(intake):
 async def test_deleted_goal_restores_with_its_intake_routine(intake):
     admin = intake.caller("admin", "role")
     routine_id = intake.db.get_schedule_by_name("triage.intake")["id"]
-    assert intake.client.delete("/company/goals/triage", headers=admin).status_code == 204
+    assert intake.client.post("/company/goals/triage/archive", headers=admin).status_code == 200
     # The Goal archived the Routine, so it cannot be archived again or restored on its own.
     assert intake.client.post(f"/company/routines/{routine_id}/archive", headers=admin).status_code == 404
     assert intake.client.post(f"/company/routines/{routine_id}/restore", headers=admin).status_code == 404

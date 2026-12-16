@@ -12,11 +12,14 @@ from agno.os.auth import get_authentication_dependency
 from agno.os.middleware.user_scope import get_scoped_user_id, resolve_run_user_id
 from agno.os.routers.company.schema import (
     MIGRATION_REQUIRED_RESPONSE,
+    BulkDelete,
+    BulkDeleteResponse,
     TaskCreate,
     TaskResponse,
     TaskStatus,
     TaskTransition,
     TaskUpdate,
+    delete_each,
     refuse_product_id,
 )
 from agno.os.routers.run_permissions import _require_endpoint_permission
@@ -51,6 +54,7 @@ def get_tasks_router(
             "list_tasks",
             "update_task",
             "delete_task",
+            "permanently_delete_task",
             "restore_task",
             "transition_task",
             "change_task_context",
@@ -82,7 +86,7 @@ def get_tasks_router(
             from agno.db.schemas.tasks import TASK_MOVE_REFUSAL
 
             conflict = (
-                method in {"transition_task", "restore_task", "delete_task"}
+                method in {"transition_task", "restore_task", "delete_task", "permanently_delete_task"}
                 or str(exc) == "Accepted task scope requires a return to Backlog"
                 or str(exc) in TASK_MOVE_REFUSAL.values()
             )
@@ -240,6 +244,7 @@ def get_tasks_router(
         limit: int = Query(20, ge=1, le=1000),
         page: int = Query(1, ge=1),
         include_deleted: bool = Query(False),
+        deleted_only: bool = Query(False, description="true lists only archived records"),
         sort_by: Literal["created_at", "updated_at"] = Query("created_at"),
         sort_order: Literal["asc", "desc"] = Query("desc"),
         goal_id: Optional[str] = Query(None),
@@ -261,6 +266,7 @@ def get_tasks_router(
             limit=limit,
             page=page,
             include_deleted=include_deleted,
+            deleted_only=deleted_only,
             sort_by=sort_by,
             sort_order=sort_order,
             goal_id=goal_id,
@@ -356,11 +362,24 @@ def get_tasks_router(
         task = await _call("change_task_context", task_id, remove=[entry_id])
         return await task_response(request, task)
 
+    async def _remove(method: Literal["delete_task", "permanently_delete_task"], task_id: str) -> None:
+        """Archive the Task, or delete it for good. An archived Task can still be deleted."""
+        await _existing(task_id, include_deleted=method == "permanently_delete_task")
+        if not await _call(method, task_id):
+            raise HTTPException(status_code=404, detail="Task not found")
+
+    @router.post("/tasks/{task_id}/archive", response_model=TaskResponse)
+    async def archive_task(task_id: str, request: Request, _: bool = Depends(auth_dependency)) -> Dict[str, Any]:
+        await _remove("delete_task", task_id)
+        return await task_response(request, await _existing(task_id, include_deleted=True))
+
     @router.delete("/tasks/{task_id}", status_code=204)
     async def delete_task(task_id: str, _: bool = Depends(auth_dependency)) -> None:
-        await _existing(task_id)
-        if not await _call("delete_task", task_id, user_id=None):
-            raise HTTPException(status_code=404, detail="Task not found")
+        await _remove("permanently_delete_task", task_id)
+
+    @router.delete("/tasks", response_model=BulkDeleteResponse)
+    async def delete_tasks(body: BulkDelete, _: bool = Depends(auth_dependency)) -> BulkDeleteResponse:
+        return await delete_each(body.ids, lambda task_id: _remove("permanently_delete_task", task_id))
 
     @router.post("/tasks/{task_id}/restore", response_model=TaskResponse)
     async def restore_task(task_id: str, request: Request, _: bool = Depends(auth_dependency)) -> Dict[str, Any]:

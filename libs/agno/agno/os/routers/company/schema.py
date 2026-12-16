@@ -1,8 +1,9 @@
 """Goal request and response schemas."""
 
-from typing import Any, Dict, List, Literal, Optional, Union
+from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Union
 
 from fastapi import HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from agno.company.context import ContextRef
@@ -405,3 +406,41 @@ class TaskRunCreate(BaseModel):
             if self.executor_type is None or self.executor_id is None or not self.executor_id.strip():
                 raise ValueError("A direct start requires an executor type and id")
         return self
+
+
+class BulkDelete(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ids: List[str] = Field(min_length=1, max_length=100)
+
+
+class BulkDeleteResult(BaseModel):
+    id: str
+    # 204 when deleted, otherwise the status and detail a single delete of this record answers.
+    status_code: int
+    detail: Any = None
+
+
+class BulkDeleteResponse(BaseModel):
+    results: List[BulkDeleteResult]
+
+
+async def delete_each(ids: List[str], delete_one: Callable[[str], Awaitable[Any]]) -> BulkDeleteResponse:
+    """Delete one record at a time, in the order sent. A refused record does not stop the rest."""
+    results = []
+    for record_id in dict.fromkeys(ids):
+        try:
+            await delete_one(record_id)
+            results.append(BulkDeleteResult(id=record_id, status_code=204))
+        except HTTPException as exc:
+            if exc.status_code >= 500:
+                raise
+            results.append(BulkDeleteResult(id=record_id, status_code=exc.status_code, detail=exc.detail))
+    return BulkDeleteResponse(results=results)
+
+
+def active_tasks_refusal(exc: HTTPException) -> JSONResponse:
+    """Answer a 409 that lists the blocking Tasks; any other error is raised again."""
+    if exc.status_code == 409 and isinstance(exc.detail, dict):
+        # Keep the Task list structured through AgentOS's string error handler.
+        return JSONResponse(status_code=409, content={"detail": exc.detail})
+    raise exc

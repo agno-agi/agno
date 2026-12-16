@@ -160,7 +160,10 @@ def test_a_routine_is_paused_by_a_person_with_the_routine_permissions_and_delete
 
 def test_a_routine_archived_with_its_goal_is_not_paused_or_resumed_and_can_be_deleted(system):
     goal_id, routine_id = system.routine()
-    assert system.client.delete("/company/goals/" + goal_id, headers=headers(ADMIN, user="ada")).status_code == 204
+    assert (
+        system.client.post("/company/goals/" + goal_id + "/archive", headers=headers(ADMIN, user="ada")).status_code
+        == 200
+    )
 
     for tool in ("pause_schedule", "resume_schedule"):
         assert system.call(tool, admin(), schedule=routine_id).startswith("Not done")
@@ -1103,7 +1106,7 @@ def test_a_paused_routine_is_not_run_and_the_person_is_told_what_paused_it(syste
     # A Routine archived with its Goal comes back paused when the Goal is restored.
     ada = headers(ADMIN, user="ada")
     assert system.call("resume_schedule", admin(), schedule=routine_id).startswith("Resumed")
-    assert system.client.delete("/company/goals/" + goal_id, headers=ada).status_code == 204
+    assert system.client.post("/company/goals/" + goal_id + "/archive", headers=ada).status_code == 200
     archived = system.call("run_routine", admin(), routine=routine_id)
     assert archived.startswith("Not done") and "is archived, so it was not run" in archived, archived
     assert system.client.post(f"/company/goals/{goal_id}/restore", headers=ada).status_code == 200

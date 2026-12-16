@@ -211,7 +211,7 @@ async def test_http_refuses_all_active_work_then_cascades_and_restores(db, paren
     path = "/company/" + parent_type + "s/" + parent["id"]
     app = AgentOS(db=db, company=CompanyConfig(), telemetry=False).get_app()
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.delete(path)
+        response = await client.post(path + "/archive")
         assert response.status_code == 409, response.text
         assert response.json()["detail"]["tasks"] == sorted(
             [{"id": t["id"], "title": t["title"]} for t in active], key=lambda t: t["id"]
@@ -220,7 +220,7 @@ async def test_http_refuses_all_active_work_then_cascades_and_restores(db, paren
         assert (await call(m.get_task, backlog["id"]))["deleted_at"] is None
         for task in active:
             await call(m.transition_task, task_id=task["id"], target="cancelled", reason="Stop")
-        assert (await client.delete(path)).status_code == 204
+        assert (await client.post(path + "/archive")).status_code == 200
         for include_deleted in [False, True]:
             response = await client.get("/company/tasks", params={"include_deleted": include_deleted})
             assert response.json()["data"] == []
@@ -380,7 +380,7 @@ async def test_acceptance_racing_archive_never_hides_active_work(db, parent_type
         try:
             archived, accepted = await asyncio.wait_for(
                 asyncio.gather(
-                    client.delete("/company/" + parent_type + "s/" + parent["id"]),
+                    client.post("/company/" + parent_type + "s/" + parent["id"] + "/archive"),
                     client.post(path + "/transitions", json=payload),
                 ),
                 timeout=30,
@@ -391,7 +391,7 @@ async def test_acceptance_racing_archive_never_hides_active_work(db, parent_type
         assert winner_locked.is_set() and loser_at_lock.is_set()
         saved = await call(m.get_task, task["id"], include_deleted=True)
         if winner == "archive":
-            assert archived.status_code == 204, archived.text
+            assert archived.status_code == 200, archived.text
             assert accepted.status_code in [404, 409], accepted.text
             assert "missing from the registry" not in accepted.text
             assert saved["deleted_at"] is not None and saved["status"] == "backlog"
@@ -778,3 +778,62 @@ async def test_argless_storage_value_error_remains_validation_error(db, monkeypa
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.post("/company/" + resource, json=payload)
         assert response.status_code == 422, response.text
+
+
+@pytest.mark.asyncio
+async def test_permanent_delete_removes_only_the_record_and_what_is_inside_it(db):
+    m = manager(db)
+    goal = await call(m.create, name="SDK")
+    kept_goal = await call(m.create, name="Docs")
+    project = await call(m.create_project, goal_id=goal["id"], name="Release")
+    await call(m.transition_project, project_id=project["id"], target="active", reason="Approved")
+    task = await call(m.create_task, goal_id=goal["id"], title="Ship", project_id=project["id"])
+    loose = await call(m.create_task, goal_id=goal["id"], title="In the Default Project")
+    kept_task = await call(m.create_task, goal_id=kept_goal["id"], title="Write")
+    lone = await call(m.create_task, title="No goal")
+
+    # A Task goes alone, archived or not.
+    assert await call(m.permanently_delete_task, lone["id"]) is True
+    assert await call(m.get_task, lone["id"], include_deleted=True) is None
+    assert await call(m.permanently_delete_task, lone["id"]) is False
+
+    # An active Task refuses the Goal's delete, and nothing is removed.
+    ready = await call(
+        m.transition_task,
+        task_id=task["id"],
+        target="ready",
+        reason="Accepted",
+        executor_type="agent",
+        executor_id="writer",
+    )
+    assert ready["status"] == "ready"
+    with pytest.raises(ValueError):
+        await call(m.permanently_delete, goal["id"])
+    assert (await call(m.get, goal["id"]))["deleted_at"] is None
+    assert (await call(m.get_task, task["id"]))["deleted_at"] is None
+    await call(m.transition_task, task_id=task["id"], target="cancelled", reason="Stop")
+
+    # An archived Goal is deleted with its Projects and Tasks.
+    assert await call(m.delete, goal["id"]) is True
+    assert await call(m.permanently_delete, goal["id"]) is True
+    assert await call(m.get, goal["id"], include_deleted=True) is None
+    assert await call(m.get_project, project["id"], include_deleted=True) is None
+    rows, total = await call(m.list_tasks, include_deleted=True)
+    assert {row["id"] for row in rows} == {kept_task["id"]} and total == 1
+    assert task["id"] != loose["id"]
+    assert await call(m.permanently_delete, goal["id"]) is False
+
+    # Another Goal, and the Default Project, stay.
+    assert (await call(m.get, kept_goal["id"]))["deleted_at"] is None
+    with pytest.raises(ValueError):
+        await call(m.permanently_delete_project, "default")
+
+    # A Project takes its Tasks with it, and deleted_only lists what is archived.
+    other = await call(m.create_project, goal_id=kept_goal["id"], name="Guides")
+    inside = await call(m.create_task, goal_id=kept_goal["id"], title="Draft", project_id=other["id"])
+    assert await call(m.delete_task, kept_task["id"]) is True
+    rows, total = await call(m.list_tasks, deleted_only=True)
+    assert [row["id"] for row in rows] == [kept_task["id"]] and total == 1
+    assert await call(m.permanently_delete_project, other["id"]) is True
+    assert await call(m.get_task, inside["id"], include_deleted=True) is None
+    assert (await call(m.get_task, kept_task["id"], include_deleted=True))["id"] == kept_task["id"]
