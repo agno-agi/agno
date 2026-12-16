@@ -2650,8 +2650,13 @@ class Model(ABC):
         result that says so. A call that finished keeps its result, and one that waits on a
         person keeps waiting. A batch with a tool that set ``interruptible=False`` runs to its end,
         also when the run is a member's and the steer was sent to its team.
+
+        That holds for a batch that began before the steer. One the steer was sent ahead of (while
+        the model wrote its calls, say) is stopped as any other, before a call of it starts: a tool
+        that must not be stopped halfway is let finish, not begun for a request the person replaced.
         """
-        if any(getattr(fc.function, "interruptible", True) is False for fc in function_calls):
+        runs_to_its_end = any(getattr(fc.function, "interruptible", True) is False for fc in function_calls)
+        if runs_to_its_end and not await interrupt.acheck():
             with uninterrupted():
                 async for event in self.arun_function_calls(
                     function_calls=function_calls, function_call_results=function_call_results, **kwargs

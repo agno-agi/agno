@@ -295,6 +295,53 @@ async def test_a_tool_that_is_not_interruptible_runs_to_its_end(stream: bool):
     assert run.content == "answer to the steer"
 
 
+class _SteeredAsItCalls(_Model):
+    """The steer that asks the run to stop arrives as the model returns its tool calls."""
+
+    async def _steer(self) -> None:
+        if len(self.calls) == 1:
+            await Agent.asteer_run(RUN_ID, STEER, interrupt=True)
+
+    async def ainvoke(self, *args, **kwargs) -> ModelResponse:
+        response = await super().ainvoke(*args, **kwargs)
+        await self._steer()
+        return response
+
+    async def ainvoke_stream(self, *args, **kwargs) -> AsyncIterator[ModelResponse]:
+        async for response in super().ainvoke_stream(*args, **kwargs):
+            await self._steer()
+            yield response
+
+
+@pytest.mark.parametrize("name", ["payment", "slow"])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.asyncio
+async def test_a_batch_a_steer_replaced_before_it_began_is_not_started(name: str, stream: bool):
+    # A tool that is not interruptible is let finish. It was also started for a request the person
+    # had already replaced: the payment was made, and the steer answered after it.
+    signals = _Signals()
+    model = _SteeredAsItCalls(signals, tools=[(name, {})])
+    component = _component(signals, model)
+
+    async def _go() -> Any:
+        if not stream:
+            return await component.arun("go", run_id=RUN_ID, session_id=SESSION_ID)
+        async for _ in component.arun("go", run_id=RUN_ID, session_id=SESSION_ID, stream=True, stream_events=True):
+            pass
+        return component.get_run_output(RUN_ID, SESSION_ID)
+
+    task = asyncio.create_task(_go())
+    done, _ = await asyncio.wait({task}, timeout=2)
+    signals.release.set()
+    run = await asyncio.wait_for(task, 5)
+
+    assert done, "the run waited for a tool it should not have started"
+    assert not signals.waiting.is_set()
+    assert INTERRUPTED in _tool_results(run)[name].content
+    assert run.content == "answer to the steer"
+    assert len(model.calls) == 2
+
+
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.asyncio
 async def test_a_toolkit_tool_that_is_not_interruptible_runs_to_its_end(stream: bool):
