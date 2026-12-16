@@ -15,6 +15,7 @@ from agno.run.authorization import AUTHORIZATION_KEY
 from agno.run.base import RunStatus
 from agno.run.requirement import RunRequirement
 from agno.tools import tool
+from agno.tools.function import UserInputField
 from tests.unit.os.test_mini_agent_tasks import SCOPES, ScriptedModel, System, headers
 
 pytestmark = pytest.mark.usefixtures("unavailable_manager_docs")
@@ -67,9 +68,10 @@ def pending(system, run_id):
     return listed.json()["data"]
 
 
-def resolve(system, approval_id, status):
+def resolve(system, approval_id, status, **resolution_data):
+    body = {"status": status, **({"resolution_data": resolution_data} if resolution_data else {})}
     response = system.client.post(
-        f"/approvals/{approval_id}/resolve", json={"status": status}, headers=headers(APPROVER, user="admin")
+        f"/approvals/{approval_id}/resolve", json=body, headers=headers(APPROVER, user="admin")
     )
     assert response.status_code == 200, response.text
     return response.json()
@@ -228,12 +230,43 @@ def test_an_audit_tool_that_paused_beside_the_approval_keeps_the_run_paused(syst
     assert run.status == RunStatus.paused and audit.confirmed is None
 
 
+@approval
+@tool(requires_user_input=True, user_input_fields=["address"])
+def ship_release(address: str) -> str:
+    """Ship the release to an address."""
+    return f"shipped to {address}"
+
+
+def test_an_approval_given_without_the_input_its_tool_needs_keeps_the_run_paused(system):
+    system.helper.tools = [ship_release]
+    system.helper.model = ScriptedModel([("ship_release", {})])
+    task, run_id = paused_task(system)
+    resolve(system, pending(system, run_id)[0]["id"], "approved")
+    # The tool still has no address: the run waits for it, and is not run without one.
+    assert ticket(system, run_id)["status"] == "paused"
+    run = system.helper.get_run_output(run_id, session_id=task["session_id"], user_id="alice")
+    assert run.status == RunStatus.paused and run.tools[0].result is None
+
+
+def test_an_approval_given_with_the_input_its_tool_needs_continues_the_run(system):
+    system.helper.tools = [ship_release]
+    system.helper.model = ScriptedModel([("ship_release", {})])
+    task, run_id = paused_task(system)
+    resolve(system, pending(system, run_id)[0]["id"], "approved", values={"address": "1 Main St"})
+    assert ticket(system, run_id)["status"] == "queued"
+    run_queued(system)
+    assert read_task(system, task["id"])["result"]["content"] == "shipped to 1 Main St"
+
+
 class Records:
-    def __init__(self, **statuses):
-        self.statuses = statuses
+    def __init__(self, **records):
+        self.records = records
 
     def get_approval(self, approval_id):
-        return {"id": approval_id, "status": self.statuses[approval_id]} if approval_id in self.statuses else None
+        record = self.records.get(approval_id)
+        if record is None:
+            return None
+        return {"id": approval_id, **({"status": record} if isinstance(record, str) else record)}
 
 
 class Component:
@@ -274,24 +307,44 @@ def continued(job, run, **statuses):
 
 
 def test_only_a_task_run_with_every_approval_decided_and_nothing_else_to_answer_is_continued():
-    approval_tool = waits_on(approval_id="a")
-    assert continued(task_ticket(), paused_run(approval_tool), a="approved") == (True, "queued")
-    assert continued(task_ticket(), paused_run(approval_tool), a="rejected") == (True, "queued")
+    assert continued(task_ticket(), paused_run(waits_on()), a="approved") == (True, "queued")
+    assert continued(task_ticket(), paused_run(waits_on()), a="rejected") == (True, "queued")
     # A run a person started in a chat is continued by that chat.
-    assert continued(task_ticket(payload={}), paused_run(approval_tool), a="approved") == (False, "paused")
+    assert continued(task_ticket(payload={}), paused_run(waits_on()), a="approved") == (False, "paused")
     # An approval of the run is still open, or has no record.
-    other = waits_on(tool_name="delete_release", approval_id="b")
-    assert continued(task_ticket(), paused_run(approval_tool, other), a="approved", b="pending") == (False, "paused")
-    assert continued(task_ticket(), paused_run(approval_tool, other), a="approved") == (False, "paused")
+    other = {"tool_name": "delete_release", "approval_id": "b"}
+    both = [(task_ticket(), paused_run(waits_on(), waits_on(**other))) for _ in range(2)]
+    assert continued(*both[0], a="approved", b="pending") == (False, "paused")
+    assert continued(*both[1], a="approved") == (False, "paused")
     # A tool that paused beside the approved one waits on a person's own answer.
-    audit = waits_on(tool_name="notify_customers", approval_type="audit", approval_id=None)
-    plain = waits_on(tool_name="confirm", approval_type=None, approval_id=None)
-    for beside in (audit, plain):
-        assert continued(task_ticket(), paused_run(approval_tool, beside), a="approved") == (False, "paused")
+    for kind in ("audit", None):
+        beside = waits_on(tool_name="notify_customers", approval_type=kind, approval_id=None)
+        assert continued(task_ticket(), paused_run(waits_on(), beside), a="approved") == (False, "paused")
     # A run that paused for another reason has no decision to act on.
     assert continued(task_ticket(), paused_run()) == (False, "paused")
     # The leg that paused still holds its ticket, or has not saved the pause: parking the ticket asks again.
-    assert continued(task_ticket(status="running"), paused_run(approval_tool), a="approved") == (False, "running")
-    running = paused_run(approval_tool, status=RunStatus.running)
+    assert continued(task_ticket(status="running"), paused_run(waits_on()), a="approved") == (False, "running")
+    running = paused_run(waits_on(), status=RunStatus.running)
     assert continued(task_ticket(), running, a="approved") == (False, "paused")
     assert asyncio.run(continue_decided_task_run(None, "run")) is False
+
+
+def test_an_approval_that_leaves_its_tool_unanswered_keeps_the_run_paused():
+    def asks():
+        address = UserInputField(name="address", field_type=str)
+        fields = {"requires_confirmation": False, "requires_user_input": True, "user_input_schema": [address]}
+        return paused_run(waits_on(tool_name="ship_release", **fields))
+
+    def runs_elsewhere():
+        fields = {"requires_confirmation": False, "external_execution_required": True}
+        return paused_run(waits_on(tool_name="deploy_release", **fields))
+
+    address = {"status": "approved", "resolution_data": {"values": {"address": "1 Main St"}}}
+    assert continued(task_ticket(), asks(), a="approved") == (False, "paused")
+    assert continued(task_ticket(), asks(), a=address) == (True, "queued")
+    result = {"status": "approved", "resolution_data": {"result": "deployed"}}
+    assert continued(task_ticket(), runs_elsewhere(), a="approved") == (False, "paused")
+    assert continued(task_ticket(), runs_elsewhere(), a=result) == (True, "queued")
+    # A rejection leaves nothing to answer.
+    for build in (asks, runs_elsewhere):
+        assert continued(task_ticket(), build(), a="rejected") == (True, "queued")

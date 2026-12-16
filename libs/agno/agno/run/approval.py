@@ -807,6 +807,13 @@ def _attach_resolved_approval(run_response: Any, approval: Dict[str, Any]) -> No
     run_response.metadata["approval"] = approval
 
 
+def apply_approval_record(run_response: Any, tool: Any, record: Dict[str, Any]) -> None:
+    """Apply one approval record's decision to its tool and to the requirement that holds it."""
+    status = record.get("status", "pending")
+    _apply_approval_to_tools([tool], status, record.get("resolution_data"))
+    _sync_requirements_after_approval(run_response, status, only_tool=tool)
+
+
 def check_and_apply_approval_resolution(db: Any, run_id: str, run_response: Any) -> None:
     """Gate: if any tool has approval_type='required', verify the approval is resolved before continuing.
 
@@ -833,8 +840,7 @@ def check_and_apply_approval_resolution(db: Any, run_id: str, run_response: Any)
 
     for tool, record in pairs:
         assert record is not None
-        _apply_approval_to_tools([tool], record.get("status", "pending"), record.get("resolution_data"))
-        _sync_requirements_after_approval(run_response, record.get("status", "pending"), only_tool=tool)
+        apply_approval_record(run_response, tool, record)
 
     # pairs holds only calls this continue runs, so pairs[0] is the current call's record.
     _attach_resolved_approval(run_response, pairs[0][1])
@@ -859,8 +865,7 @@ async def acheck_and_apply_approval_resolution(db: Any, run_id: str, run_respons
 
     for tool, record in pairs:
         assert record is not None
-        _apply_approval_to_tools([tool], record.get("status", "pending"), record.get("resolution_data"))
-        _sync_requirements_after_approval(run_response, record.get("status", "pending"), only_tool=tool)
+        apply_approval_record(run_response, tool, record)
 
     # pairs holds only calls this continue runs, so pairs[0] is the current call's record.
     _attach_resolved_approval(run_response, pairs[0][1])

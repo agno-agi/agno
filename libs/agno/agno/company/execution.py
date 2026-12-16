@@ -564,6 +564,7 @@ async def continue_decided_task_run(worker: Any, run_id: Optional[str]) -> bool:
     if worker is None or not run_id:
         return False
     from agno.os.job_queue import acontinue_via_queue
+    from agno.run.approval import apply_approval_record
     from agno.run.base import RunStatus
     from agno.utils.log import log_warning
 
@@ -586,6 +587,10 @@ async def continue_decided_task_run(worker: Any, run_id: Optional[str]) -> bool:
                 return False
             record = await _call(component.db, "get_approval", approval_id)
             if record is None or record.get("status") == "pending":
+                return False
+            # An approval can be given without the input or the result its tool waits on.
+            apply_approval_record(run, tool, record)
+            if not requirement.is_resolved():
                 return False
             decided = True
         if not decided:
