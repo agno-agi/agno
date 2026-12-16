@@ -3309,9 +3309,14 @@ async def acontinue_via_queue(
     component_type: Optional[str] = None,
     component_id: Optional[str] = None,
     after_failure: bool = False,
+    as_submitted: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """Durable path for a continue of a PAUSED run: CAS the existing ticket
     paused -> queued (never a new row - id == run_id is load-bearing).
+
+    With as_submitted the leg runs with the authority and schedule the run was
+    submitted with, not this caller's: for a continue nobody asked for by name,
+    such as one that follows a resolved approval.
 
     With after_failure the run is not paused: it stopped mid-flight and its
     ticket is failed. That ticket is flipped failed -> queued instead, and
@@ -3421,6 +3426,16 @@ async def acontinue_via_queue(
     from agno.run.authorization import _confirmation
 
     continue_payload = _stamp_job_context(continue_payload)
+    if as_submitted:
+        from agno.run.authorization import AUTHORIZATION_KEY
+        from agno.run.schedule import SCHEDULE_ID_KEY
+
+        submitted = job.get("payload") or {}
+        for key in (AUTHORIZATION_KEY, SCHEDULE_ID_KEY):
+            # An absent key stays absent: the worker reads its own default for it.
+            continue_payload.pop(key, None)
+            if key in submitted:
+                continue_payload[key] = submitted[key]
     # Only the transport can supply a verified decision. Never take it from the request.
     continue_payload.pop("_agno_confirmation", None)
     decision = _confirmation.get()

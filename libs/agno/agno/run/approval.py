@@ -187,6 +187,11 @@ def _build_approval_dict(
         context["tool_names"] = tool_names
     if source_name:
         context["source_name"] = source_name
+    from agno.db.schemas.scheduler import COMPANY_TASK_METADATA_KEY
+
+    task_id = (getattr(run_response, "metadata", None) or {}).get(COMPANY_TASK_METADATA_KEY)
+    if task_id:
+        context["company_task_id"] = task_id
 
     return {
         "id": str(uuid4()),

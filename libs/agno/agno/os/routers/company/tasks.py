@@ -138,6 +138,29 @@ def get_tasks_router(
             "error": result.get("content") if status != "COMPLETED" else None,
         }
 
+    async def _pending_approvals(run_id: str) -> List[Dict[str, Any]]:
+        """The approvals a paused run waits on. Empty where the database keeps no approvals."""
+        read = getattr(db, "get_approvals", None)
+        if read is None:
+            return []
+        filters = {"status": "pending", "approval_type": "required", "run_id": run_id}
+        try:
+            if isinstance(db, AsyncBaseDb):
+                approvals, _ = await read(**filters)
+            else:
+                approvals, _ = await asyncio.to_thread(read, **filters)
+        except NotImplementedError:
+            return []
+        return [
+            {
+                "id": approval["id"],
+                "tool_names": (approval.get("context") or {}).get("tool_names") or [],
+                "pause_type": approval.get("pause_type"),
+                "created_at": approval.get("created_at"),
+            }
+            for approval in approvals
+        ]
+
     async def task_responses(request: Request, tasks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         from agno.company.execution import _pending_task_attempt
         from agno.db.schemas.tasks import TASK_TRANSITIONS, task_transition_blocker
@@ -222,10 +245,13 @@ def get_tasks_router(
                         "starts_run": target == "in_progress",
                     }
                 )
+            last_run = _last_run(task, previous_ticket if previous_holding else ticket)
+            paused = last_run["run_id"] if last_run is not None and last_run["status"] == "PAUSED" else None
             rows.append(
                 {
                     **task,
-                    "last_run": _last_run(task, previous_ticket if previous_holding else ticket),
+                    "last_run": last_run,
+                    "pending_approvals": await _pending_approvals(paused) if paused else [],
                     "allowed_transitions": options,
                 }
             )
