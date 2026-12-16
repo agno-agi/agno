@@ -268,7 +268,8 @@ def _routine_result(output, *, child_run=False):
             if error != report["content"]:
                 report["content"] = error + "\n\n" + report["content"]
         if report["outcome"] == "failed":
-            error = report["content"]
+            # Why it failed, in one paragraph; the report with the whole picture stays the run's output.
+            error = error or report["content"].split("\n\n", 1)[0]
         elif metadata.get("template") != "intake":
             # Only the Intake template replaces the executor's answer with its formatted report.
             del report["content"]
@@ -291,11 +292,14 @@ class _RoutineResultGuardrail(BaseGuardrail):
                 run_output,
                 child_run=bool(getattr(run_context, "workflow_id", None) or getattr(run_output, "parent_run_id", None)),
             )
-            if error:
-                run_output.content = error
-                raise OutputCheckError(error)
-            if report and "content" in report:
+            # The run keeps the whole report as its answer; the schedule run's error is the one-line why.
+            has_report = bool(report) and "content" in report
+            if has_report:
                 run_output.content = report["content"]
+            if error:
+                if not has_report:
+                    run_output.content = error
+                raise OutputCheckError(error)
 
     async def async_check(self, run_input: Any = None, run_output: Any = None, run_context: Any = None) -> None:
         self.check(run_input, run_output, run_context)

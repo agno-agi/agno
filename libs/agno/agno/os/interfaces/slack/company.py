@@ -9,7 +9,13 @@ from agno.os.interfaces.slack.context import SlackContext
 from agno.os.interfaces.slack.delivery import Key, ThreadDelivery, _marked_message
 from agno.os.interfaces.slack.helpers import is_slack_session, thread_of_session
 from agno.os.interfaces.slack.results import result_body, result_text
-from agno.os.interfaces.slack.security import resolve_principal_authorization, sender_roles
+from agno.os.interfaces.slack.security import (
+    UserDirectoryUnavailableError,
+    arecord_task_read,
+    resolve_principal_authorization,
+    sender_roles,
+)
+from agno.os.interfaces.slack.views import choice_owner
 from agno.utils.log import log_debug
 
 # Slack message metadata event type that marks a Task attempt's result as posted
@@ -106,6 +112,17 @@ class _WorkDelivery(ThreadDelivery):
             roles = await sender_roles(app, self.ctx.default_role, user_id)
         return await self.company.authorize(app, user_id, self.ctx.entity_id, roles)
 
+    async def _bot_user_id(self) -> str:
+        """This bot's Slack user id, read from Slack when no inbound request has set it yet."""
+        # Backfill can precede the first inbound request that normally populates both bot IDs.
+        if not self.ctx.bot_user_id:
+            auth = await self.ctx.web().auth_test()
+            if not auth.get("user_id"):
+                raise RuntimeError("Slack did not return the bot user ID")
+            self.ctx.bot_id = auth.get("bot_id")
+            self.ctx.bot_user_id = auth["user_id"]
+        return self.ctx.bot_user_id
+
     async def _message_author(self, client: Any, channel: str, thread_ts: str, message_ts: str) -> Optional[str]:
         """The agno user id of the message's author, derived as for the event context; None outside the thread."""
         key = f"message_author:{channel}:{message_ts}"
@@ -118,6 +135,10 @@ class _WorkDelivery(ThreadDelivery):
             if message is None:
                 return None
             sender = (message.get("user") or "", message.get("bot_id") or "")
+            owner = choice_owner(message)
+            if owner and sender[0] and sender[0] == await self._bot_user_id():
+                # A choice on this bot's generated view is a turn of the person the view was offered to
+                sender = (owner, "")
             self.ctx.lookup_cache.set(key, sender)
         user, bot_id = sender
         # A member users= leaves out is derived as without users= when a default role is set, or when
@@ -201,7 +222,11 @@ class TaskDelivery(_WorkDelivery):
             authority = await self._authority(app, user_id)
             if authority is not None:
                 await authority.arequire("tasks", "read")
-        except PermissionError as exc:
+        except Exception as exc:
+            await arecord_task_read(app, user_id, key[0], exc)
+            # A check that could not be made is retried with backoff, as a failed read is; a refusal is final
+            if not isinstance(exc, PermissionError) or isinstance(exc, UserDirectoryUnavailableError):
+                raise
             log_debug(f"Task {key[0]} result not posted to Slack: {exc}")
             return True
         await client.chat_postMessage(
@@ -210,6 +235,8 @@ class TaskDelivery(_WorkDelivery):
             metadata={"event_type": _RESULT_EVENT, "event_payload": mark},
             **result_body(self.ctx, await self._message(row, channel)),
         )
+        # Recorded once posted, so a failed post that is retried is not recorded twice
+        await arecord_task_read(app, user_id, key[0])
         return True
 
     async def _post_under_proposal(self, row: Dict[str, Any], key: Key, attempt: Dict[str, Any]) -> bool:
@@ -299,16 +326,9 @@ class TaskDelivery(_WorkDelivery):
         if result and (await _TaskStarter(self.company.agent_os).run_evidence(row)).get("evidence") == []:
             parts.append("The run recorded no commands, tool calls or files.")
         if reply is not None:
-            # Backfill can precede the first inbound request that normally populates both bot IDs.
             mention = None
             if not channel.startswith("D"):
-                if not self.ctx.bot_user_id:
-                    auth = await self.ctx.web().auth_test()
-                    if not auth.get("user_id"):
-                        raise RuntimeError("Slack did not return the bot user ID")
-                    self.ctx.bot_id = auth.get("bot_id")
-                    self.ctx.bot_user_id = auth["user_id"]
-                mention = self.ctx.bot_user_id
+                mention = await self._bot_user_id()
             parts.append(f"Reply in this thread{f' with <@{mention}>' if mention else ''} to {reply}.")
         return "\n\n".join(parts)
 

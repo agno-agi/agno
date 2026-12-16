@@ -374,7 +374,8 @@ LEARNINGS_TABLE_SCHEMA = {
 
 FINDINGS_TABLE_SCHEMA = {
     "id": {"type": String, "primary_key": True},
-    "goal_id": {"type": String, "nullable": True},
+    # Goal cards count unacknowledged Findings, including those already delivered to Slack.
+    "goal_id": {"type": String, "nullable": True, "index": True, "index_where": "acknowledged_at IS NULL"},
     "routine_id": {"type": String, "nullable": True},
     "schedule_run_id": {"type": String, "nullable": True, "index": True},
     "agent_id": {"type": String, "nullable": True},

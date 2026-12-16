@@ -978,6 +978,26 @@ def test_explicit_field_still_overrides_generation_config():
     assert config.top_k == 5
 
 
+def test_gemini_api_error_message_skips_an_aiohttp_text_method():
+    """The async client's error carries an aiohttp response, whose ``text`` is a coroutine method."""
+
+    class Response:
+        async def text(self):
+            return "unused"
+
+    error = RuntimeError("503 UNAVAILABLE. The model is overloaded.")
+    error.response = Response()  # type: ignore[attr-defined]
+
+    assert Gemini._format_api_error(error) == "503 UNAVAILABLE. The model is overloaded."
+
+
+def test_gemini_api_error_message_uses_a_response_body():
+    error = RuntimeError("400 INVALID_ARGUMENT")
+    error.response = MagicMock(text='{"error": {"message": "Unknown field"}}')  # type: ignore[attr-defined]
+
+    assert Gemini._format_api_error(error) == '{"error": {"message": "Unknown field"}}'
+
+
 def _client_recording_requests():
     from unittest.mock import AsyncMock
 

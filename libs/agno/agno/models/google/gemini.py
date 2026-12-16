@@ -266,6 +266,14 @@ class Gemini(Model):
         return cleaned_dict
 
     @staticmethod
+    def _format_api_error(e: Exception) -> str:
+        """The provider's message. The async client answers with aiohttp, whose ``text`` is a method, not the body."""
+        text = getattr(getattr(e, "response", None), "text", None)
+        if isinstance(text, str) and text.strip():
+            return text
+        return str(e)
+
+    @staticmethod
     def _format_unexpected_error_message(error: Exception) -> str:
         """Return a loggable message for a generic provider exception.
 
@@ -598,13 +606,8 @@ class Gemini(Model):
             return model_response
 
         except (ClientError, ServerError) as e:
-            log_error(f"Error from Gemini API: {str(e)}")
-            error_message = str(e)
-            if hasattr(e, "response"):
-                if hasattr(e.response, "text"):
-                    error_message = e.response.text
-                else:
-                    error_message = str(e.response)
+            error_message = self._format_api_error(e)
+            log_error(f"Error from Gemini API: {error_message}")
             raise ModelProviderError(
                 message=error_message,
                 status_code=e.code if hasattr(e, "code") and e.code is not None else 502,
@@ -653,13 +656,8 @@ class Gemini(Model):
             assistant_message.metrics.stop_timer()
 
         except (ClientError, ServerError) as e:
-            log_error(f"Error from Gemini API: {str(e)}")
-            error_message = str(e)
-            if hasattr(e, "response"):
-                if hasattr(e.response, "text"):
-                    error_message = e.response.text
-                else:
-                    error_message = str(e.response)
+            error_message = self._format_api_error(e)
+            log_error(f"Error from Gemini API: {error_message}")
             raise ModelProviderError(
                 message=error_message,
                 status_code=e.code if hasattr(e, "code") and e.code is not None else 502,
@@ -713,13 +711,8 @@ class Gemini(Model):
             return model_response
 
         except (ClientError, ServerError) as e:
-            log_error(f"Error from Gemini API: {str(e)}")
-            error_message = str(e)
-            if hasattr(e, "response"):
-                if hasattr(e.response, "text"):
-                    error_message = e.response.text
-                else:
-                    error_message = str(e.response)
+            error_message = self._format_api_error(e)
+            log_error(f"Error from Gemini API: {error_message}")
             raise ModelProviderError(
                 message=error_message,
                 status_code=e.code if hasattr(e, "code") and e.code is not None else 502,
@@ -771,13 +764,8 @@ class Gemini(Model):
             assistant_message.metrics.stop_timer()
 
         except (ClientError, ServerError) as e:
-            log_error(f"Error from Gemini API: {str(e)}")
-            error_message = str(e)
-            if hasattr(e, "response"):
-                if hasattr(e.response, "text"):
-                    error_message = e.response.text
-                else:
-                    error_message = str(e.response)
+            error_message = self._format_api_error(e)
+            log_error(f"Error from Gemini API: {error_message}")
             raise ModelProviderError(
                 message=error_message,
                 status_code=e.code if hasattr(e, "code") and e.code is not None else 502,

@@ -2030,6 +2030,7 @@ class BaseDb(ABC):
         *,
         goal_id: Optional[str] = None,
         company_only: bool = False,
+        routine_id: Optional[str] = None,
         acknowledged: Optional[bool] = None,
         pending_only: bool = False,
         limit: Optional[int] = 20,
@@ -2076,6 +2077,10 @@ class BaseDb(ABC):
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List Sources and their total, filtering by owner before pagination."""
         raise NotImplementedError("Company sources not supported by the configured database")
+
+    def record_source_read(self, source: Dict[str, Any], read_at: int) -> None:
+        """Optionally record a successful Source read without changing its edit time."""
+        return None
 
     def edit_source(
         self, original: Dict[str, Any], reference: str, config: Optional[Dict[str, Any]], *, binding: bool = False
@@ -2277,6 +2282,7 @@ class BaseDb(ABC):
         sort_order: Optional[str] = None,
         has_goal: Optional[bool] = None,
         needs_input: Optional[bool] = None,
+        routine_id: Optional[str] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List Tasks and their total, filtering by owner before pagination."""
         raise NotImplementedError("Company tasks not supported by the configured database")
@@ -4338,6 +4344,7 @@ class AsyncBaseDb(ABC):
         *,
         goal_id: Optional[str] = None,
         company_only: bool = False,
+        routine_id: Optional[str] = None,
         acknowledged: Optional[bool] = None,
         pending_only: bool = False,
         limit: Optional[int] = 20,
@@ -4384,6 +4391,10 @@ class AsyncBaseDb(ABC):
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List Sources and their total, filtering by owner before pagination."""
         raise NotImplementedError("Company sources not supported by the configured database")
+
+    async def record_source_read(self, source: Dict[str, Any], read_at: int) -> None:
+        """Optionally record a successful Source read without changing its edit time."""
+        return None
 
     async def edit_source(
         self, original: Dict[str, Any], reference: str, config: Optional[Dict[str, Any]], *, binding: bool = False
@@ -4587,6 +4598,7 @@ class AsyncBaseDb(ABC):
         sort_order: Optional[str] = None,
         has_goal: Optional[bool] = None,
         needs_input: Optional[bool] = None,
+        routine_id: Optional[str] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List Tasks and their total, filtering by owner before pagination."""
         raise NotImplementedError("Company tasks not supported by the configured database")

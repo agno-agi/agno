@@ -19,6 +19,9 @@ an Agno agent consumes another MCP server belong in `cookbook/91_tools/mcp`.
 | `toolkit_tools.py` | Serve a whole toolkit, flattened into one MCP tool per method. |
 | `secure_mcp.py` | Mint a PAT, authorize its principal, restrict hosts and tool tags, and return full results. |
 | `stateless.py` | Serve `/mcp` with no session between requests, so any replica can answer any request. |
+| `elicitation.py` + `elicitation_client.py` | Ask the MCP client's user to confirm a tool call or supply input when a run pauses. |
+| `tasks.py` + `tasks_client.py` | Run an agent as an MCP task: get a task id at once, poll it, answer its question, or cancel it. |
+| `tasks_durable.py` + `tasks_client.py` | The same, with tasks on a durable queue (Postgres): any worker claims the run, and it survives a restart. |
 | `oauth_builtin.py` | Run AgentOS's database-backed OAuth authorization server. |
 | `oauth_agno.py` | Run the same server with sign-in on os.agno.com instead of a connect secret. |
 | `oauth_authkit.py` | Use WorkOS AuthKit as an external authorization server. |
@@ -283,6 +286,117 @@ the `authorize` callback sees. This uses a synchronous OS-level `SqliteDb`
 because service accounts live on `AgentOS(db=...)`, not merely on an
 agent-attached database. See `../07_security/service_accounts.py` for mint,
 scope, and revocation details.
+
+## Paused runs and elicitation
+
+When an agent run pauses for a tool confirmation or user input, and the MCP client
+supports elicitation, AgentOS asks the client's user and continues the run in the same
+tool call. Clients without elicitation still get the PAUSED result and `continue_run`.
+
+| Paused on | Asked as | Answer |
+|---|---|---|
+| A tool that needs confirmation | A yes or no (`confirm`) and an optional `note` | Yes runs the tool. No or decline rejects it. Cancel leaves the run paused. |
+| A tool that needs user input | A form with one field per input (text, number, yes/no) | Accept fills the fields. Decline or cancel leaves the run paused. |
+| External execution, user feedback, an admin approval | Not asked | The PAUSED result, as before |
+
+Both protocols work. On `2025-11-25` and earlier AgentOS asks over the open call. On
+`2026-07-28` it returns `InputRequiredResult`, and the client's retry continues the run.
+
+- Agents only for now; teams and workflows return the PAUSED result.
+- `MCPConfig(elicit_on_pause=False)` always returns the PAUSED result.
+- Legacy clients need the server-to-client channel, so `stateless=True` turns asking off
+  for them; modern clients still get asked.
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/elicitation.py
+.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/elicitation_client.py          # legacy
+.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/elicitation_client.py auto     # 2026-07-28
+```
+
+### Single worker
+
+Nothing to set: asking is on by default. With `MCPConfig`, the default tools are opt-in,
+so publish them alongside it:
+
+```python
+agent_os = AgentOS(agents=[agent], mcp=MCPConfig(default_tools=True, elicit_on_pause=True))
+```
+
+### Multi-worker deployment
+
+Nothing to configure. On `2026-07-28` each question's key names the paused run, and the
+client sends the keys back with its answers, so any worker that shares the database can
+take the answer. The keys come from the client, so they are not trusted: an answer is
+checked as `continue_run` checks a call, against the caller's scopes and session ownership
+and the approval gate, and an answer naming someone else's run is refused.
+
+- An answer is checked against the run as stored: it continues the run only while the run
+  still waits on the requirements it answers, so a late or replayed answer to a pause the
+  run has left is not applied. A legacy answer reads the run again after the user answers.
+- Within one worker, a second answer or `continue_run` for a run already being continued
+  waits for the first and returns the stored run. Two workers answering the same run at the
+  same moment can both continue it, as with the REST `/continue` route.
+- Legacy clients (`2025-11-25` and earlier) answer over the open call on the worker that
+  asked.
+
+## Agents as MCP tasks
+
+With `MCPConfig(enable_tasks=True)`, a `2026-07-28` client that asks for a task gets a
+task id from `run_agent` (or an agent's own tool) at once, while the agent works:
+
+| Client sends | AgentOS |
+|---|---|
+| `tools/call` asking for a task | Checks the caller, starts a background run, returns its task id |
+| `tasks/get` | Reports the stored run: `working`, `completed` with the result, `failed`, `cancelled`, or `input_required` with its questions |
+| `tasks/update` | Applies the answers and continues the run |
+| `tasks/cancel` | Cancels the run; a finished task keeps its final status |
+
+```python
+agent_os = AgentOS(agents=[agent], db=db, mcp=MCPConfig(default_tools=True, enable_tasks=True))
+```
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/tasks.py
+.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/tasks_client.py          # answer and print the result
+.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/tasks_client.py cancel   # cancel instead
+```
+
+On a durable queue (`tasks_durable.py`, Postgres from `./cookbook/scripts/run_pgvector.sh`), start two workers and point the client at either:
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/tasks_durable.py
+.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/tasks_durable.py --port 7778
+AGENTOS_MCP_URL=http://localhost:7778/mcp .venvs/demo/bin/python cookbook/05_agent_os/14_mcp/tasks_client.py
+```
+
+- The task is the run: there is no separate task store. Every tasks method checks the
+  caller's scopes and that they own the run, as `cancel_run` does, and an id they cannot
+  reach reads as not found. `tasks/get` needs `agents:read`, as reading a run over REST does,
+  so a caller with only `agents:run` gets the ordinary blocking call instead of a task.
+- `tasks/update` applies the same approval gate as `continue_run`: a run still awaiting an
+  admin's approval refuses the answer.
+- The run is a background run, as REST `background=True` runs are. With a durable queue
+  (`QueueConfig(durable=True)`) it is a ticket any worker can claim, carrying the caller's
+  authorization, and it survives a restart. Without one it runs on the worker that accepted
+  it, and a restart of that worker loses it: its task keeps reporting `working`. AgentOS logs
+  a warning at startup when tasks are on without a durable queue. MCP tasks add no
+  requirement beyond the AgentOS queue configuration you already have.
+- Any worker that shares the database answers `tasks/get`, `tasks/update` and `tasks/cancel`.
+  Cancelling a run on another worker without a durable queue needs `QueueConfig(redis=...)`,
+  as REST cancels do.
+- A paused run asks through the task when it can be asked (see Paused runs and elicitation):
+  answer every question in one `tasks/update`. On a durable queue the answer moves the run's
+  ticket, so a repeated or concurrent answer continues the run once on any worker. Without
+  one, a worker continues the run once: a repeated answer waits for the first, and the task
+  reports `working` meanwhile; answers on two workers at the same moment can both continue
+  it. A declined or dismissed question is declined, not asked again. A pause the task cannot
+  ask about (an admin approval, an external tool result) keeps the task `working`, naming
+  the run for `continue_run`; once the run is continued, the task completes with its result.
+- A cancel is cooperative: the run stops at its next checkpoint, such as the end of the
+  current model call, and `tasks/get` says `working` until it has.
+- Agents only, and only those with a database. A client that does not ask for a task, or an
+  agent without a database, gets the ordinary blocking call. The client side needs
+  `pip install 'agno[mcp-tasks]'`; the server needs nothing extra.
 
 ## Stateless transport
 

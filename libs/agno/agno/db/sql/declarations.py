@@ -6,6 +6,7 @@ from typing import Any, Dict, Optional
 from sqlalchemy import func, select
 
 from agno.db.schemas.goals import declaration_value, goal_metadata, validate_goal_fields
+from agno.db.schemas.sources import source_record
 
 
 def _same_channel(peer, reference, team_id):
@@ -59,7 +60,7 @@ def _sync_source(sess, table, goal, key, declaration, previous, moves, reserved)
     entry = {"id": row["id"], "fields": declared}
     if row["deleted_at"] is not None:
         return {"id": row["id"], "fields": previous.get("fields", {})}, []
-    config = dict(row["config"] or {})
+    config = dict(source_record(row)["config"] or {})
     metadata = config.pop("metadata", {})
     bindings = {}
     if row["type"] == "slack":
@@ -175,7 +176,7 @@ def _apply_slack_moves(sess, table, goal_id, moves):
         for key in blocked:
             changes = pending.pop(key)
             if rows[key]["type"] == "slack":
-                current = rows[key]["config"] or {}
+                current = source_record(rows[key])["config"] or {}
                 config = _with_slack_reader_options(current, changes["config"])
                 if config != current:
                     config["metadata"] = {
