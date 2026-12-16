@@ -140,3 +140,11 @@ def test_invalid_api_key_is_an_authentication_error():
 def test_model_falls_back_to_the_requested_id():
     model, _ = make_model(httpx.Response(200, json=RESPONSE))
     assert model.decide("x", QUESTIONS).model == "gemini-decision-1"
+
+
+def test_chat_model_is_still_importable_from_the_package():
+    pytest.importorskip("google.genai")
+    from agno.models.google import Gemini
+    from agno.models.google.gemini import Gemini as Direct
+
+    assert Gemini is Direct

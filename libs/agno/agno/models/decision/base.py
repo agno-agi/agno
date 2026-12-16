@@ -1,4 +1,5 @@
 import asyncio
+import json
 from copy import deepcopy
 from dataclasses import dataclass, fields
 from os import getenv
@@ -103,8 +104,8 @@ class DecisionModel:
         body = {**(self.request_params or {}), **self._build_request(state, validated)}
         log_debug(f"{self.get_provider()} deciding {len(validated)} question(s)")
         start = perf_counter()
-        raw = self._with_retry(lambda: self._request(body))
-        return self._finish(raw, validated, start)
+        # Parsed inside the retried call, so a response that does not parse is retried like any other 502
+        return self._with_retry(lambda: self._finish(self._request(body), validated, start))
 
     async def adecide(self, state: State, questions: Mapping[str, Any]) -> DecisionResult:
         """Answer every question about `state` in one request."""
@@ -112,8 +113,11 @@ class DecisionModel:
         body = {**(self.request_params or {}), **self._build_request(state, validated)}
         log_debug(f"{self.get_provider()} deciding {len(validated)} question(s)")
         start = perf_counter()
-        raw = await self._awith_retry(lambda: self._arequest(body))
-        return self._finish(raw, validated, start)
+
+        async def attempt() -> DecisionResult:
+            return self._finish(await self._arequest(body), validated, start)
+
+        return await self._awith_retry(attempt)
 
     # ------------------------------------------------------------------
     # Wire format hooks
@@ -124,7 +128,7 @@ class DecisionModel:
     ) -> Dict[str, Any]:
         return {
             "model": self.id,
-            "state": state,
+            "state": json_safe(state),
             "questions": {name: self._question_to_wire(q) for name, q in questions.items()},
         }
 
@@ -337,6 +341,13 @@ def _error_message(response: httpx.Response) -> str:
     if isinstance(error, dict):
         return str(error.get("message") or error)
     return str(error)
+
+
+def json_safe(state: State) -> State:
+    """The state with values JSON cannot encode, such as datetimes, turned into strings."""
+    if isinstance(state, str):
+        return state
+    return json.loads(json.dumps(state, default=str))
 
 
 def token_count(value: Any) -> int:
