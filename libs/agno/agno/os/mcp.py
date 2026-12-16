@@ -1443,14 +1443,19 @@ async def _continue_once(
     session_id: Optional[str],
     user_id: Optional[str],
     requirements: Optional[List[Dict[str, Any]]],
+    on_accepted: Optional[Callable[[], None]] = None,
 ) -> Tuple[Any, bool]:
     """Continue a paused run, once on this worker. Returns the run and whether this call continued it.
 
     A second continue of a run this worker is already continuing waits for the first, then returns the
     stored run. Run it inside the detached continuation, so the continue goes on if the call ends early.
+    ``on_accepted`` is called once the answer is taken: when the continuation starts, or at once for a
+    second continue, which the first one already handles.
     """
     running = _continuing.get(run_id)
     if running is not None:
+        if on_accepted is not None:
+            on_accepted()
         await asyncio.shield(running)
         return await component.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id), False
     done: "asyncio.Future[None]" = asyncio.get_running_loop().create_future()
@@ -1458,7 +1463,12 @@ async def _continue_once(
     try:
         with _detached_trace_context():
             continued = await run_service.continue_paused_run(
-                component, run_id=run_id, session_id=session_id, user_id=user_id, requirements=requirements
+                component,
+                run_id=run_id,
+                session_id=session_id,
+                user_id=user_id,
+                requirements=requirements,
+                on_accepted=on_accepted,
             )
         return continued, True
     finally:

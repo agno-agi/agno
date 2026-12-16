@@ -557,6 +557,7 @@ def make_task_methods(
             if await _continue_through_queue(os, component, handle, asked):
                 return UpdateTaskResult()
             # Once per worker: a repeated answer waits for the first continuation and changes nothing
+            accepted = asyncio.Event()
             continuation = asyncio.ensure_future(
                 deps.continue_once(
                     component,
@@ -564,12 +565,27 @@ def make_task_methods(
                     handle.session_id,
                     getattr(run, "user_id", None),
                     mcp_elicitation.answered_requirements(asked),
+                    on_accepted=accepted.set,
                 )
             )
         # The run goes on after this reply, and tasks/get reports it, whatever happens to this call
         deps.keep_until_done(continuation)
-        # Reply once the continuation is under way on this worker, so the next tasks/get reports it working
-        await asyncio.sleep(0)
+        # Reply once the answer is taken, so a failure before that point is reported instead of acknowledged
+        taken = asyncio.ensure_future(accepted.wait())
+        try:
+            await asyncio.wait({continuation, taken}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            taken.cancel()
+        if not accepted.is_set() and continuation.done() and continuation.exception() is not None:
+            error = continuation.exception()
+            # An answer to a pause the run has left changes nothing, as a repeated answer does
+            if isinstance(error, run_service.RunAlreadyContinued):
+                return UpdateTaskResult()
+            from mcp.shared.exceptions import MCPError
+            from mcp_types import INTERNAL_ERROR
+
+            logger.warning("Could not continue run %s: %s", handle.run_id, error)
+            raise MCPError(code=INTERNAL_ERROR, message=f"Run {handle.run_id} could not take this answer; retry it.")
         return UpdateTaskResult()
 
     async def cancel(ctx: Any, params: GetTaskParams) -> CancelTaskResult:

@@ -503,6 +503,37 @@ async def test_an_answered_task_reports_working_while_this_worker_continues_it(d
     assert DELETED == ["a.txt"]
 
 
+async def test_an_answer_whose_continuation_fails_before_taking_it_is_reported(db, monkeypatch):
+    from fastmcp_tasks.client import _send_update
+    from mcp.shared.exceptions import MCPError
+
+    from agno.os.services import runs as run_service
+
+    worker = _hitl_worker(db)
+    async with Client(build_mcp_server(worker), mode="auto") as client:
+        started = await call_tool_task(client, "run_agent", {"agent_id": "writer", "message": "clean up"})
+        asking = await _wait_for(started, "input_required")
+        [key] = asking.input_requests
+        answer = {key: {"action": "accept", "content": {"confirm": True}}}
+
+        # The continuation's read of the stored pause fails, as a database error would
+        async def database_down(*args: Any, **kwargs: Any) -> None:
+            raise ConnectionError("database is down")
+
+        monkeypatch.setattr(run_service, "_refuse_a_replayed_answer", database_down)
+        with pytest.raises(MCPError, match="could not take this answer; retry it"):
+            await _send_update(client.session, started.task_id, answer)
+        # Not acknowledged, and not applied: the task still asks
+        assert (await started.status()).status == "input_required"
+        assert DELETED == []
+
+        # Once the database is back, the same answer is taken
+        monkeypatch.undo()
+        await _send_update(client.session, started.task_id, answer)
+        await _wait_for(started, "completed")
+    assert DELETED == ["a.txt"]
+
+
 async def _answer_twice(client: Client, task_id: str, key: str) -> None:
     from fastmcp_tasks.client import _send_update
 
