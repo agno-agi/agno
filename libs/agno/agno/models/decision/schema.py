@@ -65,6 +65,7 @@ def build_output(schema: Type[BaseModel], answers: Mapping[str, Any]) -> BaseMod
         answer = answers[name]
         key = plan.input_key
         if isinstance(answer, RefusalAnswer):
+            # A default is not used here: `flagged: bool = False` would turn a refusal into a pass
             if not plan.optional:
                 raise DecisionRefusedError([name], required=True)
             values[key] = None

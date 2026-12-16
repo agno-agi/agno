@@ -52,9 +52,10 @@ if __name__ == "__main__":
 
     # --- Refusals ---
     # A question the provider declines raises by default, so a check cannot pass by accident.
-    # With allow_refusals=True an Optional field is filled with None instead.
+    # OpenAI also declines when the input does not contain the answer. With allow_refusals=True
+    # an Optional field is filled with None instead, and a required field still raises.
     try:
-        result = model.decide(ticket, Ticket, allow_refusals=True)
-        print(f"Severity: {result.output.severity}")
+        lenient = model.decide(ticket, Ticket, allow_refusals=True)
+        print(f"Severity: {lenient.output.severity}")
     except DecisionRefusedError as e:
         print(f"Refused: {e.refused}")

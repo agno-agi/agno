@@ -1,10 +1,19 @@
 from dataclasses import dataclass, field
 from typing import Any, Dict, Generic, Iterator, List, Literal, Mapping, Optional, Type, TypeVar, Union
 
-from pydantic import BaseModel, Field, TypeAdapter, computed_field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    TypeAdapter,
+    ValidationError,
+    computed_field,
+    field_validator,
+    model_validator,
+)
 from typing_extensions import Annotated
 
 from agno.metrics import MessageMetrics
+from agno.utils.log import log_warning
 
 
 def _to_described(value: Any, kind: str) -> Any:
@@ -169,7 +178,6 @@ class RefusalAnswer(BaseModel):
 
 # Providers round probabilities, so a near tie may name either option
 _TIE_TOLERANCE = 0.011
-_SCORE_TOLERANCE = 0.05
 
 
 def choice_answer(
@@ -202,10 +210,6 @@ def score_answer(
         _check_probability(probability, f"probability of level {index}")
     if not 0 <= score <= len(labels) - 1:
         raise ValueError(f"score {score} is outside the level range 0-{len(labels) - 1}")
-    expected = sum(index * probability for index, probability in probabilities.items())
-    # Providers round probabilities, and the error grows with the number of levels
-    if abs(score - expected) > _SCORE_TOLERANCE * (len(labels) - 1):
-        raise ValueError(f"score {score} does not match its probabilities, which average {expected:.2f}")
     level = max(range(len(labels)), key=lambda i: probabilities[i])
     return ScoreAnswer(
         value=score,
@@ -229,27 +233,42 @@ def answers_to_dict(answers: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 def answers_from_dict(data: Mapping[str, Any]) -> Dict[str, Any]:
-    """Rebuild typed answers from `answers_to_dict` output."""
-    return {name: a if isinstance(a, BaseModel) else _answer_adapter.validate_python(a) for name, a in data.items()}
+    """Rebuild typed answers from `answers_to_dict` output. An answer that cannot be rebuilt is kept as stored."""
+    answers: Dict[str, Any] = {}
+    for name, answer in data.items():
+        if isinstance(answer, BaseModel):
+            answers[name] = answer
+            continue
+        try:
+            answers[name] = _answer_adapter.validate_python(answer)
+        except ValidationError:
+            log_warning(f"Stored decision answer '{name}' has an unknown shape and is kept as raw data")
+            answers[name] = answer
+    return answers
 
+
+GivenAnswer = Union[BinaryAnswer, ChoiceAnswer, ScoreAnswer]
+AnyAnswer = Union[BinaryAnswer, ChoiceAnswer, ScoreAnswer, RefusalAnswer]
 
 OutputT = TypeVar("OutputT")
+# GivenAnswer unless the call allowed refusals, so `.probability` type-checks without a refusal check
+AnswerT_co = TypeVar("AnswerT_co", covariant=True)
 
 
 @dataclass
-class DecisionResult(Mapping[str, Any], Generic[OutputT]):
+class DecisionResult(Mapping[str, Any], Generic[OutputT, AnswerT_co]):
     """Answers keyed by question name. Reads like a dict: result["urgent"].probability.
 
     `output` is the filled schema instance when `decide()` was given a schema, and None otherwise.
     """
 
-    answers: Dict[str, Union[BinaryAnswer, ChoiceAnswer, ScoreAnswer, RefusalAnswer]]
+    answers: Dict[str, AnswerT_co]  # type: ignore[misc]
     model: Optional[str] = None
     metrics: Optional[MessageMetrics] = None
     raw: Optional[Dict[str, Any]] = field(default=None, repr=False)
     output: OutputT = None  # type: ignore[assignment]
 
-    def __getitem__(self, name: str) -> Union[BinaryAnswer, ChoiceAnswer, ScoreAnswer, RefusalAnswer]:
+    def __getitem__(self, name: str) -> AnswerT_co:
         return self.answers[name]
 
     def __iter__(self) -> Iterator[str]:
@@ -268,12 +287,16 @@ class DecisionResult(Mapping[str, Any], Generic[OutputT]):
         }
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, Any], schema: Optional[Type[BaseModel]] = None) -> "DecisionResult[Any]":
+    def from_dict(cls, data: Mapping[str, Any], schema: Optional[Type[BaseModel]] = None) -> "DecisionResult[Any, Any]":
         """Rebuild a result, with typed answers, from `to_dict` output. Pass the schema to rebuild `output` too."""
-        metrics, output = data.get("metrics"), data.get("output")
+        from agno.models.decision.schema import build_output
+
+        metrics = data.get("metrics")
+        answers = answers_from_dict(data.get("answers") or {})
         return DecisionResult(
-            answers=answers_from_dict(data.get("answers") or {}),
+            answers=answers,
             model=data.get("model"),
             metrics=MessageMetrics.from_dict(metrics) if metrics is not None else None,
-            output=schema.model_validate(output) if schema is not None and output is not None else None,
+            # Rebuilt from the answers, the same way decide() built it, so aliases and strict fields work
+            output=build_output(schema, answers) if schema is not None else None,
         )

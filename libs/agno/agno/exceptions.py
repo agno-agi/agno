@@ -585,6 +585,19 @@ class DecisionRefusedError(AgnoError):
         self.error_id = "decision_refused_error"
 
 
+class DecisionOutputError(AgnoError):
+    """The answers of a decision model do not satisfy the schema they were asked for.
+
+    `result` holds the answers and usage, which were already paid for.
+    """
+
+    def __init__(self, message: str, result: Optional[Any] = None):
+        super().__init__(message, status_code=422)
+        self.result = result
+        self.type = "decision_output_error"
+        self.error_id = "decision_output_error"
+
+
 class RunNotFoundError(RuntimeError):
     """Raised when a run_id cannot be found in the session.
 

@@ -177,6 +177,9 @@ class OpenAIDecisions(DecisionModel):
             raise self._provider_error(_openai_message(e), status_code=e.status_code) from e
         except APIConnectionError as e:
             raise self._provider_error(str(e)) from e
+        except ValueError as e:
+            # The SDK raises a bare JSONDecodeError for a 200 whose body is cut off
+            raise self._provider_error(f"Response is not JSON: {e}") from e
 
     async def _arequest(self, body: Dict[str, Any]) -> Dict[str, Any]:
         try:
@@ -190,6 +193,9 @@ class OpenAIDecisions(DecisionModel):
             raise self._provider_error(_openai_message(e), status_code=e.status_code) from e
         except APIConnectionError as e:
             raise self._provider_error(str(e)) from e
+        except ValueError as e:
+            # The SDK raises a bare JSONDecodeError for a 200 whose body is cut off
+            raise self._provider_error(f"Response is not JSON: {e}") from e
 
     def _to_dict(self, response: Any) -> Dict[str, Any]:
         if not hasattr(response, "model_dump"):
