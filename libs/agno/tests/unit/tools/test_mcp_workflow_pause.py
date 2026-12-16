@@ -379,6 +379,76 @@ async def test_a_team_step_pauses_on_each_question_and_resumes(server_command, t
         await tools.close()
 
 
+class AskAndDelegateModel(ScriptedModel):
+    """Calls plan_trip itself and delegates to its member in one turn, then answers with the results."""
+
+    def __init__(self) -> None:
+        super().__init__([("text", None)])
+
+    def _next(self, messages: Any = None) -> ModelResponse:
+        if any(getattr(m, "role", None) == "tool" for m in messages or []):
+            return super()._next(messages)
+        import json
+
+        response = ModelResponse(role="assistant")
+        calls = [("plan_trip", {"city": "Rome"}), ("delegate_task_to_member", {"member_id": "trip-agent", "task": "go"})]
+        response.tool_calls = [
+            {"id": f"lead-{name}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
+            for name, args in calls
+        ]
+        return response
+
+
+async def test_a_team_step_and_its_member_asking_at_once_keep_the_teams_stored_call(server_command, tmp_path):
+    from agno.run.utils import public_run_payload
+    from agno.team import Team
+
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    lead_tools = MCPTools(command=server_command, pause_on_elicitation=True)
+    member_tools = MCPTools(command=server_command, pause_on_elicitation=True)
+    member = Agent(
+        id="trip-agent", name="Trip agent", model=CallOnceModel("plan_trip", {"city": "Rome"}), tools=[member_tools]
+    )
+    team = Team(id="trip-team", members=[member], model=AskAndDelegateModel(), tools=[lead_tools], telemetry=False)
+    workflow = Workflow(id="trip-flow", name="Trip flow", steps=[Step(name="plan", team=team)], db=db)
+    values = {"city": "Paris", "nights": 2}
+    try:
+        run = await workflow.arun("plan my trip", session_id="s1")
+        asked_together = False
+        asked: List[Tuple[Any, str]] = []
+        for _ in range(6):
+            if run.status != RunStatus.paused:
+                break
+            # The reply is built from what a client sees: the public payload, without resume records
+            public = public_run_payload(run.to_dict())
+            [step_requirement] = [
+                StepRequirement.from_dict(r) for r in public["step_requirements"] if r.get("requires_executor_input")
+                and not StepRequirement.from_dict(r).is_resolved
+            ]
+            questions = [RunRequirement.from_dict(r) for r in step_requirement.executor_requirements or []]
+            open_questions = [q for q in questions if not q.is_resolved()]
+            asked_together = asked_together or {q.member_agent_id for q in open_questions} == {None, "trip-agent"}
+            asked += [(q.member_agent_id, f.name) for q in open_questions for f in q.user_input_schema]
+            for question in open_questions:
+                question.provide_user_input({f.name: values[f.name] for f in question.user_input_schema})
+            step_requirement.executor_requirements = [q.to_dict() for q in questions]
+            run = await workflow.acontinue_run(
+                run_id=run.run_id, session_id="s1", step_requirements=[step_requirement]
+            )
+        run = await workflow.aget_run_output(run.run_id, session_id="s1")
+        assert asked_together
+        # Each call asked each question once: a lost resume record would start the lead's call over
+        assert sorted(asked, key=str) == sorted(
+            [(None, "city"), (None, "nights"), ("trip-agent", "city"), ("trip-agent", "nights")], key=str
+        )
+        assert run.status == RunStatus.completed
+        # Both calls finished with their answers: the lead's own and the member's
+        assert _team_step_results(run).count("trip to Rome from Paris for 2 nights") >= 2
+    finally:
+        await lead_tools.close()
+        await member_tools.close()
+
+
 # ---------------------------------------------------------------------------
 # Answered in code: elicitation_handler and tasks on a workflow step's agent
 # ---------------------------------------------------------------------------

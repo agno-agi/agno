@@ -376,20 +376,14 @@ def _find_paused_executor_run(
     )
 
 
-def _has_mid_call_pause(run_response: Any, requirements: Optional[list] = None) -> bool:
-    """True when an agent's or a team's own call is paused after asking its user mid-call.
-
-    For a team, only requirements for its own tools count: one for a member is routed on by the team.
-    """
+def _has_mid_call_pause(run_response: Any) -> bool:
+    """True when an agent's or a team's own call is paused after asking its user mid-call."""
     from agno.run.agent import RunOutput
     from agno.run.team import TeamRunOutput
 
-    if isinstance(run_response, TeamRunOutput):
-        if not requirements or any(getattr(req, "member_agent_id", None) is not None for req in requirements):
-            return False
-    elif not isinstance(run_response, RunOutput):
-        return False
-    return any(tool.result is None and tool.is_paused and tool.pause_source for tool in run_response.tools or [])
+    return isinstance(run_response, (RunOutput, TeamRunOutput)) and any(
+        tool.result is None and tool.is_paused and tool.pause_source for tool in run_response.tools or []
+    )
 
 
 def _refuse_mid_call_pauses(run_response: Any) -> None:
@@ -415,16 +409,22 @@ def _apply_requirements_to_run_response(run_response: Any, requirements: list) -
     if not requirements:
         return None
 
-    if _has_mid_call_pause(run_response, requirements):
+    # A team's member requirements are routed on by the team; only its own reach its stored tools, and its
+    # open question stays on the run when a reply answers only a member
+    members = [req for req in requirements if getattr(req, "member_agent_id", None) is not None]
+    own = [req for req in requirements if getattr(req, "member_agent_id", None) is None]
+    if _has_mid_call_pause(run_response):
         from agno.agent._run import _apply_requirement_tools
 
         # A call paused mid-call (an MCP tool asking its user) keeps its stored tool and takes only an
         # answer to its current round, as the agent's own continue applies it
-        _apply_requirement_tools(run_response, requirements)
+        _apply_requirement_tools(run_response, own)
+        applied = [req for req in run_response.requirements or [] if all(req is not m for m in members)]
+        run_response.requirements = applied + members
         # The step requirement records the run's own requirements, answered as applied: a client may
         # send only the field values, and its copy would still read as open
         sent = {getattr(req, "id", None) for req in requirements}
-        return [req.to_dict() for req in run_response.requirements or [] if req.id in sent]
+        return [req.to_dict() for req in run_response.requirements if req.id in sent]
 
     run_response.requirements = requirements
     updated_tools = [req.tool_execution for req in requirements if req.tool_execution is not None]
