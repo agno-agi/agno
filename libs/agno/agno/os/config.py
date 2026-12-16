@@ -274,7 +274,6 @@ class MCPConfig(BaseModel):
     # the paused result for continue_run, as before.
     elicit_on_pause: bool = True
 
-
     @model_validator(mode="before")
     @classmethod
     def _map_deprecated_enable_builtin_tools(cls, data: Any) -> Any:

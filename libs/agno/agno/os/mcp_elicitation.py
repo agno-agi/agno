@@ -201,7 +201,9 @@ def read_answers(ctx: Any) -> Optional[Dict[str, Any]]:
     }
 
 
-def input_required_result(asked: List[Tuple[Any, str, Dict[str, Any]]], run_output: Any, agent_id: str, round_number: int) -> Any:
+def input_required_result(
+    asked: List[Tuple[Any, str, Dict[str, Any]]], run_output: Any, agent_id: str, round_number: int
+) -> Any:
     """An InputRequiredResult asking every question at once. It carries no request state: the keys name the run."""
     from mcp_types import ElicitRequest, ElicitRequestFormParams, InputRequiredResult
 

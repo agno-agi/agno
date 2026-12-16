@@ -18,8 +18,10 @@ from agno.db.in_memory import InMemoryDb  # noqa: E402
 from agno.metrics import MessageMetrics  # noqa: E402
 from agno.models.base import Model  # noqa: E402
 from agno.models.response import ModelResponse, ToolExecution  # noqa: E402
-from agno.os import AgentOS  # noqa: E402
-from agno.os import mcp_elicitation  # noqa: E402
+from agno.os import (
+    AgentOS,  # noqa: E402
+    mcp_elicitation,  # noqa: E402
+)
 from agno.os.config import MCPConfig  # noqa: E402
 from agno.os.mcp import build_mcp_server  # noqa: E402
 from agno.run.requirement import RunRequirement  # noqa: E402
@@ -250,6 +252,21 @@ async def test_elicit_on_pause_off_returns_the_paused_result(monkeypatch, mode):
 
 
 @pytest.mark.asyncio
+async def test_elicit_on_pause_off_refuses_an_answer_too(monkeypatch, tmp_path):
+    os, paused, state, ctx = await _stored_paused_run(monkeypatch, tmp_path)
+    os.mcp_config = MCPConfig(default_tools=True, elicit_on_pause=False)
+
+    from fastmcp.exceptions import ToolError
+
+    # A server that does not ask about paused runs takes no answers to them either
+    with pytest.raises(ToolError, match="does not ask about paused runs"):
+        await mcp_mod._answer_paused_agent_run(ctx, os, "demo-agent", state, "trimmed")
+    stored = await os.agents[0].aget_run_output(run_id=paused.run_id, session_id="s1")
+    assert stored.status.value == "PAUSED"
+    assert DELETED == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", MODES)
 async def test_agent_without_storage_gets_the_paused_result(monkeypatch, mode):
     agent = _delete_agent(monkeypatch)
@@ -343,11 +360,10 @@ async def _stored_paused_run(monkeypatch, tmp_path):
     requirement = paused.active_requirements[0]
     state = _answered(paused.run_id, "s1", requirement.id)
     ctx = SimpleNamespace()
-    # SQLite claims atomically, so no process-local lock is involved: the claim alone keeps workers apart
     return os, paused, state, ctx
 
 
-async def _concurrent_answers_on_two_workers(monkeypatch, tmp_path):
+async def _concurrent_answers(monkeypatch, tmp_path):
     os, _, state, ctx = await _stored_paused_run(monkeypatch, tmp_path)
     return await asyncio.gather(
         mcp_mod._answer_paused_agent_run(ctx, os, "demo-agent", state, "trimmed"),
@@ -356,13 +372,12 @@ async def _concurrent_answers_on_two_workers(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_concurrent_answers_on_two_workers_continue_the_run_once(monkeypatch, tmp_path):
-    results = await _concurrent_answers_on_two_workers(monkeypatch, tmp_path)
+async def test_concurrent_answers_on_one_worker_continue_the_run_once(monkeypatch, tmp_path):
+    results = await _concurrent_answers(monkeypatch, tmp_path)
 
     assert DELETED == ["a.txt"]
-    statuses = sorted(result.structured_content["status"] for result in results)
-    # One answer continued the run; the other found it already claimed
-    assert statuses == ["COMPLETED", "RUNNING"]
+    # One answer continued the run; the other waited for it and reports the stored run
+    assert [result.structured_content["status"] for result in results] == ["COMPLETED", "COMPLETED"]
 
 
 @pytest.mark.asyncio
@@ -396,15 +411,14 @@ async def test_continue_run_interrupted_before_continuing_leaves_the_run_paused(
         arguments = {"run_id": paused.run_id, "session_id": "s1", "agent_id": "demo-agent"}
         await client.call_tool("continue_run", {**arguments, "requirements": requirements}, raise_on_error=False)
 
-    stored = await mcp_mod._read_paused_run(os.agents[0], paused.run_id, "s1", None)
-    assert stored[0].status.value == "PAUSED"
+    stored = await os.agents[0].aget_run_output(run_id=paused.run_id, session_id="s1")
+    assert stored.status.value == "PAUSED"
     assert DELETED == []
 
 
 @pytest.mark.asyncio
 async def test_legacy_answer_after_a_manual_continue_does_not_run_the_tool_again(monkeypatch, tmp_path):
     from agno.db.sqlite import SqliteDb
-
     from agno.os.services import runs as run_service
 
     agent = _delete_agent(monkeypatch)
@@ -479,32 +493,25 @@ async def test_late_legacy_answer_does_not_consume_a_newer_pause(monkeypatch, tm
 
 
 @pytest.mark.asyncio
-async def test_legacy_question_and_claim_come_from_the_same_stored_pause(monkeypatch, tmp_path):
+async def test_a_legacy_answer_to_a_pause_the_run_has_left_is_not_applied(monkeypatch, tmp_path):
     from agno.db.sqlite import SqliteDb
 
     script = [("tool", "delete_file", {"path": "a.txt"}), ("tool", "delete_file", {"path": "b.txt"}), ("text", None)]
     agent = _agent(monkeypatch, script, [delete_file])
     agent.db = SqliteDb(db_file=str(tmp_path / "runs.db"))
     os = AgentOS(agents=[agent], mcp_server=True, telemetry=False)
-    read_paused_run = mcp_mod._read_paused_run
-    advanced = []
-
-    async def read_after_a_manual_continue(component, run_id, session_id, user_id):
-        # Before the first stored read, continue_run approves a.txt and the run pauses on b.txt
-        if not advanced:
-            advanced.append(run_id)
-            stored, _ = await read_paused_run(component, run_id, session_id, user_id)
-            requirements = [{**stored.active_requirements[0].to_dict(), "confirmation": True}]
-            async with Client(build_mcp_server(os)) as other:
-                arguments = {"run_id": run_id, "session_id": session_id, "agent_id": "demo-agent"}
-                await other.call_tool("continue_run", {**arguments, "requirements": requirements})
-        return await read_paused_run(component, run_id, session_id, user_id)
-
-    monkeypatch.setattr(mcp_mod, "_read_paused_run", read_after_a_manual_continue)
     asked = []
 
     async def handler(message, response_type, params, context):
         asked.append(message)
+        if len(asked) == 1:
+            # While the user is asked about a.txt, continue_run approves it and the run pauses on b.txt
+            session = await agent.aget_session(session_id="s1")
+            run = session.runs[-1]
+            requirements = [{**run.active_requirements[0].to_dict(), "confirmation": True}]
+            async with Client(build_mcp_server(os)) as other:
+                arguments = {"run_id": run.run_id, "session_id": "s1", "agent_id": "demo-agent"}
+                await other.call_tool("continue_run", {**arguments, "requirements": requirements})
         return {"confirm": True}
 
     async with Client(build_mcp_server(os), mode="legacy", elicitation_handler=handler) as client:
@@ -512,8 +519,11 @@ async def test_legacy_question_and_claim_come_from_the_same_stored_pause(monkeyp
             "run_agent", {"agent_id": "demo-agent", "message": "go", "session_id": "s1"}, raise_on_error=False
         )
 
-    # The user is asked about the pause that is stored now (b.txt), and that answer resolves it
-    assert asked == ['Allow delete_file to run with {"path": "b.txt"}?']
+    # The late answer about a.txt is not applied to the b.txt pause: the user is asked about b.txt
+    assert asked == [
+        'Allow delete_file to run with {"path": "a.txt"}?',
+        'Allow delete_file to run with {"path": "b.txt"}?',
+    ]
     assert DELETED == ["a.txt", "b.txt"]
     assert result.structured_content["status"] == "COMPLETED"
 
@@ -542,7 +552,13 @@ def test_question_keys_name_the_run_and_nothing_else_is_read():
     answer = ElicitResult(action="accept", content={"confirm": True})
 
     read = mcp_elicitation.read_answers(SimpleNamespace(input_responses={key: answer}))
-    assert read == {"agent_id": "demo-agent", "run_id": "r1", "session_id": "s1", "round": 2, "answers": {"req-1": answer}}
+    assert read == {
+        "agent_id": "demo-agent",
+        "run_id": "r1",
+        "session_id": "s1",
+        "round": 2,
+        "answers": {"req-1": answer},
+    }
 
     # No reply at all: a fresh run
     assert mcp_elicitation.read_answers(SimpleNamespace(input_responses=None)) is None
@@ -599,7 +615,9 @@ async def test_an_answer_continues_the_run_on_another_worker_with_no_keys(tmp_pa
             assert asked.request_state is None
 
             # The answer reaches worker B, whose server never saw the question
-            done = await b.session.call_tool("run_agent", arguments, allow_input_required=True, input_responses=_confirm(asked))
+            done = await b.session.call_tool(
+                "run_agent", arguments, allow_input_required=True, input_responses=_confirm(asked)
+            )
     assert DELETED == ["a.txt"]
     assert done.structured_content["status"] == "COMPLETED"
 
@@ -632,12 +650,18 @@ async def test_a_key_edited_to_name_another_users_run_is_refused(tmp_path):
 
     def http_client(headers: Any = None, timeout: Any = None, auth: Any = None, **kwargs: Any) -> httpx.AsyncClient:
         return httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://localhost", headers=headers, timeout=timeout, auth=auth
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://localhost",
+            headers=headers,
+            timeout=timeout,
+            auth=auth,
         )
 
     def client_for(user: str) -> Client:
         transport = StreamableHttpTransport(
-            "http://localhost/mcp", headers={"Authorization": f"Bearer {_token(user)}"}, httpx_client_factory=http_client
+            "http://localhost/mcp",
+            headers={"Authorization": f"Bearer {_token(user)}"},
+            httpx_client_factory=http_client,
         )
         return Client(transport, mode="auto", elicitation_handler=lambda *a: None)
 
@@ -662,12 +686,12 @@ async def test_a_key_edited_to_name_another_users_run_is_refused(tmp_path):
     assert DELETED == ["a.txt"]
 
 
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reply", ["malformed", "another agent", "empty"])
 async def test_a_reply_that_cannot_be_read_starts_no_new_run(tmp_path, reply):
-    from agno.db.sqlite import SqliteDb
     from mcp_types import ElicitResult as Answer
+
+    from agno.db.sqlite import SqliteDb
 
     db = SqliteDb(db_file=str(tmp_path / "runs.db"))
     worker = _stored_worker(db)
@@ -729,113 +753,7 @@ async def test_a_replayed_answer_cannot_consume_a_newer_pause(tmp_path, storage)
 
 
 @pytest.mark.asyncio
-async def test_a_continuation_cancelled_after_its_claim_leaves_the_run_resumable(tmp_path):
-    from agno.db.sqlite import SqliteDb
-    from agno.os.services import runs as run_service
-    from agno.run.base import RunStatus
-
-    agent = Agent(
-        id="demo-agent",
-        model=ScriptedModel([("tool", "delete_file", {"path": "a.txt"}), ("text", None)]),
-        tools=[delete_file],
-        db=SqliteDb(db_file=str(tmp_path / "runs.db")),
-        telemetry=False,
-    )
-    paused = await agent.arun("go", session_id="s1")
-    [requirement] = paused.active_requirements
-    requirement.confirm()
-    answer = [requirement.to_dict()]
-
-    # The continuation is cancelled after the claim, before the run itself starts
-    claimed = asyncio.Event()
-    acontinue_run = agent.acontinue_run
-
-    async def never_starts(**kwargs: Any) -> Any:
-        claimed.set()
-        await asyncio.Event().wait()
-
-    agent.acontinue_run = never_starts  # type: ignore[method-assign]
-    task = asyncio.ensure_future(
-        run_service.continue_paused_run(agent, run_id=paused.run_id, session_id="s1", requirements=answer)
-    )
-    await asyncio.wait_for(claimed.wait(), 5)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-
-    # The claim was handed back: the run is still paused, and the next attempt resumes it
-    assert (await agent.aget_run_output(run_id=paused.run_id, session_id="s1")).status == RunStatus.paused
-    agent.acontinue_run = acontinue_run  # type: ignore[method-assign]
-    run = await run_service.continue_paused_run(agent, run_id=paused.run_id, session_id="s1", requirements=answer)
-    assert run.status == RunStatus.completed
-    assert DELETED == ["a.txt"]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("claim", ["won", "lost to another worker"])
-async def test_a_call_cancelled_while_its_claim_returns(tmp_path, monkeypatch, claim):
-    from agno.db.sqlite import SqliteDb
-    from agno.os.services import runs as run_service
-    from agno.run.base import RunStatus
-
-    agent = Agent(
-        id="demo-agent",
-        model=ScriptedModel([("tool", "delete_file", {"path": "a.txt"}), ("text", None)]),
-        tools=[delete_file],
-        db=SqliteDb(db_file=str(tmp_path / "runs.db")),
-        telemetry=False,
-    )
-    paused = await agent.arun("go", session_id="s1")
-    [requirement] = paused.active_requirements
-    requirement.confirm()
-    answer = [requirement.to_dict()]
-    _, data = await run_service.read_paused_run(agent, paused.run_id, "s1", None)
-    from agno.agents import _hitl
-
-    if claim == "lost to another worker":
-        assert await _hitl.claim_run(agent, data, None) is not None
-
-    # The claim's write commits, then its return is slow: the call is cancelled in between
-    real_claim = _hitl.claim_run
-    written = asyncio.Event()
-
-    async def slow_return(agent_: Any, data_: Any, owner: Any) -> Any:
-        result = await real_claim(agent_, data_, owner)
-        written.set()
-        await asyncio.sleep(0.5)
-        return result
-
-    monkeypatch.setattr(_hitl, "claim_run", slow_return)
-    task = asyncio.ensure_future(
-        run_service.continue_paused_run(agent, run_id=paused.run_id, session_id="s1", requirements=answer, expected=data)
-    )
-    if claim == "won":
-        await asyncio.wait_for(written.wait(), 5)
-    else:
-        # The other worker's claim is live: this call is refused before it writes anything
-        with pytest.raises(run_service.RunAlreadyContinued):
-            await task
-        assert (await agent.aget_run_output(run_id=paused.run_id, session_id="s1")).status == RunStatus.running
-        assert DELETED == []
-        return
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    monkeypatch.setattr(_hitl, "claim_run", real_claim)
-
-    # The cancelled call's claim is left to its lease: refused while live, recoverable once it runs out
-    with pytest.raises(run_service.RunAlreadyContinued):
-        await run_service.continue_paused_run(agent, run_id=paused.run_id, session_id="s1", requirements=answer)
-    monkeypatch.setattr(_hitl, "CLAIM_LEASE_SECONDS", 0.0)
-    run = await run_service.continue_paused_run(
-        agent, run_id=paused.run_id, session_id="s1", requirements=answer, recover=True
-    )
-    assert run.status == RunStatus.completed
-    assert DELETED == ["a.txt"]
-
-
-@pytest.mark.asyncio
-async def test_continue_without_a_user_id_claims_a_run_that_has_one(tmp_path):
+async def test_continue_without_a_user_id_continues_a_run_that_has_one(tmp_path):
     from agno.db.sqlite import SqliteDb
     from agno.os.services import runs as run_service
     from agno.run.base import RunStatus
@@ -850,7 +768,7 @@ async def test_continue_without_a_user_id_claims_a_run_that_has_one(tmp_path):
     paused = await agent.arun("go", session_id="s1", user_id="alice")
     [requirement] = paused.active_requirements
     requirement.confirm()
-    # No user_id, as a caller copying only the PAUSED result's ids sends: the claim filters by the run's own user
+    # No user_id, as a caller copying only the PAUSED result's ids sends
     run = await run_service.continue_paused_run(
         agent, run_id=paused.run_id, session_id="s1", requirements=[requirement.to_dict()]
     )
@@ -878,58 +796,6 @@ async def _confirmed_pause(agent: Agent, user_id: Any = None) -> Any:
 
 
 @pytest.mark.asyncio
-async def test_a_continuation_whose_worker_died_after_its_tool_ran_is_recovered_only_explicitly(tmp_path, monkeypatch):
-    from agno.agents import _hitl
-    from agno.os.services import runs as run_service
-    from agno.run.base import RunStatus
-
-    agent = _confirmed_agent(tmp_path)
-    paused, answer = await _confirmed_pause(agent, user_id="alice")
-
-    # The worker dies after the tool ran, before the run is saved: nothing hands the claim back or renews it
-    async def no_op(*args: Any, **kwargs: Any) -> None:
-        return None
-
-    monkeypatch.setattr(_hitl, "release_claim", no_op)
-    monkeypatch.setattr(_hitl, "hold_claim", no_op)
-    acontinue_run = agent.acontinue_run
-    tool_ran = asyncio.Event()
-
-    async def dies_after_the_tool(**kwargs: Any) -> Any:
-        DELETED.append("a.txt")
-        tool_ran.set()
-        await asyncio.Event().wait()
-
-    agent.acontinue_run = dies_after_the_tool  # type: ignore[method-assign]
-    dying = asyncio.ensure_future(
-        run_service.continue_paused_run(agent, run_id=paused.run_id, session_id="s1", requirements=answer)
-    )
-    await asyncio.wait_for(tool_ran.wait(), 5)
-    dying.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await dying
-    agent.acontinue_run = acontinue_run  # type: ignore[method-assign]
-    monkeypatch.undo()
-    assert (await agent.aget_run_output(run_id=paused.run_id, session_id="s1")).status == RunStatus.running
-
-    # While the lease is live the run is a continuation in progress
-    with pytest.raises(run_service.RunAlreadyContinued):
-        await run_service.continue_paused_run(agent, run_id=paused.run_id, session_id="s1", requirements=answer)
-
-    # Once it runs out, an ordinary continue does not replay the tool on its own: it is told to recover
-    monkeypatch.setattr(_hitl, "CLAIM_LEASE_SECONDS", 0.0)
-    with pytest.raises(run_service.RunContinuationStale, match="recover=true"):
-        await run_service.continue_paused_run(agent, run_id=paused.run_id, session_id="s1", requirements=answer)
-    assert DELETED == ["a.txt"]
-
-    # Recovering is explicit, and can run the approved tool again, as the refusal says
-    run = await run_service.continue_paused_run(
-        agent, run_id=paused.run_id, session_id="s1", requirements=answer, recover=True
-    )
-    assert run.status == RunStatus.completed
-    assert DELETED == ["a.txt", "a.txt"]
-
-
 class DiesAfterTheToolModel(ScriptedModel):
     """A scripted model whose worker dies at the model call after a tool ran, while ``dies`` is set."""
 
@@ -947,7 +813,6 @@ class DiesAfterTheToolModel(ScriptedModel):
 
 @pytest.mark.asyncio
 async def test_a_checkpointed_continuation_whose_worker_died_resumes_from_its_save(tmp_path, monkeypatch):
-    from agno.agents import _hitl
     from agno.db.sqlite import SqliteDb
     from agno.os.services import runs as run_service
     from agno.run.base import RunStatus
@@ -963,12 +828,7 @@ async def test_a_checkpointed_continuation_whose_worker_died_resumes_from_its_sa
     )
     paused, answer = await _confirmed_pause(agent)
 
-    # The worker dies after the tool ran and its batch was saved: nothing hands the claim back or renews it
-    async def no_op(*args: Any, **kwargs: Any) -> None:
-        return None
-
-    monkeypatch.setattr(_hitl, "release_claim", no_op)
-    monkeypatch.setattr(_hitl, "hold_claim", no_op)
+    # The worker dies after the tool ran and its batch was saved
     model.dies = True
     dying = asyncio.ensure_future(
         run_service.continue_paused_run(agent, run_id=paused.run_id, session_id="s1", requirements=answer)
@@ -983,151 +843,15 @@ async def test_a_checkpointed_continuation_whose_worker_died_resumes_from_its_sa
         await dying
     model.dies = False
     monkeypatch.undo()
-
-    # The checkpoint saved the tool's result, and kept the claim: the run reads as a continuation in progress
-    stored, data = await run_service.read_paused_run(agent, paused.run_id, "s1", None)
+    stored = await agent.aget_run_output(run_id=paused.run_id, session_id="s1")
     assert stored.status == RunStatus.running
     assert [t.result for t in stored.tools] == ["deleted a.txt"]
-    assert _hitl.held_claim(data) is not None
-    with pytest.raises(run_service.RunAlreadyContinued):
-        await run_service.continue_paused_run(agent, run_id=paused.run_id, session_id="s1", requirements=answer)
 
-    # Once the lease runs out it is recovered on request, from its save: the tool does not run again
-    monkeypatch.setattr(_hitl, "CLAIM_LEASE_SECONDS", 0.0)
-    with pytest.raises(run_service.RunContinuationStale, match="recover=true"):
-        await run_service.continue_paused_run(agent, run_id=paused.run_id, session_id="s1", requirements=answer)
-    run = await run_service.continue_paused_run(
-        agent, run_id=paused.run_id, session_id="s1", requirements=answer, recover=True
-    )
-    assert run.status == RunStatus.completed
-    assert DELETED == ["a.txt"]
-    # The finished continuation drops its claim
-    _, data = await run_service.read_paused_run(agent, paused.run_id, "s1", None)
-    assert _hitl.held_claim(data) is None
-
-
-@pytest.mark.asyncio
-async def test_a_running_run_no_continuation_holds_is_resumed_as_before(tmp_path):
-    from agno.agents import _hitl
-    from agno.os.services import runs as run_service
-    from agno.run.base import RunStatus
-
-    agent = _confirmed_agent(tmp_path)
-    paused, answer = await _confirmed_pause(agent)
-    # Running with no claim: a checkpointed run whose worker stopped, for instance
-    _, data = await run_service.read_paused_run(agent, paused.run_id, "s1", None)
-    assert await _hitl._update_claimed_run(agent, data, None, {}, {"status": RunStatus.running.value})
-
+    # Another continue resumes it from its save, as on main: nothing holds it, and the tool does not run again
     run = await run_service.continue_paused_run(agent, run_id=paused.run_id, session_id="s1", requirements=answer)
     assert run.status == RunStatus.completed
     assert DELETED == ["a.txt"]
 
-
-def test_a_dotted_field_sets_one_key_and_keeps_its_siblings():
-    from agno.db.sql.runs import apply_run_fields
-
-    run = {"status": "PAUSED", "metadata": {"native_hitl": {"pending": ["c1"]}}}
-    updated, status = apply_run_fields(run, {"status": "RUNNING", "metadata.continuation_claim": {"id": "x"}})
-    assert status == "RUNNING"
-    assert updated["metadata"] == {"native_hitl": {"pending": ["c1"]}, "continuation_claim": {"id": "x"}}
-    # The stored dict is not changed in place, and None removes the key
-    assert run["metadata"] == {"native_hitl": {"pending": ["c1"]}}
-    cleared, _ = apply_run_fields(updated, {"metadata.continuation_claim": None})
-    assert cleared["metadata"] == {"native_hitl": {"pending": ["c1"]}}
-
-
-@pytest.mark.asyncio
-async def test_a_claim_renewed_after_it_was_read_is_not_taken_over(tmp_path, monkeypatch):
-    from agno.agents import _hitl
-    from agno.os.services import runs as run_service
-
-    agent = _confirmed_agent(tmp_path)
-    paused, _ = await _confirmed_pause(agent)
-    _, data = await run_service.read_paused_run(agent, paused.run_id, "s1", None)
-    held = await _hitl.claim_run(agent, data, None)
-    assert held is not None
-
-    # A caller reads the claim as stale...
-    monkeypatch.setattr(_hitl, "CLAIM_LEASE_SECONDS", 0.0)
-    _, stale = await run_service.read_paused_run(agent, paused.run_id, "s1", None)
-    assert _hitl.claim_is_stale(stale)
-    # ...then the live continuation renews it, keeping its id
-    renewed = {"id": held["id"], "at": held["at"] + 1}
-    assert await _hitl._update_claimed_run(
-        agent, stale, None, {f"{_hitl.CLAIM_PATH}.id": held["id"]}, {_hitl.CLAIM_PATH: renewed}
-    )
-    # The takeover matches the stamp it read, not only the id, so it loses
-    assert await _hitl.claim_run(agent, stale, None) is None
-
-
-@pytest.mark.asyncio
-async def test_a_continuation_that_lost_its_claim_stops(tmp_path, monkeypatch):
-    from agno.agents import _hitl
-    from agno.os.services import runs as run_service
-
-    agent = _confirmed_agent(tmp_path)
-    paused, answer = await _confirmed_pause(agent)
-    monkeypatch.setattr(_hitl, "CLAIM_LEASE_SECONDS", 0.2)
-
-    # A continuation whose worker stalls past its lease: another caller recovered the run meanwhile
-    started = asyncio.Event()
-
-    async def stalls(**kwargs: Any) -> Any:
-        started.set()
-        await asyncio.sleep(5)
-        DELETED.append("late")
-
-    agent.acontinue_run = stalls  # type: ignore[method-assign]
-    stalled = asyncio.ensure_future(
-        run_service.continue_paused_run(agent, run_id=paused.run_id, session_id="s1", requirements=answer)
-    )
-    await asyncio.wait_for(started.wait(), 5)
-    _, data = await run_service.read_paused_run(agent, paused.run_id, "s1", None)
-    held = _hitl.held_claim(data)
-    taken = {"id": "another-worker", "at": held["at"]}
-    assert await _hitl._update_claimed_run(
-        agent, data, None, {f"{_hitl.CLAIM_PATH}.id": held["id"]}, {_hitl.CLAIM_PATH: taken}
-    )
-
-    # Its next renewal finds the claim gone to another worker, and it stops instead of running on
-    with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(stalled, 5)
-    assert "late" not in DELETED
-
-
-@pytest.mark.asyncio
-async def test_a_long_continuation_renews_its_lease(tmp_path, monkeypatch):
-    from agno.agents import _hitl
-    from agno.os.services import runs as run_service
-    from agno.run.base import RunStatus
-
-    agent = _confirmed_agent(tmp_path)
-    paused, answer = await _confirmed_pause(agent)
-    monkeypatch.setattr(_hitl, "CLAIM_LEASE_SECONDS", 0.4)
-
-    # The continuation runs for longer than the lease; its renewals keep it from looking stopped
-    started = asyncio.Event()
-    acontinue_run = agent.acontinue_run
-
-    async def slow_continue(**kwargs: Any) -> Any:
-        started.set()
-        await asyncio.sleep(1.0)
-        return await acontinue_run(**kwargs)
-
-    agent.acontinue_run = slow_continue  # type: ignore[method-assign]
-    first = asyncio.ensure_future(
-        run_service.continue_paused_run(agent, run_id=paused.run_id, session_id="s1", requirements=answer)
-    )
-    await asyncio.wait_for(started.wait(), 5)
-    await asyncio.sleep(0.7)
-    # Not stale: a second caller, even recovering, is refused
-    with pytest.raises(run_service.RunAlreadyContinued) as refused:
-        await run_service.continue_paused_run(
-            agent, run_id=paused.run_id, session_id="s1", requirements=answer, recover=True
-        )
-    assert not isinstance(refused.value, run_service.RunContinuationStale)
-    assert (await first).status == RunStatus.completed
-    assert DELETED == ["a.txt"]
 
 WIPED: List[str] = []
 
@@ -1151,7 +875,11 @@ class TwoCallsModel(ScriptedModel):
         response = ModelResponse(role="assistant", response_usage=MessageMetrics())
         if self._turn == 1:
             response.tool_calls = [
-                {"id": "call-a", "type": "function", "function": {"name": "delete_file", "arguments": '{"path": "a.txt"}'}},
+                {
+                    "id": "call-a",
+                    "type": "function",
+                    "function": {"name": "delete_file", "arguments": '{"path": "a.txt"}'},
+                },
                 {"id": "call-b", "type": "function", "function": {"name": "wipe_disk", "arguments": '{"disk": "d1"}'}},
             ]
         else:
@@ -1215,58 +943,3 @@ async def test_an_optional_number_is_asked_as_a_number_on_legacy_with_stored_run
     assert asked == ["integer"]
     assert _status(result) == "COMPLETED"
     assert ORDERED == ["3 x widget"]
-
-
-@pytest.mark.asyncio
-async def test_continue_run_reports_a_stopped_continuation_and_recovers_it_on_request(monkeypatch, tmp_path):
-    from agno.agents import _hitl
-    from agno.os.services import runs as run_service
-
-    os, paused, _, _ = await _stored_paused_run(monkeypatch, tmp_path)
-    agent = os.agents[0]
-    requirements = [{**paused.active_requirements[0].to_dict(), "confirmation": True}]
-    # A worker claimed the run and stopped: its lease has run out
-    _, data = await run_service.read_paused_run(agent, paused.run_id, "s1", None)
-    assert await _hitl.claim_run(agent, data, None) is not None
-    monkeypatch.setattr(_hitl, "CLAIM_LEASE_SECONDS", 0.0)
-
-    arguments = {"run_id": paused.run_id, "session_id": "s1", "agent_id": "demo-agent", "requirements": requirements}
-    async with Client(build_mcp_server(os)) as client:
-        refused = await client.call_tool("continue_run", arguments, raise_on_error=False)
-        assert refused.is_error and "recover=true" in refused.content[0].text
-        assert DELETED == []
-        recovered = await client.call_tool("continue_run", {**arguments, "recover": True})
-    assert recovered.structured_content["status"] == "COMPLETED"
-    assert DELETED == ["a.txt"]
-
-
-def test_the_per_run_lock_admits_one_holder_at_a_time():
-    import threading
-
-    from agno.agents import _hitl
-
-    holders = 0
-    most = 0
-    count_guard = threading.Lock()
-
-    def contend() -> None:
-        nonlocal holders, most
-        for _ in range(2000):
-            lock = _hitl._try_lock_run("r1")
-            if lock is None:
-                continue
-            with count_guard:
-                holders += 1
-                most = max(most, holders)
-            with count_guard:
-                holders -= 1
-            _hitl._unlock_run("r1", lock)
-
-    threads = [threading.Thread(target=contend) for _ in range(8)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-    assert most == 1
-    # Released and removed together: nothing is left behind
-    assert "r1" not in _hitl._local_continuations

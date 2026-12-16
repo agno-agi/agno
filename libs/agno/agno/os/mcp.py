@@ -59,6 +59,7 @@ from agno.os.utils import (
 from agno.registry._reserved import _listed
 from agno.remote.base import BaseRemote, RemoteDb
 from agno.run.agent import RunEvent, RunOutput
+from agno.run.base import RunStatus
 from agno.run.team import TeamRunEvent, TeamRunOutput
 from agno.run.workflow import WorkflowRunEvent, WorkflowRunOutput
 from agno.tools.annotations import tool_presentation
@@ -1415,72 +1416,66 @@ async def _resolve_paused_run_component(
     return component
 
 
-async def _read_paused_run(agent: Any, run_id: str, session_id: Optional[str], user_id: Optional[str]) -> Any:
-    """The stored run, and its stored data when the database can claim it atomically (else None)."""
-    return await run_service.read_paused_run(agent, run_id, session_id, user_id)
-
-
 def _elicits_paused_runs(os: "AgentOS") -> bool:
     mcp_config: "Optional[MCPConfig]" = getattr(os, "mcp_config", None)
     return mcp_config is None or mcp_config.elicit_on_pause
 
 
-async def _claim_and_continue(
+# The runs this worker is continuing: a second answer or continue_run for one waits for the first
+_continuing: Dict[str, "asyncio.Future[None]"] = {}
+
+
+async def _continue_once(
     component: Any,
     run_id: str,
     session_id: Optional[str],
     user_id: Optional[str],
     requirements: Optional[List[Dict[str, Any]]],
-    data: Optional[Dict[str, Any]],
-    answering: bool = True,
-    recover: bool = False,
 ) -> Tuple[Any, bool]:
-    """Continue a paused run once. Returns the run and whether this call continued it.
+    """Continue a paused run, once on this worker. Returns the run and whether this call continued it.
 
-    The claim lives in ``continue_paused_run``, so an answer and continue_run cannot both continue
-    it; ``data`` binds the claim to the pause the caller read. Run it inside the detached
-    continuation, so a cancelled call cannot leave the run claimed.
+    A second continue of a run this worker is already continuing waits for the first, then returns the
+    stored run. Run it inside the detached continuation, so the continue goes on if the call ends early.
     """
+    running = _continuing.get(run_id)
+    if running is not None:
+        await asyncio.shield(running)
+        return await component.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id), False
+    done: "asyncio.Future[None]" = asyncio.get_running_loop().create_future()
+    _continuing[run_id] = done
     try:
         with _detached_trace_context():
             continued = await run_service.continue_paused_run(
-                component,
-                run_id=run_id,
-                session_id=session_id,
-                user_id=user_id,
-                requirements=requirements,
-                expected=data,
-                answering=answering,
-                recover=recover,
+                component, run_id=run_id, session_id=session_id, user_id=user_id, requirements=requirements
             )
-    except run_service.RunContinuationStale:
-        # continue_run reports it, so the caller can recover the run; an answer finds the run elsewhere
-        if not answering:
-            raise
-        current, _ = await _read_paused_run(component, run_id, session_id, user_id)
-        return current, False
-    except run_service.RunAlreadyContinued:
-        current, _ = await _read_paused_run(component, run_id, session_id, user_id)
-        return current, False
-    return continued, True
+        return continued, True
+    finally:
+        _continuing.pop(run_id, None)
+        done.set_result(None)
 
 
-async def _continue_answered_run(
-    agent: Any, run_output: Any, asked: List[Any], user_id: Optional[str], data: Optional[Dict[str, Any]]
-) -> Any:
+async def _continue_answered_run(agent: Any, run_output: Any, asked: List[Any], user_id: Optional[str]) -> Any:
     """Continue a paused run with the requirements the user just resolved over the open call.
 
-    ``data`` is the stored run from when the question was asked: the claim is bound to it, so an answer
-    that arrives after the run moved on to a newer pause does not consume that pause.
+    The run is read again first: it is continued only while it still waits on the requirements the user
+    was asked about. A run that moved on meanwhile (continued by continue_run, say) is returned as it is.
     """
     run_id, session_id = run_output.run_id, run_output.session_id
+    asked_ids = {requirement.id for requirement, _, _ in asked}
 
     async def continue_paused() -> Any:
-        continued, _ = await _claim_and_continue(
-            agent, run_id, session_id, user_id, mcp_elicitation.answered_requirements(asked), data
-        )
-        # Someone else continued it while the user answered: return where it is
-        return continued or run_output
+        stored = await agent.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id)
+        if stored is None or stored.status != RunStatus.paused:
+            return stored or run_output
+        if not asked_ids <= {requirement.id for requirement in stored.active_requirements}:
+            return stored
+        try:
+            continued, _ = await _continue_once(
+                agent, run_id, session_id, user_id, mcp_elicitation.answered_requirements(asked)
+            )
+        except run_service.RunAlreadyContinued:
+            return await agent.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id) or stored
+        return continued or stored
 
     # The continued run goes on when this call ends early, like a run a run tool started.
     return await _outlive_the_call(continue_paused(), agent, run_id)
@@ -1523,14 +1518,14 @@ async def _finish_agent_run(
         if not mcp_elicitation.can_ask_now(ctx):
             break
         await _enforce_run_continuation_allowed(os.db, run_output.run_id)
-        # Ask about the pause as stored, and claim only that pause: both come from this one read, so
-        # a continue_run that moved the run on cannot leave the question and the claim apart
-        stored, asked_pause = await _read_paused_run(agent, run_output.run_id, run_output.session_id, user_id)
-        if asked_pause is not None:
-            run_output = stored
-            asked = mcp_elicitation.questions(stored)
-            if asked is None:
-                break
+        # Ask about the pause as stored: a continue_run may have moved the run on since it paused
+        stored = await agent.aget_run_output(
+            run_id=run_output.run_id, session_id=run_output.session_id, user_id=user_id
+        )
+        if stored is None or stored.status != RunStatus.paused:
+            run_output = stored or run_output
+            break
+        run_output = stored
         # Answers go on a copy: a pause answered only in part is returned as stored, every question open
         asked = mcp_elicitation.questions(deepcopy(run_output))
         if asked is None:
@@ -1541,7 +1536,7 @@ async def _finish_agent_run(
         except Exception as e:
             logger.warning("Could not ask the MCP client to resolve run %s: %s", run_output.run_id, e)
             break
-        run_output = await _continue_answered_run(agent, run_output, asked, user_id, asked_pause)
+        run_output = await _continue_answered_run(agent, run_output, asked, user_id)
         round_number += 1
     return build_run_tool_result(run_output, result_mode, continue_run_available=continue_run_available)
 
@@ -1576,6 +1571,9 @@ async def _answer_paused_agent_run(
     checks a call: the caller's scopes, that they own the run's session, and the approval gate. The
     user is the caller's own, from the token or this call's arguments, never from the keys.
     """
+    # A server that does not ask about paused runs takes no answers to them either
+    if not _elicits_paused_runs(os):
+        raise ToolError("This server does not ask about paused runs: continue the run with continue_run.")
     run_id = answered["run_id"]
     session_id = answered["session_id"]
     user_id = _resolve_user_id(caller_user_id)
@@ -1587,7 +1585,7 @@ async def _answer_paused_agent_run(
     responses = answered["answers"]
 
     async def resume() -> Tuple[Any, bool]:
-        stored, data = await _read_paused_run(agent, run_id, session_id, user_id)
+        stored = await agent.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id)
         if stored is None:
             raise Exception(f"Run {run_id} was not found.")
         # Answers go on a copy: a pause answered only in part is returned as stored, every question open
@@ -1595,11 +1593,12 @@ async def _answer_paused_agent_run(
         # A repeated answer finds the run already continued: return where it is instead of running it again
         if asked is None or not mcp_elicitation.apply_responses(asked, responses):
             return stored, False
-        # continue_paused_run claims the run: atomically across workers on Postgres and SQLite,
-        # within one worker on other databases
-        run, continued = await _claim_and_continue(
-            agent, run_id, session_id, user_id, mcp_elicitation.answered_requirements(asked), data
-        )
+        try:
+            run, continued = await _continue_once(
+                agent, run_id, session_id, user_id, mcp_elicitation.answered_requirements(asked)
+            )
+        except run_service.RunAlreadyContinued:
+            return stored, False
         return run or stored, continued
 
     run_output, continued = await _outlive_the_call(resume(), agent, run_id)
@@ -3314,15 +3313,6 @@ def build_mcp_server(
             ),
         ] = None,
         user_id: _RunUserId = None,
-        recover: Annotated[
-            bool,
-            Field(
-                description=(
-                    "Set true only to resume a run whose continuation stopped, as a refusal of this tool "
-                    "says. A tool the run already ran may run again."
-                )
-            ),
-        ] = False,
     ) -> ToolResult:
         component_type, component_id = _classify_lifecycle_target(agent_id, team_id, workflow_id)
         _require_published_component("continue_run", component_type, component_id)
@@ -3334,19 +3324,15 @@ def build_mcp_server(
         await _report_progress(ctx, 0.0, f"Continuing run {run_id}")
 
         async def continue_paused() -> Any:
-            # Claimed here, in the detached continuation, like an answered question: a call cancelled
-            # before this point leaves the run paused, and the two cannot both continue it
-            run, continued = await _claim_and_continue(
-                component, run_id, session_id, user_id, requirements, None, answering=False, recover=recover
-            )
-            if not continued:
-                raise Exception(f"Run {run_id} is already being continued.")
+            # In the detached continuation, like an answered question: a second continue on this worker
+            # waits for the first and gets the stored run
+            run, _ = await _continue_once(component, run_id, session_id, user_id, requirements)
             return run
 
         try:
             # The continued run goes on when this call ends early, like a run a run tool started.
             run_output = await _outlive_the_call(continue_paused(), component, run_id)
-        except (run_service.RemoteContinuationUnsupported, run_service.RunContinuationStale) as e:
+        except (run_service.RemoteContinuationUnsupported, run_service.RunAlreadyContinued) as e:
             raise Exception(str(e))
         return build_run_tool_result(run_output, result_mode)
 
