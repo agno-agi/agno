@@ -485,6 +485,9 @@ def _get_task_management_tools(
         Returns:
             str: The result of the task execution.
         """
+        if run_response.run_id is not None:
+            raise_if_cancelled(run_response.run_id)
+
         task = task_list.get_task(task_id)
         if task is None:
             yield f"Task with ID '{task_id}' not found."
@@ -523,6 +526,7 @@ def _get_task_management_tools(
                 member_run_id = str(uuid4())
                 if run_response.run_id is not None:
                     register_member_run(run_response.run_id, member_run_id)
+                    raise_if_cancelled(run_response.run_id)
                 member_stream = member_agent.run(
                     input=member_agent_task if not history else history,
                     user_id=user_id,
@@ -574,6 +578,7 @@ def _get_task_management_tools(
                 member_run_id = str(uuid4())
                 if run_response.run_id is not None:
                     register_member_run(run_response.run_id, member_run_id)
+                    raise_if_cancelled(run_response.run_id)
                 member_run_response = member_agent.run(
                     input=member_agent_task if not history else history,
                     user_id=user_id,
@@ -668,6 +673,9 @@ def _get_task_management_tools(
         Returns:
             str: The result of the task execution.
         """
+        if run_response.run_id is not None:
+            await araise_if_cancelled(run_response.run_id)
+
         task = task_list.get_task(task_id)
         if task is None:
             yield f"Task with ID '{task_id}' not found."
@@ -706,6 +714,7 @@ def _get_task_management_tools(
                 member_run_id = str(uuid4())
                 if run_response.run_id is not None:
                     await aregister_member_run(run_response.run_id, member_run_id)
+                    await araise_if_cancelled(run_response.run_id)
                 member_stream = member_agent.arun(
                     input=member_agent_task if not history else history,
                     user_id=user_id,
@@ -757,6 +766,7 @@ def _get_task_management_tools(
                 member_run_id = str(uuid4())
                 if run_response.run_id is not None:
                     await aregister_member_run(run_response.run_id, member_run_id)
+                    await araise_if_cancelled(run_response.run_id)
                 member_run_response = await member_agent.arun(  # type: ignore[misc]
                     input=member_agent_task if not history else history,
                     user_id=user_id,
@@ -860,6 +870,9 @@ def _get_task_management_tools(
         from concurrent.futures import ThreadPoolExecutor, as_completed
         from contextvars import copy_context
 
+        if run_response.run_id is not None:
+            raise_if_cancelled(run_response.run_id)
+
         # Validate all tasks
         tasks_to_run = []
         for tid in task_ids:
@@ -911,6 +924,7 @@ def _get_task_management_tools(
                 member_run_id = str(uuid4())
                 if run_response.run_id is not None:
                     register_member_run(run_response.run_id, member_run_id)
+                    raise_if_cancelled(run_response.run_id)
                 member_run_response = member_agent.run(
                     input=member_agent_task if not history else history,
                     user_id=user_id,
@@ -1066,6 +1080,9 @@ def _get_task_management_tools(
             str: Aggregated results from all task executions.
         """
 
+        if run_response.run_id is not None:
+            await araise_if_cancelled(run_response.run_id)
+
         # Validate all tasks
         tasks_to_run = []
         for tid in task_ids:
@@ -1117,6 +1134,7 @@ def _get_task_management_tools(
                 member_run_id = str(uuid4())
                 if run_response.run_id is not None:
                     await aregister_member_run(run_response.run_id, member_run_id)
+                    await araise_if_cancelled(run_response.run_id)
                 member_run_response = await member_agent.arun(
                     input=member_agent_task if not history else history,
                     user_id=user_id,

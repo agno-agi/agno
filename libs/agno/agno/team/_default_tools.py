@@ -734,6 +734,9 @@ def _get_delegate_task_function(
             str: The result of the delegated task.
         """
 
+        if run_response.run_id is not None:
+            raise_if_cancelled(run_response.run_id)
+
         # Find the member agent using the helper function
         result = _find_member_by_id(team, member_id, run_context=run_context)
         if result is None:
@@ -756,6 +759,7 @@ def _get_delegate_task_function(
                 member_run_id = str(uuid4())
                 if run_response.run_id is not None:
                     register_member_run(run_response.run_id, member_run_id)
+                    raise_if_cancelled(run_response.run_id)
                 member_agent_run_response_stream = member_agent.run(
                     input=member_agent_task if not history else history,
                     user_id=user_id,
@@ -816,6 +820,7 @@ def _get_delegate_task_function(
                 member_run_id = str(uuid4())
                 if run_response.run_id is not None:
                     register_member_run(run_response.run_id, member_run_id)
+                    raise_if_cancelled(run_response.run_id)
                 member_agent_run_response = member_agent.run(  # type: ignore
                     input=member_agent_task if not history else history,  # type: ignore
                     user_id=user_id,
@@ -920,6 +925,9 @@ def _get_delegate_task_function(
         if _current_task is not None and run_response is not None and run_response.run_id:
             register_member_drain_task(run_response.run_id, _current_task)
 
+        if run_response.run_id is not None:
+            await araise_if_cancelled(run_response.run_id)
+
         # Find the member agent using the helper function
         result = _find_member_by_id(team, member_id, run_context=run_context)
         if result is None:
@@ -942,6 +950,7 @@ def _get_delegate_task_function(
                 member_run_id = str(uuid4())
                 if run_response.run_id is not None:
                     await aregister_member_run(run_response.run_id, member_run_id)
+                    await araise_if_cancelled(run_response.run_id)
                 member_agent_run_response_stream = member_agent.arun(  # type: ignore
                     input=member_agent_task if not history else history,
                     user_id=user_id,
@@ -1002,6 +1011,7 @@ def _get_delegate_task_function(
                 member_run_id = str(uuid4())
                 if run_response.run_id is not None:
                     await aregister_member_run(run_response.run_id, member_run_id)
+                    await araise_if_cancelled(run_response.run_id)
                 member_agent_run_response = await member_agent.arun(  # type: ignore
                     input=member_agent_task if not history else history,
                     user_id=user_id,
@@ -1097,6 +1107,9 @@ def _get_delegate_task_function(
         """
         from agno.utils.callables import get_resolved_members
 
+        if run_response.run_id is not None:
+            raise_if_cancelled(run_response.run_id)
+
         resolved_members = get_resolved_members(team, run_context) or []
 
         # Run all the members sequentially
@@ -1112,6 +1125,7 @@ def _get_delegate_task_function(
                     member_run_id = str(uuid4())
                     if run_response.run_id is not None:
                         register_member_run(run_response.run_id, member_run_id)
+                        raise_if_cancelled(run_response.run_id)
                     member_agent_run_response_stream = member_agent.run(
                         input=member_agent_task if not history else history,
                         user_id=user_id,
@@ -1175,6 +1189,7 @@ def _get_delegate_task_function(
                     member_run_id = str(uuid4())
                     if run_response.run_id is not None:
                         register_member_run(run_response.run_id, member_run_id)
+                        raise_if_cancelled(run_response.run_id)
                     member_agent_run_response = member_agent.run(  # type: ignore
                         input=member_agent_task if not history else history,
                         user_id=user_id,
@@ -1271,6 +1286,9 @@ def _get_delegate_task_function(
         if _current_task is not None and run_response is not None and run_response.run_id:
             register_member_drain_task(run_response.run_id, _current_task)
 
+        if run_response.run_id is not None:
+            await araise_if_cancelled(run_response.run_id)
+
         resolved_members = get_resolved_members(team, run_context) or []
 
         if stream:
@@ -1279,37 +1297,38 @@ def _get_delegate_task_function(
             queue: "asyncio.Queue[Union[RunOutputEvent, TeamRunOutputEvent, str, object]]" = asyncio.Queue()
 
             async def stream_member(agent: Union[Agent, "Team"]) -> None:
-                # Fold the member's history first when it has grown past the member's own threshold
-                await _compaction.acompact_member_history(team, session, agent, run_response)
-                member_agent_task, history = _setup_delegate_task_to_member(member_agent=agent, task=task)  # type: ignore
-                member_session_state_copy = copy(run_context.session_state)
-
-                member_run_id = str(uuid4())
-                if run_response.run_id is not None:
-                    await aregister_member_run(run_response.run_id, member_run_id)
-                member_stream = agent.arun(  # type: ignore
-                    input=member_agent_task if not history else history,
-                    user_id=user_id,
-                    session_id=get_member_session_id(agent, session.session_id),
-                    session_state=member_session_state_copy,  # Send a copy to the agent
-                    images=images,
-                    videos=videos,
-                    audio=audio,
-                    files=files,
-                    stream=True,
-                    stream_events=stream_events or team.stream_member_events,
-                    debug_mode=debug_mode,
-                    knowledge_filters=member_knowledge_filters(agent, run_context),
-                    dependencies=run_context.dependencies,
-                    add_dependencies_to_context=add_dependencies_to_context,
-                    add_session_state_to_context=add_session_state_to_context,
-                    metadata=run_context.metadata,
-                    run_id=member_run_id,
-                    yield_run_output=True,
-                    **_member_run_kwargs(team, agent, run_response.run_id),
-                )
-                member_agent_run_response = None
                 try:
+                    # Fold the member's history first when it has grown past the member's own threshold
+                    await _compaction.acompact_member_history(team, session, agent, run_response)
+                    member_agent_task, history = _setup_delegate_task_to_member(member_agent=agent, task=task)  # type: ignore
+                    member_session_state_copy = copy(run_context.session_state)
+
+                    member_run_id = str(uuid4())
+                    if run_response.run_id is not None:
+                        await aregister_member_run(run_response.run_id, member_run_id)
+                        await araise_if_cancelled(run_response.run_id)
+                    member_stream = agent.arun(  # type: ignore
+                        input=member_agent_task if not history else history,
+                        user_id=user_id,
+                        session_id=get_member_session_id(agent, session.session_id),
+                        session_state=member_session_state_copy,  # Send a copy to the agent
+                        images=images,
+                        videos=videos,
+                        audio=audio,
+                        files=files,
+                        stream=True,
+                        stream_events=stream_events or team.stream_member_events,
+                        debug_mode=debug_mode,
+                        knowledge_filters=member_knowledge_filters(agent, run_context),
+                        dependencies=run_context.dependencies,
+                        add_dependencies_to_context=add_dependencies_to_context,
+                        add_session_state_to_context=add_session_state_to_context,
+                        metadata=run_context.metadata,
+                        run_id=member_run_id,
+                        yield_run_output=True,
+                        **_member_run_kwargs(team, agent, run_response.run_id),
+                    )
+                    member_agent_run_response = None
                     try:
                         draining_after_cancel = False
                         async for member_agent_run_output_event in member_stream:
@@ -1417,11 +1436,13 @@ def _get_delegate_task_function(
                     member_agent_index=member_agent_index,
                 ) -> tuple[str, Optional[Union[Agent, "Team"]], Optional[Union[RunOutput, TeamRunOutput]]]:
                     member_session_state_copy = copy(run_context.session_state)
+                    member_agent_run_response = None
 
                     try:
                         member_run_id = str(uuid4())
                         if run_response.run_id is not None:
                             await aregister_member_run(run_response.run_id, member_run_id)
+                            await araise_if_cancelled(run_response.run_id)
                         member_agent_run_response = await member_agent.arun(
                             input=member_agent_task if not history else history,
                             user_id=user_id,
