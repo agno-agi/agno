@@ -446,6 +446,18 @@ def convert_schema(
             return None
 
 
+def has_free_key_object(schema: Any) -> bool:
+    """Return True if the JSON schema holds a mapping with free keys, such as Dict[str, T]."""
+    if isinstance(schema, dict):
+        additional_props = schema.get("additionalProperties")
+        if isinstance(additional_props, dict) and additional_props:
+            return True
+        return any(has_free_key_object(value) for value in schema.values())
+    if isinstance(schema, list):
+        return any(has_free_key_object(item) for item in schema)
+    return False
+
+
 def format_function_definitions(tools_list: List[Dict[str, Any]]) -> Optional[Tool]:
     function_declarations = []
 
@@ -456,13 +468,20 @@ def format_function_definitions(tools_list: List[Dict[str, Any]]) -> Optional[To
             description = func_info.get("description", "")
             parameters_dict = func_info.get("parameters", {})
 
-            parameters_schema = convert_schema(parameters_dict)
-            # Create a FunctionDeclaration instance
-            function_decl = FunctionDeclaration(
-                name=name,
-                description=description,
-                parameters=parameters_schema,
-            )
+            if has_free_key_object(parameters_dict):
+                # Schema cannot declare a mapping with free keys on the Gemini Developer API, so send
+                # the JSON schema as it is. Both the Developer API and Vertex AI accept it.
+                function_decl = FunctionDeclaration(
+                    name=name,
+                    description=description,
+                    parameters_json_schema=parameters_dict,
+                )
+            else:
+                function_decl = FunctionDeclaration(
+                    name=name,
+                    description=description,
+                    parameters=convert_schema(parameters_dict),
+                )
 
             function_declarations.append(function_decl)
     if function_declarations:
