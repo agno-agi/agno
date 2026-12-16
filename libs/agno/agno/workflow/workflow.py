@@ -6755,8 +6755,13 @@ class Workflow:
                 executor_step_req = step_req
                 break
         if executor_step_req is not None:
+            try:
+                paused_executor_run = _find_paused_executor_run(run_response, executor_step_req.executor_run_id)
+            except ValueError:
+                # No stored run to check: the continue fails or finishes later, as it would without this check
+                paused_executor_run = None
             # A call paused mid-call resumes only on acontinue_run: refuse before the run changes
-            _refuse_mid_call_pauses(_find_paused_executor_run(run_response, executor_step_req.executor_run_id))
+            _refuse_mid_call_pauses(paused_executor_run)
 
         # Update step requirements if provided, once the run may be continued
         if step_requirements is not None:
