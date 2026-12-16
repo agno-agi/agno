@@ -15,6 +15,42 @@ _INCOMPLETE_EVIDENCE = "Cite only complete documents read with read_goal_source 
 _REPORTING_PERMISSIONS = (("findings", "read"), ("findings", "write"), ("sources", "read"))
 
 
+def _restrict_finding_counts(goals, authority, readable):
+    """Check read permission once per page, then apply the Goal boundary of a Routine or Task."""
+    if readable and not isinstance(authority, _ExecutorAuthorization):
+        return
+    for goal in goals:
+        if not readable:
+            goal["counts"]["findings"] = 0
+            continue
+        try:
+            _finding_goal(goal["id"], authority)
+        except PermissionError:
+            goal["counts"]["findings"] = 0
+
+
+def _filter_finding_counts(goals, authority):
+    if authority is None or not any(goal["counts"].get("findings") for goal in goals):
+        return
+    try:
+        authority.require("findings", "read")
+    except PermissionError:
+        _restrict_finding_counts(goals, authority, readable=False)
+    else:
+        _restrict_finding_counts(goals, authority, readable=True)
+
+
+async def _afilter_finding_counts(goals, authority):
+    if authority is None or not any(goal["counts"].get("findings") for goal in goals):
+        return
+    try:
+        await authority.arequire("findings", "read")
+    except PermissionError:
+        _restrict_finding_counts(goals, authority, readable=False)
+    else:
+        _restrict_finding_counts(goals, authority, readable=True)
+
+
 def _acknowledgement_refusal(authority: Any) -> Optional[str]:
     if isinstance(authority, _RoutineAuthorization):
         if not authority.goal_id:
