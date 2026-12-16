@@ -151,13 +151,16 @@ async def test_a_sync_workflow_continue_is_refused_for_a_call_paused_mid_way(ser
     workflow, tools = _workflow_worker(server_command, db, "plan_trip", {"city": "Rome"})
     try:
         run = await workflow.arun("plan my trip", session_id="s1")
+        before = [requirement.to_dict() for requirement in run.step_requirements]
         with pytest.raises(ValueError, match="paused mid-call; continue the run with acontinue_run"):
             result = workflow.continue_run(
-                run_id=run.run_id, session_id="s1", step_requirements=_answer(run, _fill({"city": "Paris"})), stream=stream
+                run_response=run, step_requirements=_answer(run, _fill({"city": "Paris"})), stream=stream
             )
             if stream:
                 for _ in result:
                     pass
+        # The caller's run object keeps its requirements
+        assert [requirement.to_dict() for requirement in run.step_requirements] == before
         # Refused before the run changed: it is still paused on the same question
         run = await workflow.aget_run_output(run.run_id, session_id="s1")
         assert run.status == RunStatus.paused

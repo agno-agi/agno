@@ -6723,13 +6723,9 @@ class Workflow:
             self.id = run_response.workflow_id
         self.initialize_workflow()
 
-        # Update step requirements if provided
-        if step_requirements is not None:
-            run_response.step_requirements = step_requirements
-
         # The active requirement is the last one in the list (earlier entries are
         # resolved history from previous pause/continue cycles).
-        _all_reqs = run_response.step_requirements or []
+        _all_reqs = (step_requirements if step_requirements is not None else run_response.step_requirements) or []
         _active_reqs = _all_reqs[-1:] if _all_reqs else []
 
         # Check for executor HITL requirements (these bypass normal resolution checks)
@@ -6745,6 +6741,10 @@ class Workflow:
 
                 # A call paused mid-call resumes only on acontinue_run: refuse before the run changes
                 _refuse_mid_call_pause(paused_executor_run)
+
+        # Update step requirements if provided, once the run may be continued
+        if step_requirements is not None:
+            run_response.step_requirements = step_requirements
 
         # Check for timeout on active requirements
         for step_req in _active_reqs:
