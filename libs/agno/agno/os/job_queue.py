@@ -1538,6 +1538,7 @@ class QueueWorker:
                     f"Job queue: parked swept job {job['id']} back to paused - the leg pausing IS "
                     "settlement, and a failed ticket would obstruct its continuation"
                 )
+                await self._acontinue_decided_task(job)
             return settled
         return False
 
@@ -2169,12 +2170,20 @@ class QueueWorker:
                 await asyncio.shield(
                     get_event_stream().complete_run(job["id"], RunStatus.paused, generation=job.get("attempt"))
                 )
-        await self._asettle_ticket(job["id"], job["attempt"], "paused")
+        if await self._asettle_ticket(job["id"], job["attempt"], "paused"):
+            await self._acontinue_decided_task(job)
         log_warning(
             f"Job queue: reclaimed job {job['id']} (attempt {job['attempt']}) has a run that already paused; "
             "parked the ticket as paused without executing"
         )
         return True
+
+    async def _acontinue_decided_task(self, job: Dict[str, Any]) -> None:
+        """Continue a Task run whose approvals were decided before its ticket parked."""
+        if (job.get("payload") or {}).get("company_task_id"):
+            from agno.company.execution import continue_decided_task_run
+
+            await continue_decided_task_run(self, job["id"])
 
     def _resume_block(self, component: Any, job: Dict[str, Any], run: Any) -> Optional[Dict[str, Any]]:
         """The continue block that resumes a claimed job's run from its last checkpoint, or None
@@ -3010,7 +3019,8 @@ class QueueWorker:
             if status == RunStatus.paused:
                 # HITL pause: the execution leg ended awaiting a human, which
                 # is neither completed nor failed - the ops surface must say so
-                await self._asettle_ticket(job_id, attempt, "paused")
+                if await self._asettle_ticket(job_id, attempt, "paused"):
+                    await self._acontinue_decided_task(job)
             elif status == RunStatus.cancelled:
                 await self._asettle_ticket(job_id, attempt, "cancelled")
             elif status == RunStatus.error:
@@ -3438,7 +3448,7 @@ async def acontinue_via_queue(
                 continue_payload[key] = submitted[key]
     # Only the transport can supply a verified decision. Never take it from the request.
     continue_payload.pop("_agno_confirmation", None)
-    decision = _confirmation.get()
+    decision = None if as_submitted else _confirmation.get()
     if decision and decision["run_id"] == run_id:
         continue_payload["_agno_confirmation"] = decision
     if "stream_events" not in continue_payload:

@@ -5,10 +5,15 @@ import asyncio
 import pytest
 
 from agno.approval import approval
-from agno.company.execution import continue_task_run_after_approval
+from agno.company.execution import continue_decided_task_run
 from agno.db.schemas.tasks import task_run_id
 from agno.job_queue.store import InMemoryQueueStore
+from agno.models.message import MessageMetrics
+from agno.models.response import ModelResponse, ToolExecution
+from agno.run.agent import RunOutput
 from agno.run.authorization import AUTHORIZATION_KEY
+from agno.run.base import RunStatus
+from agno.run.requirement import RunRequirement
 from agno.tools import tool
 from tests.unit.os.test_mini_agent_tasks import SCOPES, ScriptedModel, System, headers
 
@@ -155,22 +160,96 @@ def test_the_continued_run_keeps_the_authority_the_task_was_started_with(system)
     assert read_task(system, task["id"])["result"]["content"] == "published"
 
 
+# ----------------------------------------------------------------- a decision before the ticket parks
+
+
+def test_a_decision_made_before_the_ticket_parks_continues_the_run_when_it_parks(system, monkeypatch):
+    proposal = system.proposal()
+    accept = {"target": "ready", "reason": "Approved", "executor_type": "agent", "executor_id": "helper"}
+    system.client.post(
+        f"/company/tasks/{proposal['id']}/transitions", json=accept, headers=headers(STARTER)
+    ).raise_for_status()
+    run_id = task_run_id(proposal["id"], 1)
+    park = system.queue._asettle_ticket
+    seen = []
+
+    async def decide_then_park(job_id, attempt, status, *args, **kwargs):
+        # The approval is decided while the leg that paused still holds its ticket.
+        rows, _ = system.db.get_approvals(run_id=run_id, status="pending")
+        system.db.update_approval(rows[0]["id"], expected_status="pending", status="approved", resolved_at=1)
+        seen.append(await continue_decided_task_run(system.queue, run_id))
+        return await park(job_id, attempt, status, *args, **kwargs)
+
+    monkeypatch.setattr(system.queue, "_asettle_ticket", decide_then_park)
+    task = system.execute(proposal["id"], scopes=STARTER)
+    # The decision could not continue a ticket still held. Parking it did.
+    assert seen == [False] and ticket(system, run_id)["status"] == "queued"
+
+    monkeypatch.setattr(system.queue, "_asettle_ticket", park)
+    run_queued(system)
+    assert read_task(system, task["id"])["result"]["content"] == "published"
+
+
 # ----------------------------------------------------------------- what is left alone
 
 
+@approval(type="audit")
+@tool(requires_confirmation=True)
+def notify_customers() -> str:
+    """Notify the customers."""
+    return "notified"
+
+
+class BothAtOnce(ScriptedModel):
+    """Call every scripted tool in the first turn."""
+
+    def invoke(self, messages, tools=None, **kwargs):
+        if any(message.role == "tool" for message in messages):
+            return super().invoke(messages, tools=tools, **kwargs)
+        calls = [
+            {"id": f"call-{index}", "type": "function", "function": {"name": name, "arguments": "{}"}}
+            for index, (name, _) in enumerate(self.script)
+        ]
+        return ModelResponse(role="assistant", tool_calls=calls, response_usage=MessageMetrics())
+
+
+def test_an_audit_tool_that_paused_beside_the_approval_keeps_the_run_paused(system):
+    system.helper.tools = [publish_release, notify_customers]
+    system.helper.model = BothAtOnce([("publish_release", {}), ("notify_customers", {})])
+    task, run_id = paused_task(system)
+    waiting = pending(system, run_id)
+    # The record names the approval tool only. The audit tool still waits on a person.
+    assert [entry["tool_execution"]["tool_name"] for entry in waiting[0]["requirements"]] == ["publish_release"]
+
+    resolve(system, waiting[0]["id"], "approved")
+    assert ticket(system, run_id)["status"] == "paused"
+    run = system.helper.get_run_output(run_id, session_id=task["session_id"], user_id="alice")
+    audit = next(tool for tool in run.tools if tool.tool_name == "notify_customers")
+    assert run.status == RunStatus.paused and audit.confirmed is None
+
+
+class Records:
+    def __init__(self, **statuses):
+        self.statuses = statuses
+
+    def get_approval(self, approval_id):
+        return {"id": approval_id, "status": self.statuses[approval_id]} if approval_id in self.statuses else None
+
+
+class Component:
+    def __init__(self, **statuses):
+        self.db = Records(**statuses)
+
+
 class Worker:
-    def __init__(self, job):
+    def __init__(self, job, run, **statuses):
         self.store = InMemoryQueueStore()
         self.store._jobs[job["id"]] = job
+        self.run = run
+        self.component = Component(**statuses)
 
-
-class Approvals:
-    def __init__(self, pending=0):
-        self.pending = pending
-
-    def get_approvals(self, **filters):
-        assert filters["status"] == "pending" and filters["run_id"] == "run"
-        return [], self.pending
+    async def _aread_job_run(self, job):
+        return self.component, self.run
 
 
 def task_ticket(**overrides):
@@ -178,42 +257,41 @@ def task_ticket(**overrides):
     return {**job, "session_id": "s", "attempt": 1, "payload": {"company_task_id": "task"}, **overrides}
 
 
-def decided(**overrides):
-    tool_call = {"tool_name": "publish_release", "approval_type": "required"}
-    row = {"id": "a", "run_id": "run", "approval_type": "required", "requirements": [{"tool_execution": tool_call}]}
-    return {**row, **overrides}
+def waits_on(approval_id="a", **fields):
+    call = {"tool_name": "publish_release", "requires_confirmation": True, "approval_type": "required", **fields}
+    call["approval_id"] = approval_id
+    return RunRequirement(tool_execution=ToolExecution(tool_call_id="call-" + call["tool_name"], **call))
 
 
-def continued(job, record, pending=0):
-    worker = Worker(job)
-    accepted = asyncio.run(continue_task_run_after_approval(worker, Approvals(pending), record))
+def paused_run(*requirements, status=RunStatus.paused):
+    return RunOutput(run_id="run", session_id="s", status=status, requirements=list(requirements))
+
+
+def continued(job, run, **statuses):
+    worker = Worker(job, run, **statuses)
+    accepted = asyncio.run(continue_decided_task_run(worker, job["id"]))
     return accepted, worker.store._jobs[job["id"]]["status"]
 
 
-def test_only_a_task_run_with_nothing_else_to_answer_is_continued():
-    assert continued(task_ticket(), decided()) == (True, "queued")
+def test_only_a_task_run_with_every_approval_decided_and_nothing_else_to_answer_is_continued():
+    approval_tool = waits_on(approval_id="a")
+    assert continued(task_ticket(), paused_run(approval_tool), a="approved") == (True, "queued")
+    assert continued(task_ticket(), paused_run(approval_tool), a="rejected") == (True, "queued")
     # A run a person started in a chat is continued by that chat.
-    assert continued(task_ticket(payload={}), decided()) == (False, "paused")
-    # Another approval of the same run is still open.
-    assert continued(task_ticket(), decided(), pending=1) == (False, "paused")
+    assert continued(task_ticket(payload={}), paused_run(approval_tool), a="approved") == (False, "paused")
+    # An approval of the run is still open, or has no record.
+    other = waits_on(tool_name="delete_release", approval_id="b")
+    assert continued(task_ticket(), paused_run(approval_tool, other), a="approved", b="pending") == (False, "paused")
+    assert continued(task_ticket(), paused_run(approval_tool, other), a="approved") == (False, "paused")
     # A tool that paused beside the approved one waits on a person's own answer.
-    asks = {"tool_execution": {"tool_name": "ask", "requires_user_input": True, "approval_type": None}}
-    both = decided(requirements=[*decided()["requirements"], asks])
-    assert continued(task_ticket(), both) == (False, "paused")
-    # An audit record is written after the decision: it resolves nothing.
-    assert continued(task_ticket(), decided(approval_type="audit")) == (False, "paused")
-    assert asyncio.run(continue_task_run_after_approval(None, Approvals(), decided())) is False
-
-
-def test_a_decision_that_arrives_before_the_ticket_is_parked_waits_for_it(monkeypatch):
-    worker = Worker(task_ticket(status="running"))
-    waits = []
-
-    async def park(seconds):
-        # The leg that paused parks its ticket while the decision waits.
-        waits.append(seconds)
-        worker.store._jobs["run"]["status"] = "paused"
-
-    monkeypatch.setattr("agno.company.execution.asyncio.sleep", park)
-    assert asyncio.run(continue_task_run_after_approval(worker, Approvals(), decided())) is True
-    assert len(waits) == 1 and worker.store._jobs["run"]["status"] == "queued"
+    audit = waits_on(tool_name="notify_customers", approval_type="audit", approval_id=None)
+    plain = waits_on(tool_name="confirm", approval_type=None, approval_id=None)
+    for beside in (audit, plain):
+        assert continued(task_ticket(), paused_run(approval_tool, beside), a="approved") == (False, "paused")
+    # A run that paused for another reason has no decision to act on.
+    assert continued(task_ticket(), paused_run()) == (False, "paused")
+    # The leg that paused still holds its ticket, or has not saved the pause: parking the ticket asks again.
+    assert continued(task_ticket(status="running"), paused_run(approval_tool), a="approved") == (False, "running")
+    running = paused_run(approval_tool, status=RunStatus.running)
+    assert continued(task_ticket(), running, a="approved") == (False, "paused")
+    assert asyncio.run(continue_decided_task_run(None, "run")) is False
