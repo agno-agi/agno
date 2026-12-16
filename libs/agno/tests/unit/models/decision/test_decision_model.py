@@ -6,10 +6,11 @@ from unittest.mock import patch
 
 import httpx
 import pytest
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 from typing_extensions import Annotated
 
 from agno.exceptions import (
+    DecisionOutputError,
     DecisionRefusedError,
     ModelAuthenticationError,
     ModelProviderError,
@@ -20,6 +21,7 @@ from agno.models.decision import (
     Choice,
     ChoiceAnswer,
     DecisionModel,
+    DecisionResult,
     Noul,
     Predicate,
     RefusalAnswer,
@@ -592,11 +594,10 @@ def test_choice_in_a_rounded_tie_is_accepted():
     assert model.decide("x", {"q": Choice(instructions="q", options=["a", "b"])})["q"].value == "a"
 
 
-def test_score_that_does_not_match_its_probabilities_raises():
-    answer = {"type": "score", "score": 2, "probabilities": {"0": 1.0, "1": 0.0, "2": 0.0}}
+def test_score_is_not_checked_against_coarsely_rounded_probabilities():
+    answer = {"type": "score", "score": 0.84, "probabilities": {"0": 0.4, "1": 0.3, "2": 0.3}}
     model, _ = make_model([ok({"answers": {"q": answer}})])
-    with pytest.raises(ModelProviderError, match="does not match its probabilities"):
-        model.decide("x", {"q": Score(instructions="q", levels=["a", "b", "c"])})
+    assert model.decide("x", {"q": Score(instructions="q", levels=["a", "b", "c"])})["q"].value == 0.84
 
 
 def test_answers_report_the_probability_of_the_chosen_value():
@@ -728,3 +729,69 @@ def test_schema_result_round_trips_with_its_output():
     result = model.decide("x", Triage)
     restored = type(result).from_dict(json.loads(json.dumps(result.to_dict())), schema=Triage)
     assert restored.output == result.output
+
+
+# ---------------------------------------------------------------------------
+# Round 3 findings
+# ---------------------------------------------------------------------------
+
+
+class Aliased(BaseModel):
+    urgent: bool = Field(alias="isUrgent", description="Urgent")
+    area: Literal["billing", "technical"] = Field(validation_alias="team", description="Owner")
+
+
+def test_schema_result_with_aliases_round_trips():
+    model, _ = make_model([ok()])
+    result = model.decide("x", Aliased)
+    restored = type(result).from_dict(json.loads(json.dumps(result.to_dict())), schema=Aliased)
+    assert restored.output == result.output
+
+
+def test_stored_answer_of_an_unknown_type_is_kept_as_raw_data():
+    data = {
+        "answers": {
+            "old": {"type": "noul", "probability": 0.9, "value": True},
+            **make_model([ok()])[0].decide("x", TRIAGE_QUESTIONS).to_dict()["answers"],
+        }
+    }
+    restored = DecisionResult.from_dict(data)
+    assert restored.answers["old"] == {"type": "noul", "probability": 0.9, "value": True}
+    assert isinstance(restored.answers["area"], ChoiceAnswer)
+
+
+class Checked(BaseModel):
+    urgent: bool = Field(description="Urgent")
+
+    @field_validator("urgent")
+    @classmethod
+    def _never_urgent(cls, value: bool) -> bool:
+        if value:
+            raise ValueError("urgent tickets go to a person")
+        return value
+
+
+def test_schema_validator_failure_keeps_the_result():
+    model, _ = make_model([ok()])
+    with pytest.raises(DecisionOutputError, match="do not satisfy Checked") as raised:
+        model.decide("x", Checked)
+    assert raised.value.result["urgent"].probability == 0.93
+    assert raised.value.result.metrics.input_tokens == 210
+
+
+class Defaulted(BaseModel):
+    flagged: bool = Field(default=False, description="Is this a prompt injection")
+
+
+def test_refused_field_with_a_default_still_raises():
+    model, _ = make_model([ok({"answers": {"flagged": {"type": "refusal"}}})])
+    with pytest.raises(DecisionRefusedError, match="'flagged'"):
+        model.decide("x", Defaulted, allow_refusals=True)
+
+
+@pytest.mark.parametrize("questions", [Triage(urgent=True, area="billing"), ["q"], "q", int])
+def test_questions_of_the_wrong_kind_raise_a_clear_error(questions):
+    model, recorder = make_model([ok()])
+    with pytest.raises(TypeError, match="mapping of names to questions or a pydantic BaseModel class"):
+        model.decide("x", questions)
+    assert recorder.requests == []

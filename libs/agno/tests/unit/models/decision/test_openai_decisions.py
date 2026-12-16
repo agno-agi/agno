@@ -211,3 +211,18 @@ async def test_http_client_of_the_wrong_kind_raises():
     model, _ = make_model([httpx.Response(200, json=RESPONSE)])
     with pytest.raises(TypeError, match="needs an httpx.AsyncClient"):
         await model.adecide("x", QUESTIONS)
+
+
+def test_cut_off_json_body_is_a_retried_provider_error():
+    cut_off = httpx.Response(200, content=b'{"answers": [{"type": "pred', headers={"content-type": "application/json"})
+    model, requests = make_model([cut_off, httpx.Response(200, json=RESPONSE)], retries=2, delay_between_retries=0)
+    assert model.decide("x", QUESTIONS)["department"].value == RESPONSE["answers"][1]["choice"]
+    assert len(requests) == 2
+
+
+@pytest.mark.asyncio
+async def test_async_cut_off_json_body_is_a_provider_error():
+    cut_off = httpx.Response(200, content=b'{"answers": [', headers={"content-type": "application/json"})
+    model, _ = make_model([cut_off], async_client=True)
+    with pytest.raises(ModelProviderError, match="not JSON"):
+        await model.adecide("x", QUESTIONS)
