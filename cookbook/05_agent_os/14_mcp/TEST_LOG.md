@@ -441,6 +441,23 @@ the budget governs every published tool, not just the built-in ones.
 
 ---
 
+### tasks.py + tasks_client.py
+
+**Status:** PASS
+
+**Description:** AgentOS with `MCPConfig(default_tools=True, enable_tasks=True)` serves an agent (`gpt-5.6-luna`) with a `requires_confirmation` tool (`publish_report`). The client starts `run_agent` as a task with `fastmcp_tasks.call_tool_task` on `mode="auto"`, polls it, and answers its question through an async `elicitation_handler`. Run on 2026-12-08.
+
+**Result:** Approve: the task returned at once as `working`, moved to `input_required` with "Allow publish_report to run with {...}?", and after `y` (sent with `tasks/update`) completed with the report and "Published: yes." Cancel: `tasks/cancel` while working; `tasks/get` said `working` until the run reached its next checkpoint, then `cancelled`. No errors in the server log. Re-run 2026-12-14 after moving the task methods into `mcp_tasks.py`: the server logged the warning that tasks are on without a durable queue; approve completed with the report and "Published: Yes."; cancel went `working` then `cancelled`. No errors in the server log.
+
+---
+
+### tasks_durable.py + tasks_client.py
+
+**Status:** PASS
+
+**Description:** The report agent (`gpt-5.6-luna`) with `MCPConfig(enable_tasks=True)` and `QueueConfig(durable=True)` on Postgres (pgvector on 5532). Two workers ran on ports 7777 and 7778 against the same database; `tasks_client.py` was run once against each and approved the publish. Run on 2026-12-10.
+
+**Result:** Each worker logged "Agent queued: report-agent", so the task's run was a durable job, not an in-process background run. Each task went `working`, then `input_required` with the `publish_report` confirmation, and after `y` completed with the report and "Published successfully." `ai.agno_jobs` shows both jobs `completed` with attempt 2: the leg up to the pause, and the continuation after the answer. With SQLite the server refuses to start, as a durable queue needs a store that claims jobs atomically. Re-run 2026-12-14 after moving the task methods into `mcp_tasks.py`, two workers on 7777 and 7778 with the client on 7778: neither worker logged the no-durable-queue warning; approve completed with "Published successfully." and its job shows `completed`, attempt 2, with the answer on the ticket (the continuation went through the queue); cancel ended `cancelled`. No errors in either log.
 ### elicitation.py + elicitation_client.py (re-run without the continuation claim)
 
 **Status:** PASS
@@ -448,5 +465,15 @@ the budget governs every published tool, not just the built-in ones.
 **Description:** Re-run on 2026-12-16 after removing the continuation claim (answers are checked against the stored run; same-worker duplicates wait for the first continuation). Server on port 7777, client in `legacy` and `auto` (2026-07-28), answers piped on stdin.
 
 **Result:** Both protocols: "Allow restart_service to run with {"service": "payments"}?" answered `y` completed with the service restarted; the scale form answered `3` completed with 3 replicas. Declining: the confirmation rejected the tool and the run completed ("not completed"); the declined form left the run PAUSED with the continue_run hint. Each question was asked once. No server errors.
+
+---
+
+### tasks.py + tasks_client.py, elicitation.py + elicitation_client.py (after merging the claim removal)
+
+**Status:** PASS
+
+**Description:** Re-run on 2026-12-16 after merging the continuation-claim removal into the tasks branch: a task's answer continues the run once per worker, and `tasks/get` reports `working` while this worker continues it (the run is stored as paused until the continuation saves it). Servers on port 7777; answers piped on stdin.
+
+**Result:** Elicitation, `legacy` and `auto`: the restart confirmation (`y`) and the scale form (`3`) each completed, asked once. Tasks: the task went `working`, then asked "Allow publish_report to run with {...}?" once; after `y` it completed with the report and "Published: Yes."; cancel went `working` then `cancelled`. No server errors. `tasks_durable.py` was not re-run: Postgres was not running.
 
 ---

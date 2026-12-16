@@ -6,7 +6,7 @@ pauses: agents/teams ship ``RunRequirement`` dicts, workflows ship
 selection) and passes them back verbatim.
 """
 
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Union
 
 from agno.agent.agent import Agent
 from agno.agents.base import BaseExternalAgent
@@ -77,6 +77,7 @@ async def continue_paused_run(
     session_id: Optional[str],
     user_id: Optional[str] = None,
     requirements: Optional[List[Dict[str, Any]]] = None,
+    on_accepted: Optional[Callable[[], None]] = None,
 ) -> AnyRunOutput:
     """Resume a paused run on any local component with the client's resolved requirements.
 
@@ -93,6 +94,7 @@ async def continue_paused_run(
 
     An agent's requirements that name none of the stored pause's open requirements are refused with
     ``RunAlreadyContinued``: a replayed answer to an earlier pause cannot resolve a newer one.
+    ``on_accepted`` is called once those checks pass, just before the component continues the run.
     """
     if isinstance(component, BaseRemote):
         raise RemoteContinuationUnsupported(
@@ -145,6 +147,8 @@ async def continue_paused_run(
         # started is refused here, as on the REST and WebSocket continue doors.
         stored = await component.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id)
         require_task_authority(getattr(stored, "metadata", None), current_authorization())
+        if on_accepted is not None:
+            on_accepted()
         result: AnyRunOutput = await component.acontinue_run(
             run_id=run_id,
             session_id=session_id,
@@ -155,6 +159,8 @@ async def continue_paused_run(
         if isinstance(component, Agent):
             # A replayed answer to an earlier pause must not resolve a newer one
             await _refuse_a_replayed_answer(component, run_id, session_id, user_id, requirements)
+        if on_accepted is not None:
+            on_accepted()
         result = await component.acontinue_run(  # type: ignore[misc]
             run_id=run_id,
             session_id=session_id,
