@@ -93,6 +93,33 @@ the streaming paths it teaches on a test server.
 
 ---
 
+### steering.py
+
+**Status:** PASS (startup only; not run against a live Slack workspace)
+
+**Description:** Tested on 2026-12-14. Started with placeholder Slack credentials:
+the app builds, Slack is mounted, and `/slack/events` answers an unsigned request
+with 403. The steering flow was run without Slack: the Slack executor handled both
+messages of one thread, with Slack's Web API faked, against an Agent and a Team
+built like this one (`gpt-5.6-luna`, the same tool sleeping 8 seconds). The first
+message was "research Paris, Tokyo and Lima"; while the Paris tool call ran, the
+same person sent "forget those, research only Lima". A text-only Agent was also
+steered while it streamed an essay.
+
+**Result:**
+- The Paris call was stopped at once and given an interrupted result; the bot
+  replied that the reply in progress takes the message into account, then
+  researched only Lima and answered about Lima alone.
+- The stopped call's card closed as "research_city: stopped", complete, with no
+  output; for the Team, "delegate_task_to_member: stopped".
+- The essay stopped mid-sentence and the new answer started a new paragraph in
+  the same message.
+- The thread's session held one completed run; the second message was stored in
+  it as a user message after the interrupted tool result.
+- A live run against a Slack workspace is still to do.
+
+---
+
 ### slack_tools.py
 
 **Status:** PASS
