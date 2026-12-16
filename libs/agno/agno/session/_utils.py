@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from copy import copy
-from typing import TYPE_CHECKING, Any, Optional, TypeVar, Union
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Dict, FrozenSet, Optional, TypeVar, Union
 
 if TYPE_CHECKING:
     from agno.run.agent import RunOutput
@@ -14,6 +15,23 @@ if TYPE_CHECKING:
     from agno.session.workflow import WorkflowSession
 
 HistorySessionT = TypeVar("HistorySessionT", bound=Union["AgentSession", "TeamSession"])
+
+
+@dataclass(frozen=True)
+class BoundedRunsRead:
+    """What a bounded session read leaves behind on the session it returned.
+
+    A session read with a ``runs_limit`` holds only the most recent runs in ``session.runs``,
+    so anything derived from the whole list is wrong for it. This records what the rest of the
+    run needs to stay correct:
+
+    - ``loaded_run_ids``: the runs that were read. Their metrics are already inside the stored
+      session metrics, so they must not be added to it again.
+    - ``session_metrics``: the session metrics as they were stored when the session was read.
+    """
+
+    loaded_run_ids: FrozenSet[str] = field(default_factory=frozenset)
+    session_metrics: Dict[str, Any] = field(default_factory=dict)
 
 
 def resolve_run_index(
@@ -28,7 +46,16 @@ def resolve_run_index(
     present in ``session.runs``) — callers pass the result straight through to
     ``save_run``/``asave_run`` as ``run_index``, so ``None`` stores NULL rather
     than silently colliding with an unrelated run's position.
+
+    Also returns ``None`` for a session read with a ``runs_limit`` (see
+    :class:`BoundedRunsRead`): its ``runs`` list is only the most recent runs, so a position
+    in it says nothing about where the run belongs in the stored session. This is defensive:
+    adapters that set ``assigns_run_index`` number a run saved without an index themselves (the
+    session's MAX(run_index) + 1), and a bounded read is only used on those adapters; returning None
+    keeps the agent from ever handing them a position in the tail.
     """
+    if getattr(session, "_bounded_read", None) is not None:
+        return None
     runs = session.runs or []
     if not runs:
         return None

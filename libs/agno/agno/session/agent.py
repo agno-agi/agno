@@ -8,6 +8,7 @@ from agno.models.message import Message
 from agno.run.agent import RunOutput
 from agno.run.base import HISTORY_SKIP_STATUSES, RunStatus
 from agno.run.team import TeamRunOutput
+from agno.session._utils import BoundedRunsRead
 from agno.session.summary import SessionSummary
 from agno.utils.log import log_debug, log_warning
 
@@ -43,6 +44,11 @@ class AgentSession:
     created_at: Optional[int] = None
     # The unix timestamp when this session was last updated
     updated_at: Optional[int] = None
+
+    def __post_init__(self) -> None:
+        # Set only by a bounded session read (agno.agent._storage). Not a dataclass field, so it is
+        # never serialized, compared or copied by asdict: ``runs`` holds only the most recent runs.
+        self._bounded_read: Optional[BoundedRunsRead] = None
 
     def to_dict(self, include_runs: bool = True) -> Dict[str, Any]:
         # Exclude runs from asdict to avoid the deep serialization cost. Serialize
