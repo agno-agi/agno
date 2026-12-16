@@ -552,7 +552,7 @@ async def _check_task(worker: Any, job: Dict[str, Any]) -> None:
         raise _TaskRunRefused(str(exc)) from exc
 
 
-async def continue_decided_task_run(worker: Any, run_id: Optional[str]) -> bool:
+async def continue_decided_task_run(worker: Any, run_id: Optional[str], task_id: Optional[str] = None) -> bool:
     """Put a Task's paused run back on its ticket once every approval it waits on is decided.
 
     A Task run is unattended: nobody is in a chat to continue it after the decision. This is called when
@@ -560,8 +560,11 @@ async def continue_decided_task_run(worker: Any, run_id: Optional[str]) -> bool:
     The run continues as it was started and applies each decision itself, approved or rejected. False
     when the run is left as it is: not a Task's run, an approval still pending, or a tool that waits on
     a person's own answer.
+
+    task_id is the Task an approval names. Its current run is the one continued: an approval a team's
+    member raised carries the member's run, and the ticket is the team's.
     """
-    if worker is None or not run_id:
+    if worker is None or not (run_id or task_id):
         return False
     from agno.os.job_queue import acontinue_via_queue
     from agno.run.approval import apply_approval_record
@@ -569,9 +572,13 @@ async def continue_decided_task_run(worker: Any, run_id: Optional[str]) -> bool:
     from agno.utils.log import log_warning
 
     try:
-        job = await worker.store.get_job(run_id)
+        if task_id and getattr(worker, "_company_db", None) is not None:
+            task = await _call(worker._company_db, "get_task", task_id)
+            run_id = (task or {}).get("job_id") or run_id
+        job = await worker.store.get_job(run_id) if run_id else None
         if job is None or not (job.get("payload") or {}).get("company_task_id"):
             return False
+        run_id = job["id"]
         component, run = await worker._aread_job_run(job)
         status = getattr(run, "status", None)
         if run is None or str(getattr(status, "value", status)).upper() != RunStatus.paused.value:

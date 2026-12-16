@@ -3,24 +3,31 @@
 import asyncio
 
 import pytest
+from fastapi.testclient import TestClient
 
+from agno.agent import Agent
 from agno.approval import approval
 from agno.company.execution import continue_decided_task_run
 from agno.db.schemas.tasks import task_run_id
+from agno.db.sqlite import SqliteDb
+from agno.job_queue import QueueConfig
 from agno.job_queue.store import InMemoryQueueStore
 from agno.models.message import MessageMetrics
 from agno.models.response import ModelResponse, ToolExecution
+from agno.os import AgentOS, CompanyConfig, OSManager
+from agno.os.authz import Authorization
+from agno.os.job_queue import QueueWorker
 from agno.run.agent import RunOutput
 from agno.run.authorization import AUTHORIZATION_KEY
 from agno.run.base import RunStatus
 from agno.run.requirement import RunRequirement
 from agno.tools import tool
 from agno.tools.function import UserInputField
-from tests.unit.os.test_mini_agent_tasks import SCOPES, ScriptedModel, System, headers
+from tests.unit.os.test_mini_agent_tasks import SCOPES, SECRET, ScriptedModel, System, headers
 
 pytestmark = pytest.mark.usefixtures("unavailable_manager_docs")
 
-STARTER = [*SCOPES, "agents:helper:run", "agents:helper:read"]
+STARTER = [*SCOPES, "agents:helper:run", "agents:helper:read", "teams:crew:run", "teams:crew:read"]
 # An approver decides approvals and can read Tasks. They cannot run the executor.
 APPROVER = ["approvals:read", "approvals:write", "tasks:read"]
 
@@ -41,12 +48,12 @@ def system(tmp_path):
     value.db.close()
 
 
-def paused_task(system):
+def paused_task(system, executor=("agent", "helper")):
     """A Task whose executor paused on its approval tool, with the run of that attempt."""
     proposal = system.proposal()
     accepted = system.client.post(
         f"/company/tasks/{proposal['id']}/transitions",
-        json={"target": "ready", "reason": "Approved", "executor_type": "agent", "executor_id": "helper"},
+        json={"target": "ready", "reason": "Approved", "executor_type": executor[0], "executor_id": executor[1]},
         headers=headers(STARTER),
     )
     assert accepted.status_code == 200, accepted.text
@@ -119,6 +126,75 @@ def test_an_approval_of_a_run_outside_a_task_names_no_task(system):
     assert run.is_paused
     rows, _ = system.db.get_approvals(run_id=run.run_id)
     assert "company_task_id" not in rows[0]["context"]
+
+
+class SplitSystem(System):
+    """Company records in one database, the executor's runs and approvals in another."""
+
+    def __init__(self, tmp_path):
+        self.db = SqliteDb(db_file=str(tmp_path / "company.db"))
+        self.run_db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+        script = ScriptedModel([("publish_release", {})])
+        self.helper = Agent(id="helper", name="Helper", db=self.run_db, model=script, tools=[publish_release])
+        self.os = AgentOS(
+            id="mini-agent-tasks",
+            db=self.run_db,
+            agents=[self.helper],
+            manager=OSManager(model=ScriptedModel()),
+            company=CompanyConfig(db=self.db, model=ScriptedModel()),
+            telemetry=False,
+            authorization=Authorization(verification_keys=[SECRET], algorithm="HS256"),
+        )
+        self.mini = self.os._mini_agent
+        self.app = self.os.get_app()
+        self.queue = QueueWorker(
+            InMemoryQueueStore(),
+            lambda kind, id, scope=None: self.helper if id == "helper" else None,
+            QueueConfig(durable=True),
+            authorization_app=self.app,
+        )
+        self.queue._company_db = self.db
+        self.queue._company_schedule_db = self.run_db
+        self.app.state.queue_worker = self.queue
+        self.os._company_app = self.app
+        self.client = TestClient(self.app)
+
+
+def test_the_task_reads_its_approvals_from_the_database_of_its_runs(tmp_path):
+    system = SplitSystem(tmp_path)
+    try:
+        task, run_id = paused_task(system)
+        waiting, _ = system.run_db.get_approvals(run_id=run_id, status="pending")
+        assert len(waiting) == 1 and system.db.get_approvals(run_id=run_id)[1] == 0
+        assert [entry["id"] for entry in read_task(system, task["id"])["pending_approvals"]] == [waiting[0]["id"]]
+    finally:
+        system.db.close()
+        system.run_db.close()
+
+
+# ----------------------------------------------------------------- a team whose member asks
+
+
+def test_an_approval_a_team_member_raised_shows_on_the_task_and_continues_the_team_run(tmp_path):
+    system = System(tmp_path, pausing="team")
+    try:
+        system.helper.tools = [publish_release]
+        system.helper.model = ScriptedModel([("publish_release", {})])
+        task, run_id = paused_task(system, executor=("team", "crew"))
+        waiting, _ = system.db.get_approvals(status="pending")
+        # The record carries the member's run, not the team's run the ticket holds. It still names the Task.
+        assert len(waiting) == 1 and waiting[0]["run_id"] != run_id
+        assert waiting[0]["context"]["company_task_id"] == task["id"]
+        assert [entry["id"] for entry in read_task(system, task["id"])["pending_approvals"]] == [waiting[0]["id"]]
+
+        resolve(system, waiting[0]["id"], "approved")
+        assert ticket(system, run_id)["status"] == "queued"
+        run_queued(system)
+        done = read_task(system, task["id"])
+        assert done["status"] == "in_review" and "published" in done["result"]["content"]
+        assert done["pending_approvals"] == []
+    finally:
+        system.db.close()
 
 
 # ----------------------------------------------------------------- the decision
