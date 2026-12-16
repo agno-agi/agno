@@ -72,7 +72,8 @@ async def scan(system, steps, outcome, *, list_first=True, final_message="Review
     agent_run = await system.os._mini_agent.aget_run_output(result["run_id"], result["session_id"])
     assert agent_run.status == (RunStatus.error if outcome == "failed" else RunStatus.completed)
     assert result["output"]["content"] == agent_run.content
-    assert result["error"] == (agent_run.content if outcome == "failed" else None)
+    # A failed scan's error is the first paragraph: the failure, or the coverage line; the report is the output.
+    assert result["error"] == (agent_run.content.split("\n\n", 1)[0] if outcome == "failed" else None)
     saved = system.db.get_schedule_run(result["id"])
     response = system.client.get(f"/company/routines/{schedule['id']}/runs", headers=system.caller("admin", "role"))
     assert response.status_code == 200, response.text
