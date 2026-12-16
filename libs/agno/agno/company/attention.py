@@ -5,6 +5,11 @@ from typing import Any, Dict, Literal, Optional
 DecisionKind = Literal["project_proposed", "proposed", "needs_input", "in_review", "failed"]
 
 
+def _web_link(link: Any) -> Optional[str]:
+    """Only expose web links on public citations."""
+    return link if isinstance(link, str) and link.startswith(("http://", "https://")) else None
+
+
 def decision_kind(row: Dict[str, Any], project: bool = False) -> Optional[DecisionKind]:
     """What the item waits on a person for, or None when it waits on nobody."""
     from agno.db.schemas.tasks import FAILED_RUN_TASK_STATUSES, task_attempt_answered

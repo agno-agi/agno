@@ -285,9 +285,9 @@ class _TaskStarter:
             raise HTTPException(409, "A Task's runs must stay in the database of its first run")
         return run_db
 
-    async def task_message(self, value: Dict[str, Any]) -> str:
+    async def task_message(self, value: Dict[str, Any], *, approved_pr_repo: Optional[str] = None) -> str:
         try:
-            return await _task_input(self.manager, value, accepted_execution=True)
+            return await _task_input(self.manager, value, accepted_execution=True, approved_pr_repo=approved_pr_repo)
         except LookupError as exc:
             raise HTTPException(404, str(exc))
         except ValueError as exc:
@@ -672,8 +672,10 @@ def get_company_runs_router(os: Any) -> APIRouter:
     )
     auth = get_authentication_dependency(os.settings)
     from agno.os.routers.company.attention import get_attention_router
+    from agno.os.routers.company.findings import get_findings_router
 
     router.include_router(get_attention_router(os))
+    router.include_router(get_findings_router(os))
     starter = _TaskStarter(os)
     db, manager = starter.db, starter.manager
     task, executor, endpoint = starter.task, starter.executor, starter.endpoint

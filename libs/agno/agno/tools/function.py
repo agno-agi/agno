@@ -1231,6 +1231,8 @@ RUNTIME_ONLY_FIELDS = (
     "skip_entrypoint_processing",
     "show_result",
     "stop_after_tool_call",
+    # Decides whether the other calls of the same model response run, so it comes back with the tool
+    "skip_other_tool_calls",
     "prepare_confirmation",
     "pre_hook",
     "post_hook",
@@ -1356,6 +1358,8 @@ class Function(BaseModel):
     # If False, a steer sent with interrupt=True does not stop this function: a tool batch
     # that holds it runs to its end, and the steer is taken in after it.
     interruptible: bool = True
+    # A terminal opt-out must take precedence over other calls in the same model response.
+    skip_other_tool_calls: bool = Field(default=False, exclude=True, repr=False)
     # Hook that runs before the function is executed.
     # If defined, can accept the FunctionCall instance as a parameter.
     pre_hook: Optional[Callable] = None

@@ -52,6 +52,7 @@ from agno.db.schemas.service_accounts import (
     resolve_service_account_sort_column,
     validate_service_account_update,
 )
+from agno.db.schemas.sources import source_record
 from agno.db.sql import authz as authz_sql
 from agno.db.utils import (
     AGGREGATE_METRICS_COUNT_COLUMNS,
@@ -499,13 +500,13 @@ class AsyncPostgresDb(AsyncBaseDb):
 
             # Add multi-column unique constraints with table-specific names
             for constraint in schema_unique_constraints:
-                constraint_name = f"{table_name}_{constraint['name']}"
+                constraint_name = bound_index_name(type(self).__name__, f"{table_name}_{constraint['name']}")
                 constraint_columns = constraint["columns"]
                 table.append_constraint(UniqueConstraint(*constraint_columns, name=constraint_name))
 
             # Add indexes to the table definition
             for idx_col in indexes:
-                idx_name = f"idx_{table_name}_{idx_col}"
+                idx_name = bound_index_name(type(self).__name__, f"idx_{table_name}_{idx_col}")
                 table.append_constraint(Index(idx_name, idx_col))
 
             # Composite indexes
@@ -523,7 +524,7 @@ class AsyncPostgresDb(AsyncBaseDb):
                 if missing:
                     raise ValueError(f"Partial unique index references missing columns in {table_name}: {missing}")
 
-                idx_name = f"{table_name}_{idx_config['name']}"
+                idx_name = bound_index_name(type(self).__name__, f"{table_name}_{idx_config['name']}")
                 Index(
                     idx_name,
                     *[table.c[c] for c in idx_columns],
@@ -713,6 +714,13 @@ class AsyncPostgresDb(AsyncBaseDb):
                 create_table_if_not_found=create_table_if_not_found,
             )
             return self.learnings_table
+
+        if table_type == "findings":
+            return await self._get_or_create_table(
+                table_name=self.findings_table_name,
+                table_type="findings",
+                create_table_if_not_found=create_table_if_not_found,
+            )
 
         if table_type == "sources":
             return await self._get_or_create_table(
@@ -7738,6 +7746,83 @@ class AsyncPostgresDb(AsyncBaseDb):
         async with self.async_session_factory() as sess, sess.begin():
             await sess.execute(stmt)
 
+    # --- Findings ---
+
+    async def create_finding(self, data: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], bool]:
+        from agno.db.sql.findings import insert_finding
+
+        table = await self._get_table_on_first_use("findings", self.findings_table_name)
+        sources = await self._get_table("sources") if data.get("evidence") else None
+        goals = await self._get_table("goals")
+        if table is None:
+            raise ValueError("Findings table unavailable")
+        async with self.async_session_factory() as sess, sess.begin():
+            return await sess.run_sync(insert_finding, goals, table, sources, data)
+
+    async def get_findings(
+        self,
+        *,
+        goal_id: Optional[str] = None,
+        company_only: bool = False,
+        routine_id: Optional[str] = None,
+        acknowledged: Optional[bool] = None,
+        pending_only: bool = False,
+        limit: Optional[int] = 20,
+        page: int = 1,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        from agno.db.sql.findings import list_findings
+
+        table = await self._get_table("findings")
+        goals = await self._get_table("goals")
+        if table is None:
+            return [], 0
+        async with self.async_session_factory() as sess:
+            return await sess.run_sync(
+                list_findings, goals, table, goal_id, acknowledged, pending_only, limit, page, company_only, routine_id
+            )
+
+    async def get_finding(self, finding_id: str) -> Optional[Dict[str, Any]]:
+        from agno.db.sql.findings import read_finding
+
+        table = await self._get_table("findings")
+        goals = await self._get_table("goals")
+        if table is None:
+            return None
+        async with self.async_session_factory() as sess:
+            return await sess.run_sync(read_finding, goals, table, finding_id)
+
+    async def acknowledge_finding(self, finding_id: str, user_id: Optional[str]) -> Optional[Dict[str, Any]]:
+        from agno.db.sql.findings import acknowledge_finding
+
+        table = await self._get_table("findings")
+        goals = await self._get_table("goals")
+        if table is None:
+            return None
+        async with self.async_session_factory() as sess, sess.begin():
+            return await sess.run_sync(acknowledge_finding, goals, table, finding_id, user_id)
+
+    async def acknowledge_goal_findings(
+        self, goal_id: Optional[str], user_id: Optional[str], *, finding_id: Optional[str] = None
+    ) -> int:
+        from agno.db.sql.findings import acknowledge_goal_findings
+
+        table = await self._get_table("findings")
+        goals = await self._get_table("goals")
+        if table is None:
+            return 0
+        async with self.async_session_factory() as sess, sess.begin():
+            return await sess.run_sync(acknowledge_goal_findings, goals, table, goal_id, user_id, finding_id)
+
+    async def record_finding_delivery(self, finding_id: str, delivery: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        from agno.db.sql.findings import record_finding_delivery
+
+        table = await self._get_table("findings")
+        goals = await self._get_table("goals")
+        if table is None:
+            return None
+        async with self.async_session_factory() as sess, sess.begin():
+            return await sess.run_sync(record_finding_delivery, goals, table, finding_id, delivery)
+
     # --- Sources ---
 
     async def create_source(self, source_data: Dict[str, Any], reuse: bool = False) -> Dict[str, Any]:
@@ -7763,7 +7848,7 @@ class AsyncPostgresDb(AsyncBaseDb):
             stmt = stmt.where(table.c.deleted_at.is_(None))
         async with self.async_session_factory() as sess:
             result = (await sess.execute(stmt)).fetchone()
-            return dict(result._mapping) if result else None
+            return source_record(result._mapping) if result else None
 
     async def get_sources(
         self,
@@ -7792,7 +7877,17 @@ class AsyncPostgresDb(AsyncBaseDb):
             total = (await sess.execute(select(func.count()).select_from(stmt.subquery()))).scalar() or 0
             stmt = stmt.order_by(table.c.created_at.desc(), table.c.id.desc()).limit(limit).offset((page - 1) * limit)
             rows = (await sess.execute(stmt)).fetchall()
-            return [dict(row._mapping) for row in rows], total
+            return [source_record(row._mapping) for row in rows], total
+
+    async def record_source_read(self, source: Dict[str, Any], read_at: int) -> None:
+        from agno.db.sql.company import record_source_read
+
+        goals = await self._get_table(table_type="goals")
+        table = await self._get_table(table_type="sources")
+        if table is None or goals is None:
+            return
+        async with self.async_session_factory() as sess, sess.begin():
+            await sess.run_sync(record_source_read, goals, table, source, read_at)
 
     async def edit_source(
         self, original: Dict[str, Any], reference: str, config: Optional[Dict[str, Any]], *, binding: bool = False
@@ -7810,7 +7905,7 @@ class AsyncPostgresDb(AsyncBaseDb):
     async def update_source(
         self, source_id: str, user_id: Optional[str] = None, **fields: Any
     ) -> Optional[Dict[str, Any]]:
-        from agno.db.schemas.sources import validate_source_fields
+        from agno.db.schemas.sources import source_update_fields
 
         table = await self._get_table(table_type="sources")
         if table is None:
@@ -7824,17 +7919,11 @@ class AsyncPostgresDb(AsyncBaseDb):
             existing = (await sess.execute(select(table).where(condition).with_for_update())).mappings().first()
             if existing is None:
                 return None
-            candidate = {**{key: existing[key] for key in ("type", "reference", "credential_ref", "config")}, **fields}
-            if "config" not in fields and isinstance(candidate.get("config"), dict):
-                candidate["config"] = {key: value for key, value in candidate["config"].items() if key != "metadata"}
-            # Unchanged legacy references need not satisfy a newly introduced URL rule.
-            if "reference" not in fields and candidate["type"] == existing["type"]:
-                candidate.pop("reference", None)
-            validate_source_fields(candidate)
+            fields = source_update_fields(existing, fields)
             result = (
                 await sess.execute(stmt.values(**fields, updated_at=int(time.time())).returning(table))
             ).fetchone()
-            return dict(result._mapping) if result else None
+            return source_record(result._mapping) if result else None
 
     async def delete_source(self, source_id: str, user_id: Optional[str] = None) -> bool:
         table = await self._get_table(table_type="sources")
@@ -7859,7 +7948,7 @@ class AsyncPostgresDb(AsyncBaseDb):
             result = (
                 await sess.execute(stmt.values(deleted_at=None, updated_at=int(time.time())).returning(table))
             ).fetchone()
-            return dict(result._mapping) if result else None
+            return source_record(result._mapping) if result else None
 
     # --- Company details ---
 
@@ -8374,6 +8463,7 @@ class AsyncPostgresDb(AsyncBaseDb):
         sort_order: Optional[str] = None,
         has_goal: Optional[bool] = None,
         needs_input: Optional[bool] = None,
+        routine_id: Optional[str] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         from agno.db.schemas.goals import company_sort
         from agno.db.schemas.tasks import FAILED_RUN_TASK_STATUSES
@@ -8403,6 +8493,8 @@ class AsyncPostgresDb(AsyncBaseDb):
             stmt = stmt.where(needs_input_filter(table, needs_input))
         if session_id is not None:
             stmt = stmt.where(table.c.session_id == session_id)
+        if routine_id is not None:
+            stmt = stmt.where(table.c.routine_id == routine_id)
         if goal_id is not None:
             stmt = stmt.where(table.c.goal_id == goal_id)
         if has_goal is not None:
@@ -8675,10 +8767,12 @@ class AsyncPostgresDb(AsyncBaseDb):
         expected_job_id: Optional[str] = None,
         start_on_request: bool = False,
         expected_transitions: Optional[List[Dict[str, Any]]] = None,
+        expected_revision: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Apply a lifecycle transition only if the observed state still matches."""
         from agno.db.schemas.tasks import _acceptance_count, task_transition_fields
         from agno.db.sql.company import (
+            checked_task_transition,
             lock_adopted_goal,
             lock_child,
             lock_parent,
@@ -8764,4 +8858,4 @@ class AsyncPostgresDb(AsyncBaseDb):
             if user_id is not None:
                 update = update.where(table.c.user_id == user_id)
             result = (await sess.execute(update.values(**fields).returning(table))).fetchone()
-            return dict(result._mapping) if result else None
+            return checked_task_transition(result, expected_revision)

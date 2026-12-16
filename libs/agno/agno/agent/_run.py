@@ -3410,6 +3410,10 @@ def _merge_mid_call_answers(run_response: RunOutput, requirements: List[Any]) ->
             tool.confirmed = False
             tool.confirmation_note = answer.tool_execution.confirmation_note
             tool.answered = True
+        elif answer is not None and tool.requires_url_action:
+            # A link is continued with confirmed=True; declining it arrives as confirmed=False, above
+            if answer.tool_execution.confirmed is True:
+                tool.confirmed = True
         elif answer is not None:
             # The round is already pinned by requirement id or pause id: within it, a field is its name
             given = {
@@ -4801,8 +4805,8 @@ async def _acontinue_run_background_stream(
             # the run from the session so the cancel is never silently skipped.
             log_info(f"Background continue-run stream {_run_id} cancelled while waiting for a slot")
             producer_terminal = RunStatus.cancelled
+            cancelled_run = run_response
             try:
-                cancelled_run = run_response
                 if cancelled_run is None:
                     # HITL continues arrive with run_response=None: load the
                     # run so the terminal persist is never silently skipped
@@ -4819,7 +4823,8 @@ async def _acontinue_run_background_stream(
                 log_error(
                     f"Failed to persist cancelled state for background continue-run stream {_run_id}", exc_info=True
                 )
-            await acleanup_run(_run_id)
+            # The run it cancelled ended for good: the steers still held for it are dropped
+            await acleanup_run(_run_id, cancelled_run)
         except Exception:
             log_error(f"Background continue-run stream {_run_id} failed", exc_info=True)
             producer_terminal = RunStatus.error

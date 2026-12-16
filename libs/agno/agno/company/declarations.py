@@ -149,7 +149,7 @@ class AutoAccept(BaseModel):
         return policy
 
 
-RoutineSkill = Literal["scan-sources", "propose-task"]
+RoutineSkill = Literal["scan-sources", "report-finding", "propose-task"]
 
 
 class Routine(BaseModel):
