@@ -430,6 +430,23 @@ def test_decision_agent_as_team_member():
     assert member_run.decisions is not None and member_run.decisions["urgent"].value is True
 
 
+@pytest.mark.parametrize("option", ["add_session_state_to_context", "add_dependencies_to_context"])
+def test_team_context_options_do_not_fail_a_decision_member(option):
+    member = Agent(id="triage", name="Triage", model=FakeDecisionModel(), output_schema=Ticket, telemetry=False)
+    team = Team(
+        model=_ScriptedLeader(),
+        members=[member],
+        session_state={"k": 1},
+        dependencies={"d": 1},
+        telemetry=False,
+        **{option: True},
+    )
+
+    run = team.run("Route this ticket")
+
+    assert run.member_responses and run.member_responses[0].content == EXPECTED
+
+
 def test_decision_model_cannot_lead_a_team():
     with pytest.raises(ValueError, match="can only be used as an Agent's `model`"):
         Team(model=Jev(api_key="k"), members=[Agent(model=FakeDecisionModel(), output_schema=Ticket)])

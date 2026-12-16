@@ -1372,11 +1372,13 @@ def run_dispatch(
     if decision_agent:
         validate_decision_agent(agent, output_schema if output_schema is not None else agent.output_schema)
         reject_media(images=images, audio=audio, videos=videos, files=files)
-        reject_context_options(
-            add_history_to_context=add_history_to_context,
-            add_dependencies_to_context=add_dependencies_to_context,
-            add_session_state_to_context=add_session_state_to_context,
-        )
+        # A team forwards its own context settings to every member, so only a direct caller is refused
+        if not agent.team_id:
+            reject_context_options(
+                add_history_to_context=add_history_to_context,
+                add_dependencies_to_context=add_dependencies_to_context,
+                add_session_state_to_context=add_session_state_to_context,
+            )
 
     # Set the id for the run and register it immediately for cancellation tracking
     run_id = run_id or str(uuid4())
@@ -2797,11 +2799,13 @@ def arun_dispatch(  # type: ignore
     if decision_agent:
         validate_decision_agent(agent, output_schema if output_schema is not None else agent.output_schema)
         reject_media(images=images, audio=audio, videos=videos, files=files)
-        reject_context_options(
-            add_history_to_context=add_history_to_context,
-            add_dependencies_to_context=add_dependencies_to_context,
-            add_session_state_to_context=add_session_state_to_context,
-        )
+        # A team forwards its own context settings to every member, so only a direct caller is refused
+        if not agent.team_id:
+            reject_context_options(
+                add_history_to_context=add_history_to_context,
+                add_dependencies_to_context=add_dependencies_to_context,
+                add_session_state_to_context=add_session_state_to_context,
+            )
 
     # Set the id for the run and register it immediately for cancellation tracking
     from agno.agent._response import get_response_format
@@ -3425,7 +3429,9 @@ def _merge_mid_call_answers(run_response: RunOutput, requirements: List[Any]) ->
     stored = run_response.requirements or []
     # Answered mid-call questions stay on the run on every continue, a later ordinary pause's too
     answered = [
-        req for req in stored if req.tool_execution is not None and req.tool_execution.pause_source and req.is_resolved()
+        req
+        for req in stored
+        if req.tool_execution is not None and req.tool_execution.pause_source and req.is_resolved()
     ]
     answered_ids = {req.id for req in answered}
     live = {
