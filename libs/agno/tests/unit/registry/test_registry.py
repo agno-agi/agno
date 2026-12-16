@@ -909,6 +909,21 @@ class TestRuntimeOnlyFieldRestoration:
         assert rehydrated.cache_dir == "/tmp/agno-cache"
         assert rehydrated.cache_ttl == 60
 
+    def test_a_tool_a_steer_cannot_stop_stays_so_after_a_round_trip(self):
+        """Without it a reloaded component could have its payment tool cancelled
+        halfway by a steer sent with interrupt=True."""
+
+        def pay(amount: int) -> str:
+            """Pay."""
+            return str(amount)
+
+        live = Function.from_callable(pay)
+        live.interruptible = False
+
+        rehydrated = Registry(tools=[live]).rehydrate_function(live.to_dict())
+
+        assert rehydrated.interruptible is False
+
     def test_hooks_are_restored_by_reference(self):
         """Hooks are callables the storage layer cannot write at all."""
 
