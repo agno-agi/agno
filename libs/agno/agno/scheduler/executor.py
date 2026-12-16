@@ -56,6 +56,29 @@ def terminal_run_status(data: Dict[str, Any], company_routine: bool) -> Optional
     return (result["status"], result["error"]) if result else None
 
 
+def _http_failure(resp: Any) -> str:
+    """What the executor answered, in words: the status line, with a JSON ``detail`` when the body has one."""
+    from http import HTTPStatus
+
+    try:
+        phrase = HTTPStatus(resp.status_code).phrase
+    except ValueError:
+        phrase = ""
+    message = f"Executor returned {resp.status_code} {phrase}".rstrip()
+    detail = None
+    try:
+        body = resp.json()
+        if isinstance(body, dict) and isinstance(body.get("detail"), str):
+            detail = body["detail"]
+    except Exception:
+        pass
+    if detail is None:
+        text = str(getattr(resp, "text", "") or "").strip()
+        if text and len(text) <= 200 and not text.startswith("<") and text.lower() != phrase.lower():
+            detail = text
+    return f"{message}: {detail}" if detail else message
+
+
 def terminal_run_result(data: Dict[str, Any], company_routine: bool) -> Optional[Dict[str, Any]]:
     """Fields persisted when polling or settling a finished run during cancellation."""
     run_status = data.get("status")
@@ -536,7 +559,7 @@ class ScheduleExecutor:
         resp = await client.request(method, url, **kwargs)
 
         status = "success" if 200 <= resp.status_code < 300 else "failed"
-        error = resp.text if status == "failed" else None
+        error = _http_failure(resp) if status == "failed" else None
         return {
             "status": status,
             "status_code": resp.status_code,
@@ -569,7 +592,7 @@ class ScheduleExecutor:
             return {
                 "status": "failed",
                 "status_code": resp.status_code,
-                "error": resp.text,
+                "error": _http_failure(resp),
                 "run_id": None,
                 "session_id": None,
                 "input": None,

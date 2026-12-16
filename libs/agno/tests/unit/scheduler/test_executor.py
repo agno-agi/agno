@@ -92,7 +92,33 @@ class TestExecutorSimpleRequest:
         )
         assert result["status"] == "failed"
         assert result["status_code"] == 500
-        assert result["error"] == "Internal Server Error"
+        assert result["error"] == "Executor returned 500 Internal Server Error"
+
+    @pytest.mark.asyncio
+    async def test_simple_request_failure_names_the_detail(self, executor):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 404
+        mock_resp.text = '{"detail": "Agent writer not found"}'
+        mock_resp.json = MagicMock(return_value={"detail": "Agent writer not found"})
+
+        mock_client = AsyncMock()
+        mock_client.request = AsyncMock(return_value=mock_resp)
+
+        result = await executor._simple_request(mock_client, "POST", "http://localhost:8000/test", {}, None)
+        assert result["error"] == "Executor returned 404 Not Found: Agent writer not found"
+
+    @pytest.mark.asyncio
+    async def test_simple_request_failure_leaves_out_an_html_body(self, executor):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 503
+        mock_resp.text = "<html><body>Service Unavailable</body></html>"
+        mock_resp.json = MagicMock(side_effect=ValueError("not json"))
+
+        mock_client = AsyncMock()
+        mock_client.request = AsyncMock(return_value=mock_resp)
+
+        result = await executor._simple_request(mock_client, "POST", "http://localhost:8000/test", {}, None)
+        assert result["error"] == "Executor returned 503 Service Unavailable"
 
 
 class TestExecutorBackgroundRun:
