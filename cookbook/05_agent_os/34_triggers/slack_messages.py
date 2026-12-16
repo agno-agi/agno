@@ -80,7 +80,7 @@ triager = Agent(
         "Write the triage as your answer."
         if check
         else "Reply exactly once with send_message_thread, using the event's channel and "
-        "thread_ts, then stop.",
+        "thread_ts, then say in one line what you sent.",
     ],
     markdown=True,
 )

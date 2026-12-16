@@ -7,7 +7,7 @@ from agno.agent import Agent
 from agno.db.sqlite import AsyncSqliteDb, SqliteDb
 from agno.os import AgentOS
 from agno.os.interfaces.github import GitHub
-from agno.triggers import Trigger
+from agno.triggers import Schedule, Trigger
 
 from .conftest import REPOSITORY, SECRET, comment_payload, deliver, issue_payload, outcomes, wait_for_runs
 
@@ -64,6 +64,8 @@ def test_a_started_run_and_an_ignored_event_are_both_recorded(client, model):
     assert client.get(f"/triggers/events/{first['id']}").json()["event"]["issue"]["title"] == "Export fails"
     assert client.get(f"/triggers/events/{ignored['id']}").json()["event"] is None
     assert events(client, status="ignored")["meta"]["total_count"] == 1
+    assert events(client, status=["started", "ignored"])["meta"]["total_count"] == 2
+    assert events(client, status=["failed", "continued"])["meta"]["total_count"] == 0
     assert events(client, event_key=f"{REPOSITORY}#7")["data"][0]["id"] == first["id"]
 
 
@@ -136,7 +138,39 @@ def test_an_ignored_or_unknown_event_cannot_be_replayed(client, model):
 def test_the_declared_triggers_are_listed(client):
     (listed,) = client.get("/triggers").json()
 
-    assert listed["name"] == "triage-issues" and listed["source_id"] == "github"
+    assert listed["name"] == "triage-issues" and listed["source_id"] == listed["source_type"] == "github"
     assert listed["events"] == ["issues.opened"] and listed["continue_on"] == ["issue_comment.created"]
     assert listed["target_type"] == "agent" and listed["target_id"] == "triager"
     assert listed["filters"] == {"allow": "members"}
+    assert "new event in this conversation" in listed["continue_input"]
+
+
+def test_a_schedule_trigger_is_listed_with_its_stored_schedule(db, model):
+    def extra(github, agent):
+        return [Trigger(name="daily-digest", on=Schedule("0 9 * * *"), agent=agent, input="Write the digest.")]
+
+    with TestClient(build(db, model, extra).get_app()) as client:
+        listed = client.get("/triggers").json()[1]
+
+        assert listed["source_type"] == "schedule" and listed["source_id"] is None and listed["cron"] == "0 9 * * *"
+        assert client.get(f"/schedules/{listed['schedule_id']}").json()["name"] == "daily-digest"
+
+
+def test_events_stay_readable_after_the_last_trigger_is_removed(db, model):
+    with TestClient(build(db, model).get_app()) as first_process:
+        recorded = outcomes(deliver(first_process, issue_payload(), delivery="d-1"))[0]
+        wait_for_runs(model, 1)
+
+    agent = Agent(id="triager", model=model, db=db, telemetry=False)
+    with TestClient(AgentOS(agents=[agent], db=db, telemetry=False).get_app()) as client:
+        assert client.get("/triggers").json() == []
+        assert events(client)["data"][0]["id"] == recorded["event_id"]
+        assert client.post(f"/triggers/events/{recorded['event_id']}/replay").status_code == 409
+
+
+def test_without_a_database_the_routes_say_what_is_missing(model):
+    agent = Agent(id="triager", model=model, telemetry=False)
+    with TestClient(AgentOS(agents=[agent], telemetry=False).get_app()) as client:
+        response = client.get("/triggers")
+
+        assert response.status_code == 503 and "pass a `db` to AgentOS" in response.json()["detail"]

@@ -7508,7 +7508,7 @@ class AsyncPostgresDb(AsyncBaseDb):
     async def get_trigger_events(
         self,
         trigger_name: Optional[str] = None,
-        status: Optional[str] = None,
+        status: Optional[Union[str, List[str]]] = None,
         event_key: Optional[str] = None,
         delivery_id: Optional[str] = None,
         limit: int = 20,

@@ -158,6 +158,17 @@ def test_messages_the_trigger_does_not_take_start_nothing(client, model):
     assert len(model.inputs) == 1 and "thread_ts: 300.1" in model.inputs[0]
 
 
+def test_the_stored_event_does_not_hold_slacks_verification_token(client, model):
+    send(client, {**message(), "token": "slack-verification-token"})
+    wait_for_runs(model, 1)
+
+    (recorded,) = client.get("/triggers/events").json()["data"]
+    stored = client.get(f"/triggers/events/{recorded['id']}")
+
+    assert stored.json()["event"]["text"] == "Checkout returns 500 on Safari"
+    assert "slack-verification-token" not in stored.text
+
+
 def test_slack_retrying_an_event_starts_no_second_run(client, model):
     send(client, message())
     send(client, message())

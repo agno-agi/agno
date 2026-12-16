@@ -2978,13 +2978,13 @@ class BaseDb(ABC):
     def get_trigger_events(
         self,
         trigger_name: Optional[str] = None,
-        status: Optional[str] = None,
+        status: Optional[Union[str, List[str]]] = None,
         event_key: Optional[str] = None,
         delivery_id: Optional[str] = None,
         limit: int = 20,
         page: int = 1,
     ) -> Tuple[List[Dict[str, Any]], int]:
-        """One page of trigger events, newest first, and how many match in all."""
+        """One page of trigger events, newest first, and how many match in all. Several statuses match any of them."""
         raise NotImplementedError
 
     def update_trigger_event(self, event_id: str, **kwargs: Any) -> Optional[Dict[str, Any]]:
@@ -5020,13 +5020,13 @@ class AsyncBaseDb(ABC):
     async def get_trigger_events(
         self,
         trigger_name: Optional[str] = None,
-        status: Optional[str] = None,
+        status: Optional[Union[str, List[str]]] = None,
         event_key: Optional[str] = None,
         delivery_id: Optional[str] = None,
         limit: int = 20,
         page: int = 1,
     ) -> Tuple[List[Dict[str, Any]], int]:
-        """One page of trigger events, newest first, and how many match in all."""
+        """One page of trigger events, newest first, and how many match in all. Several statuses match any of them."""
         raise NotImplementedError
 
     async def update_trigger_event(self, event_id: str, **kwargs: Any) -> Optional[Dict[str, Any]]:

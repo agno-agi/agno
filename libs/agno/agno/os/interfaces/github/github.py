@@ -1,4 +1,5 @@
 from dataclasses import asdict
+from datetime import datetime
 from os import getenv
 from typing import Any, Dict, List, Optional, Sequence, Union
 
@@ -17,6 +18,7 @@ from agno.os.interfaces.github.events import (
 from agno.os.interfaces.github.router import DeliveryLog, EventHandler, attach_routes
 from agno.triggers.source import Delivery, EventField
 from agno.triggers.trigger import Events
+from agno.utils.github_auth import GITHUB_API_URL
 from agno.utils.log import log_warning
 
 
@@ -55,6 +57,8 @@ class GitHub(BaseInterface):
         handle_bot_events: bool = False,
         prefix: str = "/github",
         tags: Optional[List[str]] = None,
+        access_token: Optional[str] = None,
+        api_url: str = GITHUB_API_URL,
     ):
         """
         Args:
@@ -69,6 +73,10 @@ class GitHub(BaseInterface):
                 App's own account, so a handler that posts as the App must recognize its own events.
             prefix: Mount path; the webhook's payload URL is <prefix>/events.
             tags: OpenAPI tags.
+            access_token: The token the agents post with. It is only used to look up whose token it is, so
+                a trigger can tell its agent's comment from a person's. Defaults to GITHUB_ACCESS_TOKEN. Not
+                needed for a GitHub App, whose comments come from a bot.
+            api_url: The GitHub API root, for GitHub Enterprise Server.
         """
         secret = webhook_secret or getenv("GITHUB_WEBHOOK_SECRET")
         if not secret:
@@ -98,6 +106,10 @@ class GitHub(BaseInterface):
         self.deliveries = DeliveryLog()
         self.prefix = prefix
         self.tags = tags or ["GitHub"]
+        self.access_token = access_token or getenv("GITHUB_ACCESS_TOKEN")
+        self.api_url = api_url.rstrip("/")
+        # Whose token it is, once looked up.
+        self._account: Optional[str] = None
         # Set by AgentOS: where deliveries go when there is no handler.
         self.triggers: Optional[Any] = None
 
@@ -161,6 +173,56 @@ class GitHub(BaseInterface):
     def check(self, event: GitHubEvent, filters: Dict[str, Any]) -> Optional[str]:
         """Why an event does not pass a trigger's filter (its labels, and who may start a run), or None."""
         return start_refusal(event, labels=filters.get("labels"), allow=filters.get("allow") or ALLOW_MEMBERS)
+
+    def made_at(self, event: GitHubEvent) -> Optional[float]:
+        """When the event was made: the time on the comment or review, or else on the issue or pull request."""
+        for part in ("comment", "review", "issue", "pull_request"):
+            item = event.payload.get(part)
+            if isinstance(item, dict):
+                written = item.get("updated_at") or item.get("submitted_at") or item.get("created_at")
+                try:
+                    return datetime.fromisoformat(str(written).replace("Z", "+00:00")).timestamp()
+                except ValueError:
+                    return None
+        return None
+
+    async def amade_by_agent_account(self, event: GitHubEvent) -> bool:
+        """Whether the sender is the account the access token belongs to, or a bot.
+
+        Bots only get here with handle_bot_events, and one that acts while a run is going is taken to
+        be the GitHub App the run posts as.
+        """
+        if event.sender_type == "Bot":
+            return True
+        if self._account is None:
+            if not self.access_token:
+                log_warning(
+                    f"{event.sender} acted on {event.key} during a run, and without an access token it is not known "
+                    "whether that was the agent. If the agent answers itself, pass GitHub(access_token=...)."
+                )
+                return False
+            import httpx
+
+            try:
+                async with httpx.AsyncClient(timeout=5) as client:
+                    response = await client.get(
+                        f"{self.api_url}/user",
+                        headers={
+                            "Authorization": f"Bearer {self.access_token}",
+                            "Accept": "application/vnd.github+json",
+                        },
+                    )
+                if response.status_code in (401, 403):
+                    # An expired token, or one of a GitHub App, which belongs to no account.
+                    log_warning(f"GitHub did not say whose access token it is ({response.status_code})")
+                    return False
+                response.raise_for_status()
+                self._account = str(response.json()["login"])
+            except Exception as exc:
+                # Skipping one reply is better than an agent that answers itself without end.
+                log_warning(f"Skipped {event.kind} on {event.key}: whose access token it is could not be read: {exc}")
+                return True
+        return event.sender.lower() == self._account.lower()
 
     def describe(self, event: GitHubEvent) -> List[EventField]:
         """The event as a run reads it."""

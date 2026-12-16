@@ -76,6 +76,7 @@ from agno.os.routers.service_accounts import get_service_accounts_router
 from agno.os.routers.session import get_session_router
 from agno.os.routers.teams import get_team_router
 from agno.os.routers.traces import get_traces_router
+from agno.os.routers.triggers import get_triggers_router
 from agno.os.routers.workflows import get_workflow_router
 from agno.os.settings import AgnoAPISettings
 from agno.os.utils import (
@@ -1236,10 +1237,7 @@ class AgentOS:
                     agent_os=self,
                 )
             )
-            if self._trigger_runtime is not None:
-                from agno.os.routers.triggers import get_triggers_router
-
-                updated_routers.append(get_triggers_router(self, self.settings))
+            updated_routers.append(get_triggers_router(self, self.settings))
             updated_routers.append(get_approval_router(os_db=self.db, settings=self.settings))
             updated_routers.append(get_service_accounts_router(os_db=self._service_account_db, settings=self.settings))
             updated_routers.extend(self._admin_api_routers())
@@ -1247,6 +1245,7 @@ class AgentOS:
             for prefix, tag in [
                 ("/components", "Components"),
                 ("/schedules", "Schedules"),
+                ("/triggers", "Triggers"),
                 ("/approvals", "Approvals"),
                 ("/service-accounts", "Service Accounts"),
             ]:
@@ -1315,13 +1314,6 @@ class AgentOS:
                     f"Trigger '{trigger.name}' starts runs in the background, which needs a database: "
                     f"pass db= to AgentOS or to the {trigger.target_type}"
                 )
-        continuing = [trigger.name for trigger in self.triggers if trigger.continue_on]
-        if continuing and not (self.queue is not None and self.queue.durable):
-            log_warning(
-                f"Triggers with continue_on ({', '.join(continuing)}) and no durable queue: an event that arrives "
-                "while the conversation's earlier run is still going starts at once, without that run's answer. "
-                "AgentOS(queue=QueueConfig(durable=True)) makes it wait."
-            )
 
     def _add_built_in_routes(self, app: FastAPI) -> None:
         """Add all AgentOS built-in routes to the given app."""
@@ -2474,20 +2466,18 @@ class AgentOS:
                     agent_os=self,
                 )
             )
-            if self._trigger_runtime is not None:
-                from agno.os.routers.triggers import get_triggers_router
-
-                routers.append(get_triggers_router(self, self.settings))
+            routers.append(get_triggers_router(self, self.settings))
             routers.append(get_approval_router(os_db=self.db, settings=self.settings))
             routers.append(get_service_accounts_router(os_db=self._service_account_db, settings=self.settings))
         else:
             log_debug(
-                "Components, Scheduler, Approval, and Service Account routers not enabled: "
+                "Components, Scheduler, Trigger, Approval, and Service Account routers not enabled: "
                 "requires a db to be provided to AgentOS"
             )
             for prefix, tag in [
                 ("/components", "Components"),
                 ("/schedules", "Schedules"),
+                ("/triggers", "Triggers"),
                 ("/approvals", "Approvals"),
                 ("/service-accounts", "Service Accounts"),
             ]:

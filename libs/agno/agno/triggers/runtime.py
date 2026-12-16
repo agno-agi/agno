@@ -29,6 +29,7 @@ from agno.db.schemas.triggers import (
     new_trigger_event_id,
 )
 from agno.db.utils import is_unique_violation
+from agno.run.base import RunStatus
 from agno.triggers.source import Delivery, render_input
 from agno.triggers.trigger import Events, Schedule, Trigger
 from agno.utils.log import log_debug, log_info, log_warning
@@ -44,6 +45,17 @@ STARTED_LOG_SIZE = 4096
 
 # An ignored event is kept this long: it explains why nothing ran, and is no use after that.
 IGNORED_RETENTION_SECONDS = 7 * 24 * 60 * 60
+
+# Why an event that a run made at the source itself starts nothing.
+OWN_EVENT_REASON = "made by the agent's own run"
+# How far a source's clock may be ahead of this one when an event's time is compared with a run's end.
+# The start has no margin: a person's second quick reply comes just before the run of the first one.
+CLOCK_MARGIN_SECONDS = 2
+# A run left unfinished by a crash keeps its status. It counts as going for this long and no longer, so
+# it does not stop replies for good.
+UNFINISHED_RUN_SECONDS = 60 * 60
+# How many of a conversation's newest runs are looked at to tell whether one was going.
+RECENT_RUNS = 100
 
 
 def stores_trigger_events(db: Any) -> bool:
@@ -154,6 +166,20 @@ def _outcome_of(stored: Dict[str, Any]) -> Dict[str, Any]:
     return outcome
 
 
+def _was_going(run: Dict[str, Any], when: float) -> bool:
+    """Whether a stored run was going at a time, in epoch seconds."""
+    started = run.get("created_at")
+    if started is None:
+        return False
+    ended = run.get("updated_at")
+    if ended is None:
+        # An adapter that keeps no update time: the run says how long it took.
+        ended = started + (((run.get("run_data") or run).get("metrics") or {}).get("duration") or 0)
+    if run.get("status") in (RunStatus.pending, RunStatus.running):
+        ended += UNFINISHED_RUN_SECONDS
+    return started <= when <= ended + CLOCK_MARGIN_SECONDS
+
+
 class TriggerRuntime:
     """Receives verified deliveries from sources and starts the runs of the triggers they concern.
 
@@ -221,6 +247,38 @@ class TriggerRuntime:
             deserialize=False,
         )
         return session is not None
+
+    async def _ran_at(self, source: Any, key: str, when: float) -> bool:
+        """Whether a run that this source's triggers started for this key was going at that time.
+
+        Every trigger of the source is asked about, not only the one the event is for: two triggers
+        that continue on the same issue would otherwise answer each other.
+        """
+        for trigger in self.triggers:
+            if not isinstance(trigger.on, Events) or trigger.on.source is not source:
+                continue
+            db = getattr(self._component(trigger), "db", None) or self.agent_os.db
+            if db is None:
+                continue
+            rows, _ = await _acall(
+                db,
+                "get_runs",
+                session_id=session_id_for(trigger, key),
+                sort_by="created_at",
+                sort_order="desc",
+                limit=RECENT_RUNS,
+                deserialize=False,
+            )
+            if any(_was_going(row, when) for row in rows):
+                return True
+        return False
+
+    async def _made_by_a_run(self, source: Any, delivery: Delivery) -> bool:
+        """Whether the event is something a run did at the source, such as the comment it posted."""
+        when = source.made_at(delivery.event)
+        if when is None or delivery.key is None:
+            return False
+        return await self._ran_at(source, delivery.key, when) and await source.amade_by_agent_account(delivery.event)
 
     async def _arecord(
         self, source: Any, trigger: Trigger, delivery: Delivery, replay_of: Optional[str] = None
@@ -322,10 +380,19 @@ class TriggerRuntime:
         """
         outcomes: List[Dict[str, Any]] = []
         failures: List[str] = []
-        for trigger in self.triggers:
-            if not isinstance(trigger.on, Events) or trigger.on.source is not source:
-                continue
-            if delivery.kind not in trigger.on.kinds and delivery.kind not in trigger.continue_on:
+        listening = [
+            trigger
+            for trigger in self.triggers
+            if isinstance(trigger.on, Events)
+            and trigger.on.source is source
+            and (delivery.kind in trigger.on.kinds or delivery.kind in trigger.continue_on)
+        ]
+        own = any(trigger.ignore_own_events for trigger in listening) and await self._made_by_a_run(source, delivery)
+        for trigger in listening:
+            if own and trigger.ignore_own_events:
+                # Not recorded: the agent's every reply would add an event that nobody sent.
+                log_debug(f"Trigger '{trigger.name}' skipped {delivery.kind} on {delivery.key}: a run made it")
+                outcomes.append({"trigger": trigger.name, "status": EVENT_IGNORED, "reason": OWN_EVENT_REASON})
                 continue
             try:
                 outcomes.append(await self._ahandle(source, trigger, delivery))

@@ -48,6 +48,7 @@ agent_os = AgentOS(
 | `agent`, `team`, `workflow` | What runs, as an object or an id. It must be one of the AgentOS's own. |
 | `continue_on` | Events that only continue a conversation the trigger started. A comment on an issue the trigger handled is a new turn in that issue's session. A comment on any other issue starts nothing. |
 | `continue_input` | The instruction for a `continue_on` event, in place of `input`. Without it, the agent is told to handle the new event using the earlier conversation. The agent needs its history on for that: `Agent(add_history_to_context=True)`. |
+| `ignore_own_events` | On by default: what the agent itself does on the issue, such as posting its comment, starts nothing. |
 | `prepare` | A function called with the event before the run. Return `False` to skip the event, or a string to replace the instruction for it. Keep it quick: GitHub gives up on a delivery after 10 seconds. |
 
 - **Sessions.** Events about the same issue, pull request or Slack thread share one session for a trigger. A `Schedule` trigger gets a new session each time.
@@ -55,7 +56,7 @@ agent_os = AgentOS(
 - **Filters.** `github.on(..., labels=["bug"])` takes only issues that carry one of the labels.
 - **What the agent reads.** A review comes with its text and state, and a comment on a line with its file, line and code. HTML comments, which GitHub does not show, are left out. That is not a security boundary: text can be hidden in other ways, so give the agent only tools you would let the sender use. A text over 20,000 characters keeps its first and last 10,000.
 - **Event names.** A name that is not a known issue or pull request event, such as `issue.opened`, is logged as a warning at start.
-- **One run at a time.** With a durable queue, a comment that arrives during the first run waits for it and sees its answer. Without one, both runs go at once and the second does not see the first answer. AgentOS warns about this at start when a trigger has `continue_on`. The durable queue needs PostgreSQL or Redis.
+- **One run at a time.** With a durable queue, a comment that arrives during the first run waits for it and sees its answer. Without one, both runs go at once and the second does not see the first answer. The durable queue needs PostgreSQL or Redis.
 - **Runs start in the background.** GitHub is answered `202` once the run is accepted, with the run id and session id for each trigger.
 - **Redeliveries.** A delivery that is sent twice starts one run, also after a restart: each event a trigger is asked about is recorded, and a delivery reaches a trigger once. The answer for a repeat carries `"duplicate": true`.
   - When one trigger of several failed, redelivering runs only the one that failed.
@@ -79,7 +80,7 @@ Every event a trigger is asked about is recorded in `agno_trigger_events` on the
 | Endpoint | Scope | What it returns |
 | --- | --- | --- |
 | `GET /triggers` | `triggers:read` | The triggers declared on this AgentOS. |
-| `GET /triggers/events` | `triggers:read` | The recorded events, newest first. Filter with `trigger_name`, `status` and `event_key`. |
+| `GET /triggers/events` | `triggers:read` | The recorded events, newest first. Filter with `trigger_name`, `status` (repeat it for several) and `event_key`. |
 | `GET /triggers/events/{id}` | `triggers:read` | One event, with what its source stored. |
 | `POST /triggers/events/{id}/replay` | `triggers:write` | Runs the event again as a new event that names the one it replays. |
 
@@ -87,6 +88,10 @@ Every event a trigger is asked about is recorded in `agno_trigger_events` on the
 curl "http://localhost:7777/triggers/events?status=failed"
 curl -X POST "http://localhost:7777/triggers/events/<event id>/replay"
 ```
+
+In the AgentOS UI the same is on the **Triggers** page, below Scheduler. The **Events** tab lists what arrived; open an event to see the run it started, the agent's answer and what was stored, and press **Replay** to run it again.
+
+A replay runs the agent again in the same session, so whatever it did the first time, such as posting a comment, happens again.
 
 A replay is how a Slack event that failed is run again, since Slack has nothing to redeliver. An ignored event cannot be replayed, because its content was not kept. On a database that does not store trigger events, triggers still work: nothing is recorded, these endpoints answer 503, and a redelivery is only recognized within the running process.
 
@@ -111,7 +116,8 @@ export OPENAI_API_KEY=...
 
 1. Open an issue on the repository. Within a few seconds Issue Triager comments on it.
 2. Reply on the issue. The agent answers again, using what was said before.
-3. Connect the AgentOS UI to `http://localhost:7777` and open Issue Triager's sessions: both turns are in one session.
+3. Connect the AgentOS UI to `http://localhost:7777` and open **Triggers**, then **Events**: one event is `started` and one is `continued`, in one session.
+4. Open the `started` event and press **Replay**. The agent comments on the issue a second time, and a new event marked `REPLAY` points back to the first.
 
 Without GitHub, `github_issues.py --check` sends the same deliveries in process and prints what each one started.
 
@@ -165,9 +171,21 @@ export OPENAI_API_KEY=...
 
 Post in the channel: Bug Triager replies in the thread. Reply there and it answers again in the same session. `slack_messages.py --check` does the same in process, without Slack. The Slack packages come with `agno[slack]`.
 
-## The agent answering itself
+## The agent's own comments
 
-`github_issues.py` posts with a personal token, so GitHub sends the agent's own comment back as a comment by a person, and `continue_on` would start another turn for it. The cookbook ends each comment with a hidden marker and skips those in `prepare`. Posting through a GitHub App avoids this: its comments come from a bot account, which the interface ignores.
+GitHub sends the agent's own comment back as `issue_comment.created`, and with a personal token it looks like a comment by you. A trigger skips it: `ignore_own_events` is on by default, and works whatever tool posted the comment. A skipped comment is not recorded, so it is not in the event log.
+
+An event is the agent's own when both are true:
+
+- it was made while a run for the same issue was going, or up to 2 seconds after it, and
+- it was made by the account that `GITHUB_ACCESS_TOKEN` belongs to.
+
+So your own reply continues the conversation, also when the agent posts with your token. Two things to know:
+
+- A reply you write from that same account while the agent is working is skipped too. Other people's replies are not.
+- When the agent posts with another token, give that one to the interface: `GitHub(access_token=...)`. Otherwise its comments are not recognized and it can answer itself.
+
+A GitHub App needs none of this: its comments come from a bot account, which the interface ignores. `Trigger(ignore_own_events=False)` turns the check off.
 
 ## When something looks wrong
 
@@ -183,4 +201,4 @@ Post in the channel: Bug Triager replies in the thread. Reply there and it answe
 
 - Nothing follows a run once it has started, so there is no `on_complete`, retry or timeout on a trigger. The run's own status is read from its session.
 - GitHub, Slack and `Schedule` are the only sources. Email and a generic webhook come later with their own `.on(...)`; `Trigger` stays the same.
-- Triggers are declared in code. The API reads them and their events; it does not create one, and there is no UI page yet.
+- Triggers are declared in code. The API and the Triggers page read them and replay their events; they do not create or change one.

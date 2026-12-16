@@ -49,6 +49,14 @@ class TriggerSource(Protocol):
         """Why an event does not pass a trigger's filter, or None when it does."""
         ...
 
+    def made_at(self, event: Any) -> Optional[float]:
+        """When the event was made, in epoch seconds. None when it cannot be one of a run's own."""
+        ...
+
+    async def amade_by_agent_account(self, event: Any) -> bool:
+        """Whether the event was made by the account that runs post as."""
+        ...
+
     def describe(self, event: Any) -> List[EventField]:
         """The event as a run reads it."""
         ...

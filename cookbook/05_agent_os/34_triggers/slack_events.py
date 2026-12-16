@@ -60,7 +60,7 @@ how_to_answer = (
     "Write your answer."
     if check
     else "Answer exactly once with send_message_thread, using the event's channel and "
-    "thread_ts, then stop."
+    "thread_ts, then say in one line what you sent."
 )
 
 
@@ -91,7 +91,7 @@ greeter = agent(
     "Someone joined the channel. Welcome them in one line and say what the channel is for.",
     "Write your answer."
     if check
-    else "Post exactly once with send_message to the event's channel, then stop.",
+    else "Post exactly once with send_message to the event's channel, then say in one line what you sent.",
 )
 
 # ---------------------------------------------------------------------------
