@@ -1223,6 +1223,10 @@ class TeamRunSchema(BaseModel):
 
     @classmethod
     def from_dict(cls, run_dict: Dict[str, Any]) -> "TeamRunSchema":
+        from agno.os.utils import public_payload
+
+        # A team's paused call carries server-only fields, as an agent's does
+        run_dict = public_payload(run_dict)
         run_input = get_run_input(run_dict)
         run_response_format = "text" if run_dict.get("content_type", "str") == "str" else "json"
         return cls(
