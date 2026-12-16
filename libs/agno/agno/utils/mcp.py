@@ -280,10 +280,9 @@ def get_entrypoint_for_tool(
             if not isinstance(result, InputRequiredResult):
                 return result
             if not pause.can_pause(_agno_run_context, _agno_agent, _agno_team):
-                from agno.workflow.parallel import running_in_parallel
-
-                where = "a Parallel step" if running_in_parallel() else "a workflow step"
-                return ToolResult(content=f"MCP tool '{tool_name}' needs user input, but {where} cannot pause for it.")
+                return ToolResult(
+                    content=f"MCP tool '{tool_name}' needs user input, but a Parallel step cannot pause for it."
+                )
             paused = pause.input_required(tool_name, arguments, result)
             if isinstance(paused, str):
                 return ToolResult(content=f"MCP tool '{tool_name}' {paused}.")

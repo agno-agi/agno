@@ -201,20 +201,25 @@ async def test_a_steps_agent_inside_a_parallel_does_not_pause(server_command, tm
         await tools.close()
 
 
-def test_a_workflow_steps_agent_pauses_but_a_team_in_a_step_does_not_yet():
+def test_a_workflow_step_pauses_unless_it_runs_inside_a_parallel():
+    from contextvars import copy_context
     from types import SimpleNamespace
 
     from agno.tools.mcp import pause
+    from agno.workflow import parallel
 
     in_workflow = SimpleNamespace(workflow_id="w")
-    agent = Agent(id="a", telemetry=False)
-    assert pause.can_pause(in_workflow, agent, None)
     member = Agent(id="m", telemetry=False)
     member.team_id = "team"
-    # A team, or a team's member, pauses on its own but not in a workflow step
-    assert pause.can_pause(None, member, None) and pause.can_pause(None, None, object())
-    assert not pause.can_pause(in_workflow, member, None)
-    assert not pause.can_pause(in_workflow, None, object())
+    owners = [(Agent(id="a", telemetry=False), None), (member, None), (None, object())]
+    assert all(pause.can_pause(in_workflow, agent, team) for agent, team in owners)
+
+    def in_a_branch() -> bool:
+        parallel._in_parallel.set(True)
+        return any(pause.can_pause(in_workflow, agent, team) for agent, team in owners)
+
+    # A workflow's continue cannot resume a Parallel's branch
+    assert not copy_context().run(in_a_branch)
 
 
 def test_agentos_never_sends_a_workflows_resume_record_and_continue_still_works(server_command, tmp_path):
@@ -318,6 +323,58 @@ async def test_a_question_from_a_nested_steps_agent_reaches_it(server_command, t
         run = await workflow.aget_run_output(run.run_id, session_id="s1")
         assert run.status == RunStatus.completed
         assert "trip to Rome from Paris for 2 nights" in _tool_results(run, "plan_trip")
+    finally:
+        await tools.close()
+
+
+def _team_step_results(run: Any) -> List[str]:
+    """plan_trip results anywhere in the step's team run: the lead's own tools or a member's."""
+
+    def walk(output: Any) -> List[str]:
+        own = [str(t.result) for t in getattr(output, "tools", None) or [] if t.tool_name == "plan_trip"]
+        return own + [r for child in getattr(output, "member_responses", None) or [] for r in walk(child)]
+
+    return [r for each in run.step_executor_runs or [] for r in walk(each)]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("where", ["team", "member"])
+async def test_a_team_step_pauses_on_each_question_and_resumes(server_command, tmp_path, where, stream):
+    from tests.unit.tools.test_mcp_pause import _team_worker
+
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    team, tools = _team_worker(server_command, db, where, "plan_trip", {"city": "Rome"})
+    team.db = None
+    workflow = Workflow(id="trip-flow", name="Trip flow", steps=[Step(name="plan", team=team)], db=db)
+    try:
+        run = await workflow.arun("plan my trip", session_id="s1")
+        assert run.status == RunStatus.paused
+        _, origin = _asked(run)
+        assert [f.name for f in origin.user_input_schema] == ["city"]
+        assert origin.tool_execution.pause_source == "mcp_elicitation"
+        # The lead's own question is the team's; a member's is stamped with the member
+        assert origin.member_agent_id == ("trip-agent" if where == "member" else None)
+        first_round = _answer(run, _fill({"city": "Paris"}))
+
+        # A sync continue is refused before the run changes
+        with pytest.raises(ValueError, match="paused mid-call; continue the run with acontinue_run"):
+            workflow.continue_run(run_id=run.run_id, session_id="s1", step_requirements=first_round)
+        assert (await workflow.aget_run_output(run.run_id, session_id="s1")).status == RunStatus.paused
+
+        run = await _continue(workflow, run.run_id, first_round, stream)
+        assert run.status == RunStatus.paused
+        _, stay = _asked(run)
+        assert [f.name for f in stay.user_input_schema] == ["nights"]
+
+        # The first round's answer, replayed, cannot answer the second question
+        run = await _continue(workflow, run.run_id, first_round, stream)
+        assert run.status == RunStatus.paused
+        assert [f.name for f in _asked(run)[1].user_input_schema] == ["nights"]
+
+        run = await _continue(workflow, run.run_id, _answer(run, _fill({"nights": 2})), stream)
+        run = await workflow.aget_run_output(run.run_id, session_id="s1")
+        assert run.status == RunStatus.completed
+        assert "trip to Rome from Paris for 2 nights" in _team_step_results(run)
     finally:
         await tools.close()
 
