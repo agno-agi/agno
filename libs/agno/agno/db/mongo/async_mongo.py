@@ -4373,7 +4373,13 @@ class AsyncMongoDb(AsyncBaseDb):
             raise e
 
     async def update_schedule(
-        self, schedule_id: str, user_id: Optional[str] = None, *, preserve_updated_at: bool = False, **kwargs: Any
+        self,
+        schedule_id: str,
+        user_id: Optional[str] = None,
+        *,
+        preserve_updated_at: bool = False,
+        expected_routine: Optional[Dict[str, Any]] = None,
+        **kwargs: Any,
     ) -> Optional[Dict[str, Any]]:
         from agno.db.schemas.scheduler import validate_schedule_update
 
@@ -4392,6 +4398,8 @@ class AsyncMongoDb(AsyncBaseDb):
             query: Dict[str, Any] = {"id": schedule_id}
             if user_id is not None:
                 query["user_id"] = user_id
+            if expected_routine is not None:
+                query["$and"] = [{key: {"$eq": value}} for key, value in expected_routine.items()]
             result = await collection.update_one(query, {"$set": kwargs})
             if result.matched_count == 0:
                 return None
@@ -4649,10 +4657,13 @@ class AsyncMongoDb(AsyncBaseDb):
         limit: int = 20,
         page: int = 1,
         user_id: Optional[str] = None,
+        raise_on_error: bool = False,
     ) -> Tuple[List[Dict[str, Any]], int]:
         try:
             collection = await self._get_collection(table_type="schedule_runs")
             if collection is None:
+                if raise_on_error:
+                    raise RuntimeError("schedule runs collection unavailable")
                 return [], 0
 
             query: Dict[str, Any] = {"schedule_id": schedule_id}
@@ -4660,13 +4671,15 @@ class AsyncMongoDb(AsyncBaseDb):
                 query["user_id"] = user_id
             total_count = await collection.count_documents(query)
             offset = (page - 1) * limit
-            cursor = collection.find(query).sort([("created_at", -1)]).skip(offset).limit(limit)
+            cursor = collection.find(query).sort([("created_at", -1), ("id", -1)]).skip(offset).limit(limit)
             runs = await cursor.to_list(length=None)
             for run in runs:
                 run.pop("_id", None)
             return runs, total_count
         except Exception as e:
             log_debug(f"Error getting schedule runs: {e}")
+            if raise_on_error:
+                raise
             return [], 0
 
     # -- Learning methods --

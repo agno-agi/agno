@@ -2,16 +2,21 @@ import copy
 import json
 import logging
 import math
+from pathlib import PurePath
 from typing import Any, Dict, List, Optional, Union
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Path, Query, Request, UploadFile
 
 from agno.db.base import AsyncBaseDb
 from agno.exceptions import AgnoError
+from agno.knowledge.chunking.strategy import ChunkingStrategyType
 from agno.knowledge.content import Content, FileData
+from agno.knowledge.embedder.base import Embedder
 from agno.knowledge.knowledge import Knowledge
 from agno.knowledge.reader import ReaderFactory
 from agno.knowledge.reader.base import Reader
+from agno.knowledge.reader.utils.urls import is_sitemap_url
 from agno.knowledge.remote_content.s3 import S3Config
 from agno.knowledge.utils import (
     get_agno_metadata,
@@ -1722,6 +1727,54 @@ def attach_routes(router: APIRouter, knowledge_instances: List[Union[Knowledge, 
     return router
 
 
+def _default_file_reader(knowledge: Knowledge, content: Content) -> Optional[Reader]:
+    """Pick the reader Knowledge would use for the upload's file data."""
+    if isinstance(content.file_data, FileData) and content.file_data.type:
+        reader_hint = content.file_data.type
+        if content.file_data.filename:
+            ext = PurePath(content.file_data.filename).suffix.lower()
+            if ext:
+                reader_hint = ext
+        return knowledge._select_reader(reader_hint)
+    if isinstance(content.file_data, str):
+        return knowledge.text_reader
+    return None
+
+
+def _default_url_reader(knowledge: Knowledge, content: Content) -> Optional[Reader]:
+    """Pick the reader Knowledge would use for the upload's URL."""
+    if not (isinstance(content.url, str) and content.url):
+        return None
+    parsed_url = urlparse(content.url)
+    if not (parsed_url.scheme and parsed_url.netloc):
+        return None
+    file_extension = PurePath(parsed_url.path).suffix.lower()
+    if is_sitemap_url(content.url):
+        return knowledge.sitemap_reader
+    if file_extension:
+        reader, _ = knowledge._select_reader_by_extension(file_extension)
+        return reader
+    return knowledge.website_reader
+
+
+def _reader_with_chunker(
+    knowledge: Knowledge,
+    reader: Reader,
+    chunker: str,
+    chunk_size: Optional[int],
+    chunk_overlap: Optional[int],
+) -> Reader:
+    """Copy the reader and set this upload's chunker on the copy, so shared readers stay untouched."""
+    reader = copy.copy(reader)
+    chunker_kwargs: Dict[str, Any] = {}
+    if chunker.strip() == ChunkingStrategyType.SEMANTIC_CHUNKER.value:
+        kb_embedder = getattr(knowledge.vector_db, "embedder", None) if knowledge.vector_db is not None else None
+        if isinstance(kb_embedder, (Embedder, str)):
+            chunker_kwargs["embedder"] = kb_embedder
+    reader.set_chunking_strategy_from_string(chunker, chunk_size=chunk_size, overlap=chunk_overlap, **chunker_kwargs)
+    return reader
+
+
 async def process_content(
     knowledge: Knowledge,
     content: Content,
@@ -1755,18 +1808,29 @@ async def process_content(
                 content.reader = reader
             else:
                 log_debug(f"Could not resolve reader with id: {reader_id}")
+        file_reader: Optional[Reader] = None
+        url_reader: Optional[Reader] = None
+        if chunker and content.reader is None:
+            file_reader = _default_file_reader(knowledge, content)
+            url_reader = _default_url_reader(knowledge, content)
+            if file_reader is None or url_reader is None:
+                content.reader = file_reader or url_reader
+                file_reader = url_reader = None
         if chunker and content.reader:
-            # The reader belongs to the knowledge base - either a custom reader from
-            # `Knowledge(readers=...)` or a default one it has already resolved - so
-            # writing this upload's chunker onto it would leak into every later upload
-            # that uses the same reader. Give this run its own shallow copy; the
-            # chunking strategy is replaced on the copy, never on the shared reader.
-            content.reader = copy.copy(content.reader)
-            content.reader.set_chunking_strategy_from_string(chunker, chunk_size=chunk_size, overlap=chunk_overlap)
+            content.reader = _reader_with_chunker(knowledge, content.reader, chunker, chunk_size, chunk_overlap)
             log_debug(f"Set chunking strategy: {chunker}")
 
-        log_debug(f"Using reader: {content.reader.__class__.__name__}")
-        await knowledge._aload_content(content, upsert=False, skip_if_exists=True)
+        if file_reader is not None and url_reader is not None and chunker:
+            # A URL and a file in one upload each load with their own default reader
+            content.reader = _reader_with_chunker(knowledge, url_reader, chunker, chunk_size, chunk_overlap)
+            log_debug(f"Using reader for URL: {content.reader.__class__.__name__}")
+            await knowledge._aload_from_url(content, upsert=False, skip_if_exists=True)
+            content.reader = _reader_with_chunker(knowledge, file_reader, chunker, chunk_size, chunk_overlap)
+            log_debug(f"Using reader for file: {content.reader.__class__.__name__}")
+            await knowledge._aload_from_content(content, upsert=False, skip_if_exists=True)
+        else:
+            log_debug(f"Using reader: {content.reader.__class__.__name__}")
+            await knowledge._aload_content(content, upsert=False, skip_if_exists=True)
         log_info(f"Content {content.id} processed successfully")
     except Exception as e:
         log_info(f"Error processing content: {e}")

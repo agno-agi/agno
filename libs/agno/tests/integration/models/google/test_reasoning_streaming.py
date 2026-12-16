@@ -13,6 +13,15 @@ from agno.agent import Agent
 from agno.models.google import Gemini
 from agno.run.agent import RunEvent
 
+# The model returns no thoughts, or a single chunk, for simple arithmetic. This prompt needs several steps.
+PROMPT = (
+    "Five houses in a row are painted different colors and owned by people of different nationalities "
+    "with different pets. The Spaniard owns the dog. The green house is immediately right of the ivory house. "
+    "The Norwegian lives in the first house. The Norwegian lives next to the blue house. "
+    "The Englishman lives in the red house. The Japanese lives in the green house. "
+    "The fox owner lives next to the yellow house. Who could own the zebra? Reason carefully through the constraints."
+)
+
 
 def _get_reasoning_streaming_agent(**kwargs):
     """Create an agent with Gemini reasoning_model for streaming reasoning tests."""
@@ -20,7 +29,7 @@ def _get_reasoning_streaming_agent(**kwargs):
         "model": Gemini(id="gemini-flash-latest"),
         "reasoning_model": Gemini(
             id="gemini-2.5-flash",
-            thinking_budget=1024,
+            thinking_budget=-1,
             include_thoughts=True,
         ),
         "instructions": "You are an expert problem-solving assistant. Think step by step.",
@@ -37,7 +46,7 @@ def test_reasoning_model_streams_content_deltas():
     """Test that Gemini reasoning_model streams content via reasoning_content_delta events."""
     agent = _get_reasoning_streaming_agent()
 
-    prompt = "What is 25 * 37? Show your reasoning step by step."
+    prompt = PROMPT
 
     # Track events
     reasoning_deltas = []
@@ -72,7 +81,7 @@ async def test_reasoning_model_streams_content_deltas_async():
     """Test that Gemini reasoning_model streams content via reasoning_content_delta events (async)."""
     agent = _get_reasoning_streaming_agent()
 
-    prompt = "What is 25 * 37? Show your reasoning step by step."
+    prompt = PROMPT
 
     # Track events
     reasoning_deltas = []
@@ -106,7 +115,7 @@ def test_reasoning_streaming_delivers_more_events_than_non_streaming():
     """Test that streaming mode delivers delta events and produces reasoning content."""
     agent = _get_reasoning_streaming_agent()
 
-    prompt = "What is 12 * 8?"
+    prompt = PROMPT
 
     # Non-streaming mode
     non_streaming_response = agent.run(prompt, stream=False)

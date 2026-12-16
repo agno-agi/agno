@@ -118,6 +118,28 @@ class TestConfirmationRow:
         assert "path" in card.body.text
         assert "/tmp/x" in card.body.text
 
+    def test_start_pr_shows_scope_and_preserves_the_exact_decision(self):
+        args = {
+            "tasks": [{"title": "Fix `parser` <@U1>", "task_id": "task-123", "updated_at": 321, "revision": "abc123"}],
+            "executor_type": "agent",
+            "executor_id": "coder",
+            "start_and_open_pr_in": "example/sdk",
+        }
+        req = _make_requirement(tool_name="accept_company_task", tool_args=args)
+        card, details = build_pause_message("A1", [req], owner="U2")
+        assert "Fix" in card.title.text and "<@U1>" not in card.title.text
+        assert "example/sdk" in card.body.text and "No merge or deploy" in card.body.text
+        assert all(value in details.text.text for value in ("task-123", "321", "coder", "abc123"))
+        assert [action.text.text for action in card.actions] == ["Start Task", "Decline"]
+        assert [action.action_id for action in card.actions] == [ACTION_ROW_APPROVE, ACTION_ROW_REJECT]
+        assert card.actions[0].value == "r1|A1||U2"
+        args["start_and_open_pr_in"] = "a" * 39 + "/" + "b" * 100
+        long_card = build_pause_message("A1", [_make_requirement(tool_name="accept_company_task", tool_args=args)])[0]
+        assert len(long_card.body.text) <= 200
+        args["start_and_open_pr_in"] = None
+        ordinary = build_pause_message("A1", [_make_requirement(tool_name="accept_company_task", tool_args=args)])[0]
+        assert ordinary.actions[0].text.text == "Approve"
+
     def test_button_action_ids(self):
         card = build_pause_message("A1", [_make_requirement()])[0]
         assert [el.action_id for el in card.actions] == [ACTION_ROW_APPROVE, ACTION_ROW_REJECT]
@@ -806,3 +828,21 @@ class TestSlackLimits:
         assert (req_id, run_id, owner) == ("r1", "run-1", "U_OWNER")
         # No awaiting indicator stays None, so "Check again" can never delete the thread root
         assert awaiting_ts is None
+
+
+def test_a_link_pause_gets_a_label_pointing_to_the_api_and_no_card():
+    from agno.os.interfaces.slack.pause import pause_labels
+
+    link = _make_requirement(
+        tool_name="connect_calendar",
+        requires_url_action=True,
+        url_requests=[{"url": "https://example.com/connect", "message": "Sign in"}],
+    )
+    assert link.pause_type == "url_action"
+    [label] = pause_labels([link])
+    assert "connect_calendar" in label and "AgentOS API" in label
+    # No form row and no Submit button: Slack cannot resolve it
+    assert build_pause_message("A1", [link]) == []
+    # And the reply parser ignores it
+    decisions, errors = parse_submit_payload(_submit_payload(), [link])
+    assert decisions == [] and errors == []

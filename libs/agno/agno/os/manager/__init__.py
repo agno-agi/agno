@@ -1,5 +1,5 @@
 """OS Manager configuration."""
 
-from agno.os.manager.config import OSManager
+from agno.os.manager.config import OSManager, Proactive
 
-__all__ = ["OSManager"]
+__all__ = ["OSManager", "Proactive"]
