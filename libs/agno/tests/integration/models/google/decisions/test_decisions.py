@@ -2,6 +2,10 @@ import os
 
 import pytest
 
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
 from agno.models.decision import Choice, Noul, Score
 from agno.models.google.decisions import GeminiDecisions
 
@@ -31,3 +35,16 @@ def test_decide():
 
 async def test_adecide():
     _check(await GeminiDecisions().adecide(state=TICKET, questions=QUESTIONS))
+
+
+class Ticket(BaseModel):
+    """Triage a support ticket."""
+
+    urgent: bool = Field(description="Does the customer need this resolved today?")
+    area: Literal["billing", "technical", "sales"] = Field(description="Which team owns this ticket?")
+
+
+async def test_adecide_with_schema():
+    result = await GeminiDecisions().adecide(TICKET, Ticket)
+    assert isinstance(result.output, Ticket)
+    assert result.output.area == result["area"].value

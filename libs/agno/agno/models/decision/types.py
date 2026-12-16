@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterator, List, Literal, Mapping, Optional, Union
+from typing import Any, Dict, Generic, Iterator, List, Literal, Mapping, Optional, Type, TypeVar, Union
 
 from pydantic import BaseModel, Field, TypeAdapter, computed_field, field_validator, model_validator
 from typing_extensions import Annotated
@@ -16,6 +16,19 @@ def _to_described(value: Any, kind: str) -> Any:
     return value
 
 
+class _InertWhenAnnotated:
+    """Lets a question instance sit in `Annotated[...]` metadata without pydantic using it as the field's schema.
+
+    Pydantic builds a field's schema from any metadata object that has `__get_pydantic_core_schema__`, and a model
+    instance inherits it from its class. Instances pass the field's own type through; the class keeps BaseModel's.
+    """
+
+    def __get__(self, obj: Any, objtype: Any = None) -> Any:
+        if obj is None:
+            return BaseModel.__dict__["__get_pydantic_core_schema__"].__get__(objtype, objtype)
+        return lambda source, handler: handler(source)
+
+
 class QuestionBase(BaseModel):
     # Hashable so a question can sit inside Optional[Annotated[..., question]]
     def __hash__(self) -> int:
@@ -30,10 +43,12 @@ def _check_probability(value: float, what: str) -> None:
 class BinaryQuestion(QuestionBase):
     """Fields shared by Noul and Predicate. Every provider accepts both."""
 
-    instructions: str
+    instructions: Optional[str] = None
     yes: Optional[str] = Field(default=None, description="What a yes means")
     no: Optional[str] = Field(default=None, description="What a no means")
     threshold: float = Field(default=0.5, gt=0, lt=1, description="Probability at or above which the answer is yes")
+
+    __get_pydantic_core_schema__ = _InertWhenAnnotated()  # type: ignore[assignment]
 
     @model_validator(mode="after")
     def _check_criteria(self) -> "BinaryQuestion":
@@ -42,7 +57,8 @@ class BinaryQuestion(QuestionBase):
         return self
 
     def answer(self, probability: float, confidence: Optional[float] = None) -> "BinaryAnswer":
-        raise NotImplementedError
+        _check_probability(probability, "probability")
+        return BinaryAnswer(probability=probability, value=probability >= self.threshold, confidence=confidence)
 
 
 class Noul(BinaryQuestion):
@@ -50,27 +66,21 @@ class Noul(BinaryQuestion):
 
     type: Literal["noul"] = "noul"
 
-    def answer(self, probability: float, confidence: Optional[float] = None) -> "NoulAnswer":
-        _check_probability(probability, "probability")
-        return NoulAnswer(probability=probability, value=probability >= self.threshold, confidence=confidence)
-
 
 class Predicate(BinaryQuestion):
     """A statement to check as true or false, in OpenAI's terms. Same as Noul."""
 
     type: Literal["predicate"] = "predicate"
 
-    def answer(self, probability: float, confidence: Optional[float] = None) -> "PredicateAnswer":
-        _check_probability(probability, "probability")
-        return PredicateAnswer(probability=probability, value=probability >= self.threshold, confidence=confidence)
-
 
 class Choice(QuestionBase):
     """Pick one of a fixed set of options. Options map each value to an optional description."""
 
     type: Literal["choice"] = "choice"
-    instructions: str
-    options: Dict[str, Optional[str]]
+    instructions: Optional[str] = None
+    options: Optional[Dict[str, Optional[str]]] = None
+
+    __get_pydantic_core_schema__ = _InertWhenAnnotated()  # type: ignore[assignment]
 
     @field_validator("options", mode="before")
     @classmethod
@@ -79,8 +89,8 @@ class Choice(QuestionBase):
 
     @field_validator("options")
     @classmethod
-    def _check_options(cls, value: Dict[str, Optional[str]]) -> Dict[str, Optional[str]]:
-        if len(value) < 2:
+    def _check_options(cls, value: Optional[Dict[str, Optional[str]]]) -> Optional[Dict[str, Optional[str]]]:
+        if value is not None and len(value) < 2:
             raise ValueError("Choice needs at least 2 options")
         return value
 
@@ -89,8 +99,10 @@ class Score(QuestionBase):
     """Rate on an ordered scale. Levels map each label to an optional description, lowest first."""
 
     type: Literal["score"] = "score"
-    instructions: str
-    levels: Dict[str, Optional[str]]
+    instructions: Optional[str] = None
+    levels: Optional[Dict[str, Optional[str]]] = None
+
+    __get_pydantic_core_schema__ = _InertWhenAnnotated()  # type: ignore[assignment]
 
     @field_validator("levels", mode="before")
     @classmethod
@@ -99,8 +111,8 @@ class Score(QuestionBase):
 
     @field_validator("levels")
     @classmethod
-    def _check_levels(cls, value: Dict[str, Optional[str]]) -> Dict[str, Optional[str]]:
-        if not 2 <= len(value) <= 10:
+    def _check_levels(cls, value: Optional[Dict[str, Optional[str]]]) -> Optional[Dict[str, Optional[str]]]:
+        if value is not None and not 2 <= len(value) <= 10:
             raise ValueError("Score needs between 2 and 10 levels")
         return value
 
@@ -112,17 +124,12 @@ _CONFIDENCE = "As reported by the provider. Each provider computes it differentl
 
 
 class BinaryAnswer(BaseModel):
+    """The answer to a Noul or a Predicate question."""
+
+    type: Literal["binary"] = "binary"
     probability: float
     value: bool
     confidence: Optional[float] = Field(default=None, description=_CONFIDENCE)
-
-
-class NoulAnswer(BinaryAnswer):
-    type: Literal["noul"] = "noul"
-
-
-class PredicateAnswer(BinaryAnswer):
-    type: Literal["predicate"] = "predicate"
 
 
 class ChoiceAnswer(BaseModel):
@@ -209,9 +216,7 @@ def score_answer(
     )
 
 
-Answer = Annotated[
-    Union[NoulAnswer, PredicateAnswer, ChoiceAnswer, ScoreAnswer, RefusalAnswer], Field(discriminator="type")
-]
+Answer = Annotated[Union[BinaryAnswer, ChoiceAnswer, ScoreAnswer, RefusalAnswer], Field(discriminator="type")]
 
 State = Union[str, Dict[str, Any], List[str]]
 
@@ -228,14 +233,21 @@ def answers_from_dict(data: Mapping[str, Any]) -> Dict[str, Any]:
     return {name: a if isinstance(a, BaseModel) else _answer_adapter.validate_python(a) for name, a in data.items()}
 
 
+OutputT = TypeVar("OutputT")
+
+
 @dataclass
-class DecisionResult(Mapping[str, Any]):
-    """Answers keyed by question name. Reads like a dict: result["urgent"].probability."""
+class DecisionResult(Mapping[str, Any], Generic[OutputT]):
+    """Answers keyed by question name. Reads like a dict: result["urgent"].probability.
+
+    `output` is the filled schema instance when `decide()` was given a schema, and None otherwise.
+    """
 
     answers: Dict[str, Union[BinaryAnswer, ChoiceAnswer, ScoreAnswer, RefusalAnswer]]
     model: Optional[str] = None
     metrics: Optional[MessageMetrics] = None
     raw: Optional[Dict[str, Any]] = field(default=None, repr=False)
+    output: OutputT = None  # type: ignore[assignment]
 
     def __getitem__(self, name: str) -> Union[BinaryAnswer, ChoiceAnswer, ScoreAnswer, RefusalAnswer]:
         return self.answers[name]
@@ -247,19 +259,21 @@ class DecisionResult(Mapping[str, Any]):
         return len(self.answers)
 
     def to_dict(self) -> Dict[str, Any]:
-        """A JSON-serializable dict of the answers, model and metrics."""
+        """A JSON-serializable dict of the answers, model, metrics and schema output."""
         return {
             "answers": answers_to_dict(self.answers),
             "model": self.model,
             "metrics": self.metrics.to_dict() if self.metrics is not None else None,
+            "output": self.output.model_dump(mode="json") if isinstance(self.output, BaseModel) else None,
         }
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, Any]) -> "DecisionResult":
-        """Rebuild a result, with typed answers, from `to_dict` output."""
-        metrics = data.get("metrics")
-        return cls(
+    def from_dict(cls, data: Mapping[str, Any], schema: Optional[Type[BaseModel]] = None) -> "DecisionResult[Any]":
+        """Rebuild a result, with typed answers, from `to_dict` output. Pass the schema to rebuild `output` too."""
+        metrics, output = data.get("metrics"), data.get("output")
+        return DecisionResult(
             answers=answers_from_dict(data.get("answers") or {}),
             model=data.get("model"),
             metrics=MessageMetrics.from_dict(metrics) if metrics is not None else None,
+            output=schema.model_validate(output) if schema is not None and output is not None else None,
         )

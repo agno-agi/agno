@@ -7,7 +7,7 @@ import pytest
 pytest.importorskip("openai.resources.decisions", reason="requires openai>=3.26.0, the first release with Decisions")
 
 from agno.exceptions import ModelAuthenticationError, ModelProviderError, ModelRateLimitError
-from agno.models.decision import Choice, Noul, NoulAnswer, Predicate, PredicateAnswer, RefusalAnswer, Score
+from agno.models.decision import BinaryAnswer, Choice, Noul, Predicate, RefusalAnswer, Score
 from agno.models.openai import OpenAIDecisions
 
 QUESTIONS = {
@@ -132,7 +132,7 @@ def test_response_translates_back():
 def test_refusal():
     refused = dict(RESPONSE, answers=[*RESPONSE["answers"][1:], {"type": "refusal", "name": "damaged"}])
     model, _ = make_model([httpx.Response(200, json=refused)])
-    assert isinstance(model.decide("x", QUESTIONS)["damaged"], RefusalAnswer)
+    assert isinstance(model.decide("x", QUESTIONS, allow_refusals=True)["damaged"], RefusalAnswer)
 
 
 def test_auth_error():
@@ -167,8 +167,8 @@ def test_noul_and_predicate_both_map_to_predicate():
         "name": "damaged",
         "instructions": "Is the product damaged",
     }
-    assert noul_result["damaged"] == NoulAnswer(probability=0.92, value=True)
-    assert predicate_result["damaged"] == PredicateAnswer(probability=0.92, value=True)
+    assert noul_result["damaged"] == BinaryAnswer(probability=0.92, value=True)
+    assert predicate_result["damaged"] == BinaryAnswer(probability=0.92, value=True)
 
 
 def _with_answer(index: int, **changes: Any) -> Dict[str, Any]:

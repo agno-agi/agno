@@ -4,6 +4,10 @@ import pytest
 
 pytest.importorskip("openai.resources.decisions", reason="requires openai>=3.26.0, the first release with Decisions")
 
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
 from agno.models.decision import Choice, Noul, Score
 from agno.models.openai import OpenAIDecisions
 
@@ -33,3 +37,17 @@ def test_decide():
 
 async def test_adecide():
     _check(await OpenAIDecisions().adecide(state=TICKET, questions=QUESTIONS))
+
+
+class Ticket(BaseModel):
+    """Triage a support ticket."""
+
+    urgent: bool = Field(description="Does the customer need this resolved today?")
+    area: Literal["billing", "technical", "sales"] = Field(description="Which team owns this ticket?")
+
+
+def test_decide_with_schema():
+    result = OpenAIDecisions().decide(TICKET, Ticket)
+    assert isinstance(result.output, Ticket)
+    assert result.output.area == result["area"].value
+    assert result.output.urgent is result["urgent"].value

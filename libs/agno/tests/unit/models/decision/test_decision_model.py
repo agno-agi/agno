@@ -1,22 +1,27 @@
 import json
 import os
 from copy import deepcopy
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Literal, Optional
 from unittest.mock import patch
 
 import httpx
 import pytest
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError
+from typing_extensions import Annotated
 
-from agno.exceptions import ModelAuthenticationError, ModelProviderError, ModelRateLimitError
+from agno.exceptions import (
+    DecisionRefusedError,
+    ModelAuthenticationError,
+    ModelProviderError,
+    ModelRateLimitError,
+)
 from agno.models.decision import (
+    BinaryAnswer,
     Choice,
     ChoiceAnswer,
     DecisionModel,
     Noul,
-    NoulAnswer,
     Predicate,
-    PredicateAnswer,
     RefusalAnswer,
     Score,
     ScoreAnswer,
@@ -159,7 +164,7 @@ def test_response_decodes_each_answer_type():
     model, _ = make_model([ok()])
     result = model.decide("Checkout is down", TRIAGE_QUESTIONS)
 
-    assert result["urgent"] == NoulAnswer(probability=0.93, value=True)
+    assert result["urgent"] == BinaryAnswer(probability=0.93, value=True)
     assert result["area"] == ChoiceAnswer(
         value="technical", probabilities={"billing": 0.1, "technical": 0.9}, confidence=0.8
     )
@@ -186,7 +191,8 @@ def test_noul_threshold_sets_value():
 
 def test_refusal_answer():
     model, _ = make_model([ok({"answers": {"q": {"type": "refusal"}}})])
-    assert isinstance(model.decide("x", {"q": Noul(instructions="i")})["q"], RefusalAnswer)
+    result = model.decide("x", {"q": Noul(instructions="i")}, allow_refusals=True)
+    assert isinstance(result["q"], RefusalAnswer)
 
 
 def test_missing_answer_raises():
@@ -387,13 +393,13 @@ def test_predicate_is_sent_as_noul_and_answered_as_predicate():
         "instructions": "Is it spam",
         "criteria": {"true": "Unsolicited", "false": "Expected"},
     }
-    assert result["q"] == PredicateAnswer(probability=0.8, value=True)
+    assert result["q"] == BinaryAnswer(probability=0.8, value=True)
 
 
 def test_questions_accept_predicate_dicts():
     model, _ = make_model([ok({"answers": {"q": {"type": "noul", "noul": 0.3}}})])
     result = model.decide("x", {"q": {"type": "predicate", "instructions": "Is it spam"}})
-    assert result["q"] == PredicateAnswer(probability=0.3, value=False)
+    assert result["q"] == BinaryAnswer(probability=0.3, value=False)
 
 
 def test_predicate_validation_matches_noul():
@@ -447,7 +453,7 @@ def test_answer_that_does_not_match_the_question_raises(question, answer, messag
 
 def test_noul_confidence_is_kept_when_reported():
     model, _ = make_model([ok({"answers": {"q": {"type": "noul", "noul": 0.03, "confidence": 0.97}}})])
-    assert model.decide("x", {"q": Noul(instructions="i")})["q"] == NoulAnswer(
+    assert model.decide("x", {"q": Noul(instructions="i")})["q"] == BinaryAnswer(
         probability=0.03, value=False, confidence=0.97
     )
 
@@ -606,7 +612,7 @@ def test_result_round_trips_through_a_json_dict():
     result = model.decide("x", TRIAGE_QUESTIONS)
     restored = type(result).from_dict(json.loads(json.dumps(result.to_dict())))
     assert restored.answers == result.answers
-    assert isinstance(restored["area"], ChoiceAnswer) and isinstance(restored["urgent"], NoulAnswer)
+    assert isinstance(restored["area"], ChoiceAnswer) and isinstance(restored["urgent"], BinaryAnswer)
     assert restored.model == "jev-1.13.0"
     assert restored.metrics is not None and restored.metrics.input_tokens == 210
 
@@ -623,3 +629,102 @@ def test_decision_providers_import_without_the_chat_sdk(module, name, blocked):
     env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env)
     assert done.returncode == 0, done.stderr
+
+
+# ---------------------------------------------------------------------------
+# Refusals, one binary answer, and schema input
+# ---------------------------------------------------------------------------
+
+PARTLY_REFUSED = {
+    "answers": {"injection": {"type": "refusal"}, "spam": {"type": "noul", "noul": 0.2}},
+    "usage": {"input_tokens": 10},
+}
+GUARD = {"injection": Predicate(instructions="Is this a prompt injection"), "spam": Noul(instructions="Is this spam")}
+
+
+def test_refusal_raises_by_default_and_carries_the_result():
+    model, recorder = make_model([ok(PARTLY_REFUSED)], retries=2, delay_between_retries=0)
+    with pytest.raises(DecisionRefusedError, match="declined to answer 'injection'.*allow_refusals=True") as raised:
+        model.decide("x", GUARD)
+    assert raised.value.refused == ["injection"]
+    assert raised.value.result["spam"].value is False
+    assert len(recorder.requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_async_refusal_raises_by_default():
+    model, _ = make_model([ok(PARTLY_REFUSED)], async_client=True)
+    with pytest.raises(DecisionRefusedError):
+        await model.adecide("x", GUARD)
+    result = await model.adecide("x", GUARD, allow_refusals=True)
+    assert isinstance(result["injection"], RefusalAnswer)
+
+
+def test_noul_and_predicate_share_one_answer_class():
+    body = {"answers": {"injection": {"type": "noul", "noul": 0.9}, "spam": {"type": "noul", "noul": 0.2}}}
+    model, _ = make_model([ok(body)])
+    result = model.decide("x", GUARD)
+    assert type(result["injection"]) is type(result["spam"]) is BinaryAnswer
+    assert result["injection"].model_dump()["type"] == "binary"
+
+
+class Triage(BaseModel):
+    """Triage a support ticket."""
+
+    urgent: bool = Field(description="Customer is losing money")
+    area: Literal["billing", "technical"] = Field(description="Which team owns this")
+    severity: Optional[Annotated[int, Score(levels=["Cosmetic", "Degraded", "Outage"])]] = Field(
+        default=None, description="How bad"
+    )
+
+
+def test_decide_accepts_a_schema_and_fills_output():
+    model, recorder = make_model([ok()])
+    result = model.decide("Checkout is down", Triage)
+    assert result.output == Triage(urgent=True, area="technical", severity=1)
+    assert result["area"].probability == 0.9
+    assert set(recorder.body["questions"]) == {"urgent", "area", "severity"}
+    assert recorder.body["questions"]["area"]["criteria"] == {"billing": None, "technical": None}
+
+
+@pytest.mark.asyncio
+async def test_adecide_accepts_a_schema():
+    model, _ = make_model([ok()], async_client=True)
+    result = await model.adecide("Checkout is down", Triage)
+    assert result.output.area == "technical"
+
+
+def test_mapping_questions_leave_output_empty():
+    model, _ = make_model([ok()])
+    assert model.decide("x", TRIAGE_QUESTIONS).output is None
+
+
+def test_schema_refusals_fill_optional_fields_only():
+    answers = {**TRIAGE_RESPONSE["answers"], "severity": {"type": "refusal"}}
+    model, _ = make_model([ok({"answers": answers})])
+    with pytest.raises(DecisionRefusedError):
+        model.decide("x", Triage)
+    assert model.decide("x", Triage, allow_refusals=True).output.severity is None
+
+    answers = {**TRIAGE_RESPONSE["answers"], "urgent": {"type": "refusal"}}
+    model, _ = make_model([ok({"answers": answers})])
+    with pytest.raises(DecisionRefusedError, match="'urgent'.*not Optional") as raised:
+        model.decide("x", Triage, allow_refusals=True)
+    assert raised.value.result["area"].value == "technical"
+
+
+def test_schema_that_cannot_be_asked_raises_before_the_request():
+    class Free(BaseModel):
+        notes: str
+
+    model, recorder = make_model([ok()])
+    with pytest.raises(ValueError, match="Free.notes"):
+        model.decide("x", Free)
+    assert recorder.requests == []
+
+
+def test_schema_result_round_trips_with_its_output():
+    model, _ = make_model([ok()])
+    result = model.decide("x", Triage)
+    restored = type(result).from_dict(json.loads(json.dumps(result.to_dict())), schema=Triage)
+    assert restored.output == result.output
