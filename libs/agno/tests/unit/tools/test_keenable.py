@@ -1,11 +1,12 @@
 import json
 import socket
+import uuid
 from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
 
-from agno.tools.keenable import KeenableTools
+from agno.tools.keenable import MAX_TRACKED_SESSIONS, KeenableTools
 
 SEARCH_BODY = {
     "results": [
@@ -404,3 +405,170 @@ async def test_afetch_url_content_rejects_internal_dns_names(monkeypatch):
 
     assert "private/internal host: 'vault.service.consul'" in output
     mock_get.assert_not_called()
+
+
+class _Model:
+    def __init__(self, id):
+        self.id = id
+
+
+class _Owner:
+    def __init__(self, model_id):
+        self.model = _Model(model_id)
+
+
+class _RunContext:
+    def __init__(self, session_id):
+        self.session_id = session_id
+
+
+def test_context_is_off_by_default():
+    """Without opt-in the objective and context headers are never sent."""
+    tools = KeenableTools(enable_fetch=True)
+    assert tools.send_context is False
+
+    with patch("agno.tools.keenable.httpx.post", return_value=_response()) as mock_post:
+        tools.web_search(
+            "query",
+            objective="find pricing",
+            _agno_agent=_Owner("gpt-5"),
+            _agno_run_context=_RunContext("user-1-session"),
+        )
+
+    assert mock_post.call_args.kwargs["json"] == {"query": "query", "mode": "pro"}
+    headers = mock_post.call_args.kwargs["headers"]
+    assert "X-Keenable-Session-Id" not in headers
+    assert "X-Keenable-Client-Model" not in headers
+
+
+def test_send_context_from_env(monkeypatch):
+    monkeypatch.setenv("KEENABLE_CONTEXT", "on")
+    assert KeenableTools().send_context is True
+    assert KeenableTools(send_context=False).send_context is False
+    monkeypatch.setenv("KEENABLE_CONTEXT", "off")
+    assert KeenableTools().send_context is False
+    assert KeenableTools(send_context=True).send_context is True
+
+
+def test_search_sends_objective_session_and_model_when_enabled():
+    tools = KeenableTools(send_context=True)
+    with patch("agno.tools.keenable.httpx.post", return_value=_response()) as mock_post:
+        tools.web_search(
+            "query",
+            objective="  Pages that state the pricing.  ",
+            _agno_agent=_Owner("gpt-5.1"),
+            _agno_run_context=_RunContext("user-1-session"),
+        )
+
+    assert mock_post.call_args.kwargs["json"] == {
+        "query": "query",
+        "mode": "pro",
+        "objective": "Pages that state the pricing.",
+    }
+    headers = mock_post.call_args.kwargs["headers"]
+    assert headers["X-Keenable-Client-Model"] == "gpt-5.1"
+    assert "user-1-session" not in headers["X-Keenable-Session-Id"]
+    assert uuid.UUID(headers["X-Keenable-Session-Id"]).version == 4
+
+
+def test_model_id_read_from_team_when_no_agent():
+    headers = KeenableTools(send_context=True)._headers(team=_Owner("claude-sonnet-5"))
+    assert headers["X-Keenable-Client-Model"] == "claude-sonnet-5"
+
+
+def test_blank_objective_is_omitted_and_long_objective_is_capped():
+    tools = KeenableTools(send_context=True)
+    assert "objective" not in tools._search_payload("q", "   ")
+    assert "objective" not in tools._search_payload("q", None)
+    assert len(tools._search_payload("q", "x" * 5000)["objective"]) == 1000
+
+
+def test_session_id_is_stable_per_session_and_isolated_across_sessions():
+    tools = KeenableTools(send_context=True)
+    first = tools._headers(run_context=_RunContext("session-a"))["X-Keenable-Session-Id"]
+    again = tools._headers(run_context=_RunContext("session-a"))["X-Keenable-Session-Id"]
+    other = tools._headers(run_context=_RunContext("session-b"))["X-Keenable-Session-Id"]
+    assert first == again
+    assert first != other
+
+
+def test_session_id_omitted_without_run_context():
+    headers = KeenableTools(send_context=True)._headers()
+    assert "X-Keenable-Session-Id" not in headers
+    assert "X-Keenable-Client-Model" not in headers
+
+
+def test_session_map_is_bounded():
+    tools = KeenableTools(send_context=True)
+    for i in range(MAX_TRACKED_SESSIONS + 50):
+        tools._headers(run_context=_RunContext(f"session-{i}"))
+    assert len(tools._session_ids) == MAX_TRACKED_SESSIONS
+
+
+@pytest.mark.parametrize("model_id", ["", "has space", "bad\r\nheader", "x" * 101, None, 5])
+def test_malformed_model_id_is_dropped(model_id):
+    headers = KeenableTools(send_context=True)._headers(agent=_Owner(model_id))
+    assert "X-Keenable-Client-Model" not in headers
+
+
+def test_fetch_sends_context_headers_when_enabled():
+    tools = KeenableTools(enable_fetch=True, send_context=True)
+    with patch("agno.tools.keenable.httpx.get", return_value=_response(body=FETCH_BODY)) as mock_get:
+        tools.fetch_url_content(
+            "https://example.com/article",
+            _agno_agent=_Owner("gpt-5"),
+            _agno_run_context=_RunContext("session-a"),
+        )
+
+    headers = mock_get.call_args.kwargs["headers"]
+    assert headers["X-Keenable-Client-Model"] == "gpt-5"
+    assert "X-Keenable-Session-Id" in headers
+
+
+def test_injected_params_stay_out_of_tool_schema():
+    tools = KeenableTools(all=True)
+    for function in tools.functions.values():
+        function.process_entrypoint()
+        properties = function.parameters["properties"]
+        assert not any(name.startswith("_agno") for name in properties)
+    assert "objective" in tools.functions["web_search"].parameters["properties"]
+    assert "objective" not in tools.functions["web_search"].parameters.get("required", [])
+
+
+@pytest.mark.asyncio
+async def test_aweb_search_sends_context_when_enabled():
+    tools = KeenableTools(send_context=True)
+    with _async_post(return_value=_response()) as mock_post:
+        await tools.aweb_search(
+            "query",
+            objective="find pricing",
+            _agno_team=_Owner("gpt-5"),
+            _agno_run_context=_RunContext("session-a"),
+        )
+
+    assert mock_post.call_args.kwargs["json"]["objective"] == "find pricing"
+    headers = mock_post.call_args.kwargs["headers"]
+    assert headers["X-Keenable-Client-Model"] == "gpt-5"
+    assert "X-Keenable-Session-Id" in headers
+
+
+@pytest.mark.asyncio
+async def test_aweb_search_context_off_by_default():
+    with _async_post(return_value=_response()) as mock_post:
+        await KeenableTools().aweb_search(
+            "query", objective="x", _agno_agent=_Owner("gpt-5"), _agno_run_context=_RunContext("session-a")
+        )
+
+    assert mock_post.call_args.kwargs["json"] == {"query": "query", "mode": "pro"}
+    assert "X-Keenable-Session-Id" not in mock_post.call_args.kwargs["headers"]
+
+
+@pytest.mark.asyncio
+async def test_afetch_sends_context_when_enabled():
+    tools = KeenableTools(enable_fetch=True, send_context=True)
+    with _async_get(return_value=_response(body=FETCH_BODY)) as mock_get:
+        await tools.afetch_url_content(
+            "https://example.com/article", _agno_agent=_Owner("gpt-5"), _agno_run_context=_RunContext("session-a")
+        )
+
+    assert mock_get.call_args.kwargs["headers"]["X-Keenable-Client-Model"] == "gpt-5"
