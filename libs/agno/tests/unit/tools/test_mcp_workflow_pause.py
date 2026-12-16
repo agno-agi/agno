@@ -145,14 +145,55 @@ async def test_a_workflow_pauses_on_a_link_and_the_reply_reaches_the_server(
         await tools.close()
 
 
-async def test_a_sync_workflow_continue_is_refused_for_a_call_paused_mid_way(server_command, tmp_path):
+@pytest.mark.parametrize("stream", [False, True])
+async def test_a_sync_workflow_continue_is_refused_for_a_call_paused_mid_way(server_command, tmp_path, stream):
     db = SqliteDb(db_file=str(tmp_path / "runs.db"))
     workflow, tools = _workflow_worker(server_command, db, "plan_trip", {"city": "Rome"})
     try:
         run = await workflow.arun("plan my trip", session_id="s1")
-        requirements = _answer(run, _fill({"city": "Paris"}))
         with pytest.raises(ValueError, match="paused mid-call; continue the run with acontinue_run"):
-            workflow.continue_run(run_id=run.run_id, session_id="s1", step_requirements=requirements)
+            result = workflow.continue_run(
+                run_id=run.run_id, session_id="s1", step_requirements=_answer(run, _fill({"city": "Paris"})), stream=stream
+            )
+            if stream:
+                for _ in result:
+                    pass
+        # Refused before the run changed: it is still paused on the same question
+        run = await workflow.aget_run_output(run.run_id, session_id="s1")
+        assert run.status == RunStatus.paused
+
+        # The retry the error asks for goes on to the next question
+        run = await workflow.acontinue_run(
+            run_id=run.run_id, session_id="s1", step_requirements=_answer(run, _fill({"city": "Paris"}))
+        )
+        assert run.status == RunStatus.paused
+        _, stay = _asked(run)
+        assert [f.name for f in stay.user_input_schema] == ["nights"]
+    finally:
+        await tools.close()
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_a_steps_agent_inside_a_parallel_does_not_pause(server_command, tmp_path, stream):
+    from agno.workflow import Parallel
+
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    tools = MCPTools(command=server_command, pause_on_elicitation=True)
+    agent = Agent(id="trip-agent", name="Trip agent", model=CallOnceModel("plan_trip", {"city": "Rome"}), tools=[tools])
+    other = Step(name="other", executor=lambda step_input: "other done")
+    workflow = Workflow(
+        id="trip-flow", name="Trip flow", steps=[Parallel(Step(name="plan", agent=agent), other, name="both")], db=db
+    )
+    try:
+        # A workflow's continue cannot resume a Parallel's branch, so the tool says why instead of pausing
+        if stream:
+            async for _ in workflow.arun("plan my trip", session_id="s1", stream=True):
+                pass
+        else:
+            await workflow.arun("plan my trip", session_id="s1")
+        run = await workflow.aget_last_run_output(session_id="s1")
+        assert run.status == RunStatus.completed
+        assert any("a Parallel step cannot pause for it" in result for result in _tool_results(run, "plan_trip"))
     finally:
         await tools.close()
 

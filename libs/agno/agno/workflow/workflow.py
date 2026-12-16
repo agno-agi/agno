@@ -6738,6 +6738,13 @@ class Workflow:
             if step_req.requires_executor_input:
                 executor_step_req = step_req
                 break
+        if executor_step_req is not None:
+            paused_executor_run = _find_paused_executor_run(run_response, executor_step_req.executor_run_id)
+            if _has_mid_call_pause(paused_executor_run):
+                from agno.agent._tools import _refuse_mid_call_pause
+
+                # A call paused mid-call resumes only on acontinue_run: refuse before the run changes
+                _refuse_mid_call_pause(paused_executor_run)
 
         # Check for timeout on active requirements
         for step_req in _active_reqs:
@@ -7611,11 +7618,6 @@ class Workflow:
 
         # Find the paused executor run from step_executor_runs
         paused_run_response = _find_paused_executor_run(workflow_run_response, step_req.executor_run_id)
-        if _has_mid_call_pause(paused_run_response):
-            from agno.agent._tools import _refuse_mid_call_pause
-
-            # A call paused mid-call resumes only on acontinue_run: refuse before the executor runs
-            _refuse_mid_call_pause(paused_run_response)
 
         # Deserialize resolved requirements and apply to run_response
         requirements: list = []
@@ -7690,11 +7692,6 @@ class Workflow:
 
         # Find the paused executor run and apply resolved requirements
         paused_run_response = _find_paused_executor_run(workflow_run_response, step_req.executor_run_id)
-        if _has_mid_call_pause(paused_run_response):
-            from agno.agent._tools import _refuse_mid_call_pause
-
-            # A call paused mid-call resumes only on acontinue_run: refuse before the executor runs
-            _refuse_mid_call_pause(paused_run_response)
         applied = _apply_requirements_to_run_response(paused_run_response, requirements)
         if applied is not None:
             step_req.executor_requirements = applied

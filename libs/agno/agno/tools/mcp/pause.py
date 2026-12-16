@@ -30,15 +30,17 @@ _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 def can_pause(run_context: Any, agent: Any, team: Any) -> bool:
     """True for an agent's or a team's run, a team member's included: their acontinue_run resumes the call.
 
-    In a workflow, only a step's agent can pause: the workflow's continue routes the answer back to it.
-    A team in a workflow step cannot yet. A member's run does not carry the workflow in its context,
-    but the step marks the team and its members.
+    In a workflow, only a step's agent can pause: the workflow's continue routes the answer back to it,
+    but not to a step inside a Parallel. A team in a workflow step cannot yet. A member's run does not
+    carry the workflow in its context, but the step marks the team and its members.
     """
+    from agno.workflow.parallel import running_in_parallel
+
     if agent is None and team is None:
         return False
     if all(getattr(owner, "workflow_id", None) is None for owner in (run_context, agent, team)):
         return True
-    return team is None and not getattr(agent, "team_id", None)
+    return team is None and not getattr(agent, "team_id", None) and not running_in_parallel()
 
 
 def input_required(
