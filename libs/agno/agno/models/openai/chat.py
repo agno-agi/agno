@@ -882,19 +882,36 @@ class OpenAIChat(Model):
         if hasattr(response_message, "audio") and response_message.audio is not None:
             # If the audio output modality is requested, we can extract an audio response
             try:
+                audio_format = self.audio.get("format") if isinstance(self.audio, dict) else None
                 if isinstance(response_message.audio, dict):
-                    model_response.audio = Audio(
-                        id=response_message.audio.get("id"),
-                        content=response_message.audio.get("data"),
-                        expires_at=response_message.audio.get("expires_at"),
-                        transcript=response_message.audio.get("transcript"),
+                    audio_data = response_message.audio.get("data")
+                    audio_id = response_message.audio.get("id")
+                    audio_expires_at = response_message.audio.get("expires_at")
+                    audio_transcript = response_message.audio.get("transcript")
+                else:
+                    audio_data = response_message.audio.data
+                    audio_id = response_message.audio.id
+                    audio_expires_at = response_message.audio.expires_at
+                    audio_transcript = response_message.audio.transcript
+
+                if isinstance(audio_data, bytes):
+                    audio_data = audio_data.decode("utf-8")
+
+                if isinstance(audio_data, str):
+                    model_response.audio = Audio.from_base64(
+                        audio_data,
+                        id=audio_id,
+                        format=audio_format,
+                        expires_at=audio_expires_at,
+                        transcript=audio_transcript,
                     )
                 else:
                     model_response.audio = Audio(
-                        id=response_message.audio.id,
-                        content=response_message.audio.data,
-                        expires_at=response_message.audio.expires_at,
-                        transcript=response_message.audio.transcript,
+                        id=audio_id,
+                        content=audio_data,
+                        format=audio_format,
+                        expires_at=audio_expires_at,
+                        transcript=audio_transcript,
                     )
             except Exception as e:
                 log_warning(f"Error processing audio: {str(e)}")

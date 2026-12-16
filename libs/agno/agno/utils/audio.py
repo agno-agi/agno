@@ -1,10 +1,21 @@
 import base64
+import binascii
 import io
 import os
 import wave
 from typing import Optional
 
 from agno.utils.log import log_info
+
+_RAW_AUDIO_PREFIXES = (
+    b"RIFF",
+    b"ID3",
+    b"OggS",
+    b"fLaC",
+    b"\xff\xfb",
+    b"\xff\xf3",
+    b"\xff\xf2",
+)
 
 
 def pcm_to_wav_bytes(
@@ -24,12 +35,22 @@ def pcm_to_wav_bytes(
 
 def write_audio_to_file(audio, filename: str):
     """
-    Write base64 encoded audio file to disk.
+    Write audio data (base64-encoded or raw audio bytes) to disk.
 
-    :param audio: Base64 encoded audio file
+    :param audio: Base64-encoded audio string/bytes or raw audio bytes
     :param filename: The filepath or filename to save the audio to
     """
-    wav_bytes = base64.b64decode(audio)
+    if isinstance(audio, (bytes, bytearray)):
+        raw = bytes(audio)
+        if raw.startswith(_RAW_AUDIO_PREFIXES):
+            wav_bytes = raw
+        else:
+            try:
+                wav_bytes = base64.b64decode(raw, validate=True)
+            except (binascii.Error, ValueError):
+                wav_bytes = raw
+    else:
+        wav_bytes = base64.b64decode(audio)
 
     # Create `filepath` directory if it doesn't exist.
     if os.path.dirname(filename):
