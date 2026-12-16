@@ -161,6 +161,7 @@ from agno.workflow.utils import (
     finalize_workflow_completion,
     is_executor_pause,
     resolve_executor_pause,
+    resolve_paused_inner_step_from_context,
     save_paused_session,
     step_pause_status,
 )
@@ -3118,11 +3119,18 @@ class Workflow:
 
                     # Check if executor (agent/team) is paused for tool-level HITL
                     if is_executor_pause(step_output):
-                        resolved = resolve_executor_pause(step, workflow_run_response)
+                        pause_ctx = getattr(step_output, "pause_context", None)
+                        resolved = resolve_executor_pause(step, workflow_run_response, pause_context=pause_ctx)
                         if resolved:
                             _inner, _executor_run = resolved
                             apply_executor_pause(
-                                _inner, i, step_name, _executor_run, workflow_run_response, collected_step_outputs
+                                _inner,
+                                i,
+                                step_name,
+                                _executor_run,
+                                workflow_run_response,
+                                collected_step_outputs,
+                                pause_context=pause_ctx,
                             )
                             save_paused_session(self, session, workflow_run_response)
                             return workflow_run_response
@@ -3502,7 +3510,10 @@ class Workflow:
 
                                 # Check if executor is paused for tool-level HITL
                                 if is_executor_pause(step_output):
-                                    resolved = resolve_executor_pause(step, workflow_run_response)
+                                    pause_ctx = getattr(step_output, "pause_context", None)
+                                    resolved = resolve_executor_pause(
+                                        step, workflow_run_response, pause_context=pause_ctx
+                                    )
                                     if resolved:
                                         _inner, _executor_run = resolved
                                         step_req = apply_executor_pause(
@@ -3512,6 +3523,7 @@ class Workflow:
                                             _executor_run,
                                             workflow_run_response,
                                             collected_step_outputs,
+                                            pause_context=pause_ctx,
                                         )
                                         yield create_executor_paused_event(
                                             step_req, _inner, i, step_name, workflow_run_response
@@ -4125,11 +4137,18 @@ class Workflow:
 
                     # Check if executor (agent/team) is paused for tool-level HITL
                     if is_executor_pause(step_output):
-                        resolved = resolve_executor_pause(step, workflow_run_response)
+                        pause_ctx = getattr(step_output, "pause_context", None)
+                        resolved = resolve_executor_pause(step, workflow_run_response, pause_context=pause_ctx)
                         if resolved:
                             _inner, _executor_run = resolved
                             apply_executor_pause(
-                                _inner, i, step_name, _executor_run, workflow_run_response, collected_step_outputs
+                                _inner,
+                                i,
+                                step_name,
+                                _executor_run,
+                                workflow_run_response,
+                                collected_step_outputs,
+                                pause_context=pause_ctx,
                             )
                             await asave_paused_session(self, workflow_session, workflow_run_response)
                             return workflow_run_response
@@ -4543,7 +4562,10 @@ class Workflow:
 
                                 # Check if executor is paused for tool-level HITL
                                 if is_executor_pause(step_output):
-                                    resolved = resolve_executor_pause(step, workflow_run_response)
+                                    pause_ctx = getattr(step_output, "pause_context", None)
+                                    resolved = resolve_executor_pause(
+                                        step, workflow_run_response, pause_context=pause_ctx
+                                    )
                                     if resolved:
                                         _inner, _executor_run = resolved
                                         step_req = apply_executor_pause(
@@ -4553,6 +4575,7 @@ class Workflow:
                                             _executor_run,
                                             workflow_run_response,
                                             collected_step_outputs,
+                                            pause_context=pause_ctx,
                                         )
                                         yield create_executor_paused_event(
                                             step_req, _inner, i, step_name, workflow_run_response
@@ -7086,6 +7109,8 @@ class Workflow:
                     step_input.additional_data["user_input"] = user_input
 
                 # Handle executor HITL - route requirements back to paused agent/team
+                container_resume_ctx: Optional[Dict[str, Any]] = None
+                resumed_container_output: Optional[StepOutput] = None
                 executor_step_req = kwargs.get("executor_step_requirement")
                 if i == start_step_index and executor_step_req and executor_step_req.requires_executor_input:
                     # Store StepExecutorContinuedEvent before routing back
@@ -7112,7 +7137,8 @@ class Workflow:
                     raise_if_cancelled(workflow_run_response.run_id)  # type: ignore
 
                     if is_executor_pause(step_output):
-                        resolved = resolve_executor_pause(step, workflow_run_response)
+                        pause_ctx = executor_step_req.executor_pause_context
+                        resolved = resolve_executor_pause(step, workflow_run_response, pause_context=pause_ctx)
                         if resolved:
                             _inner, _executor_run = resolved
                             # Executor still paused (chained HITL) - re-pause workflow
@@ -7123,46 +7149,56 @@ class Workflow:
                                 _executor_run,
                                 workflow_run_response,
                                 collected_step_outputs,
+                                pause_context=pause_ctx,
                             )
                             save_paused_session(self, session, workflow_run_response)
                             return workflow_run_response
 
-                    # Executor completed - continue with result
-                    if workflow_run_response is not None and hasattr(step, "_store_executor_response"):
-                        self._store_continue_executor_response(workflow_run_response, step_output)
+                    if executor_step_req.executor_pause_context is not None and isinstance(
+                        step, (Condition, Loop, Steps, Router)
+                    ):
+                        # Inner step inside a container finished; resume the enclosing container
+                        # with this completed StepOutput instead of skipping remaining sub-steps.
+                        container_resume_ctx = executor_step_req.executor_pause_context
+                        resumed_container_output = step_output
+                        kwargs["executor_step_requirement"] = None
+                    else:
+                        # Executor completed - continue with result
+                        if workflow_run_response is not None and hasattr(step, "_store_executor_response"):
+                            self._store_continue_executor_response(workflow_run_response, step_output)
 
-                    previous_step_outputs[step_name] = step_output
-                    collected_step_outputs.append(step_output)
-                    _check_failed_step(step, step_output, workflow_run_response, collected_step_outputs)
-                    shared_images.extend(step_output.images or [])
-                    shared_videos.extend(step_output.videos or [])
-                    shared_audio.extend(step_output.audio or [])
-                    shared_files.extend(step_output.files or [])
-                    output_images.extend(step_output.images or [])
-                    output_videos.extend(step_output.videos or [])
-                    output_audio.extend(step_output.audio or [])
-                    output_files.extend(step_output.files or [])
-                    if step_output.stop:
-                        break
+                        previous_step_outputs[step_name] = step_output
+                        collected_step_outputs.append(step_output)
+                        _check_failed_step(step, step_output, workflow_run_response, collected_step_outputs)
+                        shared_images.extend(step_output.images or [])
+                        shared_videos.extend(step_output.videos or [])
+                        shared_audio.extend(step_output.audio or [])
+                        shared_files.extend(step_output.files or [])
+                        output_images.extend(step_output.images or [])
+                        output_videos.extend(step_output.videos or [])
+                        output_audio.extend(step_output.audio or [])
+                        output_files.extend(step_output.files or [])
+                        if step_output.stop:
+                            break
 
-                    # Post-execution output review after executor HITL completes
-                    if isinstance(step, (Step, Router)):
-                        review_result = check_output_review_status(step, i, step_input, step_output)
-                        if review_result.should_pause:
-                            apply_post_execution_pause_state(
-                                workflow_run_response,
-                                i,
-                                step_name,
-                                collected_step_outputs,
-                                review_result,
-                                step_output,
-                                previous_step_outputs=previous_step_outputs,
-                            )
-                            save_paused_session(self, session, workflow_run_response)
-                            return workflow_run_response
+                        # Post-execution output review after executor HITL completes
+                        if isinstance(step, (Step, Router)):
+                            review_result = check_output_review_status(step, i, step_input, step_output)
+                            if review_result.should_pause:
+                                apply_post_execution_pause_state(
+                                    workflow_run_response,
+                                    i,
+                                    step_name,
+                                    collected_step_outputs,
+                                    review_result,
+                                    step_output,
+                                    previous_step_outputs=previous_step_outputs,
+                                )
+                                save_paused_session(self, session, workflow_run_response)
+                                return workflow_run_response
 
-                    kwargs["executor_step_requirement"] = None
-                    continue
+                        kwargs["executor_step_requirement"] = None
+                        continue
 
                 # Inject rejection feedback and previous output for retry
                 if i == start_step_index and rejection_feedback:
@@ -7178,6 +7214,7 @@ class Workflow:
                 # so the loop continues refining from where it left off
                 if (
                     i == start_step_index
+                    and not container_resume_ctx
                     and isinstance(step, Loop)
                     and getattr(step, "forward_iteration_output", False)
                     and kwargs.get("loop_previous_results")
@@ -7191,7 +7228,12 @@ class Workflow:
 
                 # Handle Condition with on_reject="else" - execute else branch directly
                 execute_else_branch = kwargs.get("execute_else_branch", False)
-                if i == start_step_index and isinstance(step, Condition) and execute_else_branch:
+                if (
+                    i == start_step_index
+                    and not container_resume_ctx
+                    and isinstance(step, Condition)
+                    and execute_else_branch
+                ):
                     log_debug(f"Condition '{step_name}' executing else branch (user rejected with on_reject='else')")
 
                     step_output = step.execute(
@@ -7234,7 +7276,12 @@ class Workflow:
                     continue
 
                 # Handle Router re-route: pause for user route selection after review rejection
-                if i == start_step_index and isinstance(step, Router) and kwargs.get("router_reroute"):
+                if (
+                    i == start_step_index
+                    and not container_resume_ctx
+                    and isinstance(step, Router)
+                    and kwargs.get("router_reroute")
+                ):
                     log_debug(f"Router '{step_name}' re-routing: pausing for user route selection")
                     kwargs["router_reroute"] = False  # Clear flag
                     reroute_pause = step_pause_status(step, i, step_input, "Router", for_route_selection=True)
@@ -7247,7 +7294,7 @@ class Workflow:
                     return workflow_run_response
 
                 # Handle Router with user selection - execute only the selected steps
-                if i == start_step_index and isinstance(step, Router) and router_selection:
+                if i == start_step_index and not container_resume_ctx and isinstance(step, Router) and router_selection:
                     log_debug(f"Router '{step_name}' executing with user selection: {router_selection}")
 
                     # Get the selected steps from the router
@@ -7291,7 +7338,10 @@ class Workflow:
 
                     # Check if executor (agent/team) inside router is paused for tool-level HITL
                     if is_executor_pause(step_output):
-                        resolved = resolve_executor_pause(step, workflow_run_response, force_find_inner=True)
+                        pause_ctx = getattr(step_output, "pause_context", None)
+                        resolved = resolve_executor_pause(
+                            step, workflow_run_response, force_find_inner=True, pause_context=pause_ctx
+                        )
                         if resolved:
                             _router_inner, _executor_run = resolved
                             apply_executor_pause(
@@ -7301,6 +7351,7 @@ class Workflow:
                                 _executor_run,
                                 workflow_run_response,
                                 collected_step_outputs,
+                                pause_context=pause_ctx,
                             )
                             save_paused_session(self, session, workflow_run_response)
                             return workflow_run_response
@@ -7350,7 +7401,11 @@ class Workflow:
                 # Check if step requires HITL (confirmation, user input, or route selection) - for subsequent steps
                 # Skip the check only for the step whose HITL was just resolved (not for skipped-to steps)
                 hitl_resolved_index = kwargs.get("hitl_resolved_for_step")
-                if i == hitl_resolved_index and not kwargs.get("executor_step_requirement"):
+                if (
+                    i == hitl_resolved_index
+                    and not kwargs.get("executor_step_requirement")
+                    and not container_resume_ctx
+                ):
                     # Step-level HITL was just resolved — store StepContinuedEvent
                     self._handle_event(
                         StepContinuedEvent(
@@ -7377,9 +7432,12 @@ class Workflow:
                         return workflow_run_response
 
                 try:
-                    # Build extra kwargs for Loop resume if applicable
+                    # Build extra kwargs for Loop / container resume if applicable
                     extra_kwargs: Dict[str, Any] = {}
-                    if isinstance(step, Loop) and i == start_step_index:
+                    if container_resume_ctx is not None and isinstance(step, (Condition, Loop, Steps, Router)):
+                        extra_kwargs["resume_pause_context"] = container_resume_ctx
+                        extra_kwargs["resumed_step_output"] = resumed_container_output
+                    elif isinstance(step, Loop) and i == start_step_index:
                         if kwargs.get("loop_resume_from_iteration"):
                             extra_kwargs["resume_from_iteration"] = kwargs["loop_resume_from_iteration"]
                         if kwargs.get("loop_previous_results"):
@@ -7442,7 +7500,8 @@ class Workflow:
 
                 # Check if executor (agent/team) is paused for tool-level HITL
                 if is_executor_pause(step_output):
-                    resolved = resolve_executor_pause(step, workflow_run_response)
+                    pause_ctx = getattr(step_output, "pause_context", None)
+                    resolved = resolve_executor_pause(step, workflow_run_response, pause_context=pause_ctx)
                     if resolved:
                         _inner, _executor_run = resolved
                         apply_executor_pause(
@@ -7452,6 +7511,7 @@ class Workflow:
                             _executor_run,
                             workflow_run_response,
                             collected_step_outputs,
+                            pause_context=pause_ctx,
                         )
                         save_paused_session(self, session, workflow_run_response)
                         return workflow_run_response
@@ -7558,6 +7618,21 @@ class Workflow:
 
         return workflow_run_response
 
+    def _resolve_route_inner_step(self, step: Any, step_req: Any) -> Any:
+        """Resolve a possibly composite workflow step to the inner leaf Step that paused."""
+        inner_step = resolve_paused_inner_step_from_context(step, getattr(step_req, "executor_pause_context", None))
+        if inner_step is None:
+            inner_step = (
+                step
+                if isinstance(step, Step)
+                else _find_inner_step_by_executor(
+                    step,
+                    executor_id=step_req.executor_id,
+                    executor_name=step_req.executor_name,
+                )
+            )
+        return inner_step if inner_step is not None else step
+
     def _route_executor_requirements(
         self,
         step: Any,
@@ -7571,18 +7646,7 @@ class Workflow:
         """
         from agno.run.requirement import RunRequirement
 
-        # Resolve to the inner Step that owns the executor (handles composite steps like Condition, Loop, etc.)
-        inner_step = (
-            step
-            if isinstance(step, Step)
-            else _find_inner_step_by_executor(
-                step,
-                executor_id=step_req.executor_id,
-                executor_name=step_req.executor_name,
-            )
-        )
-        if inner_step is None:
-            inner_step = step
+        inner_step = self._resolve_route_inner_step(step, step_req)
 
         executor = getattr(inner_step, "agent", None) or getattr(inner_step, "team", None)
         if executor is None:
@@ -7634,18 +7698,7 @@ class Workflow:
         from agno.run.requirement import RunRequirement
         from agno.run.team import TeamRunOutput
 
-        # Resolve to the inner Step that owns the executor
-        inner_step = (
-            step
-            if isinstance(step, Step)
-            else _find_inner_step_by_executor(
-                step,
-                executor_id=step_req.executor_id,
-                executor_name=step_req.executor_name,
-            )
-        )
-        if inner_step is None:
-            inner_step = step
+        inner_step = self._resolve_route_inner_step(step, step_req)
 
         executor = getattr(inner_step, "agent", None) or getattr(inner_step, "team", None)
         if executor is None:
@@ -7724,18 +7777,7 @@ class Workflow:
         from agno.run.requirement import RunRequirement
         from agno.run.team import TeamRunOutput
 
-        # Resolve to the inner Step that owns the executor
-        inner_step = (
-            step
-            if isinstance(step, Step)
-            else _find_inner_step_by_executor(
-                step,
-                executor_id=step_req.executor_id,
-                executor_name=step_req.executor_name,
-            )
-        )
-        if inner_step is None:
-            inner_step = step
+        inner_step = self._resolve_route_inner_step(step, step_req)
 
         executor = getattr(inner_step, "agent", None) or getattr(inner_step, "team", None)
         if executor is None:
@@ -7814,18 +7856,7 @@ class Workflow:
         """Async variant: Route resolved requirements back to a paused executor."""
         from agno.run.requirement import RunRequirement
 
-        # Resolve to the inner Step that owns the executor
-        inner_step = (
-            step
-            if isinstance(step, Step)
-            else _find_inner_step_by_executor(
-                step,
-                executor_id=step_req.executor_id,
-                executor_name=step_req.executor_name,
-            )
-        )
-        if inner_step is None:
-            inner_step = step
+        inner_step = self._resolve_route_inner_step(step, step_req)
 
         executor = getattr(inner_step, "agent", None) or getattr(inner_step, "team", None)
         if executor is None:
@@ -7942,6 +7973,8 @@ class Workflow:
                     step_input.additional_data["user_input"] = user_input
 
                 # Handle executor HITL - route requirements back to paused agent/team (streaming)
+                container_resume_ctx: Optional[Dict[str, Any]] = None
+                resumed_container_output: Optional[StepOutput] = None
                 executor_step_req = kwargs.get("executor_step_requirement")
                 if i == start_step_index and executor_step_req and executor_step_req.requires_executor_input:
                     # Emit StepExecutorContinuedEvent before routing back
@@ -7983,7 +8016,8 @@ class Workflow:
                         step_output = StepOutput(content="")
 
                     if is_executor_pause(step_output):
-                        resolved = resolve_executor_pause(step, workflow_run_response)
+                        pause_ctx = executor_step_req.executor_pause_context
+                        resolved = resolve_executor_pause(step, workflow_run_response, pause_context=pause_ctx)
                         if resolved:
                             _inner, _executor_run = resolved
                             new_req = apply_executor_pause(
@@ -7993,58 +8027,66 @@ class Workflow:
                                 _executor_run,
                                 workflow_run_response,
                                 collected_step_outputs,
+                                pause_context=pause_ctx,
                             )
                             yield create_executor_paused_event(new_req, _inner, i, step_name, workflow_run_response)
                             save_paused_session(self, session, workflow_run_response)
                             return
 
-                    previous_step_outputs[step_name] = step_output
-                    collected_step_outputs.append(step_output)
-                    _check_failed_step(step, step_output, workflow_run_response, collected_step_outputs)
-                    shared_images.extend(step_output.images or [])
-                    shared_videos.extend(step_output.videos or [])
-                    shared_audio.extend(step_output.audio or [])
-                    shared_files.extend(step_output.files or [])
-                    output_images.extend(step_output.images or [])
-                    output_videos.extend(step_output.videos or [])
-                    output_audio.extend(step_output.audio or [])
-                    output_files.extend(step_output.files or [])
-                    if step_output.stop:
-                        break
+                    if executor_step_req.executor_pause_context is not None and isinstance(
+                        step, (Condition, Loop, Steps, Router)
+                    ):
+                        container_resume_ctx = executor_step_req.executor_pause_context
+                        resumed_container_output = step_output
+                        kwargs["executor_step_requirement"] = None
+                    else:
+                        previous_step_outputs[step_name] = step_output
+                        collected_step_outputs.append(step_output)
+                        _check_failed_step(step, step_output, workflow_run_response, collected_step_outputs)
+                        shared_images.extend(step_output.images or [])
+                        shared_videos.extend(step_output.videos or [])
+                        shared_audio.extend(step_output.audio or [])
+                        shared_files.extend(step_output.files or [])
+                        output_images.extend(step_output.images or [])
+                        output_videos.extend(step_output.videos or [])
+                        output_audio.extend(step_output.audio or [])
+                        output_files.extend(step_output.files or [])
+                        if step_output.stop:
+                            break
 
-                    # Post-execution output review after executor HITL completes (streaming)
-                    if isinstance(step, (Step, Router)):
-                        review_result = check_output_review_status(step, i, step_input, step_output)
-                        if review_result.should_pause:
-                            apply_post_execution_pause_state(
-                                workflow_run_response,
-                                i,
-                                step_name,
-                                collected_step_outputs,
-                                review_result,
-                                step_output,
-                                previous_step_outputs=previous_step_outputs,
-                            )
-                            review_event = StepOutputReviewEvent(
-                                run_id=workflow_run_response.run_id or "",
-                                workflow_name=workflow_run_response.workflow_name,
-                                workflow_id=workflow_run_response.workflow_id,
-                                session_id=workflow_run_response.session_id,
-                                step_name=step_name,
-                                step_index=i,
-                                step_id=getattr(step, "step_id", None),
-                                output_review_message=getattr(
-                                    review_result.step_requirement, "output_review_message", None
+                        # Post-execution output review after executor HITL completes (streaming)
+                        if isinstance(step, (Step, Router)):
+                            review_result = check_output_review_status(step, i, step_input, step_output)
+                            if review_result.should_pause:
+                                apply_post_execution_pause_state(
+                                    workflow_run_response,
+                                    i,
+                                    step_name,
+                                    collected_step_outputs,
+                                    review_result,
+                                    step_output,
+                                    previous_step_outputs=previous_step_outputs,
                                 )
-                                if review_result.step_requirement
-                                else None,
-                            )
-                            yield self._handle_event(review_event, workflow_run_response)
-                            save_paused_session(self, session, workflow_run_response)
-                            return
+                                review_event = StepOutputReviewEvent(
+                                    run_id=workflow_run_response.run_id or "",
+                                    workflow_name=workflow_run_response.workflow_name,
+                                    workflow_id=workflow_run_response.workflow_id,
+                                    session_id=workflow_run_response.session_id,
+                                    step_name=step_name,
+                                    step_index=i,
+                                    step_id=getattr(step, "step_id", None),
+                                    output_review_message=getattr(
+                                        review_result.step_requirement, "output_review_message", None
+                                    )
+                                    if review_result.step_requirement
+                                    else None,
+                                )
+                                yield self._handle_event(review_event, workflow_run_response)
+                                save_paused_session(self, session, workflow_run_response)
+                                return
 
-                    kwargs["executor_step_requirement"] = None
-                    continue
+                        kwargs["executor_step_requirement"] = None
+                        continue
 
                 # Inject rejection feedback and previous output for retry
                 if i == start_step_index and rejection_feedback:
@@ -8060,6 +8102,7 @@ class Workflow:
                 # so the loop continues refining from where it left off
                 if (
                     i == start_step_index
+                    and not container_resume_ctx
                     and isinstance(step, Loop)
                     and getattr(step, "forward_iteration_output", False)
                     and kwargs.get("loop_previous_results")
@@ -8073,7 +8116,12 @@ class Workflow:
 
                 # Handle Condition with on_reject="else" - execute else branch directly (streaming)
                 execute_else_branch = kwargs.get("execute_else_branch", False)
-                if i == start_step_index and isinstance(step, Condition) and execute_else_branch:
+                if (
+                    i == start_step_index
+                    and not container_resume_ctx
+                    and isinstance(step, Condition)
+                    and execute_else_branch
+                ):
                     log_debug(
                         f"Condition '{step_name}' executing else branch (streaming, user rejected with on_reject='else')"
                     )
@@ -8146,7 +8194,12 @@ class Workflow:
                     continue
 
                 # Handle Router re-route: pause for user route selection after review rejection (streaming)
-                if i == start_step_index and isinstance(step, Router) and kwargs.get("router_reroute"):
+                if (
+                    i == start_step_index
+                    and not container_resume_ctx
+                    and isinstance(step, Router)
+                    and kwargs.get("router_reroute")
+                ):
                     log_debug(f"Router '{step_name}' re-routing: pausing for user route selection (streaming)")
                     kwargs["router_reroute"] = False
                     reroute_pause = step_pause_status(step, i, step_input, "Router", for_route_selection=True)
@@ -8161,7 +8214,7 @@ class Workflow:
                     return
 
                 # Handle Router with user selection - execute only the selected steps (streaming)
-                if i == start_step_index and isinstance(step, Router) and router_selection:
+                if i == start_step_index and not container_resume_ctx and isinstance(step, Router) and router_selection:
                     log_debug(f"Router '{step_name}' executing with user selection (streaming): {router_selection}")
 
                     # Get the selected steps from the router
@@ -8238,7 +8291,10 @@ class Workflow:
 
                     # Check if executor (agent/team) inside router is paused for tool-level HITL
                     if is_executor_pause(final_router_output):
-                        resolved = resolve_executor_pause(step, workflow_run_response, force_find_inner=True)
+                        pause_ctx = getattr(final_router_output, "pause_context", None)
+                        resolved = resolve_executor_pause(
+                            step, workflow_run_response, force_find_inner=True, pause_context=pause_ctx
+                        )
                         if resolved:
                             _router_inner, _executor_run = resolved
                             new_req = apply_executor_pause(
@@ -8248,6 +8304,7 @@ class Workflow:
                                 _executor_run,
                                 workflow_run_response,
                                 collected_step_outputs,
+                                pause_context=pause_ctx,
                             )
                             yield create_executor_paused_event(
                                 new_req, _router_inner, i, step_name, workflow_run_response
@@ -8304,7 +8361,11 @@ class Workflow:
                 # Check if step requires HITL (confirmation, user input, or route selection) - for subsequent steps
                 # Skip the check only for the step whose HITL was just resolved (not for skipped-to steps)
                 hitl_resolved_index = kwargs.get("hitl_resolved_for_step")
-                if i == hitl_resolved_index and not kwargs.get("executor_step_requirement"):
+                if (
+                    i == hitl_resolved_index
+                    and not kwargs.get("executor_step_requirement")
+                    and not container_resume_ctx
+                ):
                     # Step-level HITL was just resolved — emit StepContinuedEvent
                     yield self._handle_event(
                         StepContinuedEvent(
@@ -8347,6 +8408,11 @@ class Workflow:
                 step_output = None
                 draining_after_cancel = False
                 try:
+                    extra_kwargs: Dict[str, Any] = {}
+                    if container_resume_ctx is not None and isinstance(step, (Condition, Loop, Steps, Router)):
+                        extra_kwargs["resume_pause_context"] = container_resume_ctx
+                        extra_kwargs["resumed_step_output"] = resumed_container_output
+
                     for event in step.execute_stream(  # type: ignore[union-attr]
                         step_input,
                         session_id=session.session_id,
@@ -8364,6 +8430,7 @@ class Workflow:
                         else None,
                         num_history_runs=self.num_history_runs,
                         background_tasks=background_tasks,
+                        **extra_kwargs,
                     ):
                         is_bypass = isinstance(event, _EXECUTOR_CANCEL_BYPASS_EVENT_TYPES)
                         if not draining_after_cancel and not is_bypass:
@@ -8383,7 +8450,8 @@ class Workflow:
 
                             # Check if executor is paused for tool-level HITL
                             if is_executor_pause(step_output):
-                                resolved = resolve_executor_pause(step, workflow_run_response)
+                                pause_ctx = getattr(step_output, "pause_context", None)
+                                resolved = resolve_executor_pause(step, workflow_run_response, pause_context=pause_ctx)
                                 if resolved:
                                     _inner, _executor_run = resolved
                                     step_req = apply_executor_pause(
@@ -8393,6 +8461,7 @@ class Workflow:
                                         _executor_run,
                                         workflow_run_response,
                                         collected_step_outputs,
+                                        pause_context=pause_ctx,
                                     )
                                     yield create_executor_paused_event(
                                         step_req, _inner, i, step_name, workflow_run_response
@@ -9169,6 +9238,8 @@ class Workflow:
                     step_input.additional_data["user_input"] = user_input
 
                 # Handle executor HITL - route requirements back to paused agent/team (async)
+                container_resume_ctx: Optional[Dict[str, Any]] = None
+                resumed_container_output: Optional[StepOutput] = None
                 executor_step_req = kwargs.get("executor_step_requirement")
                 if i == start_step_index and executor_step_req and executor_step_req.requires_executor_input:
                     # Store StepExecutorContinuedEvent before routing back (async)
@@ -9195,7 +9266,8 @@ class Workflow:
                     await araise_if_cancelled(workflow_run_response.run_id)  # type: ignore
 
                     if is_executor_pause(step_output):
-                        resolved = resolve_executor_pause(step, workflow_run_response)
+                        pause_ctx = executor_step_req.executor_pause_context
+                        resolved = resolve_executor_pause(step, workflow_run_response, pause_context=pause_ctx)
                         if resolved:
                             _inner, _executor_run = resolved
                             apply_executor_pause(
@@ -9205,42 +9277,50 @@ class Workflow:
                                 _executor_run,
                                 workflow_run_response,
                                 collected_step_outputs,
+                                pause_context=pause_ctx,
                             )
                             await asave_paused_session(self, session, workflow_run_response)
                             return workflow_run_response
 
-                    previous_step_outputs[step_name] = step_output
-                    collected_step_outputs.append(step_output)
-                    _check_failed_step(step, step_output, workflow_run_response, collected_step_outputs)
-                    shared_images.extend(step_output.images or [])
-                    shared_videos.extend(step_output.videos or [])
-                    shared_audio.extend(step_output.audio or [])
-                    shared_files.extend(step_output.files or [])
-                    output_images.extend(step_output.images or [])
-                    output_videos.extend(step_output.videos or [])
-                    output_audio.extend(step_output.audio or [])
-                    output_files.extend(step_output.files or [])
-                    if step_output.stop:
-                        break
+                    if executor_step_req.executor_pause_context is not None and isinstance(
+                        step, (Condition, Loop, Steps, Router)
+                    ):
+                        container_resume_ctx = executor_step_req.executor_pause_context
+                        resumed_container_output = step_output
+                        kwargs["executor_step_requirement"] = None
+                    else:
+                        previous_step_outputs[step_name] = step_output
+                        collected_step_outputs.append(step_output)
+                        _check_failed_step(step, step_output, workflow_run_response, collected_step_outputs)
+                        shared_images.extend(step_output.images or [])
+                        shared_videos.extend(step_output.videos or [])
+                        shared_audio.extend(step_output.audio or [])
+                        shared_files.extend(step_output.files or [])
+                        output_images.extend(step_output.images or [])
+                        output_videos.extend(step_output.videos or [])
+                        output_audio.extend(step_output.audio or [])
+                        output_files.extend(step_output.files or [])
+                        if step_output.stop:
+                            break
 
-                    # Post-execution output review after executor HITL completes (async)
-                    if isinstance(step, (Step, Router)):
-                        review_result = check_output_review_status(step, i, step_input, step_output)
-                        if review_result.should_pause:
-                            apply_post_execution_pause_state(
-                                workflow_run_response,
-                                i,
-                                step_name,
-                                collected_step_outputs,
-                                review_result,
-                                step_output,
-                                previous_step_outputs=previous_step_outputs,
-                            )
-                            await asave_paused_session(self, session, workflow_run_response)
-                            return workflow_run_response
+                        # Post-execution output review after executor HITL completes (async)
+                        if isinstance(step, (Step, Router)):
+                            review_result = check_output_review_status(step, i, step_input, step_output)
+                            if review_result.should_pause:
+                                apply_post_execution_pause_state(
+                                    workflow_run_response,
+                                    i,
+                                    step_name,
+                                    collected_step_outputs,
+                                    review_result,
+                                    step_output,
+                                    previous_step_outputs=previous_step_outputs,
+                                )
+                                await asave_paused_session(self, session, workflow_run_response)
+                                return workflow_run_response
 
-                    kwargs["executor_step_requirement"] = None
-                    continue
+                        kwargs["executor_step_requirement"] = None
+                        continue
 
                 # Inject rejection feedback and previous output for retry
                 if i == start_step_index and rejection_feedback:
@@ -9256,6 +9336,7 @@ class Workflow:
                 # so the loop continues refining from where it left off
                 if (
                     i == start_step_index
+                    and not container_resume_ctx
                     and isinstance(step, Loop)
                     and getattr(step, "forward_iteration_output", False)
                     and kwargs.get("loop_previous_results")
@@ -9271,7 +9352,12 @@ class Workflow:
 
                 # Handle Condition with on_reject="else" - execute else branch directly (async)
                 execute_else_branch = kwargs.get("execute_else_branch", False)
-                if i == start_step_index and isinstance(step, Condition) and execute_else_branch:
+                if (
+                    i == start_step_index
+                    and not container_resume_ctx
+                    and isinstance(step, Condition)
+                    and execute_else_branch
+                ):
                     log_debug(f"Condition '{step_name}' executing else branch (user rejected with on_reject='else')")
 
                     step_output = await step.aexecute(
@@ -9314,7 +9400,12 @@ class Workflow:
                     continue
 
                 # Handle Router re-route: pause for user route selection after review rejection (async)
-                if i == start_step_index and isinstance(step, Router) and kwargs.get("router_reroute"):
+                if (
+                    i == start_step_index
+                    and not container_resume_ctx
+                    and isinstance(step, Router)
+                    and kwargs.get("router_reroute")
+                ):
                     log_debug(f"Router '{step_name}' re-routing: pausing for user route selection (async)")
                     kwargs["router_reroute"] = False
                     reroute_pause = step_pause_status(step, i, step_input, "Router", for_route_selection=True)
@@ -9326,7 +9417,7 @@ class Workflow:
                     return workflow_run_response
 
                 # Handle Router with user selection - execute only the selected steps (async)
-                if i == start_step_index and isinstance(step, Router) and router_selection:
+                if i == start_step_index and not container_resume_ctx and isinstance(step, Router) and router_selection:
                     log_debug(f"Router '{step_name}' executing with user selection (async): {router_selection}")
 
                     # Get the selected steps from the router
@@ -9369,7 +9460,10 @@ class Workflow:
 
                     # Check if executor (agent/team) inside router is paused for tool-level HITL (async)
                     if is_executor_pause(step_output):
-                        resolved = resolve_executor_pause(step, workflow_run_response, force_find_inner=True)
+                        pause_ctx = getattr(step_output, "pause_context", None)
+                        resolved = resolve_executor_pause(
+                            step, workflow_run_response, force_find_inner=True, pause_context=pause_ctx
+                        )
                         if resolved:
                             _router_inner, _executor_run = resolved
                             apply_executor_pause(
@@ -9379,6 +9473,7 @@ class Workflow:
                                 _executor_run,
                                 workflow_run_response,
                                 collected_step_outputs,
+                                pause_context=pause_ctx,
                             )
                             await asave_paused_session(self, session, workflow_run_response)
                             return workflow_run_response
@@ -9420,7 +9515,11 @@ class Workflow:
                 # Check if step requires HITL (confirmation, user input, or route selection) - for subsequent steps
                 # Skip the check only for the step whose HITL was just resolved (not for skipped-to steps)
                 hitl_resolved_index = kwargs.get("hitl_resolved_for_step")
-                if i == hitl_resolved_index and not kwargs.get("executor_step_requirement"):
+                if (
+                    i == hitl_resolved_index
+                    and not kwargs.get("executor_step_requirement")
+                    and not container_resume_ctx
+                ):
                     # Step-level HITL was just resolved — store StepContinuedEvent
                     self._handle_event(
                         StepContinuedEvent(
@@ -9447,9 +9546,12 @@ class Workflow:
                         return workflow_run_response
 
                 try:
-                    # Build extra kwargs for Loop resume if applicable
+                    # Build extra kwargs for Loop / container resume if applicable
                     extra_kwargs: Dict[str, Any] = {}
-                    if isinstance(step, Loop) and i == start_step_index:
+                    if container_resume_ctx is not None and isinstance(step, (Condition, Loop, Steps, Router)):
+                        extra_kwargs["resume_pause_context"] = container_resume_ctx
+                        extra_kwargs["resumed_step_output"] = resumed_container_output
+                    elif isinstance(step, Loop) and i == start_step_index:
                         if kwargs.get("loop_resume_from_iteration"):
                             extra_kwargs["resume_from_iteration"] = kwargs["loop_resume_from_iteration"]
                         if kwargs.get("loop_previous_results"):
@@ -9508,7 +9610,8 @@ class Workflow:
 
                 # Check if executor (agent/team) is paused for tool-level HITL
                 if is_executor_pause(step_output):
-                    resolved = resolve_executor_pause(step, workflow_run_response)
+                    pause_ctx = getattr(step_output, "pause_context", None)
+                    resolved = resolve_executor_pause(step, workflow_run_response, pause_context=pause_ctx)
                     if resolved:
                         _inner, _executor_run = resolved
                         apply_executor_pause(
@@ -9518,6 +9621,7 @@ class Workflow:
                             _executor_run,
                             workflow_run_response,
                             collected_step_outputs,
+                            pause_context=pause_ctx,
                         )
                         await asave_paused_session(self, session, workflow_run_response)
                         return workflow_run_response
@@ -9714,6 +9818,8 @@ class Workflow:
                     step_input.additional_data["user_input"] = user_input
 
                 # Handle executor HITL - route requirements back to paused agent/team (async streaming)
+                container_resume_ctx: Optional[Dict[str, Any]] = None
+                resumed_container_output: Optional[StepOutput] = None
                 executor_step_req = kwargs.get("executor_step_requirement")
                 if i == start_step_index and executor_step_req and executor_step_req.requires_executor_input:
                     # Emit StepExecutorContinuedEvent before routing back
@@ -9754,7 +9860,8 @@ class Workflow:
                         step_output = StepOutput(content="")
 
                     if is_executor_pause(step_output):
-                        resolved = resolve_executor_pause(step, workflow_run_response)
+                        pause_ctx = executor_step_req.executor_pause_context
+                        resolved = resolve_executor_pause(step, workflow_run_response, pause_context=pause_ctx)
                         if resolved:
                             _inner, _executor_run = resolved
                             new_req = apply_executor_pause(
@@ -9764,58 +9871,66 @@ class Workflow:
                                 _executor_run,
                                 workflow_run_response,
                                 collected_step_outputs,
+                                pause_context=pause_ctx,
                             )
                             yield create_executor_paused_event(new_req, _inner, i, step_name, workflow_run_response)
                             await asave_paused_session(self, session, workflow_run_response)
                             return
 
-                    previous_step_outputs[step_name] = step_output
-                    collected_step_outputs.append(step_output)
-                    _check_failed_step(step, step_output, workflow_run_response, collected_step_outputs)
-                    shared_images.extend(step_output.images or [])
-                    shared_videos.extend(step_output.videos or [])
-                    shared_audio.extend(step_output.audio or [])
-                    shared_files.extend(step_output.files or [])
-                    output_images.extend(step_output.images or [])
-                    output_videos.extend(step_output.videos or [])
-                    output_audio.extend(step_output.audio or [])
-                    output_files.extend(step_output.files or [])
-                    if step_output.stop:
-                        break
+                    if executor_step_req.executor_pause_context is not None and isinstance(
+                        step, (Condition, Loop, Steps, Router)
+                    ):
+                        container_resume_ctx = executor_step_req.executor_pause_context
+                        resumed_container_output = step_output
+                        kwargs["executor_step_requirement"] = None
+                    else:
+                        previous_step_outputs[step_name] = step_output
+                        collected_step_outputs.append(step_output)
+                        _check_failed_step(step, step_output, workflow_run_response, collected_step_outputs)
+                        shared_images.extend(step_output.images or [])
+                        shared_videos.extend(step_output.videos or [])
+                        shared_audio.extend(step_output.audio or [])
+                        shared_files.extend(step_output.files or [])
+                        output_images.extend(step_output.images or [])
+                        output_videos.extend(step_output.videos or [])
+                        output_audio.extend(step_output.audio or [])
+                        output_files.extend(step_output.files or [])
+                        if step_output.stop:
+                            break
 
-                    # Post-execution output review after executor HITL completes (async streaming)
-                    if isinstance(step, (Step, Router)):
-                        review_result = check_output_review_status(step, i, step_input, step_output)
-                        if review_result.should_pause:
-                            apply_post_execution_pause_state(
-                                workflow_run_response,
-                                i,
-                                step_name,
-                                collected_step_outputs,
-                                review_result,
-                                step_output,
-                                previous_step_outputs=previous_step_outputs,
-                            )
-                            review_event = StepOutputReviewEvent(
-                                run_id=workflow_run_response.run_id or "",
-                                workflow_name=workflow_run_response.workflow_name,
-                                workflow_id=workflow_run_response.workflow_id,
-                                session_id=workflow_run_response.session_id,
-                                step_name=step_name,
-                                step_index=i,
-                                step_id=getattr(step, "step_id", None),
-                                output_review_message=getattr(
-                                    review_result.step_requirement, "output_review_message", None
+                        # Post-execution output review after executor HITL completes (async streaming)
+                        if isinstance(step, (Step, Router)):
+                            review_result = check_output_review_status(step, i, step_input, step_output)
+                            if review_result.should_pause:
+                                apply_post_execution_pause_state(
+                                    workflow_run_response,
+                                    i,
+                                    step_name,
+                                    collected_step_outputs,
+                                    review_result,
+                                    step_output,
+                                    previous_step_outputs=previous_step_outputs,
                                 )
-                                if review_result.step_requirement
-                                else None,
-                            )
-                            yield self._handle_event(review_event, workflow_run_response)
-                            await asave_paused_session(self, session, workflow_run_response)
-                            return
+                                review_event = StepOutputReviewEvent(
+                                    run_id=workflow_run_response.run_id or "",
+                                    workflow_name=workflow_run_response.workflow_name,
+                                    workflow_id=workflow_run_response.workflow_id,
+                                    session_id=workflow_run_response.session_id,
+                                    step_name=step_name,
+                                    step_index=i,
+                                    step_id=getattr(step, "step_id", None),
+                                    output_review_message=getattr(
+                                        review_result.step_requirement, "output_review_message", None
+                                    )
+                                    if review_result.step_requirement
+                                    else None,
+                                )
+                                yield self._handle_event(review_event, workflow_run_response)
+                                await asave_paused_session(self, session, workflow_run_response)
+                                return
 
-                    kwargs["executor_step_requirement"] = None
-                    continue
+                        kwargs["executor_step_requirement"] = None
+                        continue
 
                 # Inject rejection feedback and previous output for retry
                 if i == start_step_index and rejection_feedback:
@@ -9831,6 +9946,7 @@ class Workflow:
                 # so the loop continues refining from where it left off
                 if (
                     i == start_step_index
+                    and not container_resume_ctx
                     and isinstance(step, Loop)
                     and getattr(step, "forward_iteration_output", False)
                     and kwargs.get("loop_previous_results")
@@ -9844,7 +9960,12 @@ class Workflow:
 
                 # Handle Condition with on_reject="else" - execute else branch directly (async streaming)
                 execute_else_branch = kwargs.get("execute_else_branch", False)
-                if i == start_step_index and isinstance(step, Condition) and execute_else_branch:
+                if (
+                    i == start_step_index
+                    and not container_resume_ctx
+                    and isinstance(step, Condition)
+                    and execute_else_branch
+                ):
                     log_debug(
                         f"Condition '{step_name}' executing else branch (async streaming, user rejected with on_reject='else')"
                     )
@@ -9917,7 +10038,12 @@ class Workflow:
                     continue
 
                 # Handle Router re-route: pause for user route selection after review rejection (async streaming)
-                if i == start_step_index and isinstance(step, Router) and kwargs.get("router_reroute"):
+                if (
+                    i == start_step_index
+                    and not container_resume_ctx
+                    and isinstance(step, Router)
+                    and kwargs.get("router_reroute")
+                ):
                     log_debug(f"Router '{step_name}' re-routing: pausing for user route selection (async streaming)")
                     kwargs["router_reroute"] = False
                     reroute_pause = step_pause_status(step, i, step_input, "Router", for_route_selection=True)
@@ -9931,7 +10057,7 @@ class Workflow:
                     return
 
                 # Handle Router with user selection - execute only the selected steps (async streaming)
-                if i == start_step_index and isinstance(step, Router) and router_selection:
+                if i == start_step_index and not container_resume_ctx and isinstance(step, Router) and router_selection:
                     log_debug(
                         f"Router '{step_name}' executing with user selection (async streaming): {router_selection}"
                     )
@@ -10010,7 +10136,10 @@ class Workflow:
 
                     # Check if executor (agent/team) inside router is paused for tool-level HITL
                     if is_executor_pause(final_router_output):
-                        resolved = resolve_executor_pause(step, workflow_run_response, force_find_inner=True)
+                        pause_ctx = getattr(final_router_output, "pause_context", None)
+                        resolved = resolve_executor_pause(
+                            step, workflow_run_response, force_find_inner=True, pause_context=pause_ctx
+                        )
                         if resolved:
                             _router_inner, _executor_run = resolved
                             new_req = apply_executor_pause(
@@ -10020,6 +10149,7 @@ class Workflow:
                                 _executor_run,
                                 workflow_run_response,
                                 collected_step_outputs,
+                                pause_context=pause_ctx,
                             )
                             yield create_executor_paused_event(
                                 new_req, _router_inner, i, step_name, workflow_run_response
@@ -10076,7 +10206,11 @@ class Workflow:
                 # Check if step requires HITL (confirmation, user input, or route selection) - for subsequent steps
                 # Skip the check only for the step whose HITL was just resolved (not for skipped-to steps)
                 hitl_resolved_index = kwargs.get("hitl_resolved_for_step")
-                if i == hitl_resolved_index and not kwargs.get("executor_step_requirement"):
+                if (
+                    i == hitl_resolved_index
+                    and not kwargs.get("executor_step_requirement")
+                    and not container_resume_ctx
+                ):
                     # Step-level HITL was just resolved — emit StepContinuedEvent
                     yield self._handle_event(
                         StepContinuedEvent(
@@ -10119,6 +10253,11 @@ class Workflow:
                 step_output = None
                 draining_after_cancel = False
                 try:
+                    extra_kwargs: Dict[str, Any] = {}
+                    if container_resume_ctx is not None and isinstance(step, (Condition, Loop, Steps, Router)):
+                        extra_kwargs["resume_pause_context"] = container_resume_ctx
+                        extra_kwargs["resumed_step_output"] = resumed_container_output
+
                     async for event in step.aexecute_stream(  # type: ignore[union-attr]
                         step_input,
                         session_id=session.session_id,
@@ -10136,6 +10275,7 @@ class Workflow:
                         else None,
                         num_history_runs=self.num_history_runs,
                         background_tasks=background_tasks,
+                        **extra_kwargs,
                     ):
                         is_bypass = isinstance(event, _EXECUTOR_CANCEL_BYPASS_EVENT_TYPES)
                         if not draining_after_cancel and not is_bypass:
@@ -10155,7 +10295,8 @@ class Workflow:
 
                             # Check if executor is paused for tool-level HITL
                             if is_executor_pause(step_output):
-                                resolved = resolve_executor_pause(step, workflow_run_response)
+                                pause_ctx = getattr(step_output, "pause_context", None)
+                                resolved = resolve_executor_pause(step, workflow_run_response, pause_context=pause_ctx)
                                 if resolved:
                                     _inner, _executor_run = resolved
                                     step_req = apply_executor_pause(
@@ -10165,6 +10306,7 @@ class Workflow:
                                         _executor_run,
                                         workflow_run_response,
                                         collected_step_outputs,
+                                        pause_context=pause_ctx,
                                     )
                                     yield create_executor_paused_event(
                                         step_req, _inner, i, step_name, workflow_run_response

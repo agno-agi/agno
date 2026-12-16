@@ -22,6 +22,12 @@ from agno.utils.log import log_debug, log_error, log_warning, logger
 from agno.workflow.cel import CEL_AVAILABLE, evaluate_cel_loop_end_condition, is_cel_expression
 from agno.workflow.step import Step, UnresolvableCallableError
 from agno.workflow.types import HumanReview, OnReject, StepInput, StepOutput, StepRequirement, StepType
+from agno.workflow.utils.hitl import (
+    build_container_pause_context,
+    restore_step_input,
+    restore_step_outputs_dict,
+    restore_step_outputs_list,
+)
 
 WorkflowSteps = List[
     Union[
@@ -420,6 +426,77 @@ class Loop:
             files=current_files + all_files,
         )
 
+    def _restore_pause_state(
+        self,
+        step_input: StepInput,
+        resume_pause_context: Dict[str, Any],
+    ) -> tuple:
+        """Restore Loop execution state from a serialized pause context."""
+        loop_step_id = resume_pause_context.get("container_step_id") or str(uuid4())
+        raw_prev = resume_pause_context.get("previous_iteration_results") or []
+        all_results: List[List[StepOutput]] = [restore_step_outputs_list(ir) for ir in raw_prev]
+        iteration = int(resume_pause_context.get("iteration", 0))
+        resume_step_index = int(resume_pause_context.get("step_index", 0))
+        iteration_step_input = restore_step_input(resume_pause_context.get("iteration_step_input"), step_input)
+        resumed_iteration_results = restore_step_outputs_list(resume_pause_context.get("iteration_results"))
+        resumed_loop_step_outputs = restore_step_outputs_dict(resume_pause_context.get("container_step_outputs"))
+        resumed_current_step_input = restore_step_input(
+            resume_pause_context.get("current_step_input"), iteration_step_input
+        )
+        resume_child_context = resume_pause_context.get("child_context")
+        return (
+            loop_step_id,
+            all_results,
+            iteration,
+            iteration_step_input,
+            resume_step_index,
+            resumed_iteration_results,
+            resumed_loop_step_outputs,
+            resumed_current_step_input,
+            resume_child_context,
+        )
+
+    def _build_paused_step_output(
+        self,
+        loop_step_id: str,
+        iteration: int,
+        pause_step_index: int,
+        iteration_step_input: StepInput,
+        current_step_input: StepInput,
+        loop_step_outputs: Dict[str, StepOutput],
+        previous_iteration_results: List[List[StepOutput]],
+        prior_iteration_results: List[StepOutput],
+        paused_step_outputs: List[StepOutput],
+        child_context: Optional[Dict[str, Any]],
+    ) -> StepOutput:
+        """Build a paused StepOutput carrying serialized Loop container state."""
+        pause_context = build_container_pause_context(
+            "loop",
+            pause_step_index,
+            loop_step_id,
+            current_step_input,
+            loop_step_outputs,
+            child_context=child_context,
+            iteration=iteration,
+            previous_iteration_results=previous_iteration_results,
+            iteration_results=prior_iteration_results,
+            iteration_step_input=iteration_step_input,
+        )
+        flattened: List[StepOutput] = []
+        for ir in previous_iteration_results:
+            flattened.extend(ir)
+        flattened.extend(prior_iteration_results)
+        flattened.extend(paused_step_outputs)
+        return StepOutput(
+            step_name=self.name,
+            step_id=loop_step_id,
+            step_type=StepType.LOOP,
+            content=f"Loop {self.name} paused at inner step",
+            steps=flattened,
+            is_paused=True,
+            pause_context=pause_context,
+        )
+
     def execute(
         self,
         step_input: StepInput,
@@ -438,6 +515,8 @@ class Loop:
         add_session_state_to_context: Optional[bool] = None,
         resume_from_iteration: int = 0,
         previous_iteration_results: Optional[List[List[StepOutput]]] = None,
+        resume_pause_context: Optional[Dict[str, Any]] = None,
+        resumed_step_output: Optional[StepOutput] = None,
     ) -> StepOutput:
         """Execute loop steps with iteration control - mirrors workflow execution logic
 
@@ -453,52 +532,119 @@ class Loop:
         # Prepare steps first
         self._prepare_steps()
 
-        loop_step_id = str(uuid4())
+        resume_step_index: Optional[int] = None
+        resumed_iteration_results: List[StepOutput] = []
+        resumed_loop_step_outputs: Dict[str, StepOutput] = {}
+        resumed_current_step_input = step_input
+        resume_child_context: Optional[Dict[str, Any]] = None
 
-        all_results: List[List[StepOutput]] = list(previous_iteration_results) if previous_iteration_results else []
-        iteration = resume_from_iteration
+        if resume_pause_context is not None:
+            (
+                loop_step_id,
+                all_results,
+                iteration,
+                step_input,
+                resume_step_index,
+                resumed_iteration_results,
+                resumed_loop_step_outputs,
+                resumed_current_step_input,
+                resume_child_context,
+            ) = self._restore_pause_state(step_input, resume_pause_context)
+        else:
+            loop_step_id = str(uuid4())
+            all_results = list(previous_iteration_results) if previous_iteration_results else []
+            iteration = resume_from_iteration
         early_termination = False
 
         while iteration < self.max_iterations:
             if workflow_run_response and workflow_run_response.run_id:
                 raise_if_cancelled(workflow_run_response.run_id)
             # Execute all steps in this iteration - mirroring workflow logic
-            iteration_results: List[StepOutput] = []
-            current_step_input = step_input
-            loop_step_outputs = {}  # Track outputs within this loop iteration
+            is_resuming_iteration = resume_step_index is not None
+            if is_resuming_iteration and resume_step_index is not None:
+                start_inner_idx = resume_step_index
+                iteration_results = resumed_iteration_results
+                current_step_input = resumed_current_step_input
+                loop_step_outputs = resumed_loop_step_outputs
+                active_child_context = resume_child_context
+                resume_step_index = None
+                resume_child_context = None
+            else:
+                start_inner_idx = 0
+                iteration_results = []
+                current_step_input = step_input
+                loop_step_outputs = {}  # Track outputs within this loop iteration
+                active_child_context = None
 
-            for i, step in enumerate(self.steps):
-                step_output = step.execute(  # type: ignore[union-attr]
-                    current_step_input,
-                    session_id=session_id,
-                    user_id=user_id,
-                    workflow_run_response=workflow_run_response,
-                    store_executor_outputs=store_executor_outputs,
-                    workflow_media_storage=workflow_media_storage,
-                    run_context=run_context,
-                    session_state=session_state,
-                    workflow_session=workflow_session,
-                    add_workflow_history_to_steps=add_workflow_history_to_steps,
-                    num_history_runs=num_history_runs,
-                    background_tasks=background_tasks,
-                    add_dependencies_to_context=add_dependencies_to_context,
-                    add_session_state_to_context=add_session_state_to_context,
-                )
+            for i in range(start_inner_idx, len(self.steps)):
+                step = self.steps[i]
+                if is_resuming_iteration and i == start_inner_idx:
+                    if active_child_context is not None:
+                        step_output = step.execute(  # type: ignore[union-attr]
+                            current_step_input,
+                            session_id=session_id,
+                            user_id=user_id,
+                            workflow_run_response=workflow_run_response,
+                            store_executor_outputs=store_executor_outputs,
+                            workflow_media_storage=workflow_media_storage,
+                            run_context=run_context,
+                            session_state=session_state,
+                            workflow_session=workflow_session,
+                            add_workflow_history_to_steps=add_workflow_history_to_steps,
+                            num_history_runs=num_history_runs,
+                            background_tasks=background_tasks,
+                            add_dependencies_to_context=add_dependencies_to_context,
+                            add_session_state_to_context=add_session_state_to_context,
+                            resume_pause_context=active_child_context,
+                            resumed_step_output=resumed_step_output,
+                        )
+                    else:
+                        step_output = resumed_step_output if resumed_step_output is not None else StepOutput(content="")
+                else:
+                    step_output = step.execute(  # type: ignore[union-attr]
+                        current_step_input,
+                        session_id=session_id,
+                        user_id=user_id,
+                        workflow_run_response=workflow_run_response,
+                        store_executor_outputs=store_executor_outputs,
+                        workflow_media_storage=workflow_media_storage,
+                        run_context=run_context,
+                        session_state=session_state,
+                        workflow_session=workflow_session,
+                        add_workflow_history_to_steps=add_workflow_history_to_steps,
+                        num_history_runs=num_history_runs,
+                        background_tasks=background_tasks,
+                        add_dependencies_to_context=add_dependencies_to_context,
+                        add_session_state_to_context=add_session_state_to_context,
+                    )
 
                 # Check if inner step is paused (HITL propagation)
-                if getattr(step_output, "is_paused", False):
-                    iteration_results.append(step_output)
-                    all_results.append(iteration_results)
-                    flattened = []
-                    for ir in all_results:
-                        flattened.extend(ir)
-                    return StepOutput(
-                        step_name=self.name,
-                        step_id=loop_step_id,
-                        step_type=StepType.LOOP,
-                        content=f"Loop {self.name} paused at inner step",
-                        steps=flattened,
-                        is_paused=True,
+                if isinstance(step_output, list):
+                    if step_output and getattr(step_output[-1], "is_paused", False):
+                        return self._build_paused_step_output(
+                            loop_step_id,
+                            iteration,
+                            i,
+                            step_input,
+                            current_step_input,
+                            loop_step_outputs,
+                            all_results,
+                            iteration_results,
+                            step_output,
+                            getattr(step_output[-1], "pause_context", None),
+                        )
+                elif getattr(step_output, "is_paused", False):
+                    return self._build_paused_step_output(
+                        loop_step_id,
+                        iteration,
+                        i,
+                        step_input,
+                        current_step_input,
+                        loop_step_outputs,
+                        all_results,
+                        iteration_results,
+                        [step_output],
+                        getattr(step_output, "pause_context", None),
                     )
 
                 # Handle both single StepOutput and List[StepOutput] (from Loop/Condition steps)
@@ -601,6 +747,10 @@ class Loop:
         background_tasks: Optional[Any] = None,
         add_dependencies_to_context: Optional[bool] = None,
         add_session_state_to_context: Optional[bool] = None,
+        resume_from_iteration: int = 0,
+        previous_iteration_results: Optional[List[List[StepOutput]]] = None,
+        resume_pause_context: Optional[Dict[str, Any]] = None,
+        resumed_step_output: Optional[StepOutput] = None,
     ) -> Iterator[Union[WorkflowRunOutputEvent, StepOutput]]:
         """Execute loop steps with streaming support - mirrors workflow execution logic"""
         log_debug(f"Loop Start: {self.name}", center=True, symbol="=")
@@ -608,24 +758,43 @@ class Loop:
         # Prepare steps first
         self._prepare_steps()
 
-        loop_step_id = str(uuid4())
+        resume_step_index: Optional[int] = None
+        resumed_iteration_results: List[StepOutput] = []
+        resumed_loop_step_outputs: Dict[str, StepOutput] = {}
+        resumed_current_step_input = step_input
+        resume_child_context: Optional[Dict[str, Any]] = None
 
-        if stream_events and workflow_run_response:
-            # Yield loop started event
-            yield LoopExecutionStartedEvent(
-                run_id=workflow_run_response.run_id or "",
-                workflow_name=workflow_run_response.workflow_name or "",
-                workflow_id=workflow_run_response.workflow_id or "",
-                session_id=workflow_run_response.session_id or "",
-                step_name=self.name,
-                step_index=step_index,
-                max_iterations=self.max_iterations,
-                step_id=loop_step_id,
-                parent_step_id=parent_step_id,
-            )
+        if resume_pause_context is not None:
+            (
+                loop_step_id,
+                all_results,
+                iteration,
+                step_input,
+                resume_step_index,
+                resumed_iteration_results,
+                resumed_loop_step_outputs,
+                resumed_current_step_input,
+                resume_child_context,
+            ) = self._restore_pause_state(step_input, resume_pause_context)
+        else:
+            loop_step_id = str(uuid4())
+            all_results = list(previous_iteration_results) if previous_iteration_results else []
+            iteration = resume_from_iteration
 
-        all_results = []
-        iteration = 0
+            if stream_events and workflow_run_response:
+                # Yield loop started event
+                yield LoopExecutionStartedEvent(
+                    run_id=workflow_run_response.run_id or "",
+                    workflow_name=workflow_run_response.workflow_name or "",
+                    workflow_id=workflow_run_response.workflow_id or "",
+                    session_id=workflow_run_response.session_id or "",
+                    step_name=self.name,
+                    step_index=step_index,
+                    max_iterations=self.max_iterations,
+                    step_id=loop_step_id,
+                    parent_step_id=parent_step_id,
+                )
+
         early_termination = False
 
         while iteration < self.max_iterations:
@@ -633,7 +802,8 @@ class Loop:
                 raise_if_cancelled(workflow_run_response.run_id)
             log_debug(f"Loop iteration {iteration + 1}/{self.max_iterations}")
 
-            if stream_events and workflow_run_response:
+            is_resuming_iteration = resume_step_index is not None
+            if not is_resuming_iteration and stream_events and workflow_run_response:
                 # Yield iteration started event
                 yield LoopIterationStartedEvent(
                     run_id=workflow_run_response.run_id or "",
@@ -649,11 +819,23 @@ class Loop:
                 )
 
             # Execute all steps in this iteration - mirroring workflow logic
-            iteration_results = []
-            current_step_input = step_input
-            loop_step_outputs = {}
+            if is_resuming_iteration and resume_step_index is not None:
+                start_inner_idx = resume_step_index
+                iteration_results = resumed_iteration_results
+                current_step_input = resumed_current_step_input
+                loop_step_outputs = resumed_loop_step_outputs
+                active_child_context = resume_child_context
+                resume_step_index = None
+                resume_child_context = None
+            else:
+                start_inner_idx = 0
+                iteration_results = []
+                current_step_input = step_input
+                loop_step_outputs = {}
+                active_child_context = None
 
-            for i, step in enumerate(self.steps):
+            for i in range(start_inner_idx, len(self.steps)):
+                step = self.steps[i]
                 step_outputs_for_iteration = []
 
                 # Loop children always get sequential sub-indices: parent_index.1, parent_index.2, etc.
@@ -664,47 +846,83 @@ class Loop:
                     # Loop is a nested step - extend the tuple
                     composite_step_index = step_index + (i,)
 
-                # Stream step execution
-                for event in step.execute_stream(  # type: ignore[union-attr]
-                    current_step_input,
-                    session_id=session_id,
-                    user_id=user_id,
-                    stream_events=stream_events,
-                    stream_executor_events=stream_executor_events,
-                    workflow_run_response=workflow_run_response,
-                    step_index=composite_step_index,
-                    store_executor_outputs=store_executor_outputs,
-                    workflow_media_storage=workflow_media_storage,
-                    run_context=run_context,
-                    session_state=session_state,
-                    parent_step_id=loop_step_id,
-                    add_workflow_history_to_steps=add_workflow_history_to_steps,
-                    workflow_session=workflow_session,
-                    num_history_runs=num_history_runs,
-                    background_tasks=background_tasks,
-                    add_dependencies_to_context=add_dependencies_to_context,
-                    add_session_state_to_context=add_session_state_to_context,
-                ):
-                    if isinstance(event, StepOutput):
-                        step_outputs_for_iteration.append(event)
-                        iteration_results.append(event)
-                    else:
-                        # Yield other events (streaming content, step events, etc.)
-                        yield event
+                if is_resuming_iteration and i == start_inner_idx:
+                    if active_child_context is not None:
+                        for event in step.execute_stream(  # type: ignore[union-attr]
+                            current_step_input,
+                            session_id=session_id,
+                            user_id=user_id,
+                            stream_events=stream_events,
+                            stream_executor_events=stream_executor_events,
+                            workflow_run_response=workflow_run_response,
+                            step_index=composite_step_index,
+                            store_executor_outputs=store_executor_outputs,
+                            workflow_media_storage=workflow_media_storage,
+                            run_context=run_context,
+                            session_state=session_state,
+                            parent_step_id=loop_step_id,
+                            add_workflow_history_to_steps=add_workflow_history_to_steps,
+                            workflow_session=workflow_session,
+                            num_history_runs=num_history_runs,
+                            background_tasks=background_tasks,
+                            add_dependencies_to_context=add_dependencies_to_context,
+                            add_session_state_to_context=add_session_state_to_context,
+                            resume_pause_context=active_child_context,
+                            resumed_step_output=resumed_step_output,
+                        ):
+                            if isinstance(event, StepOutput):
+                                step_outputs_for_iteration.append(event)
+                                iteration_results.append(event)
+                            else:
+                                yield event
+                    elif resumed_step_output is not None:
+                        step_outputs_for_iteration.append(resumed_step_output)
+                        iteration_results.append(resumed_step_output)
+                else:
+                    # Stream step execution
+                    for event in step.execute_stream(  # type: ignore[union-attr]
+                        current_step_input,
+                        session_id=session_id,
+                        user_id=user_id,
+                        stream_events=stream_events,
+                        stream_executor_events=stream_executor_events,
+                        workflow_run_response=workflow_run_response,
+                        step_index=composite_step_index,
+                        store_executor_outputs=store_executor_outputs,
+                        workflow_media_storage=workflow_media_storage,
+                        run_context=run_context,
+                        session_state=session_state,
+                        parent_step_id=loop_step_id,
+                        add_workflow_history_to_steps=add_workflow_history_to_steps,
+                        workflow_session=workflow_session,
+                        num_history_runs=num_history_runs,
+                        background_tasks=background_tasks,
+                        add_dependencies_to_context=add_dependencies_to_context,
+                        add_session_state_to_context=add_session_state_to_context,
+                    ):
+                        if isinstance(event, StepOutput):
+                            step_outputs_for_iteration.append(event)
+                            iteration_results.append(event)
+                        else:
+                            # Yield other events (streaming content, step events, etc.)
+                            yield event
 
                 # Check if inner step is paused (HITL propagation)
                 if step_outputs_for_iteration and getattr(step_outputs_for_iteration[-1], "is_paused", False):
-                    all_results.append(iteration_results)
-                    flattened = []
-                    for ir in all_results:
-                        flattened.extend(ir)
-                    yield StepOutput(
-                        step_name=self.name,
-                        step_id=loop_step_id,
-                        step_type=StepType.LOOP,
-                        content=f"Loop {self.name} paused at inner step",
-                        steps=flattened,
-                        is_paused=True,
+                    prior_iteration_results = iteration_results[
+                        : len(iteration_results) - len(step_outputs_for_iteration)
+                    ]
+                    yield self._build_paused_step_output(
+                        loop_step_id,
+                        iteration,
+                        i,
+                        step_input,
+                        current_step_input,
+                        loop_step_outputs,
+                        all_results,
+                        prior_iteration_results,
+                        step_outputs_for_iteration,
+                        getattr(step_outputs_for_iteration[-1], "pause_context", None),
                     )
                     return
 
@@ -843,60 +1061,129 @@ class Loop:
         add_session_state_to_context: Optional[bool] = None,
         resume_from_iteration: int = 0,
         previous_iteration_results: Optional[List[List[StepOutput]]] = None,
+        resume_pause_context: Optional[Dict[str, Any]] = None,
+        resumed_step_output: Optional[StepOutput] = None,
     ) -> StepOutput:
         """Execute loop steps asynchronously with iteration control - mirrors workflow execution logic"""
         # Use workflow logger for async loop orchestration
         log_debug(f"Loop Start: {self.name}", center=True, symbol="=")
 
-        loop_step_id = str(uuid4())
-
         # Prepare steps first
         self._prepare_steps()
 
-        all_results: List[List[StepOutput]] = list(previous_iteration_results) if previous_iteration_results else []
-        iteration = resume_from_iteration
+        resume_step_index: Optional[int] = None
+        resumed_iteration_results: List[StepOutput] = []
+        resumed_loop_step_outputs: Dict[str, StepOutput] = {}
+        resumed_current_step_input = step_input
+        resume_child_context: Optional[Dict[str, Any]] = None
+
+        if resume_pause_context is not None:
+            (
+                loop_step_id,
+                all_results,
+                iteration,
+                step_input,
+                resume_step_index,
+                resumed_iteration_results,
+                resumed_loop_step_outputs,
+                resumed_current_step_input,
+                resume_child_context,
+            ) = self._restore_pause_state(step_input, resume_pause_context)
+        else:
+            loop_step_id = str(uuid4())
+            all_results = list(previous_iteration_results) if previous_iteration_results else []
+            iteration = resume_from_iteration
         early_termination = False
 
         while iteration < self.max_iterations:
             if workflow_run_response and workflow_run_response.run_id:
                 await araise_if_cancelled(workflow_run_response.run_id)
             # Execute all steps in this iteration - mirroring workflow logic
-            iteration_results: List[StepOutput] = []
-            current_step_input = step_input
-            loop_step_outputs = {}  # Track outputs within this loop iteration
+            is_resuming_iteration = resume_step_index is not None
+            if is_resuming_iteration and resume_step_index is not None:
+                start_inner_idx = resume_step_index
+                iteration_results = resumed_iteration_results
+                current_step_input = resumed_current_step_input
+                loop_step_outputs = resumed_loop_step_outputs
+                active_child_context = resume_child_context
+                resume_step_index = None
+                resume_child_context = None
+            else:
+                start_inner_idx = 0
+                iteration_results = []
+                current_step_input = step_input
+                loop_step_outputs = {}  # Track outputs within this loop iteration
+                active_child_context = None
 
-            for i, step in enumerate(self.steps):
-                step_output = await step.aexecute(  # type: ignore[union-attr]
-                    current_step_input,
-                    session_id=session_id,
-                    user_id=user_id,
-                    workflow_run_response=workflow_run_response,
-                    store_executor_outputs=store_executor_outputs,
-                    workflow_media_storage=workflow_media_storage,
-                    run_context=run_context,
-                    session_state=session_state,
-                    workflow_session=workflow_session,
-                    add_workflow_history_to_steps=add_workflow_history_to_steps,
-                    num_history_runs=num_history_runs,
-                    background_tasks=background_tasks,
-                    add_dependencies_to_context=add_dependencies_to_context,
-                    add_session_state_to_context=add_session_state_to_context,
-                )
+            for i in range(start_inner_idx, len(self.steps)):
+                step = self.steps[i]
+                if is_resuming_iteration and i == start_inner_idx:
+                    if active_child_context is not None:
+                        step_output = await step.aexecute(  # type: ignore[union-attr]
+                            current_step_input,
+                            session_id=session_id,
+                            user_id=user_id,
+                            workflow_run_response=workflow_run_response,
+                            store_executor_outputs=store_executor_outputs,
+                            workflow_media_storage=workflow_media_storage,
+                            run_context=run_context,
+                            session_state=session_state,
+                            workflow_session=workflow_session,
+                            add_workflow_history_to_steps=add_workflow_history_to_steps,
+                            num_history_runs=num_history_runs,
+                            background_tasks=background_tasks,
+                            add_dependencies_to_context=add_dependencies_to_context,
+                            add_session_state_to_context=add_session_state_to_context,
+                            resume_pause_context=active_child_context,
+                            resumed_step_output=resumed_step_output,
+                        )
+                    else:
+                        step_output = resumed_step_output if resumed_step_output is not None else StepOutput(content="")
+                else:
+                    step_output = await step.aexecute(  # type: ignore[union-attr]
+                        current_step_input,
+                        session_id=session_id,
+                        user_id=user_id,
+                        workflow_run_response=workflow_run_response,
+                        store_executor_outputs=store_executor_outputs,
+                        workflow_media_storage=workflow_media_storage,
+                        run_context=run_context,
+                        session_state=session_state,
+                        workflow_session=workflow_session,
+                        add_workflow_history_to_steps=add_workflow_history_to_steps,
+                        num_history_runs=num_history_runs,
+                        background_tasks=background_tasks,
+                        add_dependencies_to_context=add_dependencies_to_context,
+                        add_session_state_to_context=add_session_state_to_context,
+                    )
 
                 # Check if inner step is paused (HITL propagation)
-                if getattr(step_output, "is_paused", False):
-                    iteration_results.append(step_output)
-                    all_results.append(iteration_results)
-                    flattened = []
-                    for ir in all_results:
-                        flattened.extend(ir)
-                    return StepOutput(
-                        step_name=self.name,
-                        step_id=loop_step_id,
-                        step_type=StepType.LOOP,
-                        content=f"Loop {self.name} paused at inner step",
-                        steps=flattened,
-                        is_paused=True,
+                if isinstance(step_output, list):
+                    if step_output and getattr(step_output[-1], "is_paused", False):
+                        return self._build_paused_step_output(
+                            loop_step_id,
+                            iteration,
+                            i,
+                            step_input,
+                            current_step_input,
+                            loop_step_outputs,
+                            all_results,
+                            iteration_results,
+                            step_output,
+                            getattr(step_output[-1], "pause_context", None),
+                        )
+                elif getattr(step_output, "is_paused", False):
+                    return self._build_paused_step_output(
+                        loop_step_id,
+                        iteration,
+                        i,
+                        step_input,
+                        current_step_input,
+                        loop_step_outputs,
+                        all_results,
+                        iteration_results,
+                        [step_output],
+                        getattr(step_output, "pause_context", None),
                     )
 
                 # Handle both single StepOutput and List[StepOutput] (from Loop/Condition steps)
@@ -998,31 +1285,54 @@ class Loop:
         background_tasks: Optional[Any] = None,
         add_dependencies_to_context: Optional[bool] = None,
         add_session_state_to_context: Optional[bool] = None,
+        resume_from_iteration: int = 0,
+        previous_iteration_results: Optional[List[List[StepOutput]]] = None,
+        resume_pause_context: Optional[Dict[str, Any]] = None,
+        resumed_step_output: Optional[StepOutput] = None,
     ) -> AsyncIterator[Union[WorkflowRunOutputEvent, TeamRunOutputEvent, RunOutputEvent, StepOutput]]:
         """Execute loop steps with async streaming support - mirrors workflow execution logic"""
         log_debug(f"Loop Start: {self.name}", center=True, symbol="=")
 
-        loop_step_id = str(uuid4())
-
         # Prepare steps first
         self._prepare_steps()
 
-        if stream_events and workflow_run_response:
-            # Yield loop started event
-            yield LoopExecutionStartedEvent(
-                run_id=workflow_run_response.run_id or "",
-                workflow_name=workflow_run_response.workflow_name or "",
-                workflow_id=workflow_run_response.workflow_id or "",
-                session_id=workflow_run_response.session_id or "",
-                step_name=self.name,
-                step_index=step_index,
-                max_iterations=self.max_iterations,
-                step_id=loop_step_id,
-                parent_step_id=parent_step_id,
-            )
+        resume_step_index: Optional[int] = None
+        resumed_iteration_results: List[StepOutput] = []
+        resumed_loop_step_outputs: Dict[str, StepOutput] = {}
+        resumed_current_step_input = step_input
+        resume_child_context: Optional[Dict[str, Any]] = None
 
-        all_results = []
-        iteration = 0
+        if resume_pause_context is not None:
+            (
+                loop_step_id,
+                all_results,
+                iteration,
+                step_input,
+                resume_step_index,
+                resumed_iteration_results,
+                resumed_loop_step_outputs,
+                resumed_current_step_input,
+                resume_child_context,
+            ) = self._restore_pause_state(step_input, resume_pause_context)
+        else:
+            loop_step_id = str(uuid4())
+            all_results = list(previous_iteration_results) if previous_iteration_results else []
+            iteration = resume_from_iteration
+
+            if stream_events and workflow_run_response:
+                # Yield loop started event
+                yield LoopExecutionStartedEvent(
+                    run_id=workflow_run_response.run_id or "",
+                    workflow_name=workflow_run_response.workflow_name or "",
+                    workflow_id=workflow_run_response.workflow_id or "",
+                    session_id=workflow_run_response.session_id or "",
+                    step_name=self.name,
+                    step_index=step_index,
+                    max_iterations=self.max_iterations,
+                    step_id=loop_step_id,
+                    parent_step_id=parent_step_id,
+                )
+
         early_termination = False
 
         while iteration < self.max_iterations:
@@ -1030,7 +1340,8 @@ class Loop:
                 await araise_if_cancelled(workflow_run_response.run_id)
             log_debug(f"Async loop iteration {iteration + 1}/{self.max_iterations}")
 
-            if stream_events and workflow_run_response:
+            is_resuming_iteration = resume_step_index is not None
+            if not is_resuming_iteration and stream_events and workflow_run_response:
                 # Yield iteration started event
                 yield LoopIterationStartedEvent(
                     run_id=workflow_run_response.run_id or "",
@@ -1046,11 +1357,23 @@ class Loop:
                 )
 
             # Execute all steps in this iteration - mirroring workflow logic
-            iteration_results = []
-            current_step_input = step_input
-            loop_step_outputs = {}  # Track outputs within this loop iteration
+            if is_resuming_iteration and resume_step_index is not None:
+                start_inner_idx = resume_step_index
+                iteration_results = resumed_iteration_results
+                current_step_input = resumed_current_step_input
+                loop_step_outputs = resumed_loop_step_outputs
+                active_child_context = resume_child_context
+                resume_step_index = None
+                resume_child_context = None
+            else:
+                start_inner_idx = 0
+                iteration_results = []
+                current_step_input = step_input
+                loop_step_outputs = {}  # Track outputs within this loop iteration
+                active_child_context = None
 
-            for i, step in enumerate(self.steps):
+            for i in range(start_inner_idx, len(self.steps)):
+                step = self.steps[i]
                 step_outputs_for_iteration = []
 
                 # Loop children always get sequential sub-indices: parent_index.1, parent_index.2, etc.
@@ -1061,47 +1384,83 @@ class Loop:
                     # Loop is a nested step - extend the tuple
                     composite_step_index = step_index + (i,)
 
-                # Stream step execution - mirroring workflow logic
-                async for event in step.aexecute_stream(  # type: ignore[union-attr]
-                    current_step_input,
-                    session_id=session_id,
-                    user_id=user_id,
-                    stream_events=stream_events,
-                    stream_executor_events=stream_executor_events,
-                    workflow_run_response=workflow_run_response,
-                    step_index=composite_step_index,
-                    store_executor_outputs=store_executor_outputs,
-                    workflow_media_storage=workflow_media_storage,
-                    run_context=run_context,
-                    session_state=session_state,
-                    parent_step_id=loop_step_id,
-                    workflow_session=workflow_session,
-                    add_workflow_history_to_steps=add_workflow_history_to_steps,
-                    num_history_runs=num_history_runs,
-                    background_tasks=background_tasks,
-                    add_dependencies_to_context=add_dependencies_to_context,
-                    add_session_state_to_context=add_session_state_to_context,
-                ):
-                    if isinstance(event, StepOutput):
-                        step_outputs_for_iteration.append(event)
-                        iteration_results.append(event)
-                    else:
-                        # Yield other events (streaming content, step events, etc.)
-                        yield event
+                if is_resuming_iteration and i == start_inner_idx:
+                    if active_child_context is not None:
+                        async for event in step.aexecute_stream(  # type: ignore[union-attr]
+                            current_step_input,
+                            session_id=session_id,
+                            user_id=user_id,
+                            stream_events=stream_events,
+                            stream_executor_events=stream_executor_events,
+                            workflow_run_response=workflow_run_response,
+                            step_index=composite_step_index,
+                            store_executor_outputs=store_executor_outputs,
+                            workflow_media_storage=workflow_media_storage,
+                            run_context=run_context,
+                            session_state=session_state,
+                            parent_step_id=loop_step_id,
+                            workflow_session=workflow_session,
+                            add_workflow_history_to_steps=add_workflow_history_to_steps,
+                            num_history_runs=num_history_runs,
+                            background_tasks=background_tasks,
+                            add_dependencies_to_context=add_dependencies_to_context,
+                            add_session_state_to_context=add_session_state_to_context,
+                            resume_pause_context=active_child_context,
+                            resumed_step_output=resumed_step_output,
+                        ):
+                            if isinstance(event, StepOutput):
+                                step_outputs_for_iteration.append(event)
+                                iteration_results.append(event)
+                            else:
+                                yield event
+                    elif resumed_step_output is not None:
+                        step_outputs_for_iteration.append(resumed_step_output)
+                        iteration_results.append(resumed_step_output)
+                else:
+                    # Stream step execution - mirroring workflow logic
+                    async for event in step.aexecute_stream(  # type: ignore[union-attr]
+                        current_step_input,
+                        session_id=session_id,
+                        user_id=user_id,
+                        stream_events=stream_events,
+                        stream_executor_events=stream_executor_events,
+                        workflow_run_response=workflow_run_response,
+                        step_index=composite_step_index,
+                        store_executor_outputs=store_executor_outputs,
+                        workflow_media_storage=workflow_media_storage,
+                        run_context=run_context,
+                        session_state=session_state,
+                        parent_step_id=loop_step_id,
+                        workflow_session=workflow_session,
+                        add_workflow_history_to_steps=add_workflow_history_to_steps,
+                        num_history_runs=num_history_runs,
+                        background_tasks=background_tasks,
+                        add_dependencies_to_context=add_dependencies_to_context,
+                        add_session_state_to_context=add_session_state_to_context,
+                    ):
+                        if isinstance(event, StepOutput):
+                            step_outputs_for_iteration.append(event)
+                            iteration_results.append(event)
+                        else:
+                            # Yield other events (streaming content, step events, etc.)
+                            yield event
 
                 # Check if inner step is paused (HITL propagation)
                 if step_outputs_for_iteration and getattr(step_outputs_for_iteration[-1], "is_paused", False):
-                    all_results.append(iteration_results)
-                    flattened = []
-                    for ir in all_results:
-                        flattened.extend(ir)
-                    yield StepOutput(
-                        step_name=self.name,
-                        step_id=loop_step_id,
-                        step_type=StepType.LOOP,
-                        content=f"Loop {self.name} paused at inner step",
-                        steps=flattened,
-                        is_paused=True,
+                    prior_iteration_results = iteration_results[
+                        : len(iteration_results) - len(step_outputs_for_iteration)
+                    ]
+                    yield self._build_paused_step_output(
+                        loop_step_id,
+                        iteration,
+                        i,
+                        step_input,
+                        current_step_input,
+                        loop_step_outputs,
+                        all_results,
+                        prior_iteration_results,
+                        step_outputs_for_iteration,
+                        getattr(step_outputs_for_iteration[-1], "pause_context", None),
                     )
                     return
 

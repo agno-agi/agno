@@ -588,6 +588,11 @@ class StepOutput:
     # processes it.
     requires_iteration_review_pause: bool = False
 
+    # Container HITL pause context: carries nested container state (Condition branch/index,
+    # Loop iteration/index, etc.) when an inner step pauses for executor HITL.
+    # Transient — persisted onto StepRequirement.executor_pause_context, not StepOutput.to_dict().
+    pause_context: Optional[Dict[str, Any]] = None
+
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary"""
         # Handle the unified content field
@@ -881,6 +886,8 @@ class StepRequirement:
     executor_type: Optional[Union[ExecutorType, str]] = None  # "agent" or "team"
     # Session ID for the executor's session (needed for DB-based continue_run)
     executor_session_id: Optional[str] = None
+    # Serialized container resume state when paused inside Condition/Loop/Steps/Router
+    executor_pause_context: Optional[Dict[str, Any]] = None
 
     # Post-execution output review fields
     requires_output_review: bool = False
@@ -1162,6 +1169,8 @@ class StepRequirement:
                 self.executor_type.value if isinstance(self.executor_type, ExecutorType) else self.executor_type
             )
             result["executor_session_id"] = self.executor_session_id
+            if self.executor_pause_context is not None:
+                result["executor_pause_context"] = self.executor_pause_context
 
         if self.step_output is not None:
             result["step_output"] = self.step_output.to_dict()
@@ -1222,6 +1231,7 @@ class StepRequirement:
             executor_run_id=data.get("executor_run_id"),
             executor_type=data.get("executor_type"),
             executor_session_id=data.get("executor_session_id"),
+            executor_pause_context=data.get("executor_pause_context"),
             # Post-execution output review
             requires_output_review=data.get("requires_output_review", False),
             output_review_message=data.get("output_review_message"),
