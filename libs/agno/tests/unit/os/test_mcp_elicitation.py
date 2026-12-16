@@ -930,6 +930,112 @@ async def test_a_continuation_whose_worker_died_after_its_tool_ran_is_recovered_
     assert DELETED == ["a.txt", "a.txt"]
 
 
+class DiesAfterTheToolModel(ScriptedModel):
+    """A scripted model whose worker dies at the model call after a tool ran, while ``dies`` is set."""
+
+    def __init__(self, script: List[Tuple[str, Any]]):
+        super().__init__(script)
+        self.dies = False
+        self.died = asyncio.Event()
+
+    async def ainvoke(self, *args: Any, **kwargs: Any) -> ModelResponse:
+        if self.dies and any(getattr(m, "role", None) == "tool" for m in kwargs.get("messages") or []):
+            self.died.set()
+            await asyncio.Event().wait()
+        return await super().ainvoke(*args, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_a_checkpointed_continuation_whose_worker_died_resumes_from_its_save(tmp_path, monkeypatch):
+    from agno.agents import _hitl
+    from agno.db.sqlite import SqliteDb
+    from agno.os.services import runs as run_service
+    from agno.run.base import RunStatus
+
+    model = DiesAfterTheToolModel([("tool", "delete_file", {"path": "a.txt"}), ("text", None)])
+    agent = Agent(
+        id="demo-agent",
+        model=model,
+        tools=[delete_file],
+        db=SqliteDb(db_file=str(tmp_path / "runs.db")),
+        checkpoint="tool-batch",
+        telemetry=False,
+    )
+    paused, answer = await _confirmed_pause(agent)
+
+    # The worker dies after the tool ran and its batch was saved: nothing hands the claim back or renews it
+    async def no_op(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(_hitl, "release_claim", no_op)
+    monkeypatch.setattr(_hitl, "hold_claim", no_op)
+    model.dies = True
+    dying = asyncio.ensure_future(
+        run_service.continue_paused_run(agent, run_id=paused.run_id, session_id="s1", requirements=answer)
+    )
+    await asyncio.wait_for(model.died.wait(), 5)
+    # A killed process writes nothing more: the run's own cancellation handling does not get to save
+    for write in ("upsert_run", "upsert_session", "upsert_sessions"):
+        if hasattr(agent.db, write):
+            monkeypatch.setattr(agent.db, write, lambda *args, **kwargs: None)
+    dying.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await dying
+    model.dies = False
+    monkeypatch.undo()
+
+    # The checkpoint saved the tool's result, and kept the claim: the run reads as a continuation in progress
+    stored, data = await run_service.read_paused_run(agent, paused.run_id, "s1", None)
+    assert stored.status == RunStatus.running
+    assert [t.result for t in stored.tools] == ["deleted a.txt"]
+    assert _hitl.held_claim(data) is not None
+    with pytest.raises(run_service.RunAlreadyContinued):
+        await run_service.continue_paused_run(agent, run_id=paused.run_id, session_id="s1", requirements=answer)
+
+    # Once the lease runs out it is recovered on request, from its save: the tool does not run again
+    monkeypatch.setattr(_hitl, "CLAIM_LEASE_SECONDS", 0.0)
+    with pytest.raises(run_service.RunContinuationStale, match="recover=true"):
+        await run_service.continue_paused_run(agent, run_id=paused.run_id, session_id="s1", requirements=answer)
+    run = await run_service.continue_paused_run(
+        agent, run_id=paused.run_id, session_id="s1", requirements=answer, recover=True
+    )
+    assert run.status == RunStatus.completed
+    assert DELETED == ["a.txt"]
+    # The finished continuation drops its claim
+    _, data = await run_service.read_paused_run(agent, paused.run_id, "s1", None)
+    assert _hitl.held_claim(data) is None
+
+
+@pytest.mark.asyncio
+async def test_a_running_run_no_continuation_holds_is_resumed_as_before(tmp_path):
+    from agno.agents import _hitl
+    from agno.os.services import runs as run_service
+    from agno.run.base import RunStatus
+
+    agent = _confirmed_agent(tmp_path)
+    paused, answer = await _confirmed_pause(agent)
+    # Running with no claim: a checkpointed run whose worker stopped, for instance
+    _, data = await run_service.read_paused_run(agent, paused.run_id, "s1", None)
+    assert await _hitl._update_claimed_run(agent, data, None, {}, {"status": RunStatus.running.value})
+
+    run = await run_service.continue_paused_run(agent, run_id=paused.run_id, session_id="s1", requirements=answer)
+    assert run.status == RunStatus.completed
+    assert DELETED == ["a.txt"]
+
+
+def test_a_dotted_field_sets_one_key_and_keeps_its_siblings():
+    from agno.db.sql.runs import apply_run_fields
+
+    run = {"status": "PAUSED", "metadata": {"native_hitl": {"pending": ["c1"]}}}
+    updated, status = apply_run_fields(run, {"status": "RUNNING", "metadata.continuation_claim": {"id": "x"}})
+    assert status == "RUNNING"
+    assert updated["metadata"] == {"native_hitl": {"pending": ["c1"]}, "continuation_claim": {"id": "x"}}
+    # The stored dict is not changed in place, and None removes the key
+    assert run["metadata"] == {"native_hitl": {"pending": ["c1"]}}
+    cleared, _ = apply_run_fields(updated, {"metadata.continuation_claim": None})
+    assert cleared["metadata"] == {"native_hitl": {"pending": ["c1"]}}
+
+
 @pytest.mark.asyncio
 async def test_a_claim_renewed_after_it_was_read_is_not_taken_over(tmp_path, monkeypatch):
     from agno.agents import _hitl
@@ -948,7 +1054,7 @@ async def test_a_claim_renewed_after_it_was_read_is_not_taken_over(tmp_path, mon
     # ...then the live continuation renews it, keeping its id
     renewed = {"id": held["id"], "at": held["at"] + 1}
     assert await _hitl._update_claimed_run(
-        agent, stale, None, {f"{_hitl.CLAIM_KEY}.id": held["id"]}, {_hitl.CLAIM_KEY: renewed}
+        agent, stale, None, {f"{_hitl.CLAIM_PATH}.id": held["id"]}, {_hitl.CLAIM_PATH: renewed}
     )
     # The takeover matches the stamp it read, not only the id, so it loses
     assert await _hitl.claim_run(agent, stale, None) is None
@@ -977,9 +1083,10 @@ async def test_a_continuation_that_lost_its_claim_stops(tmp_path, monkeypatch):
     )
     await asyncio.wait_for(started.wait(), 5)
     _, data = await run_service.read_paused_run(agent, paused.run_id, "s1", None)
-    taken = {"id": "another-worker", "at": data[_hitl.CLAIM_KEY]["at"]}
+    held = _hitl.held_claim(data)
+    taken = {"id": "another-worker", "at": held["at"]}
     assert await _hitl._update_claimed_run(
-        agent, data, None, {f"{_hitl.CLAIM_KEY}.id": data[_hitl.CLAIM_KEY]["id"]}, {_hitl.CLAIM_KEY: taken}
+        agent, data, None, {f"{_hitl.CLAIM_PATH}.id": held["id"]}, {_hitl.CLAIM_PATH: taken}
     )
 
     # Its next renewal finds the claim gone to another worker, and it stops instead of running on

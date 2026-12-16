@@ -62,10 +62,28 @@ def run_matches(run: Dict[str, Any], stored_status: Optional[str], expected: Dic
 
 
 def apply_run_fields(run: Dict[str, Any], fields: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[str]]:
-    """The run's data with ``fields`` applied, and its canonical status when ``fields`` sets one."""
+    """The run's data with ``fields`` applied, and its canonical status when ``fields`` sets one.
+
+    A dotted path, such as "metadata.continuation_claim", sets one key inside the run's data and leaves its
+    siblings as stored; a None value removes that key.
+    """
     from agno.db.utils import canonical_run_status
 
-    updated = {**run, **fields}
+    updated = dict(run)
+    for path, value in fields.items():
+        if "." not in path:
+            updated[path] = value
+            continue
+        *parents, leaf = path.split(".")
+        node = updated
+        for part in parents:
+            child = dict(node[part]) if isinstance(node.get(part), dict) else {}
+            node[part] = child
+            node = child
+        if value is None:
+            node.pop(leaf, None)
+        else:
+            node[leaf] = value
     status = None
     if fields.get("status") is not None:
         status = canonical_run_status(fields["status"])

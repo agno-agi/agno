@@ -60,7 +60,7 @@ async def read_paused_run(
     agent: Any, run_id: str, session_id: Optional[str], user_id: Optional[str]
 ) -> Tuple[Any, Optional[Dict[str, Any]]]:
     """The stored run, and its stored data when the database can claim it atomically (else None)."""
-    from agno.agents._hitl import db_call
+    from agno.agents._hitl import ROW_UPDATED_AT, db_call
     from agno.db.utils import deserialize_run
 
     if not _claims_atomically(agent):
@@ -70,7 +70,9 @@ async def read_paused_run(
     if not isinstance(data, dict) or data.get("session_id") != session_id:
         return None, None
     # Deserialize a copy: it can rewrite the dict, and the claim compares against the stored values
-    return deserialize_run(row.get("run_type"), deepcopy(data)), data
+    stored = deserialize_run(row.get("run_type"), deepcopy(data))
+    # When the row was last written, for telling a live claim from a stopped one
+    return stored, {**data, ROW_UPDATED_AT: row.get("updated_at")}
 
 
 def _answered_ids(requirements: Optional[List[Any]]) -> set:
@@ -138,6 +140,11 @@ async def _claimed(
         if data is None or status not in (paused, running):
             yield
             return
+        if status == running and _hitl.held_claim(data) is None:
+            # Running, but no continuation holds it (a checkpointed run whose worker stopped, say): it resumes
+            # from its last save as it always has
+            yield
+            return
         if status == running:
             if not _hitl.claim_is_stale(data):
                 raise RunAlreadyContinued(f"Run {run_id} is already being continued.")
@@ -146,7 +153,11 @@ async def _claimed(
                     f"Run {run_id}'s continuation stopped responding, so its worker likely stopped. Continue it "
                     "again with recover=true to resume it: a tool it already ran may run again."
                 )
-        if not _answers_this_pause(requirements, _stored_open_ids(data)):
+        open_ids = _stored_open_ids(data)
+        # A stopped continuation that already saved its answers (a checkpoint) has no open question a
+        # replayed answer could take: recovering it resumes from that save, with the run's own copy of each tool
+        recovering_a_save = status == running and recover and not open_ids
+        if not recovering_a_save and not _answers_this_pause(requirements, open_ids):
             raise RunAlreadyContinued(f"Run {run_id} is no longer paused on these requirements.")
         # The caller's ownership is checked before this point; the write is filtered by the run's own user
         owner = data.get("user_id") or user_id
@@ -167,6 +178,8 @@ async def _claimed(
         finally:
             if holding is not None:
                 holding.cancel()
+        # The continuation is done with the run: its claim goes, so a later pause is claimed afresh
+        await _hitl.clear_claim(component, data, owner, claim)
         return
     lock = await _hitl.lock_continuation(run_id)
     try:

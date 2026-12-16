@@ -271,9 +271,12 @@ class A2AExecutor(AgentExecutor):
 
         # The client sends the requirements back the way the pause sent them
         requirements = None
+        # Sent with the requirements to resume a run whose continuation stopped (its worker died)
+        recover = False
         for data in get_data_parts(message.parts):
             if isinstance(data, dict):
                 requirements = data.get("requirements") or data.get("step_requirements") or requirements
+                recover = recover or data.get("recover") is True
         pending_data = get_data_parts(current_task.status.message.parts)
 
         # Without resolved requirements there is nothing to continue with: the task keeps waiting
@@ -309,6 +312,7 @@ class A2AExecutor(AgentExecutor):
                 session_id=current_task.context_id,
                 user_id=user_id,
                 requirements=restore_integers(requirements),
+                recover=recover,
             )
             await send_run_output_to_task(run_output, updater, user_id=user_id)
 
@@ -320,7 +324,16 @@ class A2AExecutor(AgentExecutor):
             if isinstance(e, RunNotFoundError) and getattr(entity, "db", None) is None:
                 await updater.failed(message=updater.new_agent_message(parts=[new_text_part(f"Error: {str(e)}")]))
                 return
-            parts = [new_text_part(f"Error: {str(e)}")]
+            from agno.os.services.runs import RunContinuationStale
+
+            text = str(e)
+            if isinstance(e, RunContinuationStale):
+                # The service's wording names the MCP argument: over A2A it rides on the data part
+                text = (
+                    "The run's continuation stopped responding, so its worker likely stopped. Send the requirements "
+                    'again with "recover": true in the same data part to resume it: a tool it already ran may run again.'
+                )
+            parts = [new_text_part(f"Error: {text}")]
             if current_task.status.HasField("message"):
                 parts.extend(part for part in current_task.status.message.parts if part.HasField("data"))
             await updater.update_status(

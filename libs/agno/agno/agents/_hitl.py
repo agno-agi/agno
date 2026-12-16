@@ -420,15 +420,30 @@ async def _record_decisions(agent: Any, run: Any, fields: Dict[str, Any], pendin
 # claim, which is not taken over on its own: the run may have executed tools whose results were never
 # saved, so a caller recovers it explicitly, accepting that such a tool can run again.
 CLAIM_KEY = "continuation_claim"
+# In the run's metadata, which the run's own saves (a checkpoint, a pause) write back as they loaded it
+CLAIM_PATH = f"metadata.{CLAIM_KEY}"
 CLAIM_LEASE_SECONDS = 120.0
+# The stored row's last write, put next to the run's data by read_paused_run
+ROW_UPDATED_AT = "_row_updated_at"
+
+
+def held_claim(data: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The continuation claim a stored run holds, or None."""
+    metadata = data.get("metadata") if isinstance(data, dict) else None
+    claim = metadata.get(CLAIM_KEY) if isinstance(metadata, dict) else None
+    return claim if isinstance(claim, dict) and claim.get("id") else None
 
 
 def claim_is_stale(data: Dict[str, Any]) -> bool:
-    """True when the stored run is held by a claim nobody has renewed within the lease."""
-    claim = data.get(CLAIM_KEY)
-    if not isinstance(claim, dict) or not claim.get("id"):
+    """True when the stored run is held by a claim nobody has renewed, and the run has not saved, within the lease.
+
+    A save writes the claim back with the stamp it was loaded with, so the row's own update time counts too.
+    """
+    claim = held_claim(data)
+    if claim is None:
         return False
-    return time.time() - float(claim.get("at") or 0) > CLAIM_LEASE_SECONDS
+    last = max(float(claim.get("at") or 0), float(data.get(ROW_UPDATED_AT) or 0))
+    return time.time() - last > CLAIM_LEASE_SECONDS
 
 
 async def _update_claimed_run(
@@ -447,38 +462,49 @@ async def claim_run(agent: Any, data: Dict[str, Any], owner: Optional[str]) -> O
     The write matches what the caller read, the stale claim's id and stamp included, so a claim renewed
     since then is not taken. Returns the new claim, or None when another caller has the run.
     """
+    from agno.db.utils import canonical_run_status
+
     running = RunStatus.running.value
     expected: Dict[str, Any] = {"requirements": data.get("requirements")}
-    held = data.get(CLAIM_KEY)
-    if isinstance(held, dict) and held.get("id"):
-        expected.update({"status": running, f"{CLAIM_KEY}.id": held["id"], f"{CLAIM_KEY}.at": held.get("at")})
+    held = held_claim(data)
+    if held is not None and canonical_run_status(data.get("status")) == running:
+        expected.update({"status": running, f"{CLAIM_PATH}.id": held["id"], f"{CLAIM_PATH}.at": held.get("at")})
     else:
         expected["status"] = RunStatus.paused.value
     claim = {"id": str(uuid4()), "at": time.time()}
-    return claim if await _update_claimed_run(agent, data, owner, expected, {"status": running, CLAIM_KEY: claim}) else None
+    return claim if await _update_claimed_run(agent, data, owner, expected, {"status": running, CLAIM_PATH: claim}) else None
 
 
 async def release_claim(agent: Any, data: Dict[str, Any], owner: Optional[str], claim: Dict[str, Any]) -> None:
-    """Hand the run back as paused, only while this claim still holds it: a run that saved its progress is left alone."""
-    expected = {"status": RunStatus.running.value, f"{CLAIM_KEY}.id": claim["id"]}
-    await _update_claimed_run(agent, data, owner, expected, {"status": RunStatus.paused.value, CLAIM_KEY: None})
+    """Hand the run back as paused while this claim holds it at its pause: a run that saved its progress is left alone."""
+    expected = {
+        "status": RunStatus.running.value,
+        f"{CLAIM_PATH}.id": claim["id"],
+        "requirements": data.get("requirements"),
+    }
+    await _update_claimed_run(agent, data, owner, expected, {"status": RunStatus.paused.value, CLAIM_PATH: None})
+
+
+async def clear_claim(agent: Any, data: Dict[str, Any], owner: Optional[str], claim: Dict[str, Any]) -> None:
+    """Drop this claim from a run its continuation is done with: a later pause starts unclaimed."""
+    await _update_claimed_run(agent, data, owner, {f"{CLAIM_PATH}.id": claim["id"]}, {CLAIM_PATH: None})
 
 
 async def hold_claim(
     agent: Any, data: Dict[str, Any], owner: Optional[str], claim: Dict[str, Any], holder: "asyncio.Task[Any]"
 ) -> None:
     """Renew the lease while the continuation runs; stop the continuation if its claim was taken from it."""
-    expected = {"status": RunStatus.running.value, f"{CLAIM_KEY}.id": claim["id"]}
+    expected = {"status": RunStatus.running.value, f"{CLAIM_PATH}.id": claim["id"]}
     while True:
         await asyncio.sleep(CLAIM_LEASE_SECONDS / 4)
-        if await _update_claimed_run(agent, data, owner, expected, {CLAIM_KEY: {"id": claim["id"], "at": time.time()}}):
+        if await _update_claimed_run(agent, data, owner, expected, {CLAIM_PATH: {"id": claim["id"], "at": time.time()}}):
             continue
         # The run no longer holds this claim. Saved by the continuation: nothing left to renew. Taken over
         # after the lease ran out: two workers must not both run it, so this one stops.
         row = await db_call(agent.db, "get_run", data["run_id"], deserialize=False)
         stored = row.get("run_data") if isinstance(row, dict) else None
-        held = stored.get(CLAIM_KEY) if isinstance(stored, dict) else None
-        if isinstance(held, dict) and held.get("id") not in (None, claim["id"]):
+        held = held_claim(stored)
+        if held is not None and held["id"] != claim["id"]:
             holder.cancel()
         return
 
