@@ -98,6 +98,7 @@ from agno.os.utils import (
     process_document,
     process_image,
     process_video,
+    public_payload,
     queued_run_tail_streamer,
     replayed_payload_to_sse,
     resolve_team,
@@ -1095,7 +1096,7 @@ def get_team_router(
                     background_tasks=background_tasks,
                     **kwargs,
                 )
-                return run_response.to_dict()
+                return public_payload(run_response.to_dict())
 
             except InputCheckError as e:
                 raise HTTPException(status_code=400, detail=str(e))
@@ -1613,7 +1614,7 @@ def get_team_router(
                 continued = await team.aget_run_output(run_id, session_id=session_id, user_id=user_id)
                 if continued is None:
                     raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
-                return continued.to_dict()
+                return public_payload(continued.to_dict())
 
         if background:
             # Durable continue: CAS the run's EXISTING paused ticket back to
@@ -1787,7 +1788,7 @@ def get_team_router(
                         only_if_tracked=True,
                         final_status=getattr(run_response_obj, "status", None),
                     )
-                return run_response_obj.to_dict()
+                return public_payload(run_response_obj.to_dict())
 
             except RunNotFoundError as e:
                 raise HTTPException(status_code=404, detail=str(e))
@@ -2373,7 +2374,9 @@ def get_team_router(
         if not run_matches_component(run_output, "teams", team_id):
             raise HTTPException(status_code=404, detail="Run not found")
 
-        return await aattach_waiting_on(getattr(request.app.state, "queue_worker", None), run_id, run_output.to_dict())
+        return await aattach_waiting_on(
+            getattr(request.app.state, "queue_worker", None), run_id, public_payload(run_output.to_dict())
+        )
 
     @router.get(
         "/teams/{team_id}/runs/{run_id}/checkpoints",
@@ -2575,7 +2578,7 @@ def get_team_router(
         for run in runs:
             if not run_matches_component(run, "teams", team_id):
                 continue
-            run_dict = run.to_dict()
+            run_dict = public_payload(run.to_dict())
             if status and run_dict.get("status") != status:
                 continue
             result.append(TeamRunSchema.from_dict(run_dict))
