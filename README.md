@@ -20,6 +20,8 @@ Agno can accomplish work using coding agents, custom agents, multi-agent teams a
 
 **Build agents for your company and customers, run them in your cloud, put them to work.**
 
+<img width="3266" height="2584" alt="agentos-home" src="https://github.com/user-attachments/assets/d79d0c02-2b8a-43f1-acb7-989bf5243e61" />
+
 ## Get started
 
 Give this prompt to your coding agent to set up your agent platform locally. We'll use the Render template here. See the [setup guide](https://docs.agno.com/agent-platform/setup) for other cloud providers.
