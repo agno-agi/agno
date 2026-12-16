@@ -1,3 +1,4 @@
+import re
 from dataclasses import fields, replace
 from ssl import SSLContext
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Union
@@ -219,6 +220,7 @@ class Slack(BaseInterface):
         *events: str,
         channels: Optional[Union[str, Sequence[str]]] = None,
         reactions: Optional[Union[str, Sequence[str]]] = None,
+        users: Optional[Union[str, Sequence[str]]] = None,
     ) -> Events:
         """The events a trigger listens for, e.g. ``Trigger(on=slack.on("message", channels=["#bugs"]), ...)``.
 
@@ -235,13 +237,24 @@ class Slack(BaseInterface):
                 Messages from apps, edits and direct messages are never events.
             channels: Only events in these channels, by id ("C0123ABC") or by name with its "#" ("#bugs").
             reactions: Only these emoji for "reaction_added", by name, e.g. "rotating_light".
+            users: Only events from these people, by member id ("U0123ABC"): who posted, mentioned, reacted
+                or joined. Left out, anyone in the channel starts a run, including guests and people from
+                another organization in a shared channel.
         """
-        if not events or not all(kind in EVENT_KINDS for kind in events):
-            raise ValueError(f'on() takes event kinds from {list(EVENT_KINDS)}, e.g. slack.on("message")')
+        if not events:
+            raise ValueError('on() takes event kinds, e.g. slack.on("message")')
+        self.check_kinds(events)
         if isinstance(channels, str):
             channels = [channels]
         if isinstance(reactions, str):
             reactions = [reactions]
+        if isinstance(users, str):
+            users = [users]
+        for name, values in (("channels", channels), ("reactions", reactions), ("users", users)):
+            if values and not all(isinstance(value, str) and value.strip() for value in values):
+                raise ValueError(f"{name}= has an empty value, which matches nothing; leave {name} out to take all")
+        if users and not all(re.fullmatch(r"[UW][A-Z0-9]+", user) for user in users):
+            raise ValueError('users= takes Slack member ids, e.g. "U0123ABC", not names or emails')
         if reactions and REACTION_ADDED not in events:
             raise ValueError('reactions= filters the "reaction_added" event; add it to on()')
         filters: Dict[str, Any] = {}
@@ -251,12 +264,20 @@ class Slack(BaseInterface):
             self._names_channels = self._names_channels or any(channel.startswith("#") for channel in channels)
         if reactions:
             filters["reactions"] = [reaction.strip(":") for reaction in reactions]
+        if users:
+            filters["users"] = list(users)
         return Events(source_id=self.id, kinds=tuple(events), filters=filters, source=self)
 
     # -- What the trigger runtime asks of a source --
 
+    def check_kinds(self, kinds: Sequence[str]) -> None:
+        """Refuse event kinds this interface does not hand to triggers."""
+        unknown = [kind for kind in kinds if kind not in EVENT_KINDS]
+        if unknown:
+            raise ValueError(f"Slack has no trigger event {unknown}; it takes event kinds from {list(EVENT_KINDS)}")
+
     def check(self, event: SlackEvent, filters: Dict[str, Any]) -> Optional[str]:
-        """Why an event does not pass a trigger's filter (its channels and reactions), or None."""
+        """Why an event does not pass a trigger's filter (its channels, reactions and users), or None."""
         return refusal(event, filters)
 
     def describe(self, event: SlackEvent) -> List[EventField]:

@@ -8,19 +8,19 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import quote
 
 from agno.db.base import AsyncBaseDb, SessionType
+from agno.db.schemas.scheduler import (
+    TRIGGER_EVENT_METADATA_KEY,
+    TRIGGER_KEY_METADATA_KEY,
+    TRIGGER_NAME_METADATA_KEY,
+    TRIGGER_SOURCE_METADATA_KEY,
+    build_run_endpoint,
+)
 from agno.db.schemas.scheduler import Schedule as StoredSchedule
-from agno.db.schemas.scheduler import build_run_endpoint
 from agno.triggers.source import Delivery, render_input
 from agno.triggers.trigger import Events, Schedule, Trigger
 from agno.utils.log import log_debug, log_info, log_warning
 
-# Run metadata keys that say which trigger and event started a run.
-TRIGGER_NAME_METADATA_KEY = "trigger_name"
-TRIGGER_SOURCE_METADATA_KEY = "trigger_source"
-TRIGGER_EVENT_METADATA_KEY = "trigger_event"
-TRIGGER_KEY_METADATA_KEY = "trigger_key"
-
-# managed_by of a schedule that a trigger declared, followed by the AgentOS that declared it.
+# managed_by of a schedule that a trigger declared.
 TRIGGER_MANAGED = "trigger"
 # disabled_reason of a trigger's schedule that code no longer declares.
 NOT_DECLARED_REASON = "trigger_not_declared"
@@ -31,17 +31,14 @@ STARTED_LOG_SIZE = 4096
 _SESSION_TYPES = {"agent": SessionType.AGENT, "team": SessionType.TEAM, "workflow": SessionType.WORKFLOW}
 
 
-def schedule_manager_of(os_id: str) -> str:
-    """managed_by of the schedules the triggers of one AgentOS declare.
-
-    The schedules table has no column for an AgentOS, so the id rides in the provenance field.
-    """
-    return f"{TRIGGER_MANAGED}:{os_id}"
+def _stable_id(trigger: Trigger, value: str) -> str:
+    """An id made only of what code declares, so a restarted app finds what it stored before."""
+    return hashlib.sha256(f"{trigger.name}\n{trigger.target_type}\n{trigger.target_id}\n{value}".encode()).hexdigest()
 
 
-def session_id_for(os_id: str, trigger_name: str, key: str) -> str:
-    """The session every event with this key continues, for one trigger of one AgentOS."""
-    return "trg_" + hashlib.sha256(f"{os_id}\n{trigger_name}\n{key}".encode()).hexdigest()[:40]
+def session_id_for(trigger: Trigger, key: str) -> str:
+    """The session every event with this key continues, for one trigger and its target."""
+    return "trg_" + _stable_id(trigger, key)[:40]
 
 
 async def _acall(db: Any, name: str, *args: Any, **kwargs: Any) -> Any:
@@ -51,42 +48,43 @@ async def _acall(db: Any, name: str, *args: Any, **kwargs: Any) -> Any:
     return await asyncio.to_thread(method, *args, **kwargs)
 
 
-async def adeclare_schedules(db: Any, triggers: Sequence[Trigger], os_id: str) -> None:
+async def adeclare_schedules(db: Any, triggers: Sequence[Trigger]) -> None:
     """Store the schedules the triggers declare, and turn off the ones code no longer declares.
 
     A declared schedule replaces a stored one of its name and keeps its stored enabled state. One
     that is no longer declared is disabled with a reason; declaring it again enables it. Only
-    schedules marked as declared by this AgentOS's triggers are turned off.
+    schedules marked as declared by a trigger are turned off. Schedules are shared by every AgentOS on
+    a database, as the scheduler fires any that is due, so two apps with different ones need two databases.
     """
     from agno.scheduler import ScheduleManager
 
     manager = ScheduleManager(db)
-    owner = schedule_manager_of(os_id)
     declared = set()
     for trigger in triggers:
         if not isinstance(trigger.on, Schedule):
             continue
-        schedule = await _adeclare_schedule(manager, trigger, owner)
+        schedule = await _adeclare_schedule(manager, trigger)
         declared.add(trigger.name)
         if not schedule.enabled and schedule.disabled_reason == NOT_DECLARED_REASON:
             await manager.aupdate(schedule.id, enabled=True, disabled_reason=None)
     for schedule in await manager.alist_all(raise_on_error=False):
-        # Only a schedule this AgentOS's triggers declared. What a schedule's payload says is not
+        # Only a schedule a trigger declared. What a schedule's payload says is not
         # proof of that: anyone who can write a schedule can write its payload.
-        if schedule.managed_by != owner:
+        if schedule.managed_by != TRIGGER_MANAGED:
             continue
         if schedule.enabled and schedule.user_id is None and schedule.name not in declared:
             await manager.aupdate(schedule.id, enabled=False, disabled_reason=NOT_DECLARED_REASON)
+            log_info(f"Schedule '{schedule.name}' is turned off: no trigger declares it any more")
 
 
-async def _adeclare_schedule(manager: Any, trigger: Trigger, owner: str) -> Any:
-    """Store the schedule a trigger declares, and mark it as declared by this AgentOS's triggers."""
+async def _adeclare_schedule(manager: Any, trigger: Trigger) -> Any:
+    """Store the schedule a trigger declares, and mark it as declared by a trigger."""
     assert isinstance(trigger.on, Schedule)
     cron, timezone = trigger.on.cron, trigger.on.timezone
     fields: Dict[str, Any] = {
         "endpoint": build_run_endpoint(trigger.target_type, trigger.target_id),
         "description": trigger.description,
-        "payload": {"message": trigger.input, "metadata": {TRIGGER_NAME_METADATA_KEY: trigger.name}},
+        "payload": {"message": trigger.input},
     }
 
     async def stored() -> Any:
@@ -97,7 +95,7 @@ async def _adeclare_schedule(manager: Any, trigger: Trigger, owner: str) -> Any:
     if existing is None:
         try:
             return await manager.acreate(
-                name=trigger.name, cron=cron, timezone=timezone, provenance={"managed_by": owner}, **fields
+                name=trigger.name, cron=cron, timezone=timezone, provenance={"managed_by": TRIGGER_MANAGED}, **fields
             )
         except Exception:
             # Another replica stored the same schedule between this one's read and its insert, and
@@ -107,7 +105,7 @@ async def _adeclare_schedule(manager: Any, trigger: Trigger, owner: str) -> Any:
                 raise
     # A schedule's name is unique in a database. One that something else manages is not this
     # trigger's to write over, so the trigger is refused before anything is changed.
-    if existing.managed_by != owner:
+    if existing.managed_by != TRIGGER_MANAGED:
         raise ValueError(
             f"Trigger '{trigger.name}' cannot be stored: a schedule named '{trigger.name}' already exists on this "
             f"database and is managed by {existing.managed_by or 'nobody'}. Give this trigger another name."
@@ -130,7 +128,6 @@ class TriggerRuntime:
 
     def __init__(self, agent_os: Any, triggers: Sequence[Trigger]) -> None:
         self.agent_os = agent_os
-        self.os_id: str = str(agent_os.id)
         self.triggers: List[Trigger] = list(triggers)
         # Set by AgentOS once its app is built: runs are started through its routes.
         self.app: Any = None
@@ -212,14 +209,18 @@ class TriggerRuntime:
         reason = source.check(delivery.event, trigger.on.filters)
         if reason is not None:
             return {**ignored, "reason": reason}
-        session_id = session_id_for(self.os_id, trigger.name, delivery.key) if delivery.key else None
+        session_id = session_id_for(trigger, delivery.key) if delivery.key else None
         if not starts:
             # A continue_on event only adds a turn to a conversation this trigger started.
             if session_id is None or not await self._started_conversation(trigger, session_id):
                 return {**ignored, "reason": f"this trigger has started nothing for {delivery.key or 'this event'}"}
-        instruction = trigger.input
+        instruction = trigger.input if starts else trigger.continue_input
         if trigger.prepare is not None:
-            prepared = trigger.prepare(delivery.event)
+            if inspect.iscoroutinefunction(trigger.prepare):
+                prepared = await trigger.prepare(delivery.event)
+            else:
+                # In a thread, so a slow one does not hold up the server's other requests.
+                prepared = await asyncio.to_thread(trigger.prepare, delivery.event)
             if inspect.isawaitable(prepared):
                 prepared = await prepared
             if prepared is False:
@@ -254,7 +255,7 @@ class TriggerRuntime:
             form["session_id"] = session_id
         # The same delivery for the same trigger is the same run, also after a restart when the
         # queue is durable.
-        key = "trg_" + hashlib.sha256(f"{self.os_id}\n{trigger.name}\n{delivery_id}".encode()).hexdigest()
+        key = "trg_" + _stable_id(trigger, delivery_id)
         response = await enter_run_route(
             self.app,
             # A trigger declared in code has no owner and fires as the system.

@@ -9,11 +9,14 @@ from agno.os.interfaces.github.events import (
     ALLOW_MEMBERS,
     DEFAULT_EVENTS,
     GitHubEvent,
+    kind_problem,
     start_refusal,
+    visible_text,
 )
 from agno.os.interfaces.github.router import DeliveryLog, EventHandler, attach_routes
 from agno.triggers.source import Delivery, EventField
 from agno.triggers.trigger import Events
+from agno.utils.log import log_warning
 
 
 class GitHub(BaseInterface):
@@ -118,6 +121,7 @@ class GitHub(BaseInterface):
 
         Args:
             events: Event and action pairs, e.g. "issues.opened", "issues.labeled", "pull_request.opened".
+                A name that is not a known issue or pull request event is taken with a warning.
             labels: Only events about an issue or pull request that has one of these labels. For a
                 labeled event, the label just added must be one of them.
             allow: Who may start a run. "members", the default, is people GitHub shows as an owner,
@@ -134,14 +138,24 @@ class GitHub(BaseInterface):
             raise ValueError('on() takes event kinds, e.g. github.on("issues.opened")')
         if allow not in (ALLOW_MEMBERS, ALLOW_ANYONE):
             raise ValueError(f'allow must be "{ALLOW_MEMBERS}" or "{ALLOW_ANYONE}", got {allow!r}')
+        self.check_kinds(events)
         if isinstance(labels, str):
             labels = [labels]
+        if labels and not all(isinstance(label, str) and label.strip() for label in labels):
+            raise ValueError("labels= has an empty label, which no issue carries; leave labels out to take every event")
         filters: Dict[str, Any] = {"allow": allow}
         if labels:
             filters["labels"] = [label.lower() for label in labels]
         return Events(source_id=self.id, kinds=tuple(events), filters=filters, source=self)
 
     # -- What the trigger runtime asks of a source --
+
+    def check_kinds(self, kinds: Sequence[str]) -> None:
+        """Warn about event names GitHub is not known to send, such as "issue.opened"."""
+        for kind in kinds:
+            problem = kind_problem(kind)
+            if problem:
+                log_warning(f"GitHub trigger event: {problem}")
 
     def check(self, event: GitHubEvent, filters: Dict[str, Any]) -> Optional[str]:
         """Why an event does not pass a trigger's filter (its labels, and who may start a run), or None."""
@@ -159,12 +173,27 @@ class GitHub(BaseInterface):
             fields.append(EventField("url", subject.get("url") or ""))
         if event.action == "labeled":
             fields.append(EventField("label added", str((event.payload.get("label") or {}).get("name") or "")))
+        review = event.payload.get("review")
         if event.comment:
             fields.append(EventField("comment by", event.comment.get("author") or ""))
             fields.append(EventField("comment url", event.comment.get("url") or ""))
-            fields.append(EventField("comment", event.comment.get("body") or "", block=True))
+            written = event.payload.get("comment") or {}
+            if written.get("path"):
+                # A comment on a line of a pull request: which file and line, and the code it is about.
+                fields.append(EventField("file", str(written["path"])))
+                # GitHub empties line once the code has changed; original_line is where it was written.
+                line = written.get("line") or written.get("original_line")
+                if line:
+                    fields.append(EventField("line", str(line)))
+                fields.append(EventField("code", str(written.get("diff_hunk") or ""), block=True))
+            fields.append(EventField("comment", visible_text(event.comment.get("body") or ""), block=True))
+        elif isinstance(review, dict):
+            fields.append(EventField("review by", str((review.get("user") or {}).get("login") or "")))
+            fields.append(EventField("review state", str(review.get("state") or "")))
+            fields.append(EventField("review url", str(review.get("html_url") or "")))
+            fields.append(EventField("review", visible_text(str(review.get("body") or "")), block=True))
         elif subject:
-            fields.append(EventField("body", subject.get("body") or "", block=True))
+            fields.append(EventField("body", visible_text(subject.get("body") or ""), block=True))
         else:
             fields.append(EventField("sender", event.sender))
         return fields

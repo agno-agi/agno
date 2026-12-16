@@ -223,3 +223,21 @@ def test_slack_needs_an_entity_or_a_trigger():
         slack.on("file_shared")
     with pytest.raises(ValueError, match='filters the "reaction_added" event'):
         slack.on("message", reactions=["eyes"])
+
+
+def test_users_takes_only_events_from_those_people():
+    slack = Slack(token="xoxb-test", signing_secret=SIGNING_SECRET)
+    filters = slack.on("reaction_added", users="U0ALICE").filters
+
+    assert slack.check(parse_event(reaction(user="U0ALICE")), filters) is None
+    assert "U0GUEST is not one of" in slack.check(parse_event(reaction(user="U0GUEST")), filters)
+    with pytest.raises(ValueError, match="member ids"):
+        slack.on("message", users="alice@example.com")
+    with pytest.raises(ValueError, match="empty value"):
+        slack.on("message", channels="")
+
+
+def test_an_unknown_continue_on_event_is_refused():
+    slack = Slack(token="xoxb-test", signing_secret=SIGNING_SECRET)
+    with pytest.raises(ValueError, match="no trigger event"):
+        Trigger(name="t", on=slack.on("message"), agent="a", input="Go.", continue_on="mesage.reply")

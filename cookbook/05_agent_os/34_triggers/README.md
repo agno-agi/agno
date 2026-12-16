@@ -47,13 +47,21 @@ agent_os = AgentOS(
 | `input` | The instruction for the run. The event is added after it, inside an `<event>` block marked as information from outside. |
 | `agent`, `team`, `workflow` | What runs, as an object or an id. It must be one of the AgentOS's own. |
 | `continue_on` | Events that only continue a conversation the trigger started. A comment on an issue the trigger handled is a new turn in that issue's session. A comment on any other issue starts nothing. |
-| `prepare` | A function called with the event before the run. Return `False` to skip the event, or a string to replace the input for it. |
+| `continue_input` | The instruction for a `continue_on` event, in place of `input`. Without it, the agent is told to handle the new event using the earlier conversation. The agent needs its history on for that: `Agent(add_history_to_context=True)`. |
+| `prepare` | A function called with the event before the run. Return `False` to skip the event, or a string to replace the instruction for it. Keep it quick: GitHub gives up on a delivery after 10 seconds. |
 
 - **Sessions.** Events about the same issue, pull request or Slack thread share one session for a trigger. A `Schedule` trigger gets a new session each time.
 - **Who may start a run.** By default only people GitHub shows as an owner, member or collaborator of the repository. `github.on(..., allow="anyone")` lets every sender through. Events from bots are ignored.
 - **Filters.** `github.on(..., labels=["bug"])` takes only issues that carry one of the labels.
+- **What the agent reads.** A review comes with its text and state, and a comment on a line with its file, line and code. HTML comments, which GitHub does not show, are left out. That is not a security boundary: text can be hidden in other ways, so give the agent only tools you would let the sender use. A text over 20,000 characters keeps its first and last 10,000.
+- **Event names.** A name that is not a known issue or pull request event, such as `issue.opened`, is logged as a warning at start.
+- **One run at a time.** With a durable queue, a comment that arrives during the first run waits for it and sees its answer. Without one, both runs go at once and the second does not see the first answer. AgentOS warns about this at start when a trigger has `continue_on`. The durable queue needs PostgreSQL or Redis.
 - **Runs start in the background.** GitHub is answered `202` once the run is accepted, with the run id and session id for each trigger.
-- **Redeliveries.** A delivery GitHub sends twice starts one run. Across a restart this holds only with a durable queue: `AgentOS(queue=QueueConfig(durable=True))`.
+- **Redeliveries.** A delivery GitHub sends twice starts one run. The answer for a repeat carries `"duplicate": true`, except after a restart, where the durable queue answers with the first run's id and `"started"`.
+  - When one trigger of several failed, redelivering runs only the one that failed.
+  - If the cause is permanent, such as a refused run or an error in `prepare`, fix it before redelivering.
+  - Across a restart this needs a durable queue: `AgentOS(queue=QueueConfig(durable=True))`. Without one, redelivering after a restart also runs the triggers that already ran.
+  - The durable queue recognizes a repeat only while it keeps the job: 1 day by default. GitHub lets you redeliver for 3 days, so set `QueueConfig(durable=True, retention_seconds=3 * 86400)` to cover all of it.
 - **Replies.** A trigger posts nothing by itself. The agent replies with its own tools, as Issue Triager does with `comment_on_issue`.
 - **Schedules.** A `Schedule` trigger turns the scheduler on and is stored as a schedule named after the trigger. Remove it from the code and it is turned off at the next start.
 
@@ -110,6 +118,7 @@ Any other name is refused when the trigger is declared.
 - A mention is one event, though Slack sends it both as a message and as a mention.
 - A join belongs to no thread, so each one is its own session.
 - `channels` takes ids (`C0123ABC`) or names written with `#`. A name costs one lookup for each channel a message arrives in.
+- Anyone in the channel can start a run, including guests and people from another organization in a shared channel. `users=["U0123ABC"]` takes only events from those member ids.
 - Edits, joins, direct messages and messages from apps are never events, so the agent's own reply starts nothing.
 - The run is given the message's `channel` and `thread_ts`, which is what `SlackTools.send_message_thread` needs to reply in the thread.
 - A `Slack(agent=...)` that already chats keeps doing so. Messages that mention the bot stay with that agent and are not events for triggers, so `app_mention` fires only for a `Slack()` with no agent.

@@ -6,6 +6,8 @@ from typing import Any, Awaitable, Callable, Dict, Optional, Sequence, Tuple, Un
 # Called with the event before the run. False skips the event; a string replaces the input.
 PrepareFunction = Callable[[Any], Union[None, bool, str, Awaitable[Union[None, bool, str]]]]
 
+DEFAULT_CONTINUE_INPUT = "This is a new event in this conversation. Handle it using what was said and done before."
+
 
 @dataclass(frozen=True)
 class Schedule:
@@ -42,6 +44,7 @@ class Trigger:
         team: Optional[Any] = None,
         workflow: Optional[Any] = None,
         continue_on: Optional[Union[str, Sequence[str]]] = None,
+        continue_input: Optional[str] = None,
         prepare: Optional[PrepareFunction] = None,
         description: Optional[str] = None,
     ):
@@ -56,8 +59,12 @@ class Trigger:
             continue_on: Event kinds that only continue a conversation this trigger already started, e.g.
                 "issue_comment.created": a reply on an issue the trigger handled becomes a new turn in the
                 same session, and a comment on any other issue starts nothing.
-            prepare: Called with the event before the run; may be async. Returning False skips the event;
-                returning a string replaces the input for this event.
+            continue_input: The instruction for an event in ``continue_on``, in place of ``input``. Defaults
+                to handling the event using the earlier conversation. The target sees that conversation only
+                when it has its history on, e.g. ``Agent(add_history_to_context=True)``.
+            prepare: Called with the event before the run; may be async, and a plain function runs in a
+                thread. Returning False skips the event; returning a string replaces the instruction for
+                this event. The source waits for it (GitHub for 10 seconds), so keep it quick.
             description: What the trigger is for.
         """
         if not isinstance(name, str) or not name.strip():
@@ -77,12 +84,19 @@ class Trigger:
             raise ValueError(f"Trigger '{name}': continue_on and prepare work on events; a schedule has none")
         if isinstance(on, Events) and not on.kinds:
             raise ValueError(f"Trigger '{name}' names no event kind")
+        if continue_input is not None and not continue_on:
+            raise ValueError(f"Trigger '{name}': continue_input is the instruction for continue_on events; name some")
+        if continue_input is not None and not continue_input.strip():
+            raise ValueError(f"Trigger '{name}': continue_input is empty")
+        if isinstance(on, Events) and on.source is not None:
+            on.source.check_kinds(continue_on or ())
 
         self.name = name.strip()
         self.on = on
         self.input = input
         self.target_type, self.target = targets[0]
         self.continue_on = list(continue_on or [])
+        self.continue_input = continue_input or DEFAULT_CONTINUE_INPUT
         self.prepare = prepare
         self.description = description
 
