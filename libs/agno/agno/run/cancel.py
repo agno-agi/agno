@@ -72,7 +72,9 @@ class _LocalRuns:
     """
 
     # A run whose cleanup was missed is forgotten after the in-memory manager's default TTL.
-    TTL_SECONDS = 86400.0
+    TTL_SECONDS = float(InMemoryRunCancellationManager.DEFAULT_TTL_SECONDS)
+    # Runs past their TTL are looked for only once this many are registered
+    PURGE_ABOVE = 1024
 
     def __init__(self) -> None:
         # Sync runs register from their own threads.
@@ -91,7 +93,7 @@ class _LocalRuns:
         """Note an execution that registers under ``run_id``. One that registers twice is noted once."""
         now = monotonic()
         with self._lock:
-            if len(self._registered_at) >= 1024:
+            if len(self._registered_at) >= self.PURGE_ABOVE:
                 for stale in [known for known, at in self._registered_at.items() if now - at > self.TTL_SECONDS]:
                     self._forget(stale)
             self._registered_at[run_id] = now
@@ -161,6 +163,32 @@ def _as_execution(owner: Optional[RunOwner], run_output: Any) -> Tuple[Optional[
     return (replace(owner, execution_id=execution_id) if owner is not None else None), execution_id
 
 
+def _registers_for_another_run(run_id: str, run_output: Any) -> bool:
+    """Whether the execution registers under the id of a run that is not its own.
+
+    A step of a workflow does: it runs in the workflow's run context, and ends under its own run id.
+    The id belongs to the workflow, which cleans it up. The step neither owns the run nor keeps it
+    registered: it would never take that registration down again.
+    """
+    own_run_id = getattr(run_output, "run_id", None)
+    return own_run_id is not None and own_run_id != run_id
+
+
+# What a step says of the run it executes in: the run of a workflow, not of the step's agent or team
+RUN_OF_A_WORKFLOW = "workflow"
+
+
+def _as_run_of_a_workflow(owner: Optional[RunOwner]) -> Optional[RunOwner]:
+    """Who the run a step executes in belongs to, as far as the step can say.
+
+    Not to the step's agent or team: a steer sent to the run through either is refused, where it
+    would be accepted and never read. The session and the user are the step's own.
+    """
+    if owner is None:
+        return None
+    return RunOwner(RUN_OF_A_WORKFLOW, None, owner.session_id, owner.user_id)
+
+
 def _ended_for_good(run_output: Any) -> bool:
     return getattr(run_output, "status", None) in _ENDED_FOR_GOOD
 
@@ -182,6 +210,12 @@ def register_run(run_id: str, owner: Optional[RunOwner] = None, run_output: Any 
     another under the same run id. The first owner of a run id stays. A second execution that
     registers under the id while the first holds it does not take the registration down when it ends.
     """
+    if _registers_for_another_run(run_id, run_output):
+        _cancellation_manager.register_run(run_id)
+        owner = _as_run_of_a_workflow(owner)
+        if owner is not None:
+            _cancellation_manager.set_run_owner(run_id, owner)
+        return
     owner, execution_id = _as_execution(owner, run_output)
     _local_runs.add(run_id, execution_id)
     _cancellation_manager.register_run(run_id)
@@ -192,6 +226,12 @@ def register_run(run_id: str, owner: Optional[RunOwner] = None, run_output: Any 
 
 async def aregister_run(run_id: str, owner: Optional[RunOwner] = None, run_output: Any = None) -> None:
     """Register a new run for cancellation tracking (async version)."""
+    if _registers_for_another_run(run_id, run_output):
+        await _cancellation_manager.aregister_run(run_id)
+        owner = _as_run_of_a_workflow(owner)
+        if owner is not None:
+            await _cancellation_manager.aset_run_owner(run_id, owner)
+        return
     owner, execution_id = _as_execution(owner, run_output)
     _local_runs.add(run_id, execution_id)
     await _cancellation_manager.aregister_run(run_id)

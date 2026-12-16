@@ -44,7 +44,7 @@ from agno.models.message import Citations, Message
 from agno.models.response import ModelResponse, ModelResponseEvent, ToolExecution
 from agno.run.agent import RUN_OUTPUT_EVENT_TYPES, CustomEvent, RunContentEvent, RunOutput, RunOutputEvent
 from agno.run.requirement import RunRequirement
-from agno.run.steer import AsyncToolBatchCallback, ToolBatchCallback
+from agno.run.steer import AsyncToolBatchCallback, BaseToolBatchCallback, ToolBatchCallback
 from agno.run.team import TEAM_RUN_OUTPUT_EVENT_TYPES, TeamRunOutput, TeamRunOutputEvent
 from agno.run.team import RunContentEvent as TeamRunContentEvent
 from agno.run.workflow import WORKFLOW_RUN_OUTPUT_EVENT_TYPES
@@ -153,6 +153,11 @@ def _steers_wait(after_tool_results: Any) -> bool:
 async def _asteers_wait(after_tool_results: Any) -> bool:
     """Async variant of :func:`_steers_wait`."""
     return isinstance(after_tool_results, AsyncToolBatchCallback) and await after_tool_results.steers_wait()
+
+
+def _steers_taken_in(after_tool_results: Any) -> int:
+    """How many steers the hook has taken in. A hook that is not a run's own takes none in."""
+    return after_tool_results.taken_in if isinstance(after_tool_results, BaseToolBatchCallback) else 0
 
 
 def _steered_before_stop(after_tool_results: Any, model_response: ModelResponse) -> bool:
@@ -910,19 +915,24 @@ class Model(ABC):
 
                 # Check if we should stop after tool calls
                 if any(m.stop_after_tool_call for m in function_call_results):
+                    # A steer sent while the tool ran is answered before the tool ends the run. It was
+                    # accepted, and would never be read otherwise. What the tool showed as the run's
+                    # answer is dropped with the rest: the answer to the steer is the run's.
+                    if _steered_before_stop(after_tool_results, model_response):
+                        steered = True
+                        continue
                     break
 
                 # Per-turn checkpoint hook: post-gather barrier. Tool results have been
                 # appended to messages; fire the hook before deciding whether to loop or break.
                 # Failure to checkpoint must not kill a working run — log and continue.
                 if after_tool_results is not None:
-                    held = len(messages)
+                    taken_in = _steers_taken_in(after_tool_results)
                     try:
                         after_tool_results(model_response)
                     except Exception as e:
                         log_error(f"after_tool_results callback failed: {e}")
-                    # The only message the hook adds is a steer
-                    steered = steered or len(messages) > held
+                    steered = steered or _steers_taken_in(after_tool_results) > taken_in
 
                 # If we have any tool calls that require confirmation, break the loop
                 if any(tc.requires_confirmation for tc in model_response.tool_executions or []):
@@ -1149,19 +1159,24 @@ class Model(ABC):
 
                 # Check if we should stop after tool calls
                 if any(m.stop_after_tool_call for m in function_call_results):
+                    # A steer sent while the tool ran is answered before the tool ends the run. It was
+                    # accepted, and would never be read otherwise. What the tool showed as the run's
+                    # answer is dropped with the rest: the answer to the steer is the run's.
+                    if await _asteered_before_stop(after_tool_results, model_response):
+                        steered = True
+                        continue
                     break
 
                 # Per-turn checkpoint hook: post-gather barrier. Tool results have been
                 # appended to messages; fire the hook before deciding whether to loop or break.
                 # Failure to checkpoint must not kill a working run — log and continue.
                 if after_tool_results is not None:
-                    held = len(messages)
+                    taken_in = _steers_taken_in(after_tool_results)
                     try:
                         await after_tool_results(model_response)
                     except Exception as e:
                         log_error(f"after_tool_results callback failed: {e}")
-                    # The only message the hook adds is a steer
-                    steered = steered or len(messages) > held
+                    steered = steered or _steers_taken_in(after_tool_results) > taken_in
 
                 # If we have any tool calls that require confirmation, break the loop
                 if any(tc.requires_confirmation for tc in model_response.tool_executions or []):
@@ -1661,19 +1676,25 @@ class Model(ABC):
 
                 # Check if we should stop after tool calls
                 if any(m.stop_after_tool_call for m in function_call_results):
+                    # A steer sent while the tool ran is answered before the tool ends the run. It was
+                    # accepted, and would never be read otherwise. What the tool showed as the run's
+                    # answer is dropped with the rest: the answer to the steer is the run's.
+                    if _steered_before_stop(after_tool_results, model_response):
+                        steered = True
+                        yield ModelResponse(event=ModelResponseEvent.steered_after_answer.value)
+                        continue
                     break
 
                 # Per-turn checkpoint hook: post-gather barrier. Tool results have been
                 # appended to messages; fire the hook before deciding whether to loop or break.
                 # Failure to checkpoint must not kill a working run — log and continue.
                 if after_tool_results is not None:
-                    held = len(messages)
+                    taken_in = _steers_taken_in(after_tool_results)
                     try:
                         after_tool_results(model_response)
                     except Exception as e:
                         log_error(f"after_tool_results callback failed: {e}")
-                    # The only message the hook adds is a steer
-                    steered = steered or len(messages) > held
+                    steered = steered or _steers_taken_in(after_tool_results) > taken_in
 
                 # If we have any tool calls that require confirmation, break the loop
                 if any(fc.function.requires_confirmation and fc.error is None for fc in function_calls_to_run):
@@ -1959,19 +1980,25 @@ class Model(ABC):
 
                 # Check if we should stop after tool calls
                 if any(m.stop_after_tool_call for m in function_call_results):
+                    # A steer sent while the tool ran is answered before the tool ends the run. It was
+                    # accepted, and would never be read otherwise. What the tool showed as the run's
+                    # answer is dropped with the rest: the answer to the steer is the run's.
+                    if await _asteered_before_stop(after_tool_results, model_response):
+                        steered = True
+                        yield ModelResponse(event=ModelResponseEvent.steered_after_answer.value)
+                        continue
                     break
 
                 # Per-turn checkpoint hook: post-gather barrier. Tool results have been
                 # appended to messages; fire the hook before deciding whether to loop or break.
                 # Failure to checkpoint must not kill a working run — log and continue.
                 if after_tool_results is not None:
-                    held = len(messages)
+                    taken_in = _steers_taken_in(after_tool_results)
                     try:
                         await after_tool_results(model_response)
                     except Exception as e:
                         log_error(f"after_tool_results callback failed: {e}")
-                    # The only message the hook adds is a steer
-                    steered = steered or len(messages) > held
+                    steered = steered or _steers_taken_in(after_tool_results) > taken_in
 
                 # If we have any tool calls that require confirmation, break the loop
                 if any(fc.function.requires_confirmation and fc.error is None for fc in function_calls_to_run):

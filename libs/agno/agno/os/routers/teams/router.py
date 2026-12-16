@@ -1239,9 +1239,14 @@ def get_team_router(
         ),
         responses={
             202: {"description": "Steer accepted. Returns the run_id and the steer_id."},
+            400: {
+                "description": "Empty input, or no session_id from a caller who needs one",
+                "model": BadRequestResponse,
+            },
             404: {"description": "Team or run not found", "model": NotFoundResponse},
-            409: {"description": "The run is not executing"},
-            501: {"description": "This team does not support steering"},
+            409: {"description": "The run is not executing, or not in a process this one can steer"},
+            501: {"description": "This team does not support steer_run"},
+            503: {"description": "The steer could not be held"},
         },
         dependencies=[Depends(require_resource_access("teams", "run", "team_id"))],
     )
@@ -1290,7 +1295,7 @@ def get_team_router(
             raise HTTPException(status_code=404, detail="Team not found")
 
         if not callable(getattr(team, "asteer_run", None)):
-            raise HTTPException(status_code=501, detail="This team does not support steering")
+            raise HTTPException(status_code=501, detail="This team does not support steer_run")
 
         return await asteer_component_run(
             request,

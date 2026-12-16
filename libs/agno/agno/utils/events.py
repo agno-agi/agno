@@ -206,17 +206,6 @@ def create_run_steered_event(from_run_response: RunOutput, steer: RunSteer) -> R
     )
 
 
-def create_team_run_steered_event(from_run_response: TeamRunOutput, steer: RunSteer) -> TeamRunSteeredEvent:
-    return TeamRunSteeredEvent(
-        session_id=from_run_response.session_id,
-        team_id=from_run_response.team_id,  # type: ignore
-        team_name=from_run_response.team_name,  # type: ignore
-        run_id=from_run_response.run_id,
-        steer_id=steer.id,
-        content=steer.content,
-    )
-
-
 def run_steered_events(
     run_response: Union[RunOutput, TeamRunOutput],
     steered: List[RunSteer],
@@ -329,6 +318,17 @@ def create_team_run_continued_event(from_run_response: TeamRunOutput) -> TeamRun
         team_id=from_run_response.team_id,  # type: ignore
         team_name=from_run_response.team_name,  # type: ignore
         run_id=from_run_response.run_id,
+    )
+
+
+def create_team_run_steered_event(from_run_response: TeamRunOutput, steer: RunSteer) -> TeamRunSteeredEvent:
+    return TeamRunSteeredEvent(
+        session_id=from_run_response.session_id,
+        team_id=from_run_response.team_id,  # type: ignore
+        team_name=from_run_response.team_name,  # type: ignore
+        run_id=from_run_response.run_id,
+        steer_id=steer.id,
+        content=steer.content,
     )
 
 

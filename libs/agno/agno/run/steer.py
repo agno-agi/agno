@@ -27,7 +27,21 @@ _steering_manager_explicitly_set: bool = False
 
 
 def set_steering_manager(manager: BaseRunSteeringManager) -> None:
-    """Set a custom steering manager."""
+    """Set a custom steering manager.
+
+    Args:
+        manager: A BaseRunSteeringManager instance or subclass. It holds the steers sent to a run
+            until the run takes them in. One that other processes read as well sets
+            ``reaches_other_processes``, so a steer can be sent to a run another process executes.
+
+    Example:
+        ```python
+        class MyCustomManager(BaseRunSteeringManager):
+            ....
+
+        set_steering_manager(MyCustomManager())
+        ```
+    """
     global _steering_manager, _steering_manager_explicitly_set
     _steering_manager = manager
     _steering_manager_explicitly_set = True
@@ -298,6 +312,8 @@ class BaseToolBatchCallback:
         self.checkpoint = checkpoint
         self.db = db
         self.session_id = session_id
+        # How many steers this callback appended to ``messages``
+        self.taken_in = 0
         # True on the callback of a fallback attempt, which holds the steers it took in until its messages are kept.
         self._of_attempt = False
         self._held: List[str] = []
@@ -325,7 +341,10 @@ class ToolBatchCallback(BaseToolBatchCallback):
     """The callback of a sync run. ``checkpoint`` is a plain function."""
 
     def __call__(self, model_response: Any) -> None:
-        self._store(model_response, take_steers(self.run_response, self.messages, self.role, self.steered))
+        before = len(self.messages)
+        taken = take_steers(self.run_response, self.messages, self.role, self.steered)
+        self.taken_in += len(self.messages) - before
+        self._store(model_response, taken)
 
     def steers_wait(self) -> bool:
         """Whether steers wait for the run. Takes none in. False when the manager cannot be asked."""
@@ -343,6 +362,7 @@ class ToolBatchCallback(BaseToolBatchCallback):
         taken = take_steers(self.run_response, self.messages, self.role, self.steered)
         if len(self.messages) == before:
             return False
+        self.taken_in += len(self.messages) - before
         try:
             self._store(model_response, taken)
         except Exception as e:
@@ -373,7 +393,10 @@ class AsyncToolBatchCallback(BaseToolBatchCallback):
     checkpoint: Optional[Callable[[Any, List[Message]], Awaitable[None]]]
 
     async def __call__(self, model_response: Any) -> None:
-        await self._store(model_response, await atake_steers(self.run_response, self.messages, self.role, self.steered))
+        before = len(self.messages)
+        taken = await atake_steers(self.run_response, self.messages, self.role, self.steered)
+        self.taken_in += len(self.messages) - before
+        await self._store(model_response, taken)
 
     async def steers_wait(self) -> bool:
         """Async variant of :meth:`ToolBatchCallback.steers_wait`."""
@@ -391,6 +414,7 @@ class AsyncToolBatchCallback(BaseToolBatchCallback):
         taken = await atake_steers(self.run_response, self.messages, self.role, self.steered)
         if len(self.messages) == before:
             return False
+        self.taken_in += len(self.messages) - before
         try:
             await self._store(model_response, taken)
         except Exception as e:

@@ -1088,7 +1088,7 @@ def handle_model_response_stream(
             stream_events=stream_events,
             events_to_skip=agent.events_to_skip,  # type: ignore
             store_events=agent.store_events,
-        )  # type: ignore
+        )
         # Handle LLM request events and compression events from ModelResponse
         if isinstance(model_response_event, ModelResponse):
             if model_response_event.event == ModelResponseEvent.model_request_started.value:
