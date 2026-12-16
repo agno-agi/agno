@@ -559,7 +559,8 @@ async def continue_decided_task_run(worker: Any, run_id: Optional[str], task_id:
     an approval is resolved and again when the ticket parks, so a decision that came first is not lost.
     The run continues as it was started and applies each decision itself, approved or rejected. False
     when the run is left as it is: not a Task's run, an approval still pending, or a tool that waits on
-    a person's own answer.
+    a person's own answer. A workflow's run is left as it is too: its steps hold their own requirements,
+    and it is continued with them through the workflow's continue route.
 
     task_id is the Task an approval names. Its current run is the one continued: an approval a team's
     member raised carries the member's run, and the ticket is the team's.
