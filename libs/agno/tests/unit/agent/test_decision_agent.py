@@ -438,6 +438,17 @@ def test_session_persists_decision_runs(tmp_path):
     assert session.runs[-1].decisions["urgent"].value is True
 
 
+def test_stored_answer_of_an_unknown_type_does_not_break_the_session():
+    agent = Agent(model=FakeDecisionModel(), output_schema=Ticket)
+    stored = agent.run("x").to_dict()
+    stored["decisions"]["urgent"] = {"type": "noul", "probability": 0.9, "value": True}
+
+    restored = RunOutput.from_dict(json.loads(json.dumps(stored)))
+    assert restored.decisions["urgent"] == {"type": "noul", "probability": 0.9, "value": True}
+    assert isinstance(restored.decisions["severity"], ScoreAnswer)
+    assert json.loads(json.dumps(restored.to_dict()))["decisions"]["urgent"]["type"] == "noul"
+
+
 def test_agent_model_string_resolves_decision_model():
     assert isinstance(get_agent_model("typesafe:jev-latest"), Jev)
     with pytest.raises(ValueError, match="can only be used as an Agent's `model`"):
