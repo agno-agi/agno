@@ -14,6 +14,7 @@ from pydantic.json_schema import SkipJsonSchema
 
 from agno.company.declarations import AutoAccept, Goal, Routine, Source
 from agno.company.manager import AsyncCompanyManager, CompanyManager
+from agno.company.readers import SourceType
 from agno.company.routines import (
     _FINDINGS_ONLY_NOTE,
     _approve_source_destinations,
@@ -67,7 +68,7 @@ class SourceEdit(BaseModel):
 class SourceResponse(BaseModel):
     id: str
     goal_id: str
-    type: Literal["git", "github", "markdown", "website", "slack"]
+    type: SourceType
     reference: str
     credential_ref: Optional[str] = None
     config: Optional[Dict[str, Any]] = None

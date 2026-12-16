@@ -865,8 +865,12 @@ async def _has_source_evidence(task, manager):
     return True
 
 
-# Sources that hold what anyone can write, an issue or a message in a channel, as a refusal names them.
-_OPEN_SOURCES = {"github": "a GitHub repository", "slack": "a Slack channel"}
+def _open_source(source):
+    """How a refusal names a Source that holds what anyone can write, such as an issue; None for any other."""
+    from agno.company.readers import remote_reader
+
+    reader = remote_reader(source["type"])
+    return reader.noun if reader is not None and reader.is_open else None
 
 
 def _destination_revision(source):
@@ -894,21 +898,22 @@ async def _open_source_hold(task, manager, metadata):
         source_id = item.get("source_id") if isinstance(item, dict) else None
         # A Source that was deleted since still decides what its proposals wait for.
         source = await _manager_call(manager, "get_source", source_id, include_deleted=True) if source_id else None
-        if source and source["type"] in _OPEN_SOURCES:
+        if source and (noun := _open_source(source)):
             return (
-                f"A proposal from {_OPEN_SOURCES[source['type']]} waits for a person to accept it. "
+                f"A proposal from {noun} waits for a person to accept it. "
                 "A policy accepts with no person only from the Sources its source_ids names"
             )
     page = 1
     while task.get("goal_id"):
         rows, total = await _manager_call(manager, "list_sources", goal_id=task["goal_id"], limit=100, page=page)
         for source in rows:
-            if source["type"] not in _OPEN_SOURCES:
+            noun = _open_source(source)
+            if noun is None:
                 continue
             if source["id"] not in (named or []):
                 # A Routine acts on what it reads, so an issue can shape a Task that cites another Source.
                 return (
-                    f"This Task's Goal reads {_OPEN_SOURCES[source['type']]} that the policy does not name, so its "
+                    f"This Task's Goal reads {noun} that the policy does not name, so its "
                     "proposals wait for a person. A policy accepts with no person only when its source_ids names "
                     "every such Source of the Goal"
                 )

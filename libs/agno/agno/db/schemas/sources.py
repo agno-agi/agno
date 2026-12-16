@@ -5,20 +5,8 @@ from typing import Any, Dict
 from urllib.parse import urlsplit
 
 
-def same_github_repository(left: str, right: str) -> bool:
-    return left.lower() == right.lower()
-
-
-def validate_source_fields(fields: Dict[str, Any]) -> None:
-    unknown = set(fields) - {"goal_id", "type", "reference", "credential_ref", "config"}
-    if unknown:
-        raise ValueError(f"Unsupported source fields: {sorted(unknown)}")
-    if "type" in fields and fields["type"] not in {"git", "github", "markdown", "website", "slack"}:
-        raise ValueError("Source type must be git, github, markdown, website or slack")
-    if fields.get("type") == "slack":
-        from agno.company.slack_source import validate_slack_source_fields
-
-        return validate_slack_source_fields(fields)
+def validate_reference(fields: Dict[str, Any]) -> None:
+    """A reference, when given, is a non-empty string with no credentials, query string or fragment."""
     if "reference" in fields:
         reference = fields["reference"]
         if not isinstance(reference, str) or not reference.strip():
@@ -26,21 +14,37 @@ def validate_source_fields(fields: Dict[str, Any]) -> None:
         url = urlsplit(reference)
         if url.username or url.password or url.query or url.fragment:
             raise ValueError("Source references cannot contain credentials, query strings or fragments")
-        if fields.get("type") == "website" and url.scheme not in {"http", "https"}:
-            raise ValueError("Website sources require an HTTP or HTTPS URL")
-        if fields.get("type") == "website":
-            from agno.knowledge.reader.utils.public_fetch import public_url
 
-            public_url(reference)
+
+def validate_credential_ref(fields: Dict[str, Any]) -> None:
+    """A credential_ref, when given, names an environment variable."""
     credential = fields.get("credential_ref")
     if credential is not None and (
         not isinstance(credential, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", credential)
     ):
         raise ValueError("credential_ref must name an environment variable")
-    if fields.get("type") == "github":
-        from agno.company.github_source import validate_github_source
 
-        return validate_github_source(fields)
+
+def validate_source_fields(fields: Dict[str, Any]) -> None:
+    from agno.company.readers import SOURCE_TYPES, remote_reader
+
+    unknown = set(fields) - {"goal_id", "type", "reference", "credential_ref", "config"}
+    if unknown:
+        raise ValueError(f"Unsupported source fields: {sorted(unknown)}")
+    if "type" in fields and fields["type"] not in SOURCE_TYPES:
+        raise ValueError(f"Source type must be {', '.join(SOURCE_TYPES[:-1])} or {SOURCE_TYPES[-1]}")
+    reader = remote_reader(fields.get("type"))
+    if reader is not None:
+        return reader.validate(fields)
+    validate_reference(fields)
+    if "reference" in fields and fields.get("type") == "website":
+        reference = fields["reference"]
+        if urlsplit(reference).scheme not in {"http", "https"}:
+            raise ValueError("Website sources require an HTTP or HTTPS URL")
+        from agno.knowledge.reader.utils.public_fetch import public_url
+
+        public_url(reference)
+    validate_credential_ref(fields)
     config = fields.get("config")
     if config is not None:
         if not isinstance(config, dict) or set(config) - (
