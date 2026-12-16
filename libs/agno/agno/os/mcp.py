@@ -1428,8 +1428,32 @@ def _elicits_paused_runs(os: "AgentOS") -> bool:
     return mcp_config is None or mcp_config.elicit_on_pause
 
 
+class _Continuation:
+    """A continuation in flight on this worker: whether its answer was taken, and when it ends."""
+
+    def __init__(self) -> None:
+        loop = asyncio.get_running_loop()
+        self.accepted: "asyncio.Future[None]" = loop.create_future()
+        self.done: "asyncio.Future[None]" = loop.create_future()
+
+    def accept(self) -> None:
+        if not self.accepted.done():
+            self.accepted.set_result(None)
+
+    def fail(self, error: BaseException) -> None:
+        """The continuation ended before taking its answer: callers waiting on it get the same outcome."""
+        if self.accepted.done():
+            return
+        if isinstance(error, Exception):
+            self.accepted.set_exception(error)
+            # Retrieved here, so a continuation nobody else waited on logs no unretrieved exception
+            self.accepted.exception()
+        else:
+            self.accepted.cancel()
+
+
 # The runs this worker is continuing: a second answer or continue_run for one waits for the first
-_continuing: Dict[str, "asyncio.Future[None]"] = {}
+_continuing: Dict[str, _Continuation] = {}
 
 
 def _is_continuing(run_id: str) -> bool:
@@ -1447,19 +1471,27 @@ async def _continue_once(
 ) -> Tuple[Any, bool]:
     """Continue a paused run, once on this worker. Returns the run and whether this call continued it.
 
-    A second continue of a run this worker is already continuing waits for the first, then returns the
-    stored run. Run it inside the detached continuation, so the continue goes on if the call ends early.
-    ``on_accepted`` is called once the answer is taken: when the continuation starts, or at once for a
-    second continue, which the first one already handles.
+    A second continue of a run this worker is already continuing shares the first one's outcome: it is
+    accepted when the first answer is taken, and fails as the first does when that fails before it is
+    taken; then it waits for the first and returns the stored run. Run it inside the detached
+    continuation, so the continue goes on if the call ends early. ``on_accepted`` is called once the
+    answer is taken.
     """
     running = _continuing.get(run_id)
     if running is not None:
+        await asyncio.shield(running.accepted)
         if on_accepted is not None:
             on_accepted()
-        await asyncio.shield(running)
+        await asyncio.shield(running.done)
         return await component.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id), False
-    done: "asyncio.Future[None]" = asyncio.get_running_loop().create_future()
-    _continuing[run_id] = done
+    continuation = _Continuation()
+    _continuing[run_id] = continuation
+
+    def accepted() -> None:
+        continuation.accept()
+        if on_accepted is not None:
+            on_accepted()
+
     try:
         with _detached_trace_context():
             continued = await run_service.continue_paused_run(
@@ -1468,12 +1500,17 @@ async def _continue_once(
                 session_id=session_id,
                 user_id=user_id,
                 requirements=requirements,
-                on_accepted=on_accepted,
+                on_accepted=accepted,
             )
         return continued, True
+    except BaseException as error:
+        continuation.fail(error)
+        raise
     finally:
+        # A continue that returned without continuing (a queued run, say) took its answer as it was
+        continuation.accept()
         _continuing.pop(run_id, None)
-        done.set_result(None)
+        continuation.done.set_result(None)
 
 
 async def _continue_answered_run(agent: Any, run_output: Any, asked: List[Any], user_id: Optional[str]) -> Any:

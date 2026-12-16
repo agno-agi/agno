@@ -534,6 +534,42 @@ async def test_an_answer_whose_continuation_fails_before_taking_it_is_reported(d
     assert DELETED == ["a.txt"]
 
 
+async def test_a_retry_shares_the_failure_of_the_answer_it_waited_on(db, monkeypatch):
+    from fastmcp_tasks.client import _send_update
+    from mcp.shared.exceptions import MCPError
+
+    from agno.os.services import runs as run_service
+
+    worker = _hitl_worker(db)
+    async with Client(build_mcp_server(worker), mode="auto") as client:
+        started = await call_tool_task(client, "run_agent", {"agent_id": "writer", "message": "clean up"})
+        asking = await _wait_for(started, "input_required")
+        [key] = asking.input_requests
+        answer = {key: {"action": "accept", "content": {"confirm": True}}}
+
+        # The first answer's read of the stored pause is slow, then fails as a database error would
+        reading, fail = asyncio.Event(), asyncio.Event()
+
+        async def database_down(*args: Any, **kwargs: Any) -> None:
+            reading.set()
+            await fail.wait()
+            raise ConnectionError("database is down")
+
+        monkeypatch.setattr(run_service, "_refuse_a_replayed_answer", database_down)
+        first = asyncio.ensure_future(_send_update(client.session, started.task_id, answer))
+        await asyncio.wait_for(reading.wait(), 5)
+        # A retry while the first is in flight waits for its outcome instead of acknowledging at once
+        retry = asyncio.ensure_future(_send_update(client.session, started.task_id, answer))
+        await asyncio.sleep(0.2)
+        assert not retry.done()
+        fail.set()
+        outcomes = await asyncio.gather(first, retry, return_exceptions=True)
+        assert all(isinstance(o, MCPError) and "retry it" in str(o) for o in outcomes), outcomes
+        # Neither was acknowledged, nothing ran, and the task still asks
+        assert (await started.status()).status == "input_required"
+    assert DELETED == []
+
+
 async def _answer_twice(client: Client, task_id: str, key: str) -> None:
     from fastmcp_tasks.client import _send_update
 
