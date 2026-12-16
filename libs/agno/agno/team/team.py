@@ -862,25 +862,38 @@ class Team:
         *,
         source_session_id: Optional[str] = None,
         user_id: Optional[str] = None,
+        until_run_id: Optional[str] = None,
     ) -> str:
         """Branch this team's session into a new independent session.
 
-        Deep-copies every run from the source session into a new session
-        with a fresh ``session_id`` and fresh ``run_id``s. The new session
-        can diverge without affecting the original.
+        Deep-copies runs from the source session (all runs by default, or up
+        through ``until_run_id`` inclusive) into a new session with a fresh
+        ``session_id`` and fresh ``run_id``s. The new session can diverge
+        without affecting the original.
 
         Returns the new ``session_id``.
         """
-        return _run.fork_session_dispatch(self, source_session_id=source_session_id, user_id=user_id)
+        return _run.fork_session_dispatch(
+            self,
+            source_session_id=source_session_id,
+            user_id=user_id,
+            until_run_id=until_run_id,
+        )
 
     async def afork_session(
         self,
         *,
         source_session_id: Optional[str] = None,
         user_id: Optional[str] = None,
+        until_run_id: Optional[str] = None,
     ) -> str:
         """Async variant of :meth:`fork_session`."""
-        return await _run.afork_session_dispatch(self, source_session_id=source_session_id, user_id=user_id)
+        return await _run.afork_session_dispatch(
+            self,
+            source_session_id=source_session_id,
+            user_id=user_id,
+            until_run_id=until_run_id,
+        )
 
     @overload
     def run(
