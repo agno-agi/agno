@@ -30,7 +30,7 @@ _provider: Any = None
 
 
 def configure(provider: Any) -> None:
-    from openinference.instrumentation import OITracer, TraceConfig
+    from openinference.instrumentation import OITracer, TraceConfig  # type: ignore[import-not-found]
 
     global _provider, _tracer
     _tracer = OITracer(provider.get_tracer(SCOPE), config=TraceConfig())
@@ -50,7 +50,7 @@ def _tool_input(tool: ToolExecution) -> str:
     args = tool.tool_args or {}
     summary: Dict[str, Any] = {}
     name = tool.tool_name or ""
-    if name in ("Read", "Write", "Edit", "MultiEdit", "Glob", "Grep", "NotebookEdit"):
+    if name in ("Read", "Write", "Edit", "MultiEdit", "Glob", "Grep", "NotebookEdit", "imageView"):
         for key in ("path", "file_path", "notebook_path"):
             if isinstance(args.get(key), str):
                 summary[key] = _text(args[key][:512])
@@ -62,7 +62,7 @@ def _tool_input(tool: ToolExecution) -> str:
     if name in ("shell", "Bash") and isinstance(command, str):
         # Codex wraps commands in a login shell. Skip its prefix.
         command = re.sub(r"""^(?:/[^ ]*/)?(?:bash|sh|zsh) -[lc]+ ['"]?""", "", command[:512].strip())
-        match = re.match(r"(?:[\w./-]*/)?([a-zA-Z][\w.-]{0,40})(?:\s|$)", command)
+        match = re.match(r"""(?:[\w./-]*/)?([a-zA-Z][\w.-]{0,40})(?:\s|['"]?$)""", command)
         if match:
             executable = match.group(1)
             parts = command[match.end() :].split()
@@ -70,9 +70,11 @@ def _tool_input(tool: ToolExecution) -> str:
             if executable in ("git", "uv", "npm", "pnpm", "python", "python3") and parts and parts[0] in subcommands:
                 executable += " " + parts[0]
             summary["command"] = _text(executable)
-    changes = args.get("changes")
-    if name == "apply_patch" and isinstance(changes, list):
-        summary["changes"] = [
+    # Both summaries come from the harness's structured file operations.
+    field = "changes" if name == "apply_patch" else "actions"
+    changes = args.get(field)
+    if name in ("apply_patch", "shell") and isinstance(changes, list):
+        summary[field] = [
             {key: _text(change[key][:256]) for key in ("path", "kind") if isinstance(change.get(key), str)}
             for change in changes[:10]
             if isinstance(change, dict)

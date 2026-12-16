@@ -1223,15 +1223,35 @@ class CodexAgent(BaseExternalAgent):
             if not getattr(item, "id", None):
                 return
             tool: Optional[ToolExecution]
+            status = getattr(item, "status", None)
+            status = getattr(status, "value", status)
             if item.type == "collabAgentToolCall":
                 tool = ToolExecution(tool_call_id=item.id, tool_name=getattr(item.tool, "value", item.tool))
+            elif item.type == "subAgentActivity":
+                # Each activity is a distinct item. A subagent can outlive this turn.
+                tool = ToolExecution(tool_call_id=item.id, tool_name="subAgentActivity")
+                status = getattr(item.kind, "value", item.kind)
+            elif item.type in ("imageView", "imageGeneration"):
+                args = {"path": _item_root(item.path)} if item.type == "imageView" else None
+                tool = ToolExecution(tool_call_id=item.id, tool_name=item.type, tool_args=args)
+                if getattr(item, "failure", None):
+                    status = "failed"
+                elif status not in ("completed", "failed", "interrupted"):
+                    status = None
             else:
                 tool = self._tool_from_item(item)
             if tool is None:
                 return
-            status = getattr(item, "status", None)
-            status = getattr(status, "value", status)
-            tool.tool_call_error = self._tool_error_from_item(item) or status == "interrupted"
+            if item.type == "commandExecution" and tool.tool_args is not None:
+                # Use Codex's parsed actions instead of guessing paths from shell syntax.
+                actions = []
+                for entry in (getattr(item, "command_actions", None) or [])[:10]:
+                    action = _item_root(entry)
+                    if action.type in ("read", "listFiles", "search"):
+                        actions.append({"kind": action.type, "path": _item_root(getattr(action, "path", None))})
+                if actions:
+                    tool.tool_args["actions"] = actions
+            tool.tool_call_error = self._tool_error_from_item(item) or status in ("failed", "interrupted")
             start = getattr(item, "started_at_ms", None)
             end = getattr(item, "completed_at_ms", None)
             exit_code = getattr(item, "exit_code", None)

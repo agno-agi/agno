@@ -133,6 +133,38 @@ async def test_codex_tool_notifications(traced, codex_sdk, stream):
     assert db.get_trace(run_id=root.attributes["agno.run.id"]).total_spans == 6
 
 
+async def test_native_codex_operations_do_not_copy_payloads(traced, codex_sdk):
+    import json
+    from types import SimpleNamespace
+
+    from .test_codex import _agent_message, _completed, _item, _turn_completed
+
+    read = _item(type="read", command="PRIVATE", path=SimpleNamespace(root="notes.py"))
+    codex_sdk.notifications = [
+        _completed(
+            _item(type="commandExecution", id="c", command="/bin/zsh -lc 'cat notes.py'", command_actions=[read])
+        ),
+        _completed(_item(type="imageView", id="v", path="plot.png")),
+        _completed(_item(type="imageGeneration", id="g", failure="PRIVATE", result="PRIVATE")),
+        _completed(_item(type="subAgentActivity", id="a", kind="interrupted", agent_path="PRIVATE")),
+        _agent_message("m", "ok"),
+        _turn_completed(),
+    ]
+    await CodexAgent().arun("inspect")
+    shell, view, generate, activity, root = traced[1].get_finished_spans()
+    assert json.loads(shell.attributes["input.value"]) == {
+        "command": "cat",
+        "actions": [{"kind": "read", "path": "notes.py"}],
+    }
+    assert json.loads(view.attributes["input.value"]) == {"path": "plot.png"}
+    assert generate.status.status_code == activity.status.status_code == trace.StatusCode.ERROR
+    assert activity.attributes["output.value"] == "interrupted"
+    for span in (shell, view, generate, activity):
+        assert span.parent.span_id == root.context.span_id
+        assert span.attributes["agno.tool.timing"] == "observed"
+        assert "PRIVATE" not in span.to_json()
+
+
 @pytest.mark.parametrize("stream", [True, False])
 async def test_claude_subagent(traced, scripted, stream):
     from .test_claude import _tool_turn
@@ -360,7 +392,7 @@ async def test_async_db_export_finishes_before_loop_closes(traced, scripted, syn
     assert len(await db.get_spans(trace_id=stored.trace_id)) == 2
 
 
-def test_application_provider_and_disabled(monkeypatch, codex_sdk):
+def test_application_provider_and_disabled(monkeypatch, tmp_path, codex_sdk):
     provider = TracerProvider()
     spans = InMemorySpanExporter()
     provider.add_span_processor(SimpleSpanProcessor(spans))
@@ -369,7 +401,7 @@ def test_application_provider_and_disabled(monkeypatch, codex_sdk):
     try:
         agent.run("off")
         assert not spans.get_finished_spans()
-        tracing.setup_tracing(SqliteDb(db_file=":memory:"))
+        tracing.setup_tracing(SqliteDb(db_file=str(tmp_path / "unused.db")))
         assert trace.get_tracer_provider() is provider
         agent.run("on")
         assert len(spans.get_finished_spans()) == 1
