@@ -57,26 +57,13 @@ def terminal_run_status(data: Dict[str, Any], company_routine: bool) -> Optional
 
 
 def _http_failure(resp: Any) -> str:
-    """What the executor answered, in words: the status line, with a JSON ``detail`` when the body has one."""
-    from http import HTTPStatus
-
+    """Like the Source readers' "request failed with status", plus the JSON ``detail`` when the body has one."""
+    message = f"Executor request failed with status {resp.status_code}"
     try:
-        phrase = HTTPStatus(resp.status_code).phrase
-    except ValueError:
-        phrase = ""
-    message = f"Executor returned {resp.status_code} {phrase}".rstrip()
-    detail = None
-    try:
-        body = resp.json()
-        if isinstance(body, dict) and isinstance(body.get("detail"), str):
-            detail = body["detail"]
+        detail = resp.json().get("detail")
     except Exception:
-        pass
-    if detail is None:
-        text = str(getattr(resp, "text", "") or "").strip()
-        if text and len(text) <= 200 and not text.startswith("<") and text.lower() != phrase.lower():
-            detail = text
-    return f"{message}: {detail}" if detail else message
+        detail = None
+    return f"{message}: {detail}" if isinstance(detail, str) and detail else message
 
 
 def terminal_run_result(data: Dict[str, Any], company_routine: bool) -> Optional[Dict[str, Any]]:

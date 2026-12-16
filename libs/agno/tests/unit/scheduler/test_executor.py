@@ -92,7 +92,7 @@ class TestExecutorSimpleRequest:
         )
         assert result["status"] == "failed"
         assert result["status_code"] == 500
-        assert result["error"] == "Executor returned 500 Internal Server Error"
+        assert result["error"] == "Executor request failed with status 500"
 
     @pytest.mark.asyncio
     async def test_simple_request_failure_names_the_detail(self, executor):
@@ -105,7 +105,7 @@ class TestExecutorSimpleRequest:
         mock_client.request = AsyncMock(return_value=mock_resp)
 
         result = await executor._simple_request(mock_client, "POST", "http://localhost:8000/test", {}, None)
-        assert result["error"] == "Executor returned 404 Not Found: Agent writer not found"
+        assert result["error"] == "Executor request failed with status 404: Agent writer not found"
 
     @pytest.mark.asyncio
     async def test_simple_request_failure_leaves_out_an_html_body(self, executor):
@@ -118,7 +118,7 @@ class TestExecutorSimpleRequest:
         mock_client.request = AsyncMock(return_value=mock_resp)
 
         result = await executor._simple_request(mock_client, "POST", "http://localhost:8000/test", {}, None)
-        assert result["error"] == "Executor returned 503 Service Unavailable"
+        assert result["error"] == "Executor request failed with status 503"
 
 
 class TestExecutorBackgroundRun:
