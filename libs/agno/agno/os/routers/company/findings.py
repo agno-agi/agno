@@ -5,7 +5,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from agno.company.execution import _call
-from agno.company.findings import Finding, _can_acknowledge
+from agno.company.findings import Finding, _acknowledgement_refusal
 from agno.company.routines import _require_routine_goal
 from agno.os.auth import get_authentication_dependency
 from agno.os.authz.run_context import request_authorization
@@ -38,18 +38,20 @@ def get_findings_router(agent_os: Any) -> APIRouter:
     async def list_findings(
         request: Request,
         goal_id: Optional[str] = None,
+        routine_id: Optional[str] = Query(None, description="Findings reported by this Routine across its runs."),
         acknowledged: Optional[bool] = None,
         page: int = Query(1, ge=1),
         limit: int = Query(20, ge=1, le=100),
     ):
-        """List one Goal's Findings, or only company-wide Findings when no Goal is specified."""
+        """Filter by Goal or Routine, or list company-wide Findings when neither is specified."""
         check_goal(request, goal_id)
         if goal_id is not None:
             await call("get_goal", goal_id)
         rows, total = await call(
             "get_findings",
             goal_id=goal_id,
-            company_only=goal_id is None,
+            routine_id=routine_id,
+            company_only=goal_id is None and routine_id is None,
             acknowledged=acknowledged,
             page=page,
             limit=limit,
@@ -67,8 +69,9 @@ def get_findings_router(agent_os: Any) -> APIRouter:
 
     @router.post("/findings/{finding_id}/acknowledge", response_model=Finding)
     async def acknowledge_finding(request: Request, finding_id: str):
-        if not _can_acknowledge(request_authorization(request)):
-            raise HTTPException(403, "Task runs cannot acknowledge Findings")
+        refusal = _acknowledgement_refusal(request_authorization(request))
+        if refusal:
+            raise HTTPException(403, refusal)
         row = await call("get_finding", finding_id)
         check_goal(request, row["goal_id"])
         return await call("acknowledge_finding", finding_id, resolve_run_user_id(request))
@@ -77,8 +80,9 @@ def get_findings_router(agent_os: Any) -> APIRouter:
     @router.post("/goals/{goal_id}/findings/acknowledge")
     async def acknowledge_goal_findings(request: Request, goal_id: Optional[str] = None):
         """Acknowledge all outstanding Findings in this scope, including delivered ones."""
-        if not _can_acknowledge(request_authorization(request)):
-            raise HTTPException(403, "Task runs cannot acknowledge Findings")
+        refusal = _acknowledgement_refusal(request_authorization(request))
+        if refusal:
+            raise HTTPException(403, refusal)
         check_goal(request, goal_id)
         if goal_id is not None:
             await call("get_goal", goal_id)

@@ -6,7 +6,7 @@ pauses: agents/teams ship ``RunRequirement`` dicts, workflows ship
 selection) and passes them back verbatim.
 """
 
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Union
 
 from agno.agent.agent import Agent
 from agno.agents.base import BaseExternalAgent
@@ -20,6 +20,10 @@ from agno.team.team import Team
 from agno.workflow.workflow import Workflow
 
 AnyRunOutput = Union[RunOutput, TeamRunOutput, WorkflowRunOutput]
+
+
+class RunAlreadyContinued(Exception):
+    """The paused run has moved on from the pause these requirements answer."""
 
 
 class RemoteContinuationUnsupported(Exception):
@@ -41,6 +45,31 @@ def parse_step_requirements(requirements: Optional[List[Dict[str, Any]]]) -> Opt
     return [StepRequirement.from_dict(req) if isinstance(req, dict) else req for req in requirements]
 
 
+def _answered_ids(requirements: Optional[List[Any]]) -> set:
+    return {req.get("id") if isinstance(req, dict) else getattr(req, "id", None) for req in requirements or []} - {None}
+
+
+def _answers_this_pause(requirements: Optional[List[Any]], open_ids: set) -> bool:
+    """False when the caller resolves requirements, but none of them is one this pause waits on.
+
+    A replay of an earlier pause's answer names that pause's requirements: continuing a newer pause
+    with it would resolve the newer pause's requirements without anyone having answered them.
+    """
+    answered = _answered_ids(requirements)
+    return not answered or bool(answered & open_ids)
+
+
+async def _refuse_a_replayed_answer(
+    agent: Agent, run_id: str, session_id: Optional[str], user_id: Optional[str], requirements: Optional[List[Any]]
+) -> None:
+    """Raise ``RunAlreadyContinued`` when the requirements name none of the stored pause's open requirements."""
+    stored = await agent.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id)
+    if stored is None or stored.status != RunStatus.paused:
+        return
+    if not _answers_this_pause(requirements, {req.id for req in stored.active_requirements}):
+        raise RunAlreadyContinued(f"Run {run_id} is no longer paused on these requirements.")
+
+
 async def continue_paused_run(
     component: Union[Agent, Team, Workflow],
     *,
@@ -48,6 +77,7 @@ async def continue_paused_run(
     session_id: Optional[str],
     user_id: Optional[str] = None,
     requirements: Optional[List[Dict[str, Any]]] = None,
+    on_accepted: Optional[Callable[[], None]] = None,
 ) -> AnyRunOutput:
     """Resume a paused run on any local component with the client's resolved requirements.
 
@@ -61,6 +91,10 @@ async def continue_paused_run(
     ``stream=False`` is pinned: run-option resolution is call-site > component.stream >
     False, so a component configured with ``stream=True`` would otherwise return an
     async iterator instead of the final run output.
+
+    An agent's requirements that name none of the stored pause's open requirements are refused with
+    ``RunAlreadyContinued``: a replayed answer to an earlier pause cannot resolve a newer one.
+    ``on_accepted`` is called once those checks pass, just before the component continues the run.
     """
     if isinstance(component, BaseRemote):
         raise RemoteContinuationUnsupported(
@@ -113,6 +147,8 @@ async def continue_paused_run(
         # started is refused here, as on the REST and WebSocket continue doors.
         stored = await component.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id)
         require_task_authority(getattr(stored, "metadata", None), current_authorization())
+        if on_accepted is not None:
+            on_accepted()
         result: AnyRunOutput = await component.acontinue_run(
             run_id=run_id,
             session_id=session_id,
@@ -120,6 +156,11 @@ async def continue_paused_run(
             stream=False,
         )
     else:
+        if isinstance(component, Agent):
+            # A replayed answer to an earlier pause must not resolve a newer one
+            await _refuse_a_replayed_answer(component, run_id, session_id, user_id, requirements)
+        if on_accepted is not None:
+            on_accepted()
         result = await component.acontinue_run(  # type: ignore[misc]
             run_id=run_id,
             session_id=session_id,

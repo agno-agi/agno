@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterator, List, Literal, Mapping, Optional, Union
 
-from pydantic import BaseModel, Field, TypeAdapter, field_validator, model_validator
+from pydantic import BaseModel, Field, TypeAdapter, computed_field, field_validator, model_validator
 from typing_extensions import Annotated
 
 from agno.metrics import MessageMetrics
@@ -127,10 +127,13 @@ class Score(QuestionBase):
 Question = Annotated[Union[Noul, Predicate, Choice, Score], Field(discriminator="type")]
 
 
+_CONFIDENCE = "As reported by the provider. Each provider computes it differently, so compare `probability` instead"
+
+
 class BinaryAnswer(BaseModel):
     probability: float
     value: bool
-    confidence: Optional[float] = None
+    confidence: Optional[float] = Field(default=None, description=_CONFIDENCE)
 
 
 class NoulAnswer(BinaryAnswer):
@@ -145,7 +148,13 @@ class ChoiceAnswer(BaseModel):
     type: Literal["choice"] = "choice"
     value: str
     probabilities: Dict[str, float]
-    confidence: Optional[float] = None
+    confidence: Optional[float] = Field(default=None, description=_CONFIDENCE)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def probability(self) -> float:
+        """Probability of the chosen option. Means the same on every provider."""
+        return self.probabilities[self.value]
 
 
 class ScoreAnswer(BaseModel):
@@ -154,7 +163,13 @@ class ScoreAnswer(BaseModel):
     level: int = Field(description="Index of the most likely level")
     label: str = Field(description="Label of the most likely level")
     probabilities: Dict[str, float] = Field(description="Probability per level label")
-    confidence: Optional[float] = None
+    confidence: Optional[float] = Field(default=None, description=_CONFIDENCE)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def probability(self) -> float:
+        """Probability of the most likely level. Means the same on every provider."""
+        return self.probabilities[self.label]
 
 
 class RefusalAnswer(BaseModel):
@@ -162,6 +177,11 @@ class RefusalAnswer(BaseModel):
 
     type: Literal["refusal"] = "refusal"
     value: None = None
+
+
+# Providers round probabilities, so a near tie may name either option
+_TIE_TOLERANCE = 0.011
+_SCORE_TOLERANCE = 0.05
 
 
 def choice_answer(
@@ -175,6 +195,9 @@ def choice_answer(
         raise ValueError(f"probabilities are keyed by {sorted(probabilities)}, expected {sorted(options)}")
     for option, probability in probabilities.items():
         _check_probability(probability, f"probability of {option!r}")
+    likeliest = max(probabilities, key=lambda option: probabilities[option])
+    if probabilities[value] < probabilities[likeliest] - _TIE_TOLERANCE:
+        raise ValueError(f"choice {value!r} is not the most likely option, {likeliest!r} is")
     return ChoiceAnswer(value=value, probabilities=dict(probabilities), confidence=confidence)
 
 
@@ -191,6 +214,10 @@ def score_answer(
         _check_probability(probability, f"probability of level {index}")
     if not 0 <= score <= len(labels) - 1:
         raise ValueError(f"score {score} is outside the level range 0-{len(labels) - 1}")
+    expected = sum(index * probability for index, probability in probabilities.items())
+    # Providers round probabilities, and the error grows with the number of levels
+    if abs(score - expected) > _SCORE_TOLERANCE * (len(labels) - 1):
+        raise ValueError(f"score {score} does not match its probabilities, which average {expected:.2f}")
     level = max(range(len(labels)), key=lambda i: probabilities[i])
     return ScoreAnswer(
         value=score,
@@ -237,3 +264,21 @@ class DecisionResult(Mapping[str, Any]):
 
     def __len__(self) -> int:
         return len(self.answers)
+
+    def to_dict(self) -> Dict[str, Any]:
+        """A JSON-serializable dict of the answers, model and metrics."""
+        return {
+            "answers": answers_to_dict(self.answers),
+            "model": self.model,
+            "metrics": self.metrics.to_dict() if self.metrics is not None else None,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "DecisionResult":
+        """Rebuild a result, with typed answers, from `to_dict` output."""
+        metrics = data.get("metrics")
+        return cls(
+            answers=answers_from_dict(data.get("answers") or {}),
+            model=data.get("model"),
+            metrics=MessageMetrics.from_dict(metrics) if metrics is not None else None,
+        )

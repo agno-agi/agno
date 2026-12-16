@@ -98,6 +98,7 @@ class GoalCounts(ProjectCounts):
     projects: int = Field(0, description="Non-archived Projects in proposed or active status")
     routines: int = Field(0, description="Non-archived Routines")
     sources: int = Field(0, description="Non-archived Sources")
+    findings: int = Field(0, description="Unacknowledged Findings visible to the caller")
 
 
 class GoalResponse(BaseModel):

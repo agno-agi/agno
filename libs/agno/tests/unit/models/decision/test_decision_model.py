@@ -542,3 +542,84 @@ def test_questions_are_hashable_so_optional_annotated_works():
     assert hash(score) == hash(Score(instructions="q", levels=["low", "high"]))
     assert hash(Noul(instructions="q")) != hash(Predicate(instructions="q"))
     assert isinstance(hash(Choice(instructions="q", options=["a", "b"])), int)
+
+
+# ---------------------------------------------------------------------------
+# Review follow-ups
+# ---------------------------------------------------------------------------
+
+
+def test_response_that_does_not_parse_is_retried():
+    good = {"answers": {"urgent": {"type": "noul", "noul": 0.9}}}
+    model, recorder = make_model([ok({"answers": {}}), ok(good)], retries=2, delay_between_retries=0)
+    result = model.decide("x", {"urgent": Noul(instructions="q")})
+    assert result["urgent"].value is True
+    assert len(recorder.requests) == 2
+
+
+@pytest.mark.asyncio
+async def test_async_response_that_does_not_parse_is_retried():
+    model, recorder = make_model([ok({"answers": {}})], async_client=True, retries=2, delay_between_retries=0)
+    with pytest.raises(ModelProviderError, match="no answer"):
+        await model.adecide("x", {"urgent": Noul(instructions="q")})
+    assert len(recorder.requests) == 3
+
+
+def test_state_values_json_cannot_encode_are_sent_as_strings():
+    from datetime import datetime
+
+    model, recorder = make_model([ok()])
+    model.decide({"at": datetime(2026, 1, 2, 3, 4, 5), "n": 1}, TRIAGE_QUESTIONS)
+    assert recorder.body["state"] == {"at": "2026-01-02 03:04:05", "n": 1}
+
+
+def test_choice_that_is_not_the_most_likely_option_raises():
+    answer = {"type": "choice", "choice": "a", "probabilities": {"a": 0.01, "b": 0.99}}
+    model, _ = make_model([ok({"answers": {"q": answer}})])
+    with pytest.raises(ModelProviderError, match="not the most likely option"):
+        model.decide("x", {"q": Choice(instructions="q", options=["a", "b"])})
+
+
+def test_choice_in_a_rounded_tie_is_accepted():
+    answer = {"type": "choice", "choice": "a", "probabilities": {"a": 0.5, "b": 0.5}}
+    model, _ = make_model([ok({"answers": {"q": answer}})])
+    assert model.decide("x", {"q": Choice(instructions="q", options=["a", "b"])})["q"].value == "a"
+
+
+def test_score_that_does_not_match_its_probabilities_raises():
+    answer = {"type": "score", "score": 2, "probabilities": {"0": 1.0, "1": 0.0, "2": 0.0}}
+    model, _ = make_model([ok({"answers": {"q": answer}})])
+    with pytest.raises(ModelProviderError, match="does not match its probabilities"):
+        model.decide("x", {"q": Score(instructions="q", levels=["a", "b", "c"])})
+
+
+def test_answers_report_the_probability_of_the_chosen_value():
+    model, _ = make_model([ok()])
+    result = model.decide("x", TRIAGE_QUESTIONS)
+    assert result["area"].probability == 0.9
+    assert result["severity"].probability == 0.57
+    assert result["area"].model_dump()["probability"] == 0.9
+
+
+def test_result_round_trips_through_a_json_dict():
+    model, _ = make_model([ok()])
+    result = model.decide("x", TRIAGE_QUESTIONS)
+    restored = type(result).from_dict(json.loads(json.dumps(result.to_dict())))
+    assert restored.answers == result.answers
+    assert isinstance(restored["area"], ChoiceAnswer) and isinstance(restored["urgent"], NoulAnswer)
+    assert restored.model == "jev-1.13.0"
+    assert restored.metrics is not None and restored.metrics.input_tokens == 210
+
+
+@pytest.mark.parametrize(
+    "module, name, blocked",
+    [("agno.models.perplexity", "PerplexityDecisions", "openai"), ("agno.models.google", "GeminiDecisions", "google")],
+)
+def test_decision_providers_import_without_the_chat_sdk(module, name, blocked):
+    import subprocess
+    import sys
+
+    code = f"import sys; sys.modules[{blocked!r}] = None; from {module} import {name}"
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env)
+    assert done.returncode == 0, done.stderr

@@ -1724,7 +1724,7 @@ def test_untagged_followup_under_a_task_result_uses_the_attempt_that_just_finish
     run.assert_awaited_once()
     event = run.await_args.args[0]
     assert "Updated the patch." in event.thread_context[-1]["text"]
-    told = _slack_dependencies(event)[PROACTIVE_THREAD_DEPENDENCY]
+    told = _slack_dependencies(event, ctx)[PROACTIVE_THREAD_DEPENDENCY]
     assert told["item id"] == task["id"] and told["act on version"] == {"attempt": 2}
     assert told["requested action"].startswith("Review the result")
 
