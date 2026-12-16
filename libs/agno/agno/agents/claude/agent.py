@@ -1465,6 +1465,7 @@ class ClaudeAgent(BaseExternalAgent):
         metrics: Optional[RunMetrics] = None
         structured_output: Any = None
         hidden_tool_ids: set = set()
+        trace = (kwargs.get("run_state") or {}).get("_trace")
 
         async for message in self._aquery(input, history, streaming=False, **kwargs):
             # Share the live accumulator so the base class can persist work
@@ -1489,6 +1490,8 @@ class ClaudeAgent(BaseExternalAgent):
                             tool_args=block.input,
                             parent_tool_call_id=getattr(message, "parent_tool_use_id", None),
                         )
+                        if trace:
+                            trace.tool(tools[block.id], completed=False)
 
             elif isinstance(message, sdk.UserMessage) and isinstance(message.content, list):
                 for block in message.content:
@@ -1509,6 +1512,8 @@ class ClaudeAgent(BaseExternalAgent):
                             else str(result or "")
                         )
                         tool.tool_call_error = bool(getattr(block, "is_error", False))
+                        if trace:
+                            trace.tool(tool, completed=True)
 
             elif isinstance(message, sdk.ResultMessage):
                 if hasattr(message, "result") and message.result:

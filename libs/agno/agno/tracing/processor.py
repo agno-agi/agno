@@ -11,6 +11,8 @@ from opentelemetry.sdk.trace import ReadableSpan, Span, SpanProcessor  # type: i
 from opentelemetry.sdk.trace.id_generator import RandomIdGenerator  # type: ignore
 from opentelemetry.trace import SpanContext  # type: ignore
 
+from agno.agents._tracing import SCOPE as EXTERNAL_AGENT_SCOPE
+
 # Instrumentation scope of the spans created by openinference-instrumentation-agno
 AGNO_INSTRUMENTATION_SCOPE = "openinference.instrumentation.agno"
 
@@ -64,8 +66,9 @@ class AgnoSpanFilterProcessor(SpanProcessor):
             parent_entry = self._positions.get((parent.trace_id, parent.span_id)) if parent.is_valid else None
             if parent_entry is not None:
                 position, run_key = _INSIDE, parent_entry[1]
-            elif (
-                span.instrumentation_scope is not None and span.instrumentation_scope.name == AGNO_INSTRUMENTATION_SCOPE
+            elif span.instrumentation_scope is not None and span.instrumentation_scope.name in (
+                AGNO_INSTRUMENTATION_SCOPE,
+                EXTERNAL_AGENT_SCOPE,
             ):
                 position, run_key = _ROOT, key
                 if parent.is_valid:

@@ -30,6 +30,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ValidationError
 
+from agno.agents import _tracing
 from agno.agents._config import agent_dataclass
 from agno.db.base import AsyncBaseDb, BaseDb, SessionType
 from agno.exceptions import (
@@ -903,8 +904,8 @@ class BaseExternalAgent:
         if "repository" in kwargs:
             raise ValueError("repository is agent configuration; set agent.repository=Repository(...)")
         kwargs.update(self._media_kwargs(images=images, audio=audio, videos=videos, files=files))
-        if run_id is not None:
-            kwargs["run_id"] = run_id
+        kwargs["run_id"] = run_id or str(uuid4())
+        session_id = session_id or str(uuid4())
         if stream:
             return self._run_stream(
                 input, session_id=session_id, user_id=user_id, yield_run_output=yield_run_output, **kwargs
@@ -1048,6 +1049,7 @@ class BaseExternalAgent:
 
         A team passes ``_team_id`` for a member call and a workflow ``_workflow_id`` for a step; neither is
         forwarded to the adapter."""
+        kwargs.pop("_parent_run_id", None)
         return kwargs.pop("_team_id", None), kwargs.pop("_workflow_id", None)
 
     @staticmethod
@@ -2335,6 +2337,24 @@ class BaseExternalAgent:
             finally:
                 await events.aclose()  # type: ignore[attr-defined]
             raise RuntimeError("Paused native run produced no result")
+        trace = _tracing.start(self, input, kwargs)
+        if trace is None:
+            return await self._execute_non_stream(input, **kwargs)
+        try:
+            with trace.active():
+                run = await self._execute_non_stream(input, _trace=trace, **kwargs)
+            trace.finish(run.status, run)
+            return run
+        except asyncio.CancelledError:
+            trace.finish(RunStatus.cancelled)
+            raise
+        finally:
+            trace.finish(RunStatus.error)
+            await trace.flush()
+
+    async def _execute_non_stream(
+        self, input: Any, _trace: Optional[_tracing.RunTrace] = None, **kwargs: Any
+    ) -> RunOutput:
         team_id, workflow_id = self._pop_run_parent(kwargs)
         parent_id = self._parent_id(team_id, workflow_id)
         if self.sandbox is not None:
@@ -2374,6 +2394,8 @@ class BaseExternalAgent:
         prompt = input + context if context else input
         output_schema = self._resolve_output_schema(kwargs)
         run_state: Dict[str, Any] = {}
+        if _trace:
+            run_state["_trace"] = _trace
         state_session_id = self._state_session_id(session_id, parent_id)
         slot = AsyncExitStack()
         refusal = await self._amember_slot(slot, parent_id, run_id)
@@ -2512,7 +2534,14 @@ class BaseExternalAgent:
         else:
             yield RunContentEvent(content=result)
 
-    async def _arun_stream(self, input: Any, **kwargs: Any) -> AsyncIterator[Any]:
+    def _arun_stream(self, input: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        if _tracing._tracer is None:
+            return self._execute_stream(input, **kwargs)
+        return _tracing.stream(self, input, kwargs)
+
+    async def _execute_stream(
+        self, input: Any, _trace: Optional[_tracing.RunTrace] = None, **kwargs: Any
+    ) -> AsyncIterator[Any]:
         native_non_stream = kwargs.pop("_native_non_stream", False)
         team_id, workflow_id = self._pop_run_parent(kwargs)
         parent_id = self._parent_id(team_id, workflow_id)
@@ -2571,6 +2600,8 @@ class BaseExternalAgent:
         prompt = input + context if context else input
         output_schema = self._resolve_output_schema(kwargs)
         run_state: Dict[str, Any] = {}
+        if _trace:
+            run_state["_trace"] = _trace
         state_session_id = self._state_session_id(session_id, parent_id)
         slot = AsyncExitStack()
         refusal = await self._amember_slot(slot, parent_id, run_id)
@@ -2689,6 +2720,10 @@ class BaseExternalAgent:
                                             RunStatus.paused if bridge.pending else RunStatus.running,
                                             list(tools.values()) or None,
                                         )
+                                        if _trace and isinstance(event, RunContinuedEvent):
+                                            request = tools.get(event.external_agent_request_id or "")
+                                            if request:
+                                                _trace.approval(request)
                                         snapshot.requirements = bridge.pending_requirements()
                                         snapshot.metadata = {native_key: bridge.state()}
                                         if isinstance(event, RunPausedEvent):
@@ -2782,6 +2817,8 @@ class BaseExternalAgent:
                 await self._apersist_member_state(session)
             elif session is not None:
                 await self._apersist_run_in_session(session, run, strict=bridge is not None)
+            if _trace:
+                _trace.finish(run.status, run)
             yield terminal
             if (
                 stored_events is not None
@@ -2822,7 +2859,7 @@ class BaseExternalAgent:
             finally:
                 event_queue.put(_sentinel)
 
-        thread = threading.Thread(target=_run_async, daemon=True)
+        thread = threading.Thread(target=copy_context().run, args=(_run_async,), daemon=True)
         thread.start()
 
         while True:

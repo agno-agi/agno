@@ -111,7 +111,7 @@ def _member_run_kwargs(team: "Team", member: Any, parent_run_id: Optional[str]) 
     from agno.team.team import Team
 
     if isinstance(member, BaseExternalAgent):
-        return {"_team_id": team.id}
+        return {"_team_id": team.id, "_parent_run_id": parent_run_id}
     if isinstance(member, (Agent, Team)):
         return {"_parent_run_id": parent_run_id}
     return {}

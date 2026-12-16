@@ -2768,6 +2768,12 @@ class StudioRunnerTools(Toolkit):
         return child
 
     @staticmethod
+    def _external_parent(agent: Any, run_context: Optional[RunContext]) -> Dict[str, Any]:
+        if isinstance(agent, BaseExternalAgent) and run_context:
+            return {"_parent_run_id": run_context.run_id}
+        return {}
+
+    @staticmethod
     def _registered_sub_run_id(run_context: Optional[RunContext]) -> str:
         """A pre-minted run id for the dispatch, registered under the caller's
         run when there is one, so a team or workflow caller's cancel_run
@@ -2910,6 +2916,7 @@ class StudioRunnerTools(Toolkit):
                 session_id=self._sub_session_id(_agno_run_context, "agent", component_id),
                 run_id=sub_run_id,
                 metadata=dispatch_metadata,
+                **self._external_parent(agent, _agno_run_context),
             )
             return self._run_payload("agent_id", component_id, response)
         except Exception as e:
@@ -3111,6 +3118,7 @@ class StudioRunnerTools(Toolkit):
                 session_id=self._sub_session_id(_agno_run_context, "agent", component_id),
                 run_id=sub_run_id,
                 metadata=dispatch_metadata,
+                **self._external_parent(agent, _agno_run_context),
             )
             return self._run_payload("agent_id", component_id, response)
         except Exception as e:
