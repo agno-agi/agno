@@ -8,11 +8,11 @@ from typing import AsyncIterator, Iterable, List
 
 import pytest
 
+from agno.exceptions import RunInterrupted
 from agno.models.message import Message
 from agno.run import steer as steer_module
 from agno.run.steer import (
     RunInterrupt,
-    RunInterrupted,
     ToolBatchInterrupt,
     ainterruptible,
     arun_interruptible,
@@ -521,3 +521,36 @@ async def test_a_batch_that_is_left_stops_the_calls_still_running():
     # The call was stopped and has unwound by the time the batch is closed. A call that ended keeps its result.
     assert waiting.cancelled() and unwound == ["waits"]
     assert finished.result() == "done"
+
+
+@pytest.mark.parametrize("stopped_by", ["a steer", "the batch being left"])
+@pytest.mark.asyncio
+async def test_what_runs_in_a_call_can_tell_a_steer_from_another_cancellation(
+    stopped_by: str, manager: InMemoryRunSteeringManager
+):
+    seen: List[bool] = []
+
+    async def _member() -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            seen.append(steer_module.stopped_by_steer())
+            raise
+
+    async def _delegates() -> None:
+        # What the call starts runs in it too, as the member of a team does
+        await asyncio.create_task(_member())
+
+    batch = ToolBatchInterrupt(RunInterrupt(RUN_ID))
+    call = batch.start(_delegates())
+    batch.watch([call])
+    await asyncio.sleep(0.01)
+    assert steer_module.stopped_by_steer() is False
+
+    if stopped_by == "a steer":
+        await asteer_run(RUN_ID, "stop", interrupt=True)
+        await asyncio.gather(call, return_exceptions=True)
+    await batch.aclose()
+
+    assert call.cancelled()
+    assert seen == [stopped_by == "a steer"]

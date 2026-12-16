@@ -38,6 +38,7 @@ from agno.exceptions import (
     ModelProviderError,
     RetryableModelProviderError,
     RunCancelledException,
+    RunInterrupted,
 )
 from agno.media import Audio, File, Image, Video
 from agno.metrics import MessageMetrics, ModelType, ToolCallMetrics
@@ -48,7 +49,6 @@ from agno.run.requirement import RunRequirement
 from agno.run.steer import (
     AsyncToolBatchCallback,
     RunInterrupt,
-    RunInterrupted,
     ToolBatchCallback,
     ToolBatchInterrupt,
     ainterruptible,
@@ -1119,6 +1119,8 @@ class Model(ABC):
                         function_call_limit=tool_call_limit,
                         result_store=result_store,
                     )
+                # The content before this batch shows any result (see the stop_after_tool_call check below)
+                _content_before_batch = model_response.content
                 async for function_call_response in _function_call_responses:
                     if isinstance(function_call_response, ModelResponse):
                         # The session state is updated by the function call
@@ -1207,6 +1209,10 @@ class Model(ABC):
                         and await interrupt.acheck()
                         and await self._atake_interrupt(interrupt, after_tool_results, model_response, messages)
                     ):
+                        # The batch showed its results as the answer the run would end on. The run
+                        # goes on, so they are tool results only and the answer to the steer is not
+                        # appended to them.
+                        model_response.content = _content_before_batch
                         continue
                     break
 
@@ -2037,6 +2043,8 @@ class Model(ABC):
                         function_call_limit=tool_call_limit,
                         result_store=result_store,
                     )
+                # The results this batch shows as content (see the stop_after_tool_call check below)
+                _shown_by_batch = ""
                 async for function_call_response in _function_call_responses:
                     if self.cache_response and isinstance(function_call_response, ModelResponse):
                         streaming_responses.append(function_call_response)
@@ -2045,6 +2053,13 @@ class Model(ABC):
                         and function_call_response.event == ModelResponseEvent.tool_call_paused.value
                     ):
                         tool_call_paused = True
+                    if (
+                        interrupt is not None
+                        and isinstance(function_call_response, ModelResponse)
+                        and function_call_response.event == ModelResponseEvent.assistant_response.value
+                        and isinstance(function_call_response.content, str)
+                    ):
+                        _shown_by_batch += function_call_response.content
                     yield function_call_response
 
                 # Add a function call for each successful execution
@@ -2093,6 +2108,13 @@ class Model(ABC):
                         and await interrupt.acheck()
                         and await self._atake_interrupt(interrupt, after_tool_results, model_response, messages)
                     ):
+                        # The batch showed its results as the answer the run would end on. The run
+                        # goes on, so they are tool results only: say what was shown, so whoever adds
+                        # the stream up takes it out and the answer to the steer is not appended to it.
+                        if _shown_by_batch:
+                            yield ModelResponse(
+                                event=ModelResponseEvent.model_request_interrupted.value, content=_shown_by_batch
+                            )
                         continue
                     break
 
@@ -2580,6 +2602,7 @@ class Model(ABC):
                     tool_args=result.tool_args,
                     toolkit=function_call.function.owning_toolkit,
                     tool_call_error=True,
+                    interrupted=True,
                     result=str(result.content),
                 )
             ],

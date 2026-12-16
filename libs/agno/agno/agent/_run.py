@@ -84,6 +84,7 @@ from agno.run.messages import RunMessages
 from agno.run.requirement import RunRequirement
 from agno.run.status_persist import apersist_run_transition
 from agno.run.steer import (
+    STOPPED_BY_STEER,
     AsyncToolBatchCallback,
     RunInterrupt,
     ToolBatchCallback,
@@ -91,6 +92,8 @@ from agno.run.steer import (
     ack_steers,
     astored_steers,
     atake_steers,
+    mark_stopped_tool_calls,
+    stopped_by_steer,
     stored_steers,
     take_steers,
 )
@@ -6225,6 +6228,9 @@ def _normalize_cancellation_reason(
     """Return a non-empty, human-readable reason for a cancellation."""
     if isinstance(error, RunCancelledException):
         return str(error) or f"Run {run_response.run_id} was cancelled"
+    if stopped_by_steer():
+        # A member stopped with its leader's delegation call: nobody cancelled it
+        return STOPPED_BY_STEER
     return "Operation cancelled by user"
 
 
@@ -6264,6 +6270,9 @@ def _handle_run_cancellation(
     # Stop the timer for the Run duration
     if run_response.metrics:
         run_response.metrics.stop_timer()
+    if stopped_by_steer():
+        # A member stopped with its leader's delegation call: the calls it was in did not fail
+        mark_stopped_tool_calls(run_response)
     # Clear pause state so cancel wins over a paused HITL run
     if run_response.requirements:
         run_response.requirements = [req for req in run_response.requirements if req.is_resolved()]

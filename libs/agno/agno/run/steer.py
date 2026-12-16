@@ -33,6 +33,7 @@ from typing import (
     TypeVar,
 )
 
+from agno.exceptions import RunInterrupted
 from agno.models.message import Message
 from agno.run.steering_management.base import BaseRunSteeringManager, RunSteer
 from agno.run.steering_management.in_memory_steering_manager import InMemoryRunSteeringManager
@@ -90,10 +91,6 @@ async def asteer_run(run_id: str, input: str, interrupt: bool = False) -> RunSte
     steer = _new_steer(input, interrupt)
     await _steering_manager.aadd_steer(run_id, steer)
     return steer
-
-
-class RunInterrupted(Exception):
-    """Raised inside the model loop when a steer stopped the model call or the tool batch it was in."""
 
 
 class RunInterrupt:
@@ -169,6 +166,9 @@ class _WatchedCall:
 
     def __init__(self, task: Optional["asyncio.Future[Any]"] = None):
         self.task = task
+        # True once a steer cancelled the call, which is how what runs in it tells a steer from
+        # any other cancellation (see stopped_by_steer)
+        self.stopped = False
         self._held = 0
         self._stop_asked = False
 
@@ -176,6 +176,7 @@ class _WatchedCall:
         if self._held:
             self._stop_asked = True
         elif self.task is not None and not self.task.done():
+            self.stopped = True
             self.task.cancel()
 
     def hold(self) -> None:
@@ -191,6 +192,31 @@ class _WatchedCall:
 # The watched calls that the running code executes in, outermost first. A member of a team runs
 # inside its leader's delegation call, so stopping that call stops whatever the member awaits.
 _watched_calls: ContextVar[Tuple[_WatchedCall, ...]] = ContextVar("agno_watched_calls", default=())
+
+
+# What a run records as the reason it ended, when a steer to its team stopped it
+STOPPED_BY_STEER = "Stopped by a new message from the user"
+
+
+def stopped_by_steer() -> bool:
+    """Whether a steer stopped a tool call this code executes in.
+
+    A member of a team is cancelled with its leader's delegation call. This tells that apart from a
+    cancellation nobody sent a message for: a client that disconnected, a process that shuts down.
+    """
+    return any(call.stopped for call in _watched_calls.get())
+
+
+def mark_stopped_tool_calls(run_response: Any) -> None:
+    """Say on the run of a member a steer stopped which of its tool calls had started and never returned.
+
+    The member's task was cancelled, so its model loop gave those calls no result. They are marked
+    as the calls of a run that a steer stops itself are: interrupted, and without a result.
+    """
+    for tool in getattr(run_response, "tools", None) or []:
+        if tool.result is None and tool.tool_call_error is None and not tool.is_paused:
+            tool.interrupted = True
+            tool.tool_call_error = True
 
 
 @contextmanager
