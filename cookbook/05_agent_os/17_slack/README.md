@@ -387,6 +387,19 @@ agent_os.interfaces.append(
 
 Without `authorize_senders` nothing changes: see the next sections.
 
+**Audit.** With `Authorization(audit=True)`, in every mode (`users=`,
+`default_role=`, `authorize_senders` or none), each run, approval and Stop
+decision goes to `GET /authz/decisions` as an HTTP request would, with the
+sender or clicker as the actor. A sender `users=` does not link is recorded as
+refused, and each Task result posted or held back as a read of
+`SLACK /company/tasks/{task_id}` (`tasks:read`); a Task check that could not be
+made is recorded as refused on each retry. A Stop on the whole thread records
+only the runs it stops. Unlike HTTP, a Stop by someone who may not stop the run
+is recorded as refused (HTTP allows the cancel, 404 under user isolation), and
+so is a fail-closed directory outage (HTTP answers 503 with no row).
+`GET /authz/decisions` does not return the refusal reason; an `AuditSink`
+receives it.
+
 ## Other Apps and the Bot's Own Service Account
 
 `authorize_apps.py` lets a coordinator app talk to a protected reviewer:
@@ -406,9 +419,10 @@ Slack(
   that account's scopes, as a request with its token does, with or without
   `authorize_senders`. Any other app is not run, and an app whose account is
   missing, revoked or expired is not run either. An app cannot see a private
-  reply, so a refusal is only logged. An app `users=` maps keeps its mapping.
-  It applies with `respond_to_other_apps=True`, to an agent, team or workflow
-  other than Super Agent.
+  reply, so a refusal is recorded and logged, not posted. An app `users=` maps keeps its mapping.
+  It applies with `respond_to_other_apps=True`, to an agent, team or workflow,
+  Super Agent included. An app mentions the bot in every thread message it
+  wants answered: `reply_to_thread_after_mention` follows people, not apps.
 - **`service_account=`** is this bot's own service account, by name, or `True`
   for `slack-<its Slack app ID>` in lowercase. Every run through the bot, whoever
   asks, must also be allowed by that account's scopes, so the bot can do no more
@@ -416,24 +430,16 @@ Slack(
   run, a schedule or a Task, keeps the cap. A sender is told privately when the
   account is missing, revoked or expired, or does not cover the agent. Stop and
   Task delivery are not capped.
+- **Audit:** an app's run is recorded as `sa:<name>`, and an app
+  `allowed_apps=` does not list is recorded as refused under its Slack app ID.
+  A run the bot's own account refuses is recorded as refused, with the sender
+  as the actor. A run the bot's account caps is recorded as checked
+  (`{resource}:run`).
 
 Create each account as an admin, with the scopes it needs:
 `POST /service-accounts {"name": "coordinator-bot", "scopes": [{"scope": "agents:<id>:run"}]}`.
 A schedule a run starts is checked against the bot's account when it fires, so
 the account also needs to read its target (e.g. `agents:<id>:read`).
-
-**Audit.** With `Authorization(audit=True)`, in every mode (`users=`,
-`default_role=`, `authorize_senders` or none), each run, approval and Stop
-decision goes to `GET /authz/decisions` as an HTTP request would, with the
-sender or clicker as the actor. A sender `users=` does not link is recorded as
-refused, and each Task result posted or held back as a read of
-`SLACK /company/tasks/{task_id}` (`tasks:read`); a Task check that could not be
-made is recorded as refused on each retry. A Stop on the whole thread records
-only the runs it stops. Unlike HTTP, a Stop by someone who may not stop the run
-is recorded as refused (HTTP allows the cancel, 404 under user isolation), and
-so is a fail-closed directory outage (HTTP answers 503 with no row).
-`GET /authz/decisions` does not return the refusal reason; an `AuditSink`
-receives it.
 
 ## Workspace Search Action
 
@@ -612,6 +618,9 @@ check permissions there:
   it is unset and `users=` is not set, with no roles: Super Agent answers, and
   running agents, Company work and building components are refused;
 - with `users=` set and no `default_role=`, a member not in it is refused.
+- another app `allowed_apps=` lists runs as its service account, as on any
+  bot. A Task its run starts is that account's, and its result is posted back
+  to the app's thread when the account may read Tasks (`tasks:read`).
 
 A `JWTMiddleware` you add yourself must list `/slack/*` in
 `excluded_route_paths`, because Slack signs its requests and sends no token; the

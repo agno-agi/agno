@@ -609,17 +609,19 @@ async def test_authority_saved_with_a_run_reads_the_senders_role_when_it_is_used
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("super_agent", [False, True])
 @pytest.mark.parametrize("authorize_senders", [True, False], ids=["authorize-senders", "without-authorize-senders"])
-async def test_allowed_apps_runs_each_app_as_its_service_account(tmp_path, authorize_senders):
+async def test_allowed_apps_runs_each_app_as_its_service_account(tmp_path, authorize_senders, super_agent):
     system = _System(
         tmp_path,
         roles=[member_role()],
         user_directory=UserDirectory(default_role="member"),
+        super_agent=super_agent,
         authorize_senders=authorize_senders,
         respond_to_other_apps=True,
         allowed_apps={"A_APP": "reviewbot"},
     )
-    make_service_account(system.app, "reviewbot", ["agents:helper:run"])
+    make_service_account(system.app, "reviewbot", [f"{system.ctx.resource}:{system.ctx.entity_id}:run"])
     assert await system.send(APP_USER, bot_id="B_APP", app_id="A_APP") == RAN
     assert system.last_event_context.user_id == "sa:reviewbot"
     # A webhook's event names no app id, so its bot's bots.info record names the app
@@ -640,6 +642,26 @@ async def test_an_app_whose_service_account_does_not_allow_the_run_is_not_run(tm
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("super_agent", [False, True])
+@pytest.mark.parametrize(
+    "app_id, principal, reason",
+    [("A_OLD", "sa:oldbot", "service_account_invalid"), ("A_ELSE", "A_ELSE", "app_not_allowed")],
+    ids=["revoked-account", "unlisted-app"],
+)
+async def test_a_refused_app_is_recorded_with_why(tmp_path, app_id, principal, reason, super_agent):
+    system = _System(
+        tmp_path, super_agent=super_agent, respond_to_other_apps=True, allowed_apps={"A_OLD": "oldbot"}, audit=True
+    )
+    make_service_account(system.app, "oldbot", [f"{system.ctx.resource}:{system.ctx.entity_id}:run"], revoked=True)
+    record = AsyncMock()
+    with patch.object(security, "arecord_slack_decision", new=record):
+        assert await system.send(APP_USER, bot_id="B_APP", app_id=app_id) == ([], [])
+    assert record.await_args.args[1] == principal
+    assert record.await_args.kwargs["allowed"] is False
+    assert record.await_args.kwargs["reason"] == reason
+
+
+@pytest.mark.asyncio
 async def test_an_app_users_maps_runs_as_its_mapping(tmp_path):
     system = _System(
         tmp_path,
@@ -651,6 +673,55 @@ async def test_an_app_users_maps_runs_as_its_mapping(tmp_path):
     system.authz.assign("alice-on-the-web", "member")
     assert await system.send(APP_USER, bot_id="B_APP", app_id="A_APP") == RAN
     assert system.last_event_context.user_id == "alice-on-the-web"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "settings, account, sender, decision",
+    [
+        (
+            {"respond_to_other_apps": True, "allowed_apps": {"A_APP": "reviewbot"}},
+            ("reviewbot", False),
+            APP_USER,
+            ("access.allowed", "sa:reviewbot", None),
+        ),
+        (
+            {"respond_to_other_apps": True, "allowed_apps": {"A_APP": "reviewbot"}},
+            ("reviewbot", True),
+            APP_USER,
+            ("access.denied", "sa:reviewbot", "service_account_invalid"),
+        ),
+        (
+            {"authorize_senders": False, "service_account": "slack-bot"},
+            ("slack-bot", False),
+            ALICE,
+            ("access.allowed", "alice@example.com", None),
+        ),
+        (
+            {"authorize_senders": False, "service_account": "slack-bot"},
+            ("slack-bot", True),
+            ALICE,
+            ("access.denied", "alice@example.com", "resource_access_denied"),
+        ),
+    ],
+    ids=["app", "app-revoked", "capped", "cap-refused"],
+)
+async def test_an_app_or_capped_run_is_recorded(tmp_path, settings, account, sender, decision):
+    system = _System(tmp_path, roles=[member_role()], audit=True, **settings)
+    name, revoked = account
+    make_service_account(system.app, name, ["agents:helper:run"], revoked=revoked)
+    sink = system.app.state.authz_audit
+    with patch.object(sink, "arecord", wraps=sink.arecord) as arecord:
+        if sender == APP_USER:
+            await system.send(APP_USER, bot_id="B_APP", app_id="A_APP")
+        else:
+            await system.send(sender)
+    action, actor, reason = decision
+    # An app is recorded as its service account, and a sender the bot's account refuses as themselves
+    assert system.slack_decisions() == [(action, actor, f"SLACK /{system.ctx.resource}/{system.ctx.entity_id}/runs")]
+    # A run the bot's own account caps is checked, so its row requires the route's scope, as an app's run does
+    metadata = [call.args[0].metadata for call in arecord.await_args_list]
+    assert [(m["required"], m.get("reason")) for m in metadata] == [([f"{system.ctx.resource}:run"], reason)]
 
 
 @pytest.mark.asyncio
@@ -748,3 +819,62 @@ async def test_bot_service_account_caps_a_users_mapped_run_as_the_mapped_user(tm
     assert await system.send(ALICE) == RAN
     # Without authorization only the bot's account decides, still for the user users= maps the sender to
     assert system.last_event_context.authority.context.principal_id == "alice-on-the-web"
+
+
+WORKING = {
+    "authorize_senders": True,
+    "respond_to_other_apps": True,
+    "allowed_apps": {"A_OTHER": "other-bot"},
+    "service_account": True,
+}
+
+
+def _slack_warnings(**slack: Any) -> List[str]:
+    """The warnings Slack(...) logs for its own settings."""
+    helper = Agent(id="helper", name="Helper", model=_FixtureModel())
+    with patch("agno.os.interfaces.slack.slack.log_warning") as warning:
+        Slack(agent=helper, token="xoxb-test", signing_secret="slack-secret", **{**WORKING, **slack})
+    return [call.args[0] for call in warning.call_args_list]
+
+
+def _startup_warnings(tmp_path, db: Optional[str] = "sqlite", **slack: Any) -> List[str]:
+    from agno.db.json import JsonDb
+
+    helper = Agent(id="helper", name="Helper", model=_FixtureModel())
+    databases = {"sqlite": lambda: SqliteDb(db_file=str(tmp_path / "os.db")), "json": lambda: JsonDb(str(tmp_path))}
+    agent_os = AgentOS(
+        id=OS_ID,
+        db=databases[db]() if db else None,
+        agents=[helper],
+        interfaces=[Slack(agent=helper, token="xoxb-test", signing_secret="slack-secret", **{**WORKING, **slack})],
+        telemetry=False,
+    )
+    with patch("agno.os.app.log_warning") as warning:
+        agent_os.get_app()
+    return [call.args[0] for call in warning.call_args_list if call.args[0].startswith("Slack(")]
+
+
+def test_allowed_apps_without_respond_to_other_apps_warns():
+    assert not _slack_warnings()
+    warnings = _slack_warnings(respond_to_other_apps=False)
+    assert any("Slack(allowed_apps=...) applies only with respond_to_other_apps=True" in w for w in warnings)
+
+
+# No database, or one that cannot hold service accounts
+@pytest.mark.parametrize("db", [None, "json"])
+def test_allowed_apps_without_a_database_warns_at_startup(tmp_path, db):
+    assert not _startup_warnings(tmp_path, service_account=None)
+    warnings = _startup_warnings(tmp_path, db=db, service_account=None)
+    assert any("so every app is refused" in w for w in warnings)
+    # Apps run as their service account with or without authorize_senders
+    assert any(
+        "so every app is refused" in w
+        for w in _startup_warnings(tmp_path, db=db, service_account=None, authorize_senders=False)
+    )
+
+
+@pytest.mark.parametrize("db", [None, "json"])
+def test_service_account_without_a_database_warns_at_startup(tmp_path, db):
+    assert not _startup_warnings(tmp_path, allowed_apps=None)
+    warnings = _startup_warnings(tmp_path, db=db, allowed_apps=None)
+    assert any("Slack(service_account=True)" in w and "every Slack message is refused" in w for w in warnings)

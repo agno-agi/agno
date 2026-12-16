@@ -241,6 +241,19 @@ def test_signed_button_delivery_reaches_same_thread_and_session():
 
 
 @pytest.mark.asyncio
+async def test_an_apps_view_shows_its_chart_but_no_choice_buttons():
+    ctx = make_ctx(agent=make_streaming_entity([content(dashboard().to_markdown())]))
+    client = make_client()
+    event_context = make_message_event_context(ctx)
+    # The run of another app allowed_apps lists is its service account's
+    event_context.user_id = "sa:reviewbot"
+    await executor.run_event(event_context, client, ctx)
+    blocks = str(client.chat_postMessage.await_args.kwargs["blocks"])
+    assert "data_visualization" in blocks
+    assert "actions" not in blocks
+
+
+@pytest.mark.asyncio
 async def test_incomplete_view_never_leaks_a_wire_payload():
     source = dashboard().to_markdown()[:-12]
     ctx = make_ctx(agent=make_streaming_entity([content(source)]))

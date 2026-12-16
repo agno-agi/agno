@@ -88,7 +88,7 @@ async def _authorize_event(event_context: EventContext, client: Any, ctx: SlackC
 
     mapped = ctx.users is not None and ctx.users.get(event_context.owner) is not None
     # allowed_apps runs each other app it lists as that app's service account, and no other app
-    if ctx.allowed_apps is not None and ctx.company is None and not mapped:
+    if ctx.allowed_apps is not None and not mapped:
         authorized = await authorize_app(ctx, event_context, client)
         if authorized is not None:
             return authorized

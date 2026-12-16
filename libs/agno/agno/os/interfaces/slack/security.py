@@ -42,6 +42,10 @@ class UserDirectoryUnavailableError(PermissionError):
     """The user directory could not be read and is configured to fail closed."""
 
 
+class ServiceAccountInvalidError(PermissionError):
+    """The service account is missing, revoked or expired."""
+
+
 def resolve_token(token: Optional[str] = None) -> str:
     """The bot token: the argument when given, even empty, else SLACK_TOKEN."""
     resolved = token if token is not None else getenv("SLACK_TOKEN")
@@ -153,8 +157,8 @@ async def arecord_click(
         action=action,
         run_id=event_context.run_id,
         reason=None if allowed else "resource_access_denied",
-        # A run none of users=, default_role= or authorize_senders checks
-        checked=mapped or ctx.authorize_senders or ctx.default_role is not None,
+        # A run none of users=, default_role=, authorize_senders, allowed_apps or service_account checks
+        checked=mapped or ctx.authorize_senders or ctx.default_role is not None or _account_checked(ctx, event_context),
     )
 
 
@@ -336,16 +340,28 @@ async def authorize_app(ctx: "SlackContext", event_context: "EventContext", clie
             await post_ephemeral(
                 client, event_context.channel, user, _SLACK_UNAVAILABLE_MESSAGE, event_context.thread_ts
             )
+            await arecord_slack_decision(ctx, user, allowed=False, reason="provider_error")
             return False
         if not member.get("is_bot"):
             return None
     # An incoming webhook's event names no app id, so its bot's bots.info record does
     app_id = event.get("app_id") or (event.get("bot_profile") or {}).get("app_id")
     if not app_id:
-        app_id = (await ctx.lookup_cache.bot(client, bot_id) or {}).get("app_id")
+        bot = await ctx.lookup_cache.bot(client, bot_id)
+        if bot is None:
+            # Without Slack's record the app cannot be named, so nothing is run
+            await arecord_slack_decision(
+                ctx, bot_id, allowed=False, run_id=event_context.run_id, reason="provider_error"
+            )
+            return False
+        app_id = bot.get("app_id")
     name = (ctx.allowed_apps or {}).get(app_id) if app_id else None
     if not name:
         log_debug("Slack event skipped: allowed_apps does not list this app")
+        # A refused app is recorded under its Slack app id, as an unmapped person is under their Slack id
+        await arecord_slack_decision(
+            ctx, app_id or bot_id, allowed=False, run_id=event_context.run_id, reason="app_not_allowed"
+        )
         return False
     # The run is the app's service account's from here on, as a token's run is
     event_context.user_id = get_principal(name)
@@ -358,20 +374,33 @@ async def authorize_service_account(
     client: Any,
     user: Optional[str],
     thread_ts: Optional[str] = None,
+    action: str = "run",
 ) -> bool:
     """Set the authority of a run another app started: its service account's scopes, as for its token."""
     name = event_context.user_id.removeprefix(SERVICE_ACCOUNT_PRINCIPAL_PREFIX)
     try:
         authority = await service_account_authorization(ctx.app, name)
     except Exception:
-        await _refuse(client, event_context, user, _SERVICE_ACCOUNTS_UNAVAILABLE_MESSAGE, thread_ts)
+        await _refuse(
+            ctx, client, event_context, user, _SERVICE_ACCOUNTS_UNAVAILABLE_MESSAGE, thread_ts, action, "provider_error"
+        )
         return False
     # A missing, revoked or expired account runs nothing, as its token would not
-    if authority is None or not await _runs_entity(ctx, authority):
-        await _refuse(client, event_context, user, _APP_NO_ACCESS_MESSAGE, thread_ts)
+    if authority is None:
+        await _refuse(
+            ctx, client, event_context, user, _APP_NO_ACCESS_MESSAGE, thread_ts, action, "service_account_invalid"
+        )
+        return False
+    if not await _runs_entity(ctx, authority):
+        await _refuse(ctx, client, event_context, user, _APP_NO_ACCESS_MESSAGE, thread_ts, action)
         return False
     event_context.authority = authority
-    return await cap_to_bot(ctx, event_context, client, user, thread_ts)
+    if not await cap_to_bot(ctx, event_context, client, user, thread_ts, action):
+        return False
+    # Recorded as an allowed run of the app's service account, as authorize_run records a person's
+    if action == "run":
+        await arecord_slack_decision(ctx, event_context.user_id, allowed=True)
+    return True
 
 
 async def service_account_authorization(app: Any, name: str) -> Any:
@@ -417,6 +446,7 @@ async def cap_to_bot(
     client: Any,
     user: Optional[str],
     thread_ts: Optional[str] = None,
+    action: str = "run",
 ) -> bool:
     """Cap the run's authority to this bot's own service account; a run that account does not allow is refused."""
     from agno.run.authorization import InterfaceAuthorization
@@ -427,14 +457,18 @@ async def cap_to_bot(
     try:
         interface = await service_account_authorization(ctx.app, name) if name is not None else None
     except Exception:
-        await _refuse(client, event_context, user, _SERVICE_ACCOUNTS_UNAVAILABLE_MESSAGE, thread_ts)
+        await _refuse(
+            ctx, client, event_context, user, _SERVICE_ACCOUNTS_UNAVAILABLE_MESSAGE, thread_ts, action, "provider_error"
+        )
         return False
     # Without its own account, or its app id to name it, the bot refuses rather than run uncapped
     if interface is None:
-        await _refuse(client, event_context, user, _BOT_ACCOUNT_MESSAGE, thread_ts)
+        await _refuse(ctx, client, event_context, user, _BOT_ACCOUNT_MESSAGE, thread_ts, action)
         return False
     if not await _runs_entity(ctx, interface):
-        await _refuse(client, event_context, user, _BOT_NO_ACCESS_MESSAGE.format(name=ctx.entity_name), thread_ts)
+        await _refuse(
+            ctx, client, event_context, user, _BOT_NO_ACCESS_MESSAGE.format(name=ctx.entity_name), thread_ts, action
+        )
         return False
     if isinstance(event_context.authority, InterfaceAuthorization):
         # A paused run's reused context is capped again from its caller, so the bot's account decides once
@@ -452,6 +486,13 @@ async def cap_to_bot(
     return True
 
 
+def _account_checked(ctx: "SlackContext", event_context: "EventContext") -> bool:
+    """Whether a service account's scopes decide the run: another app's own, or this bot's under service_account."""
+    return bool(ctx.service_account) or (
+        ctx.allowed_apps is not None and event_context.user_id.startswith(SERVICE_ACCOUNT_PRINCIPAL_PREFIX)
+    )
+
+
 async def _runs_entity(ctx: "SlackContext", authority: Any) -> bool:
     """Whether an authority may run this interface's agent, team or workflow."""
     try:
@@ -462,13 +503,28 @@ async def _runs_entity(ctx: "SlackContext", authority: Any) -> bool:
 
 
 async def _refuse(
-    client: Any, event_context: "EventContext", user: Optional[str], text: str, thread_ts: Optional[str]
+    ctx: "SlackContext",
+    client: Any,
+    event_context: "EventContext",
+    user: Optional[str],
+    text: str,
+    thread_ts: Optional[str],
+    action: str = "run",
+    reason: str = "resource_access_denied",
 ) -> None:
-    """Tell a person privately why nothing ran; another app cannot see a private reply, so it is only logged."""
+    """Tell a person privately why nothing ran and record the refusal; another app cannot see a private reply."""
+    from agno.os.authz.audit import resolve_audit_sink
+
     if user:
         await post_ephemeral(client, event_context.channel, user, text, thread_ts)
     else:
         log_debug(f"Slack event skipped: another app was not run: {text}")
+    # Without an audit sink nothing is written, so the clicker is not looked up in Slack
+    if resolve_audit_sink(ctx.app) is None:
+        return
+    # An app's refused message is recorded as its service account; a person's as _arefuse records it
+    actor = await _actor(ctx, event_context.user_id, user, event_context, client) if user else event_context.user_id
+    await arecord_slack_decision(ctx, actor, allowed=False, action=action, run_id=event_context.run_id, reason=reason)
 
 
 async def authorize_unmapped(
@@ -495,11 +551,13 @@ async def authorize_unmapped(
     # Without a default role only Super Agent (ctx.company is set) is checked, with no roles; others run unchecked
     if ctx.company is not None:
         event_context.authority = no_roles_authorization(ctx.app, event_context.owner)
-    if not await cap_to_bot(ctx, event_context, client, user, thread_ts):
+    if not await cap_to_bot(ctx, event_context, client, user, thread_ts, action):
         return False
     # Recorded as an allowed run, as authorize_run records one; an approval is recorded by arecord_click
     if action == "run":
-        await arecord_slack_decision(ctx, event_context.user_id, allowed=True, checked=False)
+        await arecord_slack_decision(
+            ctx, event_context.user_id, allowed=True, checked=_account_checked(ctx, event_context)
+        )
     return True
 
 
@@ -523,7 +581,7 @@ async def authorize_run(
             )
     except Exception as e:
         return await _arefuse(ctx, event_context, principal, client, user, thread_ts, action, e)
-    if not await cap_to_bot(ctx, event_context, client, user, thread_ts):
+    if not await cap_to_bot(ctx, event_context, client, user, thread_ts, action):
         return False
     # An approval is checked on every click; its allowed row is written by arecord_click when it is submitted
     if action == "run":
@@ -569,6 +627,8 @@ def _refusal_reason(error: Exception) -> str:
     """A refused decision's audit reason: disabled, a check that could not be made, or the permission it needs."""
     if isinstance(error, UserDisabledError):
         return "user_disabled"
+    if isinstance(error, ServiceAccountInvalidError):
+        return "service_account_invalid"
     if isinstance(error, UserDirectoryUnavailableError) or not isinstance(error, PermissionError):
         return "provider_error"
     return "resource_access_denied"

@@ -158,7 +158,7 @@ async def _decider_context(
     # The owner's authority is checked again on every decision: a disabled or revoked owner's run does not resume
     if ctx.allowed_apps is not None and event_context.user_id.startswith(SERVICE_ACCOUNT_PRINCIPAL_PREFIX):
         # Another app's run is its service account's, so that account still decides it, whoever clicks
-        if not await authorize_service_account(ctx, event_context, client, user, thread_ts):
+        if not await authorize_service_account(ctx, event_context, client, user, thread_ts, action="continue"):
             return None
     elif ctx.users is not None and ctx.users.get(event_context.owner) is not None:
         if not await authorize_run(

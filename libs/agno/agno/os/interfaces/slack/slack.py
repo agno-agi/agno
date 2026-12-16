@@ -11,6 +11,7 @@ from agno.os.interfaces.slack.context import SlackContext, build_context
 from agno.os.interfaces.slack.executor import aclose_runs
 from agno.os.interfaces.slack.router import attach_routes
 from agno.team import RemoteTeam, Team
+from agno.utils.log import log_warning
 from agno.workflow import RemoteWorkflow, Workflow
 
 if TYPE_CHECKING:
@@ -114,7 +115,7 @@ class Slack(BaseInterface):
                 sender who holds none.
             allowed_apps: Slack app ID (e.g., "A0123ABC") of each other app allowed to talk, to the name of the
                 service account it runs as, with that account's scopes. Any other app is not run. Applies with
-                respond_to_other_apps, to an agent, team or workflow other than Super Agent.
+                respond_to_other_apps, to an agent, team or workflow, Super Agent included.
             service_account: This bot's own service account name, or True for slack-<lowercase app ID>. Every
                 run through the bot is also checked against that account's scopes, whoever asks.
         """
@@ -150,6 +151,10 @@ class Slack(BaseInterface):
 
         if not (self.agent or self.team or self.workflow):
             raise ValueError("Slack requires an agent, team, or workflow")
+        if self.allowed_apps and not self.respond_to_other_apps:
+            log_warning(
+                "Slack(allowed_apps=...) applies only with respond_to_other_apps=True; other apps are not answered"
+            )
 
         self.ctx: SlackContext = self._build_context()
         self._background_delivery: Optional["BackgroundDelivery"] = None
