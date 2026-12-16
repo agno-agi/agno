@@ -19,6 +19,7 @@ from typing import (
     Literal,
     NamedTuple,
     Optional,
+    Tuple,
     Union,
     get_type_hints,
 )
@@ -34,6 +35,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from agno.db.base import SessionType
+from agno.os import mcp_elicitation
 from agno.os.mcp_results import build_custom_tool_result, build_run_tool_result, trim_session_run
 from agno.os.schema import (
     AgentSummaryResponse,
@@ -57,6 +59,7 @@ from agno.os.utils import (
 from agno.registry._reserved import _listed
 from agno.remote.base import BaseRemote, RemoteDb
 from agno.run.agent import RunEvent, RunOutput
+from agno.run.base import RunStatus
 from agno.run.team import TeamRunEvent, TeamRunOutput
 from agno.run.workflow import WorkflowRunEvent, WorkflowRunOutput
 from agno.tools.annotations import tool_presentation
@@ -1375,6 +1378,245 @@ def _describe_step_event(event: Any, total_steps: Optional[float]) -> str:
     return f"Step {verb}: {step_name}"
 
 
+async def _resolve_paused_run_component(
+    os: "AgentOS",
+    component_type: "Literal['agents', 'teams', 'workflows']",
+    component_id: str,
+    *,
+    run_id: str,
+    session_id: Optional[str],
+    user_id: Optional[str],
+) -> Any:
+    """Resolve the component a paused run is continued on, with the checks the REST /continue routes make."""
+    # published_only=False, like the REST /continue routes: the run may live
+    # on a draft-only preview component that has no published version.
+    component = await _resolve_run_component(
+        os, component_type, component_id, user_id=user_id, session_id=session_id, published_only=False
+    )
+    await _make_run_ownership_verifier(os)(component, component_type, component_id, session_id, run_id)
+    # A run paused on an admin-required approval must be resolved by an admin, not
+    # self-continued by its initiator; same gate the REST /continue route enforces.
+    await _enforce_run_continuation_allowed(os.db, run_id)
+    # Continue on the version the run was pinned to, as the REST /continue routes do. The resolver
+    # re-checks draft access for it, so a forged stamp cannot reach a draft; factories and remotes are exempt.
+    roster = {"agents": os.agents, "teams": os.teams, "workflows": os.workflows}[component_type]
+    if session_id and not isinstance(component, BaseRemote) and find_factory_by_id(component_id, roster) is None:
+        stamped_run = await component.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id)
+        stamped_version = stamped_component_version(stamped_run)
+        if stamped_version is not None:
+            component = await _resolve_run_component(
+                os,
+                component_type,
+                component_id,
+                user_id=user_id,
+                session_id=session_id,
+                version=stamped_version,
+                published_only=False,
+            )
+    return component
+
+
+def _elicits_paused_runs(os: "AgentOS") -> bool:
+    mcp_config: "Optional[MCPConfig]" = getattr(os, "mcp_config", None)
+    return mcp_config is None or mcp_config.elicit_on_pause
+
+
+# The runs this worker is continuing: a second answer or continue_run for one waits for the first
+_continuing: Dict[str, "asyncio.Future[None]"] = {}
+
+
+async def _continue_once(
+    component: Any,
+    run_id: str,
+    session_id: Optional[str],
+    user_id: Optional[str],
+    requirements: Optional[List[Dict[str, Any]]],
+) -> Tuple[Any, bool]:
+    """Continue a paused run, once on this worker. Returns the run and whether this call continued it.
+
+    A second continue of a run this worker is already continuing waits for the first, then returns the
+    stored run. Run it inside the detached continuation, so the continue goes on if the call ends early.
+    """
+    running = _continuing.get(run_id)
+    if running is not None:
+        await asyncio.shield(running)
+        return await component.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id), False
+    done: "asyncio.Future[None]" = asyncio.get_running_loop().create_future()
+    _continuing[run_id] = done
+    try:
+        with _detached_trace_context():
+            continued = await run_service.continue_paused_run(
+                component, run_id=run_id, session_id=session_id, user_id=user_id, requirements=requirements
+            )
+        return continued, True
+    finally:
+        _continuing.pop(run_id, None)
+        done.set_result(None)
+
+
+async def _continue_answered_run(agent: Any, run_output: Any, asked: List[Any], user_id: Optional[str]) -> Any:
+    """Continue a paused run with the requirements the user just resolved over the open call.
+
+    The run is read again first: it is continued only while it still waits on the requirements the user
+    was asked about. A run that moved on meanwhile (continued by continue_run, say) is returned as it is.
+    """
+    run_id, session_id = run_output.run_id, run_output.session_id
+    asked_ids = {requirement.id for requirement, _, _ in asked}
+
+    async def continue_paused() -> Any:
+        stored = await agent.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id)
+        if stored is None or stored.status != RunStatus.paused:
+            return stored or run_output
+        if not asked_ids <= {requirement.id for requirement in stored.active_requirements}:
+            return stored
+        try:
+            continued, _ = await _continue_once(
+                agent, run_id, session_id, user_id, mcp_elicitation.answered_requirements(asked)
+            )
+        except run_service.RunAlreadyContinued:
+            return await agent.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id) or stored
+        return continued or stored
+
+    # The continued run goes on when this call ends early, like a run a run tool started.
+    return await _outlive_the_call(continue_paused(), agent, run_id)
+
+
+async def _finish_agent_run(
+    ctx: Context,
+    os: "AgentOS",
+    agent_id: str,
+    agent: Any,
+    run_output: Any,
+    user_id: Optional[str],
+    result_mode: str,
+    continue_run_available: bool = True,
+    round_number: int = 0,
+) -> Any:
+    """A run tool's result, after asking the client's user to resolve a pause it can ask about.
+
+    On the legacy protocol the questions go out over the open call and the run is continued
+    here. On 2026-07-28 the tool returns InputRequiredResult and the client's retry continues
+    the run (``_answer_paused_agent_run``). Anything that cannot be asked returns the paused
+    result, which continue_run resumes.
+    """
+    from agno.agent.agent import Agent
+
+    # Continuing an answered run reads it back from storage, so a run that is not stored is not asked about
+    if not (
+        isinstance(agent, Agent)
+        and _run_is_stored(agent)
+        and _elicits_paused_runs(os)
+        and mcp_elicitation.client_can_elicit(ctx)
+    ):
+        return build_run_tool_result(run_output, result_mode, continue_run_available=continue_run_available)
+    while round_number < mcp_elicitation.MAX_ELICITATION_ROUNDS:
+        asked = mcp_elicitation.questions(run_output)
+        if asked is None:
+            break
+        if mcp_elicitation.is_modern_protocol(ctx):
+            return mcp_elicitation.input_required_result(asked, run_output, agent_id, round_number)
+        if not mcp_elicitation.can_ask_now(ctx):
+            break
+        await _enforce_run_continuation_allowed(os.db, run_output.run_id)
+        # Ask about the pause as stored: a continue_run may have moved the run on since it paused
+        stored = await agent.aget_run_output(
+            run_id=run_output.run_id, session_id=run_output.session_id, user_id=user_id
+        )
+        if stored is None or stored.status != RunStatus.paused:
+            run_output = stored or run_output
+            break
+        run_output = stored
+        # Answers go on a copy: a pause answered only in part is returned as stored, every question open
+        asked = mcp_elicitation.questions(deepcopy(run_output))
+        if asked is None:
+            break
+        try:
+            if not await mcp_elicitation.ask_now(ctx, asked):
+                break
+        except Exception as e:
+            logger.warning("Could not ask the MCP client to resolve run %s: %s", run_output.run_id, e)
+            break
+        run_output = await _continue_answered_run(agent, run_output, asked, user_id)
+        round_number += 1
+    return build_run_tool_result(run_output, result_mode, continue_run_available=continue_run_available)
+
+
+def _answers_for(ctx: Context, agent_id: str) -> Optional[Dict[str, Any]]:
+    """The answers a run tool call carries for this agent's paused run, or None for a fresh run.
+
+    A reply that cannot be read, or that names another agent's run, is an error: taking it for a
+    fresh call would run the original message a second time.
+    """
+    try:
+        answered = mcp_elicitation.read_answers(ctx)
+    except mcp_elicitation.InvalidAnswer as e:
+        raise ToolError(str(e)) from None
+    if answered is not None and answered["agent_id"] != agent_id:
+        raise ToolError("This reply answers another agent's run.")
+    return answered
+
+
+async def _answer_paused_agent_run(
+    ctx: Context,
+    os: "AgentOS",
+    agent_id: str,
+    answered: Dict[str, Any],
+    result_mode: str,
+    caller_user_id: Optional[str] = None,
+    continue_run_available: bool = True,
+) -> Any:
+    """Continue the paused run a 2026-07-28 client answered, then return its result or ask again.
+
+    The run the answers name comes from keys the client echoed, so it is checked as continue_run
+    checks a call: the caller's scopes, that they own the run's session, and the approval gate. The
+    user is the caller's own, from the token or this call's arguments, never from the keys.
+    """
+    # A server that does not ask about paused runs takes no answers to them either
+    if not _elicits_paused_runs(os):
+        raise ToolError("This server does not ask about paused runs: continue the run with continue_run.")
+    run_id = answered["run_id"]
+    session_id = answered["session_id"]
+    user_id = _resolve_user_id(caller_user_id)
+    await _require_tool_scopes("POST", f"/agents/{agent_id}/runs/{run_id}/continue")
+    # The checks continue_run makes: session ownership and the approval gate
+    agent = await _resolve_paused_run_component(
+        os, "agents", agent_id, run_id=run_id, session_id=session_id, user_id=user_id
+    )
+    responses = answered["answers"]
+
+    async def resume() -> Tuple[Any, bool]:
+        stored = await agent.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id)
+        if stored is None:
+            raise Exception(f"Run {run_id} was not found.")
+        # Answers go on a copy: a pause answered only in part is returned as stored, every question open
+        asked = mcp_elicitation.questions(deepcopy(stored))
+        # A repeated answer finds the run already continued: return where it is instead of running it again
+        if asked is None or not mcp_elicitation.apply_responses(asked, responses):
+            return stored, False
+        try:
+            run, continued = await _continue_once(
+                agent, run_id, session_id, user_id, mcp_elicitation.answered_requirements(asked)
+            )
+        except run_service.RunAlreadyContinued:
+            return stored, False
+        return run or stored, continued
+
+    run_output, continued = await _outlive_the_call(resume(), agent, run_id)
+    if not continued:
+        return build_run_tool_result(run_output, result_mode, continue_run_available=continue_run_available)
+    return await _finish_agent_run(
+        ctx,
+        os,
+        agent_id,
+        agent,
+        run_output,
+        user_id,
+        result_mode,
+        continue_run_available,
+        round_number=answered["round"] + 1,
+    )
+
+
 async def _consume_workflow_stream(
     ctx: Context,
     workflow: Any,
@@ -2060,6 +2302,19 @@ def _make_exposed_run_tool(
         user_id: _RunUserId = None,
         session_id: _RunSessionId = None,
     ) -> ToolResult:
+        if kind == "agents":
+            # A 2026-07-28 client retries with its answers to the run this call paused
+            answered = _answers_for(ctx, component_id)
+            if answered is not None:
+                return await _answer_paused_agent_run(
+                    ctx,
+                    os,
+                    component_id,
+                    answered,
+                    result_mode,
+                    caller_user_id=user_id,
+                    continue_run_available=continue_run_available,
+                )
         await _require_tool_scopes("POST", f"/{kind}/{component_id}/runs")
         resolved_user_id = _resolve_user_id(user_id)
         component = await _resolve_run_component(
@@ -2080,6 +2335,17 @@ def _make_exposed_run_tool(
             new_session_id,
             label=f"{label_prefix} {resolved_name or component_id}",
         )
+        if kind == "agents":
+            return await _finish_agent_run(
+                ctx,
+                os,
+                component_id,
+                component,
+                run_output,
+                resolved_user_id,
+                result_mode,
+                continue_run_available=continue_run_available,
+            )
         return build_run_tool_result(run_output, result_mode, continue_run_available=continue_run_available)
 
     return run_exposed
@@ -2949,6 +3215,10 @@ def build_mcp_server(
         user_id: _RunUserId = None,
         session_id: _RunSessionId = None,
     ) -> ToolResult:
+        # A 2026-07-28 client retries with its answers to the run this call paused
+        answered = _answers_for(ctx, agent_id)
+        if answered is not None:
+            return await _answer_paused_agent_run(ctx, os, agent_id, answered, result_mode, caller_user_id=user_id)
         await _require_tool_scopes("POST", f"/agents/{agent_id}/runs")
         user_id = _resolve_user_id(user_id)
         agent = await _resolve_run_component(os, "agents", agent_id, user_id=user_id, session_id=session_id)
@@ -2958,7 +3228,7 @@ def build_mcp_server(
         run_output = await _run_agentic_component(
             ctx, agent, message, user_id, session_id, label=f"Agent {agent.name or agent_id}"
         )
-        return build_run_tool_result(run_output, result_mode)
+        return await _finish_agent_run(ctx, os, agent_id, agent, run_output, user_id, result_mode)
 
     @register_builtin_tool(
         name="run_team",
@@ -3048,55 +3318,21 @@ def build_mcp_server(
         _require_published_component("continue_run", component_type, component_id)
         await _require_tool_scopes("POST", f"/{component_type}/{component_id}/runs/{run_id}/continue")
         user_id = _resolve_user_id(user_id)
-        # published_only=False, like the REST /continue routes: the run may live
-        # on a draft-only preview component that has no published version.
-        component = await _resolve_run_component(
-            os, component_type, component_id, user_id=user_id, session_id=session_id, published_only=False
+        component = await _resolve_paused_run_component(
+            os, component_type, component_id, run_id=run_id, session_id=session_id, user_id=user_id
         )
-        await _verify_run_ownership(component, component_type, component_id, session_id, run_id)
-        # A run paused on an admin-required approval must be resolved by an admin, not
-        # self-continued by its initiator; same gate the REST /continue route enforces.
-        await _enforce_run_continuation_allowed(os.db, run_id)
-        # Version-stable continuation: a run started with an explicitly pinned
-        # version (draft preview) recorded it in its run metadata; continue on
-        # THAT version, not whatever is published/current now - same rule as the
-        # REST /continue routes. The resolver re-applies the draft-preview gate
-        # for the stamped version, so a forged stamp cannot reach a draft this
-        # caller may not preview. No stamp (legacy or unpinned runs) keeps
-        # today's resolution. Factories build per-request and remote components
-        # resolve remotely, so both are exempt; the stamp lives on the run,
-        # which is only readable with its session.
-        roster = {"agents": os.agents, "teams": os.teams, "workflows": os.workflows}[component_type]
-        if session_id and not isinstance(component, BaseRemote) and find_factory_by_id(component_id, roster) is None:
-            stamped_run = await component.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id)
-            stamped_version = stamped_component_version(stamped_run)
-            if stamped_version is not None:
-                component = await _resolve_run_component(
-                    os,
-                    component_type,
-                    component_id,
-                    user_id=user_id,
-                    session_id=session_id,
-                    version=stamped_version,
-                    published_only=False,
-                )
         await _report_progress(ctx, 0.0, f"Continuing run {run_id}")
 
         async def continue_paused() -> Any:
-            # Detach from FastMCP's tool-call span so the resumed run is its own root trace.
-            with _detached_trace_context():
-                return await run_service.continue_paused_run(
-                    component,
-                    run_id=run_id,
-                    session_id=session_id,
-                    user_id=user_id,
-                    requirements=requirements,
-                )
+            # In the detached continuation, like an answered question: a second continue on this worker
+            # waits for the first and gets the stored run
+            run, _ = await _continue_once(component, run_id, session_id, user_id, requirements)
+            return run
 
         try:
             # The continued run goes on when this call ends early, like a run a run tool started.
             run_output = await _outlive_the_call(continue_paused(), component, run_id)
-        except run_service.RemoteContinuationUnsupported as e:
+        except (run_service.RemoteContinuationUnsupported, run_service.RunAlreadyContinued) as e:
             raise Exception(str(e))
         return build_run_tool_result(run_output, result_mode)
 
