@@ -872,7 +872,8 @@ class Team:
 
         Fire-and-forget: the steer is held for ``run_id`` whether or not a run executes under it,
         and the returned ``RunSteer`` says only that it is held. A steer for an unknown or finished
-        run is never taken in and expires with the steering manager's TTL. Check
+        run stays held until the steering manager's TTL: no run reads it, unless one starts or continues
+        under that ``run_id`` in the meantime, which takes it in. Check
         ``agno.run.cancel.is_run_executing(run_id)`` first when that matters; the AgentOS steer
         endpoint does, and answers 404 or 409 instead.
         """

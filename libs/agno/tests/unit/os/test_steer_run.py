@@ -21,6 +21,7 @@ from agno.run import steer as steer_module
 from agno.run.steering_management import InMemoryRunSteeringManager, RunSteer
 from agno.team.team import Team
 from agno.tools import tool
+from agno.workflow import Step, Workflow
 from tests.unit.agent.test_steer_run import _ScriptedModel
 from tests.unit.os.test_queue_resume_from_checkpoint import RUN_ID, SESSION_ID, _Harness
 
@@ -42,7 +43,12 @@ class _Authorized(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Any, call_next: Any) -> Any:
         request.state.user_id = "caller"
-        request.state.scopes = ["agents:agent-1:run", "agents:agent-2:run", "teams:team-1:run"]
+        request.state.scopes = [
+            "agents:agent-1:run",
+            "agents:agent-2:run",
+            "teams:team-1:run",
+            "workflows:workflow-1:run",
+        ]
         request.state.user_isolation_enabled = False
         request.state.authorization_enabled = True
         return await call_next(request)
@@ -104,7 +110,11 @@ class _App:
             db=db,
             telemetry=False,
         )
-        app = AgentOS(agents=[self.agent, other], teams=[self.team], telemetry=False).get_app()
+        step_agent = Agent(id="step-agent", model=_ScriptedModel([]), telemetry=False)
+        self.workflow = Workflow(id="workflow-1", steps=[Step(name="only", agent=step_agent)], db=db, telemetry=False)
+        app = AgentOS(
+            agents=[self.agent, other], teams=[self.team], workflows=[self.workflow], telemetry=False
+        ).get_app()
         if authorized:
             app.add_middleware(_Authorized)
         self.client = TestClient(app, raise_server_exceptions=False)
@@ -454,6 +464,74 @@ def test_a_steer_needs_text(app: _App, manager, executing, input: Optional[str],
     assert _pending(manager) == []
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_step_of_a_workflow_is_not_steered_under_the_run_id_of_its_workflow(app: _App, manager, stream: bool):
+    # The step runs under its own run id and reads the steers sent to that one. A steer sent to the
+    # workflow's run id through the step's agent was accepted, and nothing ever read it.
+    workflow = Workflow(id="workflow-2", steps=[Step(name="only", agent=app.agent)], telemetry=False)
+    app.model._plan = [[("first", {})]]
+
+    result = workflow.run("go", run_id=RUN_ID, session_id=SESSION_ID, stream=stream)
+    if stream:
+        list(result)
+
+    assert [r.status_code for r in app.responses] == [404]
+    assert _pending(manager) == []
+
+
+def test_a_steer_without_text_is_told_so_whatever_the_run(app: _App, manager):
+    # The request is wrong whichever run it names: it is not answered as a run that was not found
+    # or one that is not executing.
+    assert app.steer("agents/agent-1", "no-such-run", input="   ").status_code == 400
+    app.model._plan = []
+    app.agent.run("go", run_id=RUN_ID, session_id=SESSION_ID)
+    assert app.steer("agents/agent-1", RUN_ID, input="   ").status_code == 400
+
+
+@pytest.mark.parametrize("component", ["agents/agent-1", "teams/team-1"])
+def test_a_run_that_is_being_cancelled_says_so(app: _App, manager, component: str):
+    from agno.run.cancel import cancel_run
+
+    owner = app.agent if component.startswith("agents") else app.team
+    responses: List[Any] = []
+
+    @tool
+    def third() -> str:
+        """Somebody cancels the run while this executes, and then a steer arrives."""
+        cancel_run(RUN_ID)
+        responses.append(app.steer(component, RUN_ID))
+        return "third done"
+
+    owner.tools = [third]
+    owner.model._plan = [[("third", {})]]
+    owner.run("go", run_id=RUN_ID, session_id=SESSION_ID)
+
+    # It was told to set up Redis, which is not what is in the way.
+    assert [r.status_code for r in responses] == [409]
+    assert "being cancelled" in responses[0].json()["detail"]
+    assert "QueueConfig" not in responses[0].json()["detail"]
+    assert _pending(manager) == []
+
+
+@pytest.mark.parametrize("component, component_class", [("agents/agent-1", Agent), ("teams/team-1", Team)])
+def test_the_steer_is_held_by_the_component_the_route_names(
+    app: _App, manager, executing, monkeypatch, component: str, component_class: Any
+):
+    # The route requires the component to have asteer_run, so it is the one called.
+    held: List[tuple] = []
+    hold = component_class.asteer_run
+
+    async def _asteer_run(run_id: str, input: str, interrupt: bool = False) -> RunSteer:
+        held.append((run_id, input, interrupt))
+        return await hold(run_id, input, interrupt=interrupt)
+
+    monkeypatch.setattr(component_class, "asteer_run", staticmethod(_asteer_run))
+
+    assert app.steer(component, RUN_ID).status_code == 202
+    assert held == [(RUN_ID, STEER, False)]
+    assert len(_pending(manager)) == 1
+
+
 @pytest.mark.parametrize("component", ["agents/unknown", "teams/unknown"])
 def test_unknown_component_is_not_found(app: _App, manager, component: str):
     assert app.steer(component, RUN_ID).status_code == 404
@@ -616,7 +694,7 @@ class _SteersWhileItAnswers(_ScriptedModel):
         return super()._next(args, kwargs)
 
 
-@pytest.mark.parametrize("route", ["agents/agent-2", "teams/team-1"])
+@pytest.mark.parametrize("route", ["agents/agent-2", "teams/team-1", "workflows/workflow-1"])
 def test_a_run_cannot_be_started_over_http_under_the_id_of_an_executing_run(manager, route: str):
     from agno.run.cancel import get_run_owner
 

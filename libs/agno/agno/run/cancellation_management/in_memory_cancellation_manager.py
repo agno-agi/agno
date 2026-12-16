@@ -159,12 +159,14 @@ class InMemoryRunCancellationManager(BaseRunCancellationManager):
     def set_run_owner(self, run_id: str, owner: RunOwner) -> None:
         """Keep who a registered run belongs to, until the run is cleaned up. The first owner stays."""
         with self._lock:
+            self._purge_expired()
             if run_id in self._cancelled_runs:
                 self._run_owners.setdefault(run_id, owner)
 
     async def aset_run_owner(self, run_id: str, owner: RunOwner) -> None:
         """Keep who a registered run belongs to (async version)."""
         async with self._async_lock:
+            self._purge_expired()
             if run_id in self._cancelled_runs:
                 self._run_owners.setdefault(run_id, owner)
 

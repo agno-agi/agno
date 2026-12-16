@@ -15,7 +15,13 @@ from agno.os.middleware.user_scope import (
     verify_run_in_session_via_db,
 )
 from agno.run.base import RunStatus
-from agno.run.cancel import aget_run_owner, ais_run_executing, ais_run_registered_here, get_cancellation_manager
+from agno.run.cancel import (
+    aget_run_owner,
+    ais_cancelled,
+    ais_run_executing,
+    ais_run_registered_here,
+    get_cancellation_manager,
+)
 from agno.run.cancellation_management.base import RunOwner
 from agno.run.steer import asteer_run, get_steering_manager
 from agno.utils.log import log_error
@@ -47,6 +53,14 @@ async def _ais_executing(run_id: str) -> bool:
     except Exception:
         return False
     return get_steering_manager().reaches_other_processes or await ais_run_registered_here(run_id)
+
+
+async def _ais_being_cancelled(run_id: str) -> bool:
+    """Whether somebody asked to cancel the run and it has not ended yet. It reads no steer any more."""
+    try:
+        return await ais_cancelled(run_id)
+    except Exception:
+        return False
 
 
 def _unregistered_run_is_out_of_reach() -> bool:
@@ -160,6 +174,9 @@ async def asteer_component_run(
     run_id alone, so the run must be tied to the caller and the path component first.
     ``component`` is the resolved agent or team, or its factory with ``is_factory``.
     """
+    if not isinstance(input, str) or not input.strip():
+        # Said first: what is wrong with the request does not depend on the run it names
+        raise HTTPException(status_code=400, detail="A steer needs a non-empty text input")
     ticket = await _aread_ticket(request, run_id)
     owner = await _aread_owner(run_id)
     executes_as_component = owner is not None and _is_path_component(
@@ -214,6 +231,11 @@ async def asteer_component_run(
                 status_code=409,
                 detail=f"Run is {status}. Only a run that is executing can be steered; send the input as a new run.",
             )
+        if not executing and await _ais_being_cancelled(run_id):
+            raise HTTPException(
+                status_code=409,
+                detail="Run is being cancelled. Only a run that is executing can be steered; send the input as a new run.",
+            )
         if not executing and _unregistered_run_is_out_of_reach():
             # Accepting it would lose it: nothing that executes would read it.
             if status is None:
@@ -244,8 +266,11 @@ async def asteer_component_run(
             ),
         )
 
+    # The routes require the component to have asteer_run, so the component's own is the one called:
+    # a subclass or a remote component may hold steers its own way. A factory has no instance.
+    hold = asteer_run if is_factory else getattr(component, "asteer_run", asteer_run)
     try:
-        steer = await asteer_run(run_id, input, interrupt=interrupt)
+        steer = await hold(run_id, input, interrupt=interrupt)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:

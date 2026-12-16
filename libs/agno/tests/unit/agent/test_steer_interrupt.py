@@ -388,17 +388,20 @@ async def test_interrupt_is_answered_after_a_protected_batch_that_would_end_the_
 
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.asyncio
-async def test_a_finished_tool_still_ends_a_run_that_nothing_interrupted(stream: bool):
+async def test_a_steer_that_does_not_interrupt_waits_for_the_batch_of_a_finishing_tool(stream: bool):
     signals = _Signals()
     model = _Model(signals, tools=[("finish", {}), ("slow", {})])
     component = _component(signals, model)
 
     run, _, _ = await _steer_while_waiting(component, signals, stream=stream, interrupt=False)
 
-    # The steer waited for the batch, and the batch ended the run: it is not taken in.
+    # Nothing is stopped: the steer waits for the batch. It is then answered before the tool ends
+    # the run, as a steer is that was accepted.
     assert _tool_results(run)["slow"].content == "slow done"
-    assert len(model.calls) == 1
-    assert STEER not in [m.content for m in run.messages]
+    assert not any(tool.interrupted for tool in run.tools or [])
+    assert len(model.calls) == 2
+    assert STEER in [m.content for m in run.messages]
+    assert run.content == "answer to the steer"
 
 
 @pytest.mark.asyncio

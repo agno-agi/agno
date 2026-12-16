@@ -2020,6 +2020,8 @@ def run_dispatch(
     # Validate input against input_schema if provided
     validated_input = validate_input(input, team.input_schema)
 
+    # The run this call registered, for the cleanup when it fails before it is dispatched
+    registered: Optional[TeamRunOutput] = None
     try:
         # Normalise hook & guardrails
         if not team._hooks_normalised:
@@ -2131,6 +2133,7 @@ def run_dispatch(
 
         # Register run for cancellation tracking (after validation succeeds)
         register_run(run_id, _owner_of(team, run_response), run_response)  # type: ignore
+        registered = run_response
 
         run_response.model = team.model.id if team.model is not None else None
         run_response.model_provider = team.model.provider if team.model is not None else None
@@ -2139,7 +2142,8 @@ def run_dispatch(
         run_response.metrics = RunMetrics()
         run_response.metrics.start_timer()
     except Exception:
-        cleanup_run(run_id)
+        # With the run it registered: another run under the same id keeps its registration
+        cleanup_run(run_id, registered)
         raise
 
     if opts.stream:

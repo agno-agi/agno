@@ -17,6 +17,7 @@ from agno.agent.agent import Agent
 from agno.db.in_memory import InMemoryDb
 from agno.exceptions import ModelProviderError
 from agno.models.base import Model
+from agno.models.message import Message
 from agno.models.response import ModelResponse, ModelResponseEvent
 from agno.run import RunStatus
 from agno.run import steer as steer_module
@@ -602,6 +603,45 @@ async def test_a_run_holds_its_run_id_only_while_it_executes(component_type: str
 @pytest.mark.parametrize("component_type", ["agent", "team"])
 @pytest.mark.parametrize("mode", ["run", "arun", "stream", "astream"])
 @pytest.mark.asyncio
+async def test_the_steps_of_a_workflow_neither_own_its_run_nor_keep_it_registered(
+    component_type: str, mode: str, monkeypatch
+):
+    # A step runs in the workflow's run context and ends under its own run id. It registered under
+    # the workflow's id and never took that down: the id stayed in use after the workflow ended,
+    # and the first step was taken for the owner of the workflow's run, so a steer to it was accepted.
+    from agno.run import cancel
+    from agno.workflow import Step, Workflow
+
+    monkeypatch.setattr(cancel, "_local_runs", cancel._LocalRuns())
+    owners: List[Any] = []
+    steps = []
+    for name in ("one", "two"):
+        scene = _Scene(component_type, plan=[[("first", {})]])
+        scene.component.tools[0].entrypoint = lambda: owners.append(cancel.get_run_owner(RUN_ID)) or "first done"
+        steps.append(Step(name=name, **{component_type: scene.component}))
+    workflow = Workflow(id="workflow-1", steps=steps, db=InMemoryDb(), telemetry=False)
+
+    if mode == "run":
+        workflow.run("go", run_id=RUN_ID, session_id=SESSION_ID)
+    elif mode == "arun":
+        await workflow.arun("go", run_id=RUN_ID, session_id=SESSION_ID)
+    elif mode == "stream":
+        list(workflow.run("go", run_id=RUN_ID, session_id=SESSION_ID, stream=True))
+    else:
+        async for _ in workflow.arun("go", run_id=RUN_ID, session_id=SESSION_ID, stream=True):
+            pass
+
+    # The run is said to be a workflow's, so neither step's agent or team is taken for its owner.
+    # A team run without async registers under its own run id only: nothing says whose the workflow's is.
+    said = [owner and (owner.component_type, owner.component_id) for owner in owners]
+    assert said == [None if component_type == "team" and mode in ("run", "stream") else ("workflow", None)] * 2
+    assert cancel.is_run_registered_here(RUN_ID) is False
+    assert cancel.get_cancellation_manager().is_executing(RUN_ID) is False
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.parametrize("mode", ["run", "arun", "stream", "astream"])
+@pytest.mark.asyncio
 async def test_a_continued_run_holds_its_run_id_only_while_it_executes(component_type: str, mode: str, monkeypatch):
     from agno.run import cancel
 
@@ -651,6 +691,47 @@ async def test_a_continue_leaves_the_steer_pending_while_a_tool_still_waits(comp
     assert [m.role for m in run_messages.messages] == ["user", "assistant"]
     assert steered == []
     assert [s.id for s in manager.get_pending_steers(RUN_ID)] == [steer.id]
+
+
+# -- A steer sent while a tool that ends the run executes -----------------------
+
+
+def _ends_the_run(scene: _Scene, name: str) -> None:
+    ending = next(t for t in scene.component.tools if t.name == name)
+    ending.stop_after_tool_call = True
+    ending.show_result = True
+
+
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.parametrize("checkpoint", [None, "tool-batch"])
+@pytest.mark.parametrize("mode", ["run", "arun", "stream", "astream"])
+@pytest.mark.asyncio
+async def test_a_steer_sent_while_a_tool_that_ends_the_run_executes_is_taken_in(
+    component_type: str, checkpoint: Optional[str], mode: str
+):
+    # The tool would end the run with its result. The steer was accepted while it ran: it was
+    # never read, and dropped when the run completed.
+    scene = _Scene(component_type, checkpoint, plan=[[("first", {})]])
+    _ends_the_run(scene, "first")
+
+    await _run_in(scene, mode)
+
+    scene.assert_steered()
+    assert len(scene.model.calls) == 2
+    # The tool's result was shown as the answer the run would end on. The run's content is the answer to the steer.
+    assert scene.stored().content == "done"
+
+
+@pytest.mark.parametrize("mode", ["run", "arun", "stream", "astream"])
+@pytest.mark.asyncio
+async def test_a_tool_that_ends_the_run_still_ends_it_when_no_steer_waits(mode: str):
+    scene = _Scene(plan=[[("second", {})]])
+    _ends_the_run(scene, "second")
+
+    await _run_in(scene, mode)
+
+    assert len(scene.model.calls) == 1
+    assert scene.stored().content == "second done"
 
 
 # -- A steer sent while the model answers --------------------------------------
@@ -852,6 +933,36 @@ async def test_a_response_no_steer_changed_is_still_cached(mode: str, tmp_path):
     await _run_in(scene, mode)
 
     assert scene.steers == []
+    assert len(list(tmp_path.iterdir())) == 1
+
+
+@pytest.mark.parametrize("mode", ["response", "aresponse"])
+@pytest.mark.asyncio
+async def test_a_message_a_hook_of_another_kind_adds_is_not_taken_for_a_steer(mode: str, tmp_path):
+    # Only a run's own callback takes steers in. A message any other hook adds after a tool batch
+    # was counted as one, and the response it belongs to was then never cached.
+    from agno.tools.function import Function
+
+    def first() -> str:
+        """The first batch."""
+        return "first done"
+
+    model = _ScriptedModel([[("first", {})]])
+    model.cache_response, model.cache_dir = True, str(tmp_path)
+    messages = [Message(role="user", content="go")]
+    tools: List[Any] = [Function.from_callable(first)]
+
+    if mode == "response":
+        model.response(
+            messages, tools=tools, after_tool_results=lambda _: messages.append(Message(role="user", content="a note"))
+        )
+    else:
+
+        async def _note(_: Any) -> None:
+            messages.append(Message(role="user", content="a note"))
+
+        await model.aresponse(messages, tools=tools, after_tool_results=_note)
+
     assert len(list(tmp_path.iterdir())) == 1
 
 
