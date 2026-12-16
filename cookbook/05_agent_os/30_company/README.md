@@ -1282,7 +1282,9 @@ hold the Goal lock until all child updates finish; bulk-update optimization is
 a separate follow-up. The list-page query bound is independent of archive size.
 
 Goal and Project reads also carry `counts`. A Goal has `counts.projects`
-(the number of proposed or active Projects) and `counts.tasks` with integer
+(the number of proposed or active Projects), `counts.routines` and
+`counts.sources` (non-archived Routines and Sources), `counts.findings`
+(Findings not yet acknowledged) and `counts.tasks` with integer
 `backlog`, `ready`, `in_progress`, `in_review`, `done`, and `cancelled` fields.
 A Project has the same `counts.tasks` object. Missing statuses are zero.
 Archived children and children of archived parents contribute nothing, even
@@ -1290,6 +1292,25 @@ when the parent's own read includes archived records. Managers and HTTP use
 `BaseDb.get_goal_counts(ids)` or `get_project_counts(ids)` and their async
 twins, issuing one grouped query for the entire returned page. A warmed list
 page uses three SQL statements in total, regardless of the number of cards.
+
+The Goal count matches `GET /company/goals/{id}/findings?acknowledged=false`.
+Sharing a Finding in Slack clears it from the Inbox. It still counts on the
+Goal until someone acknowledges it. The API and Company tools return zero
+for Findings the caller cannot read, including when the caller lacks `findings:read`.
+
+New Findings tables have a partial index on `goal_id` for unacknowledged rows.
+If your database already has a Findings table, add this index once. For
+PostgreSQL with the default names, run this outside a transaction so writes
+can continue during the build.
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_agno_company_goals_findings_goal_id
+ON ai.agno_company_goals_findings (goal_id)
+WHERE acknowledged_at IS NULL;
+```
+
+For SQLite, omit `CONCURRENTLY` and the `ai.` schema prefix. Adjust the schema
+and table names if you configured a custom database schema or Goals table.
 
 ## Heartbeat
 
