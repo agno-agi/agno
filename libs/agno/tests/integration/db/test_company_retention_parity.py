@@ -90,7 +90,7 @@ async def test_done_rejects_visible_open_tasks_only(archive, status):
     assert (await call(manager, "refresh", goal["id"]))["completion_proposals"] == []
     # Archived Tasks are hidden from lists and counts, so they must not block completion either.
     for project in projects:
-        await call(manager, "delete_task", "open-" + project["name"])
+        await call(manager, "archive_task", "open-" + project["name"])
     proposals = (await call(manager, "refresh", goal["id"]))["completion_proposals"]
     assert sorted(proposal["project_id"] for proposal in proposals) == sorted(p["id"] for p in projects)
     done = await call(manager, "transition_project", project_id=projects[0]["id"], target="done", reason="Reviewed")
@@ -100,7 +100,7 @@ async def test_done_rejects_visible_open_tasks_only(archive, status):
     with pytest.raises(ValueError, match="open work"):
         await call(manager, "restore_task", "open-Ship")
     assert await call(manager, "get_task", "open-Ship") is None
-    await call(manager, "delete_task", "done-Ship")
+    await call(manager, "archive_task", "done-Ship")
     assert (await call(manager, "restore_task", "done-Ship"))["status"] == "done"
 
 
@@ -142,7 +142,7 @@ async def test_retention_ignores_archived_open_work(archive, monkeypatch):
     monkeypatch.setattr(time, "time", lambda: now)
     # Visible Backlog work keeps a terminal Project out of retention.
     assert (await call(manager, "refresh", goal["id"]))["archived_projects"] == []
-    await call(manager, "delete_task", "backlog-child")
+    await call(manager, "archive_task", "backlog-child")
     assert (await call(manager, "refresh", goal["id"]))["archived_projects"] == [project["id"]]
     assert (await call(manager, "get_project", project["id"], include_deleted=True))["deleted_at"] == now
     # The separately archived Task keeps its own provenance through the Project's restore.
@@ -271,8 +271,8 @@ async def test_archive_window_paging_pages_context_and_restore(archive, monkeypa
     assert (await call(manager, "list_tasks", project_id=project["id"], limit=200))[1] == 105
     again = await call(manager, "refresh", goal["id"])
     assert not again["archived_tasks"] and not again["archived_projects"]
-    assert not await call(manager, "delete_task", "open", updated_before=now)
-    assert not await call(manager, "delete_task", "recent", updated_before=now)
+    assert not await call(manager, "archive_task", "open", updated_before=now)
+    assert not await call(manager, "archive_task", "recent", updated_before=now)
     await call(manager, "update", goal["id"], metadata={"archive_window_days": 30})
     assert (await call(manager, "refresh", goal["id"]))["archive_window_days"] == 30
 
@@ -310,7 +310,7 @@ async def test_retention_reuses_cascade_counts_and_exact_restore(archive):
                 transitions=[],
             ),
         )
-    await call(manager, "delete_task", "separate-child")
+    await call(manager, "archive_task", "separate-child")
     assert (await call(manager, "get", goal["id"]))["counts"]["tasks"]["done"] == 1
     result = await call(manager, "refresh", goal["id"])
     assert result["archived_projects"] == [project["id"]]
@@ -382,11 +382,11 @@ async def test_deduplicated_insert_keeps_parent_archive_guards(archive):
         created_at=int(time.time()),
         transitions=[],
     )
-    await call(manager, "delete_project", project["id"])
+    await call(manager, "archive_project", project["id"])
     with pytest.raises(ValueError, match="Project is missing or archived"):
         await call(db, "create_task", fields)
     await call(manager, "restore_project", project["id"])
-    await call(manager, "delete", goal["id"])
+    await call(manager, "archive", goal["id"])
     with pytest.raises(ValueError, match="Goal is missing or archived"):
         await call(db, "create_task", fields)
     await call(manager, "restore", goal["id"])
@@ -578,7 +578,7 @@ async def test_routine_mutations_are_bound_and_project_proposals_reuse(archive, 
         )
         assert len({row["id"] for row in proposals}) == 1
     await call(manager, "update_project", proposals[0]["id"], outcome="Human edit")
-    await call(manager, "delete_project", proposals[0]["id"])
+    await call(manager, "archive_project", proposals[0]["id"])
     with authorization_scope(lambda: authority):
         repeated = await call(manager, "create_project", goal_id=goal["id"], name="One proposal")
     assert repeated["deleted_at"] is not None and repeated["outcome"] == "Human edit"
@@ -593,7 +593,7 @@ async def test_sources_hide_archived_parent_and_routine_links_preserve_metadata(
     linked = await call(manager, "get", goal["id"])
     assert set(linked["metadata"]["routine_ids"]) == {"0", "1", "2", "3"}
     assert linked["metadata"]["custom"] == "kept" and linked["metadata"]["archive_window_days"] == 30
-    await call(manager, "delete", goal["id"])
+    await call(manager, "archive", goal["id"])
     assert (await call(manager, "list_sources", goal_id=goal["id"]))[1] == 0
     await call(manager, "restore", goal["id"])
     assert (await call(manager, "list_sources", goal_id=goal["id"]))[1] == 1
@@ -741,11 +741,11 @@ async def test_proposed_project_dedupes_and_preserves_parent_guards(archive):
     assert second["id"] == "new"
     assert (await call(db, "get_tasks", include_deleted=True))[1] == 2
     # Archived parents still refuse even an otherwise-idempotent retry.
-    await call(manager, "delete_project", project["id"])
+    await call(manager, "archive_project", project["id"])
     with pytest.raises(ValueError, match="Project is missing or archived"):
         await call(db, "create_task", fields)
     await call(manager, "restore_project", project["id"])
-    await call(manager, "delete", goal["id"])
+    await call(manager, "archive", goal["id"])
     with pytest.raises(ValueError, match="Goal is missing or archived"):
         await call(db, "create_task", fields)
 

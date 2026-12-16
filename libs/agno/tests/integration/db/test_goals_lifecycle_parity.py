@@ -70,15 +70,15 @@ async def test_lifecycle_and_owner_guards(db):
     assert await call(m.get, a["id"], user_id="alice") == {**a, "counts": EMPTY_COUNTS}
     assert await call(m.get, a["id"], user_id="bob") is None
     assert await call(m.update, a["id"], user_id="bob", name="stolen") is None
-    assert await call(m.delete, a["id"], user_id="bob") is False
+    assert await call(m.archive, a["id"], user_id="bob") is False
     assert await call(m.get, a["id"]) == {**a, "counts": EMPTY_COUNTS}
     changed = await call(m.update, a["id"], user_id="alice", objective=None, metadata=None, name="Framework")
     # Clearing metadata resets the archive policy to its default.
     assert changed["objective"] is None and changed["metadata"] == {"archive_window_days": 14}
     assert changed["created_at"] == a["created_at"] and changed["updated_at"] >= a["created_at"]
     assert await call(m.restore, a["id"]) is None
-    assert await call(m.delete, a["id"], user_id="alice") is True
-    assert await call(m.delete, a["id"], user_id="alice") is False
+    assert await call(m.archive, a["id"], user_id="alice") is True
+    assert await call(m.archive, a["id"], user_id="alice") is False
     assert await call(m.get, a["id"]) is None
     assert await call(m.update, a["id"], objective="deleted") is None
     archived = await call(m.get, a["id"], include_deleted=True)
@@ -91,11 +91,11 @@ async def test_lifecycle_and_owner_guards(db):
     assert restored["deleted_at"] is None and restored["name"] == "Framework"
     # None is deliberately unscoped on every operation.
     assert (await call(m.update, b["id"], objective="Unscoped"))["objective"] == "Unscoped"
-    assert await call(m.delete, b["id"])
+    assert await call(m.archive, b["id"])
     assert (await call(m.restore, b["id"]))["user_id"] == "bob"
     assert await call(m.get, "missing") is None
     assert await call(m.update, "missing", name="No") is None
-    assert await call(m.delete, "missing") is False
+    assert await call(m.archive, "missing") is False
     assert await call(m.restore, "missing") is None
 
 
@@ -125,16 +125,16 @@ async def test_delete_goal_with_separate_schedule_store(db, tmp_path, async_sche
     # An identically named schedule in the Company database belongs to another scheduler.
     await call(db.create_schedule, routine)
     try:
-        assert not await call(m.delete, goal["id"], user_id="bob")
+        assert not await call(m.archive, goal["id"], user_id="bob")
         await call(
             schedule_db.create_schedule_run,
             ScheduleRun(id="live", schedule_id="review", triggered_at=int(time.time())).to_dict(),
         )
         with pytest.raises(ValueError, match="review is running"):
-            await call(m.delete, goal["id"])
+            await call(m.archive, goal["id"])
         assert (await call(m.get, goal["id"]))["metadata"]["routine_ids"] == ["review"]
         await call(schedule_db.update_schedule_run, "live", status="success")
-        assert await call(m.delete, goal["id"])
+        assert await call(m.archive, goal["id"])
         archived = await call(schedule_db.get_schedule, "review")
         assert archived["enabled"] is False and archived["payload"]["metadata"]["deleted_at"] is not None
         assert await call(schedule_db.get_schedule_run, "live")

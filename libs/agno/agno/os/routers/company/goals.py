@@ -54,7 +54,7 @@ def get_goals_router(
     )
 
     async def _call(
-        method: Literal["create", "get", "list", "update", "delete", "permanently_delete", "restore"],
+        method: Literal["create", "get", "list", "update", "archive", "delete", "restore"],
         *args: Any,
         **kwargs: Any,
     ) -> Any:
@@ -77,7 +77,7 @@ def get_goals_router(
             raise HTTPException(status_code=503, detail="Company goals not supported by the configured database")
         except ValueError as exc:
             raise HTTPException(
-                status_code=409 if method in {"delete", "permanently_delete"} else 422,
+                status_code=409 if method in {"archive", "delete"} else 422,
                 detail=exc.args[0] if exc.args else str(exc),
             )
 
@@ -136,16 +136,16 @@ def get_goals_router(
             raise HTTPException(status_code=404, detail="Goal not found")
         return goal
 
-    async def _remove(method: Literal["delete", "permanently_delete"], goal_id: str) -> None:
+    async def _remove(method: Literal["archive", "delete"], goal_id: str) -> None:
         """Archive the Goal, or delete it for good. An archived Goal can still be deleted."""
-        await _existing(goal_id, include_deleted=method == "permanently_delete")
+        await _existing(goal_id, include_deleted=method == "delete")
         if not await _call(method, goal_id):
             raise HTTPException(status_code=404, detail="Goal not found")
 
     @router.post("/goals/{goal_id}/archive", response_model=GoalResponse)
     async def archive_goal(goal_id: str, _: bool = Depends(auth_dependency)) -> Any:
         try:
-            await _remove("delete", goal_id)
+            await _remove("archive", goal_id)
         except HTTPException as exc:
             return active_tasks_refusal(exc)
         return await _call("get", goal_id, include_deleted=True)
@@ -153,14 +153,14 @@ def get_goals_router(
     @router.delete("/goals/{goal_id}", status_code=204)
     async def delete_goal(goal_id: str, _: bool = Depends(auth_dependency)) -> Response:
         try:
-            await _remove("permanently_delete", goal_id)
+            await _remove("delete", goal_id)
         except HTTPException as exc:
             return active_tasks_refusal(exc)
         return Response(status_code=204)
 
     @router.delete("/goals", response_model=BulkDeleteResponse)
     async def delete_goals(body: BulkDelete, _: bool = Depends(auth_dependency)) -> BulkDeleteResponse:
-        return await delete_each(body.ids, lambda goal_id: _remove("permanently_delete", goal_id))
+        return await delete_each(body.ids, lambda goal_id: _remove("delete", goal_id))
 
     @router.post("/goals/{goal_id}/restore", response_model=GoalResponse)
     async def restore_goal(goal_id: str, _: bool = Depends(auth_dependency)) -> Dict[str, Any]:

@@ -51,7 +51,7 @@ async def exercise(db):
         title="Superseded draft",
         project_id=first["id"],
     )
-    await call(manager.delete_task, old["id"])
+    await call(manager.archive_task, old["id"])
     task = await call(
         manager.create_task,
         goal_id=goal["id"],
@@ -59,7 +59,7 @@ async def exercise(db):
         project_id=first["id"],
     )
     await call(manager.update_task, task["id"], project_id=second["id"])
-    await call(manager.delete_project, first["id"])
+    await call(manager.archive_project, first["id"])
     assert await call(manager.get_task, task["id"])
     await call(
         manager.transition_project,
@@ -76,12 +76,12 @@ async def exercise(db):
         executor_id="writer",
     )
     accepted = await call(manager.get_task, task["id"])
-    await call(manager.delete_task, task["id"])
+    await call(manager.archive_task, task["id"])
     restored = await call(manager.restore_task, task["id"])
     assert restored["transitions"] == accepted["transitions"]
     print("Task archive and restore preserved acceptance history")
     try:
-        await call(manager.delete, goal["id"])
+        await call(manager.archive, goal["id"])
     except ValueError as exc:
         assert exc.args[0]["tasks"] == [{"id": task["id"], "title": "Write guide"}]
         print("Archive refused with the active Task id and title")
@@ -94,7 +94,7 @@ async def exercise(db):
         reason="Defer this release",
     )
     assert (await call(manager.get, goal["id"]))["counts"]["tasks"]["cancelled"] == 1
-    await call(manager.delete, goal["id"])
+    await call(manager.archive, goal["id"])
     assert (await call(manager.get, goal["id"], include_deleted=True))["counts"][
         "projects"
     ] == 0

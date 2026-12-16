@@ -9,7 +9,6 @@ from agno.agent import Agent
 from agno.db.sqlite import AsyncSqliteDb, SqliteDb
 from agno.os import AgentOS, CompanyConfig
 from agno.os.scopes import get_default_scope_mappings
-from agno.registry._reserved import MINI_AGENT_ID
 
 
 @pytest.fixture(params=[False, True], ids=["sync", "async"])
@@ -285,13 +284,6 @@ def test_attention_sort_order_and_filters(system):
     assert items(project_id="missing") == []
     counts = client.get("/company/attention/counts", params={"view": "all", "record_type": "finding"}).json()
     assert counts["total_count"] == 2
-
-
-def test_details_describe_mini_agent(client):
-    mini_agent = client.get("/company/details").json()["mini_agent"]
-    assert mini_agent["id"] == MINI_AGENT_ID
-    assert mini_agent["name"] == "Mini Agent"
-    assert mini_agent["description"]
 
 
 def test_archive_and_bulk_delete_routes_have_scopes():

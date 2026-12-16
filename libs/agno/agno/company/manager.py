@@ -383,7 +383,7 @@ class CompanyManager:
             schedules.delete(schedule_id, user_id=user_id)
         for source_id in source_ids:
             self.db.delete_source(source_id)
-        self.delete(goal_id)
+        self.archive(goal_id)
 
     def get(
         self, goal_id: str, user_id: Optional[str] = None, include_deleted: bool = False
@@ -437,12 +437,12 @@ class CompanyManager:
         expected = {} if expected_objective is _UNSET_OBJECTIVE else {"expected_objective": expected_objective}
         return self.db.update_goal(goal_id, user_id=user_id, **expected, **_without_routine_links(fields))
 
-    def delete(self, goal_id: str, user_id: Optional[str] = None) -> bool:
+    def archive(self, goal_id: str, user_id: Optional[str] = None) -> bool:
         """Archive a Goal with its Projects, Tasks and Routines; active Tasks or a running Routine raise ValueError."""
         scheduler = {"schedule_db": self.schedule_db} if self.schedule_db is not self.db else {}
         return self.db.delete_goal(goal_id, user_id=user_id, **scheduler)
 
-    def permanently_delete(self, goal_id: str) -> bool:
+    def delete(self, goal_id: str) -> bool:
         """Remove a Goal for good, with its Projects, Tasks, Sources, Findings and Routines.
 
         An active Goal is archived first, so active Tasks or a running Routine raise ValueError.
@@ -453,7 +453,7 @@ class CompanyManager:
         if goal is None:
             return False
         if goal.get("deleted_at") is None:
-            self.delete(goal_id)
+            self.archive(goal_id)
         schedules = ScheduleManager(self.schedule_db)
         for schedule in schedules.list_all(raise_on_error=False):
             metadata = (schedule.payload or {}).get("metadata") or {}
@@ -637,7 +637,7 @@ class CompanyManager:
             fields["expected_status"] = expected_status
         return self.db.update_project(project_id, user_id=user_id, **fields)
 
-    def delete_project(
+    def archive_project(
         self, project_id: str, user_id: Optional[str] = None, updated_before: Optional[int] = None
     ) -> bool:
         """Archive a Project and its Tasks atomically; active Tasks and the Default Project raise ValueError."""
@@ -649,7 +649,7 @@ class CompanyManager:
             _require_routine_goal(record["goal_id"])
         return self.db.delete_project(project_id, user_id=user_id, updated_before=updated_before)
 
-    def permanently_delete_project(self, project_id: str) -> bool:
+    def delete_project(self, project_id: str) -> bool:
         """Remove a Project and its Tasks for good. An active Project is archived first, with the same refusals."""
         from agno.company.routines import _require_routine_goal
 
@@ -659,7 +659,7 @@ class CompanyManager:
             return False
         _require_routine_goal(record["goal_id"])
         if record.get("deleted_at") is None:
-            self.delete_project(project_id)
+            self.archive_project(project_id)
         return self.db.permanently_delete_company_record("project", project_id)
 
     def restore_project(self, project_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
@@ -935,11 +935,11 @@ class CompanyManager:
             raise ValueError("Task changed while its context was changing")
         return changed
 
-    def delete_task(self, task_id: str, user_id: Optional[str] = None, updated_before: Optional[int] = None) -> bool:
+    def archive_task(self, task_id: str, user_id: Optional[str] = None, updated_before: Optional[int] = None) -> bool:
         """Soft-delete a visible task."""
         return self.db.delete_task(task_id, user_id=user_id, updated_before=updated_before)
 
-    def permanently_delete_task(self, task_id: str) -> bool:
+    def delete_task(self, task_id: str) -> bool:
         """Remove a Task for good. A Task in progress raises ValueError: its run is cancelled first."""
         task = self.db.get_task(task_id, include_deleted=True)
         if task is None:
@@ -947,7 +947,7 @@ class CompanyManager:
         if task["status"] == "in_progress":
             raise ValueError("Task is in progress. Cancel its run, then delete the Task")
         if task.get("deleted_at") is None:
-            self.delete_task(task_id)
+            self.archive_task(task_id)
         return self.db.permanently_delete_company_record("task", task_id)
 
     def restore_task(self, task_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
@@ -1352,7 +1352,7 @@ class CompanyManager:
             deleted_only=deleted_only,
         )
 
-    def delete_source(self, source_id: str, user_id: Optional[str] = None) -> bool:
+    def archive_source(self, source_id: str, user_id: Optional[str] = None) -> bool:
         """Soft delete a Source."""
         from agno.company.playbook import _require_goal_scope
 
@@ -1369,13 +1369,13 @@ class CompanyManager:
         _require_goal_scope(goal)
         return self.db.delete_source(source_id)
 
-    def permanently_delete_source(self, source_id: str) -> bool:
+    def delete_source(self, source_id: str) -> bool:
         """Remove a Source for good. An active Source is archived first, with the same checks."""
         source = self.get_source(source_id, include_deleted=True)
         if source is None:
             return False
         if source.get("deleted_at") is None:
-            self.delete_source(source_id)
+            self.archive_source(source_id)
         return self.db.permanently_delete_company_record("source", source_id)
 
     def restore_source(self, source_id: str, user_id: Optional[str] = None):
@@ -1701,7 +1701,7 @@ class AsyncCompanyManager:
             await schedules.adelete(schedule_id, user_id=user_id)
         for source_id in source_ids:
             await self.db.delete_source(source_id)
-        await self.delete(goal_id)
+        await self.archive(goal_id)
 
     async def get(
         self, goal_id: str, user_id: Optional[str] = None, include_deleted: bool = False
@@ -1755,12 +1755,12 @@ class AsyncCompanyManager:
         expected = {} if expected_objective is _UNSET_OBJECTIVE else {"expected_objective": expected_objective}
         return await self.db.update_goal(goal_id, user_id=user_id, **expected, **_without_routine_links(fields))
 
-    async def delete(self, goal_id: str, user_id: Optional[str] = None) -> bool:
+    async def archive(self, goal_id: str, user_id: Optional[str] = None) -> bool:
         """Archive a Goal with its Projects, Tasks and Routines; active Tasks or a running Routine raise ValueError."""
         scheduler = {"schedule_db": self.schedule_db} if self.schedule_db is not self.db else {}
         return await self.db.delete_goal(goal_id, user_id=user_id, **scheduler)
 
-    async def permanently_delete(self, goal_id: str) -> bool:
+    async def delete(self, goal_id: str) -> bool:
         """Remove a Goal for good, with its Projects, Tasks, Sources, Findings and Routines.
 
         An active Goal is archived first, so active Tasks or a running Routine raise ValueError.
@@ -1771,7 +1771,7 @@ class AsyncCompanyManager:
         if goal is None:
             return False
         if goal.get("deleted_at") is None:
-            await self.delete(goal_id)
+            await self.archive(goal_id)
         schedules = ScheduleManager(self.schedule_db)
         for schedule in await schedules.alist_all(raise_on_error=False):
             metadata = (schedule.payload or {}).get("metadata") or {}
@@ -1957,7 +1957,7 @@ class AsyncCompanyManager:
             fields["expected_status"] = expected_status
         return await self.db.update_project(project_id, user_id=user_id, **fields)
 
-    async def delete_project(
+    async def archive_project(
         self, project_id: str, user_id: Optional[str] = None, updated_before: Optional[int] = None
     ) -> bool:
         """Archive a Project and its Tasks atomically; active Tasks and the Default Project raise ValueError."""
@@ -1969,7 +1969,7 @@ class AsyncCompanyManager:
             _require_routine_goal(record["goal_id"])
         return await self.db.delete_project(project_id, user_id=user_id, updated_before=updated_before)
 
-    async def permanently_delete_project(self, project_id: str) -> bool:
+    async def delete_project(self, project_id: str) -> bool:
         """Remove a Project and its Tasks for good. An active Project is archived first, with the same refusals."""
         from agno.company.routines import _require_routine_goal
 
@@ -1979,7 +1979,7 @@ class AsyncCompanyManager:
             return False
         _require_routine_goal(record["goal_id"])
         if record.get("deleted_at") is None:
-            await self.delete_project(project_id)
+            await self.archive_project(project_id)
         return await self.db.permanently_delete_company_record("project", project_id)
 
     async def restore_project(self, project_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
@@ -2255,13 +2255,13 @@ class AsyncCompanyManager:
             raise ValueError("Task changed while its context was changing")
         return changed
 
-    async def delete_task(
+    async def archive_task(
         self, task_id: str, user_id: Optional[str] = None, updated_before: Optional[int] = None
     ) -> bool:
         """Soft-delete a visible task."""
         return await self.db.delete_task(task_id, user_id=user_id, updated_before=updated_before)
 
-    async def permanently_delete_task(self, task_id: str) -> bool:
+    async def delete_task(self, task_id: str) -> bool:
         """Remove a Task for good. A Task in progress raises ValueError: its run is cancelled first."""
         task = await self.db.get_task(task_id, include_deleted=True)
         if task is None:
@@ -2269,7 +2269,7 @@ class AsyncCompanyManager:
         if task["status"] == "in_progress":
             raise ValueError("Task is in progress. Cancel its run, then delete the Task")
         if task.get("deleted_at") is None:
-            await self.delete_task(task_id)
+            await self.archive_task(task_id)
         return await self.db.permanently_delete_company_record("task", task_id)
 
     async def restore_task(self, task_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
@@ -2686,7 +2686,7 @@ class AsyncCompanyManager:
             deleted_only=deleted_only,
         )
 
-    async def delete_source(self, source_id: str, user_id: Optional[str] = None) -> bool:
+    async def archive_source(self, source_id: str, user_id: Optional[str] = None) -> bool:
         """Soft delete a Source."""
         from agno.company.playbook import _require_goal_scope
 
@@ -2703,13 +2703,13 @@ class AsyncCompanyManager:
         _require_goal_scope(goal)
         return await self.db.delete_source(source_id)
 
-    async def permanently_delete_source(self, source_id: str) -> bool:
+    async def delete_source(self, source_id: str) -> bool:
         """Remove a Source for good. An active Source is archived first, with the same checks."""
         source = await self.get_source(source_id, include_deleted=True)
         if source is None:
             return False
         if source.get("deleted_at") is None:
-            await self.delete_source(source_id)
+            await self.archive_source(source_id)
         return await self.db.permanently_delete_company_record("source", source_id)
 
     async def restore_source(self, source_id: str, user_id: Optional[str] = None):

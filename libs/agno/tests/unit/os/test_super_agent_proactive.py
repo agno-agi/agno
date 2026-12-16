@@ -670,7 +670,7 @@ def test_the_model_is_shown_only_work_under_active_goals_and_has_no_tool_to_read
     archived = system.company.create(name="Old launch")
     system.propose("Write the launch post", goal_id=archived["id"])
     gone = system.propose("Email the launch list", goal_id=archived["id"])
-    system.company.delete(archived["id"])
+    system.company.archive(archived["id"])
     system.put(gone["id"], status="in_progress")
     system.company.create_task(title="A loose note", brief="No Goal holds this.")
     loose = system.company.create_task(title="Rotate the payroll key", brief="No Goal holds this.")
@@ -1131,7 +1131,7 @@ def cancel(system, task):
 
 
 def archive_its_goal(system, task):
-    system.company.delete(task["goal_id"])
+    system.company.archive(task["goal_id"])
 
 
 def edit(system, task):
@@ -1583,7 +1583,7 @@ def test_a_task_deleted_while_reading_the_proposal_thread_is_not_broadcast(syste
 
     async def delete_during_read(**kwargs):
         response = await read(**kwargs)
-        system.company.delete_task(task["id"])
+        system.company.archive_task(task["id"])
         return response
 
     monkeypatch.setattr(system.slack, "conversations_replies", delete_during_read)

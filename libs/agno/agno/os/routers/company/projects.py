@@ -43,8 +43,8 @@ def get_projects_router(db: Optional[Union[BaseDb, AsyncBaseDb]], settings: Agno
             "get_project",
             "list_projects",
             "update_project",
+            "archive_project",
             "delete_project",
-            "permanently_delete_project",
             "restore_project",
             "transition_project",
         ],
@@ -76,8 +76,8 @@ def get_projects_router(db: Optional[Union[BaseDb, AsyncBaseDb]], settings: Agno
         except ValueError as exc:
             conflict = method in {
                 "transition_project",
+                "archive_project",
                 "delete_project",
-                "permanently_delete_project",
                 "restore_project",
             }
             raise HTTPException(status_code=409 if conflict else 422, detail=exc.args[0] if exc.args else str(exc))
@@ -149,16 +149,16 @@ def get_projects_router(db: Optional[Union[BaseDb, AsyncBaseDb]], settings: Agno
             raise HTTPException(status_code=404, detail="Project not found")
         return project
 
-    async def _remove(method: Literal["delete_project", "permanently_delete_project"], project_id: str) -> None:
+    async def _remove(method: Literal["archive_project", "delete_project"], project_id: str) -> None:
         """Archive the Project, or delete it for good. An archived Project can still be deleted."""
-        await _existing(project_id, include_deleted=method == "permanently_delete_project")
+        await _existing(project_id, include_deleted=method == "delete_project")
         if not await _call(method, project_id):
             raise HTTPException(status_code=404, detail="Project not found")
 
     @router.post("/projects/{project_id}/archive", response_model=ProjectResponse)
     async def archive_project(project_id: str, _: bool = Depends(auth_dependency)) -> Any:
         try:
-            await _remove("delete_project", project_id)
+            await _remove("archive_project", project_id)
         except HTTPException as exc:
             return active_tasks_refusal(exc)
         return await _call("get_project", project_id, include_deleted=True)
@@ -166,14 +166,14 @@ def get_projects_router(db: Optional[Union[BaseDb, AsyncBaseDb]], settings: Agno
     @router.delete("/projects/{project_id}", status_code=204)
     async def delete_project(project_id: str, _: bool = Depends(auth_dependency)) -> Response:
         try:
-            await _remove("permanently_delete_project", project_id)
+            await _remove("delete_project", project_id)
         except HTTPException as exc:
             return active_tasks_refusal(exc)
         return Response(status_code=204)
 
     @router.delete("/projects", response_model=BulkDeleteResponse)
     async def delete_projects(body: BulkDelete, _: bool = Depends(auth_dependency)) -> BulkDeleteResponse:
-        return await delete_each(body.ids, lambda project_id: _remove("permanently_delete_project", project_id))
+        return await delete_each(body.ids, lambda project_id: _remove("delete_project", project_id))
 
     @router.post("/projects/{project_id}/restore", response_model=ProjectResponse)
     async def restore_project(project_id: str, _: bool = Depends(auth_dependency)) -> Dict[str, Any]:

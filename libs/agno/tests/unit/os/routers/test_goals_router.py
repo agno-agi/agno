@@ -199,6 +199,7 @@ def test_manager_unsupported():
         (manager.list, {}),
         (manager.get, {"goal_id": "id"}),
         (manager.update, {"goal_id": "id"}),
+        (manager.archive, {"goal_id": "id"}),
         (manager.delete, {"goal_id": "id"}),
         (manager.restore, {"goal_id": "id"}),
     ]:
@@ -225,6 +226,7 @@ async def test_async_manager_unsupported():
         (manager.list, {}),
         (manager.get, {"goal_id": "id"}),
         (manager.update, {"goal_id": "id"}),
+        (manager.archive, {"goal_id": "id"}),
         (manager.delete, {"goal_id": "id"}),
         (manager.restore, {"goal_id": "id"}),
     ]:

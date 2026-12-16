@@ -475,13 +475,13 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
 
     @router.post("/sources/{source_id}/archive", response_model=SourceResponse)
     async def archive_source(source_id: str, _: bool = Depends(auth)):
-        if not await call(manager.delete_source, source_id):
+        if not await call(manager.archive_source, source_id):
             raise HTTPException(404, "Source not found")
         return await call(manager.get_source, source_id, include_deleted=True)
 
     @router.delete("/sources/{source_id}", status_code=204)
     async def delete_source(source_id: str, _: bool = Depends(auth)):
-        if not await call(manager.permanently_delete_source, source_id):
+        if not await call(manager.delete_source, source_id):
             raise HTTPException(404, "Source not found")
 
     @router.post("/sources/{source_id}/restore", response_model=SourceResponse)

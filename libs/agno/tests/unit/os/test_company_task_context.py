@@ -265,7 +265,7 @@ def test_an_entry_whose_target_is_gone_is_named_and_the_start_goes_on(system):
             {"kind": "wiki", "ref": "wiki/glossary.md"},
         ],
     )
-    system.manager.delete_task(ids["stray"])
+    system.manager.archive_task(ids["stray"])
     system.db.delete_goal(ids["other"])
 
     gone_task, kept_file, gone_page, wiki = task_input(system, ids["task"])["context"]["items"]
@@ -570,7 +570,7 @@ def test_a_context_holds_a_bounded_number_of_entries(system):
 def test_the_attempt_records_which_entries_and_versions_its_input_carried(system, executor):
     ids = seed(system)
     system.manager.change_task_context(ids["task"], add=[*references(ids), {"kind": "task", "ref": ids["stray"]}])
-    system.manager.delete_task(ids["stray"])
+    system.manager.archive_task(ids["stray"])
     accepted = api(
         system,
         "POST",

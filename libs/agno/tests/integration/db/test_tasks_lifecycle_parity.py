@@ -130,8 +130,8 @@ async def test_postgres_transition_hides_archived_or_other_owner_task(db):
     project = await call(m.create_project, goal_id=goal["id"], name="Project")
     task = await call(m.create_task, goal_id=goal["id"], project_id=project["id"], title="Draft", user_id="alice")
     assert await call(db.transition_task, task["id"], "cancelled", "Stop", user_id="bob") is None
-    await call(m.delete_task, task["id"])
-    await call(m.delete_project, project["id"])
+    await call(m.archive_task, task["id"])
+    await call(m.archive_project, project["id"])
     assert await call(db.transition_task, task["id"], "cancelled", "Stop") is None
     assert await call(db.transition_task, task["id"], "cancelled", "Stop", user_id="bob") is None
 
@@ -247,7 +247,7 @@ async def test_lifecycle_and_owner_guards(db):
     assert record["status"] == "backlog"
     assert await call(m.get_task, rid, user_id="bob") is None
     assert await call(m.update_task, rid, user_id="bob", brief="No") is None
-    assert await call(m.delete_task, rid, user_id="bob") is False
+    assert await call(m.archive_task, rid, user_id="bob") is False
     assert await call(m.transition_task, task_id=rid, target="cancelled", reason="Stop", user_id="bob") is None
     changed = await call(m.update_task, rid, brief="Changed")
     assert changed["brief"] == "Changed"
@@ -275,7 +275,7 @@ async def test_lifecycle_and_owner_guards(db):
     with pytest.raises(ValueError):
         await call(m.transition_task, task_id=rid, target="cancelled", reason="Again")
     assert await call(m.restore_task, rid) is None
-    assert await call(m.delete_task, rid)
+    assert await call(m.archive_task, rid)
     assert await call(m.get_task, rid) is None
     assert await call(m.update_task, rid, brief="Deleted") is None
     assert await call(m.get_task, rid, include_deleted=True)
@@ -540,11 +540,11 @@ async def test_a_project_move_outside_backlog_follows_the_stage(db, stage):
 async def test_archived_task_and_archived_parent_still_refuse_content_edits(db):
     m = manager(db)
     task, project = await task_at(m, "done")
-    assert await call(m.delete_task, task["id"])
+    assert await call(m.archive_task, task["id"])
     assert await call(m.update_task, task["id"], title="Archived") is None
     assert await call(db.update_task, task["id"], title="Archived") is None
     await call(m.restore_task, task["id"])
-    assert await call(m.delete_project, project["id"])
+    assert await call(m.archive_project, project["id"])
     assert await call(m.update_task, task["id"], title="Archived parent") is None
     with pytest.raises(ValueError, match="archived"):
         await call(db.update_task, task["id"], title="Archived parent")

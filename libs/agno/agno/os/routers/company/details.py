@@ -11,15 +11,6 @@ from agno.db.schemas.company import validate_company_details
 from agno.os.auth import get_authentication_dependency
 from agno.os.middleware.user_scope import get_scoped_user_id
 from agno.os.routers.company.schema import MIGRATION_REQUIRED_RESPONSE
-from agno.registry._reserved import MINI_AGENT_DESCRIPTION, MINI_AGENT_ID, MINI_AGENT_NAME
-
-
-class MiniAgentDetails(BaseModel):
-    """The built-in executor. Agent listings leave it out, so it is described here."""
-
-    id: str = MINI_AGENT_ID
-    name: str = MINI_AGENT_NAME
-    description: str = MINI_AGENT_DESCRIPTION
 
 
 class CompanyDetails(BaseModel):
@@ -28,7 +19,6 @@ class CompanyDetails(BaseModel):
     description: Optional[str] = None
     created_at: int
     updated_at: int
-    mini_agent: MiniAgentDetails = Field(default_factory=MiniAgentDetails)
 
 
 class CompanyDetailsUpdate(BaseModel):

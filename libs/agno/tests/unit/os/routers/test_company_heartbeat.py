@@ -995,7 +995,7 @@ def test_setup_retry_repairs_partial_records_and_retains_edits(system, tmp_path,
     manager = CompanyManager(db)
     manager.update("company-setup", name="Human edit")
     source = manager.list_sources()[0][0]
-    manager.delete_source(source["id"])
+    manager.archive_source(source["id"])
     schedules = db.get_schedules()[0]
     if schedules:
         db.update_schedule(
@@ -1013,7 +1013,7 @@ def test_setup_retry_repairs_partial_records_and_retains_edits(system, tmp_path,
         assert schedules[0]["payload"]["message"] == "Human instructions"
     client.post("/company/setup", json=body).raise_for_status()
     assert len(db.get_schedules()[0]) == 1
-    manager.delete("company-setup")
+    manager.archive("company-setup")
     assert client.post("/company/setup", json=body).json()["deleted_at"] is not None
 
 
@@ -1819,7 +1819,7 @@ async def test_archived_goal_prevents_executor_dispatch(tmp_path, monkeypatch, a
     db = SqliteDb(db_file=str(tmp_path / "archive-dispatch.db"))
     manager = CompanyManager(db)
     goal = manager.create(name="SDK")
-    manager.delete(goal["id"])
+    manager.archive(goal["id"])
     # A scheduler can still encounter a Routine left behind by an older deployment.
     schedule = ScheduleManager(db).create(
         name="check",

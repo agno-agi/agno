@@ -75,7 +75,7 @@ async def arefresh_goal(manager: Any, goal_id: str, user_id: Optional[str] = Non
             ):
                 continue
             # Recheck terminal state and age in the existing soft-delete statement.
-            if await _call(manager, "delete_" + kind, record["id"], user_id=None, updated_before=cutoff):
+            if await _call(manager, "archive_" + kind, record["id"], user_id=None, updated_before=cutoff):
                 result["archived_" + kind + "s"].append(record["id"])
 
     from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID
