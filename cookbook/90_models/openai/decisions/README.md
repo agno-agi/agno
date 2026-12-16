@@ -21,3 +21,9 @@ uv pip install -U "agno[openai-decisions]"
 ```shell
 python cookbook/90_models/openai/decisions/basic.py
 ```
+
+### 4. Fill a pydantic schema
+
+```shell
+python cookbook/90_models/openai/decisions/schema.py
+```

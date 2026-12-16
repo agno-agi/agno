@@ -12,7 +12,7 @@ from agno.exceptions import InputCheckError, ModelProviderError
 from agno.media import File, Image
 from agno.memory import MemoryManager
 from agno.models.base import Model
-from agno.models.decision import ChoiceAnswer, DecisionModel, NoulAnswer, Score, ScoreAnswer
+from agno.models.decision import BinaryAnswer, ChoiceAnswer, DecisionModel, Score, ScoreAnswer
 from agno.models.message import Message
 from agno.models.openai import OpenAIResponses
 from agno.models.response import ModelResponse
@@ -69,7 +69,7 @@ def assert_completed(run: RunOutput) -> None:
     assert run.content == EXPECTED
     assert run.content_type == "Ticket"
     assert run.decisions is not None
-    assert run.decisions["urgent"] == NoulAnswer(probability=0.93, value=True)
+    assert run.decisions["urgent"] == BinaryAnswer(probability=0.93, value=True)
     assert run.decisions["area"] == ChoiceAnswer(value="technical", probabilities={"billing": 0.1, "technical": 0.9})
     assert isinstance(run.decisions["severity"], ScoreAnswer)
     assert run.metrics is not None and run.metrics.input_tokens == 120
@@ -338,7 +338,7 @@ def test_completed_event_round_trip_keeps_typed_decisions():
     completed = events[-1]
     restored = RunCompletedEvent.from_dict(json.loads(json.dumps(completed.to_dict())))
     assert restored.decisions == completed.decisions
-    assert isinstance(restored.decisions["urgent"], NoulAnswer)
+    assert isinstance(restored.decisions["urgent"], BinaryAnswer)
 
 
 def test_run_output_round_trip_keeps_typed_decisions():

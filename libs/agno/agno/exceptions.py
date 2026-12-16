@@ -565,6 +565,26 @@ class MigrationRequiredError(SchemaMismatchError):
         self.error_id = "migration_required_error"
 
 
+class DecisionRefusedError(AgnoError):
+    """A decision model declined to answer one or more questions.
+
+    `refused` names the questions and `result` holds the full result, including the answers that were given.
+    """
+
+    def __init__(self, refused: List[str], result: Optional[Any] = None, required: bool = False):
+        names = ", ".join(f"'{name}'" for name in refused)
+        hint = (
+            "The schema field is not Optional"
+            if required
+            else "Pass allow_refusals=True to receive a RefusalAnswer instead"
+        )
+        super().__init__(f"The decision model declined to answer {names}. {hint}", status_code=422)
+        self.refused = refused
+        self.result = result
+        self.type = "decision_refused_error"
+        self.error_id = "decision_refused_error"
+
+
 class RunNotFoundError(RuntimeError):
     """Raised when a run_id cannot be found in the session.
 

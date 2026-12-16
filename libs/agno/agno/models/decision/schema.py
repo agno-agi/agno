@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from pydantic.fields import FieldInfo
 from typing_extensions import Annotated
 
+from agno.exceptions import DecisionRefusedError
 from agno.models.decision.types import (
     BinaryAnswer,
     BinaryQuestion,
@@ -65,7 +66,7 @@ def build_output(schema: Type[BaseModel], answers: Mapping[str, Any]) -> BaseMod
         key = plan.input_key
         if isinstance(answer, RefusalAnswer):
             if not plan.optional:
-                raise ValueError(f"The decision model declined to answer '{name}', which is not Optional")
+                raise DecisionRefusedError([name], required=True)
             values[key] = None
         elif plan.kind == "bool" and isinstance(answer, BinaryAnswer):
             values[key] = answer.value

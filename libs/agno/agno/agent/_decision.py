@@ -225,7 +225,7 @@ def _decision_events(
                     yield _event(agent, run_response, create_run_started_event(run_response))
 
                 schema = _schema(run_context)
-                result = model.decide(state_from_input(run_input), questions_from_schema(schema))
+                result = model.decide(state_from_input(run_input), questions_from_schema(schema), allow_refusals=True)
                 raise_if_cancelled(run_response.run_id)  # type: ignore
                 _apply_result(model, run_response, run_input, schema, result)
 
@@ -388,7 +388,9 @@ async def _adecision_events(
                     yield _event(agent, run_response, create_run_started_event(run_response))
 
                 schema = _schema(run_context)
-                result = await model.adecide(state_from_input(run_input), questions_from_schema(schema))
+                result = await model.adecide(
+                    state_from_input(run_input), questions_from_schema(schema), allow_refusals=True
+                )
                 await araise_if_cancelled(run_response.run_id)  # type: ignore
                 _apply_result(model, run_response, run_input, schema, result)
 

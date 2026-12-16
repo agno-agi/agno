@@ -5,13 +5,13 @@ import pytest
 from pydantic import BaseModel, Field, field_validator
 from typing_extensions import Annotated
 
+from agno.exceptions import DecisionRefusedError
 from agno.models.decision import (
+    BinaryAnswer,
     Choice,
     ChoiceAnswer,
     Noul,
-    NoulAnswer,
     Predicate,
-    PredicateAnswer,
     RefusalAnswer,
     Score,
     ScoreAnswer,
@@ -64,8 +64,8 @@ def test_build_output_reads_each_answer_kind():
         Ticket,
         {
             "area": ChoiceAnswer(value="technical", probabilities={"billing": 0.1, "technical": 0.9}),
-            "urgent": NoulAnswer(probability=0.9, value=True),
-            "spam": PredicateAnswer(probability=0.3, value=False),
+            "urgent": BinaryAnswer(probability=0.9, value=True),
+            "spam": BinaryAnswer(probability=0.3, value=False),
             "tier": ChoiceAnswer(value="pro", probabilities={"free": 0.2, "pro": 0.8}),
             "severity": ScoreAnswer(value=0.7, level=1, label="High", probabilities={"Low": 0.3, "High": 0.7}),
             "risk": ScoreAnswer(value=1.4, level=1, label="Medium", probabilities={}),
@@ -77,8 +77,8 @@ def test_build_output_reads_each_answer_kind():
 def test_refusal_fills_optional_field_with_none():
     answers = {
         "area": ChoiceAnswer(value="billing", probabilities={}),
-        "urgent": NoulAnswer(probability=0.1, value=False),
-        "spam": PredicateAnswer(probability=0.1, value=False),
+        "urgent": BinaryAnswer(probability=0.1, value=False),
+        "spam": BinaryAnswer(probability=0.1, value=False),
         "tier": RefusalAnswer(),
         "severity": ScoreAnswer(value=0.0, level=0, label="Low", probabilities={}),
         "risk": ScoreAnswer(value=0.0, level=0, label="Low", probabilities={}),
@@ -86,7 +86,7 @@ def test_refusal_fills_optional_field_with_none():
     assert build_output(Ticket, answers).tier is None
 
     answers["urgent"] = RefusalAnswer()
-    with pytest.raises(ValueError, match="declined to answer 'urgent'"):
+    with pytest.raises(DecisionRefusedError, match="declined to answer 'urgent'"):
         build_output(Ticket, answers)
 
 
@@ -152,7 +152,7 @@ def test_aliased_field_is_filled():
 
     assert set(questions_from_schema(Aliased)) == {"urgent", "area"}
     answers = {
-        "urgent": NoulAnswer(probability=0.9, value=True),
+        "urgent": BinaryAnswer(probability=0.9, value=True),
         "area": ChoiceAnswer(value="b", probabilities={"a": 0.1, "b": 0.9}),
     }
     output = build_output(Aliased, answers)

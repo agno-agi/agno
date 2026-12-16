@@ -5,7 +5,7 @@ import httpx
 import pytest
 
 from agno.exceptions import ModelAuthenticationError, ModelProviderError
-from agno.models.decision import Choice, ChoiceAnswer, Noul, NoulAnswer, Score
+from agno.models.decision import BinaryAnswer, Choice, ChoiceAnswer, Noul, Score
 from agno.models.google.decisions import GeminiDecisions
 
 QUESTIONS = {
@@ -92,7 +92,7 @@ def test_response_and_usage_are_parsed():
     model, _ = make_model(httpx.Response(200, json=RESPONSE))
     result = model.decide("The mug arrived cracked.", QUESTIONS)
 
-    assert result["damaged"] == NoulAnswer(probability=0.97, value=True, confidence=0.97)
+    assert result["damaged"] == BinaryAnswer(probability=0.97, value=True, confidence=0.97)
     assert result["topic"] == ChoiceAnswer(
         value="shipping", probabilities={"billing": 0.01, "shipping": 0.99}, confidence=0.99
     )

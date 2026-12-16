@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterator, List, Literal, Mapping, Optional, Union
+from typing import Any, Dict, Generic, Iterator, List, Literal, Mapping, Optional, Type, TypeVar, Union
 
 from pydantic import BaseModel, Field, TypeAdapter, computed_field, field_validator, model_validator
 from typing_extensions import Annotated
@@ -57,7 +57,8 @@ class BinaryQuestion(QuestionBase):
         return self
 
     def answer(self, probability: float, confidence: Optional[float] = None) -> "BinaryAnswer":
-        raise NotImplementedError
+        _check_probability(probability, "probability")
+        return BinaryAnswer(probability=probability, value=probability >= self.threshold, confidence=confidence)
 
 
 class Noul(BinaryQuestion):
@@ -65,19 +66,11 @@ class Noul(BinaryQuestion):
 
     type: Literal["noul"] = "noul"
 
-    def answer(self, probability: float, confidence: Optional[float] = None) -> "NoulAnswer":
-        _check_probability(probability, "probability")
-        return NoulAnswer(probability=probability, value=probability >= self.threshold, confidence=confidence)
-
 
 class Predicate(BinaryQuestion):
     """A statement to check as true or false, in OpenAI's terms. Same as Noul."""
 
     type: Literal["predicate"] = "predicate"
-
-    def answer(self, probability: float, confidence: Optional[float] = None) -> "PredicateAnswer":
-        _check_probability(probability, "probability")
-        return PredicateAnswer(probability=probability, value=probability >= self.threshold, confidence=confidence)
 
 
 class Choice(QuestionBase):
@@ -131,17 +124,12 @@ _CONFIDENCE = "As reported by the provider. Each provider computes it differentl
 
 
 class BinaryAnswer(BaseModel):
+    """The answer to a Noul or a Predicate question."""
+
+    type: Literal["binary"] = "binary"
     probability: float
     value: bool
     confidence: Optional[float] = Field(default=None, description=_CONFIDENCE)
-
-
-class NoulAnswer(BinaryAnswer):
-    type: Literal["noul"] = "noul"
-
-
-class PredicateAnswer(BinaryAnswer):
-    type: Literal["predicate"] = "predicate"
 
 
 class ChoiceAnswer(BaseModel):
@@ -228,9 +216,7 @@ def score_answer(
     )
 
 
-Answer = Annotated[
-    Union[NoulAnswer, PredicateAnswer, ChoiceAnswer, ScoreAnswer, RefusalAnswer], Field(discriminator="type")
-]
+Answer = Annotated[Union[BinaryAnswer, ChoiceAnswer, ScoreAnswer, RefusalAnswer], Field(discriminator="type")]
 
 State = Union[str, Dict[str, Any], List[str]]
 
@@ -247,14 +233,21 @@ def answers_from_dict(data: Mapping[str, Any]) -> Dict[str, Any]:
     return {name: a if isinstance(a, BaseModel) else _answer_adapter.validate_python(a) for name, a in data.items()}
 
 
+OutputT = TypeVar("OutputT")
+
+
 @dataclass
-class DecisionResult(Mapping[str, Any]):
-    """Answers keyed by question name. Reads like a dict: result["urgent"].probability."""
+class DecisionResult(Mapping[str, Any], Generic[OutputT]):
+    """Answers keyed by question name. Reads like a dict: result["urgent"].probability.
+
+    `output` is the filled schema instance when `decide()` was given a schema, and None otherwise.
+    """
 
     answers: Dict[str, Union[BinaryAnswer, ChoiceAnswer, ScoreAnswer, RefusalAnswer]]
     model: Optional[str] = None
     metrics: Optional[MessageMetrics] = None
     raw: Optional[Dict[str, Any]] = field(default=None, repr=False)
+    output: OutputT = None  # type: ignore[assignment]
 
     def __getitem__(self, name: str) -> Union[BinaryAnswer, ChoiceAnswer, ScoreAnswer, RefusalAnswer]:
         return self.answers[name]
@@ -266,19 +259,21 @@ class DecisionResult(Mapping[str, Any]):
         return len(self.answers)
 
     def to_dict(self) -> Dict[str, Any]:
-        """A JSON-serializable dict of the answers, model and metrics."""
+        """A JSON-serializable dict of the answers, model, metrics and schema output."""
         return {
             "answers": answers_to_dict(self.answers),
             "model": self.model,
             "metrics": self.metrics.to_dict() if self.metrics is not None else None,
+            "output": self.output.model_dump(mode="json") if isinstance(self.output, BaseModel) else None,
         }
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, Any]) -> "DecisionResult":
-        """Rebuild a result, with typed answers, from `to_dict` output."""
-        metrics = data.get("metrics")
-        return cls(
+    def from_dict(cls, data: Mapping[str, Any], schema: Optional[Type[BaseModel]] = None) -> "DecisionResult[Any]":
+        """Rebuild a result, with typed answers, from `to_dict` output. Pass the schema to rebuild `output` too."""
+        metrics, output = data.get("metrics"), data.get("output")
+        return DecisionResult(
             answers=answers_from_dict(data.get("answers") or {}),
             model=data.get("model"),
             metrics=MessageMetrics.from_dict(metrics) if metrics is not None else None,
+            output=schema.model_validate(output) if schema is not None and output is not None else None,
         )

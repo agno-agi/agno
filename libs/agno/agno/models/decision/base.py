@@ -4,13 +4,27 @@ from copy import deepcopy
 from dataclasses import dataclass, fields
 from os import getenv
 from time import perf_counter, sleep
-from typing import Any, Awaitable, Callable, ClassVar, Dict, Mapping, Optional, TypeVar, Union
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    ClassVar,
+    Dict,
+    Mapping,
+    Optional,
+    Tuple,
+    Type,
+    TypeVar,
+    Union,
+    overload,
+)
 
 import httpx
-from pydantic import TypeAdapter
+from pydantic import BaseModel, TypeAdapter
 
-from agno.exceptions import ModelAuthenticationError, ModelProviderError
+from agno.exceptions import DecisionRefusedError, ModelAuthenticationError, ModelProviderError
 from agno.metrics import MessageMetrics
+from agno.models.decision.schema import build_output, questions_from_schema
 from agno.models.decision.types import (
     BinaryAnswer,
     BinaryQuestion,
@@ -30,6 +44,7 @@ from agno.utils.log import log_debug
 from agno.utils.model_retry import backoff_delay, next_retry_delay
 
 T = TypeVar("T")
+SchemaT = TypeVar("SchemaT", bound=BaseModel)
 
 _question_adapter: TypeAdapter = TypeAdapter(Question)
 
@@ -98,26 +113,56 @@ class DecisionModel:
     # Public API
     # ------------------------------------------------------------------
 
-    def decide(self, state: State, questions: Mapping[str, Any]) -> DecisionResult:
-        """Answer every question about `state` in one request."""
-        validated = self._validate(state, questions)
+    @overload
+    def decide(
+        self, state: State, questions: Type[SchemaT], *, allow_refusals: bool = False
+    ) -> DecisionResult[SchemaT]: ...
+
+    @overload
+    def decide(
+        self, state: State, questions: Mapping[str, Any], *, allow_refusals: bool = False
+    ) -> DecisionResult[None]: ...
+
+    def decide(
+        self, state: State, questions: Union[Mapping[str, Any], Type[BaseModel]], *, allow_refusals: bool = False
+    ) -> DecisionResult[Any]:
+        """Answer every question about `state` in one request.
+
+        `questions` is a mapping of names to questions, or a pydantic model class whose fields become the
+        questions; the filled instance is then on `result.output`. A refused question raises DecisionRefusedError
+        unless `allow_refusals` is set, in which case its answer is a RefusalAnswer.
+        """
+        schema, validated = self._resolve(state, questions)
         body = {**(self.request_params or {}), **self._build_request(state, validated)}
         log_debug(f"{self.get_provider()} deciding {len(validated)} question(s)")
         start = perf_counter()
         # Parsed inside the retried call, so a response that does not parse is retried like any other 502
-        return self._with_retry(lambda: self._finish(self._request(body), validated, start))
+        result = self._with_retry(lambda: self._finish(self._request(body), validated, start))
+        return _complete(result, schema, allow_refusals)
 
-    async def adecide(self, state: State, questions: Mapping[str, Any]) -> DecisionResult:
-        """Answer every question about `state` in one request."""
-        validated = self._validate(state, questions)
+    @overload
+    async def adecide(
+        self, state: State, questions: Type[SchemaT], *, allow_refusals: bool = False
+    ) -> DecisionResult[SchemaT]: ...
+
+    @overload
+    async def adecide(
+        self, state: State, questions: Mapping[str, Any], *, allow_refusals: bool = False
+    ) -> DecisionResult[None]: ...
+
+    async def adecide(
+        self, state: State, questions: Union[Mapping[str, Any], Type[BaseModel]], *, allow_refusals: bool = False
+    ) -> DecisionResult[Any]:
+        """Answer every question about `state` in one request. See `decide`."""
+        schema, validated = self._resolve(state, questions)
         body = {**(self.request_params or {}), **self._build_request(state, validated)}
         log_debug(f"{self.get_provider()} deciding {len(validated)} question(s)")
         start = perf_counter()
 
-        async def attempt() -> DecisionResult:
+        async def attempt() -> DecisionResult[Any]:
             return self._finish(await self._arequest(body), validated, start)
 
-        return await self._awith_retry(attempt)
+        return _complete(await self._awith_retry(attempt), schema, allow_refusals)
 
     # ------------------------------------------------------------------
     # Wire format hooks
@@ -278,6 +323,13 @@ class DecisionModel:
             ModelProviderError(message=message, status_code=status_code, model_name=self.name, model_id=self.id)
         )
 
+    def _resolve(
+        self, state: State, questions: Union[Mapping[str, Any], Type[BaseModel]]
+    ) -> Tuple[Optional[Type[BaseModel]], Dict[str, Union[BinaryQuestion, Choice, Score]]]:
+        if isinstance(questions, type):
+            return questions, self._validate(state, questions_from_schema(questions))
+        return None, self._validate(state, questions)
+
     def _validate(self, state: State, questions: Mapping[str, Any]) -> Dict[str, Union[BinaryQuestion, Choice, Score]]:
         if not isinstance(state, (str, dict, list)):
             raise TypeError(f"state must be a str, dict or list of str, got {type(state).__name__}")
@@ -329,6 +381,22 @@ class DecisionModel:
             except ModelProviderError as e:
                 await asyncio.sleep(self._next_retry_delay(e, attempt))
         raise RuntimeError("Retry loop ended without a result")
+
+
+def _complete(
+    result: DecisionResult[Any], schema: Optional[Type[BaseModel]], allow_refusals: bool
+) -> DecisionResult[Any]:
+    """Raise on refusals the caller did not allow, then fill the schema output."""
+    refused = [name for name, answer in result.answers.items() if isinstance(answer, RefusalAnswer)]
+    if refused and not allow_refusals:
+        raise DecisionRefusedError(refused, result=result)
+    if schema is not None:
+        try:
+            result.output = build_output(schema, result.answers)
+        except DecisionRefusedError as e:
+            e.result = result
+            raise
+    return result
 
 
 def _check_complete(name: str, question: Union[BinaryQuestion, Choice, Score]) -> None:
