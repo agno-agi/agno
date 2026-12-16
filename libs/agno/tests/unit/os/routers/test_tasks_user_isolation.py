@@ -433,7 +433,9 @@ def test_collaborators_return_or_cancel_accepted_tasks(make_client, start, targe
     assert record["user_id"] == "alice"
     assert record["transitions"][-1]["user_id"] == "bob"
     if target == "backlog":
-        assert all(record[key] is None for key in ("executor_type", "executor_id", "accepted_by", "accepted_at"))
+        # The return withdraws the acceptance. The executor stays, as the one the Task suggests.
+        assert (record["executor_type"], record["executor_id"]) == ("agent", "writer")
+        assert record["accepted_by"] is None and record["accepted_at"] is None
         edited = c.patch(path, json={"brief": "Clarified scope"}, headers=writer)
         assert edited.status_code == 200
         assert edited.json()["brief"] == "Clarified scope"
