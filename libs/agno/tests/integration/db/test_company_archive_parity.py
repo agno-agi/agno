@@ -509,7 +509,13 @@ async def test_response_counts_match_filtered_lists_and_exclude_archives(db):
         await call(m.delete_task, archived["id"])
     await call(m.delete, goal["id"])
     archived_counts = (await call(m.get, goal["id"], include_deleted=True))["counts"]
-    assert archived_counts == {"projects": 0, "routines": 0, "sources": 0, "tasks": dict.fromkeys(statuses, 0)}
+    assert archived_counts == {
+        "projects": 0,
+        "routines": 0,
+        "sources": 0,
+        "findings": 0,
+        "tasks": dict.fromkeys(statuses, 0),
+    }
     await call(m.restore, goal["id"])
     assert (await call(m.get, goal["id"]))["counts"]["projects"] == 2
     assert (await call(m.get, goal["id"]))["counts"]["sources"] == 2
@@ -524,6 +530,28 @@ async def test_first_source_counts_at_once_after_a_goal_page_without_sources(db)
     assert (await call(m.get, goal["id"]))["counts"]["sources"] == 0
     await call(m.create_source, goal_id=goal["id"], type="markdown", reference="/notes/one")
     assert (await call(m.get, goal["id"]))["counts"]["sources"] == 1
+
+
+@pytest.mark.asyncio
+async def test_goal_counts_its_outstanding_findings(db):
+    m = manager(db)
+    goal = await call(m.create, name="Docs")
+    # A read must not create storage for a company that has never reported a Finding.
+    assert (await call(m.get, goal["id"]))["counts"]["findings"] == 0
+    assert not await call(db.table_exists, db.findings_table_name)
+    source = await call(m.create_source, goal_id=goal["id"], type="markdown", reference="/notes/one")
+    evidence = [dict(source_id=source["id"], link=None, content_hash="abc")]
+    for key in ("one", "two"):
+        finding = dict(
+            id=key, key=key, goal_id=goal["id"], finding="Two notes disagree", created_at=1, evidence=evidence
+        )
+        await call(db.create_finding, finding)
+    assert (await call(m.get, goal["id"]))["counts"]["findings"] == 2
+    # Acknowledged Findings stay in the history but no longer count.
+    await call(db.acknowledge_goal_findings, goal["id"], "sam", finding_id="one")
+    assert (await call(m.get, goal["id"]))["counts"]["findings"] == 1
+    await call(m.delete, goal["id"])
+    assert (await call(m.get, goal["id"], include_deleted=True))["counts"]["findings"] == 0
 
 
 @pytest.mark.asyncio
@@ -551,13 +579,27 @@ async def test_counts_page_query_bound_and_5000_task_performance(db):
         }
         for i in range(5000)
     ]
+    findings = await call(db._get_table, table_type="findings", create_table_if_not_found=True)
+    # Each Goal has 200 historical Findings, two of which still count.
+    finding_rows = [
+        {
+            "id": str(i),
+            "goal_id": goals[i % 25]["id"],
+            "finding": "Pilot update",
+            "created_at": i,
+            "acknowledged_at": None if i < 50 else i + 1,
+        }
+        for i in range(5000)
+    ]
     if isinstance(db, AsyncBaseDb):
         async with db.async_session_factory() as sess, sess.begin():
             await sess.execute(table.insert(), task_rows)
+            await sess.execute(findings.insert(), finding_rows)
         engine = db.db_engine.sync_engine
     else:
         with db.Session() as sess, sess.begin():
             sess.execute(table.insert(), task_rows)
+            sess.execute(findings.insert(), finding_rows)
         engine = db.db_engine
     # Table resolution and SQL compilation are warmed before measuring page cost; a missing Sources
     # table is not looked up again on the next page.
@@ -579,6 +621,7 @@ async def test_counts_page_query_bound_and_5000_task_performance(db):
                 "projects": 1,
                 "routines": 0,
                 "sources": 0,
+                "findings": 2,
                 "tasks": {
                     "backlog": 200,
                     "ready": 0,
@@ -605,6 +648,7 @@ async def test_counts_page_query_bound_and_5000_task_performance(db):
             statements.clear()
             response = await client.get("/company/goals", params={"limit": 25})
             assert response.status_code == 200 and len(response.json()["data"]) == 25
+            assert all(row["counts"]["findings"] == 2 for row in response.json()["data"])
             assert len(statements) == 3, statements
     finally:
         event.remove(engine, "before_cursor_execute", capture)
