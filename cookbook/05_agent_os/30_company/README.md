@@ -27,7 +27,7 @@ The routes are `GET` and `POST /company/goals`, `GET`, `PATCH` and
 `DELETE /company/goals/{id}`, and `POST /company/goals/{id}/archive` and `/restore`.
 Lists return `{data, meta}` with `limit` and `page`; reads accept
 `include_deleted=true`, and lists accept `deleted_only=true` for only the archived records.
-Archive, restore and delete require `goals:delete`.
+Archive and restore require `goals:delete`. Delete requires `agent_os:admin`, on every Company resource.
 
 Archive and delete are separate on Goals, Projects, Tasks, Sources and Routines:
 

@@ -290,7 +290,7 @@ def test_archive_and_bulk_delete_routes_have_scopes():
     scopes = get_default_scope_mappings(company=True)
     for resource in ("goals", "projects", "tasks", "sources"):
         assert scopes[f"POST /company/{resource}/*/archive"] == [f"{resource}:delete"]
-        assert scopes[f"DELETE /company/{resource}/*"] == [f"{resource}:delete"]
-    for resource in ("goals", "projects", "tasks"):
-        assert scopes[f"DELETE /company/{resource}"] == [f"{resource}:delete"]
-    assert scopes["DELETE /company/routines"] == ["agent_os:admin"]
+        # Deleting for good is an administrator's action, as it is for Routines.
+        assert scopes[f"DELETE /company/{resource}/*"] == ["agent_os:admin"]
+    for resource in ("goals", "projects", "tasks", "routines"):
+        assert scopes[f"DELETE /company/{resource}"] == ["agent_os:admin"]

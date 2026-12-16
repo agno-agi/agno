@@ -153,8 +153,10 @@ def test_the_api_refuses_every_change_to_the_default_project(system):
         moved = system.client.post(path + "/transitions", json={"target": target, "reason": "Asked"}, headers=headers())
         assert moved.status_code == 409 and TRANSITION in moved.json()["detail"]
     may_delete = headers([*SCOPES, "projects:delete"])
-    deleted = system.client.delete(path, headers=may_delete)
-    assert deleted.status_code == 409 and ARCHIVE in deleted.json()["detail"]
+    archived = system.client.post(path + "/archive", headers=may_delete)
+    assert archived.status_code == 409 and ARCHIVE in archived.json()["detail"]
+    # Deleting for good is an administrator's action.
+    assert system.client.delete(path, headers=may_delete).status_code == 403
     restored = system.client.post(path + "/restore", headers=may_delete)
     assert restored.status_code == 409 and restored.json()["detail"] == "Project is not archived"
 
