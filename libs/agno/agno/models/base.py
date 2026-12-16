@@ -456,7 +456,11 @@ class Model(ABC):
         }
         if image.filepath is not None:
             try:
-                image_data["file_content_hash"] = sha256(Path(image.filepath).read_bytes()).hexdigest()
+                digest = sha256()
+                with Path(image.filepath).open("rb") as file:
+                    while chunk := file.read(1 << 20):
+                        digest.update(chunk)
+                image_data["file_content_hash"] = digest.hexdigest()
             except (OSError, ValueError):
                 # Providers may skip unreadable files. Preserve that behavior, but distinguish
                 # it from a later request where the same path contains a readable image.
@@ -510,6 +514,11 @@ class Model(ABC):
 
         cache_str = json.dumps(cache_data, sort_keys=True, default=_cache_default)
         return md5(cache_str.encode()).hexdigest()
+
+    async def _aget_model_cache_key(self, messages: List[Message], stream: bool, **kwargs: Any) -> str:
+        if any(msg.images for msg in messages):
+            return await asyncio.to_thread(self._get_model_cache_key, messages, stream=stream, **kwargs)
+        return self._get_model_cache_key(messages, stream=stream, **kwargs)
 
     def _get_model_cache_file_path(self, cache_key: str) -> Path:
         """Get the file path for a cache key."""
@@ -938,7 +947,9 @@ class Model(ABC):
 
         # Check cache if enabled
         if self.cache_response:
-            cache_key = self._get_model_cache_key(messages, stream=False, response_format=response_format, tools=tools)
+            cache_key = await self._aget_model_cache_key(
+                messages, stream=False, response_format=response_format, tools=tools
+            )
             cached_data = self._get_cached_model_response(cache_key)
 
             if cached_data:
@@ -1703,7 +1714,9 @@ class Model(ABC):
         # Check cache if enabled - capture key BEFORE streaming to avoid mismatch
         cache_key = None
         if self.cache_response:
-            cache_key = self._get_model_cache_key(messages, stream=True, response_format=response_format, tools=tools)
+            cache_key = await self._aget_model_cache_key(
+                messages, stream=True, response_format=response_format, tools=tools
+            )
             cached_data = self._get_cached_model_response(cache_key)
 
             if cached_data:

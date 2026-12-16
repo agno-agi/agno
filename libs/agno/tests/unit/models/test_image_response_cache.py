@@ -2,6 +2,7 @@
 
 import base64
 import json
+import threading
 from pathlib import Path
 
 import httpx
@@ -135,6 +136,44 @@ async def test_async_image_response_cache(tmp_path, source, stream):
     assert len(list((tmp_path / "cache").glob("*.json"))) == 2
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_async_cache_hit_reads_image_off_event_loop(tmp_path, stream, monkeypatch):
+    path = tmp_path / "input.png"
+    path.write_bytes(b"A")
+    calls = []
+    async with httpx.AsyncClient(transport=image_transport(calls)) as http:
+        model = OpenAIResponses(
+            id="gpt-5.6-luna",
+            async_client=AsyncOpenAI(api_key="offline", http_client=http),
+            cache_response=True,
+            cache_dir=str(tmp_path / "cache"),
+        )
+
+        async def response():
+            messages = [Message(role="user", content="Describe this image.", images=[Image(filepath=path)])]
+            if stream:
+                return "".join([part.content or "" async for part in model.aresponse_stream(messages)])
+            return (await model.aresponse(messages)).content
+
+        assert await response() == "Image A"
+
+        read_threads = []
+        original_open = Path.open
+
+        def track_open(file, *args, **kwargs):
+            if file == path:
+                read_threads.append(threading.current_thread())
+            return original_open(file, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", track_open)
+        assert await response() == "Image A"
+
+    assert calls == ["A"]
+    assert read_threads
+    assert threading.current_thread() not in read_threads
+
+
 def image_key(images):
     return OpenAIResponses(id="gpt-5.6-luna")._get_model_cache_key(
         [Message(role="user", content="Describe this image.", images=images)], stream=False
@@ -176,8 +215,12 @@ def test_image_cache_key_tracks_file_contents_and_accepts_string_paths(tmp_path)
     path = tmp_path / "input.png"
     image = Image(filepath=path)
     missing_key = image_key([image])
-    path.write_bytes(b"image")
-    assert image_key([image]) != missing_key
+    prefix = b"x" * (1 << 20)
+    path.write_bytes(prefix + b"A")
+    first_key = image_key([image])
+    assert first_key != missing_key
+    path.write_bytes(prefix + b"B")
+    assert image_key([image]) != first_key
     assert image_key([image]) == image_key([Image(filepath=str(path))])
 
 
