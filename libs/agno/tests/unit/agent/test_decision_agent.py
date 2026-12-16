@@ -1,3 +1,4 @@
+import asyncio
 import json
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Dict, Iterator, List, Literal, Optional
@@ -19,7 +20,8 @@ from agno.models.response import ModelResponse
 from agno.models.typesafe import Jev
 from agno.models.utils import get_agent_model, get_model
 from agno.run import RunStatus
-from agno.run.agent import RunCompletedEvent, RunContentEvent, RunErrorEvent, RunOutput, RunStartedEvent
+from agno.run.agent import RunCompletedEvent, RunContentEvent, RunErrorEvent, RunEvent, RunOutput, RunStartedEvent
+from agno.run.background import _background_tasks
 from agno.team import Team
 
 
@@ -299,6 +301,59 @@ async def test_async_media_is_rejected():
     agent = Agent(model=FakeDecisionModel(), output_schema=Ticket)
     with pytest.raises(ValueError, match="do not accept files"):
         await agent.arun("x", files=[File(content=b"data", mime_type="text/plain")])
+
+
+@pytest.mark.parametrize("wrap", [lambda message: message, lambda message: [message]])
+def test_media_inside_a_message_is_rejected(wrap):
+    agent = Agent(model=FakeDecisionModel(), output_schema=Ticket)
+    message = Message(role="user", content="see the screenshot", images=[Image(url="https://example.com/a.png")])
+    with pytest.raises(ValueError, match="do not accept images"):
+        agent.run(wrap(message))
+
+
+async def test_async_media_inside_a_message_is_rejected():
+    agent = Agent(model=FakeDecisionModel(), output_schema=Ticket)
+    message = Message(role="user", content="listen", files=[File(content=b"abc", mime_type="text/plain")])
+    with pytest.raises(ValueError, match="do not accept files"):
+        await agent.arun(message)
+
+
+def test_a_dict_input_with_a_media_named_key_is_state():
+    agent = Agent(model=FakeDecisionModel(), output_schema=Ticket)
+    assert_completed(agent.run({"subject": "Checkout down", "files": ["trace.log"]}))
+
+
+def test_completed_event_carries_the_stored_session_state(tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "decision.db"))
+    Agent(model=FakeDecisionModel(), output_schema=Ticket, db=db, session_id="s", session_state={"count": 1}).run("x")
+
+    agent = Agent(model=FakeDecisionModel(), output_schema=Ticket, db=db, session_id="s")
+    events = list(agent.run("x", stream=True, stream_events=True))
+    assert events[-1].event == RunEvent.run_completed.value
+    assert events[-1].session_state == {"count": 1}
+
+
+async def test_async_completed_event_carries_the_stored_session_state(tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "decision.db"))
+    Agent(model=FakeDecisionModel(), output_schema=Ticket, db=db, session_id="s", session_state={"count": 1}).run("x")
+
+    agent = Agent(model=FakeDecisionModel(), output_schema=Ticket, db=db, session_id="s")
+    events = [event async for event in agent.arun("x", stream=True, stream_events=True)]
+    assert events[-1].session_state == {"count": 1}
+
+
+async def test_closing_an_async_stream_still_stores_the_run(tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "decision.db"))
+    agent = Agent(model=FakeDecisionModel(), output_schema=Ticket, db=db, session_id="s")
+    stream = agent.arun("x", stream=True, stream_events=True)
+    async for event in stream:
+        if event.event == RunEvent.run_content.value:
+            break
+    await stream.aclose()
+    await asyncio.gather(*_background_tasks)
+
+    session = agent.get_session(session_id="s")
+    assert session is not None and [run.status for run in session.runs] == [RunStatus.cancelled]
 
 
 def test_run_without_output_schema_raises():

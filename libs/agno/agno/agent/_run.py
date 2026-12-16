@@ -1365,6 +1365,7 @@ def run_dispatch(
         is_decision_agent,
         reject_context_options,
         reject_media,
+        reject_message_media,
         validate_decision_agent,
     )
 
@@ -1372,6 +1373,7 @@ def run_dispatch(
     if decision_agent:
         validate_decision_agent(agent, output_schema if output_schema is not None else agent.output_schema)
         reject_media(images=images, audio=audio, videos=videos, files=files)
+        reject_message_media(input)
         # A team forwards its own context settings to every member, so only a direct caller is refused
         if not agent.team_id:
             reject_context_options(
@@ -2792,6 +2794,7 @@ def arun_dispatch(  # type: ignore
         is_decision_agent,
         reject_context_options,
         reject_media,
+        reject_message_media,
         validate_decision_agent,
     )
 
@@ -2799,6 +2802,7 @@ def arun_dispatch(  # type: ignore
     if decision_agent:
         validate_decision_agent(agent, output_schema if output_schema is not None else agent.output_schema)
         reject_media(images=images, audio=audio, videos=videos, files=files)
+        reject_message_media(input)
         # A team forwards its own context settings to every member, so only a direct caller is refused
         if not agent.team_id:
             reject_context_options(

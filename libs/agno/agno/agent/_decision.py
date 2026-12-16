@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import deque
-from typing import TYPE_CHECKING, Any, AsyncIterator, Iterator, Optional, Type, Union, cast
+from typing import TYPE_CHECKING, Any, AsyncGenerator, AsyncIterator, Iterator, Optional, Type, Union, cast
 
 from pydantic import BaseModel
 
@@ -108,6 +108,17 @@ def reject_media(**media: Any) -> None:
         raise ValueError(f"Decision models do not accept {', '.join(attached)}; pass the content as text instead")
 
 
+def reject_message_media(input: Any) -> None:
+    """A Message input can carry attachments of its own, which would be dropped the same way."""
+    messages = [m for m in (input if isinstance(input, list) else [input]) if isinstance(m, Message)]
+    reject_media(
+        images=any(m.images for m in messages),
+        audio=any(m.audio for m in messages),
+        videos=any(m.videos for m in messages),
+        files=any(m.files for m in messages),
+    )
+
+
 def reject_context_options(**options: Any) -> None:
     """Run options that add to a chat prompt have nothing to add to on a decision model."""
     used = [name for name, value in options.items() if value]
@@ -140,8 +151,13 @@ async def arun_decision(agent: "Agent", run_response: RunOutput, **kwargs: Any) 
 async def arun_decision_stream(
     agent: "Agent", run_response: RunOutput, **kwargs: Any
 ) -> AsyncIterator[Union[RunOutputEvent, RunOutput]]:
-    async for event in _adecision_events(agent, run_response, stream=True, **kwargs):
-        yield event
+    events = _adecision_events(agent, run_response, stream=True, **kwargs)
+    try:
+        async for event in events:
+            yield event
+    finally:
+        # Closing this stream must reach the run loop now, not when the inner generator is collected
+        await events.aclose()
 
 
 # ---------------------------------------------------------------------------
@@ -249,6 +265,9 @@ def _decision_events(
                     )
                 raise_if_cancelled(run_response.run_id)  # type: ignore
 
+                # The session's state was loaded after the run output was created; the event snapshots it here
+                if run_context.session_state is not None:
+                    run_response.session_state = run_context.session_state
                 completed_event = (
                     _event(agent, run_response, create_run_completed_event(from_run_response=run_response))
                     if stream and stream_events
@@ -327,7 +346,7 @@ async def _adecision_events(
     background_tasks: Optional[Any] = None,
     pre_session: Optional[AgentSession] = None,
     **kwargs: Any,
-) -> AsyncIterator[Union[RunOutputEvent, RunOutput]]:
+) -> AsyncGenerator[Union[RunOutputEvent, RunOutput], None]:
     from agno.agent._hooks import aexecute_post_hooks, aexecute_pre_hooks
     from agno.agent._init import _initialize_session_state
     from agno.agent._run import (
@@ -412,6 +431,9 @@ async def _adecision_events(
                         pass
                 await araise_if_cancelled(run_response.run_id)  # type: ignore
 
+                # The session's state was loaded after the run output was created; the event snapshots it here
+                if run_context.session_state is not None:
+                    run_response.session_state = run_context.session_state
                 completed_event = (
                     _event(agent, run_response, create_run_completed_event(from_run_response=run_response))
                     if stream and stream_events
@@ -430,15 +452,17 @@ async def _adecision_events(
                 log_debug(f"Agent Decision Run End: {run_response.run_id}", center=True, symbol="*")
                 return
 
-            except (RunCancelledException, KeyboardInterrupt, asyncio.CancelledError) as e:
+            except (RunCancelledException, KeyboardInterrupt, asyncio.CancelledError, GeneratorExit) as e:
                 cancel_error = e if isinstance(e, RunCancelledException) else KeyboardInterrupt()
                 run_response = _handle_run_cancellation(run_response, cancel_error)
                 terminal_events = _build_cancel_terminal_events(
                     agent, run_response, error=cancel_error, run_context=run_context
                 )
+                # GeneratorExit is the stream being closed, which is how a client disconnect arrives
+                disconnected = isinstance(e, (asyncio.CancelledError, GeneratorExit))
                 if agent_session is not None:
-                    if isinstance(e, asyncio.CancelledError):
-                        # Client disconnect: persist on a detached task so the cancel scope can't abort the write
+                    if disconnected:
+                        # Persist on a detached task so the cancel scope can't abort the write
                         _persist_cancelled_run_in_background(
                             agent,
                             run_response=run_response,
@@ -457,7 +481,7 @@ async def _adecision_events(
                             )
                         except Exception as store_err:
                             log_warning(f"Failed to persist cancelled run: {store_err}")
-                if isinstance(e, asyncio.CancelledError):
+                if disconnected:
                     raise
                 if stream:
                     for terminal_event in terminal_events:
