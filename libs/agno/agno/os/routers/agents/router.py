@@ -1,7 +1,20 @@
 import asyncio
 import contextlib
 import json
-from typing import TYPE_CHECKING, Any, AsyncGenerator, List, Literal, Optional, Union, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    AsyncGenerator,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    Literal,
+    Optional,
+    Tuple,
+    Union,
+    cast,
+)
 from uuid import uuid4
 
 from fastapi import (
@@ -21,8 +34,8 @@ from agno.agent.agent import Agent
 from agno.agent.factory import AgentFactory
 from agno.agent.protocol import AgentProtocol
 from agno.agent.remote import RemoteAgent
+from agno.compaction.types import CompactionResult, CompactionStatus
 from agno.db.base import BaseDb, SessionType
-from agno.db.schemas.jobs import QueuedJob
 from agno.exceptions import (
     ComponentRehydrationError,
     InputCheckError,
@@ -42,45 +55,65 @@ from agno.os.auth import (
 from agno.os.checkpoints import build_run_checkpoint_snapshot, list_run_checkpoints
 from agno.os.event_streams import get_event_stream
 from agno.os.job_queue import (
+    _new_queued_run_id,
+    aaccept_queued_run,
+    aattach_waiting_on,
+    acontinue_after_failure,
     acontinue_via_queue,
-    aprepare_accepted_or_abort,
     araise_if_ticket_owns_continue,
     aticket_poll_fallback,
+    await_continued_leg,
+    component_is_queueable,
     ensure_duplicate_matches_component,
     normalize_idempotency_key,
     payload_is_queueable,
+    resolve_queue_scope,
     ticket_status_to_api,
     validate_seam_input,
 )
 from agno.os.middleware.user_scope import (
     SESSION_ID_REQUIRED,
+    SESSION_NOT_FOUND,
     assert_session_matches_component,
     assert_session_writable,
     caller_is_admin,
     get_scoped_user_id,
     run_matches_component,
+    sync_directory_from_request,
+    verify_run_belongs_to_component,
     verify_run_in_session,
     verify_run_in_session_via_db,
 )
 from agno.os.routers.agents.schema import AgentResponse
 from agno.os.schema import (
+    AgentSummaryResponse,
     BadRequestResponse,
     InternalServerErrorResponse,
+    ListSource,
     NotFoundResponse,
+    PaginatedResponse,
+    StoredComponentRef,
     UnauthenticatedResponse,
     ValidationErrorResponse,
+    paginate_list,
+    stored_component_fields,
 )
 from agno.os.settings import AgnoAPISettings
 from agno.os.utils import (
+    adraft_preview_identity,
     afinalize_continue_stream,
     allow_draft_preview,
     amark_continue_stream_running,
+    astored_head_frames,
     classify_upload_file,
-    draft_preview_identity,
+    factory_row_handle,
     find_factory_by_id,
     format_sse_event,
+    public_payload,
     get_agent_by_id,
     get_request_kwargs,
+    is_form_field_omitted,
+    is_served_from_code,
     parse_files_metadata,
     process_audio,
     process_document,
@@ -94,11 +127,13 @@ from agno.os.utils import (
     stamped_component_version,
 )
 from agno.registry import Registry
+from agno.registry._reserved import _listed
 from agno.run.agent import RunErrorEvent, RunOutput
 from agno.run.base import RunStatus
 from agno.utils.log import log_debug, log_error, log_warning
 
 if TYPE_CHECKING:
+    from agno.agents.base import BaseExternalAgent
     from agno.os.app import AgentOS
 
 
@@ -149,11 +184,16 @@ async def agent_response_streamer(
         async for run_response_chunk in run_response:  # type: ignore[union-attr]
             yield format_sse_event(run_response_chunk)  # type: ignore
     except (InputCheckError, OutputCheckError) as e:
+        # Carry the run identity so clients can attach the error to the message they sent.
         error_response = RunErrorEvent(
             content=str(e),
             error_type=e.type,
             error_id=e.error_id,
             additional_data=e.additional_data,
+            run_id=kwargs.get("run_id"),
+            session_id=session_id,
+            agent_id=getattr(agent, "id", None) or "",
+            agent_name=getattr(agent, "name", None) or "",
         )
         yield format_sse_event(error_response)
     except asyncio.CancelledError:
@@ -164,6 +204,12 @@ async def agent_response_streamer(
         traceback.print_exc(limit=3)
         error_response = RunErrorEvent(
             content=str(e),
+            run_id=kwargs.get("run_id"),
+            session_id=session_id,
+            agent_id=getattr(agent, "id", None) or "",
+            agent_name=getattr(agent, "name", None) or "",
+            error_type=getattr(e, "type", None),
+            error_id=getattr(e, "error_id", None),
         )
         yield format_sse_event(error_response)
 
@@ -234,11 +280,16 @@ async def agent_resumable_response_streamer(
                     )
                 yield format_sse_event(sse_data)
     except (InputCheckError, OutputCheckError) as e:
+        # Carry the run identity so clients can attach the error to the message they sent.
         error_response = RunErrorEvent(
             content=str(e),
             error_type=e.type,
             error_id=e.error_id,
             additional_data=e.additional_data,
+            run_id=kwargs.get("run_id"),
+            session_id=session_id,
+            agent_id=getattr(agent, "id", None) or "",
+            agent_name=getattr(agent, "name", None) or "",
         )
         yield format_sse_event(error_response)
     except asyncio.CancelledError:
@@ -249,6 +300,12 @@ async def agent_resumable_response_streamer(
         traceback.print_exc(limit=3)
         error_response = RunErrorEvent(
             content=str(e),
+            run_id=kwargs.get("run_id"),
+            session_id=session_id,
+            agent_id=getattr(agent, "id", None) or "",
+            agent_name=getattr(agent, "name", None) or "",
+            error_type=getattr(e, "type", None),
+            error_id=getattr(e, "error_id", None),
         )
         yield format_sse_event(error_response)
 
@@ -303,20 +360,27 @@ async def agent_continue_response_streamer(
         # continue-streamer parity): this response is otherwise their only
         # copy - after an inline continue of a formerly-queued/streamed run,
         # /resume would replay just the pre-pause prefix and the stream
-        # status would stay PAUSED forever. Skipped for remote agents (the
-        # remote OS owns that run's stream) and for fork/regenerate (they
-        # mint a NEW run_id; publishing under the original would corrupt it).
-        _sync_stream = not isinstance(agent, RemoteAgent) and not fork and not regenerate
-        if _sync_stream:
-            await amark_continue_stream_running(run_id, component=agent, session_id=session_id, user_id=user_id)
+        # status would stay PAUSED forever. Resolve the stream identity from
+        # the emitted run: completed runs can fork even when fork=False.
+        # Remote agents own their event streams on the remote OS.
+        _sync_stream = not isinstance(agent, RemoteAgent)
+        _stream_run_id: Optional[str] = None
         try:
             async for run_response_chunk in continue_response:
-                if _sync_stream and not isinstance(run_response_chunk, RunOutput):
+                if _sync_stream and _stream_run_id is None:
+                    _stream_run_id = getattr(run_response_chunk, "run_id", None)
+                    if not _stream_run_id and not fork and not regenerate:
+                        _stream_run_id = run_id
+                    if _stream_run_id:
+                        await amark_continue_stream_running(
+                            _stream_run_id, component=agent, session_id=session_id, user_id=user_id
+                        )
+                if _stream_run_id and not isinstance(run_response_chunk, RunOutput):
                     with contextlib.suppress(Exception):
-                        await get_event_stream().add_event(run_id, run_response_chunk)
+                        await get_event_stream().add_event(_stream_run_id, run_response_chunk)
                 yield format_sse_event(run_response_chunk)  # type: ignore
         finally:
-            if _sync_stream:
+            if _stream_run_id:
                 # Stream close + paused-ticket settle as one cancellation-
                 # proof unit: a client disconnect cancels this generator,
                 # and an interrupted finalizer abandoned the stream view as
@@ -332,17 +396,22 @@ async def agent_continue_response_streamer(
                 _cancelled = _exc is not None and issubclass(_exc, (asyncio.CancelledError, GeneratorExit))
                 await afinalize_continue_stream(
                     agent,
-                    run_id,
+                    _stream_run_id,
                     session_id,
-                    queue_worker=queue_worker,
+                    queue_worker=queue_worker if _stream_run_id == run_id else None,
                     final_status=RunStatus.cancelled if _cancelled else None,
                 )
     except (InputCheckError, OutputCheckError) as e:
+        # Carry the run identity so clients can attach the error to the message they sent.
         error_response = RunErrorEvent(
             content=str(e),
             error_type=e.type,
             error_id=e.error_id,
             additional_data=e.additional_data,
+            run_id=kwargs.get("run_id"),
+            session_id=session_id,
+            agent_id=getattr(agent, "id", None) or "",
+            agent_name=getattr(agent, "name", None) or "",
         )
         yield format_sse_event(error_response)
 
@@ -416,11 +485,16 @@ async def agent_resumable_continue_response_streamer(
         ):
             yield sse_data
     except (InputCheckError, OutputCheckError) as e:
+        # Carry the run identity so clients can attach the error to the message they sent.
         error_response = RunErrorEvent(
             content=str(e),
             error_type=e.type,
             error_id=e.error_id,
             additional_data=e.additional_data,
+            run_id=kwargs.get("run_id"),
+            session_id=session_id,
+            agent_id=getattr(agent, "id", None) or "",
+            agent_name=getattr(agent, "name", None) or "",
         )
         yield format_sse_event(error_response)
     except asyncio.CancelledError:
@@ -431,12 +505,18 @@ async def agent_resumable_continue_response_streamer(
         traceback.print_exc(limit=3)
         error_response = RunErrorEvent(
             content=str(e),
+            run_id=kwargs.get("run_id"),
+            session_id=session_id,
+            agent_id=getattr(agent, "id", None) or "",
+            agent_name=getattr(agent, "name", None) or "",
+            error_type=getattr(e, "type", None),
+            error_id=getattr(e, "error_id", None),
         )
         yield format_sse_event(error_response)
 
 
 async def _resume_stream_generator(
-    agent: Union[Agent, RemoteAgent],
+    agent: Union[Agent, RemoteAgent, "BaseExternalAgent"],
     run_id: str,
     last_event_index: Optional[int],
     session_id: Optional[str],
@@ -447,7 +527,7 @@ async def _resume_stream_generator(
     Three reconnection paths:
     1. Run still active (in buffer): replay missed events + subscribe for live events via Queue
     2. Run completed (in buffer): replay all events since last_event_index
-    3. Not in buffer: fall back to database replay
+    3. Not in buffer, or executed elsewhere: fall back to database replay
     """
     event_stream = get_event_stream()
     try:
@@ -460,8 +540,12 @@ async def _resume_stream_generator(
         yield sse_error_frame(f"event stream unavailable: {str(e)[:200]}")
         return
 
-    if buffer_status is None:
-        # PATH 3: Not in buffer -- fall back to database
+    from agno.os.utils import run_stream_served_here
+
+    # A replica-local stream never advances a run another replica's worker executes.
+    elsewhere = buffer_status in (RunStatus.pending, RunStatus.running) and not await run_stream_served_here(run_id)
+    if buffer_status is None or elsewhere:
+        # PATH 3: Not in buffer, or executed elsewhere -- fall back to database
         if session_id and not isinstance(agent, RemoteAgent):
             try:
                 run_output = await agent.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id)
@@ -476,17 +560,18 @@ async def _resume_stream_generator(
                     yield frame
                 return
             elif run_output:
-                meta = {
-                    "event": "replay",
-                    "run_id": run_id,
-                    "status": run_output.status.value
-                    if hasattr(run_output.status, "value")
-                    else (run_output.status or "unknown"),
-                    "total_events": 0,
-                    "message": "Run completed but no events stored.",
-                }
+                from agno.os.utils import no_stored_events_replay_meta
+
+                meta = no_stored_events_replay_meta(run_output, run_id, elsewhere=elsewhere)
                 yield f"event: replay\ndata: {json.dumps(meta)}\n\n"
                 return
+
+        # Executed on another replica, whose events only the database can replay
+        if elsewhere and not session_id:
+            yield sse_error_frame(
+                f"Run {run_id} executes on another replica; pass session_id to replay it from the database"
+            )
+            return
 
         # Run not found anywhere
         error = {"event": "error", "error": f"Run {run_id} not found in buffer or database"}
@@ -497,6 +582,7 @@ async def _resume_stream_generator(
         # PATH 2: Run finished -- replay missed events from the event stream
         total_buffered = await event_stream.get_event_count(run_id)
         missed_events = await event_stream.replay(run_id, last_event_index=last_event_index)
+        head_frames = await astored_head_frames(agent, run_id, session_id, user_id, last_event_index, missed_events)
         log_debug(
             f"Resume PATH 2: run_id={run_id}, status={buffer_status.value}, "
             f"last_event_index={last_event_index}, total_buffered={total_buffered}, "
@@ -507,13 +593,15 @@ async def _resume_stream_generator(
             "event": "replay",
             "run_id": run_id,
             "status": buffer_status.value,
-            "total_events": len(missed_events),
+            "total_events": len(head_frames) + len(missed_events),
             "total_buffered": total_buffered,
             "last_event_index_requested": last_event_index if last_event_index is not None else -1,
             "message": f"Run {buffer_status.value}. Replaying {len(missed_events)} missed events (of {total_buffered} total).",
         }
         yield f"event: replay\ndata: {json.dumps(meta)}\n\n"
 
+        for frame in head_frames:
+            yield frame
         for ev_index, payload in missed_events:
             yield replayed_payload_to_sse(payload, ev_index, run_id)
         return
@@ -524,6 +612,7 @@ async def _resume_stream_generator(
     # event_index, and terminal detection (including a producer that died
     # without writing a sentinel).
     missed_events = await event_stream.replay(run_id, last_event_index=last_event_index)
+    head_frames = await astored_head_frames(agent, run_id, session_id, user_id, last_event_index, missed_events)
     current_count = await event_stream.get_event_count(run_id)
 
     last_replayed_index = last_event_index if last_event_index is not None else -1
@@ -533,12 +622,14 @@ async def _resume_stream_generator(
             "event": "catch_up",
             "run_id": run_id,
             "status": "running",
-            "missed_events": len(missed_events),
+            "missed_events": len(head_frames) + len(missed_events),
             "current_event_count": current_count,
             "message": f"Catching up on {len(missed_events)} missed events.",
         }
         yield f"event: catch_up\ndata: {json.dumps(meta)}\n\n"
 
+        for frame in head_frames:
+            yield frame
         for ev_index, payload in missed_events:
             yield replayed_payload_to_sse(payload, ev_index, run_id)
             last_replayed_index = max(last_replayed_index, ev_index)
@@ -555,44 +646,27 @@ async def _resume_stream_generator(
 
     log_debug(f"SSE client subscribed to agent run {run_id} (last_event_index: {last_event_index})")
 
-    # Pump the tail through a queue so we can heartbeat on idle without
-    # cancelling the tail generator (cancelling its __anext__ would kill it).
-    tail_queue: asyncio.Queue = asyncio.Queue()
+    # queued_run_tail_streamer also ends on a settled ticket or a claim by another replica.
+    async for frame in queued_run_tail_streamer(run_id, last_replayed_index, keepalive=": heartbeat\n\n"):
+        yield frame
 
-    async def _pump_tail() -> None:
-        try:
-            async for tail_item in event_stream.tail(run_id, last_event_index=last_replayed_index):
-                await tail_queue.put(tail_item)
-        except Exception as e:
-            # A tail that DIES must not look like a tail that FINISHED: emit an
-            # error frame so the client can distinguish and reconnect
-            log_error(f"Resume tail failed for run {run_id}: {e}")
-            with contextlib.suppress(Exception):
-                await tail_queue.put((-1, sse_error_frame(f"stream tail failed: {str(e)[:200]}")))
-        finally:
-            await tail_queue.put(None)
 
-    pump_task = asyncio.create_task(_pump_tail())
-    try:
-        while True:
-            try:
-                item = await asyncio.wait_for(tail_queue.get(), timeout=30.0)
-            except asyncio.TimeoutError:
-                # Tail is idle (queued or silent run) - keep the connection alive
-                yield ": heartbeat\n\n"
-                continue
-            if item is None:
-                # Tail finished: run reached a terminal state
-                break
-            _ev_index, sse_data = item
-            yield sse_data
-    finally:
-        pump_task.cancel()
-        # Suppress everything, not just CancelledError: an exception re-raised
-        # here reaches the ASGI layer on a response whose headers are already
-        # sent (the pump has already surfaced it as an error frame)
-        with contextlib.suppress(BaseException):
-            await pump_task
+def _external_agent_response(agent: Any, is_component: Optional[bool] = None) -> AgentResponse:
+    """The list and detail response for an external framework adapter, code-registered or stored."""
+    agent_db = getattr(agent, "db", None)
+    session_table = agent_db.session_table_name if agent_db and hasattr(agent_db, "session_table_name") else None
+    sessions = {"session_table": session_table} if session_table else None
+    summary = AgentSummaryResponse.from_agent(agent)
+    return AgentResponse(
+        id=agent.id,
+        name=agent.name,
+        description=getattr(agent, "description", None),
+        db_id=agent_db.id if agent_db else None,
+        sessions=sessions,
+        metadata=summary.metadata or {"sdk": "external"},
+        sandboxed=summary.sandboxed,
+        **stored_component_fields(agent, is_component),
+    )
 
 
 def get_agent_router(
@@ -679,6 +753,8 @@ def get_agent_router(
         ),
     ):
         kwargs = await get_request_kwargs(request, create_agent_run)
+        if await is_form_field_omitted(request, "stream"):
+            stream = True
 
         files_metadata_list = parse_files_metadata(files_metadata)
 
@@ -696,6 +772,9 @@ def get_agent_router(
             if user_id and user_id != state_user_id:
                 log_warning("User ID parameter passed in both request state and kwargs, using request state")
             user_id = state_user_id
+        # No-auth roster: an unauthenticated run's user_id still registers the person in the
+        # directory (no-op when auth is on -- the middleware already provisioned/enforced).
+        sync_directory_from_request(request, user_id)
         if hasattr(request.state, "session_id") and request.state.session_id is not None:
             if session_id and session_id != request.state.session_id:
                 log_warning("Session ID parameter passed in both request state and kwargs, using request state")
@@ -818,6 +897,34 @@ def get_agent_router(
         # Extract auth token for remote agents
         auth_token = get_auth_token_from_request(request)
 
+        from agno.agents.base import BaseExternalAgent
+
+        if isinstance(agent, BaseExternalAgent) and agent.sandbox is not None:
+            from agno.os.routers.agents.sandbox import sandbox_run_response
+
+            if getattr(agent, "_uses_native_hitl", False):
+                background = True
+            return await sandbox_run_response(
+                agent,
+                getattr(request.app.state, "queue_worker", None),
+                request,
+                input=message,
+                session_id=session_id,
+                user_id=user_id,
+                kwargs=kwargs,
+                stream=stream,
+                background=background,
+                scope=resolve_queue_scope(agent_id, os.agents, os.db, scoped_user_id, version),
+                version=version,
+                images=base64_images,
+                files=input_files,
+                unsupported_media=bool(base64_audios or base64_videos),
+            )
+
+        # A native permission request waits for its confirmation longer than a browser connection lives.
+        if getattr(agent, "_uses_native_hitl", False):
+            background = True
+
         # Background execution
         if background:
             if isinstance(agent, RemoteAgent):
@@ -844,35 +951,37 @@ def get_agent_router(
                     queue_worker is not None
                     and getattr(agent, "db", None) is not None
                     and payload_is_queueable(queued_stream_payload)
-                    and version is None
                     and not (base64_images or base64_audios or base64_videos or input_files)
-                    and any(
-                        getattr(candidate, "id", None) == agent_id and not isinstance(candidate, AgentFactory)
-                        for candidate in (os.agents or [])
-                    )
+                    and component_is_queueable(agent, agent_id, os.agents, os.db)
                 )
                 if stream_queueable:
                     # 202/stream-accept must honor input_schema like the inline path (400)
                     validate_seam_input(agent, message)
                     assert queue_worker is not None  # narrowed by stream_queueable
-                    from agno.os.event_streams import get_event_stream as _ges
-                    from agno.run.base import RunStatus as _RS
-
-                    queued_run_id = str(uuid4())
+                    queued_run_id = _new_queued_run_id()
                     queued_session_id = session_id  # non-empty: defaulted at the top of the endpoint
-                    job = QueuedJob(
-                        id=queued_run_id,
-                        component_type="agent",
-                        component_id=getattr(agent, "id", None) or agent_id,
+                    queued_stream_payload["scope"] = resolve_queue_scope(
+                        agent_id,
+                        os.agents,
+                        os.db,
+                        scoped_user_id,
+                        version,
+                        state=request.state,
+                        context_user_id=user_id,
+                        session_id=queued_session_id,
+                        factory_input=factory_input,
+                    )
+                    queued_component_id = getattr(agent, "id", None) or agent_id
+                    enqueue_result = await aaccept_queued_run(
+                        queue_worker,
+                        agent,
+                        "agent",
+                        queued_component_id,
+                        run_id=queued_run_id,
                         session_id=queued_session_id,
                         user_id=user_id,
                         payload=queued_stream_payload,
-                        max_attempts=queue_worker.config.max_attempts,
-                        deployment_id=queue_worker.config.deployment_id,
                         idempotency_key=normalize_idempotency_key(request.headers.get("idempotency-key")),
-                    ).to_dict()
-                    enqueue_result = await queue_worker.store.enqueue_job(
-                        job, max_depth=queue_worker.config.max_queue_depth
                     )
                     if enqueue_result["reason"] == "queue_full":
                         raise HTTPException(status_code=429, detail="Job queue is full")
@@ -883,7 +992,7 @@ def get_agent_router(
                                 status_code=409,
                                 detail="Idempotency-Key was already used but the original run could not be retrieved",
                             )
-                        ensure_duplicate_matches_component(existing, "agent", job["component_id"])
+                        ensure_duplicate_matches_component(existing, "agent", queued_component_id, version=version)
                         if not (existing.get("payload") or {}).get("stream"):
                             # The key was used by a NON-stream submission: its
                             # run never registers in the event stream, so a
@@ -913,18 +1022,11 @@ def get_agent_router(
                             ),
                             media_type="text/event-stream",
                         )
-                    with contextlib.suppress(Exception):
-                        # Fail-open: the queue row is already committed - a Redis blip
-                        # must not 500 an accepted submission (tails degrade gracefully)
-                        await _ges().register_run(queued_run_id, _RS.pending)
-                    await aprepare_accepted_or_abort(
-                        queue_worker, agent, "agent", queued_run_id, queued_session_id, user_id, message
-                    )
                     return StreamingResponse(queued_run_tail_streamer(queued_run_id), media_type="text/event-stream")
                 if queue_worker is not None:
                     log_warning(
                         "Streaming background run bypasses the durable queue (remote/factory/"
-                        "version-pinned/media submissions are not queueable): bounded and "
+                        "media submissions are not queueable): bounded and "
                         "observable, but NOT durable."
                     )
                 # background=True, stream=True: resumable SSE streaming
@@ -954,19 +1056,15 @@ def get_agent_router(
             # replica's worker claims the job executes it, surviving crashes
             # and deploys. Client contract identical: 202 + poll.
             queue_worker = getattr(request.app.state, "queue_worker", None)
-            # Queueable only if the agent is a plain registry instance: the
-            # worker resolves from the registry, so factory-backed or
-            # off-registry (db-resolved / version-pinned) components would be
-            # accepted here and then fail or run differently in the worker.
-            agent_is_queueable = any(
-                getattr(candidate, "id", None) == agent_id and not isinstance(candidate, AgentFactory)
-                for candidate in (os.agents or [])
-            )
+            # Queueable when the worker can re-resolve the agent at claim
+            # time: a plain registry instance, or a db-backed (components API
+            # / version-pinned) agent replayed from the scope on the ticket.
+            # Factory-backed agents need request context and never queue.
+            agent_is_queueable = component_is_queueable(agent, agent_id, os.agents, os.db)
             queued_payload = {"input": message, "kwargs": kwargs}
             if (
                 queue_worker is not None
                 and agent_is_queueable
-                and version is None  # version-pinned resolution differs from the worker's registry instance
                 and payload_is_queueable(queued_payload)
                 # Media cannot ride the queue payload yet: fall back to the
                 # bounded in-process path (parity with the stream seam) rather
@@ -975,31 +1073,41 @@ def get_agent_router(
             ):
                 # 202 must honor input_schema exactly like the inline path (400)
                 validate_seam_input(agent, message)
-                queued_run_id = str(uuid4())
+                queued_run_id = _new_queued_run_id()
                 queued_session_id = session_id  # non-empty: defaulted at the top of the endpoint
-                job = QueuedJob(
-                    id=queued_run_id,
-                    component_type="agent",
-                    component_id=getattr(agent, "id", None) or agent_id,
+                queued_payload["scope"] = resolve_queue_scope(
+                    agent_id,
+                    os.agents,
+                    os.db,
+                    scoped_user_id,
+                    version,
+                    state=request.state,
+                    context_user_id=user_id,
+                    session_id=queued_session_id,
+                    factory_input=factory_input,
+                )
+                queued_component_id = getattr(agent, "id", None) or agent_id
+                # Enqueue FIRST: the committed queue row is the acceptance.
+                # Rejected or duplicate submissions must leave no phantom
+                # PENDING run behind in the session. An accepted one gets its
+                # PENDING run row so pollers find it; a worker that already
+                # claimed the job wins.
+                enqueue_result = await aaccept_queued_run(
+                    queue_worker,
+                    agent,
+                    "agent",
+                    queued_component_id,
+                    run_id=queued_run_id,
                     session_id=queued_session_id,
                     user_id=user_id,
                     payload=queued_payload,
-                    max_attempts=queue_worker.config.max_attempts,
-                    deployment_id=queue_worker.config.deployment_id,
                     idempotency_key=normalize_idempotency_key(request.headers.get("idempotency-key")),
-                ).to_dict()
-
-                # Enqueue FIRST: the committed queue row is the acceptance.
-                # Rejected or duplicate submissions must leave no phantom
-                # PENDING run behind in the session.
-                enqueue_result = await queue_worker.store.enqueue_job(
-                    job, max_depth=queue_worker.config.max_queue_depth
                 )
                 if enqueue_result["reason"] == "queue_full":
                     raise HTTPException(status_code=429, detail="Job queue is full")
                 if enqueue_result["reason"] == "duplicate" and enqueue_result["job"] is not None:
                     existing = enqueue_result["job"]
-                    ensure_duplicate_matches_component(existing, "agent", job["component_id"])
+                    ensure_duplicate_matches_component(existing, "agent", queued_component_id, version=version)
                     return JSONResponse(
                         status_code=202,
                         content={
@@ -1019,11 +1127,6 @@ def get_agent_router(
                         status_code=409,
                         detail="Idempotency-Key was already used but the original run could not be retrieved",
                     )
-                # Accepted: persist the PENDING run row so pollers find it.
-                # Idempotent - a worker that already claimed the job wins.
-                await aprepare_accepted_or_abort(
-                    queue_worker, agent, "agent", queued_run_id, queued_session_id, user_id, message
-                )
                 return JSONResponse(
                     status_code=202,
                     content={"run_id": queued_run_id, "session_id": queued_session_id, "status": "PENDING"},
@@ -1044,15 +1147,14 @@ def get_agent_router(
                         "Executing on the accepting replica instead - bounded and observable, but NOT durable."
                     )
                 else:
-                    # Off-registry, factory-backed, or version-pinned: the
-                    # worker resolves from the registry, so these cannot ride
-                    # the queue - previously this dropped to the non-durable
-                    # path with no log line at all.
+                    # Remote or factory-backed: the worker cannot re-resolve
+                    # these at claim time (no request context), so they
+                    # cannot ride the queue - previously this dropped to the
+                    # non-durable path with no log line at all.
                     log_warning(
-                        "Background run bypasses the durable queue: the agent is not a plain "
-                        "registry instance (remote, factory-backed, db-resolved, or version-pinned "
-                        "resolution differs from the worker's registry instance). Executing on the "
-                        "accepting replica instead - bounded and observable, but NOT durable."
+                        "Background run bypasses the durable queue: the agent cannot be re-resolved "
+                        "by the queue worker (remote or factory-backed agents need request context). "
+                        "Executing on the accepting replica instead - bounded and observable, but NOT durable."
                     )
 
             # Same input-error contract as the inline path: schema violations
@@ -1133,7 +1235,7 @@ def get_agent_router(
                         **kwargs,
                     ),
                 )
-                return run_response.to_dict()
+                return public_payload(run_response.to_dict())
 
             except InputCheckError as e:
                 raise HTTPException(status_code=400, detail=str(e))
@@ -1186,6 +1288,16 @@ def get_agent_router(
                     component_type="agents",
                     component_id=agent_id,
                 )
+            else:
+                # RBAC without isolation: the run must still belong to the gated component.
+                await verify_run_belongs_to_component(
+                    request,
+                    getattr(factory, "db", None) or os.db,
+                    component_type="agents",
+                    component_id=agent_id,
+                    run_id=run_id,
+                    session_id=session_id,
+                )
 
             # Tombstone a still-queued durable ticket first: intent alone
             # does not stop a job no task is executing yet
@@ -1230,6 +1342,16 @@ def get_agent_router(
                 component_type="agents",
                 component_id=agent_id,
             )
+        else:
+            # RBAC without isolation: the run must still belong to the gated component.
+            await verify_run_belongs_to_component(
+                request,
+                getattr(agent, "db", None) or os.db,
+                component_type="agents",
+                component_id=agent_id,
+                run_id=run_id,
+                session_id=session_id,
+            )
 
         # Tombstone a still-queued durable ticket first: intent alone does not
         # stop a job no task is executing yet
@@ -1254,7 +1376,9 @@ def get_agent_router(
             "- PAUSED + tools provided → apply HITL tool results, resume\n"
             "- PAUSED + resolved admin approval (empty tools) → apply resolution, resume\n"
             "- RUNNING / ERROR (no unresolved HITL requirements) → resume from "
-            "last persisted state\n"
+            "last persisted state. A run that rode the durable queue and stopped mid-flight "
+            "is resumed by a queue worker, with or without `background`. Without it the response "
+            "waits for the run, or is a 202 if no worker starts it within 30 seconds\n"
             "- COMPLETED + new tools → continue with appended messages\n\n"
             "**Tools Parameter:**\n"
             "JSON string containing array of tool execution objects with results. Optional — "
@@ -1349,6 +1473,10 @@ def get_agent_router(
         ),
     ):
         kwargs = await get_request_kwargs(request, continue_agent_run)
+        if await is_form_field_omitted(request, "stream"):
+            stream = True
+        if await is_form_field_omitted(request, "replace_original"):
+            replace_original = None
 
         if hasattr(request.state, "user_id") and request.state.user_id is not None:
             user_id = request.state.user_id
@@ -1428,6 +1556,16 @@ def get_agent_router(
                 component_type="agents",
                 component_id=agent_id,
             )
+        elif not isinstance(agent, RemoteAgent):
+            # RBAC without isolation: the run must still belong to the gated component.
+            await verify_run_belongs_to_component(
+                request,
+                getattr(agent, "db", None) or os.db,
+                component_type="agents",
+                component_id=agent_id,
+                run_id=run_id,
+                session_id=session_id,
+            )
 
         # Version-stable continuation: a run started with an explicitly pinned
         # version (draft preview) recorded it in its run metadata; continue on
@@ -1443,7 +1581,7 @@ def get_agent_router(
                 # must not resolve (defense against a forged/leaked stamp).
                 # Same 404 the run-start route raises, so a denial is
                 # indistinguishable from the component being absent.
-                if not allow_draft_preview(os.db, agent_id, stamped_version, *draft_preview_identity(request)):
+                if not allow_draft_preview(os.db, agent_id, stamped_version, *await adraft_preview_identity(request)):
                     raise HTTPException(status_code=404, detail="Agent not found")
                 try:
                     stamped_agent = get_agent_by_id(
@@ -1471,6 +1609,61 @@ def get_agent_router(
         # error - so a paused-only check here can only block requests the
         # core supports. Teams are equally ungated; workflows still refuse
         # non-paused continues because their core requires PAUSED.
+
+        # A native permission request is answered here: the live native execution, still waiting for it,
+        # receives the chat's confirm or reject. Never requeue its turn.
+        from agno.agents.base import BaseExternalAgent
+
+        native_agent = agent if isinstance(agent, BaseExternalAgent) and agent._uses_native_hitl else None
+        native_run = None
+        if native_agent is not None:
+            native_run = await native_agent.aget_run_output(run_id, session_id=session_id, user_id=user_id)
+        from agno.agents._hitl import live_native_run
+
+        # A finished run keeps its HITL history and continues like any other run.
+        if native_agent is not None and live_native_run(native_run):
+            from agno.agents._hitl import tail_stored
+            from agno.models.response import ToolExecution
+            from agno.os.utils import adeliver_native_decisions
+
+            if fork or regenerate or input is not None or continue_from != "end" or additional_instructions:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Continuing a native request only delivers its decision",
+                )
+            assert session_id
+            try:
+                parsed_tools = [ToolExecution.from_dict(t) for t in tools_data or []]
+            except (ValueError, TypeError, KeyError) as error:
+                raise HTTPException(status_code=409, detail=str(error))
+            try:
+                submitted, tail_from = await adeliver_native_decisions(
+                    native_agent, native_run, parsed_tools, session_id, user_id
+                )
+            except RunNotContinuableError as error:
+                raise HTTPException(status_code=409, detail=str(error))
+            if stream:
+                if tail_from is None:
+
+                    async def stored_native_events():
+                        from agno.agents._hitl import hitl_state
+                        from agno.run.agent import RunOutput
+
+                        answered = set(hitl_state(submitted).get("decisions") or {})
+                        async for event in tail_stored(
+                            native_agent, run_id, session_id, user_id, len(submitted.events or []), answered
+                        ):
+                            if not isinstance(event, RunOutput):
+                                yield format_sse_event(event)
+
+                    return StreamingResponse(stored_native_events(), media_type="text/event-stream")
+                return StreamingResponse(
+                    _resume_stream_generator(native_agent, run_id, tail_from, session_id, user_id),
+                    media_type="text/event-stream",
+                )
+            return JSONResponse(
+                status_code=202, content={"run_id": run_id, "session_id": session_id, "status": "RUNNING"}
+            )
 
         # Convert tools dict to RunRequirement and ToolExecution objects if provided
         requirements = None
@@ -1502,6 +1695,58 @@ def get_agent_router(
                 detail="Invalid continue_from. Use 'end', 'last_user', or a numeric message index.",
             )
 
+        queue_worker = getattr(request.app.state, "queue_worker", None)
+        continue_payload = {
+            "updated_tools": tools_data,
+            "input": input,
+            "continue_from": continue_from_value,
+            "kwargs": kwargs,
+        }
+        continues_on_queue = (
+            queue_worker is not None
+            and not isinstance(agent, RemoteAgent)
+            and not fork
+            and not regenerate
+            and component_is_queueable(agent, agent_id, os.agents, os.db)
+            and payload_is_queueable(continue_payload)
+        )
+        if continues_on_queue:
+            # A run that rode the queue and stopped mid-flight goes back on its ticket, whatever
+            # background says: background only decides what this response carries.
+            after_failure = await acontinue_after_failure(
+                queue_worker,
+                agent,
+                "agent",
+                getattr(agent, "id", None) or agent_id,
+                run_id,
+                session_id,
+                user_id,
+                continue_payload,
+                stream_requested=stream,
+                replace_original=replace_original,
+                additional_instructions=additional_instructions,
+            )
+            if after_failure is not None:
+                if stream:
+                    return StreamingResponse(
+                        queued_run_tail_streamer(run_id, from_index=after_failure.get("tail_from")),
+                        media_type="text/event-stream",
+                    )
+                if background or not await await_continued_leg(
+                    queue_worker, agent, run_id, session_id, user_id, request=request
+                ):
+                    return JSONResponse(
+                        status_code=202,
+                        # Like a queued run that has not started, with the turn it waits behind.
+                        content=await aattach_waiting_on(
+                            queue_worker, run_id, {"run_id": run_id, "session_id": session_id, "status": "PENDING"}
+                        ),
+                    )
+                continued = await cast(Agent, agent).aget_run_output(run_id, session_id=session_id, user_id=user_id)
+                if continued is None:
+                    raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
+                return continued.to_dict()
+
         if background:
             # Durable continue: CAS the run's EXISTING paused ticket back to
             # queued (same row, same run_id) so the continuation leg survives
@@ -1510,25 +1755,7 @@ def get_agent_router(
             # inside acontinue_run (unknowable at 202 time) and runs that
             # never rode the queue have no ticket to transition; both keep
             # the detached path below.
-            queue_worker = getattr(request.app.state, "queue_worker", None)
-            continue_payload = {
-                "updated_tools": tools_data,
-                "input": input,
-                "continue_from": continue_from_value,
-                "kwargs": kwargs,
-            }
-            agent_is_queueable = any(
-                getattr(candidate, "id", None) == agent_id and not isinstance(candidate, AgentFactory)
-                for candidate in (os.agents or [])
-            )
-            if (
-                queue_worker is not None
-                and not isinstance(agent, RemoteAgent)
-                and agent_is_queueable
-                and not fork
-                and not regenerate
-                and payload_is_queueable(continue_payload)
-            ):
+            if continues_on_queue:
                 run_row = await agent.aget_run_output(run_id, session_id=session_id, user_id=user_id)  # type: ignore[union-attr]
                 if run_row is not None and getattr(run_row, "status", None) == RunStatus.paused:
                     continue_outcome = await acontinue_via_queue(
@@ -1701,7 +1928,7 @@ def get_agent_router(
                 # continue settles - only_if_tracked leaves never-streamed
                 # runs alone. Skipped for remote agents and fork/regenerate
                 # (they mint a NEW run_id).
-                if not isinstance(agent, RemoteAgent) and not fork and not regenerate:
+                if not isinstance(agent, RemoteAgent) and run_response_obj.run_id == run_id:
                     # Stream close + paused-ticket settle as one
                     # cancellation-proof unit (see the streaming twin)
                     await afinalize_continue_stream(
@@ -1712,7 +1939,7 @@ def get_agent_router(
                         only_if_tracked=True,
                         final_status=getattr(run_response_obj, "status", None),
                     )
-                return run_response_obj.to_dict()
+                return public_payload(run_response_obj.to_dict())
 
             except RunNotFoundError as e:
                 raise HTTPException(status_code=404, detail=str(e))
@@ -1774,6 +2001,16 @@ def get_agent_router(
         scoped_user_id = get_scoped_user_id(request)
         effective_user_id = scoped_user_id or user_id
 
+        # The source session must belong to this agent: the per-resource gate authorised
+        # agent_id, not whichever session id the client named.
+        await verify_run_belongs_to_component(
+            request,
+            getattr(agent, "db", None) or os.db,
+            component_type="agents",
+            component_id=agent_id,
+            session_id=session_id,
+        )
+
         try:
             new_session_id = await agent.afork_session(  # type: ignore[union-attr]
                 source_session_id=session_id,
@@ -1784,9 +2021,140 @@ def get_agent_router(
 
         return {"session_id": new_session_id, "forked_from_session_id": session_id}
 
+    @router.post(
+        "/agents/{agent_id}/sessions/{session_id}/compact",
+        tags=["Agents"],
+        operation_id="compact_agent_session",
+        summary="Compact Agent Session",
+        description=(
+            "Fold this session's older history into a summary now, without waiting for the "
+            "context to reach ``compact_at_tokens``. The stored transcript is never modified - "
+            "compaction shortens what is sent to the model, not the record.\n\n"
+            "A compaction can legitimately decline, which is reported rather than raised. Check "
+            "``compacted``, and show ``message`` to the user:\n"
+            "- ``compacted`` - the fold happened; ``record`` carries token counts when available\n"
+            "- ``not_worth_it`` - with ``enforce_min_fold_ratio``, the span is too small to pay for "
+            "the summary replacing it, so folding would leave the context bigger\n"
+            "- ``nothing_to_fold`` - the kept tail covers the whole conversation\n"
+            "- ``already_compacted`` - a previous fold already covers everything up to the only "
+            "safe cut point\n"
+            "- ``no_history`` - the session exists but has no history this agent can compact yet\n"
+            "- ``not_enabled`` - compaction is not configured on this agent\n"
+            "- ``not_supported`` - on-demand compaction is unavailable for this agent\n"
+            "- ``summary_failed`` - the summarizer returned nothing"
+        ),
+        responses={
+            200: {
+                "description": "Compaction attempted; see status for the outcome",
+                "content": {
+                    "application/json": {
+                        "examples": {
+                            "compacted": {
+                                "summary": "The fold happened",
+                                "value": {
+                                    "status": "compacted",
+                                    "message": "Compacted 18 messages (15864 -> 3981 tokens).",
+                                    "compacted": True,
+                                    "record": {
+                                        "messages_compacted": 18,
+                                        "tokens_before": 15864,
+                                        "tokens_after": 3981,
+                                    },
+                                },
+                            },
+                            "declined": {
+                                "summary": "Declined - folding would not help",
+                                "value": {
+                                    "status": "not_worth_it",
+                                    "message": (
+                                        "This fold would replace 1200 tokens against a 900-token tail "
+                                        "(ratio 1.33, needs 2.0), so the context would not shrink. "
+                                        "Continue the conversation, or lower uncompacted_runs or "
+                                        "min_fold_ratio, or set enforce_min_fold_ratio=False, to fold "
+                                        "sooner."
+                                    ),
+                                    "compacted": False,
+                                    "record": None,
+                                },
+                            },
+                        }
+                    }
+                },
+            },
+            404: {"description": "Agent or session not found", "model": NotFoundResponse},
+            409: {"description": "The agent or session is busy with another run or compaction"},
+            504: {"description": "Timed out waiting for compaction to finish"},
+        },
+        dependencies=[Depends(require_resource_access("agents", "run", "agent_id"))],
+    )
+    async def compact_agent_session(
+        agent_id: str,
+        session_id: str,
+        request: Request,
+        user_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        from agno.agents.base import ON_DEMAND_COMPACTION_UNAVAILABLE, BaseExternalAgent
+
+        if hasattr(request.state, "user_id") and request.state.user_id is not None:
+            user_id = request.state.user_id
+
+        try:
+            agent = get_agent_by_id(
+                agent_id=agent_id,
+                agents=os.agents,
+                db=os.db,
+                registry=os.registry,
+                create_fresh=True,
+                user_id=get_scoped_user_id(request),
+                strict=False,
+                published_only=False,
+            )
+        except HTTPException:
+            raise
+        except Exception as e:
+            log_error(f"Error resolving agent '{agent_id}': {e}")
+            raise HTTPException(status_code=500, detail="Internal server error")
+        if agent is None:
+            raise HTTPException(status_code=404, detail="Agent not found")
+
+        # Scope the session read to the caller, so one user cannot compact another's session.
+        scoped_user_id = get_scoped_user_id(request)
+        effective_user_id = scoped_user_id or user_id
+
+        if not isinstance(agent, RemoteAgent):
+            session_db = getattr(agent, "db", None)
+            # The resource grant is for the agent in the path. Check the session before compaction.
+            await verify_run_belongs_to_component(
+                request,
+                session_db or os.db,
+                component_type="agents",
+                component_id=agent_id,
+                session_id=session_id,
+            )
+            get_session = getattr(agent, "aget_session", None)
+            if callable(get_session) and (session_db is not None or isinstance(agent, Agent)):
+                if await get_session(session_id=session_id, user_id=effective_user_id) is None:
+                    raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+
+        compact: Callable[..., Awaitable[CompactionResult]]
+        if isinstance(agent, Agent):
+            compact = agent.acompact
+        elif isinstance(agent, BaseExternalAgent):
+            compact = agent.acompact_session
+        else:
+            return CompactionResult(
+                status=CompactionStatus.NOT_SUPPORTED, message=ON_DEMAND_COMPACTION_UNAVAILABLE
+            ).to_dict()
+        # A busy agent or session is a 409 from the AgentOS exception handlers, as on the run routes.
+        try:
+            result = await compact(session_id=session_id, user_id=effective_user_id)
+        except (TimeoutError, asyncio.TimeoutError) as e:
+            raise HTTPException(status_code=504, detail="Timed out waiting for compaction to finish.") from e
+        return result.to_dict()
+
     @router.get(
         "/agents",
-        response_model=List[AgentResponse],
+        response_model=Union[List[AgentResponse], PaginatedResponse[AgentResponse]],
         response_model_exclude_none=True,
         tags=["Agents"],
         operation_id="get_agents",
@@ -1798,7 +2166,13 @@ def get_agent_router(
             "- Model configuration and capabilities\n"
             "- Available tools and their configurations\n"
             "- Session, knowledge, memory, and reasoning settings\n"
-            "- Only meaningful (non-default) configurations are included"
+            "- Only meaningful (non-default) configurations are included\n\n"
+            "**Filtering:** `source=code` lists only agents defined in code, `source=studio` only "
+            "stored (Studio-built) components. Default and `source=all`: both. `published_only=true` leaves "
+            "out stored components that have no published version.\n\n"
+            "**Pagination (opt-in):** pass `page` and/or `limit` to get a `PaginatedResponse` "
+            "(`{data, meta}`). Without them the full list is returned as a plain array. At most 1000 "
+            "stored components are listed, so `total_count` stops there."
         ),
         responses={
             200: {
@@ -1822,18 +2196,28 @@ def get_agent_router(
             }
         },
     )
-    async def get_agents(request: Request) -> List[AgentResponse]:
+    async def get_agents(
+        request: Request,
+        source: Optional[ListSource] = Query(
+            default=None, description="`code`, `studio` or `all` (default): which agents to list."
+        ),
+        page: Optional[int] = Query(default=None, ge=1, description="Page number (1-indexed). Opt-in pagination."),
+        limit: Optional[int] = Query(default=None, ge=1, le=100, description="Agents per page. Opt-in pagination."),
+        published_only: bool = Query(
+            default=False, description="Leave out stored components that have no published version."
+        ),
+    ) -> Union[List[AgentResponse], PaginatedResponse[AgentResponse]]:
         """Return the list of all Agents present in the contextual OS"""
         # Filter agents based on user's scopes (only if authorization is enabled)
         if getattr(request.state, "authorization_enabled", False):
             from agno.os.auth import (
+                afilter_resources_by_access,
+                aget_accessible_resources,
                 build_insufficient_permissions_detail,
-                filter_resources_by_access,
-                get_accessible_resources,
             )
 
             # Check if user has any agent scopes at all
-            accessible_ids = get_accessible_resources(request, "agents")
+            accessible_ids = await aget_accessible_resources(request, "agents")
             if not accessible_ids:
                 required_scopes = getattr(request.state, "required_scopes", None)
                 raise HTTPException(
@@ -1842,60 +2226,69 @@ def get_agent_router(
                 )
 
             # Limit results based on the user's access/scopes
-            accessible_agents = filter_resources_by_access(request, os.agents or [], "agents")
+            accessible_agents = await afilter_resources_by_access(request, _listed(os.agents), "agents")
         else:
-            accessible_agents = os.agents or []
+            accessible_agents = _listed(os.agents)
 
-        agents: List[AgentResponse] = []
-        if accessible_agents:
-            for agent in accessible_agents:
-                if isinstance(agent, Agent):
-                    agents.append(await AgentResponse.from_agent(agent=agent, is_component=False))
-                elif isinstance(agent, AgentFactory):
-                    agents.append(AgentResponse.from_factory(agent))
-                elif isinstance(agent, RemoteAgent):
-                    agents.append(await agent.get_agent_config())
-                else:
-                    # External framework adapter: build a minimal response
-                    agent_db = getattr(agent, "db", None)
-                    session_table = (
-                        agent_db.session_table_name if agent_db and hasattr(agent_db, "session_table_name") else None
-                    )
-                    sessions = {"session_table": session_table} if session_table else None
-                    agents.append(
-                        AgentResponse(
-                            id=agent.id,
-                            name=agent.name,
-                            description=getattr(agent, "description", None),
-                            db_id=agent_db.id if agent_db else None,
-                            sessions=sessions,
-                            metadata={"framework": getattr(agent, "framework", "external")},
-                        )
-                    )
+        # Code agents first, then stored ones: one ordered list, filtered by
+        # source before slicing, so a page never overlaps or skips across the
+        # two and total_count only counts what the tab shows.
+        entries: List[Any] = []
+        if source != "studio":
+            entries.extend(accessible_agents)
 
-        if os.db and isinstance(os.db, BaseDb):
-            from agno.agent.agent import get_agents
+        if source != "code" and os.db and isinstance(os.db, BaseDb):
+            from agno.agent.agent import list_agent_components
 
             # Exclude the ids this OS serves, which is what the code half
             # above renders. The registry is a superset - it also carries
             # rehydration context this route never lists - so subtracting it
             # would drop a stored agent with nothing left to list it back.
             exclude_ids = {aid for a in os.agents or [] if (aid := getattr(a, "id", None)) is not None}
-            db_agents = get_agents(
-                db=os.db,
-                registry=registry,
-                exclude_component_ids=exclude_ids or None,
-                user_id=get_scoped_user_id(request),
-            )
-            if db_agents:
-                # Apply the same RBAC filtering to DB-loaded agents
-                if getattr(request.state, "authorization_enabled", False):
-                    db_agents = filter_resources_by_access(request, db_agents, "agents")
-                for db_agent in db_agents:
-                    agent_response = await AgentResponse.from_agent(agent=db_agent, is_component=True)
-                    agents.append(agent_response)
+            # A stored component is published once it has a current version; code ones always list.
+            stored = [
+                StoredComponentRef(id=row["component_id"], row=row)
+                for row in list_agent_components(
+                    db=os.db,
+                    exclude_component_ids=exclude_ids or None,
+                    user_id=get_scoped_user_id(request),
+                )
+                if not published_only or row.get("current_version") is not None
+            ]
+            # Apply the same RBAC filtering to stored agents
+            if stored and getattr(request.state, "authorization_enabled", False):
+                stored = await afilter_resources_by_access(request, stored, "agents")
+            entries.extend(stored)
 
-        return agents
+        # Slice before rebuilding or building responses: a stored agent costs a
+        # config read and a rehydration, and a RemoteAgent a network fetch.
+        page_entries, meta = paginate_list(entries, page, limit)
+
+        page_agents: List[Tuple[Any, bool]] = [
+            (entry, False) for entry in page_entries if not isinstance(entry, StoredComponentRef)
+        ]
+        page_rows = [entry.row for entry in page_entries if isinstance(entry, StoredComponentRef)]
+        if page_rows and isinstance(os.db, BaseDb):
+            from agno.agent.agent import get_agents_from_components
+
+            db_agents = get_agents_from_components(db=os.db, components=page_rows, registry=registry)
+            page_agents.extend((db_agent, True) for db_agent in db_agents)
+
+        agents: List[AgentResponse] = []
+        for agent, is_component in page_agents:
+            if isinstance(agent, Agent):
+                agents.append(await AgentResponse.from_agent(agent=agent, is_component=is_component))
+            elif isinstance(agent, AgentFactory):
+                agents.append(AgentResponse.from_factory(agent))
+            elif isinstance(agent, RemoteAgent):
+                agents.append(await agent.get_agent_config())
+            else:
+                # External framework adapter: build a minimal response
+                agents.append(_external_agent_response(agent, is_component=is_component))
+
+        if meta is None:
+            return agents
+        return PaginatedResponse(data=agents, meta=meta)
 
     @router.get(
         "/agents/{agent_id}",
@@ -1962,18 +2355,15 @@ def get_agent_router(
         if agent is None:
             raise HTTPException(status_code=404, detail="Agent not found")
 
+        # As in the listing: one this OS was given is not a component, even when it was loaded from the db.
+        is_component = not is_served_from_code(agent_id, os.agents)
         if isinstance(agent, RemoteAgent):
             return await agent.get_agent_config()
         elif isinstance(agent, Agent):
-            return await AgentResponse.from_agent(agent=agent)
+            return await AgentResponse.from_agent(agent=agent, is_component=is_component)
         else:
             # External framework agent -- return minimal response
-            return AgentResponse(
-                id=agent.id,
-                name=agent.name,
-                description=getattr(agent, "description", None),
-                metadata={"framework": getattr(agent, "framework", "external")},
-            )
+            return _external_agent_response(agent, is_component=is_component)
 
     @router.get(
         "/agents/{agent_id}/runs/{run_id}",
@@ -1999,13 +2389,7 @@ def get_agent_router(
         # Factory agents: resolve to get a real agent for session lookup
         factory = find_factory_by_id(agent_id, os.agents)
         if factory:
-            agent = await resolve_agent(  # type: ignore[assignment]
-                agent_id,
-                os.agents,
-                factory.db,
-                session_id=session_id,
-                published_only=False,
-            )
+            agent = factory_row_handle(factory)  # type: ignore[assignment]
         else:
             try:
                 agent = get_agent_by_id(
@@ -2077,7 +2461,9 @@ def get_agent_router(
         if not run_matches_component(run_output, "agents", agent_id):
             raise HTTPException(status_code=404, detail="Run not found")
 
-        return run_output.to_dict()
+        return await aattach_waiting_on(
+            getattr(request.app.state, "queue_worker", None), run_id, public_payload(run_output.to_dict())
+        )
 
     @router.get(
         "/agents/{agent_id}/runs/{run_id}/checkpoints",
@@ -2103,13 +2489,7 @@ def get_agent_router(
     ):
         factory = find_factory_by_id(agent_id, os.agents)
         if factory:
-            agent = await resolve_agent(  # type: ignore[assignment]
-                agent_id,
-                os.agents,
-                factory.db,
-                session_id=session_id,
-                published_only=False,
-            )
+            agent = factory_row_handle(factory)  # type: ignore[assignment]
         else:
             try:
                 agent = get_agent_by_id(
@@ -2174,13 +2554,7 @@ def get_agent_router(
     ):
         factory = find_factory_by_id(agent_id, os.agents)
         if factory:
-            agent = await resolve_agent(  # type: ignore[assignment]
-                agent_id,
-                os.agents,
-                factory.db,
-                session_id=session_id,
-                published_only=False,
-            )
+            agent = factory_row_handle(factory)  # type: ignore[assignment]
         else:
             try:
                 agent = get_agent_by_id(
@@ -2232,6 +2606,10 @@ def get_agent_router(
             "1. **Run still active**: Sends catch-up events + continues live streaming\n"
             "2. **Run completed (in buffer)**: Replays missed buffered events\n"
             "3. **Run completed (in database)**: Replays events from database\n\n"
+            "A run submitted with `stream=false`, inline or with `background=true`, has no event stream: "
+            "nothing is published while it runs and no events are stored with it. For such a run this "
+            "endpoint sends one `replay` frame with `total_events: 0` and its current status; poll the "
+            "run endpoint for the result instead.\n\n"
             "**Client usage:**\n"
             "Track `event_index` from each SSE event. On reconnection, pass the last "
             "received `event_index` as `last_event_index`."
@@ -2278,6 +2656,16 @@ def get_agent_router(
                     component_type="agents",
                     component_id=agent_id,
                 )
+            else:
+                # RBAC without isolation: the run must still belong to the gated component.
+                await verify_run_belongs_to_component(
+                    request,
+                    getattr(factory, "db", None) or os.db,
+                    component_type="agents",
+                    component_id=agent_id,
+                    run_id=run_id,
+                    session_id=session_id,
+                )
             # Without a concrete agent, we can only serve buffer events for
             # this run; the DB fallback path inside the generator requires an
             # entity, so signal early if the buffer doesn't have it.
@@ -2311,6 +2699,16 @@ def get_agent_router(
                 component_type="agents",
                 component_id=agent_id,
             )
+        else:
+            # RBAC without isolation: the run must still belong to the gated component.
+            await verify_run_belongs_to_component(
+                request,
+                getattr(agent, "db", None) or os.db,
+                component_type="agents",
+                component_id=agent_id,
+                run_id=run_id,
+                session_id=session_id,
+            )
 
         return StreamingResponse(
             _resume_stream_generator(agent, run_id, last_event_index, session_id, user_id=scoped_user_id),  # type: ignore[arg-type]
@@ -2343,13 +2741,7 @@ def get_agent_router(
         # Factory agents: resolve to get a real agent for session lookup
         factory = find_factory_by_id(agent_id, os.agents)
         if factory:
-            agent = await resolve_agent(  # type: ignore[assignment]
-                agent_id,
-                os.agents,
-                factory.db,
-                session_id=session_id,
-                published_only=False,
-            )
+            agent = factory_row_handle(factory)  # type: ignore[assignment]
         else:
             try:
                 agent = get_agent_by_id(
@@ -2399,7 +2791,7 @@ def get_agent_router(
         for run in runs:
             if not run_matches_component(run, "agents", agent_id):
                 continue
-            run_dict = run.to_dict()
+            run_dict = public_payload(run.to_dict())
             if status and run_dict.get("status") != status:
                 continue
             result.append(RunSchema.from_dict(run_dict))

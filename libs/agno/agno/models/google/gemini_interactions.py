@@ -202,7 +202,7 @@ class GeminiInteractions(Model):
     # generation_config. The SDK enforces these are mutually exclusive.
     # Examples:
     #   agent="deep-research-preview-04-2026"
-    #   agent="antigravity-preview-05-2026"
+    #   agent="antigravity-preview-09-2026"
     agent: Optional[str] = None
     # Deep Research agent_config knobs (only sent when `agent` is a deep-research id):
     collaborative_planning: Optional[bool] = None  # turn 1 returns a plan; flip to False to execute
@@ -353,6 +353,7 @@ class GeminiInteractions(Model):
 
         The v2.x SDK uses a step_list format:
         - UserInputStep: {"type": "user_input", "content": [{"type": "text", "text": "..."}, ...]}
+        - ModelOutputStep: {"type": "model_output", "content": [{"type": "text", "text": "..."}]}
         - FunctionCallStep: {"type": "function_call", "id": "...", "name": "...", "arguments": {...}}
         - FunctionResultStep: {"type": "function_result", "call_id": "...", "result": "...", "name": "..."}
 
@@ -366,7 +367,7 @@ class GeminiInteractions(Model):
         steps: List[Dict[str, Any]] = []
 
         for message in messages:
-            if message.role == "system":
+            if message.role in ["system", "developer"]:
                 # System messages are passed via system_instruction param, skip here
                 continue
 
@@ -411,8 +412,12 @@ class GeminiInteractions(Model):
                 else:
                     log_warning("Skipping user message with no usable content (all media may have failed to load)")
 
-            # Assistant messages with tool calls become FunctionCallSteps
+            # Assistant text becomes a ModelOutputStep and tool calls become FunctionCallSteps.
+            # Without the text, an unchained request (store=False, or a compacted history) would
+            # show the model the user's turns but none of its own replies.
             elif message.role == "assistant":
+                if message.content and isinstance(message.content, str):
+                    steps.append({"type": "model_output", "content": [{"type": "text", "text": message.content}]})
                 if message.tool_calls:
                     for tool_call in message.tool_calls:
                         func = tool_call.get("function", {})
@@ -464,19 +469,16 @@ class GeminiInteractions(Model):
         else:
             kwargs["model"] = self.id
 
-        # System instruction from the last system message (consistent with gemini.py)
-        system_message = None
-        for msg in messages:
-            if msg.role == "system":
-                if isinstance(msg.content, str):
-                    system_message = msg.content
-
-        if system_message and not use_agent_path:
-            # Agent path (Deep Research, etc.) rejects `system_instruction` and
-            # treats anything in `input` as the research request. Agno's
-            # auto-injected formatting boilerplate is not user research intent,
-            # so it is dropped on the agent path rather than folded in.
-            kwargs["system_instruction"] = system_message
+        # Agent path (Deep Research, etc.) rejects `system_instruction` and
+        # treats anything in `input` as the research request. Agno's
+        # auto-injected formatting boilerplate is not user research intent,
+        # so it is dropped on the agent path rather than folded in.
+        if not use_agent_path:
+            # The API takes one system instruction, so every system and developer message is joined into it in order
+            texts = [msg.get_content_string() for msg in messages if msg.role in ["system", "developer"]]
+            system_message = "\n\n".join(text for text in texts if isinstance(text, str) and text)
+            if system_message:
+                kwargs["system_instruction"] = system_message
 
         # When store=False on the model path, the user has opted out of
         # server-side state - send the full message history and don't chain

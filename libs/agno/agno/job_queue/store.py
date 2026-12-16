@@ -1,7 +1,7 @@
 """In-memory job queue store.
 
 Implements the same contract as the Postgres queue methods (enqueue_job,
-claim_job, heartbeat_jobs, complete_job, retry_or_fail_job,
+claim_job, heartbeat_jobs, complete_job, retry_or_fail_job, release_job,
 cancel_job, continue_job, sweep_exhausted_jobs, acquire_sweep,
 settle_swept_job, get_job, count_queued_jobs) against process memory.
 
@@ -19,9 +19,13 @@ import asyncio
 import time
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+from agno.job_queue.session import is_serialized, next_session_seq, session_blocked, session_blocker, with_session_seq
+
 
 class InMemoryQueueStore:
     """Process-local job queue store with the DB adapters' queue contract."""
+
+    serializes_sessions: bool = True
 
     def __init__(self) -> None:
         self._jobs: Dict[str, Dict[str, Any]] = {}
@@ -53,6 +57,8 @@ class InMemoryQueueStore:
             # fenced out.
             if job["id"] in self._jobs:
                 raise RuntimeError(f"enqueue_job: job {job['id']} already exists; ids are never reused")
+            if is_serialized(job):
+                job = with_session_seq(job, next_session_seq(job, self._jobs.values()))
             self._jobs[job["id"]] = dict(job)
             return {"accepted": True, "reason": None, "job": dict(job)}
 
@@ -68,7 +74,8 @@ class InMemoryQueueStore:
             candidates = [
                 j
                 for j in self._jobs.values()
-                if j["available_at"] <= now
+                if not session_blocked(j, self._jobs.values())
+                and j["available_at"] <= now
                 and (j.get("deployment_id") is None or j.get("deployment_id") == deployment_id)
                 and (
                     j["status"] == "queued"
@@ -82,7 +89,7 @@ class InMemoryQueueStore:
             ]
             if not candidates:
                 return None
-            job = min(candidates, key=lambda j: j["created_at"])
+            job = min(candidates, key=lambda j: (j["created_at"], j["id"]))
             job.update(
                 status="running",
                 locked_by=worker_id,
@@ -144,6 +151,32 @@ class InMemoryQueueStore:
                 return "queued"
             job.update(status="failed", error=error, locked_by=None, locked_at=None, completed_at=now, updated_at=now)
             return "failed"
+
+    async def release_job(self, job_id: str, worker_id: str, attempt: int, delay_seconds: int = 0) -> bool:
+        """Put a claimed job back in the queue as if this claim had not happened.
+
+        For a claim that could not start its run, because its agent runs one piece of work at
+        a time and had another: the attempt the claim counted is given back, so waiting for
+        the agent never spends the job's attempt budget."""
+        async with self._lock:
+            job = self._jobs.get(job_id)
+            if (
+                job is None
+                or job.get("locked_by") != worker_id
+                or job["attempt"] != attempt
+                or job["status"] != "running"
+            ):
+                return False
+            now = int(time.time())
+            job.update(
+                status="queued",
+                attempt=max(attempt - 1, 0),
+                locked_by=None,
+                locked_at=None,
+                available_at=now + delay_seconds,
+                updated_at=now,
+            )
+            return True
 
     async def settle_paused_job(self, job_id: str, status: str, error: Optional[str] = None) -> bool:
         """Terminalize a PAUSED ticket whose continue ran INLINE, outside the
@@ -243,6 +276,14 @@ class InMemoryQueueStore:
             job = self._jobs.get(job_id)
             return dict(job) if job is not None else None
 
+    async def session_blocker(self, job_id: str) -> Optional[str]:
+        """The id of the ticket a queued serialized job waits behind, or None."""
+        async with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or job["status"] != "queued":
+                return None
+            return session_blocker(job, self._jobs.values())
+
     async def count_queued_jobs(self) -> int:
         async with self._lock:
             return sum(1 for j in self._jobs.values() if j["status"] == "queued")
@@ -256,16 +297,30 @@ class InMemoryQueueStore:
         page: int = 1,
         sort_by: Optional[str] = "created_at",
         sort_order: Optional[str] = "desc",
+        *,
+        session_id: Optional[Union[str, List[str]]] = None,
+        user_id: Optional[str] = None,
+        raise_on_error: bool = False,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """Paginated job listing: (page of jobs, total matching count).
 
-        status accepts one value or a list (match any). An unknown sort_by is
+        raise_on_error=True requires read errors to propagate. This store
+        already propagates errors in both modes.
+
+        status and session_id accept one value or a list (match any). An unknown sort_by is
         silently ignored (the list-API convention); None-valued sort fields
         group together rather than erroring. Sorting by updated_at falls back
         to created_at when updated_at is None, matching the DB adapters."""
         statuses = [status] if isinstance(status, str) else status
+        session_ids = [session_id] if isinstance(session_id, str) else session_id
         async with self._lock:
-            jobs = [dict(j) for j in self._jobs.values() if statuses is None or j["status"] in statuses]
+            jobs = [
+                dict(j)
+                for j in self._jobs.values()
+                if (statuses is None or j["status"] in statuses)
+                and (session_ids is None or j.get("session_id") in session_ids)
+                and (user_id is None or j.get("user_id") == user_id)
+            ]
         total_count = len(jobs)
         if sort_by and jobs and sort_by in jobs[0]:
 
@@ -290,6 +345,8 @@ class InMemoryQueueStore:
             if job is None or job["status"] not in ("failed", "cancelled"):
                 return False
             now = int(time.time())
+            if is_serialized(job):
+                job["payload"] = with_session_seq(job, next_session_seq(job, self._jobs.values()))["payload"]
             job.update(
                 status="queued",
                 max_attempts=job["attempt"] + 1,
@@ -301,7 +358,9 @@ class InMemoryQueueStore:
             )
             return True
 
-    async def continue_job(self, job_id: str, continue_payload: Dict[str, Any]) -> Dict[str, Any]:
+    async def continue_job(
+        self, job_id: str, continue_payload: Dict[str, Any], from_failed: bool = False
+    ) -> Dict[str, Any]:
         """Continuation CAS: flip the EXISTING paused ticket back to queued,
         mirroring requeue_job's transition. No new rows, ever - id == run_id
         is load-bearing. The ticket's submit-time payload fields are kept and
@@ -310,6 +369,10 @@ class InMemoryQueueStore:
         more execution (max_attempts = attempt + 1), regardless of the
         configured retry budget - a continuation is user-triggered and must
         never silently re-run.
+
+        With from_failed, a failed ticket is flipped the same way: the continue
+        of a run whose worker was lost. Like a requeue, it rejoins its session
+        behind every live turn.
 
         Returns {"outcome": "queued" | "attach" | "conflict", "job": row}:
         - queued: the CAS won; the merged row is returned.
@@ -320,13 +383,18 @@ class InMemoryQueueStore:
         """
         async with self._lock:
             job = self._jobs.get(job_id)
-            if job is None or job["status"] in ("completed", "failed", "cancelled"):
+            flips_failed = from_failed and job is not None and job["status"] == "failed"
+            if job is None or (job["status"] in ("completed", "failed", "cancelled") and not flips_failed):
                 return {"outcome": "conflict", "job": dict(job) if job is not None else None}
             if job["status"] in ("queued", "running"):
                 return {"outcome": "attach", "job": dict(job)}
             now = int(time.time())
             payload = dict(job.get("payload") or {})
-            payload["continue"] = dict(continue_payload)
+            if flips_failed and is_serialized(job):
+                payload = dict(with_session_seq(job, next_session_seq(job, self._jobs.values()))["payload"])
+            payload["continue"] = (
+                {**continue_payload, "leg_attempt": job["attempt"] + 1} if flips_failed else dict(continue_payload)
+            )
             job.update(
                 status="queued",
                 payload=payload,

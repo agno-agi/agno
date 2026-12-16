@@ -157,6 +157,141 @@ async def test_paused_run_reports_requirements():
     assert "paused" in result.content[0].text.lower()
 
 
+def _paused_for_a_yes(content="I'll create `wiki/plan.md` with: the plan.", **tool) -> RunOutput:
+    """A run that stopped before a tool call that needs the person's yes."""
+    tool = {"tool_name": "save_company_page", "tool_args": {"path": "wiki/plan.md"}, **tool}
+    return RunOutput(
+        run_id="run-p",
+        session_id="sess-p",
+        agent_id="demo-agent",
+        content=content,
+        status=RunStatus.paused,
+        requirements=[RunRequirement(tool_execution=ToolExecution(requires_confirmation=True, **tool))],
+    )
+
+
+async def test_paused_result_opens_with_the_notice():
+    """A paused run's own words read as finished work, so the notice comes before them."""
+    agent = _agent()
+    _stub_arun_stream(agent, _paused_for_a_yes())
+    os = AgentOS(agents=[agent], mcp_server=True)
+
+    result = await _call_run_agent(os)
+
+    text = result.content[0].text
+    assert text.startswith("This run is paused and waits for a yes or a no to:")
+    notice, own_words = text.split("\n\n", 1)
+    assert own_words == "I'll create `wiki/plan.md` with: the plan."
+    # What waits for the yes, and the call that gives it.
+    assert 'save_company_page {"path": "wiki/plan.md"}' in notice
+    assert 'continue_run with run_id "run-p", session_id "sess-p", agent_id "demo-agent"' in notice
+    assert '"confirmation": true' in notice and '"confirmation": false' in notice
+    # A client that shows only the structured part reads the same text.
+    assert (result.structured_content or {})["content"] == text
+
+
+async def test_paused_result_without_the_runs_own_words_is_the_notice():
+    agent = _agent()
+    _stub_arun_stream(agent, _paused_for_a_yes(content=None))
+    os = AgentOS(agents=[agent], mcp_server=True)
+
+    result = await _call_run_agent(os)
+
+    text = result.content[0].text
+    assert text.startswith("This run is paused and waits for a yes or a no to:")
+    assert text.endswith('If they say no, send "confirmation": false.')
+
+
+async def test_paused_result_in_full_mode_opens_with_the_notice():
+    agent = _agent()
+    _stub_arun_stream(agent, _paused_for_a_yes())
+    os = AgentOS(agents=[agent], mcp_server=MCPServerConfig(default_tools=True, result_mode="full"))
+
+    result = await _call_run_agent(os)
+
+    text = result.content[0].text
+    assert text.startswith("This run is paused and waits for a yes or a no to:")
+    structured = result.structured_content or {}
+    assert structured["status"] == "PAUSED"
+    # The run's own payload is kept; the notice sits beside it for structured-only clients.
+    assert structured["content"] == "I'll create `wiki/plan.md` with: the plan."
+    assert text.startswith(structured["paused_notice"])
+
+
+def test_paused_notice_does_not_deny_work_done_before_the_pause():
+    """A run can call tools before it pauses, so the notice speaks only of the waiting call."""
+    from agno.os.mcp_results import paused_notice
+
+    notice = paused_notice(_paused_for_a_yes(content="I created the draft. Publish it?"))
+
+    assert "That call has not been made yet." in notice
+    assert "Nothing has been done" not in notice
+
+
+def test_paused_notice_for_several_confirmations_speaks_of_those_calls():
+    from agno.os.mcp_results import paused_notice
+
+    paused = _paused_for_a_yes()
+    paused.requirements = paused.requirements + [  # type: ignore[operator]
+        RunRequirement(
+            tool_execution=ToolExecution(tool_name="publish", tool_args={"id": 1}, requires_confirmation=True)
+        )
+    ]
+
+    notice = paused_notice(paused)
+
+    assert 'save_company_page {"path": "wiki/plan.md"}; publish {"id": 1}' in notice
+    assert "Those calls have not been made yet." in notice
+
+
+def test_completed_run_in_full_mode_has_no_paused_notice():
+    from agno.os.mcp_results import build_run_tool_result
+
+    done = RunOutput(run_id="r", session_id="s", agent_id="a", content="done", status=RunStatus.completed)
+
+    result = build_run_tool_result(done, "full")
+
+    assert result.content[0].text == "done"
+    assert "paused_notice" not in (result.structured_content or {})
+
+
+def test_paused_notice_for_an_answer_does_not_ask_for_a_yes():
+    """A run that waits for the person's input has not been refused or accepted: the notice asks
+    for the answer, not for a confirmation."""
+    from agno.os.mcp_results import paused_notice
+
+    paused = _paused_for_a_yes(tool_name="ask_user", tool_args={"question": "Which team?"}, requires_user_input=True)
+
+    notice = paused_notice(paused)
+
+    assert notice.startswith("This run is paused and has not finished.")
+    assert 'ask_user {"question": "Which team?"}' in notice
+    assert "confirmation" not in notice
+    assert 'continue_run with run_id "run-p"' in notice
+
+
+def test_paused_notice_shortens_long_arguments():
+    from agno.os.mcp_results import paused_notice
+
+    paused = _paused_for_a_yes(tool_args={"path": "wiki/plan.md", "new_text": "x" * 5000})
+
+    notice = paused_notice(paused)
+
+    assert len(notice) < 1000
+    assert "wiki/plan.md" in notice and "..." in notice
+
+
+async def test_run_tool_descriptions_say_a_paused_result_is_not_done():
+    os = AgentOS(agents=[_agent()], mcp_server=True)
+
+    async with Client(build_mcp_server(os)) as client:
+        tools = {tool.name: tool for tool in await client.list_tools()}
+
+    for name in ("run_agent", "run_team", "run_workflow"):
+        assert "the action it waits for has not been done yet" in tools[name].description
+        assert "continue_run" in tools[name].description
+
+
 # ==================== Full mode (escape hatch) ====================
 
 
@@ -165,7 +300,7 @@ async def test_full_mode_ships_complete_run_output():
     _stub_arun_stream(agent, _full_run_output())
     os = AgentOS(
         agents=[agent],
-        mcp_server=MCPServerConfig(result_mode="full"),
+        mcp_server=MCPServerConfig(default_tools=True, result_mode="full"),
     )
 
     result = await _call_run_agent(os)
@@ -184,7 +319,7 @@ async def test_full_mode_survives_binary_media():
     _stub_arun_stream(agent, run_output)
     os = AgentOS(
         agents=[agent],
-        mcp_server=MCPServerConfig(result_mode="full"),
+        mcp_server=MCPServerConfig(default_tools=True, result_mode="full"),
     )
 
     result = await _call_run_agent(os)
@@ -361,4 +496,5 @@ async def test_paused_workflow_fallback_text_counts_step_requirements():
     result = build_run_tool_result(paused, "trimmed")
 
     text = result.content[0].text
-    assert "1 requirement" in text
+    assert text.startswith("This run is paused and has not finished.")
+    assert "workflow step approve" in text

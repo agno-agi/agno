@@ -102,3 +102,23 @@ ticket. Captured concise startup logs and clean worker shutdown.
 scenario, or live streaming exercise was performed in this smoke check.
 
 ---
+
+### queue_per_session.py
+
+**Status:** PASS (2026-10-13, cookbook run as written with gpt-5.6-luna against local Postgres on localhost:5532; an earlier 2026-10-12 pass used a 2-second offline fake model in a scratch harness)
+
+**Description:** Started the cookbook app and submitted its two documented messages to one session back to back, plus one run to another session, then polled all three every 300 ms. Also exercised, through a scratch harness with the same QueueConfig on both the Postgres and the Redis queue store: a run paused for tool confirmation holding its session (the next run polled PENDING with waiting_on naming the paused run while another session completed), continue releasing it in order, cancel of a paused head releasing the next run, and queue_per_session=False restoring concurrent same-session execution with no waiting_on. /config reported queue {durable: true, queue_per_session: true}. The second same-session run stayed PENDING with waiting_on naming the first run while the first was RUNNING; the other session's run went RUNNING alongside the first; the second run went RUNNING only after the first COMPLETED, and all three completed.
+
+**Result:** PASS. One run per session in acceptance order (the second answer named the city the first run chose), concurrency across sessions, waiting_on on the poll, paused-head hold with continue and cancel, and /config discovery behave as the docstring describes on both stores.
+
+---
+
+### resume_from_checkpoint.py
+
+**Status:** PASS (2026-11-30, cookbook app run with gpt-5.6-luna against a disposable database on the local Postgres at localhost:5532)
+
+**Description:** Started the cookbook app, submitted "Bill Acme Corp" as a background run, waited for "send_invoice started" in the server output, and killed the server with SIGKILL. Started the app again and polled the run. The app was served with uvicorn on another port, because 7777 was taken.
+
+**Result:** PASS. The second server logged "resumes its run from the checkpoint at message 4" and the run reached COMPLETED 45 seconds after the kill, under the same run_id, with the ticket completed on attempt 2 of 2. "create_invoice ran" appeared once in the output. "send_invoice started" appeared twice, as the docstring says: it was the step in flight. The run's messages hold one result for each tool.
+
+---
