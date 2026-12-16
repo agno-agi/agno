@@ -933,7 +933,10 @@ class Parallel:
                 # Signal completion for this step
                 await event_queue.put(("complete", idx, step_outputs, step_session_state))
                 return idx, step_outputs, step_session_state
-            except RunCancelledException:
+            except RunCancelledException as cancelled:
+                # The consumer waits for one message per branch, so a cancelled
+                # branch has to report before it stops or the loop never ends.
+                await event_queue.put(("cancelled", idx, cancelled))
                 raise
             except UnresolvableCallableError as unresolved:
                 # A placeholder for an unresolved reference can never succeed,
@@ -985,6 +988,12 @@ class Parallel:
                 elif message_type == "unresolvable":
                     for task in tasks:
                         task.cancel()
+                    raise data[0]
+
+                elif message_type == "cancelled":
+                    for task in tasks:
+                        task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
                     raise data[0]
 
             except UnresolvableCallableError:
