@@ -356,6 +356,28 @@ async def test_closing_an_async_stream_still_stores_the_run(tmp_path):
     assert session is not None and [run.status for run in session.runs] == [RunStatus.cancelled]
 
 
+def test_a_run_cancelled_before_the_request_does_not_reach_the_provider():
+    model = FakeDecisionModel()
+    agent = Agent(model=model, output_schema=Ticket)
+    stream = agent.run("x", stream=True, stream_events=True)
+    started = next(stream)
+    assert agent.cancel_run(started.run_id)
+    events = list(stream)
+    assert model.requests == []
+    assert RunEvent.run_cancelled.value in [event.event for event in events]
+
+
+async def test_an_async_run_cancelled_before_the_request_does_not_reach_the_provider():
+    model = FakeDecisionModel()
+    agent = Agent(model=model, output_schema=Ticket)
+    stream = agent.arun("x", stream=True, stream_events=True)
+    started = await stream.__anext__()
+    assert await agent.acancel_run(started.run_id)
+    events = [event async for event in stream]
+    assert model.requests == []
+    assert RunEvent.run_cancelled.value in [event.event for event in events]
+
+
 def test_run_without_output_schema_raises():
     agent = Agent(model=FakeDecisionModel())
     with pytest.raises(ValueError, match="needs an `output_schema`"):
