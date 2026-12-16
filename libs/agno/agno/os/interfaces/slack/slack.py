@@ -71,6 +71,8 @@ class Slack(BaseInterface):
         authorize_senders: bool = False,
         reply_to_thread_after_mention: bool = False,
         generated_views: bool = True,
+        steer: bool = True,
+        steer_interrupt: bool = True,
     ):
         """
         Initialize the Slack interface.
@@ -99,6 +101,8 @@ class Slack(BaseInterface):
             respond_to_other_apps: Answer messages posted by other bots
             markdown: Format replies as Slack mrkdwn
             generated_views: Allow marked replies with native charts, metrics, tables and confirmed choices
+            steer: A follow-up from the same person while their reply is running is taken into that reply
+            steer_interrupt: A steer stops the tool call or answer in progress; without it, it waits for the current tool to finish
             unfurl_links: Let Slack expand link previews in replies
             unfurl_media: Let Slack expand media previews in replies
             approvers: Slack member IDs (e.g., "U0123ABC") who may decide on or stop anyone's run; the owner always can
@@ -122,6 +126,8 @@ class Slack(BaseInterface):
         self.signing_secret = signing_secret
         self.streaming = streaming
         self.generated_views = generated_views
+        self.steer = steer
+        self.steer_interrupt = steer_interrupt
         self.loading_messages = loading_messages
         self.task_display_mode = task_display_mode
         self.loading_text = loading_text
@@ -166,6 +172,8 @@ class Slack(BaseInterface):
             reply_to_thread_after_mention=self.reply_to_thread_after_mention,
             streaming=self.streaming,
             generated_views=self.generated_views,
+            steer=self.steer,
+            steer_interrupt=self.steer_interrupt,
             loading_messages=self.loading_messages,
             task_display_mode=self.task_display_mode,
             loading_text=self.loading_text,

@@ -2581,6 +2581,7 @@ class Model(ABC):
                     toolkit=function_call.function.owning_toolkit,
                     tool_call_error=True,
                     result=str(result.content),
+                    interrupted=True,
                 )
             ],
             event=ModelResponseEvent.tool_call_completed.value,
