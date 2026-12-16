@@ -245,13 +245,13 @@ class AgentOSTasks(ServerExtension):
 class TaskDeps:
     """The helpers tasks share with the AgentOS MCP run tools, passed in so this module never imports them."""
 
-    claim_and_continue: Callable[..., Awaitable[Any]]
+    continue_once: Callable[..., Awaitable[Any]]
     detached_trace_context: Callable[[], Any]
     elicits_paused_runs: Callable[["AgentOS"], bool]
     enforce_run_continuation_allowed: Callable[..., Awaitable[Any]]
     forwarded_auth_token: Callable[[], Optional[str]]
+    is_continuing: Callable[[str], bool]
     keep_until_done: Callable[[Any], Any]
-    read_paused_run: Callable[..., Awaitable[Any]]
     request_state: Callable[[], Any]
     require_tool_scopes: Callable[..., Awaitable[bool]]
     resolve_run_component: Callable[..., Awaitable[Any]]
@@ -361,24 +361,6 @@ def _task_last_updated(row: Optional[Dict[str, Any]], run: Any) -> str:
     """When the run last changed, from its stored row: a poll that finds nothing new reports the same time."""
     stamp = row.get("updated_at") if row else None
     return iso_time(stamp or getattr(run, "created_at", None))
-
-
-def _stopped_continuation_message(component: Any, handle: "TaskHandle", row: Optional[Dict[str, Any]]) -> Optional[str]:
-    """How to resume a running task whose continuation stopped renewing its claim (its worker likely died)."""
-    from agno.agents import _hitl
-
-    if not run_service._claims_atomically(component):
-        return None
-    # The claim is not part of the loaded run: it is in the stored row's data
-    data = row.get("run_data") if row else None
-    if not isinstance(data, dict) or data.get("session_id") != handle.session_id or not _hitl.claim_is_stale(data):
-        return None
-    return (
-        "The run's continuation stopped responding, so its worker likely stopped. Recover it with continue_run, "
-        f"agent_id {handle.component_id}, run_id {handle.run_id}, session_id {handle.session_id} and recover=true, "
-        "and no requirements: the run goes back to its pause and this task asks its questions again. A tool it "
-        "already ran may run again."
-    )
 
 
 def _handed_off_message(handle: "TaskHandle", on_queue: bool) -> str:
@@ -496,8 +478,7 @@ def make_task_methods(
             "ttl_ms": None,
         }
         if status in (RunStatus.pending, RunStatus.running):
-            stopped = _stopped_continuation_message(component, handle, row) if status == RunStatus.running else None
-            return GetTaskResult(status="working", status_message=stopped, **fields)
+            return GetTaskResult(status="working", **fields)
         if status == RunStatus.cancelled:
             return GetTaskResult(status="cancelled", **fields)
         if status == RunStatus.error:
@@ -508,9 +489,10 @@ def make_task_methods(
                 status="failed", status_message=message, error={"code": INTERNAL_ERROR, "message": message}, **fields
             )
         if status == RunStatus.paused:
-            # An accepted answer is already queued, though the run has not left its pause yet
+            # An accepted answer is already queued, or this worker is continuing the run: it is stored as
+            # paused until the continuation saves it, so the task reports it working instead of asking again
             ticket = await _ticket_status(handle.run_id)
-            if ticket in ("queued", "running"):
+            if ticket in ("queued", "running") or deps.is_continuing(handle.run_id):
                 return GetTaskResult(status="working", **fields)
             asked = _task_questions(deps, os, component, run)
             if asked is not None:
@@ -537,9 +519,8 @@ def make_task_methods(
             from mcp_types import INVALID_REQUEST
 
             raise MCPError(code=INVALID_REQUEST, message=str(e)) from None
-        # Ask and claim from the same stored read, so the answer applies only to the pause it answers
-        stored, data = await deps.read_paused_run(component, handle.run_id, handle.session_id, run.user_id)
-        asked = _task_questions(deps, os, component, stored or run)
+        # The questions come from the run as stored: an answer applies only to the pause it answers
+        asked = _task_questions(deps, os, component, run)
         if asked is None:
             return UpdateTaskResult()
         # Every question is answered in one update: an answer that cannot be used is an error, never a silent OK
@@ -575,35 +556,20 @@ def make_task_methods(
         with _caller_authorization():
             if await _continue_through_queue(os, component, handle, asked):
                 return UpdateTaskResult()
-            user_id = getattr(stored or run, "user_id", None)
-            claimed = asyncio.Event()
+            # Once per worker: a repeated answer waits for the first continuation and changes nothing
             continuation = asyncio.ensure_future(
-                deps.claim_and_continue(
+                deps.continue_once(
                     component,
                     handle.run_id,
                     handle.session_id,
-                    user_id,
+                    getattr(run, "user_id", None),
                     mcp_elicitation.answered_requirements(asked),
-                    data,
-                    on_claimed=claimed.set,
                 )
             )
         # The run goes on after this reply, and tasks/get reports it, whatever happens to this call
         deps.keep_until_done(continuation)
-        # Reply once the claim has landed, so the next tasks/get no longer asks. A repeated answer loses
-        # the claim and ends at once, which is acknowledged like the first one
-        claim_landed = asyncio.ensure_future(claimed.wait())
-        try:
-            await asyncio.wait({continuation, claim_landed}, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            claim_landed.cancel()
-        if not claimed.is_set() and continuation.done() and continuation.exception() is not None:
-            # It failed before the claim landed: the run still waits on its questions, so say so
-            from mcp.shared.exceptions import MCPError
-            from mcp_types import INTERNAL_ERROR
-
-            logger.warning("Could not continue run %s: %s", handle.run_id, continuation.exception())
-            raise MCPError(code=INTERNAL_ERROR, message=f"Run {handle.run_id} could not take this answer; retry it.")
+        # Reply once the continuation is under way on this worker, so the next tasks/get reports it working
+        await asyncio.sleep(0)
         return UpdateTaskResult()
 
     async def cancel(ctx: Any, params: GetTaskParams) -> CancelTaskResult:

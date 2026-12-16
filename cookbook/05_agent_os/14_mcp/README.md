@@ -330,13 +330,12 @@ take the answer. The keys come from the client, so they are not trusted: an answ
 checked as `continue_run` checks a call, against the caller's scopes and session ownership
 and the approval gate, and an answer naming someone else's run is refused.
 
-- An answered run is claimed before it continues, on both protocols: on Postgres and
-  SQLite the run moves from PAUSED to RUNNING in one atomic write, so only one worker
-  continues it and a concurrent answer on another worker finds it already running. The MCP
-  `continue_run` tool claims an agent's run the same way, so an answer and a manual
-  `continue_run` cannot both continue it. Other databases serialize answers within one
-  worker only, so concurrent answers on different workers can still continue the same run
-  twice. The REST `/continue` route does not claim.
+- An answer is checked against the run as stored: it continues the run only while the run
+  still waits on the requirements it answers, so a late or replayed answer to a pause the
+  run has left is not applied. A legacy answer reads the run again after the user answers.
+- Within one worker, a second answer or `continue_run` for a run already being continued
+  waits for the first and returns the stored run. Two workers answering the same run at the
+  same moment can both continue it, as with the REST `/continue` route.
 - Legacy clients (`2025-11-25` and earlier) answer over the open call on the worker that
   asked.
 
@@ -386,11 +385,13 @@ AGENTOS_MCP_URL=http://localhost:7778/mcp .venvs/demo/bin/python cookbook/05_age
   Cancelling a run on another worker without a durable queue needs `QueueConfig(redis=...)`,
   as REST cancels do.
 - A paused run asks through the task when it can be asked (see Paused runs and elicitation):
-  answer every question in one `tasks/update`. The answer claims the pause first, through the
-  queue ticket or the database's atomic claim, so a repeated or concurrent answer continues
-  the run once. A pause the task cannot ask about (an admin approval, an external tool
-  result) keeps the task `working`, naming the run for `continue_run`; once the run is
-  continued, the task completes with its result.
+  answer every question in one `tasks/update`. On a durable queue the answer moves the run's
+  ticket, so a repeated or concurrent answer continues the run once on any worker. Without
+  one, a worker continues the run once: a repeated answer waits for the first, and the task
+  reports `working` meanwhile; answers on two workers at the same moment can both continue
+  it. A declined or dismissed question is declined, not asked again. A pause the task cannot
+  ask about (an admin approval, an external tool result) keeps the task `working`, naming
+  the run for `continue_run`; once the run is continued, the task completes with its result.
 - A cancel is cooperative: the run stops at its next checkpoint, such as the end of the
   current model call, and `tasks/get` says `working` until it has.
 - Agents only, and only those with a database. A client that does not ask for a task, or an

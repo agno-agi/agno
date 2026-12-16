@@ -274,7 +274,6 @@ class MCPConfig(BaseModel):
     # the paused result for continue_run, as before.
     elicit_on_pause: bool = True
 
-
     # Run an agent as an MCP task when a 2026-07-28 client asks: the call returns a task id at once,
     # and the client polls tasks/get and can tasks/cancel. The run is a background run, on the
     # durable queue when one is configured, and needs a database so any worker can report on it.
