@@ -2977,7 +2977,6 @@ class BaseDb(ABC):
 
     def get_trigger_events(
         self,
-        os_id: Optional[str] = None,
         trigger_name: Optional[str] = None,
         status: Optional[str] = None,
         event_key: Optional[str] = None,
@@ -5020,7 +5019,6 @@ class AsyncBaseDb(ABC):
 
     async def get_trigger_events(
         self,
-        os_id: Optional[str] = None,
         trigger_name: Optional[str] = None,
         status: Optional[str] = None,
         event_key: Optional[str] = None,

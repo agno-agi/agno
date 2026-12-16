@@ -69,3 +69,13 @@
 **Result:** Not run yet.
 
 ---
+
+### github_issues.py --check, with continue_input (2026-12-16)
+
+**Status:** PASS
+
+**Description:** Reran the check after a continued event got its own instruction in place of the trigger's `input`.
+
+**Result:** The comment was answered as a follow-up ("This remains a bug affecting version 3.2 with PostgreSQL") in the session of the first run. At start, AgentOS warned that `continue_on` without a durable queue does not make a comment wait for the earlier run. The redelivery and the ignored events behaved as before.
+
+---

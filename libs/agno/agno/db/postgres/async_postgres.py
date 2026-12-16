@@ -7507,7 +7507,6 @@ class AsyncPostgresDb(AsyncBaseDb):
 
     async def get_trigger_events(
         self,
-        os_id: Optional[str] = None,
         trigger_name: Optional[str] = None,
         status: Optional[str] = None,
         event_key: Optional[str] = None,
@@ -7517,9 +7516,7 @@ class AsyncPostgresDb(AsyncBaseDb):
     ) -> Tuple[List[Dict[str, Any]], int]:
         from agno.db.sql import triggers as trigger_sql
 
-        filters = dict(
-            os_id=os_id, trigger_name=trigger_name, status=status, event_key=event_key, delivery_id=delivery_id
-        )
+        filters = dict(trigger_name=trigger_name, status=status, event_key=event_key, delivery_id=delivery_id)
         try:
             table = await self._get_table(table_type="trigger_events")
             if table is None:

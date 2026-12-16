@@ -83,7 +83,6 @@ def get_triggers_router(agent_os: Any, settings: Any) -> APIRouter:
         started = time.time()
         rows, total = await db_call(
             "get_trigger_events",
-            os_id=runtime().os_id,
             trigger_name=trigger_name,
             status=status,
             event_key=event_key,
@@ -110,7 +109,7 @@ def get_triggers_router(agent_os: Any, settings: Any) -> APIRouter:
     async def get_trigger_event(event_id: str) -> TriggerEventDetailResponse:
         """One event, with what its source stored for it."""
         row = await db_call("get_trigger_event", event_id)
-        if row is None or row["os_id"] != runtime().os_id:
+        if row is None:
             raise HTTPException(404, "Trigger event not found")
         return TriggerEventDetailResponse(**row)
 

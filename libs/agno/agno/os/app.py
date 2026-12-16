@@ -326,7 +326,7 @@ async def scheduler_lifespan(app: FastAPI, agent_os: "AgentOS"):
     from agno.triggers.runtime import adeclare_schedules
 
     # Also with no trigger declared: the schedules of triggers that code dropped are turned off.
-    await adeclare_schedules(agent_os.db, agent_os.triggers, str(agent_os.id))
+    await adeclare_schedules(agent_os.db, agent_os.triggers)
     executor: ScheduleExecutor
     if agent_os.company is not None:
         from agno.company.routines import _CompanyScheduleExecutor
@@ -1315,6 +1315,13 @@ class AgentOS:
                     f"Trigger '{trigger.name}' starts runs in the background, which needs a database: "
                     f"pass db= to AgentOS or to the {trigger.target_type}"
                 )
+        continuing = [trigger.name for trigger in self.triggers if trigger.continue_on]
+        if continuing and not (self.queue is not None and self.queue.durable):
+            log_warning(
+                f"Triggers with continue_on ({', '.join(continuing)}) and no durable queue: an event that arrives "
+                "while the conversation's earlier run is still going starts at once, without that run's answer. "
+                "AgentOS(queue=QueueConfig(durable=True)) makes it wait."
+            )
 
     def _add_built_in_routes(self, app: FastAPI) -> None:
         """Add all AgentOS built-in routes to the given app."""
@@ -2610,10 +2617,10 @@ class AgentOS:
             fastapi_app.state.internal_service_token = self._internal_service_token
         if self._scheduler_token:
             fastapi_app.state.scheduler_token = self._scheduler_token
-        if self._trigger_runtime is not None:
-            self._trigger_runtime.app = fastapi_app
             fastapi_app.state.scheduler_account = self._scheduler_account
             fastapi_app.state.scheduler_account_db = self._service_account_db
+        if self._trigger_runtime is not None:
+            self._trigger_runtime.app = fastapi_app
 
         # Install the single auth layer whenever any credential is configured. It
         # covers the REST routes and the mounted /mcp app together (one middleware on

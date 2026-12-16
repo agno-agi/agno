@@ -129,7 +129,7 @@ def parse_event(body: Dict[str, Any]) -> Optional[SlackEvent]:
 
 
 def refusal(event: SlackEvent, filters: Dict[str, Any]) -> Optional[str]:
-    """Why an event does not pass a trigger's filter (its channels and reactions), or None when it does."""
+    """Why an event does not pass a trigger's filter (its channels, reactions and users), or None when it does."""
     channels = filters.get("channels")
     if channels:
         # A channel written with "#" is a name; anything else is an id.
@@ -140,6 +140,9 @@ def refusal(event: SlackEvent, filters: Dict[str, Any]) -> Optional[str]:
     reactions = filters.get("reactions")
     if reactions and event.kind == REACTION_ADDED and event.reaction not in reactions:
         return f"the reaction, {event.reaction}, is not one of {sorted(reactions)}"
+    users = filters.get("users")
+    if users and event.user not in users:
+        return f"user {event.user} is not one of {sorted(users)}"
     return None
 
 

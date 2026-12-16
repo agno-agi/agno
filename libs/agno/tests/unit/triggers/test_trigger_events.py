@@ -12,7 +12,7 @@ from agno.triggers import Trigger
 from .conftest import REPOSITORY, SECRET, comment_payload, deliver, issue_payload, outcomes, wait_for_runs
 
 
-def build(db, model):
+def build(db, model, extra=None):
     agent = Agent(id="triager", name="Triager", model=model, db=db, add_history_to_context=True, telemetry=False)
     github = GitHub(repositories=REPOSITORY, webhook_secret=SECRET)
     trigger = Trigger(
@@ -22,7 +22,9 @@ def build(db, model):
         input="Triage this issue.",
         continue_on="issue_comment.created",
     )
-    return AgentOS(id="test-os", agents=[agent], db=db, interfaces=[github], triggers=[trigger], telemetry=False)
+    triggers = [trigger] + (extra(github, agent) if extra else [])
+    # No id or name: the AgentOS gets a new id at each start, and nothing recorded may depend on it.
+    return AgentOS(agents=[agent], db=db, interfaces=[github], triggers=triggers, telemetry=False)
 
 
 @pytest.fixture(params=["sqlite", "async_sqlite"])
@@ -78,6 +80,31 @@ def test_a_redelivery_after_a_restart_starts_no_second_run(db, model):
         assert again["duplicate"] is True and again["run_id"] == first["run_id"]
         assert events(second_process)["meta"]["total_count"] == 1
     assert len(model.inputs) == 1
+
+
+def test_a_redelivery_after_a_restart_runs_only_the_trigger_that_failed(db, model):
+    broken = {"now": True}
+
+    def prepare(event):
+        if broken["now"]:
+            raise RuntimeError("the lookup failed")
+
+    def extra(github, agent):
+        return [Trigger(name="second", on=github.on("issues.opened"), agent=agent, input="Second.", prepare=prepare)]
+
+    with TestClient(build(db, model, extra).get_app(), raise_server_exceptions=False) as first_process:
+        assert deliver(first_process, issue_payload(), delivery="d-1").status_code == 500
+        (failed,) = events(first_process, status="failed")["data"]
+        assert failed["trigger_name"] == "second" and failed["reason"] == "the lookup failed"
+        wait_for_runs(model, 1)
+
+    broken["now"] = False
+    with TestClient(build(db, model, extra).get_app()) as second_process:
+        first, second = outcomes(deliver(second_process, issue_payload(), delivery="d-1"))
+        assert first["duplicate"] is True and "duplicate" not in second
+        assert second["status"] == "started" and second["event_id"] == failed["id"]
+        wait_for_runs(model, 2)
+    assert len(model.inputs) == 2
 
 
 def test_a_replay_runs_the_event_again_as_a_new_event(client, model):

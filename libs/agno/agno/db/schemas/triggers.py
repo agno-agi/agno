@@ -30,12 +30,10 @@ class TriggerEvent:
     """One event for one trigger. A delivery that two triggers listen for is two rows."""
 
     id: str
-    # The AgentOS whose trigger this is. Names are unique within one.
-    os_id: str
     trigger_name: str
     source_id: str
-    # The source's id for the delivery. With os_id and trigger_name it is unique: the same
-    # delivery reaches a trigger once.
+    # The source's id for the delivery. With trigger_name it is unique: the same delivery
+    # reaches a trigger once.
     delivery_id: str
     kind: str
     status: str

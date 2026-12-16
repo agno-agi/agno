@@ -624,7 +624,6 @@ TOOL_RESULTS_TABLE_SCHEMA = {
 
 TRIGGER_EVENT_TABLE_SCHEMA = {
     "id": {"type": String, "primary_key": True, "nullable": False},
-    "os_id": {"type": String, "nullable": False},
     "trigger_name": {"type": String, "nullable": False, "index": True},
     "source_id": {"type": String, "nullable": False},
     "delivery_id": {"type": String, "nullable": False},
@@ -642,7 +641,7 @@ TRIGGER_EVENT_TABLE_SCHEMA = {
     "updated_at": {"type": BigInteger, "nullable": True},
     # The same delivery reaches a trigger once, also across restarts and replicas.
     "_unique_constraints": [
-        {"name": "uq_trigger_delivery", "columns": ["os_id", "trigger_name", "delivery_id"]},
+        {"name": "uq_trigger_delivery", "columns": ["trigger_name", "delivery_id"]},
     ],
 }
 

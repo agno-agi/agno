@@ -20,14 +20,12 @@ def select_event(table: Any, event_id: str) -> Any:
 def _filtered(
     stmt: Any,
     table: Any,
-    os_id: Optional[str],
     trigger_name: Optional[str],
     status: Optional[str],
     event_key: Optional[str],
     delivery_id: Optional[str],
 ) -> Any:
     for column, value in (
-        (table.c.os_id, os_id),
         (table.c.trigger_name, trigger_name),
         (table.c.status, status),
         (table.c.event_key, event_key),
