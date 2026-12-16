@@ -6599,7 +6599,11 @@ def _apply_member_requirements(member_run_output: Any, reqs: List[Any]) -> None:
     A member call paused mid-call (an MCP tool asking its user) is applied as the member's own
     continue applies it: the call keeps its stored tool and takes only an answer to its current round.
     """
-    if isinstance(member_run_output, RunOutput) and any(
+    # A sub-team's own call, not one its requirements route on to its members
+    own_call = isinstance(member_run_output, RunOutput) or all(
+        getattr(req, "member_run_id", None) == member_run_output.run_id for req in reqs
+    )
+    if own_call and any(
         tool.result is None and tool.is_paused and tool.pause_source for tool in member_run_output.tools or []
     ):
         from agno.agent._run import _apply_requirement_tools
@@ -6611,6 +6615,23 @@ def _apply_member_requirements(member_run_output: Any, reqs: List[Any]) -> None:
     if updated_tools and member_run_output.tools:
         updated_map = {t.tool_call_id: t for t in updated_tools}
         member_run_output.tools = [updated_map.get(t.tool_call_id, t) for t in member_run_output.tools]
+
+
+def _refuse_mid_call_pauses(team_run: TeamRunOutput, groups: List[Any]) -> None:
+    """Refuse a sync continue before any member runs when the team's run, or a run it resumes, is paused mid-call."""
+    from agno.agent._tools import _refuse_mid_call_pause
+    from agno.remote.base import BaseRemote
+
+    def refuse(run: Any) -> None:
+        _refuse_mid_call_pause(run)
+        if isinstance(run, TeamRunOutput):
+            for member_run in run.member_responses or []:
+                refuse(member_run)
+
+    _refuse_mid_call_pause(team_run)  # type: ignore[arg-type]
+    for member, member_run_output, _ in groups:
+        if member_run_output is not None and not isinstance(member, BaseRemote):
+            refuse(member_run_output)
 
 
 def _route_requirements_to_members(
@@ -6631,6 +6652,7 @@ def _route_requirements_to_members(
     from agno.utils.team import get_member_id, get_member_session_id
 
     groups = _group_requirements_for_continue(team, run_response, session, run_context)
+    _refuse_mid_call_pauses(run_response, groups)
     member_results: List[str] = []
 
     for member, member_run_output, reqs in groups:
@@ -6648,11 +6670,6 @@ def _route_requirements_to_members(
         # A remote member's run is kept by the AgentOS that ran it, so it is continued by its run id
         if member_run_output is not None and not isinstance(member, BaseRemote):
             # Update requirements and tool executions on the member's run output
-            if isinstance(member_run_output, RunOutput):
-                from agno.agent._tools import _refuse_mid_call_pause
-
-                # A member call paused mid-call resumes only on acontinue_run: refuse before the member runs
-                _refuse_mid_call_pause(member_run_output)
             _apply_member_requirements(member_run_output, reqs)
 
             member_response = member.continue_run(
@@ -6720,6 +6737,7 @@ def _route_requirements_to_members_stream(
     from agno.utils.team import get_member_id, get_member_session_id
 
     groups = _group_requirements_for_continue(team, run_response, session, run_context)
+    _refuse_mid_call_pauses(run_response, groups)
 
     for member, member_run_output, reqs in groups:
         member_id = get_member_id(member) or ""
@@ -6735,11 +6753,6 @@ def _route_requirements_to_members_stream(
 
         # A remote member's run is kept by the AgentOS that ran it, so it is continued by its run id
         if member_run_output is not None and not isinstance(member, BaseRemote):
-            if isinstance(member_run_output, RunOutput):
-                from agno.agent._tools import _refuse_mid_call_pause
-
-                # A member call paused mid-call resumes only on acontinue_run: refuse before the member runs
-                _refuse_mid_call_pause(member_run_output)
             _apply_member_requirements(member_run_output, reqs)
 
             member_response_stream = member.continue_run(  # type: ignore[call-overload]
@@ -10568,6 +10581,8 @@ async def _acontinue_run_stream(
                             team, run_response=run_response, session=team_session, run_context=run_context
                         ):
                             yield item
+                        if yield_run_output:
+                            yield run_response
                         return
 
                     # Stream model response

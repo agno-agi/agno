@@ -1553,6 +1553,89 @@ async def test_a_sync_team_continue_is_refused_for_a_call_paused_mid_way(server_
 
 
 
+@pytest.mark.parametrize("where", ["team", "member"])
+async def test_a_team_in_a_workflow_step_does_not_pause(server_command, tmp_path, where):
+    from agno.workflow import Step, Workflow
+
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    team, tools = _team_worker(server_command, db, where, "plan_trip", {"city": "Rome"})
+    team.db = None
+    workflow = Workflow(id="trip-flow", steps=[Step(name="plan", team=team)], db=db, telemetry=False)
+    try:
+        run = await workflow.arun("plan my trip", session_id="s1")
+        assert run.status == RunStatus.completed
+        assert "a workflow step cannot pause for it" in str(run.content)
+        # The step's mark comes off with the step
+        assert team.workflow_id is None and team.members[0].workflow_id is None
+    finally:
+        await tools.close()
+
+
+class DelegateToBothModel(ScriptedModel):
+    """Delegates to both members in one turn, then answers once their results are in."""
+
+    def __init__(self) -> None:
+        super().__init__([("text", None)])
+
+    def _next(self, messages: Any = None) -> ModelResponse:
+        if any(getattr(m, "role", None) == "tool" for m in messages or []):
+            return super()._next(messages)
+        response = ModelResponse(role="assistant", response_usage=MessageMetrics())
+        response.tool_calls = [
+            {
+                "id": f"call-{member}",
+                "type": "function",
+                "function": {
+                    "name": "delegate_task_to_member",
+                    "arguments": json.dumps({"member_id": member, "task": "go"}),
+                },
+            }
+            for member in ("payer", "trip-agent")
+        ]
+        return response
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_a_sync_team_continue_is_refused_before_any_member_runs(server_command, tmp_path, stream):
+    from agno.team import Team
+
+    PAID.clear()
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    tools = MCPTools(command=server_command, pause_on_elicitation=True)
+    payer = Agent(id="payer", name="Payer", model=CallOnceModel("pay", {"amount": 5}), tools=[pay], telemetry=False)
+    planner = Agent(
+        id="trip-agent", name="Trip agent", model=CallOnceModel("plan_trip", {"city": "Rome"}), tools=[tools]
+    )
+    team = Team(id="trip-team", members=[payer, planner], model=DelegateToBothModel(), db=db, telemetry=False)
+    try:
+        await team.arun("pay and plan", session_id="s1")
+        run = await team.aget_last_run_output(session_id="s1")
+        assert run.status == RunStatus.paused
+        answers = []
+        for requirement in run.active_requirements:
+            answer = RunRequirement.from_dict(requirement.to_dict())
+            answer.confirm() if answer.needs_confirmation else answer.provide_user_input({"city": "Paris"})
+            answers.append(answer)
+        assert len(answers) == 2
+
+        with pytest.raises(ValueError, match="paused mid-call; continue the run with acontinue_run"):
+            result = team.continue_run(run_id=run.run_id, session_id="s1", requirements=answers, stream=stream)
+            if stream:
+                for _ in result:
+                    pass
+        # Refused before the approved payment ran
+        assert PAID == []
+
+        # The retry the error asks for pays once
+        await _team_continue(team, run.run_id, answers, stream=False)
+        run = await team.aget_run_output(run.run_id, session_id="s1")
+        assert run.status == RunStatus.paused
+        assert [f.name for f in run.active_requirements[0].user_input_schema] == ["nights"]
+        assert PAID == [5]
+    finally:
+        await tools.close()
+
+
 async def test_a_question_from_a_sub_team_member_reaches_it_through_both_teams(server_command, tmp_path):
     from agno.team import Team
 
@@ -1602,6 +1685,58 @@ async def test_a_question_from_a_sub_team_member_reaches_it_through_both_teams(s
 
         # The member's call finished with both answers, two levels down
         assert "trip to Rome from Paris for 2 nights" in tool_results(run)
+    finally:
+        await tools.close()
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_a_sub_team_leads_own_tool_asks_each_question_and_ignores_a_replayed_answer(
+    server_command, tmp_path, stream
+):
+    from agno.team import Team
+
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    tools = MCPTools(command=server_command, pause_on_elicitation=True)
+    planners = Team(
+        id="planners",
+        name="Planners",
+        members=[Agent(id="helper", name="Helper", model=CallOnceModel(None, {}), telemetry=False)],
+        model=CallOnceModel("plan_trip", {"city": "Rome"}),
+        tools=[tools],
+        telemetry=False,
+    )
+    outer = Team(
+        id="outer",
+        members=[planners],
+        model=CallOnceModel("delegate_task_to_member", {"member_id": "planners", "task": "plan"}),
+        db=db,
+        telemetry=False,
+    )
+    try:
+        if stream:
+            await _drain(outer.arun("plan my trip", session_id="s1", stream=True))
+        else:
+            await outer.arun("plan my trip", session_id="s1")
+        run = await outer.aget_last_run_output(session_id="s1")
+        assert run.status == RunStatus.paused
+        [origin] = run.active_requirements
+
+        await _team_continue(outer, run.run_id, _client_answer(origin, {"city": "Paris"}), stream)
+        run = await outer.aget_run_output(run.run_id, session_id="s1")
+        assert run.status == RunStatus.paused
+        [stay] = run.active_requirements
+        assert [f.name for f in stay.user_input_schema] == ["nights"]
+
+        # The first round's answer, replayed, cannot reopen the first question
+        await _team_continue(outer, run.run_id, _client_answer(origin, {"city": "Lisbon"}), stream)
+        run = await outer.aget_run_output(run.run_id, session_id="s1")
+        assert run.status == RunStatus.paused
+        assert [f.name for f in run.active_requirements[0].user_input_schema] == ["nights"]
+
+        await _team_continue(outer, run.run_id, _client_answer(stay, {"nights": 2}), stream)
+        run = await outer.aget_run_output(run.run_id, session_id="s1")
+        assert run.status == RunStatus.completed
+        assert "trip to Rome from Paris for 2 nights" in str(run.content)
     finally:
         await tools.close()
 

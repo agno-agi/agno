@@ -30,11 +30,12 @@ _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 def can_pause(run_context: Any, agent: Any, team: Any) -> bool:
     """True for an agent's or a team's run, a team member's included: their acontinue_run resumes the call.
 
-    A workflow step cannot pause mid-call: a workflow's continue does not resume it.
+    A workflow step cannot pause mid-call: a workflow's continue does not resume it. A member's run
+    does not carry the workflow in its context, but the step marks the team and its members.
     """
     if agent is None and team is None:
         return False
-    return getattr(run_context, "workflow_id", None) is None
+    return all(getattr(owner, "workflow_id", None) is None for owner in (run_context, agent, team))
 
 
 def input_required(
