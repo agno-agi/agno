@@ -1,9 +1,34 @@
 import json
+import re
 from typing import Type, Union
 
 from pydantic import BaseModel
 
 from agno.utils.log import log_warning
+
+
+def escape_xml_closing_tags(text: str, *tag_names: str) -> str:
+    """Escape closing XML framing tags in untrusted text so interpolated content
+    cannot prematurely terminate its enclosing prompt delimiter.
+
+    Only matching closing tags (case-insensitive, allowing interior whitespace)
+    are replaced with ``&lt;/...&gt;`` so normal prose, JSON, and unrelated
+    markup remain unchanged.
+    """
+    if not text or not tag_names or "</" not in text:
+        return text
+
+    alternatives = [r"\s+".join(re.escape(part) for part in tag.split()) for tag in tag_names if tag.strip()]
+    if not alternatives:
+        return text
+
+    pattern = "|".join(alternatives)
+    return re.sub(
+        rf"</(\s*(?:{pattern})\s*)>",
+        lambda m: f"&lt;/{m.group(1)}&gt;",
+        text,
+        flags=re.IGNORECASE,
+    )
 
 
 def get_json_output_prompt(output_schema: Union[str, list, dict, BaseModel]) -> str:

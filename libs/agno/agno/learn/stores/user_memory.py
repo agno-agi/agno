@@ -41,6 +41,7 @@ from agno.utils.log import (
     set_log_level_to_info,
 )
 from agno.utils.message import get_conversation_text
+from agno.utils.prompts import escape_xml_closing_tags
 
 if TYPE_CHECKING:
     from agno.metrics import RunMetrics
@@ -202,8 +203,9 @@ class UserMemoryStore(LearningStore):
         if not memories_text:
             return empty_block if self._should_expose_tools else ""
 
+        safe_memories_text = escape_xml_closing_tags(memories_text, "user_memory", "memory_application_guidelines")
         context = "<user_memory>\n"
-        context += memories_text + "\n"
+        context += safe_memories_text + "\n"
 
         context += dedent("""
             <memory_application_guidelines>

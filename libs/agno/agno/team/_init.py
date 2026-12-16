@@ -88,6 +88,7 @@ def __init__(
     enable_agentic_state: bool = False,
     overwrite_db_session_state: bool = False,
     resolve_in_context: bool = True,
+    resolve_in_user_message: bool = False,
     cache_session: bool = False,
     add_team_history_to_members: bool = False,
     num_team_history_runs: int = 3,
@@ -241,6 +242,7 @@ def __init__(
     team.enable_agentic_state = enable_agentic_state
     team.overwrite_db_session_state = overwrite_db_session_state
     team.resolve_in_context = resolve_in_context
+    team.resolve_in_user_message = resolve_in_user_message
     team.cache_session = cache_session
 
     team.add_history_to_context = add_history_to_context

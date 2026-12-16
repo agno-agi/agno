@@ -1092,6 +1092,8 @@ def to_dict(agent: Agent) -> Dict[str, Any]:
         config["datetime_format"] = agent.datetime_format
     if not agent.resolve_in_context:
         config["resolve_in_context"] = agent.resolve_in_context
+    if agent.resolve_in_user_message:
+        config["resolve_in_user_message"] = agent.resolve_in_user_message
 
     # --- Additional input ---
     # Skip additional_input as it may contain complex Message objects
@@ -1518,6 +1520,7 @@ def from_dict(
         datetime_format=config.get("datetime_format"),
         timezone_identifier=config.get("timezone_identifier"),
         resolve_in_context=config.get("resolve_in_context", True),
+        resolve_in_user_message=config.get("resolve_in_user_message", False),
         # --- User message settings ---
         user_message_role=config.get("user_message_role", "user"),
         build_user_context=config.get("build_user_context", True),

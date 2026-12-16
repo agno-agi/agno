@@ -599,6 +599,8 @@ def to_dict(team: "Team") -> Dict[str, Any]:
         config["add_member_tools_to_context"] = team.add_member_tools_to_context
     if not team.resolve_in_context:  # default is True
         config["resolve_in_context"] = team.resolve_in_context
+    if team.resolve_in_user_message:
+        config["resolve_in_user_message"] = team.resolve_in_user_message
 
     # --- Database settings ---
     if team.db is not None and hasattr(team.db, "to_dict"):
@@ -1348,6 +1350,7 @@ def from_dict(
             add_name_to_context=config.get("add_name_to_context", False),
             add_member_tools_to_context=config.get("add_member_tools_to_context", False),
             resolve_in_context=config.get("resolve_in_context", True),
+            resolve_in_user_message=config.get("resolve_in_user_message", False),
             # --- Database settings ---
             db=config.get("db"),
             # --- Dependencies ---

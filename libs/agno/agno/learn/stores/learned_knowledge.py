@@ -42,6 +42,7 @@ from agno.utils.log import (
     set_log_level_to_info,
 )
 from agno.utils.message import get_conversation_text
+from agno.utils.prompts import escape_xml_closing_tags
 
 if TYPE_CHECKING:
     from agno.metrics import RunMetrics
@@ -318,7 +319,11 @@ class LearnedKnowledgeStore(LearningStore):
         if data:
             learnings = data if isinstance(data, list) else [data]
             if learnings:
-                formatted = self._format_learnings_for_context(learnings=learnings)
+                formatted = escape_xml_closing_tags(
+                    self._format_learnings_for_context(learnings=learnings),
+                    "relevant_learnings",
+                    "learning_system",
+                )
                 instructions += f"\n\n<relevant_learnings>\nPrior insights that may help with this task:\n\n{formatted}\n\nApply these naturally if relevant. Current context takes precedence.\n</relevant_learnings>"
 
         return instructions
@@ -377,7 +382,11 @@ class LearnedKnowledgeStore(LearningStore):
         if data:
             learnings = data if isinstance(data, list) else [data]
             if learnings:
-                formatted = self._format_learnings_for_context(learnings=learnings)
+                formatted = escape_xml_closing_tags(
+                    self._format_learnings_for_context(learnings=learnings),
+                    "relevant_learnings",
+                    "learning_system",
+                )
                 instructions += f"\n\n<relevant_learnings>\nPrior insights that may help:\n\n{formatted}\n\nApply these naturally if relevant.\n</relevant_learnings>"
 
         return instructions
@@ -391,7 +400,10 @@ class LearnedKnowledgeStore(LearningStore):
         if not learnings:
             return ""
 
-        formatted = self._format_learnings_for_context(learnings=learnings)
+        formatted = escape_xml_closing_tags(
+            self._format_learnings_for_context(learnings=learnings),
+            "relevant_learnings",
+        )
         # Assembled by concatenation, not dedent: the interpolated learnings are
         # flush-left and multi-line, which would defeat dedent's common prefix.
         return (

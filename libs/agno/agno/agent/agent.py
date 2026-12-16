@@ -287,8 +287,11 @@ class Agent:
     datetime_format: Optional[str] = None
     # Allows for custom timezone for datetime instructions following the TZ Database format (e.g. "Etc/UTC")
     timezone_identifier: Optional[str] = None
-    # If True, resolve session_state, dependencies, and metadata in the user and system messages
+    # If True, resolve session_state, dependencies, and metadata in system context templates
     resolve_in_context: bool = True
+    # If True (and resolve_in_context is True), also resolve template variables in user messages.
+    # Disabled by default to prevent untrusted user input from expanding hidden state/dependencies/metadata.
+    resolve_in_user_message: bool = False
 
     # --- Learning Machine ---
     # LearningMachine for unified learning capabilities
@@ -494,6 +497,7 @@ class Agent:
         datetime_format: Optional[str] = None,
         timezone_identifier: Optional[str] = None,
         resolve_in_context: bool = True,
+        resolve_in_user_message: bool = False,
         learning: Optional[Union[bool, LearningMachine]] = None,
         add_learnings_to_context: bool = True,
         additional_input: Optional[List[Union[str, Dict, BaseModel, Message]]] = None,
@@ -676,6 +680,7 @@ class Agent:
         self.datetime_format = datetime_format
         self.timezone_identifier = timezone_identifier
         self.resolve_in_context = resolve_in_context
+        self.resolve_in_user_message = resolve_in_user_message
         self.learning = learning
         self.add_learnings_to_context = add_learnings_to_context
         self.additional_input = additional_input

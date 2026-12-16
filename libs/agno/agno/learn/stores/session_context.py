@@ -42,6 +42,7 @@ from agno.utils.log import (
     set_log_level_to_info,
 )
 from agno.utils.message import get_conversation_text
+from agno.utils.prompts import escape_xml_closing_tags
 
 if TYPE_CHECKING:
     from agno.metrics import RunMetrics
@@ -211,11 +212,13 @@ class SessionContextStore(LearningStore):
         if not context_text:
             return ""
 
+        safe_context_text = escape_xml_closing_tags(context_text, "session_context", "session_context_guidelines")
+
         return dedent(f"""\
             <session_context>
             This is a continuation of an ongoing session. Here's where things stand:
 
-            {context_text}
+            {safe_context_text}
 
             <session_context_guidelines>
             Use this context to maintain continuity:

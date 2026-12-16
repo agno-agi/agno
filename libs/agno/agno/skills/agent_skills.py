@@ -11,6 +11,7 @@ from agno.skills.utils import read_file_safe, run_script
 from agno.tools.function import Function
 from agno.utils.log import log_debug, log_warning
 from agno.utils.path_safety import safe_join_relative_path
+from agno.utils.prompts import escape_xml_closing_tags
 
 
 class Skills:
@@ -130,17 +131,21 @@ class Skills:
         ]
         for skill in self._skills.values():
             lines.append("<skill>")
-            lines.append(f"  <name>{skill.name}</name>")
-            lines.append(f"  <description>{skill.description}</description>")
+            safe_name = escape_xml_closing_tags(str(skill.name), "name", "skill", "skills_system")
+            safe_description = escape_xml_closing_tags(str(skill.description), "description", "skill", "skills_system")
+            lines.append(f"  <name>{safe_name}</name>")
+            lines.append(f"  <description>{safe_description}</description>")
             if skill.scripts:
                 script_names = [s["name"] if isinstance(s, dict) else s for s in skill.scripts]
-                lines.append(f"  <scripts>{', '.join(script_names)}</scripts>")
+                safe_scripts = escape_xml_closing_tags(", ".join(script_names), "scripts", "skill", "skills_system")
+                lines.append(f"  <scripts>{safe_scripts}</scripts>")
             else:
                 # Explicitly indicate no scripts to prevent model confusion
                 lines.append("  <scripts>none</scripts>")
             if skill.references:
                 ref_names = [r["name"] if isinstance(r, dict) else r for r in skill.references]
-                lines.append(f"  <references>{', '.join(ref_names)}</references>")
+                safe_refs = escape_xml_closing_tags(", ".join(ref_names), "references", "skill", "skills_system")
+                lines.append(f"  <references>{safe_refs}</references>")
             lines.append("</skill>")
         lines.append("")
         lines.append("</skills_system>")

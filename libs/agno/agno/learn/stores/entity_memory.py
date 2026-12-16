@@ -53,6 +53,7 @@ from agno.utils.log import (
     set_log_level_to_debug,
     set_log_level_to_info,
 )
+from agno.utils.prompts import escape_xml_closing_tags
 
 try:
     from agno.db.base import AsyncBaseDb, BaseDb
@@ -774,7 +775,7 @@ class EntityMemoryStore(LearningStore):
                     formatted_parts.append(self._format_entity_basic(entity=entity))
             sections.append("**Known information about relevant entities:**\n\n" + "\n\n---\n\n".join(formatted_parts))
 
-        body = "\n\n".join(sections)
+        body = escape_xml_closing_tags("\n\n".join(sections), "entity_memory", "entity_memory_guidelines")
         context = dedent("""\
             <entity_memory>
             {body}

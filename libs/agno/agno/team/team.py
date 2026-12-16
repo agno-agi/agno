@@ -198,8 +198,11 @@ class Team:
     # Introduction for the team
     introduction: Optional[str] = None
 
-    # If True, resolve the session_state, dependencies, and metadata in the user and system messages
+    # If True, resolve the session_state, dependencies, and metadata in system context templates
     resolve_in_context: bool = True
+    # If True (and resolve_in_context is True), also resolve template variables in user messages.
+    # Disabled by default to prevent untrusted user input from expanding hidden state/dependencies/metadata.
+    resolve_in_user_message: bool = False
 
     # --- Extra Messages ---
     # A list of extra messages added after the system message and before the user message.
@@ -505,6 +508,7 @@ class Team:
         enable_agentic_state: bool = False,
         overwrite_db_session_state: bool = False,
         resolve_in_context: bool = True,
+        resolve_in_user_message: bool = False,
         cache_session: bool = False,
         add_team_history_to_members: bool = False,
         num_team_history_runs: int = 3,
@@ -626,6 +630,7 @@ class Team:
             enable_agentic_state=enable_agentic_state,
             overwrite_db_session_state=overwrite_db_session_state,
             resolve_in_context=resolve_in_context,
+            resolve_in_user_message=resolve_in_user_message,
             cache_session=cache_session,
             add_team_history_to_members=add_team_history_to_members,
             num_team_history_runs=num_team_history_runs,
