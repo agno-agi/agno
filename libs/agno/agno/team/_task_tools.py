@@ -39,7 +39,14 @@ from agno.run.agent import (
     RunOutputEvent,
 )
 from agno.run.base import RunStatus
-from agno.run.cancel import araise_if_cancelled, aregister_member_run, raise_if_cancelled, register_member_run
+from agno.run.cancel import (
+    araise_if_cancelled,
+    aregister_member_run,
+    raise_if_cancelled,
+    register_member_run,
+    stopped_run,
+)
+from agno.run.steer import stopped_by_steer
 from agno.run.team import (
     RunCancelledEvent as TeamMemberRunCancelledEvent,
 )
@@ -60,9 +67,10 @@ from agno.team._default_tools import (
     _acascading_cancel_run,
     _cascading_cancel_run,
     _member_run_kwargs,
+    _stopped_member_events,
 )
 from agno.team._members import member_knowledge_filters, member_storage
-from agno.team.task import TaskList, TaskStatus, save_task_list
+from agno.team.task import Task, TaskList, TaskStatus, save_task_list
 from agno.tools.function import Function
 from agno.utils.events import (
     create_team_task_created_event,
@@ -91,6 +99,20 @@ _MEMBER_TERMINAL_EVENT_TYPES = (
     TeamMemberRunCompletedEvent,
     TeamMemberRunErrorEvent,
 )
+
+
+# What the leader reads on a task whose member a steer stopped, the next time it is shown the task list
+STOPPED_TASK_NOTE = (
+    "Stopped before it finished by a new message from the user. "
+    "Execute it again only if that message still asks for it."
+)
+
+
+def _hand_back_stopped_task(task: Task) -> None:
+    """A steer stopped the member that ran this task. Nothing runs it any more, so it is not in
+    progress: the leader reads why, and decides with the steer whether it is still wanted."""
+    task.status = TaskStatus.pending
+    task.notes.append(STOPPED_TASK_NOTE)
 
 
 def _get_task_management_tools(
@@ -779,7 +801,10 @@ def _get_task_management_tools(
                 check_if_run_cancelled(member_run_response)
                 if run_response.run_id is not None:
                     await araise_if_cancelled(run_response.run_id)
-        except RunCancelledException:
+        except (RunCancelledException, asyncio.CancelledError) as stopped:
+            # A cancelled run hands back what it has. A member stopped with its task (a steer stopped
+            # the leader's tool batch) hands it over on the cancellation.
+            member_run_response = member_run_response or stopped_run(stopped)
             use_team_logger()
             await _apost_process_member_run(
                 member_run_response,
@@ -791,6 +816,15 @@ def _get_task_management_tools(
             if member_run_response is not None and member_run_response.content:
                 task.result = str(member_run_response.content)
                 save_task_list(run_context.session_state, task_list)
+            if isinstance(stopped, asyncio.CancelledError) and stopped_by_steer():
+                # The team's run goes on, and its leader is shown the task list again
+                _hand_back_stopped_task(task)
+                save_task_list(run_context.session_state, task_list)
+                if stream_events:
+                    yield _emit_task_updated(task, "in_progress")
+                if stream:
+                    for stopped_event in _stopped_member_events(member_run_response, run_response.run_id):
+                        yield stopped_event  # type: ignore[misc]
             raise
         except Exception as e:
             task.status = TaskStatus.failed
@@ -1139,14 +1173,40 @@ def _get_task_management_tools(
                 return (task_obj.id, member_run_response, member_session_state_copy, member_task_description, None)
             except RunCancelledException:
                 raise
+            except asyncio.CancelledError as stopped:
+                # Stopped with its task (a steer stopped the leader's tool batch): record how far it got
+                await _apost_process_member_run(
+                    stopped_run(stopped),
+                    member_agent,
+                    member_task_description,
+                    member_session_state_copy,
+                    tool_name="execute_tasks_parallel",
+                    skip_session_merge=True,
+                )
+                raise
             except Exception as e:
                 return (task_obj.id, None, member_session_state_copy, member_task_description, e)
 
         # Run all tasks concurrently
-        gather_results = await asyncio.gather(
-            *[_run_single_task_async(task_obj, member_agent) for task_obj, member_agent in tasks_to_run],
-            return_exceptions=True,
-        )
+        member_tasks = [
+            asyncio.ensure_future(_run_single_task_async(task_obj, member_agent))
+            for task_obj, member_agent in tasks_to_run
+        ]
+        interrupted: Optional[asyncio.CancelledError] = None
+        gather_results: List[Any]
+        try:
+            gather_results = await asyncio.gather(*member_tasks, return_exceptions=True)
+        except asyncio.CancelledError as stopped:
+            # Stopped with its members (a steer stopped the leader's tool batch). Every member has
+            # settled by now. One that was still running recorded how far it got; one that had
+            # finished is kept below as if the batch had ended, so its task is not run again.
+            interrupted = stopped
+            gather_results = []
+            for member_task in member_tasks:
+                if member_task.cancelled():
+                    gather_results.append(stopped)
+                else:
+                    gather_results.append(member_task.exception() or member_task.result())
 
         # Re-raise any RunCancelledException so the team-level cancel propagates.
         for gather_result in gather_results:
@@ -1159,6 +1219,14 @@ def _get_task_management_tools(
 
         for i, gather_result in enumerate(gather_results):
             task_obj, member_agent = tasks_to_run[i]
+
+            if interrupted is not None and isinstance(gather_result, asyncio.CancelledError):
+                # Stopped with the batch: its task stays open
+                if stopped_by_steer():
+                    _hand_back_stopped_task(task_obj)
+                    if stream_events:
+                        completion_events.append(_emit_task_updated(task_obj, "in_progress"))
+                continue
 
             if isinstance(gather_result, BaseException):
                 task_obj.status = TaskStatus.failed
@@ -1244,6 +1312,14 @@ def _get_task_management_tools(
 
         save_task_list(run_context.session_state, task_list)
         use_team_logger()
+
+        if interrupted is not None:
+            # What finished is stored. A batch that was stopped gets no result, but when a steer
+            # stopped it the stream goes on: it is told which tasks finished and which were handed back.
+            if stopped_by_steer():
+                for event in completion_events:
+                    yield event
+            raise interrupted
 
         # Yield all completion events
         for event in completion_events:

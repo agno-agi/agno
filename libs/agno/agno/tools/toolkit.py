@@ -430,6 +430,7 @@ class Toolkit:
             skip_entrypoint_processing=True,  # Parameters already processed by decorator
             show_result=show_result,
             stop_after_tool_call=stop_after,
+            interruptible=function.interruptible,
             pre_hook=function.pre_hook,
             post_hook=function.post_hook,
             tool_hooks=function.tool_hooks,

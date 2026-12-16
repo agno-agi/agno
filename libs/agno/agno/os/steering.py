@@ -165,6 +165,7 @@ async def asteer_component_run(
     run_id: str,
     session_id: Optional[str],
     input: str,
+    interrupt: bool = False,
     is_factory: bool = False,
 ) -> JSONResponse:
     """Check the caller may act on the run, then hold the steer for it.
@@ -269,7 +270,7 @@ async def asteer_component_run(
     # a subclass or a remote component may hold steers its own way. A factory has no instance.
     hold = asteer_run if is_factory else getattr(component, "asteer_run", asteer_run)
     try:
-        steer = await hold(run_id, input)
+        steer = await hold(run_id, input, interrupt=interrupt)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:

@@ -71,6 +71,7 @@ from agno.run.cancel import (
     araise_if_cancelled,
     aregister_run,
     cleanup_run,
+    keep_stopped_run,
     raise_if_cancelled,
     register_run,
 )
@@ -83,12 +84,16 @@ from agno.run.messages import RunMessages
 from agno.run.requirement import RunRequirement
 from agno.run.status_persist import apersist_run_transition
 from agno.run.steer import (
+    STOPPED_BY_STEER,
     AsyncToolBatchCallback,
+    RunInterrupt,
     ToolBatchCallback,
     aack_steers,
     ack_steers,
     astored_steers,
     atake_steers,
+    mark_stopped_tool_calls,
+    stopped_by_steer,
     stored_steers,
     take_steers,
 )
@@ -1750,6 +1755,7 @@ async def _arun(
                         run_messages=run_messages,
                         run_context=run_context,
                     ),
+                    interrupt=RunInterrupt(run_response.run_id, run_messages.messages),
                 )
 
                 # Check for cancellation after model call
@@ -1919,6 +1925,7 @@ async def _arun(
                         )
                 # Re-raise on disconnect to propagate it; return the partial on Ctrl-C
                 if isinstance(cancel_exc, asyncio.CancelledError):
+                    keep_stopped_run(cancel_exc, run_response)
                     raise
                 return run_response
             except Exception as e:
@@ -2665,6 +2672,7 @@ async def _arun_stream(
                         )
                 # Re-raise on disconnect (client gone); yield the terminal events on Ctrl-C
                 if isinstance(cancel_exc, (asyncio.CancelledError, GeneratorExit)):
+                    keep_stopped_run(cancel_exc, run_response)
                     raise
                 yield cancelled_event  # type: ignore
                 yield completed_event  # type: ignore
@@ -5235,6 +5243,7 @@ async def _acontinue_run(
                         run_messages=run_messages,
                         run_context=run_context,
                     ),
+                    interrupt=RunInterrupt(run_response.run_id, run_messages.messages),
                 )
                 # Check for cancellation after model call
                 await araise_if_cancelled(run_response.run_id)  # type: ignore
@@ -5394,6 +5403,7 @@ async def _acontinue_run(
                         )
                 # Re-raise on disconnect to propagate it; return the partial on Ctrl-C
                 if isinstance(cancel_exc, asyncio.CancelledError):
+                    keep_stopped_run(cancel_exc, run_response)
                     raise
                 return run_response
             except (ValueError, RunNotFoundError):
@@ -6083,6 +6093,7 @@ async def _acontinue_run_stream(
                         )
                 # Re-raise on disconnect (client gone); yield the terminal events on Ctrl-C
                 if isinstance(cancel_exc, (asyncio.CancelledError, GeneratorExit)):
+                    keep_stopped_run(cancel_exc, run_response)
                     raise
                 yield cancelled_event  # type: ignore
                 yield completed_event  # type: ignore
@@ -6217,6 +6228,9 @@ def _normalize_cancellation_reason(
     """Return a non-empty, human-readable reason for a cancellation."""
     if isinstance(error, RunCancelledException):
         return str(error) or f"Run {run_response.run_id} was cancelled"
+    if stopped_by_steer():
+        # A member stopped with its leader's delegation call: nobody cancelled it
+        return STOPPED_BY_STEER
     return "Operation cancelled by user"
 
 
@@ -6256,6 +6270,9 @@ def _handle_run_cancellation(
     # Stop the timer for the Run duration
     if run_response.metrics:
         run_response.metrics.stop_timer()
+    if stopped_by_steer():
+        # A member stopped with its leader's delegation call: the calls it was in did not fail
+        mark_stopped_tool_calls(run_response)
     # Clear pause state so cancel wins over a paused HITL run
     if run_response.requirements:
         run_response.requirements = [req for req in run_response.requirements if req.is_resolved()]

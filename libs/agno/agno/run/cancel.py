@@ -274,14 +274,14 @@ def cleanup_run(run_id: str, run_output: Any = None) -> None:
     """Clean up cancellation tracking for a run that stopped executing.
 
     ``run_output`` is the output of the execution that stopped. When it ended for good (completed
-    or cancelled), the steers it never took in are dropped: a paused or failed run keeps them for
+    or cancelled), the steers still held for it are dropped: a paused or failed run keeps them for
     its continue.
     """
     if not _local_runs.end(run_id, getattr(run_output, "_execution_id", None)):
         return
     _cancellation_manager.cleanup_run(run_id)
     if _ended_for_good(run_output):
-        drop_steers(run_id)
+        drop_steers(run_id, run_output)
 
 
 async def acleanup_run(run_id: str, run_output: Any = None) -> None:
@@ -290,7 +290,7 @@ async def acleanup_run(run_id: str, run_output: Any = None) -> None:
         return
     await _cancellation_manager.acleanup_run(run_id)
     if _ended_for_good(run_output):
-        await adrop_steers(run_id)
+        await adrop_steers(run_id, run_output)
 
 
 def raise_if_cancelled(run_id: str) -> None:
@@ -380,3 +380,18 @@ async def adrain_member_tasks(team_run_id: str, timeout: float = 5.0) -> None:
         await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=timeout)
     except asyncio.TimeoutError:
         logger.warning(f"Timed out draining {len(tasks)} member task(s) for run {team_run_id}")
+
+
+def keep_stopped_run(cancellation: BaseException, run_response: Any) -> None:
+    """Hand the run that the cancellation of its task stopped to whoever awaited it.
+
+    The run cannot be returned, because the cancellation carries on up. It rides on the exception
+    instead. A team reads it to record the run of a member that a steer, or the end of the team's own
+    task, stopped while it executed.
+    """
+    cancellation.stopped_run = run_response  # type: ignore[attr-defined]
+
+
+def stopped_run(cancellation: BaseException) -> Optional[Any]:
+    """The run a cancellation stopped, when the run handed it over (see keep_stopped_run)."""
+    return getattr(cancellation, "stopped_run", None)

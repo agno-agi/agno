@@ -202,6 +202,7 @@ def create_run_steered_event(from_run_response: RunOutput, steer: RunSteer) -> R
         agent_name=from_run_response.agent_name,  # type: ignore
         run_id=from_run_response.run_id,
         steer_id=steer.id,
+        interrupt=steer.interrupt,
         content=steer.content,
     )
 
@@ -328,6 +329,7 @@ def create_team_run_steered_event(from_run_response: TeamRunOutput, steer: RunSt
         team_name=from_run_response.team_name,  # type: ignore
         run_id=from_run_response.run_id,
         steer_id=steer.id,
+        interrupt=steer.interrupt,
         content=steer.content,
     )
 

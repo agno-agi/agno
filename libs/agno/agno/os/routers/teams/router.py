@@ -1233,6 +1233,9 @@ def get_team_router(
             "tool batch, or once it has answered when no tool is running, as a user message the next model "
             "call sees, and the run emits a `TeamRunSteered` event. A message taken in after an answer "
             "starts the answer over.\n\n"
+            "With `interrupt=true` the run does not wait for the tool batch: it stops the model call or "
+            "the tool calls it is in, gives each stopped call a result that says so, and takes the message in. "
+            "A tool declared with `interruptible=False` is never stopped.\n\n"
             "**Note:** A run checks one last time when its model is about to stop. A message that arrives "
             "after that is not taken in and is dropped when the run completes: the run then ends without a "
             "`TeamRunSteered` event for it, and the message should be sent as a new run."
@@ -1255,6 +1258,13 @@ def get_team_router(
         team_id: str,
         run_id: str,
         input: str = Form(..., description="The message to send to the run."),
+        interrupt: bool = Form(
+            default=False,
+            description=(
+                "Stop the model call or the tool calls the run is in and take the message in at once, "
+                "instead of waiting for the current tool batch to finish."
+            ),
+        ),
         session_id: Optional[str] = Query(
             default=None,
             description="Session ID the run belongs to. Required for non-admin JWT users.",
@@ -1272,6 +1282,7 @@ def get_team_router(
                 run_id=run_id,
                 session_id=session_id,
                 input=input,
+                interrupt=interrupt,
                 is_factory=True,
             )
 
@@ -1306,6 +1317,7 @@ def get_team_router(
             run_id=run_id,
             session_id=session_id,
             input=input,
+            interrupt=interrupt,
         )
 
     @router.post(

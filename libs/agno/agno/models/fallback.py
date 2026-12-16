@@ -189,6 +189,10 @@ def _copy_kwargs_with_fresh_messages(kwargs: dict) -> dict:
         callback = attempt.get("after_tool_results")
         if isinstance(callback, BaseToolBatchCallback):
             attempt["after_tool_results"] = callback.for_messages(attempt["messages"])
+        # What stops the model loop for a steer goes by the messages too: by the ones this attempt reads.
+        for_messages = getattr(attempt.get("interrupt"), "for_messages", None)
+        if for_messages is not None:
+            attempt["interrupt"] = for_messages(attempt["messages"])
     return attempt
 
 

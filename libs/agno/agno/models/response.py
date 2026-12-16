@@ -21,6 +21,7 @@ class ModelResponseEvent(str, Enum):
     model_request_started = "ModelRequestStarted"
     model_request_completed = "ModelRequestCompleted"
     fallback_model_activated = "FallbackModelActivated"
+    model_request_interrupted = "ModelRequestInterrupted"
     # The run took a steer in after the model's answer: the answer is superseded by the next one.
     steered_after_answer = "SteeredAfterAnswer"
 
@@ -33,6 +34,9 @@ class ToolExecution:
     tool_name: Optional[str] = None
     tool_args: Optional[Dict[str, Any]] = None
     tool_call_error: Optional[bool] = None
+    # True when a steer sent with interrupt=True stopped the call before it returned. Such a call has
+    # no result of its own, so tool_call_error is set as well: this tells it from a call that failed.
+    interrupted: Optional[bool] = None
     result: Optional[str] = None
     metrics: Optional[ToolCallMetrics] = None
 
@@ -116,6 +120,7 @@ class ToolExecution:
             tool_args=data.get("tool_args"),
             toolkit=data.get("toolkit"),
             tool_call_error=data.get("tool_call_error"),
+            interrupted=data.get("interrupted"),
             result=data.get("result"),
             child_run_id=data.get("child_run_id"),
             stop_after_tool_call=data.get("stop_after_tool_call", False),

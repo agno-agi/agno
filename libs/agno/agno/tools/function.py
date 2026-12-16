@@ -1259,6 +1259,8 @@ RUNTIME_ONLY_FIELDS = (
     "stop_after_tool_call",
     # Decides whether the other calls of the same model response run, so it comes back with the tool
     "skip_other_tool_calls",
+    # Decides whether a steer sent with interrupt=True may stop the tool, so it comes back with the tool
+    "interruptible",
     "prepare_confirmation",
     "pre_hook",
     "post_hook",
@@ -1381,6 +1383,9 @@ class Function(BaseModel):
     show_result: bool = False
     # If True, the agent will stop after the function call.
     stop_after_tool_call: bool = False
+    # If False, a steer sent with interrupt=True does not stop this function: a tool batch
+    # that holds it runs to its end, and the steer is taken in after it.
+    interruptible: bool = True
     # A terminal opt-out must take precedence over other calls in the same model response.
     skip_other_tool_calls: bool = Field(default=False, exclude=True, repr=False)
     # Hook that runs before the function is executed.

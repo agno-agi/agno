@@ -215,3 +215,13 @@
 **Result:** The run emitted `RunSteered` after the research tool batch and answered with the two-line summary the steer asked for, not the report.
 
 ---
+
+### steer_run_now.py
+
+**Status:** PASS
+
+**Description:** Sends a message with `interrupt=True` while two 60-second tool calls are running, with `gpt-5.6-luna`. Tested 2026-12-03.
+
+**Result:** Both tool calls were cancelled when the steer arrived, the run emitted `RunSteered`, and the model answered the steer in one line, saying the research had been interrupted before it returned anything.
+
+---

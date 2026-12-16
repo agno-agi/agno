@@ -102,6 +102,13 @@ class RunCancelledException(Exception):
         self.error_id = "run_cancelled_error"
 
 
+class RunInterrupted(Exception):
+    """Raised inside the model loop when a steer stopped the model call or the tool batch it was in.
+
+    The loop catches it, takes the steer in and asks the model again: it never leaves a run.
+    """
+
+
 class AgnoError(Exception):
     """Exception raised when an internal error occurs."""
 

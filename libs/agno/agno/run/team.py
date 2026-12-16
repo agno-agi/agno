@@ -363,6 +363,8 @@ class RunSteeredEvent(BaseTeamRunEvent):
     event: str = TeamRunEvent.run_steered.value
     # The id the steer was accepted under; also the id of the user message it became.
     steer_id: Optional[str] = None
+    # True when the steer was sent to stop the run instead of waiting for its tool batch.
+    interrupt: bool = False
 
 
 @dataclass
