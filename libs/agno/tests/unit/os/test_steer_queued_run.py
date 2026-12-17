@@ -709,6 +709,41 @@ async def test_a_queued_run_sent_to_one_run_is_not_sent_to_another(manager):
     assert manager.get_pending_steers(RUNNING) == []
 
 
+@pytest.mark.asyncio
+async def test_a_queued_run_sent_to_the_next_run_meanwhile_is_not_sent_to_the_one_before(manager, monkeypatch):
+    # A request sends the queued run to the running run, and is slow. That run finishes, the
+    # next one starts, and a second request sends the queued run to it. The first request must
+    # not put its own record over that one: the worker would look at the wrong run, find the
+    # steer was not taken in, and execute a message the other run was given.
+    queue = _Queue()
+    await queue.accept(RUNNING)
+    await queue.accept("run-b1", "first in line")
+    await queue.accept(QUEUED, MESSAGE)
+    assert (await queue.claim())["id"] == RUNNING  # type: ignore[index]
+    checked = os_steering._aqueued_input
+    meanwhile: List[httpx.Response] = []
+
+    async def _slow_once_checked(*args: Any, **kwargs: Any) -> str:
+        input = await checked(*args, **kwargs)
+        if kwargs["run_id"] == RUNNING:
+            running = await queue.ticket(RUNNING)
+            assert await queue.store.complete_job(RUNNING, "w", running["attempt"], "completed")
+            assert (await queue.claim())["id"] == "run-b1"  # type: ignore[index]
+            meanwhile.append(await queue.steer(run_id="run-b1", queued_run_id=QUEUED))
+        return input
+
+    monkeypatch.setattr(os_steering, "_aqueued_input", _slow_once_checked)
+
+    response = await queue.steer(queued_run_id=QUEUED)
+
+    assert [r.status_code for r in meanwhile] == [202]
+    assert response.status_code == 409
+    assert "already sent to run run-b1" in response.json()["detail"]
+    assert (await queue.ticket(QUEUED))["payload"]["steered_into"] == {"run_id": "run-b1", "interrupt": False}
+    assert manager.get_pending_steers(RUNNING) == []
+    assert [s.id for s in manager.get_pending_steers("run-b1")] == [QUEUED]
+
+
 @pytest.mark.parametrize(
     "queued",
     [

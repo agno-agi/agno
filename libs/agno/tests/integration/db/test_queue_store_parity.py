@@ -1054,13 +1054,24 @@ class TestSteerJobParity:
         assert claimed["payload"]["steered_into"] == STEERED_INTO
 
     @pytest.mark.asyncio
-    async def test_recording_again_replaces_the_record(self, steer_store):
+    async def test_recording_again_for_the_same_run_replaces_the_record(self, steer_store):
         await steer_store.enqueue_job(make_job("r1"))
         await steer_store.steer_job("r1", STEERED_INTO)
 
         assert await steer_store.steer_job("r1", {"run_id": "r0", "interrupt": True}) is True
 
         assert (await steer_store.get_job("r1"))["payload"]["steered_into"] == {"run_id": "r0", "interrupt": True}
+
+    @pytest.mark.asyncio
+    async def test_a_ticket_sent_to_one_run_is_not_recorded_for_another(self, steer_store):
+        # Decided where the record is written: a request that read the ticket before it was sent
+        # to r0 must not replace that record with its own.
+        await steer_store.enqueue_job(make_job("r1"))
+        await steer_store.steer_job("r1", STEERED_INTO)
+
+        assert await steer_store.steer_job("r1", {"run_id": "another-run", "interrupt": True}) is False
+
+        assert (await steer_store.get_job("r1"))["payload"]["steered_into"] == STEERED_INTO
 
     @pytest.mark.asyncio
     async def test_a_claimed_ticket_is_not_recorded(self, steer_store):

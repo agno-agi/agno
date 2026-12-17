@@ -6833,8 +6833,10 @@ class AsyncPostgresDb(AsyncBaseDb):
         """Record on a ticket that still waits for its first claim that its input was sent to a run as a steer.
 
         The worker reads the record when it claims the ticket, and runs it only when the steer
-        was not delivered. False once the ticket was claimed: a run that started is not steered away."""
-        from agno.db.schemas.jobs import STEERED_INTO_PAYLOAD_KEY
+        was not delivered. False once the ticket was claimed: a run that started is not steered away.
+        False too for a ticket already sent to another run: the worker looks at one run only, so the
+        record of the first is never replaced. Both are decided where the record is written."""
+        from agno.db.schemas.jobs import STEERED_INTO_PAYLOAD_KEY, steered_elsewhere
 
         try:
             table = await self._get_table(table_type="jobs")
@@ -6843,7 +6845,7 @@ class AsyncPostgresDb(AsyncBaseDb):
             async with self.async_session_factory() as sess:
                 async with sess.begin():
                     await sess.connection(execution_options={"isolation_level": "READ COMMITTED"})
-                    # The row lock holds a claim off until the record is written, or finds the ticket claimed.
+                    # The row lock holds a claim, and another record, off until this one is written.
                     row = (
                         (
                             await sess.execute(
@@ -6855,7 +6857,7 @@ class AsyncPostgresDb(AsyncBaseDb):
                         .mappings()
                         .first()
                     )
-                    if row is None:
+                    if row is None or steered_elsewhere(row["payload"], steered_into):
                         return False
                     payload = {**(row["payload"] or {}), STEERED_INTO_PAYLOAD_KEY: dict(steered_into)}
                     await sess.execute(

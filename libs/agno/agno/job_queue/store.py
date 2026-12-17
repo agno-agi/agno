@@ -19,7 +19,7 @@ import asyncio
 import time
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-from agno.db.schemas.jobs import STEERED_INTO_PAYLOAD_KEY
+from agno.db.schemas.jobs import STEERED_INTO_PAYLOAD_KEY, steered_elsewhere
 from agno.job_queue.session import is_serialized, next_session_seq, session_blocked, session_blocker, with_session_seq
 
 
@@ -284,10 +284,14 @@ class InMemoryQueueStore:
         """Record on a ticket that still waits for its first claim that its input was sent to a run as a steer.
 
         The worker reads the record when it claims the ticket, and runs it only when the steer
-        was not delivered. False once the ticket was claimed: a run that started is not steered away."""
+        was not delivered. False once the ticket was claimed: a run that started is not steered away.
+        False too for a ticket already sent to another run: the worker looks at one run only, so the
+        record of the first is never replaced. Both are decided where the record is written."""
         async with self._lock:
             job = self._jobs.get(job_id)
             if job is None or job["status"] != "queued" or job["attempt"] != 0:
+                return False
+            if steered_elsewhere(job.get("payload"), steered_into):
                 return False
             job["payload"] = {**(job.get("payload") or {}), STEERED_INTO_PAYLOAD_KEY: dict(steered_into)}
             job["updated_at"] = int(time.time())

@@ -6,7 +6,7 @@ from typing import Any, Dict, Optional
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from agno.db.schemas.jobs import STEERED_INTO_PAYLOAD_KEY
+from agno.db.schemas.jobs import STEERED_INTO_PAYLOAD_KEY, steered_elsewhere
 from agno.os.middleware.user_scope import (
     SESSION_ID_REQUIRED,
     ComponentType,
@@ -206,12 +206,8 @@ async def _aqueued_input(
         raise _queued_run_started(queued_run_id)
     if payload.get("continue"):
         raise _queued_run_started(queued_run_id)
-    earlier = payload.get(STEERED_INTO_PAYLOAD_KEY)
-    if isinstance(earlier, dict) and earlier.get("run_id") != run_id:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Run {queued_run_id} was already sent to run {earlier.get('run_id')} as a steer",
-        )
+    if steered_elsewhere(payload, {"run_id": run_id}):
+        raise _queued_run_sent_elsewhere(queued_run_id, payload)
     try:
         blocker = await blocker_of(queued_run_id)
     except Exception as e:
@@ -233,6 +229,11 @@ async def _aqueued_input(
             detail="This queued run carries settings a steer cannot carry. It runs as its own run.",
         )
     return input
+
+
+def _queued_run_sent_elsewhere(queued_run_id: str, payload: Dict[str, Any]) -> HTTPException:
+    other = (payload.get(STEERED_INTO_PAYLOAD_KEY) or {}).get("run_id")
+    return HTTPException(status_code=409, detail=f"Run {queued_run_id} was already sent to run {other} as a steer")
 
 
 def _queued_run_cancelled(queued_run_id: str, run_id: str) -> HTTPException:
@@ -423,6 +424,10 @@ async def asteer_component_run(
             log_error(f"Could not record the steer of queued run {queued_run_id}: {e}")
             raise HTTPException(status_code=503, detail="Steering is unavailable")
         if not recorded:
+            # Claimed since it was read above, or sent to another run by a request that came in between.
+            ticket = await _aread_ticket(request, queued_run_id)
+            if ticket is not None and steered_elsewhere(ticket.get("payload"), {"run_id": run_id}):
+                raise _queued_run_sent_elsewhere(queued_run_id, ticket.get("payload") or {})
             raise _queued_run_started(queued_run_id)
         left = await _aleft_the_queue(request, run_id, queued_run_id)
         if left is not None:
