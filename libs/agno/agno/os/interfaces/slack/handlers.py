@@ -194,21 +194,17 @@ async def _thread_engages_bot(event_context: EventContext, client: Any, ctx: Sla
 
 async def _skips_followup(event_context: EventContext, ctx: SlackContext) -> bool:
     """Ask the reply decision model about an untagged thread reply it can judge; False leaves it to the agent."""
-    model = ctx.reply_decision_model
+    decision = getattr(ctx.company, "reply_decision", None)
     # Without the quoted thread or with files the model cannot see, the agent decides
-    if model is None or not event_context.thread_context or event_context.event.get("files"):
+    if decision is None or not event_context.thread_context or event_context.event.get("files"):
         return False
+    model, threshold = decision
     awaits_approval = any(
         parked.channel == event_context.channel and parked.thread_ts == event_context.thread_ts
         for parked in ctx.runs.parked()
     )
     return await reply_not_needed(
-        model,
-        ctx.reply_decision_threshold,
-        event_context.text,
-        event_context.thread_context,
-        event_context.owner,
-        awaits_approval,
+        model, threshold, event_context.text, event_context.thread_context, event_context.owner, awaits_approval
     )
 
 

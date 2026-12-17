@@ -22,7 +22,7 @@ hands each event to the interface. The demo environment installs both.
 |---|---|
 | `basic.py` | One persistent Agent; DMs versus channel mention filtering |
 | `thread_followups.py` | Choose which untagged replies to answer after a mention |
-| `thread_followups_decision_model.py` | Let a decision model leave thanks and side conversations unanswered before the agent runs |
+| `thread_followups_decision_model.py` | Super Agent asks a decision model which untagged replies need an answer before it runs |
 | `streaming_ux.py` | Loading messages, suggested prompts, task cards, long replies, and Stop |
 | `slack_tools.py` | Channel history, threads, workspace search, and file transfer |
 | `user_memory.py` | Cross-thread user memory with resolved Slack identity |
@@ -202,15 +202,17 @@ turn ends, in case the model sends text before calling `skip_reply`.
 If Slack cannot refresh a thread the bot has already joined, the agent can
 still answer or skip using the message and any available session history.
 
-With `reply_decision_model` set to a decision model such as `OpenAIDecisions`,
-that model reads each untagged follow-up first: the quoted thread, the new
-message, and whether the agent posted last or waits on an approval. When the
+Super Agent can ask a decision model first. With
+`OSManager(reply_decision_model=OpenAIDecisions())`, that model reads each
+untagged follow-up before Super Agent runs: the quoted thread, the new message,
+and whether Super Agent posted last or waits on an approval. When the
 probability that no reply is needed reaches `reply_decision_threshold` (0.9 by
-default), the agent does not run: no run is stored and Slack shows nothing.
-Any other answer runs the agent as above, with `skip_reply` still on offer.
-So does an error, a timeout after ten seconds or a refusal from the decision
-model, each logged as a warning. A follow-up with a file, or one whose thread
-Slack could not return, always goes to the agent.
+default), Super Agent does not run: no run is stored and Slack shows nothing.
+Any other answer runs it as above, with `skip_reply` still on offer. So does an
+error, a timeout after ten seconds or a refusal from the decision model, each
+logged as a warning. A follow-up with a file, or one whose thread Slack could
+not return, always goes to Super Agent. Agents and teams other than Super
+Agent are not asked this way.
 
 Direct mentions and DMs do not offer `skip_reply`. Workflows, remote components
 and external coding agents keep their existing behavior of answering each

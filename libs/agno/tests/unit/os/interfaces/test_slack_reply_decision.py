@@ -1,19 +1,19 @@
 import asyncio
+from types import SimpleNamespace
 from typing import Any, List
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from fastapi import APIRouter
 
 pytest.importorskip("slack_sdk", reason="slack_sdk not installed")
 
 from agno.agent import Agent
+from agno.db.sqlite import SqliteDb
 from agno.exceptions import ModelProviderError
 from agno.models.decision import DecisionModel
+from agno.os import AgentOS, OSManager
 from agno.os.interfaces.slack import Slack, followups
-from agno.os.interfaces.slack.context import build_context
 from agno.os.interfaces.slack.handlers import handle_message
-from agno.os.interfaces.slack.router import attach_routes
 
 from .conftest import (
     BOT_USER_ID,
@@ -51,14 +51,22 @@ def _decisions(answer: Any) -> DecisionModel:
     return model
 
 
-def _ctx(decisions: Any, agent: Any = None, **settings):
+def _company(decisions: Any, threshold: float = 0.9) -> SimpleNamespace:
+    """What the Slack interface sees of the AgentOS whose Super Agent it serves."""
+    return SimpleNamespace(
+        reply_decision=None if decisions is None else (decisions, threshold),
+        agent_os=None,
+        proactive_thread=AsyncMock(return_value=None),
+        authorize=AsyncMock(return_value=None),
+    )
+
+
+def _ctx(decisions: Any, agent: Any = None, threshold: float = 0.9, **settings):
     ctx = make_ctx(
-        agent=agent or Agent(id="assistant", model=FakeModel()),
-        reply_to_thread_after_mention=True,
-        reply_decision_model=decisions,
-        **settings,
+        agent=agent or Agent(id="assistant", model=FakeModel()), reply_to_thread_after_mention=True, **settings
     )
     ctx.bot_user_id = BOT_USER_ID
+    ctx.company = _company(decisions, threshold)
     return ctx
 
 
@@ -124,7 +132,7 @@ async def test_any_other_answer_runs_the_agent_with_skip_reply(streaming, probab
 @pytest.mark.asyncio
 @pytest.mark.parametrize("threshold, skipped", [(0.9, False), (0.7, True), (0.6, True)])
 async def test_the_threshold_is_how_sure_a_no_must_be(threshold, skipped):
-    ctx, client = _ctx(_decisions(0.3), reply_decision_threshold=threshold), _client()
+    ctx, client = _ctx(_decisions(0.3), threshold=threshold), _client()
     with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
         await handle_message(_reply(), client, ctx)
     assert run.await_count == (0 if skipped else 1)
@@ -155,10 +163,12 @@ async def test_a_failed_decision_leaves_the_turn_to_the_agent_with_a_warning(ans
 
 
 @pytest.mark.asyncio
-async def test_without_a_decision_model_every_followup_runs_the_agent():
+@pytest.mark.parametrize("super_agent", [True, False])
+async def test_without_a_decision_model_every_followup_runs_the_agent(super_agent):
     main = FakeModel()
     ctx, client = _ctx(None, Agent(id="assistant", model=main), streaming=False), _client()
-    assert ctx.reply_decision_model is None
+    if not super_agent:
+        ctx.company = None
     with patch("agno.os.interfaces.slack.handlers.reply_not_needed", new_callable=AsyncMock) as asked:
         await handle_message(_reply("thanks"), client, ctx)
     asked.assert_not_awaited()
@@ -244,34 +254,36 @@ async def test_the_model_is_given_the_thread_the_message_and_what_the_agent_wait
     assert "short approval" in question["criteria"]["true"] and "thanks" in question["criteria"]["false"]
 
 
-def test_the_settings_are_checked_and_reach_the_context():
+def test_the_setting_is_checked_on_the_super_agent_config():
     decisions = _decisions(0.0)
     with pytest.raises(TypeError, match="reply_decision_model"):
-        make_ctx(reply_decision_model=FakeModel())
-    for threshold in (0.5, 0, 1.01, True):
+        OSManager(reply_decision_model=FakeModel())
+    for threshold in (0.5, 0, 1.01, True, "0.9"):
         with pytest.raises(ValueError, match="reply_decision_threshold"):
-            make_ctx(reply_decision_model=decisions, reply_decision_threshold=threshold)
-    assert make_ctx().reply_decision_threshold == 0.9
+            OSManager(reply_decision_model=decisions, reply_decision_threshold=threshold)
+    config = OSManager(reply_decision_model=decisions)
+    assert (config.reply_decision_model, config.reply_decision_threshold) == (decisions, 0.9)
+    assert OSManager().reply_decision_model is None
 
-    slack = Slack(
-        agent=make_agent_mock(),
-        token=TOKEN,
-        signing_secret=SIGNING_SECRET,
-        reply_to_thread_after_mention=True,
-        reply_decision_model=decisions,
-        reply_decision_threshold=1,
+
+def test_slack_serving_super_agent_reads_the_setting_from_its_agent_os(tmp_path):
+    decisions = _decisions(0.0)
+    agent_os = AgentOS(
+        db=SqliteDb(db_file=str(tmp_path / "os.db")),
+        manager=OSManager(model=FakeModel(), access_docs=False, reply_decision_model=decisions),
+        telemetry=False,
     )
-    slack.reply_decision_threshold = 0.8
-    slack.get_router()
-    assert (slack.ctx.reply_decision_model, slack.ctx.reply_decision_threshold) == (decisions, 0.8)
+    slack = Slack(team=agent_os.manager, token=TOKEN, signing_secret=SIGNING_SECRET, reply_to_thread_after_mention=True)
+    agent_os.interfaces.append(slack)
+    agent_os.get_app()
+    assert slack.ctx.company.reply_decision == (decisions, 0.9)
 
-    with patch("agno.os.interfaces.slack.router.build_context", wraps=build_context) as built:
-        attach_routes(
-            APIRouter(),
-            agent=make_agent_mock(),
-            token=TOKEN,
-            signing_secret=SIGNING_SECRET,
-            reply_decision_model=decisions,
-        )
-    assert built.call_args.kwargs["reply_decision_model"] is decisions
-    assert built.call_args.kwargs["reply_decision_threshold"] == 0.9
+    plain = AgentOS(
+        db=SqliteDb(db_file=str(tmp_path / "plain.db")),
+        manager=OSManager(model=FakeModel(), access_docs=False),
+        telemetry=False,
+    )
+    slack = Slack(team=plain.manager, token=TOKEN, signing_secret=SIGNING_SECRET)
+    plain.interfaces.append(slack)
+    plain.get_app()
+    assert slack.ctx.company.reply_decision is None
