@@ -1558,6 +1558,16 @@ class QueueWorker:
             return settled
         return False
 
+    @staticmethod
+    async def _awithdraw_steer(job: Dict[str, Any]) -> None:
+        """Take back the steer a waiting ticket's input was sent as, if it was sent as one. Never raises."""
+        from agno.db.schemas.jobs import STEERED_INTO_PAYLOAD_KEY
+        from agno.run.steer import aack_steers
+
+        steered_into = (job.get("payload") or {}).get(STEERED_INTO_PAYLOAD_KEY)
+        if isinstance(steered_into, dict) and steered_into.get("run_id"):
+            await aack_steers(steered_into["run_id"], [job["id"]])
+
     async def acancel_queued(self, run_id: str) -> bool:
         """Cancel a still-waiting ticket (QUEUED or PAUSED): run row FIRST,
         ticket tombstone second. Claimed/running jobs are not touched here:
@@ -1576,16 +1586,11 @@ class QueueWorker:
             prior = await self.store.get_job(run_id)
         if prior is None or prior.get("job_type", "run") != "run" or prior.get("status") not in ("queued", "paused"):
             return False
-        from agno.db.schemas.jobs import STEERED_INTO_PAYLOAD_KEY
         from agno.run.base import CancellationStage
 
-        steered_into = (prior.get("payload") or {}).get(STEERED_INTO_PAYLOAD_KEY)
-        if isinstance(steered_into, dict) and steered_into.get("run_id"):
-            # Its input was sent to a running run as a steer. A message that is cancelled must not
-            # be taken in there either; one the run already took in stays part of that run.
-            from agno.run.steer import aack_steers
-
-            await aack_steers(steered_into["run_id"], [run_id])
+        # Its input may have been sent to a running run as a steer. A message that is cancelled must
+        # not be taken in there either; one the run already took in stays part of that run.
+        await self._awithdraw_steer(prior)
 
         # The stage is the status the RUN held, which the ticket's own status
         # only approximates: a continued ticket sits queued again with its
@@ -1656,6 +1661,12 @@ class QueueWorker:
                 "the racing leg is cancelled by the registered intent at its first checkpoint"
             )
             return False
+        # The ticket could be sent as a steer until it was marked just now: after it was read above,
+        # or with its steer held after the withdrawal above. The ticket as it stands says where.
+        marked = None
+        with contextlib.suppress(Exception):
+            marked = await self.store.get_job(run_id)
+        await self._awithdraw_steer(marked or prior)
         from agno.os.event_streams import get_event_stream
         from agno.run.base import RunStatus
 

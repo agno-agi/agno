@@ -24,7 +24,7 @@ from agno.run.cancel import (
     get_cancellation_manager,
 )
 from agno.run.cancellation_management.base import RunOwner
-from agno.run.steer import asteer_run, get_steering_manager
+from agno.run.steer import aack_steers, asteer_run, get_steering_manager
 from agno.utils.log import log_error
 
 # A run in one of these states has no tool batch ahead of it to take a steer in.
@@ -235,6 +235,41 @@ async def _aqueued_input(
     return input
 
 
+def _queued_run_cancelled(queued_run_id: str, run_id: str) -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail=f"Run {queued_run_id} was cancelled, so it was not sent to run {run_id} as a steer",
+    )
+
+
+async def _awas_cancelled(request: Request, queued_run_id: str) -> bool:
+    """Whether the queued run's ticket reads cancelled. False when it cannot be read."""
+    ticket = await _aread_ticket(request, queued_run_id)
+    return ticket is not None and ticket.get("status") == "cancelled"
+
+
+async def _atake_back_if_cancelled(request: Request, run_id: str, queued_run_id: str) -> bool:
+    """Take the steer of a queued run back when the run was cancelled while the steer was being held.
+
+    A cancel withdraws the steer of the run it cancels. One that lands between the record on the
+    ticket and the steer finds none to withdraw: the handler looks at the ticket before it holds
+    the steer, and here once more after, for a cancel that came in between. A cancel that marks
+    the ticket after this look withdraws the steer itself (see ``QueueWorker.acancel_queued``),
+    so one of the two always does.
+
+    True when a steer was taken back. A run that took the message in before this is left with
+    it, as it is when the cancel comes after.
+    """
+    if not await _awas_cancelled(request, queued_run_id):
+        return False
+    try:
+        held = any(steer.id == queued_run_id for steer in await get_steering_manager().aget_pending_steers(run_id))
+    except Exception:
+        held = False
+    await aack_steers(run_id, [queued_run_id])
+    return held
+
+
 async def asteer_component_run(
     request: Request,
     component: Any,
@@ -376,6 +411,9 @@ async def asteer_component_run(
             raise HTTPException(status_code=503, detail="Steering is unavailable")
         if not recorded:
             raise _queued_run_started(queued_run_id)
+        if await _awas_cancelled(request, queued_run_id):
+            # Cancelled since the record: nothing is held, so the run is not stopped for it either.
+            raise _queued_run_cancelled(queued_run_id, run_id)
         named["steer_id"] = queued_run_id
 
     # The routes require the component to have asteer_run, so the component's own is the one called:
@@ -388,4 +426,6 @@ async def asteer_component_run(
     except Exception as e:
         log_error(f"Could not hold a steer for run {run_id}: {e}")
         raise HTTPException(status_code=503, detail="Steering is unavailable")
+    if queued_run_id is not None and await _atake_back_if_cancelled(request, run_id, queued_run_id):
+        raise _queued_run_cancelled(queued_run_id, run_id)
     return JSONResponse(status_code=202, content={"run_id": run_id, "steer_id": steer.id})

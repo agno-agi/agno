@@ -324,6 +324,81 @@ async def test_cancelling_a_queued_run_withdraws_its_steer(manager):
     assert await queue.run_next() is None
 
 
+@pytest.mark.asyncio
+async def test_a_queued_run_cancelled_while_it_is_sent_is_not_held_as_a_steer(manager, monkeypatch):
+    # The cancel lands between the record on the ticket and the steer: it found no steer to
+    # withdraw, and the message of a cancelled run was then held for the running one.
+    queue = _Queue()
+    await _held(queue)
+    record = queue.store.steer_job
+    cancelled: List[bool] = []
+
+    async def _cancelled_once_recorded(job_id: str, steered_into: Dict[str, Any]) -> bool:
+        recorded = await record(job_id, steered_into)
+        cancelled.append(await queue.worker.acancel_queued(job_id))
+        return recorded
+
+    monkeypatch.setattr(queue.store, "steer_job", _cancelled_once_recorded)
+
+    held: List[str] = []
+    hold = manager.add_steer
+    monkeypatch.setattr(manager, "add_steer", lambda run_id, steer: held.append(steer.id) or hold(run_id, steer))
+
+    response = await queue.steer(queued_run_id=QUEUED, interrupt="true")
+
+    assert cancelled == [True]
+    assert response.status_code == 409
+    assert "cancelled" in response.json()["detail"]
+    # Never held, so the running run is not stopped for a message that was cancelled.
+    assert held == []
+    assert manager.get_pending_steers(RUNNING) == []
+    assert (await queue.ticket(QUEUED))["status"] == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_a_queued_run_cancelled_as_its_steer_is_held_has_the_steer_taken_back(manager, monkeypatch):
+    # The cancel lands after the last look at the ticket and before the steer is held.
+    queue = _Queue()
+    await _held(queue)
+    hold = manager.aadd_steer
+    cancelled: List[bool] = []
+
+    async def _cancelled_first(run_id: str, steer: Any) -> None:
+        cancelled.append(await queue.worker.acancel_queued(steer.id))
+        await hold(run_id, steer)
+
+    monkeypatch.setattr(manager, "aadd_steer", _cancelled_first)
+
+    response = await queue.steer(queued_run_id=QUEUED)
+
+    assert cancelled == [True]
+    assert response.status_code == 409
+    assert manager.get_pending_steers(RUNNING) == []
+
+
+@pytest.mark.asyncio
+async def test_a_queued_run_sent_while_it_is_cancelled_is_withdrawn(manager, monkeypatch):
+    # The cancel read the ticket before it was sent anywhere, so it knew of no steer. The run is
+    # sent and held as a steer before the cancel marks the ticket.
+    queue = _Queue()
+    await _held(queue)
+    tombstone = queue.store.cancel_job
+    responses: List[httpx.Response] = []
+
+    async def _sent_before_the_tombstone(job_id: str) -> bool:
+        responses.append(await queue.steer(queued_run_id=QUEUED))
+        assert [s.id for s in manager.get_pending_steers(RUNNING)] == [QUEUED]
+        return await tombstone(job_id)
+
+    monkeypatch.setattr(queue.store, "cancel_job", _sent_before_the_tombstone)
+
+    assert await queue.worker.acancel_queued(QUEUED) is True
+
+    assert [r.status_code for r in responses] == [202]
+    assert manager.get_pending_steers(RUNNING) == []
+    assert (await queue.ticket(QUEUED))["status"] == "cancelled"
+
+
 @pytest.mark.parametrize(
     "data",
     [{}, {"input": "hello", "queued_run_id": QUEUED}],
