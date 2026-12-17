@@ -1,4 +1,4 @@
-"""Resolve a paused agent or team run by asking the MCP client's user, through MCP elicitation."""
+"""Resolve a paused agent, team or workflow run by asking the MCP client's user, through MCP elicitation."""
 
 import base64
 import binascii
@@ -18,8 +18,14 @@ _KEY_VERSION = 1
 # How much of a tool call's arguments a confirmation question quotes.
 _ARGS_LIMIT = 300
 
+# How much of a step's output a review question quotes.
+_OUTPUT_LIMIT = 1000
+
 # The key that names the component in a question's key: an agent's keys read as they did before teams were asked
-_COMPONENT_KEYS = {"agents": "agent", "teams": "team"}
+_COMPONENT_KEYS = {"agents": "agent", "teams": "team", "workflows": "workflow"}
+
+# How an error message names each kind of component
+COMPONENT_NAMES = {"agents": "agent", "teams": "team", "workflows": "workflow"}
 
 _JSON_TYPES = {str: "string", int: "integer", float: "number", bool: "boolean"}
 _JSON_TYPE_NAMES = {"str": "string", "int": "integer", "float": "number", "bool": "boolean"}
@@ -29,6 +35,24 @@ _CONFIRM_SCHEMA: Dict[str, Any] = {
     "properties": {
         "confirm": {"type": "boolean", "title": "Allow", "description": "Allow this tool call to run."},
         "note": {"type": "string", "title": "Note", "description": "Optional reason, shown to the agent."},
+    },
+    "required": ["confirm"],
+}
+
+_STEP_CONFIRM_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "confirm": {"type": "boolean", "title": "Run", "description": "Let this step run."},
+        "note": {"type": "string", "title": "Note", "description": "Optional reason, kept with the workflow run."},
+    },
+    "required": ["confirm"],
+}
+
+_REVIEW_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "confirm": {"type": "boolean", "title": "Accept", "description": "Accept this step's output."},
+        "note": {"type": "string", "title": "Feedback", "description": "Optional feedback, given to a retried step."},
     },
     "required": ["confirm"],
 }
@@ -111,8 +135,12 @@ def _question(requirement: Any) -> Optional[Tuple[str, Dict[str, Any]]]:
 
 def questions(run_output: Any) -> Optional[List[Tuple[Any, str, Dict[str, Any]]]]:
     """A question for every requirement the paused run waits on, or None if any cannot be asked."""
+    from agno.run.workflow import WorkflowRunOutput
+
     if not getattr(run_output, "is_paused", False):
         return None
+    if isinstance(run_output, WorkflowRunOutput):
+        return _workflow_questions(run_output)
     requirements = getattr(run_output, "active_requirements", None) or []
     if not requirements:
         return None
@@ -125,8 +153,19 @@ def questions(run_output: Any) -> Optional[List[Tuple[Any, str, Dict[str, Any]]]
     return asked
 
 
+def open_requirement_ids(run_output: Any) -> set:
+    """The ids of the requirements the paused run waits on, as its questions name them."""
+    from agno.run.workflow import WorkflowRunOutput
+
+    if isinstance(run_output, WorkflowRunOutput):
+        return {item.id for item, _, _ in _workflow_questions(run_output) or []}
+    return {requirement.id for requirement in getattr(run_output, "active_requirements", None) or []}
+
+
 def apply_answer(requirement: Any, action: str, content: Optional[Dict[str, Any]]) -> bool:
     """Resolve a requirement from the user's answer. False leaves it unresolved, so the run stays paused."""
+    if isinstance(requirement, StepQuestion):
+        return requirement.apply(action, content or {})
     content = content or {}
     if requirement.needs_user_input:
         if action == "decline":
@@ -160,8 +199,169 @@ def _decline_form(requirement: Any, note: str) -> None:
     requirement.confirmation_note = note
 
 
+class StepQuestion:
+    """One question about a paused workflow step: the step itself, or an agent or team paused inside it."""
+
+    def __init__(
+        self,
+        run_output: Any,
+        step: Any,
+        position: int,
+        kind: str,
+        executor_index: Optional[int] = None,
+        executor_requirement: Any = None,
+    ) -> None:
+        self.run_output = run_output
+        self.step = step
+        self.kind = kind
+        self.executor_index = executor_index
+        self.executor_requirement = executor_requirement
+        # The pause's place in the run names it: a loop pauses on one step again, under a new id
+        self.id = f"{position}.{step.step_id}"
+        if executor_requirement is not None:
+            self.id += f".{executor_requirement.id}"
+
+    def is_resolved(self) -> bool:
+        if self.executor_requirement is not None:
+            return self.executor_requirement.is_resolved()
+        return self.step.is_resolved
+
+    def apply(self, action: str, content: Dict[str, Any]) -> bool:
+        step = self.step
+        if self.kind == "executor":
+            resolved = apply_answer(self.executor_requirement, action, content)
+            # The workflow reads its executor's answers from the step requirement
+            step.executor_requirements[self.executor_index] = self.executor_requirement.to_dict()
+            return resolved
+        if action != "accept":
+            # A step decides what a rejection means, so only an explicit answer rejects it
+            if action == "decline" and self.kind in ("confirmation", "review"):
+                step.reject(feedback=content.get("note") or None)
+                return True
+            return False
+        if self.kind in ("confirmation", "review"):
+            if content.get("confirm") is True:
+                step.confirm()
+            else:
+                step.reject(feedback=content.get("note") or None)
+            return True
+        if self.kind == "input":
+            fields = {field.name for field in step.user_input_schema or []}
+            try:
+                step.set_user_input(**{name: value for name, value in content.items() if name in fields})
+            except ValueError:
+                return False
+            return not step.needs_user_input
+        route = content.get("route")
+        if route not in (step.available_choices or []):
+            return False
+        step.select_single(route)
+        return True
+
+
+def _workflow_questions(run_output: Any) -> Optional[List[Tuple[Any, str, Dict[str, Any]]]]:
+    """The questions a paused workflow's open step asks, or None if any cannot be asked."""
+    steps = run_output.step_requirements or []
+    # Only the last step requirement is the pause, and a step error is resolved through continue_run
+    if not steps or getattr(run_output, "active_error_requirements", None):
+        return None
+    step = steps[-1]
+    # A step that times out is resolved by its own timeout rule, not by an answer
+    if step.is_resolved or step.is_timed_out:
+        return None
+    position = len(steps) - 1
+    name = step.step_name or step.step_id
+    if step.requires_executor_input:
+        return _executor_questions(run_output, step, position, name)
+    needs = [
+        kind
+        for kind, needed in (
+            ("confirmation", step.needs_confirmation),
+            ("review", step.needs_output_review),
+            ("input", step.needs_user_input),
+            ("route", step.needs_route_selection),
+        )
+        if needed
+    ]
+    if len(needs) != 1:
+        return None
+    kind = needs[0]
+    found = _step_question(step, kind, name)
+    if found is None:
+        return None
+    return [(StepQuestion(run_output, step, position, kind), *found)]
+
+
+def _step_question(step: Any, kind: str, name: str) -> Optional[Tuple[str, Dict[str, Any]]]:
+    if kind == "confirmation":
+        return step.confirmation_message or f"Run the step {name}?", _STEP_CONFIRM_SCHEMA
+    if kind == "review":
+        message = step.output_review_message or f"Review the output of the step {name}."
+        output = getattr(step.step_output, "content", None)
+        if output is not None:
+            text = output if isinstance(output, str) else json.dumps(output, ensure_ascii=False, default=str)
+            if len(text) > _OUTPUT_LIMIT:
+                text = text[:_OUTPUT_LIMIT] + "..."
+            message = f"{message}\n\n{text}"
+        return message, _REVIEW_SCHEMA
+    if kind == "input":
+        properties: Dict[str, Any] = {}
+        required = []
+        for field in step.user_input_schema or []:
+            if field.value is not None:
+                continue
+            json_type = _json_type(field.field_type)
+            if json_type is None:
+                return None
+            properties[field.name] = {"type": json_type, "title": field.name}
+            if field.description:
+                properties[field.name]["description"] = field.description
+            # A step field limited to some values is asked as a pick from them
+            if getattr(field, "allowed_values", None) and json_type == "string":
+                properties[field.name]["enum"] = [str(value) for value in field.allowed_values]
+            if field.required:
+                required.append(field.name)
+        if not properties:
+            return None
+        schema = {"type": "object", "properties": properties, "required": required}
+        return step.user_input_message or f"The step {name} needs some input to continue.", schema
+    # A form picks one value from a list: a router that takes several routes is left to continue_run
+    if step.allow_multiple_selections or not step.available_choices:
+        return None
+    schema = {
+        "type": "object",
+        "properties": {"route": {"type": "string", "title": "Route", "enum": list(step.available_choices)}},
+        "required": ["route"],
+    }
+    return step.user_input_message or f"Choose a route for the step {name}.", schema
+
+
+def _executor_questions(
+    run_output: Any, step: Any, position: int, name: str
+) -> Optional[List[Tuple[Any, str, Dict[str, Any]]]]:
+    """The questions an agent or team paused inside a step asks, named for the step."""
+    from agno.run.requirement import RunRequirement
+
+    asked = []
+    for index, data in enumerate(step.executor_requirements or []):
+        requirement = RunRequirement.from_dict(data) if isinstance(data, dict) else data
+        if requirement.is_resolved():
+            continue
+        found = question(requirement)
+        if found is None:
+            return None
+        message, schema = found
+        asked.append(
+            (StepQuestion(run_output, step, position, "executor", index, requirement), f"{name}: {message}", schema)
+        )
+    return asked or None
+
+
 def answered_requirements(asked: List[Tuple[Any, str, Dict[str, Any]]]) -> List[Dict[str, Any]]:
     """The asked requirements, serialized as continue_paused_run takes them."""
+    if asked and isinstance(asked[0][0], StepQuestion):
+        # A workflow continues with every step requirement: the last is the pause, the rest its history
+        return [step.to_dict() for step in asked[0][0].run_output.step_requirements or []]
     # Read from the asked list: active_requirements drops a requirement once it is resolved
     return [requirement.to_dict() for requirement, _, _ in asked]
 
@@ -169,7 +369,7 @@ def answered_requirements(asked: List[Tuple[Any, str, Dict[str, Any]]]) -> List[
 def answer_key(
     run_output: Any, component_id: str, round_number: int, requirement_id: str, component_type: str = "agents"
 ) -> str:
-    """A question's key: names the paused run and its agent or team, so the client's answers find it on any worker.
+    """A question's key: names the paused run and its agent, team or workflow, so the client's answers find it on any worker.
 
     The key is echoed back by the client and so is untrusted: the answer is checked as continue_run
     checks a call, against the caller and the stored run, never against what the key claims.
@@ -190,7 +390,7 @@ class InvalidAnswer(Exception):
 
 
 def read_answers(ctx: Any) -> Optional[Dict[str, Any]]:
-    """The paused run a 2026-07-28 client's answers name, its agent or team, and the answers by requirement id.
+    """The paused run a 2026-07-28 client's answers name, its agent, team or workflow, and the answers by requirement id.
 
     None only for a call that carries no reply at all: a fresh run. A run tool asks nothing but these
     questions, so any other reply is one this cannot read, and raises ``InvalidAnswer`` instead
@@ -223,7 +423,7 @@ def read_answers(ctx: Any) -> Optional[Dict[str, Any]]:
         raise InvalidAnswer("This reply's answers do not name a paused run.") from None
     if not isinstance(data, dict) or data.get("v") != _KEY_VERSION:
         raise InvalidAnswer("This reply's answers do not name a paused run.")
-    # Exactly one agent or team owns the run
+    # Exactly one agent, team or workflow owns the run
     named = [(kind, data[key]) for kind, key in _COMPONENT_KEYS.items() if key in data]
     if len(named) != 1 or not all(isinstance(data.get(name), str) and data[name] for name in ("run", "session")):
         raise InvalidAnswer("This reply's answers do not name a paused run.")

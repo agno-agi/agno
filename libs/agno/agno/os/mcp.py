@@ -1526,7 +1526,7 @@ async def _continue_answered_run(component: Any, run_output: Any, asked: List[An
         stored = await component.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id)
         if stored is None or stored.status != RunStatus.paused:
             return stored or run_output
-        if not asked_ids <= {requirement.id for requirement in stored.active_requirements}:
+        if not asked_ids <= mcp_elicitation.open_requirement_ids(stored):
             return stored
         try:
             continued, _ = await _continue_once(
@@ -1543,7 +1543,7 @@ async def _continue_answered_run(component: Any, run_output: Any, asked: List[An
 async def _finish_run(
     ctx: Context,
     os: "AgentOS",
-    kind: "Literal['agents', 'teams']",
+    kind: "Literal['agents', 'teams', 'workflows']",
     component_id: str,
     component: Any,
     run_output: Any,
@@ -1552,19 +1552,21 @@ async def _finish_run(
     continue_run_available: bool = True,
     round_number: int = 0,
 ) -> Any:
-    """An agent's or team's run tool result, after asking the client's user to resolve a pause it can ask about.
+    """A run tool's result, after asking the client's user to resolve a pause it can ask about.
 
     On the legacy protocol the questions go out over the open call and the run is continued
     here. On 2026-07-28 the tool returns InputRequiredResult and the client's retry continues
     the run (``_answer_paused_run``). Anything that cannot be asked returns the paused
-    result, which continue_run resumes. A team asks about its members' pauses too.
+    result, which continue_run resumes. A team asks about its members' pauses too, and a workflow about
+    its steps and the agents and teams paused inside them.
     """
     from agno.agent.agent import Agent
     from agno.team.team import Team
+    from agno.workflow.workflow import Workflow
 
     # Continuing an answered run reads it back from storage, so a run that is not stored is not asked about
     if not (
-        isinstance(component, (Agent, Team))
+        isinstance(component, (Agent, Team, Workflow))
         and _run_is_stored(component)
         and _elicits_paused_runs(os)
         and mcp_elicitation.client_can_elicit(ctx)
@@ -1602,10 +1604,12 @@ async def _finish_run(
     return build_run_tool_result(run_output, result_mode, continue_run_available=continue_run_available)
 
 
-def _answers_for(ctx: Context, kind: "Literal['agents', 'teams']", component_id: str) -> Optional[Dict[str, Any]]:
-    """The answers a run tool call carries for this agent's or team's paused run, or None for a fresh run.
+def _answers_for(
+    ctx: Context, kind: "Literal['agents', 'teams', 'workflows']", component_id: str
+) -> Optional[Dict[str, Any]]:
+    """The answers a run tool call carries for this component's paused run, or None for a fresh run.
 
-    A reply that cannot be read, or that names another agent's or team's run, is an error: taking it
+    A reply that cannot be read, or that names another component's run, is an error: taking it
     for a fresh call would run the original message a second time.
     """
     try:
@@ -1613,14 +1617,14 @@ def _answers_for(ctx: Context, kind: "Literal['agents', 'teams']", component_id:
     except mcp_elicitation.InvalidAnswer as e:
         raise ToolError(str(e)) from None
     if answered is not None and (answered["component_type"], answered["component_id"]) != (kind, component_id):
-        raise ToolError(f"This reply answers another {'agent' if kind == 'agents' else 'team'}'s run.")
+        raise ToolError(f"This reply answers another {mcp_elicitation.COMPONENT_NAMES[kind]}'s run.")
     return answered
 
 
 async def _answer_paused_run(
     ctx: Context,
     os: "AgentOS",
-    kind: "Literal['agents', 'teams']",
+    kind: "Literal['agents', 'teams', 'workflows']",
     component_id: str,
     answered: Dict[str, Any],
     result_mode: str,
@@ -2439,6 +2443,19 @@ def _make_exposed_workflow_tool(
         user_id: _RunUserId = None,
         session_id: _RunSessionId = None,
     ) -> ToolResult:
+        # A 2026-07-28 client retries with its answers to the run this call paused
+        answered = _answers_for(ctx, "workflows", component_id)
+        if answered is not None:
+            return await _answer_paused_run(
+                ctx,
+                os,
+                "workflows",
+                component_id,
+                answered,
+                result_mode,
+                caller_user_id=user_id,
+                continue_run_available=continue_run_available,
+            )
         await _require_tool_scopes("POST", f"/workflows/{component_id}/runs")
         resolved_user_id = _resolve_user_id(user_id)
         workflow = await _resolve_run_component(
@@ -2447,8 +2464,20 @@ def _make_exposed_workflow_tool(
         # Mint a fresh session per call when omitted (matches REST), never the sticky default.
         new_session_id = _session_id_or_new(session_id)
         await _assert_session_writable_mcp(os, workflow, new_session_id, resolved_user_id, SessionType.WORKFLOW)
+        if await _started_as_task(os, "workflows", component_id, workflow, message, resolved_user_id, new_session_id):
+            return ToolResult(content="")
         run_output = await _run_workflow(ctx, workflow, message, resolved_user_id, new_session_id)
-        return build_run_tool_result(run_output, result_mode, continue_run_available=continue_run_available)
+        return await _finish_run(
+            ctx,
+            os,
+            "workflows",
+            component_id,
+            workflow,
+            run_output,
+            resolved_user_id,
+            result_mode,
+            continue_run_available=continue_run_available,
+        )
 
     return run_exposed_workflow
 
@@ -2602,7 +2631,7 @@ def _register_exposed_components(
             title=title,
             description=f"{description} {cut_short}" if cut_short else description,
             annotations=annotations,
-            **_task_support(kind in ("agents", "teams") and _tasks_enabled(os)),
+            **_task_support(_tasks_enabled(os)),
         )(fn)
 
 
@@ -3089,18 +3118,18 @@ def _task_support(enabled: bool) -> Dict[str, Any]:
 
 async def _started_as_task(
     os: "AgentOS",
-    kind: "Literal['agents', 'teams']",
+    kind: "Literal['agents', 'teams', 'workflows']",
     component_id: str,
     component: Any,
     message: str,
     user_id: Optional[str],
     session_id: str,
 ) -> bool:
-    """Start the run as a task when the client asked for one and the agent or team stores its runs."""
+    """Start the run as a task when the client asked for one and the component stores its runs."""
     slot = mcp_tasks.requested_task()
     if slot is None:
         return False
-    # tasks/get reads the run as REST does (agents:read or teams:read): a caller who could not poll answers inline
+    # tasks/get reads the run as REST does (agents:read, say): a caller who could not poll answers inline
     if not await _require_tool_scopes("GET", f"/{kind}/{component_id}/runs/{_TASK_RUN_PLACEHOLDER}", check_only=True):
         return False
     slot.created = await mcp_tasks.start_run_task(
@@ -3437,6 +3466,7 @@ def build_mcp_server(
         ),
         tags={"core"},
         annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True},
+        **_task_support(tasks_enabled),
     )  # type: ignore
     async def run_workflow(
         workflow_id: Annotated[str, Field(description="ID of the workflow to run, returned by get_agentos_config.")],
@@ -3445,14 +3475,22 @@ def build_mcp_server(
         user_id: _RunUserId = None,
         session_id: _RunSessionId = None,
     ) -> ToolResult:
+        # A 2026-07-28 client retries with its answers to the run this call paused
+        answered = _answers_for(ctx, "workflows", workflow_id)
+        if answered is not None:
+            return await _answer_paused_run(
+                ctx, os, "workflows", workflow_id, answered, result_mode, caller_user_id=user_id
+            )
         await _require_tool_scopes("POST", f"/workflows/{workflow_id}/runs")
         user_id = _resolve_user_id(user_id)
         workflow = await _resolve_run_component(os, "workflows", workflow_id, user_id=user_id, session_id=session_id)
         # Mint a fresh session per call when omitted (matches REST), never the sticky default.
         session_id = _session_id_or_new(session_id)
         await _assert_session_writable_mcp(os, workflow, session_id, user_id, SessionType.WORKFLOW)
+        if await _started_as_task(os, "workflows", workflow_id, workflow, message, user_id, session_id):
+            return ToolResult(content="")
         run_output = await _run_workflow(ctx, workflow, message, user_id, session_id)
-        return build_run_tool_result(run_output, result_mode)
+        return await _finish_run(ctx, os, "workflows", workflow_id, workflow, run_output, user_id, result_mode)
 
     # ==================== Run Lifecycle Tools ====================
 

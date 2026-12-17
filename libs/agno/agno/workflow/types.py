@@ -1,7 +1,9 @@
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple, Union
+from uuid import uuid4
 
 from pydantic import BaseModel
 
@@ -902,6 +904,9 @@ class StepRequirement:
     timeout_at: Optional[datetime] = None
     on_timeout: Union[OnTimeout, str] = OnTimeout.cancel
 
+    # Names this pause: a step that pauses again, as a loop's does, gets a new id. None when stored before ids
+    id: Optional[str] = dataclass_field(default_factory=lambda: str(uuid4()))
+
     def confirm(self) -> None:
         """Confirm the step execution."""
         self.confirmed = True
@@ -1116,6 +1121,7 @@ class StepRequirement:
         on_reject_str = self.on_reject.value if isinstance(self.on_reject, OnReject) else self.on_reject
 
         result: Dict[str, Any] = {
+            "id": self.id,
             "step_id": self.step_id,
             "step_name": self.step_name,
             "step_index": self.step_index,
@@ -1198,6 +1204,7 @@ class StepRequirement:
             timeout_at = datetime.fromisoformat(raw)
 
         requirement = cls(
+            id=data.get("id"),
             step_id=data["step_id"],
             step_name=data.get("step_name"),
             step_index=data.get("step_index"),

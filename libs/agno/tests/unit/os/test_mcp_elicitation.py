@@ -1,4 +1,4 @@
-"""The AgentOS MCP server asks the client's user to resolve a paused agent run (MCP elicitation)."""
+"""The AgentOS MCP server asks the client's user to resolve a paused agent, team or workflow run (MCP elicitation)."""
 
 import asyncio
 import base64
@@ -1211,3 +1211,325 @@ def test_a_form_that_already_holds_a_decision_is_still_declined():
     assert requirement.confirmation is False and requirement.is_resolved()
     assert tool_execution.requires_confirmation and not tool_execution.requires_user_input
     assert tool_execution.confirmed is False and tool_execution.confirmation_note == "not now"
+
+
+# ---------------------------------------------------------------------------
+# Workflows: a paused step, or an agent paused inside one, is asked about
+# ---------------------------------------------------------------------------
+
+RAN: List[str] = []
+
+
+def _step_executor(name: str) -> Any:
+    from agno.workflow.types import StepInput, StepOutput
+
+    def run(step_input: StepInput) -> StepOutput:
+        RAN.append(name)
+        return StepOutput(content=f"{name} ran with {(step_input.additional_data or {}).get('user_input')}")
+
+    run.__name__ = name
+    return run
+
+
+def _workflow_steps(kind: str) -> list:
+    from agno.workflow import Router, Step
+    from agno.workflow.types import HumanReview
+    from agno.workflow.types import UserInputField as StepField
+
+    if kind == "confirmation":
+        review = HumanReview(requires_confirmation=True, confirmation_message="Deploy now?")
+        return [Step(name="deploy", executor=_step_executor("deploy"), human_review=review)]
+    if kind == "input":
+        review = HumanReview(
+            requires_user_input=True,
+            user_input_message="How many?",
+            user_input_schema=[StepField(name="quantity", field_type="int")],
+        )
+        return [Step(name="order", executor=_step_executor("order"), human_review=review)]
+    if kind in ("route", "routes"):
+        return [
+            Router(
+                name="pick",
+                choices=[
+                    Step(name="fast", executor=_step_executor("fast")),
+                    Step(name="slow", executor=_step_executor("slow")),
+                ],
+                human_review=HumanReview(
+                    requires_user_input=True,
+                    user_input_message="Which route?",
+                    allow_multiple_selections=kind == "routes",
+                ),
+            )
+        ]
+    if kind == "review":
+        review = HumanReview(requires_output_review=True, output_review_message="Check the draft")
+        return [Step(name="draft", executor=_step_executor("draft"), human_review=review)]
+    helper = Agent(
+        id="helper",
+        name="Helper",
+        model=ScriptedModel([("tool", "delete_file", {"path": "a.txt"}), ("text", None)]),
+        tools=[delete_file],
+        telemetry=False,
+    )
+    return [Step(name="clean", agent=helper)]
+
+
+def _workflow(monkeypatch: Any, kind: str, steps: Optional[list] = None) -> Any:
+    """A stored workflow that pauses as ``kind`` says; resolved as the same instance."""
+    from agno.workflow import Workflow
+
+    workflow = Workflow(
+        id="demo-workflow",
+        name="Demo Workflow",
+        steps=steps or _workflow_steps(kind),
+        db=InMemoryDb(),
+        telemetry=False,
+    )
+
+    async def resolve(os, kind, component_id, **kwargs):
+        return workflow
+
+    monkeypatch.setattr(mcp_mod, "_resolve_run_component", resolve)
+    return workflow
+
+
+async def _run_workflow(os: AgentOS, handler=None, mode: str = "legacy"):
+    async with Client(build_mcp_server(os), mode=mode, elicitation_handler=handler) as client:
+        return await client.call_tool(
+            "run_workflow", {"workflow_id": "demo-workflow", "message": "go"}, raise_on_error=False
+        )
+
+
+@pytest.fixture(autouse=True)
+def _clear_ran():
+    RAN.clear()
+
+
+# What each pause asks, the answer the user gives, and what then runs
+WORKFLOW_PAUSES = {
+    "confirmation": ("Deploy now?", {"confirm": True}, ["deploy"]),
+    "input": ("How many?", {"quantity": 3}, ["order"]),
+    "route": ("Which route?", {"route": "slow"}, ["slow"]),
+    "review": ("Check the draft\n\ndraft ran with None", {"confirm": True}, ["draft"]),
+    "executor": ('clean: Allow delete_file to run with {"path": "a.txt"}?', {"confirm": True}, []),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("kind", list(WORKFLOW_PAUSES))
+async def test_a_workflows_pause_is_asked_and_the_run_completes(monkeypatch, mode, kind):
+    workflow = _workflow(monkeypatch, kind)
+    question, answer, ran = WORKFLOW_PAUSES[kind]
+    asked = []
+
+    async def handler(message, response_type, params, context):
+        asked.append(message)
+        return answer
+
+    result = await _run_workflow(AgentOS(workflows=[workflow], mcp_server=True, telemetry=False), handler, mode)
+
+    assert asked == [question]
+    assert RAN == ran
+    assert DELETED == (["a.txt"] if kind == "executor" else [])
+    assert _status(result) == "COMPLETED"
+
+
+def test_a_steps_form_asks_for_its_fields():
+    from agno.workflow.types import StepRequirement
+    from agno.workflow.types import UserInputField as StepField
+
+    step = StepRequirement(
+        step_id="s",
+        step_name="order",
+        requires_user_input=True,
+        user_input_schema=[
+            StepField(name="size", field_type="str", allowed_values=["S", "M"]),
+            StepField(name="note", field_type="str", required=False),
+        ],
+    )
+
+    message, schema = mcp_elicitation._step_question(step, "input", "order")
+
+    assert message == "The step order needs some input to continue."
+    assert schema["properties"]["size"]["enum"] == ["S", "M"]
+    assert schema["required"] == ["size"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("kind", ["confirmation", "review"])
+@pytest.mark.parametrize("answer", [{"confirm": False, "note": "not now"}, ElicitResult(action="decline")])
+async def test_a_refused_step_is_rejected(monkeypatch, mode, kind, answer):
+    workflow = _workflow(monkeypatch, kind)
+
+    async def handler(message, response_type, params, context):
+        return answer
+
+    result = await _run_workflow(AgentOS(workflows=[workflow], mcp_server=True, telemetry=False), handler, mode)
+
+    # The step's on_reject decides what follows: the rejected step does not run, and the run is not asked again
+    assert RAN == (["draft"] if kind == "review" else [])
+    assert _status(result) != "PAUSED"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("kind", ["input", "route"])
+async def test_a_declined_form_leaves_the_workflow_paused(monkeypatch, mode, kind):
+    workflow = _workflow(monkeypatch, kind)
+
+    async def handler(message, response_type, params, context):
+        return ElicitResult(action="decline")
+
+    result = await _run_workflow(AgentOS(workflows=[workflow], mcp_server=True, telemetry=False), handler, mode)
+
+    assert RAN == []
+    assert _status(result) == "PAUSED"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_a_router_that_takes_several_routes_is_not_asked(monkeypatch, mode):
+    workflow = _workflow(monkeypatch, "routes")
+    asked = []
+
+    async def handler(message, response_type, params, context):
+        asked.append(message)
+        return {"route": "slow"}
+
+    result = await _run_workflow(AgentOS(workflows=[workflow], mcp_server=True, telemetry=False), handler, mode)
+
+    assert asked == []
+    assert _status(result) == "PAUSED"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_a_workflow_client_without_elicitation_gets_the_paused_result(monkeypatch, mode):
+    workflow = _workflow(monkeypatch, "confirmation")
+
+    result = await _run_workflow(AgentOS(workflows=[workflow], mcp_server=True, telemetry=False), None, mode)
+
+    assert RAN == []
+    assert _status(result) == "PAUSED"
+
+
+def test_a_reply_naming_another_workflow_is_refused():
+    from fastmcp.exceptions import ToolError
+
+    run = SimpleNamespace(run_id="r1", session_id="s1")
+    answer = ElicitResult(action="accept", content={"confirm": True})
+    reply = SimpleNamespace(
+        input_responses={mcp_elicitation.answer_key(run, "demo-workflow", 0, "0.s", "workflows"): answer}
+    )
+
+    with pytest.raises(ToolError, match="another workflow's run"):
+        mcp_mod._answers_for(reply, "workflows", "other-workflow")
+    with pytest.raises(ToolError, match="another team's run"):
+        mcp_mod._answers_for(reply, "teams", "demo-workflow")
+    assert mcp_mod._answers_for(reply, "workflows", "demo-workflow")["component_type"] == "workflows"
+
+
+def test_a_step_paused_again_is_asked_under_a_new_id():
+    from agno.run.base import RunStatus
+    from agno.run.workflow import WorkflowRunOutput
+    from agno.workflow.types import StepRequirement
+
+    # A loop pauses on one step again: the earlier pause is resolved history, the last one is open
+    earlier = StepRequirement(step_id="s", step_name="deploy", requires_confirmation=True, confirmed=True)
+    again = StepRequirement(step_id="s", step_name="deploy", requires_confirmation=True)
+    run = WorkflowRunOutput(run_id="r1", session_id="s1", status=RunStatus.paused, step_requirements=[earlier, again])
+
+    [(asked, _, _)] = mcp_elicitation.questions(run)
+
+    # An answer to the earlier pause names 0.s, so it cannot resolve this one
+    assert asked.id == "1.s"
+    assert mcp_elicitation.open_requirement_ids(run) == {"1.s"}
+
+
+@pytest.mark.asyncio
+async def test_a_repeated_workflow_answer_does_not_continue_the_run_twice(monkeypatch):
+    workflow = _workflow(monkeypatch, "executor")
+
+    async def handler(message, response_type, params, context):
+        return {"confirm": True}
+
+    os = AgentOS(workflows=[workflow], mcp_server=True, telemetry=False)
+    result = await _run_workflow(os, handler, "auto")
+    assert DELETED == ["a.txt"]
+
+    # The same answer arrives again, as a client retrying its last request would send it
+    run = SimpleNamespace(run_id=result.structured_content["run_id"], session_id=result.structured_content["session_id"])
+    key = mcp_elicitation.answer_key(run, "demo-workflow", 0, "any", "workflows")
+    state = mcp_elicitation.read_answers(
+        SimpleNamespace(input_responses={key: ElicitResult(action="accept", content={"confirm": True})})
+    )
+    again = await mcp_mod._answer_paused_run(SimpleNamespace(), os, "workflows", "demo-workflow", state, "trimmed")
+
+    assert DELETED == ["a.txt"]
+    assert again.structured_content["status"] == "COMPLETED"
+
+
+@pytest.mark.asyncio
+async def test_a_replayed_workflow_answer_cannot_resolve_a_newer_pause(monkeypatch):
+    from agno.os.services import runs as run_service
+    from agno.run.base import RunStatus
+    from agno.workflow import Step
+    from agno.workflow.types import HumanReview
+
+    steps = [
+        Step(name=name, executor=_step_executor(name), human_review=HumanReview(requires_confirmation=True))
+        for name in ("first", "second")
+    ]
+    workflow = _workflow(monkeypatch, "confirmation", steps=steps)
+    run = await workflow.arun("go", session_id="s1")
+    first = run.step_requirements[-1]
+    first.confirm()
+    run = await run_service.continue_paused_run(
+        workflow, run_id=run.run_id, session_id="s1", requirements=[first.to_dict()]
+    )
+    assert RAN == ["first"] and run.status == RunStatus.paused
+
+    # The first step's answer, sent again while the second step waits, resolves nothing
+    with pytest.raises(run_service.RunAlreadyContinued):
+        await run_service.continue_paused_run(
+            workflow, run_id=run.run_id, session_id="s1", requirements=[first.to_dict()]
+        )
+    assert RAN == ["first"]
+
+
+@pytest.mark.asyncio
+async def test_a_replayed_answer_cannot_resolve_the_same_step_paused_again(monkeypatch):
+    from agno.os.services import runs as run_service
+    from agno.run.base import RunStatus
+    from agno.workflow import OnReject
+    from agno.workflow.step import Step
+    from agno.workflow.types import HumanReview
+
+    # A rejected review retries the step, which pauses for review again under the same step id
+    review = HumanReview(requires_output_review=True, on_reject=OnReject.retry)
+    step = Step(name="refine", executor=_step_executor("refine"), human_review=review)
+    workflow = _workflow(monkeypatch, "review", steps=[step])
+    run = await workflow.arun("go", session_id="s1")
+    first = run.step_requirements[-1]
+    first.reject()
+    run = await run_service.continue_paused_run(
+        workflow, run_id=run.run_id, session_id="s1", requirements=[first.to_dict()]
+    )
+    # The step paused again with its own step id, under a new pause id
+    second = run.step_requirements[-1]
+    assert run.status == RunStatus.paused and second.step_id == first.step_id and second.id != first.id
+
+    # The first answer, sent again while the step waits again, resolves nothing, with its pause id or without one
+    without_id = {key: value for key, value in first.to_dict().items() if key != "id"}
+    for stale in (first.to_dict(), without_id):
+        with pytest.raises(run_service.RunAlreadyContinued):
+            await run_service.continue_paused_run(workflow, run_id=run.run_id, session_id="s1", requirements=[stale])
+    assert RAN == ["refine", "refine"]
+    # The answer to the open pause is still taken
+    second.confirm()
+    run = await run_service.continue_paused_run(
+        workflow, run_id=run.run_id, session_id="s1", requirements=[second.to_dict()]
+    )
+    assert run.status != RunStatus.paused
