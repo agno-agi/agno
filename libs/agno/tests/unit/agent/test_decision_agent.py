@@ -356,6 +356,46 @@ async def test_closing_an_async_stream_still_stores_the_run(tmp_path):
     assert session is not None and [run.status for run in session.runs] == [RunStatus.cancelled]
 
 
+async def test_closing_an_async_stream_after_completion_keeps_the_run_completed(tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "decision.db"))
+    agent = Agent(model=FakeDecisionModel(), output_schema=Ticket, db=db, session_id="s")
+    stream = agent.arun("x", stream=True, stream_events=True)
+    async for event in stream:
+        if event.event == RunEvent.run_completed.value:
+            break
+    await stream.aclose()
+    await asyncio.gather(*_background_tasks)
+
+    session = agent.get_session(session_id="s")
+    assert session is not None and [run.status for run in session.runs] == [RunStatus.completed]
+
+
+def test_closing_a_sync_stream_still_stores_the_run(tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "decision.db"))
+    agent = Agent(model=FakeDecisionModel(), output_schema=Ticket, db=db, session_id="s")
+    stream = agent.run("x", stream=True, stream_events=True)
+    for event in stream:
+        if event.event == RunEvent.run_content.value:
+            break
+    stream.close()
+
+    session = agent.get_session(session_id="s")
+    assert session is not None and [run.status for run in session.runs] == [RunStatus.cancelled]
+
+
+def test_closing_a_sync_stream_after_completion_keeps_the_run_completed(tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "decision.db"))
+    agent = Agent(model=FakeDecisionModel(), output_schema=Ticket, db=db, session_id="s")
+    stream = agent.run("x", stream=True, stream_events=True)
+    for event in stream:
+        if event.event == RunEvent.run_completed.value:
+            break
+    stream.close()
+
+    session = agent.get_session(session_id="s")
+    assert session is not None and [run.status for run in session.runs] == [RunStatus.completed]
+
+
 def test_a_run_cancelled_before_the_request_does_not_reach_the_provider():
     model = FakeDecisionModel()
     agent = Agent(model=model, output_schema=Ticket)
@@ -376,20 +416,6 @@ async def test_an_async_run_cancelled_before_the_request_does_not_reach_the_prov
     events = [event async for event in stream]
     assert model.requests == []
     assert RunEvent.run_cancelled.value in [event.event for event in events]
-
-
-async def test_closing_an_async_stream_after_completion_keeps_the_run_completed(tmp_path):
-    db = SqliteDb(db_file=str(tmp_path / "decision.db"))
-    agent = Agent(model=FakeDecisionModel(), output_schema=Ticket, db=db, session_id="s")
-    stream = agent.arun("x", stream=True, stream_events=True)
-    async for event in stream:
-        if event.event == RunEvent.run_completed.value:
-            break
-    await stream.aclose()
-    await asyncio.gather(*_background_tasks)
-
-    session = agent.get_session(session_id="s")
-    assert session is not None and [run.status for run in session.runs] == [RunStatus.completed]
 
 
 def test_run_without_output_schema_raises():

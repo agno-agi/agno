@@ -288,6 +288,22 @@ def _decision_events(
                 log_debug(f"Agent Decision Run End: {run_response.run_id}", center=True, symbol="*")
                 return
 
+            except GeneratorExit:
+                # The stream was closed. A run that had not finished is stored as cancelled, with nothing yielded
+                if run_response.status != RunStatus.completed and agent_session is not None:
+                    run_response = _handle_run_cancellation(run_response, KeyboardInterrupt())
+                    try:
+                        cleanup_and_store(
+                            agent,
+                            run_response=run_response,
+                            session=agent_session,
+                            run_context=run_context,
+                            user_id=user_id,
+                        )
+                    except Exception as store_err:
+                        log_warning(f"Failed to persist cancelled run: {store_err}")
+                raise
+
             except (RunCancelledException, KeyboardInterrupt) as e:
                 cancel_error = e if isinstance(e, RunCancelledException) else KeyboardInterrupt()
                 run_response = _handle_run_cancellation(run_response, cancel_error)
