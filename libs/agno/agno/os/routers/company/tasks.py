@@ -302,8 +302,8 @@ def get_tasks_router(
         await _require_readable(request, body.context)
         task = await _call(
             "create_task",
-            **body.model_dump(),
-            user_id=resolve_run_user_id(request),
+            **body.model_dump(exclude={"user_id"}),
+            user_id=resolve_run_user_id(request, body.user_id),
             accepted_by=getattr(request.state, "user_id", None),
         )
         return await task_response(request, task)

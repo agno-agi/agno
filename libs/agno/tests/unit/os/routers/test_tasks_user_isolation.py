@@ -147,6 +147,15 @@ def test_admin_bypass_and_creator_attribution(make_client):
 
 
 @pytest.mark.parametrize("isolation", [False, True])
+def test_body_cannot_name_another_creator(make_client, isolation):
+    c = make_client(isolation)
+    for user, scopes in (("alice", ["tasks:write"]), ("admin", ["agent_os:admin"])):
+        response = c.post("/company/tasks", json={"title": "Work", "user_id": "bob"}, headers=headers(user, scopes))
+        assert response.status_code == 201, response.text
+        assert response.json()["user_id"] == user
+
+
+@pytest.mark.parametrize("isolation", [False, True])
 def test_scopes_apply_to_every_route(make_client, isolation):
     c = make_client(isolation)
     path = "/company/tasks/" + create(c, "alice")
