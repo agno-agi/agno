@@ -457,6 +457,9 @@ async def _adecision_events(
                 return
 
             except (RunCancelledException, KeyboardInterrupt, asyncio.CancelledError, GeneratorExit) as e:
+                # A stream closed after the run was stored has nothing left to cancel
+                if isinstance(e, GeneratorExit) and run_response.status == RunStatus.completed:
+                    raise
                 cancel_error = e if isinstance(e, RunCancelledException) else KeyboardInterrupt()
                 run_response = _handle_run_cancellation(run_response, cancel_error)
                 terminal_events = _build_cancel_terminal_events(

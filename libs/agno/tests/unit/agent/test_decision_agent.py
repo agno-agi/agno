@@ -378,6 +378,20 @@ async def test_an_async_run_cancelled_before_the_request_does_not_reach_the_prov
     assert RunEvent.run_cancelled.value in [event.event for event in events]
 
 
+async def test_closing_an_async_stream_after_completion_keeps_the_run_completed(tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "decision.db"))
+    agent = Agent(model=FakeDecisionModel(), output_schema=Ticket, db=db, session_id="s")
+    stream = agent.arun("x", stream=True, stream_events=True)
+    async for event in stream:
+        if event.event == RunEvent.run_completed.value:
+            break
+    await stream.aclose()
+    await asyncio.gather(*_background_tasks)
+
+    session = agent.get_session(session_id="s")
+    assert session is not None and [run.status for run in session.runs] == [RunStatus.completed]
+
+
 def test_run_without_output_schema_raises():
     agent = Agent(model=FakeDecisionModel())
     with pytest.raises(ValueError, match="needs an `output_schema`"):
