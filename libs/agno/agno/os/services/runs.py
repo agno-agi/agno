@@ -63,7 +63,8 @@ def _answers_this_step(requirements: List[Any], stored: Any) -> bool:
     """False when a workflow's requirements answer a pause other than the one the stored run is paused on.
 
     The last requirement is the one a workflow continues with, so it must name a pause the stored run waits on:
-    by its id, since a step that pauses again keeps its step id, or by step id for a pause stored before ids.
+    by its id, since a step that pauses again keeps its step id. Step ids are matched only for a pause stored
+    before ids, so an answer without one cannot resolve a pause that has one.
     """
     if stored is None or stored.status != RunStatus.paused:
         return True
@@ -74,7 +75,7 @@ def _answers_this_step(requirements: List[Any], stored: Any) -> bool:
 
     open_steps = stored.active_step_requirements
     open_ids = {req.id for req in open_steps if req.id}
-    if open_ids and read("id") is not None:
+    if open_ids:
         return read("id") in open_ids
     return read("step_id") in {req.step_id for req in open_steps}
 
