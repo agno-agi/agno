@@ -89,3 +89,34 @@ def test_to_dict_reports_start_end_and_elapsed():
     assert result["start_time"] == "10.0"
     assert result["end_time"] == "13.0"
     assert result["elapsed"] == 3.0
+
+
+def test_restart_clears_stale_end_time_and_elapsed_time():
+    timer = Timer()
+
+    with patch("agno.utils.timer.perf_counter", side_effect=[10.0, 15.0, 100.0, 101.0, 102.5]):
+        timer.start()
+        timer.stop()
+        assert timer.elapsed == 5.0
+
+        timer.start()
+        assert timer.end_time is None
+        assert timer.elapsed_time is None
+        assert timer.to_dict()["end_time"] is None
+        assert timer.elapsed == 2.5
+
+
+def test_context_manager_reentry_clears_stale_end_time_and_elapsed_time():
+    timer = Timer()
+
+    with patch("agno.utils.timer.perf_counter", side_effect=[10.0, 14.0, 200.0, 201.0, 203.0, 205.0]):
+        with timer:
+            pass
+        assert timer.elapsed == 4.0
+
+        with timer:
+            assert timer.end_time is None
+            assert timer.elapsed_time is None
+            assert timer.to_dict()["end_time"] is None
+            assert timer.elapsed == 3.0
+        assert timer.elapsed == 5.0
