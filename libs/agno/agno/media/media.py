@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 from uuid import uuid4
 
-from pydantic import BaseModel, field_validator, model_validator
+from pydantic import BaseModel, PrivateAttr, field_validator, model_validator
 
 from agno.media.reference import MediaReference
 from agno.media.storage.base import AsyncMediaStorage, MediaStorage
@@ -372,6 +372,13 @@ class Audio(BaseModel):
     media_reference: Optional[MediaReference] = None
     # User-facing custom metadata
     metadata: Optional[Dict[str, Any]] = None
+
+    _auto_generated_id: bool = PrivateAttr(default=False)
+
+    def __init__(self, /, **data: Any) -> None:
+        auto_generated_id = data.get("id") is None
+        super().__init__(**data)
+        self._auto_generated_id = auto_generated_id
 
     @model_validator(mode="before")
     def validate_and_normalize_content(cls, data: Any):

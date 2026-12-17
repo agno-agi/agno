@@ -1004,9 +1004,9 @@ class OpenAIChat(Model):
                                 mime_type="pcm16",
                             )
                         # If no content but there's transcript/metadata, create minimal Audio object
-                        elif audio_transcript is not None or audio_id is not None:
+                        elif audio_transcript is not None or audio_id is not None or audio_expires_at is not None:
                             model_response.audio = Audio(
-                                id=audio_id or str(uuid4()),
+                                id=audio_id,
                                 content=b"",
                                 expires_at=audio_expires_at,
                                 transcript=audio_transcript,

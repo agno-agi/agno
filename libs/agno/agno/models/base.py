@@ -1939,7 +1939,7 @@ class Model(ABC):
             audio_response = cast(Audio, model_response_delta.audio)
 
             # Update the stream data with audio information
-            if audio_response.id is not None:
+            if audio_response.id is not None and not getattr(audio_response, "_auto_generated_id", False):
                 stream_data.response_audio.id = audio_response.id  # type: ignore
             if audio_response.content is not None:
                 stream_data.response_audio.content += audio_response.content  # type: ignore
