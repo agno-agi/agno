@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -1237,7 +1238,7 @@ def test_a_whole_tree_search_opens_a_bounded_number_of_goals_and_says_so(system,
     # Each Goal is created a second after the one before, so the newest three are the last three.
     clock = iter(range(1_794_000_000, 1_794_000_100))
     with monkeypatch.context() as patch:
-        patch.setattr("agno.company.manager.time.time", lambda: next(clock))
+        patch.setattr("agno.company.manager.time", SimpleNamespace(time=lambda: next(clock)))
         created = [manager.create(name=f"Goal {index}")["id"] for index in range(6)]
     manager.write_wiki(goal_id=created[-1], path="needle.md", content="recentneedle", expected_version=0)
     manager.write_wiki(goal_id=created[0], path="needle.md", content="oldneedle", expected_version=0)
