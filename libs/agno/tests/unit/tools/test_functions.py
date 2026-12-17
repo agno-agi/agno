@@ -4776,10 +4776,9 @@ def test_user_input_field_to_dict_with_pep604_union_type():
     assert UserInputField(name="count", field_type=int).to_dict()["field_type"] == "int"
     assert UserInputField(name="count", field_type=Optional[int]).to_dict()["field_type"] == "typing.Optional[int]"
 
-    # Round-trip: from_dict maps the names it knows and falls back to str for the
-    # rest, so a union does not survive it. Nothing coerces or validates against
-    # field_type -- the resumed tool call takes the value the caller supplied --
-    # so the fallback costs a descriptive label, not behaviour.
+    # Round-trip: an optional type reads back as the type it wraps. A paused run's
+    # form is built from field_type (MCP elicitation asks for an integer, not text),
+    # so a reloaded run must keep it; names it cannot read still fall back to str.
     restored = UserInputField.from_dict(field.to_dict())
     assert restored.name == "quantity"
-    assert restored.field_type is str
+    assert restored.field_type is int

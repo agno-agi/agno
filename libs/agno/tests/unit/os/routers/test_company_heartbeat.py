@@ -453,10 +453,14 @@ def test_sources_setup_restart_and_diagnostics(system, tmp_path, monkeypatch):
     assert second.json()["name"] == "Human edit"
     sources = client.get("/company/sources").json()["data"]
     assert len(sources) == 1
+    assert sources[0]["last_read_at"] is None
     manager = CompanyManager(db)
     monkeypatch.setenv("HEARTBEAT_TOKEN", "never-forward-this-value")
     evidence = manager.read_source(sources[0]["id"], "run-1")
     assert "never-forward-this-value" not in json.dumps(evidence)
+    (read,) = client.get("/company/sources", params={"goal_id": first.json()["id"]}).json()["data"]
+    assert read["last_read_at"] >= read["created_at"]
+    assert read == {**sources[0], "last_read_at": read["last_read_at"]}
     from agno.os.diagnostics import run_diagnostics
 
     assert next(c for c in run_diagnostics(os).checks if c.name == "env:HEARTBEAT_TOKEN").status == "PASS"

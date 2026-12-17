@@ -8,7 +8,7 @@ from pydantic import BaseModel, ValidationError, field_validator
 
 from agno.company.attention import DecisionKind, _web_link, decision_kind
 from agno.company.execution import _call, _executor, _ExecutorAuthorization
-from agno.company.findings import _can_acknowledge
+from agno.company.findings import _acknowledgement_refusal
 from agno.db.schemas.service_accounts import SERVICE_ACCOUNT_PRINCIPAL_PREFIX
 from agno.db.schemas.tasks import task_run_id, task_waiting_since
 from agno.os.auth import INTERNAL_SCHEDULER_USER_ID, get_authentication_dependency
@@ -227,7 +227,7 @@ def get_attention_router(agent_os: Any) -> APIRouter:
         data = []
         authority = request_authorization(request)
         can_write = not isinstance(authority, _ExecutorAuthorization) and await _allowed(authority, "tasks", "write")
-        can_acknowledge = _can_acknowledge(authority) and await _allowed(authority, "findings", "write")
+        can_acknowledge = _acknowledgement_refusal(authority) is None and await _allowed(authority, "findings", "write")
         can_read_sources = await _allowed(authority, "sources", "read")
         # Tasks and Findings can cite the same Source many times on one page.
         known: Dict[str, Dict[str, Any]] = {}

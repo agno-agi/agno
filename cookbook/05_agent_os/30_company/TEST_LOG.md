@@ -1,3 +1,13 @@
+### 07_heartbeat.py — December 14, 2026
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/05_agent_os/30_company/07_heartbeat.py` against temporary SQLite with the AgentOS HTTP client and no model calls.
+
+**Result:** The Source started with a null `last_read_at`. After reading it, the API returned a timestamp and preserved `updated_at`. The repeat scan kept one Task.
+
+---
+
 ### 25_slack_findings.py — December 14, 2026
 
 **Status:** PASS
@@ -5,6 +15,16 @@
 **Description:** Ran `cookbook/05_agent_os/30_company/25_slack_findings.py` with mocked HTTP responses. Rechecked both input modes against the merged Goal, Source and Routine request models and Finding evidence serializer.
 
 **Result:** Reproduced two `None` lines for Markdown evidence before the fix. The example now prints both Source IDs when the API hides local file links and both original permalinks for Slack evidence.
+
+---
+
+### 07_heartbeat.py — Routine history filters, December 14, 2026
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/05_agent_os/30_company/07_heartbeat.py` against temporary SQLite and the local AgentOS HTTP client, without a model call.
+
+**Result:** After two scans, filtering by the Routine ID returned the original Task once and no Findings.
 
 ---
 

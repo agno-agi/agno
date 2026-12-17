@@ -23,6 +23,8 @@ from agno.run.agent import RunOutput
 from agno.run.base import RunStatus
 from agno.utils.log import log_info, log_warning
 
+from agno.models.base import Model
+
 if TYPE_CHECKING:
     from agno.agent.agent import Agent
     from agno.run.messages import RunMessages
@@ -237,7 +239,7 @@ def _sync_counter(owner: "CompactionOwner") -> Any:
     """What counts a request in a sync run: the model's own count_tokens when use_model_token_count
     is set, else the token_counter, else nothing - the local estimate."""
     compaction = owner.compaction
-    if getattr(compaction, "use_model_token_count", False) and owner.model is not None:
+    if getattr(compaction, "use_model_token_count", False) and isinstance(owner.model, Model):
         return owner.model.count_tokens
     return getattr(compaction, "token_counter", None)
 
@@ -250,7 +252,7 @@ async def _acount(owner: "CompactionOwner", messages: List[Message], tools: Opti
     event loop.
     """
     compaction = owner.compaction
-    if getattr(compaction, "use_model_token_count", False) and owner.model is not None:
+    if getattr(compaction, "use_model_token_count", False) and isinstance(owner.model, Model):
         try:
             return int(await owner.model.acount_tokens(messages, tools))
         except Exception as e:  # noqa: BLE001 - counting is never worth failing a run

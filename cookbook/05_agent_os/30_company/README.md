@@ -6,6 +6,7 @@ PostgreSQL is supported for production, with the same sync and async methods.
 | File | What it teaches |
 | --- | --- |
 | `01_manage_goals.py` | Create two owners' Goals, list unscoped or by owner, soft-delete, inspect and restore. |
+| [`07_heartbeat.py`](07_heartbeat.py) | Read a Source, check its last read time and deduplicate a Task across scans without a model call. |
 | [`10_customer_feedback/`](10_customer_feedback/README.md) | Live GPT-6.1 Sol feedback review, human acceptance, and a saved product brief through the AgentOS UI. |
 | `21_github_source.py` | A GitHub repository's issues as a Source: a Routine on Mini Agent proposes Tasks with an issue link as evidence, and a second run proposes nothing twice. With `--chat`, a person asks Super Agent to monitor the repository and it creates the Goal, the Source and the Routine. Needs PostgreSQL and `OPENAI_API_KEY`. |
 | [`23_findings.py`](23_findings.py) | Connect two pilot updates, inspect the evidence, acknowledge a Finding and scan again. Uses temporary SQLite and `OPENAI_API_KEY`. |
@@ -39,6 +40,20 @@ The HTTP layer records the authenticated caller as the creator. Company records
 are shared: reads need the read scope and writes need the write or delete scope,
 whoever created the Goal. User isolation does not restrict Company records.
 
+### Inspect Source activity and Routine runs
+
+`GET /company/sources?goal_id={id}` returns `last_read_at` in Unix seconds.
+It starts as `null` and resets when the reader changes. A successful index
+scan or document read updates it, including reads outside Routines. Listing
+Sources, echoing a website URL without fetching it and failed reads leave it
+unchanged. Reads preserve the Source's edit time in `updated_at`. If AgentOS
+cannot save the timestamp, it logs a warning and still returns the read result.
+
+In `GET /company/routines/{id}/runs`, a run that reported Findings includes
+`output.findings`. Each reported Finding has an `id`, `key` and `created` flag.
+Use `GET /company/findings/{id}` for the full text and evidence. A repeat
+report has `created: false`. A limit notice has `limit_reached: true` and no ID.
+
 ### Report and acknowledge Findings
 
 Super Agent and agents with `CompanyTools` can report a Finding directly.
@@ -46,7 +61,10 @@ For a company-wide observation, omit `goal_id`. You can report before any
 Goals or Sources exist. Explain the basis of the observation in the Finding.
 If you cite Sources, use complete documents read with `read_goal_source` in
 the current run. To report on a Goal, pass its `goal_id` and cite at least
-one document from its Sources.
+one document from its Sources. Source pages stay in the conversation even
+when tool results are offloaded. Each read counts toward the tool call limit.
+If a page returns `next_content_offset`, continue reading from that offset
+before citing the document.
 
 Each key identifies one discovery within a Goal or within company-wide
 history. Direct reports record the agent or team and run ID. A Routine
@@ -54,17 +72,28 @@ always uses its configured Goal and records its Routine and schedule run IDs.
 The three-Finding limit covers a whole run, including reports across scopes.
 Members and steps in one Routine share that limit.
 
-Outside a Routine, `list_goal_findings()` and `GET /company/findings` return
+Outside a Routine, `list_goal_findings()` and an unfiltered `GET /company/findings` return
 only Findings without a Goal. Pass a Goal ID or use
 `GET /company/goals/{goal_id}/findings` for one Goal. Shared Attention shows
 both. At the database level, `get_findings()` lists both and
 `get_findings(company_only=True)` filters to company-wide observations.
 
+To see one Routine's work across all its runs, use its ID from `GET /company/routines`.
+
+- `GET /company/tasks?routine_id={id}` lists Tasks the Routine proposed.
+- `GET /company/findings?routine_id={id}` lists Findings the Routine reported.
+- `GET /company/goals/{goal_id}/findings?routine_id={id}` restricts those Findings to one Goal.
+
+The filter applies before pagination and combines with `status` for Tasks or
+`acknowledged` for Findings. Repeated reports of the same record appear once.
+See [the heartbeat example](07_heartbeat.py) for both requests.
+
 With `findings:read` and `findings:write`, an agent or Routine can call
 `acknowledge_goal_findings(goal_id="pilots", finding_id="...")` for one Finding
 or `acknowledge_goal_findings(goal_id="pilots", all_findings=True)` for all.
-Routines can only acknowledge Findings on their own Goal. Ask for this explicitly
-in the Routine instructions. Acknowledgement clears shared Attention for everyone
+Routines need the `report-finding` skill and can only acknowledge Findings on their
+own Goal. Ask for this explicitly in the Routine instructions.
+Acknowledgement clears shared Attention for everyone
 and preserves the first acknowledgement, delivery receipts and Goal history.
 The corresponding requests are `POST /company/findings/{id}/acknowledge` and
 `POST /company/goals/{goal_id}/findings/acknowledge`.
@@ -89,7 +118,11 @@ Findings. A scheduled job that acknowledges them needs both permissions.
 
 AgentOS preserves saved role permissions on upgrade. Before enabling `report-finding`,
 check the role of the user or service account that runs the Routine. It needs
-`findings:read` and `findings:write` alongside its existing Goal and Source access.
+`findings:read`, `findings:write` and `sources:read` alongside its existing Goal access.
+The Routine and setup APIs return 403 with the missing permission before saving.
+When an administrator selects a service account, AgentOS checks that account.
+When the administrator clears the selection, it checks the Routine owner.
+Permissions are checked again when the Routine runs.
 Readers need `findings:read` to see Findings and their evidence. Grant
 `findings:write` to anyone who should also report or acknowledge Findings.
 Reporting with citations requires `sources:read`.
@@ -1249,7 +1282,9 @@ hold the Goal lock until all child updates finish; bulk-update optimization is
 a separate follow-up. The list-page query bound is independent of archive size.
 
 Goal and Project reads also carry `counts`. A Goal has `counts.projects`
-(the number of proposed or active Projects) and `counts.tasks` with integer
+(the number of proposed or active Projects), `counts.routines` and
+`counts.sources` (non-archived Routines and Sources), `counts.findings`
+(Findings not yet acknowledged) and `counts.tasks` with integer
 `backlog`, `ready`, `in_progress`, `in_review`, `done`, and `cancelled` fields.
 A Project has the same `counts.tasks` object. Missing statuses are zero.
 Archived children and children of archived parents contribute nothing, even
@@ -1257,6 +1292,25 @@ when the parent's own read includes archived records. Managers and HTTP use
 `BaseDb.get_goal_counts(ids)` or `get_project_counts(ids)` and their async
 twins, issuing one grouped query for the entire returned page. A warmed list
 page uses three SQL statements in total, regardless of the number of cards.
+
+The Goal count matches `GET /company/goals/{id}/findings?acknowledged=false`.
+Sharing a Finding in Slack clears it from the Inbox. It still counts on the
+Goal until someone acknowledges it. The API and Company tools return zero
+for Findings the caller cannot read, including when the caller lacks `findings:read`.
+
+New Findings tables have a partial index on `goal_id` for unacknowledged rows.
+If your database already has a Findings table, add this index once. For
+PostgreSQL with the default names, run this outside a transaction so writes
+can continue during the build.
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_agno_company_goals_findings_goal_id
+ON ai.agno_company_goals_findings (goal_id)
+WHERE acknowledged_at IS NULL;
+```
+
+For SQLite, omit `CONCURRENTLY` and the `ai.` schema prefix. Adjust the schema
+and table names if you configured a custom database schema or Goals table.
 
 ## Heartbeat
 
