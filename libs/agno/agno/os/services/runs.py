@@ -59,6 +59,18 @@ def _answers_this_pause(requirements: Optional[List[Any]], open_ids: set) -> boo
     return not answered or bool(answered & open_ids)
 
 
+def _answers_this_step(requirements: List[Any], stored: Any) -> bool:
+    """False when a workflow's requirements answer a step other than the one the stored run is paused on.
+
+    The last requirement is the one a workflow continues with, so it must be one the stored run waits on.
+    """
+    if stored is None or stored.status != RunStatus.paused:
+        return True
+    last = requirements[-1]
+    step_id = last.get("step_id") if isinstance(last, dict) else getattr(last, "step_id", None)
+    return step_id in {req.step_id for req in stored.active_step_requirements}
+
+
 async def _refuse_a_replayed_answer(
     component: Union[Agent, Team],
     run_id: str,
@@ -99,8 +111,9 @@ async def continue_paused_run(
     False, so a component configured with ``stream=True`` would otherwise return an
     async iterator instead of the final run output.
 
-    An agent's or team's requirements that name none of the stored pause's open requirements are refused with
-    ``RunAlreadyContinued``: a replayed answer to an earlier pause cannot resolve a newer one.
+    An agent's or team's requirements that name none of the stored pause's open requirements, or a workflow's
+    that answer another step, are refused with ``RunAlreadyContinued``: a replayed answer to an earlier pause
+    cannot resolve a newer one.
     ``on_accepted`` is called once those checks pass, just before the component continues the run.
     """
     if isinstance(component, BaseRemote):
@@ -154,6 +167,8 @@ async def continue_paused_run(
         # started is refused here, as on the REST and WebSocket continue doors.
         stored = await component.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id)
         require_task_authority(getattr(stored, "metadata", None), current_authorization())
+        if requirements and not _answers_this_step(requirements, stored):
+            raise RunAlreadyContinued(f"Run {run_id} is no longer paused on these requirements.")
         if on_accepted is not None:
             on_accepted()
         result: AnyRunOutput = await component.acontinue_run(

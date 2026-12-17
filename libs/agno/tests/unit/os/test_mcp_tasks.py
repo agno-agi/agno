@@ -1,6 +1,7 @@
 """AgentOS runs an agent as an MCP task: the call returns a task id, and any worker reports on the run."""
 
 import asyncio
+from types import SimpleNamespace
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Callable, Iterator, Optional
 
@@ -365,8 +366,8 @@ def test_task_handles_round_trip():
         '{"v": 1}',
         '{"v": 1, "type": "agents", "id": 1}',
         "not json",
-        # Only agent and team runs are tasks
-        '{"v": 1, "type": "workflows", "id": "w", "session": "s", "run": "r"}',
+        # Only agent, team and workflow runs are tasks
+        '{"v": 1, "type": "knowledge", "id": "k", "session": "s", "run": "r"}',
     ],
 )
 def test_any_other_task_id_is_not_found(decoded):
@@ -1190,3 +1191,239 @@ def test_a_team_task_that_cannot_ask_points_to_the_team_routes():
     assert "POST /teams/planner/runs/r1/continue" in queued and "requirements holding the resolved" in queued
     inline = _handed_off_message(handle, on_queue=False)
     assert "continue_run with team_id planner" in inline
+
+
+# ---------------------------------------------------------------------------
+# Workflows: run_workflow runs as a task, and a step's or an agent's question asks through it
+# ---------------------------------------------------------------------------
+
+
+def _waiting_step(release: Optional[asyncio.Event]) -> Any:
+    from agno.workflow.types import StepInput, StepOutput
+
+    async def write(step_input: StepInput) -> StepOutput:
+        if release is not None:
+            await release.wait()
+        return StepOutput(content=f"answer to {step_input.input}")
+
+    return write
+
+
+def _workflow_worker(db: Any, release: Optional[asyncio.Event] = None, pause: Optional[str] = None) -> AgentOS:
+    """One AgentOS worker serving a workflow: its own workflow instance and MCP server, the shared database.
+
+    ``pause`` makes the workflow ask first: a step confirmation, or an agent's tool confirmation inside a step.
+    """
+    from agno.workflow import Step, Workflow
+    from agno.workflow.types import HumanReview, UserInputField
+
+    if pause == "step":
+        review = HumanReview(requires_confirmation=True)
+        steps = [Step(name="deploy", executor=_waiting_step(None), human_review=review)]
+    elif pause == "input":
+        review = HumanReview(
+            requires_user_input=True,
+            user_input_message="Which version?",
+            user_input_schema=[UserInputField(name="version", field_type="str")],
+        )
+        steps = [Step(name="release", executor=_waiting_step(None), human_review=review)]
+    elif pause == "executor":
+        helper = Agent(id="helper", name="Helper", model=ScriptedModel(), tools=[delete_file], telemetry=False)
+        steps = [Step(name="clean", agent=helper)]
+    else:
+        steps = [Step(name="write", executor=_waiting_step(release))]
+    workflow = Workflow(id="pipeline", name="Pipeline", steps=steps, db=db, telemetry=False)
+    return AgentOS(workflows=[workflow], mcp=MCPConfig(default_tools=True, enable_tasks=True), telemetry=False)
+
+
+async def test_a_workflow_task_is_followed_on_another_worker(db, started_tasks):
+    release = asyncio.Event()
+    worker_a, worker_b = _workflow_worker(db, release), _workflow_worker(db)
+    assert (await build_mcp_server(worker_a).get_tool("run_workflow")).task_config.mode == "optional"
+    async with Client(build_mcp_server(worker_a), mode="auto") as client_a:
+        async with Client(build_mcp_server(worker_b), mode="auto") as client_b:
+            started = await call_tool_task(client_a, "run_workflow", {"workflow_id": "pipeline", "message": "report"})
+            followed = ToolTask(client_b, "run_workflow", started.create_result)
+            assert (await followed.status()).status == "working"
+            assert TaskHandle.decode(started.task_id).component_type == "workflows"
+            release.set()
+            await _wait_for(followed, "completed")
+            assert "answer to report" in _text(await followed.result())
+    assert len(started_tasks) == 1
+
+
+async def test_a_workflow_task_is_cancelled(db):
+    release = asyncio.Event()
+    worker = _workflow_worker(db, release)
+    async with Client(build_mcp_server(worker), mode="auto") as client:
+        started = await call_tool_task(client, "run_workflow", {"workflow_id": "pipeline", "message": "stop me"})
+        await _wait_for(started, "working")
+        await started.cancel()
+        release.set()
+        await _wait_for(started, "cancelled")
+
+
+@pytest.mark.parametrize(
+    "pause, question",
+    [("step", "Run the step deploy?"), ("executor", 'clean: Allow delete_file to run with {"path": "a.txt"}?')],
+)
+async def test_a_paused_workflow_asks_through_its_task_and_continues_on_another_worker(db, pause, question):
+    worker_a, worker_b = _workflow_worker(db, pause=pause), _workflow_worker(db, pause=pause)
+    async with Client(build_mcp_server(worker_a), mode="auto") as client_a:
+        async with Client(build_mcp_server(worker_b), mode="auto", elicitation_handler=_approve) as client_b:
+            started = await call_tool_task(client_a, "run_workflow", {"workflow_id": "pipeline", "message": "go"})
+            followed = ToolTask(client_b, "run_workflow", started.create_result)
+
+            asking = await _wait_for(followed, "input_required")
+            [asked] = asking.input_requests.values()
+            assert question in str(asked)
+
+            # result() answers through worker B's elicitation handler, then waits for the end
+            await followed.result()
+            await _wait_for(followed, "completed")
+    assert DELETED == (["a.txt"] if pause == "executor" else [])
+
+
+async def test_a_queued_paused_workflow_continues_through_its_ticket(db):
+    from fastmcp_tasks.client import _send_update
+
+    store = InMemoryQueueStore()
+    worker_a, worker_b = _workflow_worker(db, pause="executor"), _workflow_worker(db, pause="executor")
+    queue_b = QueueWorker(store, lambda *a, **k: worker_b.workflows[0], QueueConfig(durable=True), worker_id="b")
+    queue_b._running = True
+
+    async def drain() -> None:
+        await queue_b._claim_burst()
+        await asyncio.gather(*queue_b._in_flight.values())
+
+    set_active_queue_worker(queue_b)
+    try:
+        async with Client(build_mcp_server(worker_a), mode="auto") as client_a:
+            async with Client(build_mcp_server(worker_b), mode="auto") as client_b:
+                started = await call_tool_task(client_a, "run_workflow", {"workflow_id": "pipeline", "message": "go"})
+                run_id = TaskHandle.decode(started.task_id).run_id
+                assert store._jobs[run_id]["component_type"] == "workflow"
+                await drain()  # runs to the pause; the ticket parks as paused
+                followed = ToolTask(client_b, "run_workflow", started.create_result)
+                asking = await _wait_for(followed, "input_required")
+                [key] = asking.input_requests
+                assert store._jobs[run_id]["status"] == "paused"
+
+                answer = {key: {"action": "accept", "content": {"confirm": True}}}
+                await _send_update(client_b.session, started.task_id, answer)
+                await _send_update(client_a.session, started.task_id, answer)  # attaches, runs nothing
+                # Accepted on the ticket: the task stops asking before any worker claims it
+                assert (await followed.status()).status == "working"
+
+                await drain()
+                await _wait_for(followed, "completed")
+    finally:
+        set_active_queue_worker(None)
+    assert DELETED == ["a.txt"]
+
+
+async def test_a_workflow_exposed_as_its_own_tool_runs_as_a_task(db, started_tasks):
+    from agno.workflow import Step, Workflow
+
+    workflow = Workflow(
+        id="pipeline", name="Pipeline", steps=[Step(name="write", executor=_waiting_step(None))], db=db, telemetry=False
+    )
+    worker = AgentOS(workflows=[workflow], mcp=MCPConfig(tools=[workflow], enable_tasks=True), telemetry=False)
+    async with Client(build_mcp_server(worker), mode="auto") as client:
+        task = await call_tool_task(client, "pipeline", {"message": "exposed"})
+        await _wait_for(task, "completed")
+        assert "answer to exposed" in _text(await task.result())
+    assert len(started_tasks) == 1
+
+
+def test_a_workflow_task_that_cannot_ask_points_to_the_workflow_routes():
+    from agno.os.mcp_tasks import _handed_off_message
+
+    handle = TaskHandle("workflows", "pipeline", "s1", "r1")
+    queued = _handed_off_message(handle, on_queue=True)
+    assert "POST /workflows/pipeline/runs/r1/continue" in queued and "step_requirements holding" in queued
+    inline = _handed_off_message(handle, on_queue=False)
+    assert "continue_run with workflow_id pipeline" in inline
+
+
+@pytest.fixture(autouse=True)
+def _forget_declined():
+    from agno.os import mcp_tasks
+
+    mcp_tasks._declined.clear()
+    yield
+    mcp_tasks._declined.clear()
+
+
+async def _decline_the_form(client: Client) -> Any:
+    """Start the input workflow as a task, and decline its form through tasks/update."""
+    from fastmcp_tasks.client import _send_update
+
+    started = await call_tool_task(client, "run_workflow", {"workflow_id": "pipeline", "message": "go"})
+    asking = await _wait_for(started, "input_required")
+    [key] = asking.input_requests
+    await _send_update(client.session, started.task_id, {key: {"action": "decline"}})
+    return started
+
+
+async def test_a_declined_workflow_form_hands_the_run_to_continue_run(db):
+    worker = _workflow_worker(db, pause="input")
+    async with Client(build_mcp_server(worker), mode="auto") as client:
+        started = await _decline_the_form(client)
+
+        # The run stays paused for continue_run, and the task stops asking the declined question
+        for _ in range(2):
+            status = await started.status()
+            assert status.status == "working"
+            assert "declined" in status.status_message
+            assert "continue_run with workflow_id pipeline" in status.status_message
+        handle = TaskHandle.decode(started.task_id)
+        paused = await worker.workflows[0].aget_run_output(run_id=handle.run_id, session_id=handle.session_id)
+        assert paused.status == RunStatus.paused
+
+        # The user answers through continue_run after all, and the task completes with the run
+        [step] = paused.step_requirements
+        step.set_user_input(version="1.4.2")
+        await client.call_tool(
+            "continue_run",
+            {
+                "workflow_id": "pipeline",
+                "run_id": handle.run_id,
+                "session_id": handle.session_id,
+                "requirements": [step.to_dict()],
+            },
+        )
+        await _wait_for(started, "completed")
+
+
+async def test_another_worker_asks_a_declined_question_again(db):
+    from agno.os import mcp_tasks
+
+    worker_a, worker_b = _workflow_worker(db, pause="input"), _workflow_worker(db, pause="input")
+    async with Client(build_mcp_server(worker_a), mode="auto") as client_a:
+        started = await _decline_the_form(client_a)
+        assert (await started.status()).status == "working"
+        # The decline is remembered only in memory: another worker, or a restart, has none of it
+        mcp_tasks._declined.clear()
+        async with Client(build_mcp_server(worker_b), mode="auto") as client_b:
+            followed = ToolTask(client_b, "run_workflow", started.create_result)
+            assert (await followed.status()).status == "input_required"
+
+
+def test_declined_questions_are_kept_by_run_and_pause_and_bounded(monkeypatch):
+    from agno.os import mcp_tasks
+
+    question = SimpleNamespace(id="0.release")
+    mcp_tasks._remember_declined("run-1", ["0.release"])
+
+    # Only the declined pause of that run is suppressed: the same step paused again, or another run, is asked
+    assert mcp_tasks._was_declined("run-1", [(question, "", {})])
+    assert not mcp_tasks._was_declined("run-1", [(SimpleNamespace(id="1.release"), "", {})])
+    assert not mcp_tasks._was_declined("run-2", [(question, "", {})])
+
+    monkeypatch.setattr(mcp_tasks, "_DECLINED_LIMIT", 2)
+    mcp_tasks._remember_declined("run-2", ["0.a"])
+    mcp_tasks._remember_declined("run-3", ["0.b"])
+    # The oldest is forgotten first
+    assert not mcp_tasks._was_declined("run-1", [(question, "", {})])
+    assert len(mcp_tasks._declined) == 2
