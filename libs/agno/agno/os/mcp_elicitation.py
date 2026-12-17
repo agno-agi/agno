@@ -149,11 +149,15 @@ def apply_answer(requirement: Any, action: str, content: Optional[Dict[str, Any]
 def _decline_form(requirement: Any, note: str) -> None:
     """Reject a form's tool as a declined confirmation is rejected: it does not run, and the model is told."""
     tool = requirement.tool_execution
-    # A form has no decline of its own: no longer asked, and marked for confirmation, the continue rejects the call
+    # A form has no decline of its own: no longer asked, and marked for confirmation, the continue rejects the call.
+    # The decline is recorded directly: a form a team already holds a decision for cannot be rejected through reject()
     tool.requires_user_input = False
     tool.requires_confirmation = True
     tool.answered = True
-    requirement.reject(note=note)
+    tool.confirmed = False
+    tool.confirmation_note = note
+    requirement.confirmation = False
+    requirement.confirmation_note = note
 
 
 def answered_requirements(asked: List[Tuple[Any, str, Dict[str, Any]]]) -> List[Dict[str, Any]]:
