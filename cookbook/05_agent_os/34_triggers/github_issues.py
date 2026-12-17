@@ -17,7 +17,8 @@ starts Issue Triager, and a later comment on that issue continues the same sessi
    message is the input followed by the issue, marked as information from outside.
 2. Issue Triager posts one triage comment on the issue with its own tool.
 3. Someone replies on the issue. GitHub sends issue_comment.created, and the trigger runs the
-   agent again in the same session, so it remembers what it asked.
+   agent again in the same session, so it remembers what it asked. The agent's own comment
+   starts nothing: ignore_own_events is on unless you turn it off.
 4. A comment on an issue the trigger never started is ignored. So is anyone GitHub does not show
    as an owner, member or collaborator of the repository, unless on() is given allow="anyone".
 
@@ -47,7 +48,7 @@ from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
-from agno.os.interfaces.github import GitHub, GitHubEvent
+from agno.os.interfaces.github import GitHub
 from agno.triggers import Trigger
 
 check = "--check" in sys.argv
@@ -57,9 +58,6 @@ if not check and not (REPOSITORY and SECRET and getenv("GITHUB_ACCESS_TOKEN")):
     raise SystemExit(
         "Set GITHUB_REPOSITORY (owner/name), GITHUB_WEBHOOK_SECRET and GITHUB_ACCESS_TOKEN."
     )
-
-# Every comment the agent posts ends with this, so its own comments start no run.
-MARKER = "<!-- posted by issue-triager -->"
 
 # ---------------------------------------------------------------------------
 # Create the agent
@@ -80,7 +78,7 @@ def comment_on_issue(issue_number: int, body: str) -> str:
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
         },
-        json={"body": f"{body}\n\n{MARKER}"},
+        json={"body": body},
         timeout=20,
     )
     response.raise_for_status()
@@ -103,7 +101,7 @@ triager = Agent(
         "For a reply on an issue you already triaged: answer it using what was said before.",
         "Write the triage as your answer."
         if check
-        else "Post exactly one comment with comment_on_issue, then stop.",
+        else "Post exactly one comment with comment_on_issue, then say in one line what you posted.",
     ],
     markdown=True,
 )
@@ -113,22 +111,12 @@ triager = Agent(
 # ---------------------------------------------------------------------------
 github = GitHub(repositories=REPOSITORY, webhook_secret=SECRET)
 
-
-def skip_own_comments(event: GitHubEvent):
-    # A comment posted with a personal token is sent back as a comment by a person. Without this,
-    # the agent's own comment would continue the session and it would answer itself.
-    if event.comment and MARKER in (event.comment.get("body") or ""):
-        return False
-    return None
-
-
 triage_issues = Trigger(
     name="triage-issues",
     on=github.on("issues.opened"),
     agent=triager,
     input="Triage this issue.",
     continue_on="issue_comment.created",
-    prepare=skip_own_comments,
 )
 
 # ---------------------------------------------------------------------------

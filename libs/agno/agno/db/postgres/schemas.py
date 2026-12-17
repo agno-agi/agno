@@ -726,6 +726,30 @@ SERVICE_ACCOUNT_TABLE_SCHEMA = {
 }
 
 
+TRIGGER_EVENT_TABLE_SCHEMA = {
+    "id": {"type": String, "primary_key": True, "nullable": False},
+    "trigger_name": {"type": String, "nullable": False, "index": True},
+    "source_id": {"type": String, "nullable": False},
+    "delivery_id": {"type": String, "nullable": False},
+    "kind": {"type": String, "nullable": False},
+    "status": {"type": String, "nullable": False, "index": True},
+    "event_key": {"type": String, "nullable": True, "index": True},
+    "reason": {"type": String, "nullable": True},
+    "target_type": {"type": String, "nullable": True},
+    "target_id": {"type": String, "nullable": True},
+    "run_id": {"type": String, "nullable": True},
+    "session_id": {"type": String, "nullable": True},
+    "event": {"type": JSONB, "nullable": True},
+    "replay_of": {"type": String, "nullable": True},
+    "created_at": {"type": BigInteger, "nullable": False, "index": True},
+    "updated_at": {"type": BigInteger, "nullable": True},
+    # The same delivery reaches a trigger once, also across restarts and replicas.
+    "_unique_constraints": [
+        {"name": "uq_trigger_delivery", "columns": ["trigger_name", "delivery_id"]},
+    ],
+}
+
+
 TRANSCRIPTS_TABLE_SCHEMA = {
     "framework": {"type": String, "primary_key": True, "nullable": False},
     "project_key": {"type": String, "primary_key": True, "nullable": False},
@@ -836,6 +860,7 @@ def get_table_schema_definition(
         "approvals": APPROVAL_TABLE_SCHEMA,
         "auth_tokens": AUTH_TOKEN_TABLE_SCHEMA,
         "service_accounts": SERVICE_ACCOUNT_TABLE_SCHEMA,
+        "trigger_events": TRIGGER_EVENT_TABLE_SCHEMA,
         **MCP_OAUTH_TABLE_SCHEMAS,
         **AUTHZ_TABLE_SCHEMAS,
     }

@@ -49,12 +49,28 @@ class TriggerSource(Protocol):
         """Why an event does not pass a trigger's filter, or None when it does."""
         ...
 
+    def made_at(self, event: Any) -> Optional[float]:
+        """When the event was made, in epoch seconds. None when it cannot be one of a run's own."""
+        ...
+
+    async def amade_by_agent_account(self, event: Any) -> bool:
+        """Whether the event was made by the account that runs post as."""
+        ...
+
     def describe(self, event: Any) -> List[EventField]:
         """The event as a run reads it."""
         ...
 
     def run_metadata(self, event: Any) -> Dict[str, Any]:
         """Source-specific metadata for the run."""
+        ...
+
+    def dump(self, event: Any) -> Dict[str, Any]:
+        """The event as it is stored: JSON, and enough for ``load`` to rebuild it."""
+        ...
+
+    def load(self, stored: Dict[str, Any]) -> Any:
+        """The event object rebuilt from what ``dump`` stored."""
         ...
 
 

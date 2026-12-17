@@ -10,6 +10,16 @@
 
 ---
 
+### The event log, through github_issues.py --check and the unit tests (2026-12-14)
+
+**Status:** PASS
+
+**Description:** Reran `github_issues.py --check` after each event a trigger is asked about became a record in `agno_trigger_events`. The storage methods were also exercised directly on SQLite and PostgreSQL, sync and async, the PostgreSQL ones in a throwaway schema that was dropped afterwards.
+
+**Result:** Every answer carried an `event_id`; the redelivery returned the first event's id and run. In the unit tests a redelivery sent to a second process on the same database started no second run, `GET /triggers/events` listed a started and an ignored event with the ignored one's content left out, and a replay started a new run in the same session as a new event naming the first. On all four adapters a second insert of the same delivery for the same trigger was refused as a unique violation.
+
+---
+
 ### schedule.py, loaded and started without serving (2026-12-14)
 
 **Status:** PASS

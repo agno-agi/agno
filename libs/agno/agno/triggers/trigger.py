@@ -47,6 +47,7 @@ class Trigger:
         continue_input: Optional[str] = None,
         prepare: Optional[PrepareFunction] = None,
         description: Optional[str] = None,
+        ignore_own_events: bool = True,
     ):
         """
         Args:
@@ -66,6 +67,10 @@ class Trigger:
                 thread. Returning False skips the event; returning a string replaces the instruction for
                 this event. The source waits for it (GitHub for 10 seconds), so keep it quick.
             description: What the trigger is for.
+            ignore_own_events: Skip what the target itself does at the source, such as the comment it posts
+                on the issue it was run for. Without this, a trigger that continues on comments answers its
+                own. An event is the target's own when it was made while a run for the same issue was going,
+                by the account the run posts as. It is not recorded.
         """
         if not isinstance(name, str) or not name.strip():
             raise ValueError("A trigger needs a name")
@@ -99,6 +104,7 @@ class Trigger:
         self.continue_input = continue_input or DEFAULT_CONTINUE_INPUT
         self.prepare = prepare
         self.description = description
+        self.ignore_own_events = ignore_own_events
 
     @property
     def is_schedule(self) -> bool:

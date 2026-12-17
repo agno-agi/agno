@@ -1,5 +1,5 @@
 import re
-from dataclasses import fields, replace
+from dataclasses import asdict, fields, replace
 from ssl import SSLContext
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Union
 
@@ -280,6 +280,13 @@ class Slack(BaseInterface):
         """Why an event does not pass a trigger's filter (its channels, reactions and users), or None."""
         return refusal(event, filters)
 
+    def made_at(self, event: SlackEvent) -> Optional[float]:
+        """None: what the bot posts is dropped before it reaches a trigger."""
+        return None
+
+    async def amade_by_agent_account(self, event: SlackEvent) -> bool:
+        return False
+
     def describe(self, event: SlackEvent) -> List[EventField]:
         """The message as a run reads it."""
         return describe(event)
@@ -289,6 +296,16 @@ class Slack(BaseInterface):
         if event.ts:
             metadata.update(thread_id=event.thread_ts, message_ts=event.ts)
         return metadata
+
+    def dump(self, event: SlackEvent) -> Dict[str, Any]:
+        stored = asdict(event)
+        # Slack's legacy verification token comes with every event. It is a secret of the app, and
+        # a stored event can be read through the API.
+        stored["payload"].pop("token", None)
+        return stored
+
+    def load(self, stored: Dict[str, Any]) -> SlackEvent:
+        return SlackEvent(**stored)
 
     async def _channel_name(self, channel: str, client: Any) -> Optional[str]:
         if channel not in self._channel_names:
