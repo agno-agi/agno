@@ -7,10 +7,9 @@ starts Issue Triager, and a later comment on that issue continues the same sessi
 
     Trigger(
         name="triage-issues",
-        on=github.on("issues.opened"),
+        on=github.on("issues.opened", continue_on="issue_comment.created"),
         agent=triager,
         input="Triage this issue...",
-        continue_on="issue_comment.created",
     )
 
 1. Someone opens an issue. GitHub sends issues.opened, and the trigger starts a run whose
@@ -113,10 +112,9 @@ github = GitHub(repositories=REPOSITORY, webhook_secret=SECRET)
 
 triage_issues = Trigger(
     name="triage-issues",
-    on=github.on("issues.opened"),
+    on=github.on("issues.opened", continue_on="issue_comment.created"),
     agent=triager,
     input="Triage this issue.",
-    continue_on="issue_comment.created",
 )
 
 # ---------------------------------------------------------------------------

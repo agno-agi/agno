@@ -93,10 +93,9 @@ def client(tmp_path, model):
         return [
             Trigger(
                 name="bug-reports",
-                on=slack.on("message", channels=["C_BUGS"]),
+                on=slack.on("message", channels=["C_BUGS"], continue_on="message.reply"),
                 agent=agent,
                 input="A bug was reported. Triage it.",
-                continue_on="message.reply",
             )
         ]
 
@@ -251,4 +250,4 @@ def test_users_takes_only_events_from_those_people():
 def test_an_unknown_continue_on_event_is_refused():
     slack = Slack(token="xoxb-test", signing_secret=SIGNING_SECRET)
     with pytest.raises(ValueError, match="no trigger event"):
-        Trigger(name="t", on=slack.on("message"), agent="a", input="Go.", continue_on="mesage.reply")
+        slack.on("message", continue_on="mesage.reply")

@@ -17,10 +17,9 @@ agent_os = AgentOS(
     triggers=[
         Trigger(
             name="triage-issues",
-            on=github.on("issues.opened"),
+            on=github.on("issues.opened", continue_on="issue_comment.created"),
             agent=triager,
             input="Triage this issue.",
-            continue_on="issue_comment.created",
         ),
         Trigger(
             name="daily-digest",
@@ -44,12 +43,11 @@ agent_os = AgentOS(
 | Part | What it does |
 | --- | --- |
 | `on` | The events that start a run. A source builds it: `github.on("issues.opened", "issues.reopened")`. A `Schedule` is the event when it is a time. |
+| `on(..., continue_on=...)` | Events of the same source that only continue a conversation the trigger started. A comment on an issue the trigger handled is a new turn in that issue's session. A comment on any other issue starts nothing. The filters of `on`, such as `labels` and `channels`, apply to these events too. |
 | `input` | The instruction for the run. The event is added after it, inside an `<event>` block marked as information from outside. |
 | `agent`, `team`, `workflow` | What runs, as an object or an id. It must be one of the AgentOS's own. |
-| `continue_on` | Events that only continue a conversation the trigger started. A comment on an issue the trigger handled is a new turn in that issue's session. A comment on any other issue starts nothing. |
 | `continue_input` | The instruction for a `continue_on` event, in place of `input`. Without it, the agent is told to handle the new event using the earlier conversation. The agent needs its history on for that: `Agent(add_history_to_context=True)`. |
 | `ignore_own_events` | On by default: what the agent itself does on the issue, such as posting its comment, starts nothing. |
-| `prepare` | A function called with the event before the run. Return `False` to skip the event, or a string to replace the instruction for it. Keep it quick: GitHub gives up on a delivery after 10 seconds. |
 
 - **Sessions.** Events about the same issue, pull request or Slack thread share one session for a trigger. A `Schedule` trigger gets a new session each time.
 - **Who may start a run.** By default only people GitHub shows as an owner, member or collaborator of the repository. `github.on(..., allow="anyone")` lets every sender through. Events from bots are ignored.
@@ -60,7 +58,7 @@ agent_os = AgentOS(
 - **Runs start in the background.** GitHub is answered `202` once the run is accepted, with the run id and session id for each trigger.
 - **Redeliveries.** A delivery that is sent twice starts one run, also after a restart: each event a trigger is asked about is recorded, and a delivery reaches a trigger once. The answer for a repeat carries `"duplicate": true`.
   - When one trigger of several failed, redelivering runs only the one that failed.
-  - If the cause is permanent, such as a refused run or an error in `prepare`, fix it before redelivering.
+  - If the cause is permanent, such as a refused run, fix it before redelivering.
   - On a database other than PostgreSQL and SQLite nothing is recorded, so this holds only until a restart.
 - **Replies.** A trigger posts nothing by itself. The agent replies with its own tools, as Issue Triager does with `comment_on_issue`.
 - **Schedules.** A `Schedule` trigger turns the scheduler on and is stored as a schedule named after the trigger. Remove it from the code and it is turned off at the next start.
@@ -128,10 +126,13 @@ slack = Slack()                                   # no agent: it only hands even
 
 Trigger(
     name="bug-reports",
-    on=slack.on("message", channels=["#bugs"]),   # a new top-level message
+    on=slack.on(
+        "message",                                # a new top-level message starts a run
+        channels=["#bugs"],
+        continue_on="message.reply",              # a reply in its thread continues it
+    ),
     agent=triager,
     input="A bug was reported. Triage it.",
-    continue_on="message.reply",                  # a reply in that thread
 )
 ```
 

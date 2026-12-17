@@ -2,7 +2,6 @@
 
 import asyncio
 import hashlib
-import inspect
 import time
 from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -206,7 +205,7 @@ class TriggerRuntime:
         for trigger in self.triggers:
             if isinstance(trigger.on, Events) and trigger.on.source is source:
                 kinds.update(trigger.on.kinds)
-                kinds.update(trigger.continue_on)
+                kinds.update(trigger.on.continue_on)
         return kinds
 
     def trigger_named(self, name: str) -> Optional[Trigger]:
@@ -385,7 +384,7 @@ class TriggerRuntime:
             for trigger in self.triggers
             if isinstance(trigger.on, Events)
             and trigger.on.source is source
-            and (delivery.kind in trigger.on.kinds or delivery.kind in trigger.continue_on)
+            and (delivery.kind in trigger.on.kinds or delivery.kind in trigger.on.continue_on)
         ]
         own = any(trigger.ignore_own_events for trigger in listening) and await self._made_by_a_run(source, delivery)
         for trigger in listening:
@@ -443,18 +442,6 @@ class TriggerRuntime:
             if session_id is None or not await self._started_conversation(trigger, session_id):
                 return {**ignored, "reason": f"this trigger has started nothing for {delivery.key or 'this event'}"}
         instruction = trigger.input if starts else trigger.continue_input
-        if trigger.prepare is not None:
-            if inspect.iscoroutinefunction(trigger.prepare):
-                prepared = await trigger.prepare(delivery.event)
-            else:
-                # In a thread, so a slow one does not hold up the server's other requests.
-                prepared = await asyncio.to_thread(trigger.prepare, delivery.event)
-            if inspect.isawaitable(prepared):
-                prepared = await prepared
-            if prepared is False:
-                return {**ignored, "reason": "prepare skipped the event"}
-            if isinstance(prepared, str) and prepared.strip():
-                instruction = prepared
         message = render_input(instruction, source.type, delivery.kind, source.describe(delivery.event))
         metadata: Dict[str, Any] = {
             **source.run_metadata(delivery.event),

@@ -7,10 +7,9 @@ that message's thread continues the same session:
 
     Trigger(
         name="bug-reports",
-        on=slack.on("message", channels=["#bugs"]),
+        on=slack.on("message", channels=["#bugs"], continue_on="message.reply"),
         agent=triager,
         input="A bug was reported...",
-        continue_on="message.reply",
     )
 
 1. Someone posts in #bugs. The trigger starts a run whose message is the input followed by the
@@ -92,10 +91,9 @@ slack = Slack(token=TOKEN, signing_secret=SECRET)
 
 bug_reports = Trigger(
     name="bug-reports",
-    on=slack.on("message", channels=[CHANNEL]),
+    on=slack.on("message", channels=[CHANNEL], continue_on="message.reply"),
     agent=triager,
     input="A bug was reported. Triage it.",
-    continue_on="message.reply",
 )
 
 # ---------------------------------------------------------------------------

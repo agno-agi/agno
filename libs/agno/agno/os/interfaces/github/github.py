@@ -17,7 +17,7 @@ from agno.os.interfaces.github.events import (
 )
 from agno.os.interfaces.github.router import DeliveryLog, EventHandler, attach_routes
 from agno.triggers.source import Delivery, EventField
-from agno.triggers.trigger import Events
+from agno.triggers.trigger import Events, continue_kinds
 from agno.utils.github_auth import GITHUB_API_URL
 from agno.utils.log import log_warning
 
@@ -127,6 +127,7 @@ class GitHub(BaseInterface):
     def on(
         self,
         *events: str,
+        continue_on: Optional[Union[str, Sequence[str]]] = None,
         labels: Optional[Union[str, Sequence[str]]] = None,
         allow: str = ALLOW_MEMBERS,
     ) -> Events:
@@ -135,6 +136,10 @@ class GitHub(BaseInterface):
         Args:
             events: Event and action pairs, e.g. "issues.opened", "issues.labeled", "pull_request.opened".
                 A name that is not a known issue or pull request event is taken with a warning.
+            continue_on: Events that only continue a conversation the trigger already started, e.g.
+                "issue_comment.created". A comment on an issue the trigger handled is a new turn in the
+                same session, and a comment on any other issue starts nothing.
+                The filters below apply to them too.
             labels: Only events about an issue or pull request that has one of these labels. For a
                 labeled event, the label just added must be one of them.
             allow: Who may start a run. "members", the default, is people GitHub shows as an owner,
@@ -151,7 +156,8 @@ class GitHub(BaseInterface):
             raise ValueError('on() takes event kinds, e.g. github.on("issues.opened")')
         if allow not in (ALLOW_MEMBERS, ALLOW_ANYONE):
             raise ValueError(f'allow must be "{ALLOW_MEMBERS}" or "{ALLOW_ANYONE}", got {allow!r}')
-        self.check_kinds(events)
+        continued = continue_kinds(continue_on)
+        self.check_kinds((*events, *continued))
         if isinstance(labels, str):
             labels = [labels]
         if labels and not all(isinstance(label, str) and label.strip() for label in labels):
@@ -159,7 +165,7 @@ class GitHub(BaseInterface):
         filters: Dict[str, Any] = {"allow": allow}
         if labels:
             filters["labels"] = [label.lower() for label in labels]
-        return Events(source_id=self.id, kinds=tuple(events), filters=filters, source=self)
+        return Events(source_id=self.id, kinds=tuple(events), filters=filters, continue_on=continued, source=self)
 
     # -- What the trigger runtime asks of a source --
 

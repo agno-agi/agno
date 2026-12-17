@@ -108,10 +108,9 @@ triggers = [
     ),
     Trigger(
         name="answer-mentions",
-        on=slack.on("app_mention"),
+        on=slack.on("app_mention", continue_on="message.reply"),
         agent=helper,
         input="You were mentioned. Answer.",
-        continue_on="message.reply",
     ),
     Trigger(
         name="welcome-members",

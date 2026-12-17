@@ -74,10 +74,9 @@ def serve(tmp_path, model, names=("triage-issues",), token="owner-token", **opti
     triggers = [
         Trigger(
             name=name,
-            on=github.on("issues.opened"),
+            on=github.on("issues.opened", continue_on="issue_comment.created"),
             agent=agent,
             input="Triage this issue.",
-            continue_on="issue_comment.created",
             **options,
         )
         for name in names

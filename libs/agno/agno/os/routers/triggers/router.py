@@ -36,8 +36,8 @@ def _trigger(trigger: Trigger, schedule_id: Optional[str] = None) -> TriggerResp
             source_id=on.source_id,
             source_type=on.source.type,
             events=list(on.kinds),
-            continue_on=trigger.continue_on,
-            continue_input=trigger.continue_input if trigger.continue_on else None,
+            continue_on=list(on.continue_on),
+            continue_input=trigger.continue_input if on.continue_on else None,
             filters=on.filters,
         )
     return TriggerResponse(

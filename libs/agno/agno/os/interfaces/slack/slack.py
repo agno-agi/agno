@@ -24,7 +24,7 @@ from agno.os.interfaces.slack.triggers import (
 )
 from agno.team import RemoteTeam, Team
 from agno.triggers.source import Delivery, EventField
-from agno.triggers.trigger import Events
+from agno.triggers.trigger import Events, continue_kinds
 from agno.utils.log import log_error
 from agno.workflow import RemoteWorkflow, Workflow
 
@@ -222,6 +222,7 @@ class Slack(BaseInterface):
     def on(
         self,
         *events: str,
+        continue_on: Optional[Union[str, Sequence[str]]] = None,
         channels: Optional[Union[str, Sequence[str]]] = None,
         reactions: Optional[Union[str, Sequence[str]]] = None,
         users: Optional[Union[str, Sequence[str]]] = None,
@@ -239,6 +240,10 @@ class Slack(BaseInterface):
                   message reacted to.
                 - "member_joined_channel": a person joins a channel the bot is in.
                 Messages from apps, edits and direct messages are never events.
+            continue_on: Events that only continue a conversation the trigger already started, e.g.
+                "message.reply". A reply in a thread the trigger handled is a new turn in the same
+                session, and a reply in any other thread starts nothing.
+                The filters below apply to them too.
             channels: Only events in these channels, by id ("C0123ABC") or by name with its "#" ("#bugs").
             reactions: Only these emoji for "reaction_added", by name, e.g. "rotating_light".
             users: Only events from these people, by member id ("U0123ABC"): who posted, mentioned, reacted
@@ -247,7 +252,8 @@ class Slack(BaseInterface):
         """
         if not events:
             raise ValueError('on() takes event kinds, e.g. slack.on("message")')
-        self.check_kinds(events)
+        continued = continue_kinds(continue_on)
+        self.check_kinds((*events, *continued))
         if isinstance(channels, str):
             channels = [channels]
         if isinstance(reactions, str):
@@ -259,7 +265,7 @@ class Slack(BaseInterface):
                 raise ValueError(f"{name}= has an empty value, which matches nothing; leave {name} out to take all")
         if users and not all(re.fullmatch(r"[UW][A-Z0-9]+", user) for user in users):
             raise ValueError('users= takes Slack member ids, e.g. "U0123ABC", not names or emails')
-        if reactions and REACTION_ADDED not in events:
+        if reactions and REACTION_ADDED not in (*events, *continued):
             raise ValueError('reactions= filters the "reaction_added" event; add it to on()')
         filters: Dict[str, Any] = {}
         if channels:
@@ -270,7 +276,7 @@ class Slack(BaseInterface):
             filters["reactions"] = [reaction.strip(":") for reaction in reactions]
         if users:
             filters["users"] = list(users)
-        return Events(source_id=self.id, kinds=tuple(events), filters=filters, source=self)
+        return Events(source_id=self.id, kinds=tuple(events), filters=filters, continue_on=continued, source=self)
 
     # -- What the trigger runtime asks of a source --
 

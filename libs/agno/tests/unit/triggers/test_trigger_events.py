@@ -8,6 +8,7 @@ from agno.db.sqlite import AsyncSqliteDb, SqliteDb
 from agno.os import AgentOS
 from agno.os.interfaces.github import GitHub
 from agno.triggers import Schedule, Trigger
+from agno.triggers.runtime import TriggerRuntime
 
 from .conftest import REPOSITORY, SECRET, comment_payload, deliver, issue_payload, outcomes, wait_for_runs
 
@@ -17,10 +18,9 @@ def build(db, model, extra=None):
     github = GitHub(repositories=REPOSITORY, webhook_secret=SECRET)
     trigger = Trigger(
         name="triage-issues",
-        on=github.on("issues.opened"),
+        on=github.on("issues.opened", continue_on="issue_comment.created"),
         agent=agent,
         input="Triage this issue.",
-        continue_on="issue_comment.created",
     )
     triggers = [trigger] + (extra(github, agent) if extra else [])
     # No id or name: the AgentOS gets a new id at each start, and nothing recorded may depend on it.
@@ -84,20 +84,25 @@ def test_a_redelivery_after_a_restart_starts_no_second_run(db, model):
     assert len(model.inputs) == 1
 
 
-def test_a_redelivery_after_a_restart_runs_only_the_trigger_that_failed(db, model):
+def test_a_redelivery_after_a_restart_runs_only_the_trigger_that_failed(db, model, monkeypatch):
     broken = {"now": True}
 
-    def prepare(event):
-        if broken["now"]:
-            raise RuntimeError("the lookup failed")
+    start_run = TriggerRuntime._astart_run
+
+    async def refuse_second(self, trigger, *args):
+        if broken["now"] and trigger.name == "second":
+            raise RuntimeError("the run was refused")
+        return await start_run(self, trigger, *args)
+
+    monkeypatch.setattr(TriggerRuntime, "_astart_run", refuse_second)
 
     def extra(github, agent):
-        return [Trigger(name="second", on=github.on("issues.opened"), agent=agent, input="Second.", prepare=prepare)]
+        return [Trigger(name="second", on=github.on("issues.opened"), agent=agent, input="Second.")]
 
     with TestClient(build(db, model, extra).get_app(), raise_server_exceptions=False) as first_process:
         assert deliver(first_process, issue_payload(), delivery="d-1").status_code == 500
         (failed,) = events(first_process, status="failed")["data"]
-        assert failed["trigger_name"] == "second" and failed["reason"] == "the lookup failed"
+        assert failed["trigger_name"] == "second" and failed["reason"] == "the run was refused"
         wait_for_runs(model, 1)
 
     broken["now"] = False

@@ -79,3 +79,13 @@
 **Result:** The comment was answered as a follow-up ("This remains a bug affecting version 3.2 with PostgreSQL") in the session of the first run. At start, AgentOS warned that `continue_on` without a durable queue does not make a comment wait for the earlier run. The redelivery and the ignored events behaved as before.
 
 ---
+
+### github_issues.py, slack_messages.py and slack_events.py --check, with continue_on in on() (2026-12-17)
+
+**Status:** PASS
+
+**Description:** Reran the three in-process checks after `continue_on` moved from `Trigger(...)` into the source's `on(...)`. The agents ran on `gpt-5.6-luna`. No real GitHub or Slack delivery was sent.
+
+**Result:** The GitHub comment and the Slack thread reply each continued the first run's session, two runs in one session. A comment on an issue and a reply in a thread the trigger never started began nothing. The flagged message, the mention and the join started one run each.
+
+---

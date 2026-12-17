@@ -1,8 +1,6 @@
 """A signed GitHub delivery starts, continues or is ignored by the triggers declared on AgentOS."""
 
-import asyncio
 import json
-import threading
 
 import pytest
 from fastapi.testclient import TestClient
@@ -31,10 +29,9 @@ def build(tmp_path, model, triggers=None, **on):
         else [
             Trigger(
                 name="triage-issues",
-                on=github.on("issues.opened", **on),
+                on=github.on("issues.opened", continue_on="issue_comment.created", **on),
                 agent=agent,
                 input="Triage this issue.",
-                continue_on="issue_comment.created",
             )
         ]
     )
@@ -148,28 +145,6 @@ def test_text_from_outside_cannot_close_the_event_block(client, model):
     assert "&lt;/event>" in message
 
 
-def test_prepare_can_skip_an_event_or_replace_the_input(tmp_path, model):
-    def prepare(event):
-        if event.issue["number"] == 1:
-            return False
-        return f"Triage issue {event.issue['number']} first."
-
-    def triggers(github, agent):
-        return [
-            Trigger(name="triage-issues", on=github.on("issues.opened"), agent=agent, input="Triage.", prepare=prepare)
-        ]
-
-    agent_os, _ = build(tmp_path, model, triggers=triggers)
-    with TestClient(agent_os.get_app()) as test_client:
-        skipped = deliver(test_client, issue_payload(number=1), delivery="d-1")
-        taken = deliver(test_client, issue_payload(number=2), delivery="d-2")
-
-        assert outcomes(skipped)[0]["reason"] == "prepare skipped the event"
-        assert outcomes(taken)[0]["status"] == "started"
-        wait_for_runs(model, 1)
-        assert model.inputs[0].startswith("Triage issue 2 first.")
-
-
 def test_two_triggers_on_one_event_each_start_their_own_run(tmp_path, model):
     def triggers(github, agent):
         return [
@@ -203,8 +178,12 @@ def test_a_trigger_is_refused_when_it_could_never_fire(tmp_path, model):
         AgentOS(agents=[agent], db=db, triggers=[trigger()], telemetry=False)
     with pytest.raises(ValueError, match="needs a database"):
         AgentOS(agents=[agent], interfaces=[github], triggers=[trigger()], telemetry=False)
-    with pytest.raises(ValueError, match="work on events"):
-        Trigger(name="t", on=Schedule("0 9 * * *"), agent=agent, input="Go.", continue_on="issue_comment.created")
+    with pytest.raises(ValueError, match="continue_on events; name some"):
+        Trigger(name="t", on=Schedule("0 9 * * *"), agent=agent, input="Go.", continue_input="Answer.")
+    with pytest.raises(ValueError, match="continue_on events; name some"):
+        Trigger(name="t", on=github.on("issues.opened"), agent=agent, input="Go.", continue_input="Answer.")
+    with pytest.raises(ValueError, match="continue_on= takes event kinds"):
+        github.on("issues.opened", continue_on="")
     with pytest.raises(ValueError, match="exactly one of"):
         Trigger(name="t", on=github.on("issues.opened"), input="Go.")
 
@@ -225,10 +204,11 @@ def test_a_github_interface_with_no_handler_and_no_trigger_is_refused():
 
 def test_a_continued_event_gets_its_own_instruction(tmp_path, model):
     def triggers(github, agent):
-        shared = dict(agent=agent, input="Triage this issue.", continue_on="issue_comment.created")
+        shared = dict(agent=agent, input="Triage this issue.")
+        on = github.on("issues.opened", continue_on="issue_comment.created")
         return [
-            Trigger(name="default", on=github.on("issues.opened"), **shared),
-            Trigger(name="own", on=github.on("issues.opened"), continue_input="Answer the comment.", **shared),
+            Trigger(name="default", on=on, **shared),
+            Trigger(name="own", on=on, continue_input="Answer the comment.", **shared),
         ]
 
     agent_os, _ = build(tmp_path, model, triggers)
@@ -242,23 +222,6 @@ def test_a_continued_event_gets_its_own_instruction(tmp_path, model):
     assert starts == sorted(["Triage this issue."] * 2 + [DEFAULT_CONTINUE_INPUT, "Answer the comment."])
 
 
-def test_a_slow_plain_prepare_runs_off_the_event_loop(tmp_path, model):
-    threads = []
-
-    def prepare(event):
-        threads.append(threading.current_thread())
-        with pytest.raises(RuntimeError):
-            asyncio.get_running_loop()
-
-    def triggers(github, agent):
-        return [Trigger(name="t", on=github.on("issues.opened"), agent=agent, input="Go.", prepare=prepare)]
-
-    agent_os, _ = build(tmp_path, model, triggers)
-    with TestClient(agent_os.get_app()) as client:
-        assert outcomes(deliver(client, issue_payload()))[0]["status"] == "started"
-    assert len(threads) == 1
-
-
 def test_a_conversation_and_a_schedule_outlive_a_restart_without_an_os_id(tmp_path, model):
     def start():
         db = SqliteDb(db_file=str(tmp_path / "triggers.db"))
@@ -266,7 +229,7 @@ def test_a_conversation_and_a_schedule_outlive_a_restart_without_an_os_id(tmp_pa
         github = GitHub(repositories=REPOSITORY, webhook_secret=SECRET)
         shared = dict(agent=agent, input="Triage this issue.")
         triggers = [
-            Trigger(name="triage", on=github.on("issues.opened"), continue_on="issue_comment.created", **shared),
+            Trigger(name="triage", on=github.on("issues.opened", continue_on="issue_comment.created"), **shared),
             Trigger(name="digest", on=Schedule("0 9 * * *"), **shared),
         ]
         return AgentOS(agents=[agent], db=db, interfaces=[github], triggers=triggers, telemetry=False)

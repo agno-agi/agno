@@ -141,7 +141,7 @@ def kind_problem(kind: str) -> Optional[str]:
         hint = f" Did you mean '{close[0]}'?" if close else ""
         return (
             f"'{kind}' is not an issue or pull request event.{hint} If GitHub sends it, the run is told only the "
-            "repository and the sender, unless prepare= builds its input from the payload."
+            "repository and the sender."
         )
     if action in actions:
         return None
