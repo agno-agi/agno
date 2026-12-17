@@ -1497,3 +1497,39 @@ async def test_a_replayed_workflow_answer_cannot_resolve_a_newer_pause(monkeypat
             workflow, run_id=run.run_id, session_id="s1", requirements=[first.to_dict()]
         )
     assert RAN == ["first"]
+
+
+@pytest.mark.asyncio
+async def test_a_replayed_answer_cannot_resolve_the_same_step_paused_again(monkeypatch):
+    from agno.os.services import runs as run_service
+    from agno.run.base import RunStatus
+    from agno.workflow import OnReject
+    from agno.workflow.step import Step
+    from agno.workflow.types import HumanReview
+
+    # A rejected review retries the step, which pauses for review again under the same step id
+    review = HumanReview(requires_output_review=True, on_reject=OnReject.retry)
+    step = Step(name="refine", executor=_step_executor("refine"), human_review=review)
+    workflow = _workflow(monkeypatch, "review", steps=[step])
+    run = await workflow.arun("go", session_id="s1")
+    first = run.step_requirements[-1]
+    first.reject()
+    run = await run_service.continue_paused_run(
+        workflow, run_id=run.run_id, session_id="s1", requirements=[first.to_dict()]
+    )
+    # The step paused again with its own step id, under a new pause id
+    second = run.step_requirements[-1]
+    assert run.status == RunStatus.paused and second.step_id == first.step_id and second.id != first.id
+
+    # The first iteration's answer, sent again while the second iteration waits, resolves nothing
+    with pytest.raises(run_service.RunAlreadyContinued):
+        await run_service.continue_paused_run(
+            workflow, run_id=run.run_id, session_id="s1", requirements=[first.to_dict()]
+        )
+    assert RAN == ["refine", "refine"]
+    # The answer to the open pause is still taken
+    second.confirm()
+    run = await run_service.continue_paused_run(
+        workflow, run_id=run.run_id, session_id="s1", requirements=[second.to_dict()]
+    )
+    assert run.status != RunStatus.paused

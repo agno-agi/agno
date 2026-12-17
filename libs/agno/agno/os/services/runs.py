@@ -60,15 +60,23 @@ def _answers_this_pause(requirements: Optional[List[Any]], open_ids: set) -> boo
 
 
 def _answers_this_step(requirements: List[Any], stored: Any) -> bool:
-    """False when a workflow's requirements answer a step other than the one the stored run is paused on.
+    """False when a workflow's requirements answer a pause other than the one the stored run is paused on.
 
-    The last requirement is the one a workflow continues with, so it must be one the stored run waits on.
+    The last requirement is the one a workflow continues with, so it must name a pause the stored run waits on:
+    by its id, since a step that pauses again keeps its step id, or by step id for a pause stored before ids.
     """
     if stored is None or stored.status != RunStatus.paused:
         return True
     last = requirements[-1]
-    step_id = last.get("step_id") if isinstance(last, dict) else getattr(last, "step_id", None)
-    return step_id in {req.step_id for req in stored.active_step_requirements}
+
+    def read(name: str) -> Any:
+        return last.get(name) if isinstance(last, dict) else getattr(last, name, None)
+
+    open_steps = stored.active_step_requirements
+    open_ids = {req.id for req in open_steps if req.id}
+    if open_ids and read("id") is not None:
+        return read("id") in open_ids
+    return read("step_id") in {req.step_id for req in open_steps}
 
 
 async def _refuse_a_replayed_answer(
