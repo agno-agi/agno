@@ -55,12 +55,12 @@ class AgnoLogger(logging.Logger):
     def __init__(self, name: str, level: int = logging.NOTSET):
         super().__init__(name, level)
 
-    def debug(self, msg: str, center: bool = False, symbol: str = "*", *args, **kwargs):  # type: ignore
+    def debug(self, msg: str, *args, center: bool = False, symbol: str = "*", **kwargs):  # type: ignore
         if center:
             msg = center_header(str(msg), symbol)
         super().debug(msg, *args, **kwargs)
 
-    def info(self, msg: str, center: bool = False, symbol: str = "*", *args, **kwargs):  # type: ignore
+    def info(self, msg: str, *args, center: bool = False, symbol: str = "*", **kwargs):  # type: ignore
         if center:
             msg = center_header(str(msg), symbol)
         super().info(msg, *args, **kwargs)
@@ -208,7 +208,7 @@ def _using_default_logger(logger_instance: Any) -> bool:
     return isinstance(logger_instance, AgnoLogger)
 
 
-def log_debug(msg, center: bool = False, symbol: str = "*", log_level: Literal[1, 2] = 1, *args, **kwargs):
+def log_debug(msg, *args, center: bool = False, symbol: str = "*", log_level: Literal[1, 2] = 1, **kwargs):
     global logger
     global debug_on
     global debug_level
@@ -216,15 +216,15 @@ def log_debug(msg, center: bool = False, symbol: str = "*", log_level: Literal[1
     if debug_on:
         if debug_level >= log_level:
             if _using_default_logger(logger):
-                logger.debug(msg, center, symbol, *args, **kwargs)
+                logger.debug(msg, *args, center=center, symbol=symbol, **kwargs)
             else:
                 logger.debug(msg, *args, **kwargs)
 
 
-def log_info(msg, center: bool = False, symbol: str = "*", *args, **kwargs):
+def log_info(msg, *args, center: bool = False, symbol: str = "*", **kwargs):
     global logger
     if _using_default_logger(logger):
-        logger.info(msg, center, symbol, *args, **kwargs)
+        logger.info(msg, *args, center=center, symbol=symbol, **kwargs)
     else:
         logger.info(msg, *args, **kwargs)
 

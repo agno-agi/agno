@@ -49,3 +49,56 @@ def test_configure_agno_logging_sets_specialized_loggers():
         log_module.agent_logger = original_agent_logger
         log_module.team_logger = original_team_logger
         log_module.workflow_logger = original_workflow_logger
+
+
+def test_agno_logger_forwards_positional_format_args():
+    import logging
+
+    class _ListHandler(logging.Handler):
+        def __init__(self):
+            super().__init__()
+            self.messages = []
+
+        def emit(self, record):
+            self.messages.append(record.getMessage())
+
+    logger = log_module.AgnoLogger("test-agno-format", level=logging.DEBUG)
+    handler = _ListHandler()
+    logger.addHandler(handler)
+    logger.info("hello %s", "world")
+    logger.debug("n=%d", 1)
+
+    assert handler.messages == ["hello world", "n=1"]
+
+
+def test_log_info_and_log_debug_forward_format_args_and_preserve_center_kw():
+    import logging
+
+    class _ListHandler(logging.Handler):
+        def __init__(self):
+            super().__init__()
+            self.messages = []
+
+        def emit(self, record):
+            self.messages.append(record.getMessage())
+
+    from unittest.mock import patch
+
+    test_logger = log_module.AgnoLogger("test-module-format", level=logging.DEBUG)
+    handler = _ListHandler()
+    test_logger.addHandler(handler)
+    original_logger = log_module.logger
+    original_debug_on = log_module.debug_on
+    try:
+        log_module.logger = test_logger
+        log_module.debug_on = True
+        log_module.log_info("hello %s", "world")
+        log_module.log_debug("n=%d", 1)
+        with patch("agno.utils.log.center_header", return_value="=== title ===") as mock_center:
+            log_module.log_info("title", center=True, symbol="=")
+
+        mock_center.assert_called_once_with("title", "=")
+        assert handler.messages == ["hello world", "n=1", "=== title ==="]
+    finally:
+        log_module.logger = original_logger
+        log_module.debug_on = original_debug_on
