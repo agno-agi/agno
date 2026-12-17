@@ -206,6 +206,34 @@ class ModelProviderError(AgnoError):
 
         return error
 
+    @classmethod
+    def is_retryable(cls, error: "ModelProviderError") -> bool:
+        """Determine if an error is worth retrying.
+
+        Non-retryable errors include:
+        - ContextWindowExceededError (fast path after ModelProviderError.classify)
+        - Client errors (400, 401, 403, 404, 413, 422) that won't change on retry
+        - Context window/token limit patterns in error message (defense-in-depth)
+
+        Retryable errors include:
+        - Rate limit errors (429)
+        - Server errors (500, 502, 503, 504)
+        - Anything else not explicitly non-retryable
+        """
+        # Fast path: already classified by ModelProviderError.classify()
+        if isinstance(error, ContextWindowExceededError):
+            return False
+
+        if error.status_code in cls.NON_RETRYABLE_STATUS_CODES:
+            return False
+
+        # Defense-in-depth: catch context window errors even if not pre-classified
+        error_msg = str(error.message).lower()
+        if any(pattern in error_msg for pattern in cls.CONTEXT_WINDOW_PATTERNS):
+            return False
+
+        return True
+
 
 class ModelRateLimitError(ModelProviderError):
     """Exception raised when a model provider returns a rate limit error."""
@@ -535,6 +563,39 @@ class MigrationRequiredError(SchemaMismatchError):
         super().__init__(table_name, message)
         self.type = "migration_required_error"
         self.error_id = "migration_required_error"
+
+
+class DecisionRefusedError(AgnoError):
+    """A decision model declined to answer one or more questions.
+
+    `refused` names the questions and `result` holds the full result, including the answers that were given.
+    """
+
+    def __init__(self, refused: List[str], result: Optional[Any] = None, required: bool = False):
+        names = ", ".join(f"'{name}'" for name in refused)
+        hint = (
+            "The schema field is not Optional"
+            if required
+            else "Pass allow_refusals=True to receive a RefusalAnswer instead"
+        )
+        super().__init__(f"The decision model declined to answer {names}. {hint}", status_code=422)
+        self.refused = refused
+        self.result = result
+        self.type = "decision_refused_error"
+        self.error_id = "decision_refused_error"
+
+
+class DecisionOutputError(AgnoError):
+    """The answers of a decision model do not satisfy the schema they were asked for.
+
+    `result` holds the answers and usage, which were already paid for.
+    """
+
+    def __init__(self, message: str, result: Optional[Any] = None):
+        super().__init__(message, status_code=422)
+        self.result = result
+        self.type = "decision_output_error"
+        self.error_id = "decision_output_error"
 
 
 class RunNotFoundError(RuntimeError):

@@ -6,6 +6,8 @@ from typing import TYPE_CHECKING
 
 from agno.utils.log import log_warning
 
+from agno.models.base import Model
+
 if TYPE_CHECKING:
     from agno.compaction._conversation import CompactionOwner
 
@@ -53,7 +55,7 @@ def set_compaction(owner: CompactionOwner) -> None:
 
     disable_compaction_without_records(owner)
 
-    if isinstance(owner.compaction, Compaction) and owner.compaction.model is None:
+    if isinstance(owner.compaction, Compaction) and owner.compaction.model is None and isinstance(owner.model, Model):
         owner.compaction.model = owner.model
 
     if isinstance(owner.compaction, Compaction):
