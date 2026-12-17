@@ -3960,6 +3960,60 @@ def test_dispatch_never_mixes_config_and_links_from_different_versions(tmp_path)
     assert team_obj.members[0].description == "v1"
 
 
+def test_dispatch_team_member_pins_pair_each_occurrence_with_its_own_config(tmp_path):
+    """Two slots in a team pin the same member id at different versions.
+
+    StudioRunnerTools must compare each rebuilt member instance against the
+    config version pinned for its own position:
+    - when both pinned versions are satisfiable, dispatch succeeds without
+      falsely comparing v1 against v2's config;
+    - when v2 (pos 1) has an unresolvable reference while v1 (pos 0) does not,
+      dispatch refuses instead of collapsing by id onto pos 0.
+    """
+    from agno.agent.agent import Agent
+    from agno.db.sqlite import SqliteDb
+    from agno.models.openai import OpenAIResponses
+    from agno.registry import Registry
+    from agno.team.team import Team
+    from agno.tools.studio_runner import StudioRunnerTools
+
+    def tool_v1(x: str) -> str:
+        """Tool v1."""
+        return x
+
+    def tool_v2(x: str) -> str:
+        """Tool v2."""
+        return x
+
+    db = SqliteDb(db_file=str(tmp_path / "team_dup_fidelity.db"))
+    model = OpenAIResponses(id="gpt-5.4")
+    member_v1 = Agent(id="dup-m", name="Member V1", model=model, tools=[tool_v1])
+    member_v2 = Agent(id="dup-m", name="Member V2", model=model, tools=[tool_v2])
+    Team(id="dup-ft", name="Dup Fidelity Team", model=model, members=[member_v1, member_v2]).save(db=db)
+
+    full_runner = StudioRunnerTools(registry=Registry(models=[model], tools=[tool_v1, tool_v2]), db=db)
+    loaded = full_runner._load_team_from_db("dup-ft", for_dispatch=True)
+    assert loaded is not None
+    assert [m.tools[0].name for m in loaded.members] == ["tool_v1", "tool_v2"]
+
+    partial_runner = StudioRunnerTools(registry=Registry(models=[model], tools=[tool_v1]), db=db)
+    error = _loads(partial_runner.run_team("dup-ft", "hi")).get("error", "")
+    assert "tool_v2" in error
+    assert "dup-m" in error
+
+    # Even when Team.from_dict succeeds (parser_model reconstructs without failing
+    # strict load), StudioRunnerTools._check_references must compare pos 0 (v1)
+    # against v1's config rather than collapsing onto v2's config.
+    rich_v1 = Agent(id="dup-pm", name="Rich V1", model=model, parser_model=OpenAIResponses(id="gpt-5.5"))
+    plain_v2 = Agent(id="dup-pm", name="Plain V2", model=model)
+    Team(id="dup-pm-team", name="Dup PM Team", model=model, members=[rich_v1, plain_v2]).save(db=db)
+
+    pm_runner = StudioRunnerTools(registry=Registry(models=[model]), db=db)
+    pm_error = _loads(pm_runner.run_team("dup-pm-team", "hi")).get("error", "")
+    assert "parser_model" in pm_error
+    assert "dup-pm" in pm_error
+
+
 class TestNestedWorkflowIsolation:
     """The isolation check must descend into a nested workflow's own steps.
 

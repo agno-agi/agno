@@ -1486,11 +1486,11 @@ class StudioRunnerTools(Toolkit):
         read once per dispatch, and the row's resolved version feeds the
         child's own links read.
 
-        A workflow's checks are per OCCURRENCE, not per child id: two branches
-        can pin the same child id at different versions, and each rebuilt
-        branch object must be compared against the config version its own
-        branch-qualified link pinned - collapsing by id would validate one
-        (config, object) pairing and admit the other unexamined."""
+        A workflow's or team's checks are per OCCURRENCE, not per child id: two
+        branches or member slots can pin the same child id at different
+        versions, and each rebuilt object must be compared against the config
+        version its own occurrence link pinned - collapsing by id would validate
+        one (config, object) pairing and admit the other unexamined."""
         from agno.db.base import ComponentType
 
         key = (component_type, component_id, version)
@@ -1516,6 +1516,27 @@ class StudioRunnerTools(Toolkit):
                 if not isinstance(ref_id, str) or target is None:
                     continue
                 ref_version = self._occurrence_pin(links, link_kind, link_key, ref_id)
+                occurrence = (ref_type, ref_id, ref_version, id(target))
+                if occurrence in checked_occurrences:
+                    continue
+                checked_occurrences.add(occurrence)
+                checks.append((ref_type, ref_id, ref_version, target))
+        elif component_type == "team":
+            from agno.team._storage import _resolve_member_pin
+
+            checks = []
+            checked_occurrences = set()
+            component_label = f"Team '{component_id}'"
+            for position, ref_type, ref_id, target in self._team_member_occurrences(component, config):
+                ref_version = _resolve_member_pin(
+                    links,
+                    position=position,
+                    member_type=ref_type,
+                    child_id=ref_id,
+                    component_label=component_label,
+                    strict=False,
+                    warn=False,
+                )
                 occurrence = (ref_type, ref_id, ref_version, id(target))
                 if occurrence in checked_occurrences:
                     continue
@@ -1630,6 +1651,40 @@ class StudioRunnerTools(Toolkit):
         steps = getattr(workflow, "steps", None)
         for step in steps if isinstance(steps, list) else []:
             walk(step, "")
+        return found
+
+    @staticmethod
+    def _team_member_occurrences(team: Any, config: Dict[str, Any]) -> List[tuple]:
+        """Each member reference below a team, aligned to its config slot:
+        (position, ref_type, ref_id, object).
+
+        The same component id can appear at multiple positions in ``members``
+        with different pinned versions, so each rebuilt member is paired with
+        its config slot instead of collapsing by ``(type, id)``."""
+        from agno.team._storage import _config_member_identity
+
+        raw_members = config.get("members")
+        config_members = raw_members if isinstance(raw_members, list) else []
+        rebuilt_members = getattr(team, "members", None)
+        if not isinstance(rebuilt_members, list):
+            return []
+
+        found: List[tuple] = []
+        cfg_cursor = 0
+        for member in rebuilt_members:
+            ref_id = getattr(member, "id", None)
+            if not isinstance(ref_id, str):
+                continue
+            ref_type = StudioRunnerTools._component_kind(member)
+            if ref_type not in ("agent", "team"):
+                continue
+            matched_pos = -1
+            for idx in range(cfg_cursor, len(config_members)):
+                if _config_member_identity(config_members[idx]) == (ref_type, ref_id):
+                    matched_pos = idx
+                    cfg_cursor = idx + 1
+                    break
+            found.append((matched_pos, ref_type, ref_id, member))
         return found
 
     @staticmethod
