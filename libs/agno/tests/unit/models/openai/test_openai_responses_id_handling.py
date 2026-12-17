@@ -262,3 +262,83 @@ def test_replayed_function_call_keeps_item_id_on_non_reasoning_model():
         ]
     )
     assert formatted[1]["id"] == "fc_1"
+
+
+def test_interleaved_streaming_tool_calls_keep_separate_arguments():
+    from types import SimpleNamespace
+
+    model = OpenAIResponses(id="gpt-4.1-mini")
+    assistant_message = Message(role="assistant")
+    tool_use = {}
+
+    events = [
+        SimpleNamespace(
+            type="response.output_item.added",
+            output_index=0,
+            item=SimpleNamespace(type="function_call", id="fc_A", call_id="call_A", name="echo", arguments=""),
+        ),
+        SimpleNamespace(
+            type="response.output_item.added",
+            output_index=1,
+            item=SimpleNamespace(type="function_call", id="fc_B", call_id="call_B", name="echo", arguments=""),
+        ),
+        SimpleNamespace(type="response.function_call_arguments.delta", output_index=0, item_id="fc_A", delta='{"text": '),
+        SimpleNamespace(type="response.function_call_arguments.delta", output_index=1, item_id="fc_B", delta='{"text": '),
+        SimpleNamespace(type="response.function_call_arguments.delta", output_index=0, item_id="fc_A", delta='"a"}'),
+        SimpleNamespace(type="response.function_call_arguments.delta", output_index=1, item_id="fc_B", delta='"bb"}'),
+        SimpleNamespace(
+            type="response.output_item.done",
+            output_index=0,
+            item=SimpleNamespace(type="function_call", id="fc_A", call_id="call_A", name="echo", arguments=""),
+        ),
+        SimpleNamespace(
+            type="response.output_item.done",
+            output_index=1,
+            item=SimpleNamespace(type="function_call", id="fc_B", call_id="call_B", name="echo", arguments=""),
+        ),
+    ]
+
+    for ev in events:
+        _, tool_use = model._parse_provider_response_delta(ev, assistant_message, tool_use)
+
+    assert assistant_message.tool_calls is not None
+    assert len(assistant_message.tool_calls) == 2
+    assert assistant_message.tool_calls[0]["call_id"] == "call_A"
+    assert assistant_message.tool_calls[0]["function"]["arguments"] == '{"text": "a"}'
+    assert assistant_message.tool_calls[1]["call_id"] == "call_B"
+    assert assistant_message.tool_calls[1]["function"]["arguments"] == '{"text": "bb"}'
+
+
+def test_non_function_output_item_done_does_not_truncate_pending_tool_call():
+    from types import SimpleNamespace
+
+    model = OpenAIResponses(id="gpt-4.1-mini")
+    assistant_message = Message(role="assistant")
+    tool_use = {}
+
+    events = [
+        SimpleNamespace(
+            type="response.output_item.added",
+            output_index=1,
+            item=SimpleNamespace(type="function_call", id="fc_A", call_id="call_A", name="echo", arguments=""),
+        ),
+        SimpleNamespace(type="response.function_call_arguments.delta", output_index=1, item_id="fc_A", delta='{"text": '),
+        SimpleNamespace(
+            type="response.output_item.done",
+            output_index=0,
+            item=SimpleNamespace(type="message", id="msg_1"),
+        ),
+        SimpleNamespace(type="response.function_call_arguments.delta", output_index=1, item_id="fc_A", delta='"a"}'),
+        SimpleNamespace(
+            type="response.output_item.done",
+            output_index=1,
+            item=SimpleNamespace(type="function_call", id="fc_A", call_id="call_A", name="echo", arguments='{"text": "a"}'),
+        ),
+    ]
+
+    for ev in events:
+        _, tool_use = model._parse_provider_response_delta(ev, assistant_message, tool_use)
+
+    assert assistant_message.tool_calls is not None
+    assert len(assistant_message.tool_calls) == 1
+    assert assistant_message.tool_calls[0]["function"]["arguments"] == '{"text": "a"}'

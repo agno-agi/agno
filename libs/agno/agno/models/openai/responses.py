@@ -1513,30 +1513,82 @@ class OpenAIResponses(Model):
         elif stream_event.type == "response.output_item.added":
             item = stream_event.item
             if item.type == "function_call":
-                tool_use = {
+                call_key = getattr(stream_event, "output_index", None)
+                if call_key is None:
+                    call_key = getattr(item, "id", None) or getattr(item, "call_id", None) or "default"
+                pending_calls = tool_use.setdefault("_pending_calls", {})
+                pending_calls[call_key] = {
                     "id": getattr(item, "id", None),
                     "call_id": getattr(item, "call_id", None) or getattr(item, "id", None),
                     "type": "function",
                     "function": {
                         "name": item.name,
-                        "arguments": item.arguments,
+                        "arguments": item.arguments or "",
                     },
                 }
 
         # 4.2 Add tool call arguments
         elif stream_event.type == "response.function_call_arguments.delta":
-            tool_use["function"]["arguments"] += stream_event.delta
+            pending_calls = tool_use.get("_pending_calls")
+            if isinstance(pending_calls, dict):
+                call_key = getattr(stream_event, "output_index", None)
+                active_call = pending_calls.get(call_key) if call_key is not None else None
+                if active_call is None:
+                    item_id = getattr(stream_event, "item_id", None)
+                    if item_id is not None:
+                        active_call = next(
+                            (c for c in pending_calls.values() if c.get("id") == item_id),
+                            None,
+                        )
+                    elif len(pending_calls) == 1:
+                        active_call = next(iter(pending_calls.values()))
+                if active_call is not None:
+                    active_call["function"]["arguments"] += stream_event.delta
+            elif "function" in tool_use:
+                tool_use["function"]["arguments"] += stream_event.delta
 
         # 4.3 Add tool call completion data
         elif stream_event.type == "response.output_item.done" and tool_use:
-            model_response.tool_calls = [tool_use]
-            if assistant_message.tool_calls is None:
-                assistant_message.tool_calls = []
-            assistant_message.tool_calls.append(tool_use)
+            item = getattr(stream_event, "item", None)
+            item_type = getattr(item, "type", None)
+            pending_calls = tool_use.get("_pending_calls")
+            completed_call: Optional[Dict[str, Any]] = None
 
-            model_response.extra = model_response.extra or {}
-            model_response.extra.setdefault("tool_call_ids", []).append(tool_use["call_id"])
-            tool_use = {}
+            if isinstance(pending_calls, dict):
+                if item_type is not None and item_type != "function_call":
+                    completed_call = None
+                else:
+                    call_key = getattr(stream_event, "output_index", None)
+                    if call_key is not None and call_key in pending_calls:
+                        completed_call = pending_calls.pop(call_key)
+                    else:
+                        item_id = getattr(item, "id", None)
+                        matched_key = next(
+                            (k for k, c in pending_calls.items() if item_id is not None and c.get("id") == item_id),
+                            None,
+                        )
+                        if matched_key is not None:
+                            completed_call = pending_calls.pop(matched_key)
+                        elif item is None and len(pending_calls) == 1:
+                            completed_call = pending_calls.pop(next(iter(pending_calls)))
+                    if completed_call is not None:
+                        item_args = getattr(item, "arguments", None)
+                        if item_args:
+                            completed_call["function"]["arguments"] = item_args
+                    if not pending_calls:
+                        tool_use = {}
+            elif "function" in tool_use and (item_type is None or item_type == "function_call"):
+                completed_call = tool_use
+                tool_use = {}
+
+            if completed_call is not None:
+                model_response.tool_calls = [completed_call]
+                if assistant_message.tool_calls is None:
+                    assistant_message.tool_calls = []
+                assistant_message.tool_calls.append(completed_call)
+
+                model_response.extra = model_response.extra or {}
+                model_response.extra.setdefault("tool_call_ids", []).append(completed_call["call_id"])
 
         # 5. Add metrics
         elif stream_event.type == "response.completed":
