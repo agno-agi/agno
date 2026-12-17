@@ -10,6 +10,10 @@ A run takes a steer in after the tool batch it is running, or once the model
 has answered when no tool is running. A steer for a run that is not executing
 is refused with 409: send that input as a new run instead.
 
+If the response includes `can_interrupt: true`, you can stop waiting. POST
+`{"steer_id": steer_id, "interrupt": "true"}` as form data to the same URL.
+A 409 means the steer is no longer pending. Do not resend the message.
+
 Prerequisites: OPENAI_API_KEY
 Run: .venvs/demo/bin/python cookbook/05_agent_os/04_run_lifecycle/steer_run.py
 Try: Run this file with --demo in another terminal

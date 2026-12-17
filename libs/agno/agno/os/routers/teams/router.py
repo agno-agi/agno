@@ -1236,6 +1236,8 @@ def get_team_router(
             "With `interrupt=true` the run does not wait for the tool batch: it stops the model call or "
             "the tool calls it is in, gives each stopped call a result that says so, and takes the message in. "
             "A tool declared with `interruptible=False` is never stopped.\n\n"
+            "To interrupt a pending steer, send its `steer_id` and `interrupt=true` without `input`. "
+            "The original response indicates support with `can_interrupt`.\n\n"
             "**Note:** A run checks one last time when its model is about to stop. A message that arrives "
             "after that is not taken in and is dropped when the run completes: the run then ends without a "
             "`TeamRunSteered` event for it, and the message should be sent as a new run."
@@ -1247,7 +1249,7 @@ def get_team_router(
                 "model": BadRequestResponse,
             },
             404: {"description": "Team or run not found", "model": NotFoundResponse},
-            409: {"description": "The run is not executing, or not in a process this one can steer"},
+            409: {"description": "The run is unreachable or the steer is no longer pending"},
             501: {"description": "This team does not support steer_run"},
             503: {"description": "The steer could not be held"},
         },
@@ -1257,7 +1259,8 @@ def get_team_router(
         request: Request,
         team_id: str,
         run_id: str,
-        input: str = Form(..., description="The message to send to the run."),
+        input: Optional[str] = Form(None, description="The message to send to the run."),
+        steer_id: Optional[str] = Form(None, description="ID of a pending steer to interrupt."),
         interrupt: bool = Form(
             default=False,
             description=(
@@ -1282,6 +1285,7 @@ def get_team_router(
                 run_id=run_id,
                 session_id=session_id,
                 input=input,
+                steer_id=steer_id,
                 interrupt=interrupt,
                 is_factory=True,
             )
@@ -1317,6 +1321,7 @@ def get_team_router(
             run_id=run_id,
             session_id=session_id,
             input=input,
+            steer_id=steer_id,
             interrupt=interrupt,
         )
 

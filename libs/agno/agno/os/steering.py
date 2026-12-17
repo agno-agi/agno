@@ -6,6 +6,7 @@ from typing import Any, Dict, Optional
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from agno.agent.agent import Agent
 from agno.os.middleware.user_scope import (
     SESSION_ID_REQUIRED,
     ComponentType,
@@ -24,6 +25,7 @@ from agno.run.cancel import (
 )
 from agno.run.cancellation_management.base import RunOwner
 from agno.run.steer import asteer_run, get_steering_manager
+from agno.team.team import Team
 from agno.utils.log import log_error
 
 # A run in one of these states has no tool batch ahead of it to take a steer in.
@@ -164,7 +166,8 @@ async def asteer_component_run(
     component_id: str,
     run_id: str,
     session_id: Optional[str],
-    input: str,
+    input: Optional[str],
+    steer_id: Optional[str] = None,
     interrupt: bool = False,
     is_factory: bool = False,
 ) -> JSONResponse:
@@ -174,7 +177,12 @@ async def asteer_component_run(
     run_id alone, so the run must be tied to the caller and the path component first.
     ``component`` is the resolved agent or team, or its factory with ``is_factory``.
     """
-    if not isinstance(input, str) or not input.strip():
+    if steer_id is not None:
+        if input is not None or not interrupt or not steer_id.strip():
+            raise HTTPException(status_code=400, detail="Send steer_id with interrupt=true and no input")
+    elif input is None:
+        raise HTTPException(status_code=422, detail="A steer needs input or a steer_id")
+    elif not isinstance(input, str) or not input.strip():
         # Said first: what is wrong with the request does not depend on the run it names
         raise HTTPException(status_code=400, detail="A steer needs a non-empty text input")
     ticket = await _aread_ticket(request, run_id)
@@ -269,11 +277,26 @@ async def asteer_component_run(
     # The routes require the component to have asteer_run, so the component's own is the one called:
     # a subclass or a remote component may hold steers its own way. A factory has no instance.
     hold = asteer_run if is_factory else getattr(component, "asteer_run", asteer_run)
+    uses_manager = hold in (asteer_run, Agent.asteer_run, Team.asteer_run)
+    promote = getattr(get_steering_manager(), "ainterrupt_steer", None) if uses_manager else None
     try:
-        steer = await hold(run_id, input, interrupt=interrupt)
+        if steer_id is not None:
+            if promote is None:
+                raise HTTPException(status_code=501, detail="Interrupting a pending steer is not supported")
+            if not await promote(run_id, steer_id):
+                raise HTTPException(status_code=409, detail="Steer is no longer pending")
+        else:
+            assert input is not None
+            steer = await hold(run_id, input, interrupt=interrupt)
+            steer_id = steer.id
+    except HTTPException:
+        raise
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         log_error(f"Could not hold a steer for run {run_id}: {e}")
         raise HTTPException(status_code=503, detail="Steering is unavailable")
-    return JSONResponse(status_code=202, content={"run_id": run_id, "steer_id": steer.id})
+    return JSONResponse(
+        status_code=202,
+        content={"run_id": run_id, "steer_id": steer_id, "can_interrupt": not interrupt and promote is not None},
+    )
