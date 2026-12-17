@@ -295,6 +295,39 @@ async def test_a_tool_that_is_not_interruptible_runs_to_its_end(stream: bool):
     assert run.content == "answer to the steer"
 
 
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.asyncio
+async def test_a_steer_that_waits_is_sent_again_to_be_taken_in_at_once(component_type: str, stream: bool, manager):
+    # The person sends a message for after the current step, then asks for it to be taken in now.
+    signals = _Signals()
+    model = _Model(signals, tools=[("slow", {})])
+    component = _component(signals, model, component_type)
+
+    async def _go() -> Any:
+        if not stream:
+            return await component.arun("go", run_id=RUN_ID, session_id=SESSION_ID)
+        async for _ in component.arun("go", run_id=RUN_ID, session_id=SESSION_ID, stream=True, stream_events=True):
+            pass
+        return component.get_run_output(RUN_ID, SESSION_ID)
+
+    task = asyncio.create_task(_go())
+    await asyncio.wait_for(signals.waiting.wait(), 5)
+    held = await component.asteer_run(RUN_ID, STEER)
+    await asyncio.sleep(0.05)
+    assert not task.done()
+
+    await component.asteer_run(RUN_ID, STEER, interrupt=True, steer_id=held.id)
+    run = await asyncio.wait_for(task, 5)
+
+    # The tool is stopped, and the message is in the run once, under the id it was first held with.
+    assert signals.cancelled == ["slow"]
+    assert INTERRUPTED in _tool_results(run)["slow"].content
+    assert [m.id for m in run.messages if m.role == "user" and m.content == STEER] == [held.id]
+    assert run.content == "answer to the steer"
+    assert manager.get_pending_steers(RUN_ID) == []
+
+
 class _SteeredAsItCalls(_Model):
     """The steer that asks the run to stop arrives as the model returns its tool calls."""
 

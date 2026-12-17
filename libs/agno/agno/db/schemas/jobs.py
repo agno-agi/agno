@@ -43,6 +43,16 @@ class QueueWriteOutcome(str, Enum):
 # cancel reaches paused tickets too (paused -> cancelled).
 JOB_STATUSES = ("queued", "running", "completed", "failed", "cancelled", "paused")
 
+# Payload key of a waiting ticket whose input was sent to a running run as a steer:
+# {"run_id": the run it was sent to, "interrupt": whether that run was asked to stop for it}.
+STEERED_INTO_PAYLOAD_KEY = "steered_into"
+
+
+def steered_elsewhere(payload: Optional[Dict[str, Any]], steered_into: Dict[str, Any]) -> bool:
+    """Whether a ticket's payload records that it was sent as a steer to a run other than the one ``steered_into`` names."""
+    earlier = (payload or {}).get(STEERED_INTO_PAYLOAD_KEY)
+    return isinstance(earlier, dict) and earlier.get("run_id") != steered_into.get("run_id")
+
 
 @dataclass
 class QueuedJob:
