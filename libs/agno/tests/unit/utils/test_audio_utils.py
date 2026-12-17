@@ -310,3 +310,25 @@ def test_write_audio_to_file_empty_string_audio():
         # Cleanup
         if os.path.exists(filename):
             os.unlink(filename)
+
+
+def test_write_audio_to_file_raw_wav_bytes():
+    """Test writing raw WAV bytes (e.g. Audio.content from a model response) directly."""
+    import wave
+
+    from agno.utils.audio import pcm_to_wav_bytes
+
+    wav_bytes = pcm_to_wav_bytes(b"\x01\x00\x03\x00" * 240)
+    assert wav_bytes[:4] == b"RIFF"
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        filename = os.path.join(temp_dir, "raw.wav")
+        write_audio_to_file(wav_bytes, filename)
+
+        assert os.path.exists(filename)
+        with open(filename, "rb") as f:
+            written_data = f.read()
+        assert written_data == wav_bytes
+
+        with wave.open(filename, "rb") as reader:
+            assert reader.getnframes() == 480

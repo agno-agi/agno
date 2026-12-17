@@ -1,3 +1,4 @@
+import base64
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from os import getenv
@@ -883,16 +884,17 @@ class OpenAIChat(Model):
             # If the audio output modality is requested, we can extract an audio response
             try:
                 if isinstance(response_message.audio, dict):
+                    # Provider returns Base64-encoded audio; Audio.content holds raw bytes.
                     model_response.audio = Audio(
                         id=response_message.audio.get("id"),
-                        content=response_message.audio.get("data"),
+                        content=base64.b64decode(response_message.audio.get("data")),
                         expires_at=response_message.audio.get("expires_at"),
                         transcript=response_message.audio.get("transcript"),
                     )
                 else:
                     model_response.audio = Audio(
                         id=response_message.audio.id,
-                        content=response_message.audio.data,
+                        content=base64.b64decode(response_message.audio.data),
                         expires_at=response_message.audio.expires_at,
                         transcript=response_message.audio.transcript,
                     )
