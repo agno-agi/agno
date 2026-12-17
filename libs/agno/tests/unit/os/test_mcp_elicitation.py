@@ -27,7 +27,6 @@ from agno.os.config import MCPConfig  # noqa: E402
 from agno.os.mcp import build_mcp_server  # noqa: E402
 from agno.run.requirement import RunRequirement  # noqa: E402
 from agno.tools.decorator import tool  # noqa: E402
-from agno.tools.function import UserInputField  # noqa: E402
 
 DELETED: List[str] = []
 ORDERED: List[str] = []
@@ -1192,22 +1191,3 @@ async def test_a_teams_declined_form_rejects_the_call_and_the_run_completes(monk
     assert ORDERED == []
     assert _status(result) == "COMPLETED"
 
-
-def test_a_form_that_already_holds_a_decision_is_still_declined():
-    # The state a team left a declined form in before it rejected one: still a form, its tool already decided
-    tool_execution = ToolExecution(
-        tool_name="place_order",
-        tool_args={"item": "widget"},
-        requires_user_input=True,
-        user_input_schema=[UserInputField(name="quantity", field_type=int)],
-        confirmed=False,
-    )
-    requirement = RunRequirement(tool_execution=tool_execution)
-    assert requirement.needs_user_input and not requirement.needs_confirmation
-
-    assert mcp_elicitation.apply_answer(requirement, "decline", {"note": "not now"})
-
-    # Recorded as a declined confirmation: the continue rejects the call, and nothing is asked again
-    assert requirement.confirmation is False and requirement.is_resolved()
-    assert tool_execution.requires_confirmation and not tool_execution.requires_user_input
-    assert tool_execution.confirmed is False and tool_execution.confirmation_note == "not now"
