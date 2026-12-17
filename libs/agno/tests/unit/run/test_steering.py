@@ -1159,3 +1159,145 @@ async def test_a_run_that_cannot_be_read_is_not_taken_for_one_without_the_steer(
         holds_steer(_Db(), "r1", "s1", "steer-1")
     with pytest.raises(RuntimeError):
         await aholds_steer(_Db(), "r1", "s1", "steer-1")
+
+
+class _SilentDb:
+    """Answers every read with what it was given: an adapter that does not raise on a read it could not make."""
+
+    def __init__(self, session: Any = None, listed: Any = None):
+        self.session, self.listed = session, listed
+
+    def get_run(self, run_id: str) -> None:
+        return None
+
+    def get_session(self, session_id: str, deserialize: bool = True) -> Any:
+        return self.session
+
+    def get_runs(self, session_id: Optional[str] = None, deserialize: bool = True) -> Any:
+        return self.listed if self.listed is not None else ([], 0)
+
+
+class _SilentAsyncDb(_SilentDb):
+    async def get_run(self, run_id: str) -> None:  # type: ignore[override]
+        return None
+
+    async def get_session(self, session_id: str, deserialize: bool = True) -> Any:  # type: ignore[override]
+        return self.session
+
+    async def get_runs(self, session_id: Optional[str] = None, deserialize: bool = True) -> Any:  # type: ignore[override]
+        return self.listed if self.listed is not None else ([], 0)
+
+
+@pytest.mark.parametrize(
+    "session, listed",
+    [
+        # Nothing at all, which is what an adapter that swallows a failed read answers.
+        (None, None),
+        ({"session_id": "s1"}, ([], 0)),
+        # The run that was just not found is listed: the reads do not agree.
+        (None, ([{"run_id": "r1"}, {"run_id": "r2"}], 2)),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_read_that_shows_nothing_is_not_taken_for_a_run_without_the_steer(session: Any, listed: Any):
+    from agno.run.steer import aholds_steer, holds_steer
+
+    with pytest.raises(RuntimeError, match="Could not read run r1"):
+        holds_steer(_SilentDb(session, listed), "r1", "s1", "steer-1", stored_run_id="r2")
+    with pytest.raises(RuntimeError, match="Could not read run r1"):
+        await aholds_steer(_SilentDb(session, listed), "r1", "s1", "steer-1", stored_run_id="r2")
+    with pytest.raises(RuntimeError, match="Could not read run r1"):
+        await aholds_steer(_SilentAsyncDb(session, listed), "r1", "s1", "steer-1", stored_run_id="r2")
+    # A caller that names no run the session stores is answered as before.
+    assert await aholds_steer(_SilentAsyncDb(session, listed), "r1", "s1", "steer-1") is False
+
+
+@pytest.mark.parametrize(
+    "session, listed",
+    [
+        # The runs table shows the session's other run, and not this one.
+        (None, ([{"run_id": "r2"}], 1)),
+        (None, [SimpleNamespace(run_id="r2")]),
+        # An adapter that keeps runs inside the session row.
+        ({"runs": [{"run_id": "r2"}]}, None),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_run_the_database_shows_it_does_not_store_does_not_hold_the_steer(session: Any, listed: Any):
+    from agno.run.steer import aholds_steer, holds_steer
+
+    assert holds_steer(_SilentDb(session, listed), "r1", "s1", "steer-1", stored_run_id="r2") is False
+    assert await aholds_steer(_SilentDb(session, listed), "r1", "s1", "steer-1", stored_run_id="r2") is False
+    assert await aholds_steer(_SilentAsyncDb(session, listed), "r1", "s1", "steer-1", stored_run_id="r2") is False
+
+
+@pytest.mark.asyncio
+async def test_async_postgres_answering_nothing_while_it_cannot_read_is_not_taken_for_a_no():
+    pytest.importorskip("sqlalchemy")
+    try:
+        from agno.db.postgres import AsyncPostgresDb
+
+        db = AsyncPostgresDb(db_url="postgresql+psycopg_async://ai:ai@localhost:1/ai")
+    except Exception as e:
+        pytest.skip(f"AsyncPostgresDb is not available here: {e}")
+    from agno.run.steer import aholds_steer
+
+    async def _unreadable(*args: Any, **kwargs: Any) -> None:
+        raise ConnectionError("database unavailable")
+
+    db._get_table = _unreadable  # type: ignore[method-assign]
+
+    # The adapter logs the failure and answers that there is no such run and no such session.
+    assert await db.get_run(run_id="r1") is None
+    with pytest.raises(RuntimeError, match="Could not read run r1"):
+        await aholds_steer(db, "r1", "s1", "steer-1", stored_run_id="r2")
+
+
+@pytest.mark.asyncio
+async def test_redis_withdrawing_a_steer_raises_where_acknowledging_it_fails_open(redis_manager, monkeypatch):
+    held = RunSteer(content="focus on Apple", id="steer-1")
+    redis_manager.add_steer(RUN_ID, held)
+
+    def _unreachable() -> Any:
+        raise ConnectionError("redis unavailable")
+
+    with monkeypatch.context() as outage:
+        outage.setattr(redis_manager, "_ensure_sync_client", _unreachable)
+        outage.setattr(redis_manager, "_ensure_async_client", _unreachable)
+        # A run acknowledging what it stored must not fail on Redis...
+        redis_manager.ack_steers(RUN_ID, ["steer-1"])
+        await redis_manager.aack_steers(RUN_ID, ["steer-1"])
+        # ...but whoever runs the steer's message elsewhere must learn that it is still held.
+        with pytest.raises(ConnectionError):
+            redis_manager.withdraw_steers(RUN_ID, ["steer-1"])
+        with pytest.raises(ConnectionError):
+            await redis_manager.awithdraw_steers(RUN_ID, ["steer-1"])
+    assert redis_manager.get_pending_steers(RUN_ID) == [held]
+
+    await redis_manager.awithdraw_steers(RUN_ID, ["steer-1"])
+    assert redis_manager.get_pending_steers(RUN_ID) == []
+    redis_manager.add_steer(RUN_ID, held)
+    redis_manager.ack_steers(RUN_ID, ["steer-1"])
+    assert redis_manager.get_pending_steers(RUN_ID) == []
+
+
+@pytest.mark.asyncio
+async def test_withdrawing_steers_drops_them_and_raises_when_the_manager_cannot(manager, monkeypatch):
+    from agno.run.steer import awithdraw_steers, withdraw_steers
+
+    manager.add_steer(RUN_ID, RunSteer(content="one", id="steer-1"))
+    manager.add_steer(RUN_ID, RunSteer(content="two", id="steer-2"))
+
+    withdraw_steers(RUN_ID, ["steer-1"])
+    assert [s.id for s in manager.get_pending_steers(RUN_ID)] == ["steer-2"]
+    await awithdraw_steers(RUN_ID, ["steer-2"])
+    assert manager.get_pending_steers(RUN_ID) == []
+
+    def _fails(run_id: str, steer_ids: Any) -> None:
+        raise ConnectionError("manager unavailable")
+
+    monkeypatch.setattr(manager, "ack_steers", _fails)
+    with pytest.raises(ConnectionError):
+        withdraw_steers(RUN_ID, ["steer-1"])
+    with pytest.raises(ConnectionError):
+        await awithdraw_steers(RUN_ID, ["steer-1"])

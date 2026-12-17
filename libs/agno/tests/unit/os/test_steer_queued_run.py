@@ -285,6 +285,120 @@ async def test_a_queued_run_is_handed_back_while_the_run_it_was_sent_to_cannot_b
     assert queue.tool_calls == ["work"]
 
 
+class _AnswersNothing:
+    """A database that answers a read it could not make with nothing, as AsyncPostgresDb does."""
+
+    async def get_run(self, run_id: str, deserialize: bool = True) -> None:
+        return None
+
+    async def get_session(self, session_id: str, deserialize: bool = True) -> None:
+        return None
+
+    async def get_runs(self, session_id: Optional[str] = None, deserialize: bool = True) -> Any:
+        return [] if deserialize else ([], 0)
+
+
+@pytest.mark.asyncio
+async def test_a_queued_run_is_handed_back_while_the_database_answers_nothing(manager, monkeypatch):
+    # The run took the steer in. A database that does not raise on a failed read answers that it
+    # stores no such run: that is not an answer, and the queued run must not run the message again.
+    queue = _Queue()
+    await queue.accept(RUNNING)
+    await queue.accept(QUEUED, MESSAGE)
+    queue.steer_from_the_tool(queued_run_id=QUEUED)
+    await queue.run_next()
+    assert len(_steer_messages(await queue.run(RUNNING))) == 1
+    known = steer_module.aholds_steer
+
+    async def _through_an_outage(db: Any, *args: Any, **kwargs: Any) -> bool:
+        return await known(_AnswersNothing(), *args, **kwargs)
+
+    monkeypatch.setattr(steer_module, "aholds_steer", _through_an_outage)
+    assert await queue.run_next() == QUEUED
+
+    waiting = await queue.ticket(QUEUED)
+    assert (waiting["status"], waiting["attempt"]) == ("queued", 0)
+    assert (await queue.run(QUEUED)).status == RunStatus.pending
+    assert queue.tool_calls == ["work"]
+
+    monkeypatch.setattr(steer_module, "aholds_steer", known)
+    queue.store._jobs[QUEUED]["available_at"] = 0
+    assert await queue.run_next() == QUEUED
+    assert (await queue.ticket(QUEUED))["status"] == "cancelled"
+    assert queue.tool_calls == ["work"]
+
+
+@pytest.mark.asyncio
+async def test_a_queued_run_whose_target_is_no_longer_stored_executes(manager, monkeypatch):
+    # The database reads, and shows the queued run without the run it was sent to (its session
+    # was deleted, say). Nothing holds the message: the queued run executes, and is not handed back for ever.
+    queue = _Queue(plan=[])
+    await _held(queue)
+    assert (await queue.steer(queued_run_id=QUEUED)).status_code == 202
+    await _fails_and_the_queue_moves_on_to(queue, executes=False)
+    known_run, known_session = queue.component.db.get_run, queue.component.db.get_session
+
+    def _without_the_target(run_id: str, *args: Any, **kwargs: Any) -> Any:
+        return None if run_id == RUNNING else known_run(run_id, *args, **kwargs)
+
+    def _session_without_the_target(*args: Any, **kwargs: Any) -> Any:
+        session = known_session(*args, **kwargs)
+        if isinstance(session, dict) and session.get("runs"):
+            session = {**session, "runs": [r for r in session["runs"] if r.get("run_id") != RUNNING]}
+        return session
+
+    listed = queue.component.db.get_runs
+
+    def _listed_without_the_target(*args: Any, **kwargs: Any) -> Any:
+        rows, total = listed(*args, **{**kwargs, "deserialize": False})
+        return [r for r in rows if r.get("run_id") != RUNNING], total
+
+    monkeypatch.setattr(queue.component.db, "get_run", _without_the_target)
+    monkeypatch.setattr(queue.component.db, "get_session", _session_without_the_target)
+    monkeypatch.setattr(queue.component.db, "get_runs", _listed_without_the_target)
+
+    assert await queue.run_next() == QUEUED
+
+    assert (await queue.ticket(QUEUED))["status"] == "completed"
+    assert manager.get_pending_steers(RUNNING) == []
+
+
+@pytest.mark.asyncio
+async def test_a_queued_run_is_handed_back_while_its_steer_cannot_be_withdrawn(monkeypatch):
+    # The run the steer waits for failed without taking it in, and Redis fails as the worker
+    # withdraws it. Executing the queued run now would leave the steer for a continue of the
+    # failed run to take in once Redis is back: the message would be answered twice.
+    fakeredis = pytest.importorskip("fakeredis")
+    from agno.run.steering_management import RedisRunSteeringManager
+
+    server = fakeredis.FakeServer()
+    redis = RedisRunSteeringManager(
+        redis_client=fakeredis.FakeRedis(server=server), async_redis_client=fakeredis.FakeAsyncRedis(server=server)
+    )
+    monkeypatch.setattr(steer_module, "_steering_manager", redis)
+    queue = _Queue(plan=[])
+    await _held(queue)
+    assert (await queue.steer(queued_run_id=QUEUED)).status_code == 202
+    await _fails_and_the_queue_moves_on_to(queue, executes=False)
+
+    def _unreachable() -> Any:
+        raise ConnectionError("redis unavailable")
+
+    with monkeypatch.context() as outage:
+        outage.setattr(redis, "_ensure_async_client", _unreachable)
+        assert await queue.run_next() == QUEUED
+
+    waiting = await queue.ticket(QUEUED)
+    assert (waiting["status"], waiting["attempt"]) == ("queued", 0)
+    assert (await queue.run(QUEUED)).status == RunStatus.pending
+    assert [s.id for s in await redis.aget_pending_steers(RUNNING)] == [QUEUED]
+
+    queue.store._jobs[QUEUED]["available_at"] = 0
+    assert await queue.run_next() == QUEUED
+    assert (await queue.ticket(QUEUED))["status"] == "completed"
+    assert await redis.aget_pending_steers(RUNNING) == []
+
+
 # -- What the endpoint accepts ---------------------------------------------------
 
 
@@ -293,6 +407,14 @@ async def _held(queue: _Queue, **queued: Any) -> None:
     await queue.accept(RUNNING)
     await queue.accept(QUEUED, **{"input": MESSAGE, **queued})
     assert (await queue.claim())["id"] == RUNNING  # type: ignore[index]
+
+
+async def _fails_and_the_queue_moves_on_to(queue: _Queue, executes: bool = True) -> None:
+    """The running run fails. With ``executes`` the worker claims the run that waited behind it and handles it."""
+    running = await queue.ticket(RUNNING)
+    assert await queue.store.complete_job(RUNNING, "w", running["attempt"], "failed", "boom")
+    if executes:
+        assert await queue.run_next() == QUEUED
 
 
 @pytest.mark.asyncio
@@ -376,13 +498,6 @@ async def test_a_queued_run_cancelled_as_its_steer_is_held_has_the_steer_taken_b
     assert manager.get_pending_steers(RUNNING) == []
 
 
-async def _fails_and_the_queue_moves_on(queue: _Queue) -> None:
-    """The running run fails, and the worker claims the run that waited behind it and executes it."""
-    running = await queue.ticket(RUNNING)
-    assert await queue.store.complete_job(RUNNING, "w", running["attempt"], "failed", "boom")
-    assert await queue.run_next() == QUEUED
-
-
 @pytest.mark.parametrize("claimed", ["before the steer is held", "as the steer is held"])
 @pytest.mark.asyncio
 async def test_a_queued_run_that_executes_while_it_is_sent_is_not_held_as_a_steer(manager, monkeypatch, claimed: str):
@@ -399,7 +514,7 @@ async def test_a_queued_run_that_executes_while_it_is_sent_is_not_held_as_a_stee
 
         async def _claimed_once_recorded(job_id: str, steered_into: Dict[str, Any]) -> bool:
             recorded = await record(job_id, steered_into)
-            await _fails_and_the_queue_moves_on(queue)
+            await _fails_and_the_queue_moves_on_to(queue)
             return recorded
 
         async def _hold(run_id: str, steer: Any) -> None:
@@ -410,7 +525,7 @@ async def test_a_queued_run_that_executes_while_it_is_sent_is_not_held_as_a_stee
     else:
 
         async def _hold(run_id: str, steer: Any) -> None:
-            await _fails_and_the_queue_moves_on(queue)
+            await _fails_and_the_queue_moves_on_to(queue)
             await hold(run_id, steer)
 
     monkeypatch.setattr(manager, "aadd_steer", _hold)

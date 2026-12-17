@@ -539,28 +539,66 @@ def _holds_steer(run: Any, steer_id: str) -> bool:
     )
 
 
-def holds_steer(db: Any, run_id: str, session_id: Optional[str], steer_id: str) -> bool:
+def _run_ids(runs: Any) -> Set[str]:
+    """The ids of the runs in a session row, or in a listing of runs."""
+    if isinstance(runs, tuple):
+        # A listing that is not deserialized: (rows, how many there are).
+        runs = runs[0] if runs else []
+    elif isinstance(runs, dict) or hasattr(runs, "runs"):
+        runs = runs.get("runs") if isinstance(runs, dict) else getattr(runs, "runs", None)
+    ids = {run.get("run_id") if isinstance(run, dict) else getattr(run, "run_id", None) for run in runs or []}
+    return {run_id for run_id in ids if isinstance(run_id, str)}
+
+
+def _refuse_silence(run_id: str, stored_run_id: str, seen: Set[str]) -> None:
+    """Raise unless the reads that did not find ``run_id`` show that they read its session.
+
+    Some adapters answer a read they could not make with nothing. A read that shows the run the
+    session is known to store did read it; one that shows neither run, or shows the run that
+    was just not found, is no answer.
+    """
+    if run_id in seen or stored_run_id not in seen:
+        raise RuntimeError(f"Could not read run {run_id}: the database did not show run {stored_run_id} either")
+
+
+def holds_steer(
+    db: Any, run_id: str, session_id: Optional[str], steer_id: str, stored_run_id: Optional[str] = None
+) -> bool:
     """Whether the stored run holds the steer, for a run that has stopped executing.
 
     A completed or cancelled run holds a steer it stores as a message. A run that can be
     executed again (a failed one) holds it only when that execution would start from it.
     Unlike :func:`stored_steers` this does not catch what the database raises: the caller decides
     from the answer whether the steer's message still has to run, and must not take a failed read for a no.
+
+    ``stored_run_id`` names a run the caller knows this session stores. With it, a run that is
+    not found counts as not stored only when the database shows that other run: an adapter that
+    answers a failed read with nothing would otherwise be taken to say the steer was not held.
     """
     run = None
+    seen: Set[str] = set()
     try:
         run = db.get_run(run_id=run_id)
     except NotImplementedError:
         pass
     if run is None and session_id:
         # An adapter that keeps runs inside the session row.
-        run = _stored_run_in(db.get_session(session_id=session_id, deserialize=False), run_id)
+        session = db.get_session(session_id=session_id, deserialize=False)
+        run, seen = _stored_run_in(session, run_id), _run_ids(session)
+    if run is None and stored_run_id is not None:
+        list_runs = getattr(db, "get_runs", None)
+        if stored_run_id not in seen and session_id and list_runs is not None:
+            seen = seen | _run_ids(list_runs(session_id=session_id, deserialize=False))
+        _refuse_silence(run_id, stored_run_id, seen)
     return _holds_steer(run, steer_id)
 
 
-async def aholds_steer(db: Any, run_id: str, session_id: Optional[str], steer_id: str) -> bool:
+async def aholds_steer(
+    db: Any, run_id: str, session_id: Optional[str], steer_id: str, stored_run_id: Optional[str] = None
+) -> bool:
     """Async variant of :func:`holds_steer`. Accepts a sync or an async database."""
     run = None
+    seen: Set[str] = set()
     try:
         run = db.get_run(run_id=run_id)
         if isawaitable(run):
@@ -571,8 +609,34 @@ async def aholds_steer(db: Any, run_id: str, session_id: Optional[str], steer_id
         session = db.get_session(session_id=session_id, deserialize=False)
         if isawaitable(session):
             session = await session
-        run = _stored_run_in(session, run_id)
+        run, seen = _stored_run_in(session, run_id), _run_ids(session)
+    if run is None and stored_run_id is not None:
+        list_runs = getattr(db, "get_runs", None)
+        if stored_run_id not in seen and session_id and list_runs is not None:
+            listed = list_runs(session_id=session_id, deserialize=False)
+            if isawaitable(listed):
+                listed = await listed
+            seen = seen | _run_ids(listed)
+        _refuse_silence(run_id, stored_run_id, seen)
     return _holds_steer(run, steer_id)
+
+
+def withdraw_steers(run_id: Optional[str], steer_ids: Iterable[str]) -> None:
+    """Drop steers a run must not take in any more.
+
+    Unlike :func:`ack_steers` this raises when the steers could not be dropped: the caller runs
+    their messages elsewhere, and must know they cannot also be taken in by the run.
+    """
+    ids = list(steer_ids)
+    if run_id and ids:
+        _steering_manager.withdraw_steers(run_id, ids)
+
+
+async def awithdraw_steers(run_id: Optional[str], steer_ids: Iterable[str]) -> None:
+    """Async variant of :func:`withdraw_steers`."""
+    ids = list(steer_ids)
+    if run_id and ids:
+        await _steering_manager.awithdraw_steers(run_id, ids)
 
 
 def ack_steers(run_id: Optional[str], steer_ids: Iterable[str]) -> None:

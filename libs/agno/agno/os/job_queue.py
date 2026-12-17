@@ -2532,8 +2532,9 @@ class QueueWorker:
         read, so a later continue of that run cannot take in a message this ticket ran.
 
         Delivered: the run row is cancelled as one that never started and the ticket is settled
-        with it. Not delivered: the run executes as any other. When the stored run cannot be read
-        the ticket is handed back and claimed again shortly, without counting as an attempt.
+        with it. Not delivered: the run executes as any other. When the steer cannot be withdrawn
+        or the stored run cannot be read, the ticket is handed back and claimed again shortly,
+        without counting as an attempt: executing on a guess would answer the message twice.
         """
         from agno.db.schemas.jobs import STEERED_INTO_PAYLOAD_KEY
 
@@ -2543,16 +2544,19 @@ class QueueWorker:
         if not target or db is None:
             return False
         from agno.run.base import CancellationStage, RunStatus
-        from agno.run.steer import aack_steers, aholds_steer
+        from agno.run.steer import aholds_steer, awithdraw_steers
 
         job_id = job["id"]
-        await aack_steers(target, [job_id])
         try:
-            delivered = await aholds_steer(db, target, job["session_id"], job_id)
+            # A withdrawal that raises when the steer may still be held, where acknowledging would not.
+            await awithdraw_steers(target, [job_id])
+            # This run's own row was made durable above, in the session of the run it was sent to:
+            # a read that shows neither run is a failed read, not a run that took nothing in.
+            delivered = await aholds_steer(db, target, job["session_id"], job_id, stored_run_id=job_id)
         except Exception as e:
             log_warning(
-                f"Job queue: could not tell whether run {target} took in the steer of job {job_id} ({e}); "
-                "handing the ticket back to decide on its next claim"
+                f"Job queue: could not withdraw the steer of job {job_id} from run {target}, or tell whether "
+                f"the run took it in ({e}); handing the ticket back to decide on its next claim"
             )
             if not await self._arelease_ticket(component, job):
                 log_error(

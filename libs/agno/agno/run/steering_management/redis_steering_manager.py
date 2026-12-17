@@ -165,36 +165,46 @@ class RedisRunSteeringManager(BaseRunSteeringManager):
 
     def ack_steers(self, run_id: str, steer_ids: Iterable[str]) -> None:
         """Drop the steers a run has stored."""
-        ids = set(steer_ids)
-        if not ids:
-            return
         try:
-            client = self._ensure_sync_client()
-            key = self._get_key(run_id)
-            # An entry is removed by its value, so the list is read to find the entries of these steers.
-            pipe = client.pipeline()
-            for raw, steer in self._decode(client.lrange(key, 0, -1)):  # type: ignore[arg-type]
-                if steer.id in ids:
-                    pipe.lrem(key, 1, raw)
-            pipe.execute()
+            self.withdraw_steers(run_id, steer_ids)
         except Exception as e:
             log_warning(f"Steering acknowledgement unavailable (Redis fault, failing open): {e}")
 
     async def aack_steers(self, run_id: str, steer_ids: Iterable[str]) -> None:
         """Drop the steers a run has stored (async version)."""
+        try:
+            await self.awithdraw_steers(run_id, steer_ids)
+        except Exception as e:
+            log_warning(f"Steering acknowledgement unavailable (Redis fault, failing open): {e}")
+
+    # Withdrawing does not fail open: its caller runs the steer's message elsewhere once it is gone.
+
+    def withdraw_steers(self, run_id: str, steer_ids: Iterable[str]) -> None:
+        """Drop steers a run must not take in any more. Raises on a Redis fault."""
         ids = set(steer_ids)
         if not ids:
             return
-        try:
-            client = self._ensure_async_client()
-            key = self._get_key(run_id)
-            pipe = client.pipeline()
-            for raw, steer in self._decode(await client.lrange(key, 0, -1)):  # type: ignore[misc]
-                if steer.id in ids:
-                    pipe.lrem(key, 1, raw)
-            await pipe.execute()
-        except Exception as e:
-            log_warning(f"Steering acknowledgement unavailable (Redis fault, failing open): {e}")
+        client = self._ensure_sync_client()
+        key = self._get_key(run_id)
+        # An entry is removed by its value, so the list is read to find the entries of these steers.
+        pipe = client.pipeline()
+        for raw, steer in self._decode(client.lrange(key, 0, -1)):  # type: ignore[arg-type]
+            if steer.id in ids:
+                pipe.lrem(key, 1, raw)
+        pipe.execute()
+
+    async def awithdraw_steers(self, run_id: str, steer_ids: Iterable[str]) -> None:
+        """Drop steers a run must not take in any more (async version). Raises on a Redis fault."""
+        ids = set(steer_ids)
+        if not ids:
+            return
+        client = self._ensure_async_client()
+        key = self._get_key(run_id)
+        pipe = client.pipeline()
+        for raw, steer in self._decode(await client.lrange(key, 0, -1)):  # type: ignore[misc]
+            if steer.id in ids:
+                pipe.lrem(key, 1, raw)
+        await pipe.execute()
 
     def drop_steers(self, run_id: str) -> int:
         """Drop every steer held for a run. Returns how many."""

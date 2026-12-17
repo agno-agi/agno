@@ -70,6 +70,20 @@ class BaseRunSteeringManager(ABC):
         """Drop the steers a run has stored (async version)."""
         pass
 
+    def withdraw_steers(self, run_id: str, steer_ids: Iterable[str]) -> None:
+        """Drop steers a run must not take in any more. Raises when they could not be dropped.
+
+        ack_steers() is called from inside a run, which must not fail on it, so a manager may let it
+        fail without raising. The caller here decides from the answer whether the messages of these
+        steers run elsewhere, and must not take a failure for a withdrawal. A manager whose
+        ack_steers() can fail without raising overrides this.
+        """
+        self.ack_steers(run_id, steer_ids)
+
+    async def awithdraw_steers(self, run_id: str, steer_ids: Iterable[str]) -> None:
+        """Drop steers a run must not take in any more (async version). Raises when they could not be dropped."""
+        await self.aack_steers(run_id, steer_ids)
+
     @abstractmethod
     def drop_steers(self, run_id: str) -> int:
         """Drop every steer held for a run, which ended without taking them in. Returns how many."""
