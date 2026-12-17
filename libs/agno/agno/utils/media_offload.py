@@ -3,9 +3,12 @@
 import asyncio
 import hashlib
 import mimetypes
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Sequence, Set, Union
 from urllib.parse import parse_qs, urlsplit
 
+from agno.exceptions import SandboxCredentialError
 from agno.media import Audio, File, Image, Video
 from agno.media.reference import MediaReference
 from agno.media.storage.base import AsyncMediaStorage, MediaStorage
@@ -15,6 +18,20 @@ from agno.utils.log import log_warning
 if TYPE_CHECKING:
     from agno.run.agent import RunOutput
     from agno.run.team import TeamRunOutput
+
+
+# Nested agent and team runs use the same media offload functions as their parent.
+# Scope the check to this upload task, including sync storage called via asyncio.to_thread.
+_workflow_secrets: ContextVar[Sequence[str]] = ContextVar("workflow_media_secrets", default=())
+
+
+@contextmanager
+def check_workflow_media(secrets: Sequence[str]) -> Iterator[None]:
+    token = _workflow_secrets.set(secrets)
+    try:
+        yield
+    finally:
+        _workflow_secrets.reset(token)
 
 
 # Query parameters that mark a URL as signed and short-lived (SigV4, GCS, Azure SAS, Supabase).
@@ -244,6 +261,8 @@ def _offload_single_media(
 
         filename = Path(str(media.filepath)).name
 
+    if any(secret.encode() in content_bytes for secret in _workflow_secrets.get()):
+        raise SandboxCredentialError()
     content_hash = hashlib.sha256(content_bytes).hexdigest()
     # Scoped to the session and content-addressed, so a reused id never collides and deleting one
     # session's media never reaches another session that sent the same bytes.
@@ -306,6 +325,8 @@ def _offload_media_list(
     for media in media_list:
         try:
             _offload_single_media(media, storage, session_id, media_type, cache=cache)
+        except SandboxCredentialError:
+            raise
         except Exception as e:
             log_warning(f"Failed to offload {media_type} {getattr(media, 'id', '?')}: {e}")
 
@@ -329,6 +350,8 @@ def _offload_message_media(
     if message.audio_output:
         try:
             _offload_single_media(message.audio_output, storage, session_id, "audio", cache=cache)
+        except SandboxCredentialError:
+            raise
         except Exception as e:
             log_warning(f"Failed to offload audio_output: {e}")
 
@@ -364,6 +387,8 @@ def offload_run_media(
     if response_audio is not None:
         try:
             _offload_single_media(response_audio, storage, session_id, "audio", cache=cache)
+        except SandboxCredentialError:
+            raise
         except Exception as e:
             log_warning(f"Failed to offload response_audio: {e}")
 
@@ -452,6 +477,8 @@ async def _aoffload_single_media(
 
         filename = Path(str(media.filepath)).name
 
+    if any(secret.encode() in content_bytes for secret in _workflow_secrets.get()):
+        raise SandboxCredentialError()
     content_hash = hashlib.sha256(content_bytes).hexdigest()
     # Scoped to the session and content-addressed, so a reused id never collides and deleting one
     # session's media never reaches another session that sent the same bytes.
@@ -514,6 +541,8 @@ async def _aoffload_media_list(
     for media in media_list:
         try:
             await _aoffload_single_media(media, storage, session_id, media_type, cache=cache)
+        except SandboxCredentialError:
+            raise
         except Exception as e:
             log_warning(f"Failed to offload {media_type} {getattr(media, 'id', '?')}: {e}")
 
@@ -535,6 +564,8 @@ async def _aoffload_message_media(
     if message.audio_output:
         try:
             await _aoffload_single_media(message.audio_output, storage, session_id, "audio", cache=cache)
+        except SandboxCredentialError:
+            raise
         except Exception as e:
             log_warning(f"Failed to offload audio_output: {e}")
 
@@ -570,6 +601,8 @@ async def aoffload_run_media(
     if response_audio is not None:
         try:
             await _aoffload_single_media(response_audio, storage, session_id, "audio", cache=cache)
+        except SandboxCredentialError:
+            raise
         except Exception as e:
             log_warning(f"Failed to offload response_audio: {e}")
 
@@ -638,6 +671,8 @@ def offload_workflow_media(
     if response_audio is not None:
         try:
             _offload_single_media(response_audio, storage, session_id, "audio", cache=cache)
+        except SandboxCredentialError:
+            raise
         except Exception as e:
             log_warning(f"Failed to offload response_audio: {e}")
 
@@ -677,6 +712,8 @@ async def aoffload_workflow_media(
     if response_audio is not None:
         try:
             await _aoffload_single_media(response_audio, storage, session_id, "audio", cache=cache)
+        except SandboxCredentialError:
+            raise
         except Exception as e:
             log_warning(f"Failed to offload response_audio: {e}")
 

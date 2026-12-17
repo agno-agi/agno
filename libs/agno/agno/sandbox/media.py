@@ -17,7 +17,7 @@ _IMAGE_SIGNATURES = ((b"\x89PNG\r\n\x1a\n", "png"), (b"\xff\xd8\xff", "jpg"), (b
 
 
 def encode_media(
-    *, images: Optional[Sequence[Image]] = None, files: Optional[Sequence[File]] = None
+    *, images: Optional[Sequence[Image]] = None, files: Optional[Sequence[File]] = None, secrets: Sequence[str] = ()
 ) -> List[Dict[str, Any]]:
     """Validate Image/File inputs and return their runtime wire form.
 
@@ -47,6 +47,8 @@ def encode_media(
                     content = content.encode()
                 if not isinstance(content, bytes):
                     raise ValueError("Sandbox attachment content must be bytes")
+            if any(secret.encode() in content for secret in secrets):
+                raise ValueError("Sandbox attachment contains an environment credential")
             total += len(content)
             if total > MAX_MEDIA_BYTES:
                 raise ValueError("Sandbox attachments exceed 512 KiB total")

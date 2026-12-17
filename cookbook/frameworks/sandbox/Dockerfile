@@ -1,7 +1,7 @@
 FROM python:3.12-slim@sha256:05cda9777409a9c3ffddd94a4c476b79f0769a0b4857f0c7ed9226b6800b0d6f
 
 RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
-    && apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
+    && apt-get update && apt-get install -y --no-install-recommends git gh ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 COPY agno /opt/agno/agno
 COPY pyproject.toml LICENSE README.md /opt/agno/

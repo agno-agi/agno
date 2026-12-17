@@ -41,7 +41,7 @@ from agno.agents.base import BaseExternalAgent
 from agno.db.base import AsyncBaseDb, BaseDb, ComponentType, SessionType
 from agno.db.schemas.scheduler import strip_reserved_run_metadata
 from agno.db.utils import resolve_db_from_config
-from agno.exceptions import InputCheckError, OutputCheckError, RunCancelledException
+from agno.exceptions import InputCheckError, OutputCheckError, RunCancelledException, SandboxCredentialError
 from agno.media import Audio, File, Image, Video
 from agno.media.storage.base import AsyncMediaStorage, MediaStorage
 from agno.metrics import RunMetrics, SessionMetrics
@@ -1880,6 +1880,9 @@ class Workflow:
         Returns:
             Optional[WorkflowSession]: The saved WorkflowSession or None if not saved.
         """
+        self._check_sandbox_submission(
+            session.metadata, session.session_data, session.runs if not self._db_persists_runs_separately() else None
+        )
         if not self.store_media:
             self._scrub_workflow_session_media(session)
         elif self.media_storage is not None and not self._db_persists_runs_separately():
@@ -1914,6 +1917,9 @@ class Workflow:
         if self._has_async_db():
             raise ValueError("Cannot use sync save_session() with an async database. Use asave_session() instead.")
 
+        self._check_sandbox_submission(
+            session.metadata, session.session_data, session.runs if not self._db_persists_runs_separately() else None
+        )
         if not self.store_media:
             self._scrub_workflow_session_media(session)
         elif self.media_storage is not None and not self._db_persists_runs_separately():
@@ -2013,77 +2019,13 @@ class Workflow:
         offloads the single run being written. The offload runs on deep copies, so the run output
         the caller holds keeps its inline media, and already-offloaded media is skipped.
         """
-        if not session.runs:
-            return
-
-        import copy
-
-        from agno.media.storage.base import AsyncMediaStorage, MediaStorage
-
-        media_storage = self.media_storage
-        if not isinstance(media_storage, (MediaStorage, AsyncMediaStorage)):
-            log_warning("media_storage is not a MediaStorage or AsyncMediaStorage. Skipping media offload.")
-            return
-        # Raised outside the per-run guard: an async backend on a sync run is a configuration error.
-        if isinstance(media_storage, AsyncMediaStorage):
-            raise ValueError("Cannot use sync run() with an AsyncMediaStorage. Use arun() instead.")
-
-        from agno.utils.media_offload import offload_cache_for, offload_workflow_media
-
-        new_runs = []
-        for run in session.runs:
-            try:
-                # Copy inside the guard so an uncopyable payload falls back to inline storage.
-                run_copy = copy.deepcopy(run)
-                offload_workflow_media(run_copy, media_storage, session.session_id, cache=offload_cache_for(run))
-            except Exception as e:
-                log_warning(f"Media offload failed, falling back to inline storage: {e}")
-                run_copy = run
-            new_runs.append(run_copy)
-        session.runs = new_runs
+        if session.runs:
+            session.runs = [self._offload_run_media_copy(run, session.session_id) for run in session.runs]
 
     async def _aoffload_workflow_session_media(self, session: WorkflowSession) -> None:
         """Async variant of ``_offload_workflow_session_media``."""
-        if not session.runs:
-            return
-
-        import copy
-
-        from agno.media.storage.base import AsyncMediaStorage, MediaStorage
-
-        media_storage = self.media_storage
-        # Resolve the backend up front: with nothing to offload to, skip deep-copying the run history.
-        if not isinstance(media_storage, (MediaStorage, AsyncMediaStorage)):
-            log_warning("media_storage is not a MediaStorage or AsyncMediaStorage. Skipping media offload.")
-            return
-
-        new_runs = []
-        for run in session.runs:
-            try:
-                # Copy inside the guard so an uncopyable payload falls back to inline storage.
-                run_copy = copy.deepcopy(run)
-                if isinstance(media_storage, AsyncMediaStorage):
-                    from agno.utils.media_offload import aoffload_workflow_media, offload_cache_for
-
-                    await aoffload_workflow_media(
-                        run_copy, media_storage, session.session_id, cache=offload_cache_for(run)
-                    )
-                else:
-                    # Sync storage in an async run — offload in a worker thread, not on the event loop.
-                    from agno.utils.media_offload import offload_cache_for, offload_workflow_media
-
-                    await asyncio.to_thread(
-                        offload_workflow_media,
-                        run_copy,
-                        media_storage,
-                        session.session_id,
-                        offload_cache_for(run),
-                    )
-            except Exception as e:
-                log_warning(f"Media offload failed, falling back to inline storage: {e}")
-                run_copy = run
-            new_runs.append(run_copy)
-        session.runs = new_runs
+        if session.runs:
+            session.runs = [await self._aoffload_run_media_copy(run, session.session_id) for run in session.runs]
 
     def get_chat_history(
         self, session_id: Optional[str] = None, last_n_runs: Optional[int] = None
@@ -2204,6 +2146,7 @@ class Workflow:
         """
         if not self.db:
             return
+        self._check_sandbox_submission(run)
         if not self.store_media:
             run = self._scrub_run_media_copy(run)
         elif self._db_persists_runs_separately():
@@ -2232,6 +2175,7 @@ class Workflow:
         """Async variant of ``save_run``."""
         if not self.db:
             return
+        self._check_sandbox_submission(run)
         if not self.store_media:
             run = self._scrub_run_media_copy(run)
         elif self._db_persists_runs_separately():
@@ -2291,12 +2235,16 @@ class Workflow:
         if isinstance(self.media_storage, AsyncMediaStorage):
             raise ValueError("Cannot use sync run() with an AsyncMediaStorage. Use arun() instead.")
 
-        from agno.utils.media_offload import offload_cache_for, offload_workflow_media
+        from agno.utils.media_offload import check_workflow_media, offload_cache_for, offload_workflow_media
 
+        secrets = self._sandbox_secrets()
         try:
-            # Copy inside the guard so an uncopyable payload falls back to inline storage.
-            run_copy = copy.deepcopy(run)
-            offload_workflow_media(run_copy, self.media_storage, session_id, cache=offload_cache_for(run))
+            with check_workflow_media(secrets):
+                # Copy inside the guard so an uncopyable payload falls back to inline storage.
+                run_copy = copy.deepcopy(run)
+                offload_workflow_media(run_copy, self.media_storage, session_id, cache=offload_cache_for(run))
+        except SandboxCredentialError:
+            raise
         except Exception as e:
             log_warning(f"Media offload failed, falling back to inline storage: {e}")
             return run
@@ -2308,6 +2256,7 @@ class Workflow:
         ``full_run`` writes the fields it is handed verbatim, so this makes the same choice
         ``asave_run`` makes: offload when ``store_media`` is on, scrub when it is off.
         """
+        self._check_sandbox_submission(run)
         if not self.store_media:
             return self._scrub_run_media_copy(run)
         return await self._aoffload_run_media_copy(run, session_id)
@@ -2320,28 +2269,35 @@ class Workflow:
         import copy
 
         from agno.media.storage.base import AsyncMediaStorage, MediaStorage
+        from agno.utils.media_offload import check_workflow_media
 
+        secrets = self._sandbox_secrets()
         try:
-            # Copy inside the guard so an uncopyable payload falls back to inline storage.
-            run_copy = copy.deepcopy(run)
-            if isinstance(self.media_storage, AsyncMediaStorage):
-                from agno.utils.media_offload import aoffload_workflow_media, offload_cache_for
+            with check_workflow_media(secrets):
+                # Copy inside the guard so an uncopyable payload falls back to inline storage.
+                run_copy = copy.deepcopy(run)
+                if isinstance(self.media_storage, AsyncMediaStorage):
+                    from agno.utils.media_offload import aoffload_workflow_media, offload_cache_for
 
-                await aoffload_workflow_media(run_copy, self.media_storage, session_id, cache=offload_cache_for(run))
-            elif isinstance(self.media_storage, MediaStorage):
-                # Sync storage in an async run — offload in a worker thread, not on the event loop.
-                from agno.utils.media_offload import offload_cache_for, offload_workflow_media
+                    await aoffload_workflow_media(
+                        run_copy, self.media_storage, session_id, cache=offload_cache_for(run)
+                    )
+                elif isinstance(self.media_storage, MediaStorage):
+                    # Sync storage in an async run — offload in a worker thread, not on the event loop.
+                    from agno.utils.media_offload import offload_cache_for, offload_workflow_media
 
-                await asyncio.to_thread(
-                    offload_workflow_media,
-                    run_copy,
-                    self.media_storage,
-                    session_id,
-                    offload_cache_for(run),
-                )
-            else:
-                log_warning("media_storage is not a MediaStorage or AsyncMediaStorage. Skipping media offload.")
-                return run
+                    await asyncio.to_thread(
+                        offload_workflow_media,
+                        run_copy,
+                        self.media_storage,
+                        session_id,
+                        offload_cache_for(run),
+                    )
+                else:
+                    log_warning("media_storage is not a MediaStorage or AsyncMediaStorage. Skipping media offload.")
+                    return run
+        except SandboxCredentialError:
+            raise
         except Exception as e:
             log_warning(f"Media offload failed, falling back to inline storage: {e}")
             return run
@@ -2549,6 +2505,7 @@ class Workflow:
         # Update the session_state in the session
         if session.session_data is None:
             session.session_data = {}
+        self._check_sandbox_submission(session.metadata, session_state)
         session.session_data["session_state"] = session_state
 
         return session_state
@@ -6692,6 +6649,8 @@ class Workflow:
             if run_response is None:
                 raise ValueError(f"Could not find run with id {run_id} in session {session_id}")
 
+        self._check_sandbox_submission(run_response, step_requirements, kwargs)
+
         # Validate the run is paused
         if run_response.status != RunStatus.paused:
             raise ValueError(f"Cannot continue a run that is not paused. Current status: {run_response.status}")
@@ -8745,6 +8704,8 @@ class Workflow:
             if run_response is None:
                 raise ValueError(f"Could not find run with id {run_id} in session {session_id}")
 
+        self._check_sandbox_submission(run_response, step_requirements, kwargs)
+
         # Validate the run is paused
         if run_response.status != RunStatus.paused:
             raise ValueError(f"Cannot continue a run that is not paused. Current status: {run_response.status}")
@@ -10674,6 +10635,24 @@ class Workflow:
         **kwargs: Any,
     ) -> Union[WorkflowRunOutput, Iterator[WorkflowRunOutputEvent]]:
         """Execute the workflow synchronously with optional streaming"""
+        if "sandbox_env" in kwargs:
+            raise ValueError("Configure sandbox_env on a Step in Python")
+        self._check_sandbox_submission(
+            input,
+            additional_data,
+            user_id,
+            run_id,
+            session_id,
+            session_state,
+            metadata,
+            dependencies,
+            audio,
+            images,
+            videos,
+            files,
+            kwargs,
+            input_media=(audio, images, videos, files),
+        )
         if self._has_async_db():
             raise Exception("`run()` is not supported with an async DB. Please use `arun()`.")
         # Reported here rather than at the offload: the persist is guarded and would downgrade
@@ -10904,6 +10883,24 @@ class Workflow:
                 transport instead of the default SSE transport. Requires ``websocket`` param.
         """
 
+        if "sandbox_env" in kwargs:
+            raise ValueError("Configure sandbox_env on a Step in Python")
+        self._check_sandbox_submission(
+            input,
+            additional_data,
+            user_id,
+            run_id,
+            session_id,
+            session_state,
+            metadata,
+            dependencies,
+            audio,
+            images,
+            videos,
+            files,
+            kwargs,
+            input_media=(audio, images, videos, files),
+        )
         if input is None and self.input_schema is not None:
             raise ValueError("Input is required when input_schema is provided")
         if input is not None and self.input_schema is not None:
@@ -11109,6 +11106,52 @@ class Workflow:
                 add_session_state_to_context=resolved["add_session_state_to_context"],
                 **kwargs,
             )
+
+    def _sandbox_secrets(self) -> Tuple[str, ...]:
+        """Resolve each trusted provider once for this check, including nested workflows."""
+        secrets: Set[str] = set()
+        pending: List[Any] = [self]
+        visited: Set[int] = set()
+        checked: Set[int] = set()
+        while pending:
+            item = pending.pop()
+            if id(item) in visited:
+                continue
+            visited.add(id(item))
+            if isinstance(item, list):
+                pending.extend(item)
+            elif isinstance(item, Workflow):
+                pending.append(item.steps)
+            elif isinstance(item, Step):
+                env = item.sandbox_env
+                if env is not None and id(env) not in checked:
+                    checked.add(id(env))
+                    secrets.update(env._resolve({}).secrets)
+                if item.workflow is not None:
+                    pending.append(item.workflow)
+            elif children := _step_link_children(item):
+                pending.extend(children[0])
+                pending.extend(children[1])
+
+        return tuple(secrets)
+
+    def _check_sandbox_submission(self, *values: Any, input_media: tuple = ()) -> None:
+        """Check the submitted values and workflow defaults before accepting a run or continuation."""
+        from agno.sandbox.environment import _file_has_secret, _has_secret
+
+        secrets = self._sandbox_secrets()
+        if not secrets:
+            return
+        if _has_secret(
+            (values, self.metadata, self.session_state, self.dependencies, self.session_id, self.user_id), secrets
+        ):
+            raise SandboxCredentialError()
+        # File-backed Python inputs carry only their path in the media model. Media storage
+        # checks the bytes again at upload, since a file can change after admission.
+        for group in input_media:
+            for media in group or ():
+                if media.filepath and _file_has_secret(media.filepath, secrets):
+                    raise SandboxCredentialError()
 
     def _prepare_steps(self):
         """Prepare the steps for execution"""
@@ -11884,6 +11927,7 @@ class Workflow:
                 "add_workflow_history",
                 "num_history_runs",
                 "human_review",
+                "sandbox_env",
             ]:
                 if hasattr(step, attr):
                     value = getattr(step, attr)

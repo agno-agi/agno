@@ -368,3 +368,76 @@ def test_continue_streaming_confirm_then_reject(hitl_client):
 
     completed = _find_event(chunks3, "WorkflowCompleted")
     assert completed is not None, f"Expected WorkflowCompleted, got: {[c.get('event') for c in chunks3]}"
+
+
+def test_queued_scoped_workflow_refuses_credentials_before_accept_or_continue(tmp_path, monkeypatch):
+    import asyncio
+
+    from agno.agents.claude import ClaudeAgent
+    from agno.db.schemas.jobs import QueuedJob
+    from agno.job_queue.config import QueueConfig
+    from agno.job_queue.store import InMemoryQueueStore
+    from agno.os.job_queue import QueueWorker
+    from agno.sandbox import SandboxEnv
+    from agno.sandbox.docker import DockerSandbox
+
+    # The workflow pauses before the sandbox starts. Exercise the real HTTP, queue and
+    # session stores without requiring PostgreSQL for the unused sandbox coordinator.
+    monkeypatch.setattr("agno.sandbox._harness._check_db", lambda agent: None)
+    secret = "fixture-queued-credential"
+    db = SqliteDb(db_file=str(tmp_path / "workflow.db"))
+    agent = ClaudeAgent(id="engineer", sandbox=DockerSandbox(image="unused"))
+    wf = Workflow(
+        id="review",
+        db=db,
+        steps=[
+            Step(
+                name="review",
+                agent=agent,
+                sandbox_env=SandboxEnv("read", lambda: {"GH_TOKEN": secret}),
+                human_review=HumanReview(requires_confirmation=True),
+            )
+        ],
+    )
+    app = AgentOS(workflows=[wf], db=db, telemetry=False).get_app()
+    store = InMemoryQueueStore()
+    app.state.queue_worker = QueueWorker(store, lambda kind, id: wf, QueueConfig(durable=True))
+    client = TestClient(app)
+    url = "/workflows/review/runs"
+    for stream in ("false", "true"):
+        response = client.post(
+            url, data={"message": secret, "session_id": "parent", "background": "true", "stream": stream}
+        )
+        assert response.status_code == 400, response.text
+        assert secret not in response.text
+        assert asyncio.run(store.count_queued_jobs()) == 0
+
+    # Seed a real paused run and its durable ticket, then submit review feedback to the resume route.
+    run = wf.run("review", session_id="parent")
+    assert run.is_paused
+
+    async def paused_ticket():
+        await store.enqueue_job(
+            QueuedJob(
+                id=run.run_id,
+                component_type="workflow",
+                component_id="review",
+                session_id="parent",
+                payload={"input": "review"},
+            ).to_dict()
+        )
+        job = await store.claim_job("worker")
+        assert await store.complete_job(run.run_id, "worker", job["attempt"], "paused")
+        return await store.get_job(run.run_id)
+
+    before = asyncio.run(paused_ticket())
+    requirement = run.active_step_requirements[0]
+    requirement.reject(feedback=secret)
+    response = client.post(
+        f"{url}/{run.run_id}/continue",
+        data={"session_id": "parent", "background": "true", "step_requirements": json.dumps([requirement.to_dict()])},
+    )
+    assert response.status_code == 400, response.text
+    assert secret not in response.text
+    assert asyncio.run(store.get_job(run.run_id)) == before
+    assert secret not in str(db.get_run(run.run_id, deserialize=False))

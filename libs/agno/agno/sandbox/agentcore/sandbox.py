@@ -321,6 +321,9 @@ class AgentCoreSandbox(Sandbox):
             return None
         return self._handle(provider_ref, description["metadata"], description["incarnation"])
 
+    async def _afind_for_cleanup(self, session_id: str, *, agent_id: str, generation: int) -> Optional[SandboxHandle]:
+        return await self.aget(self._name(session_id, agent_id, generation))
+
     async def afind(
         self,
         session_id: str,

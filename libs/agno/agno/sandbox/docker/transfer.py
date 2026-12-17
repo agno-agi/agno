@@ -248,7 +248,12 @@ class DockerCheckpointTransfer:
             )
 
     async def acapture(
-        self, handle: SandboxHandle, *, state: Mapping[str, Any], exclude: Sequence[str] = DEFAULT_NATIVE_EXCLUSIONS
+        self,
+        handle: SandboxHandle,
+        *,
+        state: Mapping[str, Any],
+        exclude: Sequence[str] = DEFAULT_NATIVE_EXCLUSIONS,
+        secrets: Sequence[str] = (),
     ) -> CheckpointRef:
         await self._check_mounts(handle)
         ready = await self.provider.aexec(handle, ["mkdir", "-p", "/runtime/native"])
@@ -284,12 +289,19 @@ class DockerCheckpointTransfer:
                 state,
                 exclude,
             )
+            if secrets:
+                await _thread(self.archive._check_secrets, root / "checkpoint.tar", secrets)
             return await self.store.aput(root / "checkpoint.tar")
 
     def capture(
-        self, handle: SandboxHandle, *, state: Mapping[str, Any], exclude: Sequence[str] = DEFAULT_NATIVE_EXCLUSIONS
+        self,
+        handle: SandboxHandle,
+        *,
+        state: Mapping[str, Any],
+        exclude: Sequence[str] = DEFAULT_NATIVE_EXCLUSIONS,
+        secrets: Sequence[str] = (),
     ) -> CheckpointRef:
-        return _sync(self.acapture(handle, state=state, exclude=exclude))
+        return _sync(self.acapture(handle, state=state, exclude=exclude, secrets=secrets))
 
     def _split(self, checkpoint: Path, directory: Path) -> Tuple[Dict[str, Any], int]:
         """Validate a stored archive and write one import tar per root, expanding it once.

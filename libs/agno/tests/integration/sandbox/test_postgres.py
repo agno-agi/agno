@@ -1813,3 +1813,22 @@ async def test_a_turn_cancelled_after_an_unsaved_turn_is_stored_as_cancelled(sto
     run = await store.afinish_stop(stopping.lease)
     assert run["status"] == "CANCELLED"
     assert "This turn's files were not saved" not in (run.get("content") or "")
+
+
+@pytest.mark.parametrize("initial", [None, "read-digest"])
+async def test_environment_is_bound_before_replay_and_checkpoint_reuse(store, initial):
+    await seed(store)
+    state = await claim(store, environment_digest=initial)
+    await store.aset_computer(state.lease, computer(state))
+    await store.astage_result(state.lease, result(state.lease))
+    await store.astage_checkpoint(state.lease, REF)
+    await store.aconfirm_stopped(state.lease, "ref")
+    await store.acommit(state.lease)
+    with pytest.raises(SandboxError, match="new session"):
+        await claim(store, environment_digest="write-digest")
+    await seed(store, run_id="next")
+    for changed in ("write-digest", None if initial else "read-digest"):
+        with pytest.raises(SandboxError, match="new session"):
+            await claim(store, run_id="next", environment_digest=changed)
+    restored = await claim(store, run_id="next", environment_digest=initial)
+    assert restored.record["checkpoint"]["sha256"] == REF.sha256

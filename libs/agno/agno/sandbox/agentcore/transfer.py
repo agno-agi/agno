@@ -24,6 +24,7 @@ from agno.sandbox.checkpoint import (
     _archive_bytes,
     _name,
     _over_bytes,
+    _thread,
 )
 from agno.sandbox.transfer import DEFAULT_NATIVE_EXCLUSIONS
 
@@ -124,6 +125,7 @@ class AgentCoreCheckpointTransfer:
         *,
         state: Mapping[str, Any],
         exclude: Sequence[str] = AGENTCORE_NATIVE_EXCLUSIONS,
+        secrets: Sequence[str] = (),
     ) -> CheckpointRef:
         self._check_exclusions(exclude)
         name = uuid4().hex
@@ -151,6 +153,8 @@ class AgentCoreCheckpointTransfer:
                 # reach it, so check its structure and the exclusions here.
                 await self.archive.avalidate(path)
                 await asyncio.to_thread(self._check_excluded, path, exclude)
+                if secrets:
+                    await _thread(self.archive._check_secrets, path, secrets)
                 return await self.store.aput(path)
         finally:
             # Cleanup must never turn a stored checkpoint into an error.
@@ -163,8 +167,9 @@ class AgentCoreCheckpointTransfer:
         *,
         state: Mapping[str, Any],
         exclude: Sequence[str] = AGENTCORE_NATIVE_EXCLUSIONS,
+        secrets: Sequence[str] = (),
     ) -> CheckpointRef:
-        return _sync(self.acapture(handle, state=state, exclude=exclude))
+        return _sync(self.acapture(handle, state=state, exclude=exclude, secrets=secrets))
 
     async def arestore(self, handle: SandboxHandle, reference: CheckpointRef) -> Mapping[str, Any]:
         name = uuid4().hex
