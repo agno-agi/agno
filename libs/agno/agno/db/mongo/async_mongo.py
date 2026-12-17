@@ -4558,11 +4558,22 @@ class AsyncMongoDb(AsyncBaseDb):
             if not preserve_updated_at:
                 updates["updated_at"] = int(time.time())
             updates["next_run_at"] = {
-                "$cond": [
-                    {"$eq": ["$cron_expr", ""]},
-                    None,
-                    next_run_at if next_run_at is not None else "$next_run_at",
-                ]
+                "$switch": {
+                    "branches": [
+                        {"case": {"$eq": ["$cron_expr", ""]}, "then": None},
+                        {
+                            # A claimed row was due. A later timestamp was set after the claim.
+                            "case": {
+                                "$and": [
+                                    {"$ne": [{"$ifNull": ["$locked_at", None]}, None]},
+                                    {"$gt": ["$next_run_at", "$locked_at"]},
+                                ]
+                            },
+                            "then": "$next_run_at",
+                        },
+                    ],
+                    "default": next_run_at if next_run_at is not None else "$next_run_at",
+                }
             }
 
             query: Dict[str, Any] = {"id": schedule_id}
