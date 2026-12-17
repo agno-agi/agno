@@ -26,7 +26,8 @@ overrides the OS database. Omitting Company leaves its routes and scopes absent.
 The routes are `GET` and `POST /company/goals`, `GET`, `PATCH` and
 `DELETE /company/goals/{id}`, and `POST /company/goals/{id}/archive` and `/restore`.
 Lists return `{data, meta}` with `limit` and `page`; reads accept
-`include_deleted=true`, and lists accept `deleted_only=true` for only the archived records.
+`include_deleted=true`. Lists take `show=active` (default), `show=archived` or `show=all`;
+`include_deleted=true` is the older name for `show=all`, and `show` wins when both are sent.
 Archive and restore require `goals:delete`. Delete requires `agent_os:admin`, on every Company resource.
 
 Archive and delete are separate on Goals, Projects, Tasks, Sources and Routines:

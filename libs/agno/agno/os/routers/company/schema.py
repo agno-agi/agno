@@ -1,6 +1,6 @@
 """Goal request and response schemas."""
 
-from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Union
+from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Tuple, Union
 
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -406,6 +406,16 @@ class TaskRunCreate(BaseModel):
             if self.executor_type is None or self.executor_id is None or not self.executor_id.strip():
                 raise ValueError("A direct start requires an executor type and id")
         return self
+
+
+ArchiveFilter = Literal["active", "archived", "all"]
+
+
+def archive_filter(show: Optional[ArchiveFilter], include_deleted: bool) -> Tuple[bool, bool]:
+    """The include_deleted and deleted_only of a list. show wins; include_deleted=true is the older name for all."""
+    if show is None:
+        return include_deleted, False
+    return show != "active", show == "archived"
 
 
 class BulkDelete(BaseModel):

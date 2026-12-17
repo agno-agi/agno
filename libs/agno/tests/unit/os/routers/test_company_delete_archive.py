@@ -198,19 +198,25 @@ def test_bulk_delete_reports_a_refused_record_and_deletes_the_rest(system):
 
 
 @pytest.mark.parametrize("resource", ["goals", "projects", "tasks"])
-def test_deleted_only_lists_archived_records(client, resource):
+def test_show_lists_active_archived_or_all(client, resource):
     create = {"goals": _goal, "projects": _project, "tasks": _task}[resource]
     active, archived = create(client)["id"], create(client)["id"]
     path = "/company/" + resource
     assert client.post(f"{path}/{archived}/archive").status_code == 200
 
-    assert _ids(client, path, deleted_only=True) == [archived]
+    assert _ids(client, path, show="archived") == [archived]
     assert archived not in _ids(client, path)
     assert active in _ids(client, path)
     assert {active, archived} <= set(_ids(client, path, include_deleted=True))
+    assert {active, archived} <= set(_ids(client, path, show="all"))
+    assert archived not in _ids(client, path, show="active")
+    # show wins when the older flag is sent with it.
+    assert _ids(client, path, show="archived", include_deleted=True) == [archived]
+    assert archived not in _ids(client, path, show="active", include_deleted=True)
+    assert client.get(path, params={"show": "deleted"}).status_code == 422
 
 
-def test_source_archive_delete_sort_and_deleted_only(system):
+def test_source_archive_delete_sort_and_show(system):
     client, db = system
     goal = _goal(client)
     body = {"goal_id": goal["id"], "type": "github", "reference": "acme/sdk"}
@@ -229,7 +235,7 @@ def test_source_archive_delete_sort_and_deleted_only(system):
     assert archived.status_code == 200, archived.text
     assert isinstance(archived.json()["deleted_at"], int)
     assert _ids(client, "/company/sources") == [second]
-    assert _ids(client, "/company/sources", deleted_only=True) == [first]
+    assert _ids(client, "/company/sources", show="archived") == [first]
     assert client.post(f"/company/sources/{first}/restore").status_code == 200
 
     assert client.delete(f"/company/sources/{first}").status_code == 204
@@ -237,7 +243,7 @@ def test_source_archive_delete_sort_and_deleted_only(system):
     assert client.delete(f"/company/sources/{first}").status_code == 404
 
 
-def test_routines_deleted_only_and_bulk_delete(system):
+def test_routines_show_archived_and_bulk_delete(system):
     client, _ = system
     goal = _goal(client)
     body = dict(goal_id=goal["id"], template="intake", executor_type="agent", executor_id="reader")
@@ -245,7 +251,7 @@ def test_routines_deleted_only_and_bulk_delete(system):
     active = client.post("/company/routines", json={**body, "name": "triage"}).json()["id"]
     assert client.post(f"/company/routines/{archived}/archive").status_code == 200
 
-    assert _ids(client, "/company/routines", deleted_only=True) == [archived]
+    assert _ids(client, "/company/routines", show="archived") == [archived]
     assert _ids(client, "/company/routines") == [active]
 
     response = client.request("DELETE", "/company/routines", json={"ids": [archived, "missing", active]})

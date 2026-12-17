@@ -30,6 +30,8 @@ from agno.db.utils import get_sort_value
 from agno.os.auth import get_authentication_dependency
 from agno.os.middleware.user_scope import caller_is_admin, get_scoped_user_id, resolve_run_user_id
 from agno.os.routers.company.schema import (
+    ArchiveFilter,
+    archive_filter,
     MIGRATION_REQUIRED_RESPONSE,
     BulkDelete,
     BulkDeleteResponse,
@@ -443,11 +445,12 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
         limit: int = Query(20, ge=1, le=1000),
         page: int = Query(1, ge=1),
         include_deleted: bool = False,
-        deleted_only: bool = Query(False, description="true lists only archived records"),
+        show: Optional[ArchiveFilter] = Query(None, description="active (default), archived or all"),
         sort_by: Literal["created_at", "updated_at"] = Query("created_at"),
         sort_order: Literal["asc", "desc"] = Query("desc"),
         _: bool = Depends(auth),
     ):
+        include_deleted, deleted_only = archive_filter(show, include_deleted)
         get_scoped_user_id(request)
         rows, total = await call(
             manager.list_sources,
@@ -501,11 +504,12 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
         limit: int = Query(20, ge=1, le=1000),
         page: int = Query(1, ge=1),
         include_deleted: bool = False,
-        deleted_only: bool = Query(False, description="true lists only archived records"),
+        show: Optional[ArchiveFilter] = Query(None, description="active (default), archived or all"),
         sort_by: Literal["created_at", "updated_at", "next_run_at", "schedule_type", "enabled"] = Query("created_at"),
         sort_order: Literal["asc", "desc"] = Query("desc"),
         _: bool = Depends(auth),
     ):
+        include_deleted, deleted_only = archive_filter(show, include_deleted)
         from agno.scheduler import ScheduleManager
 
         get_scoped_user_id(request)

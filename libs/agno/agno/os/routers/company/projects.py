@@ -10,6 +10,8 @@ from agno.db.base import AsyncBaseDb, BaseDb
 from agno.os.auth import get_authentication_dependency
 from agno.os.middleware.user_scope import get_scoped_user_id, resolve_run_user_id
 from agno.os.routers.company.schema import (
+    ArchiveFilter,
+    archive_filter,
     MIGRATION_REQUIRED_RESPONSE,
     BulkDelete,
     BulkDeleteResponse,
@@ -93,7 +95,7 @@ def get_projects_router(db: Optional[Union[BaseDb, AsyncBaseDb]], settings: Agno
         limit: int = Query(20, ge=1, le=1000),
         page: int = Query(1, ge=1),
         include_deleted: bool = Query(False),
-        deleted_only: bool = Query(False, description="true lists only archived records"),
+        show: Optional[ArchiveFilter] = Query(None, description="active (default), archived or all"),
         sort_by: Literal["created_at", "updated_at"] = Query("created_at"),
         sort_order: Literal["asc", "desc"] = Query("desc"),
         goal_id: Optional[str] = Query(None),
@@ -103,6 +105,7 @@ def get_projects_router(db: Optional[Union[BaseDb, AsyncBaseDb]], settings: Agno
         status: Optional[ProjectStatus] = Query(None),
         _: bool = Depends(auth_dependency),
     ) -> PaginatedResponse[ProjectResponse]:
+        include_deleted, deleted_only = archive_filter(show, include_deleted)
         rows, total = await _call(
             "list_projects",
             user_id=None,
