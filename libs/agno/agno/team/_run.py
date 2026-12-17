@@ -5987,6 +5987,13 @@ def _merge_requirement_decision(stored: Any, wire: Any) -> None:
         for attr in ("confirmed", "confirmation_note"):
             if getattr(wire_te, attr, None) is not None:
                 setattr(stored_te, attr, getattr(wire_te, attr))
+        # A declined form: the call is rejected as a declined confirmation is, and never runs. A question an
+        # MCP tool asked mid-call declines through its own path, which tells the tool's server.
+        if wire_te.confirmed is False and stored_te.requires_user_input and not stored_te.pause_source:
+            stored_te.requires_user_input = False
+            stored_te.requires_confirmation = True
+            stored_te.answered = True
+            stored.confirmation = False
         # Dispatch reads only tool_execution's schema, so answers sent at either
         # level have to reach it.
         _fill_user_input_answers(stored_input_schema, wire_te.user_input_schema)
@@ -6150,7 +6157,16 @@ def _backfill_approval_to_requirements(
 
 
 _REQUIREMENT_DECISION_FIELDS = ("confirmation", "confirmation_note", "external_execution_result")
-_TOOL_EXECUTION_DECISION_FIELDS = ("confirmed", "confirmation_note", "answered", "result", "tool_call_error")
+# A declined form also rewrites its pause flags, so a refusal puts them back too
+_TOOL_EXECUTION_DECISION_FIELDS = (
+    "confirmed",
+    "confirmation_note",
+    "answered",
+    "result",
+    "tool_call_error",
+    "requires_user_input",
+    "requires_confirmation",
+)
 
 
 def _requirement_decision_slots(requirements: Optional[List[Any]]) -> Iterator[Tuple[Any, str]]:

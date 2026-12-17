@@ -19,8 +19,8 @@ an Agno agent consumes another MCP server belong in `cookbook/91_tools/mcp`.
 | `toolkit_tools.py` | Serve a whole toolkit, flattened into one MCP tool per method. |
 | `secure_mcp.py` | Mint a PAT, authorize its principal, restrict hosts and tool tags, and return full results. |
 | `stateless.py` | Serve `/mcp` with no session between requests, so any replica can answer any request. |
-| `elicitation.py` + `elicitation_client.py` | Ask the MCP client's user to confirm a tool call or supply input when a run pauses. |
-| `tasks.py` + `tasks_client.py` | Run an agent as an MCP task: get a task id at once, poll it, answer its question, or cancel it. |
+| `elicitation.py` + `elicitation_client.py` | Ask the MCP client's user to confirm a tool call or supply input when an agent's or team's run pauses. |
+| `tasks.py` + `tasks_client.py` | Run an agent or team as an MCP task: get a task id at once, poll it, answer its question, or cancel it. |
 | `tasks_durable.py` + `tasks_client.py` | The same, with tasks on a durable queue (Postgres): any worker claims the run, and it survives a restart. |
 | `oauth_builtin.py` | Run AgentOS's database-backed OAuth authorization server. |
 | `oauth_agno.py` | Run the same server with sign-in on os.agno.com instead of a connect secret. |
@@ -289,20 +289,23 @@ scope, and revocation details.
 
 ## Paused runs and elicitation
 
-When an agent run pauses for a tool confirmation or user input, and the MCP client
+When an agent or team run pauses for a tool confirmation or user input, and the MCP client
 supports elicitation, AgentOS asks the client's user and continues the run in the same
 tool call. Clients without elicitation still get the PAUSED result and `continue_run`.
 
 | Paused on | Asked as | Answer |
 |---|---|---|
 | A tool that needs confirmation | A yes or no (`confirm`) and an optional `note` | Yes runs the tool. No or decline rejects it. Cancel leaves the run paused. |
-| A tool that needs user input | A form with one field per input (text, number, yes/no) | Accept fills the fields. Decline or cancel leaves the run paused. |
+| A tool that needs user input | A form with one field per input (text, number, yes/no) | Accept fills the fields. Decline rejects the call, as a declined confirmation does. Cancel leaves the run paused. |
 | External execution, user feedback, an admin approval | Not asked | The PAUSED result, as before |
 
 Both protocols work. On `2025-11-25` and earlier AgentOS asks over the open call. On
 `2026-07-28` it returns `InputRequiredResult`, and the client's retry continues the run.
 
-- Agents only for now; teams and workflows return the PAUSED result.
+- Agents and teams: `run_agent`, `run_team` and an agent's or team's own tool. A team asks about
+  its own tools and its members' too; a member's question starts with the member's name
+  ("Operator: Allow restart_service to run ...?"), and the answer is routed back to the member.
+  Workflows return the PAUSED result.
 - `MCPConfig(elicit_on_pause=False)` always returns the PAUSED result.
 - Legacy clients need the server-to-client channel, so `stateless=True` turns asking off
   for them; modern clients still get asked.
@@ -311,6 +314,7 @@ Both protocols work. On `2025-11-25` and earlier AgentOS asks over the open call
 .venvs/demo/bin/python cookbook/05_agent_os/14_mcp/elicitation.py
 .venvs/demo/bin/python cookbook/05_agent_os/14_mcp/elicitation_client.py          # legacy
 .venvs/demo/bin/python cookbook/05_agent_os/14_mcp/elicitation_client.py auto     # 2026-07-28
+.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/elicitation_client.py auto team  # the team, run_team
 ```
 
 ### Single worker
@@ -339,10 +343,10 @@ and the approval gate, and an answer naming someone else's run is refused.
 - Legacy clients (`2025-11-25` and earlier) answer over the open call on the worker that
   asked.
 
-## Agents as MCP tasks
+## Agents and teams as MCP tasks
 
 With `MCPConfig(enable_tasks=True)`, a `2026-07-28` client that asks for a task gets a
-task id from `run_agent` (or an agent's own tool) at once, while the agent works:
+task id from `run_agent` or `run_team` (or an agent's or team's own tool) at once, while it works:
 
 | Client sends | AgentOS |
 |---|---|
@@ -359,6 +363,7 @@ agent_os = AgentOS(agents=[agent], db=db, mcp=MCPConfig(default_tools=True, enab
 .venvs/demo/bin/python cookbook/05_agent_os/14_mcp/tasks.py
 .venvs/demo/bin/python cookbook/05_agent_os/14_mcp/tasks_client.py          # answer and print the result
 .venvs/demo/bin/python cookbook/05_agent_os/14_mcp/tasks_client.py cancel   # cancel instead
+.venvs/demo/bin/python cookbook/05_agent_os/14_mcp/tasks_client.py team     # the team, run_team
 ```
 
 On a durable queue (`tasks_durable.py`, Postgres from `./cookbook/scripts/run_pgvector.sh`), start two workers and point the client at either:
@@ -371,8 +376,9 @@ AGENTOS_MCP_URL=http://localhost:7778/mcp .venvs/demo/bin/python cookbook/05_age
 
 - The task is the run: there is no separate task store. Every tasks method checks the
   caller's scopes and that they own the run, as `cancel_run` does, and an id they cannot
-  reach reads as not found. `tasks/get` needs `agents:read`, as reading a run over REST does,
-  so a caller with only `agents:run` gets the ordinary blocking call instead of a task.
+  reach reads as not found. `tasks/get` needs `agents:read` (`teams:read` for a team), as
+  reading a run over REST does, so a caller with only `agents:run` gets the ordinary blocking
+  call instead of a task.
 - `tasks/update` applies the same approval gate as `continue_run`: a run still awaiting an
   admin's approval refuses the answer.
 - The run is a background run, as REST `background=True` runs are. With a durable queue
@@ -394,8 +400,9 @@ AGENTOS_MCP_URL=http://localhost:7778/mcp .venvs/demo/bin/python cookbook/05_age
   the run for `continue_run`; once the run is continued, the task completes with its result.
 - A cancel is cooperative: the run stops at its next checkpoint, such as the end of the
   current model call, and `tasks/get` says `working` until it has.
-- Agents only, and only those with a database. A client that does not ask for a task, or an
-  agent without a database, gets the ordinary blocking call. The client side needs
+- Agents and teams, and only those with a database. A client that does not ask for a task, or
+  an agent or team without a database, gets the ordinary blocking call. A team's task asks
+  about its members' pauses too, each question naming the member. The client side needs
   `pip install 'agno[mcp-tasks]'`; the server needs nothing extra.
 
 ## Stateless transport
