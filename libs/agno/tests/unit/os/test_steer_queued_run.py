@@ -376,6 +376,56 @@ async def test_a_queued_run_cancelled_as_its_steer_is_held_has_the_steer_taken_b
     assert manager.get_pending_steers(RUNNING) == []
 
 
+async def _fails_and_the_queue_moves_on(queue: _Queue) -> None:
+    """The running run fails, and the worker claims the run that waited behind it and executes it."""
+    running = await queue.ticket(RUNNING)
+    assert await queue.store.complete_job(RUNNING, "w", running["attempt"], "failed", "boom")
+    assert await queue.run_next() == QUEUED
+
+
+@pytest.mark.parametrize("claimed", ["before the steer is held", "as the steer is held"])
+@pytest.mark.asyncio
+async def test_a_queued_run_that_executes_while_it_is_sent_is_not_held_as_a_steer(manager, monkeypatch, claimed: str):
+    # The run it is sent to fails between the record on the ticket and the steer. The worker claims
+    # the queued run, finds no steer delivered and executes it. The steer was then held all the
+    # same, for a continue of the failed run to take in: the message would be answered twice.
+    queue = _Queue(plan=[])
+    await _held(queue)
+    held: List[str] = []
+    hold = manager.aadd_steer
+
+    if claimed == "before the steer is held":
+        record = queue.store.steer_job
+
+        async def _claimed_once_recorded(job_id: str, steered_into: Dict[str, Any]) -> bool:
+            recorded = await record(job_id, steered_into)
+            await _fails_and_the_queue_moves_on(queue)
+            return recorded
+
+        async def _hold(run_id: str, steer: Any) -> None:
+            held.append(steer.id)
+            await hold(run_id, steer)
+
+        monkeypatch.setattr(queue.store, "steer_job", _claimed_once_recorded)
+    else:
+
+        async def _hold(run_id: str, steer: Any) -> None:
+            await _fails_and_the_queue_moves_on(queue)
+            await hold(run_id, steer)
+
+    monkeypatch.setattr(manager, "aadd_steer", _hold)
+
+    response = await queue.steer(queued_run_id=QUEUED)
+
+    assert response.status_code == 409
+    assert "no longer waiting" in response.json()["detail"]
+    assert held == []
+    assert manager.get_pending_steers(RUNNING) == []
+    run = await queue.run(QUEUED)
+    assert run.status == RunStatus.completed
+    assert [m.content for m in run.messages if m.role == "user"] == [MESSAGE]
+
+
 @pytest.mark.asyncio
 async def test_a_queued_run_sent_while_it_is_cancelled_is_withdrawn(manager, monkeypatch):
     # The cancel read the ticket before it was sent anywhere, so it knew of no steer. The run is
