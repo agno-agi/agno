@@ -12,7 +12,7 @@ from agno.os.interfaces.slack.context import (
     resolve_context,
     resolve_proactive_thread,
 )
-from agno.os.interfaces.slack.followups import reply_not_needed
+from agno.os.interfaces.slack.followups import REPLY_DECISION_MAX_CHARS, reply_not_needed
 from agno.os.interfaces.slack.helpers import (
     DEFAULT_SUGGESTED_PROMPTS,
     extract_event_context,
@@ -197,6 +197,9 @@ async def _skips_followup(event_context: EventContext, ctx: SlackContext) -> boo
     decision = getattr(ctx.company, "reply_decision", None)
     # Without the quoted thread or with files the model cannot see, the agent decides
     if decision is None or not event_context.thread_context or event_context.event.get("files"):
+        return False
+    # A reply under a proactive post may be the short approval the post asked for
+    if event_context.proactive_thread or len(event_context.text) > REPLY_DECISION_MAX_CHARS:
         return False
     model, threshold = decision
     awaits_approval = any(

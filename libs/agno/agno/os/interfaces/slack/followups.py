@@ -8,6 +8,9 @@ from agno.run.base import RunContext, RunStatus
 from agno.tools.function import Function
 from agno.utils.log import log_debug, log_warning
 
+# A longer reply would be judged on its opening alone, so it goes to the agent
+REPLY_DECISION_MAX_CHARS = 800
+
 # The longest a follow-up waits for the decision model before the agent runs without it
 REPLY_DECISION_TIMEOUT_SECONDS = 10.0
 
@@ -69,7 +72,7 @@ def _reply_state(
 ) -> Dict[str, Any]:
     return {
         "thread": thread_context,
-        "new_message": {"speaker": sender, "text": text[:800]},
+        "new_message": {"speaker": sender, "text": text},
         "assistant_sent_previous_message": bool(thread_context) and thread_context[-1].get("speaker") == "assistant",
         "assistant_awaits_approval": awaits_approval,
     }

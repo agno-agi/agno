@@ -211,6 +211,15 @@ async def test_a_reply_the_model_cannot_judge_or_may_not_run_is_not_put_to_it():
     assert run.await_count == 2 and decisions.bodies == []
     assert run.await_args.args[0].thread_context == []
 
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
+        # A long reply can end in a request the model would not be shown
+        await handle_message(_reply("thanks " * 200 + "now fix the cards", ts="100.7"), _client(), ctx)
+        # A reply under a proactive post can be the approval it asked for
+        ctx.company.proactive_thread.return_value = {"post": "Project is ready to start. Reply: start it"}
+        await handle_message(_reply("ok", ts="100.8"), _client(), ctx)
+    assert run.await_count == 2 and decisions.bodies == []
+    ctx.company.proactive_thread.return_value = None
+
     unlinked = _ctx(decisions, users={"U999": "alice"})
     with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
         await handle_message(_reply("thanks", ts="100.5"), _client(), unlinked)
