@@ -1,6 +1,7 @@
 """A Task run that pauses for an approval shows it on the Task, and the decision continues the run."""
 
 import asyncio
+import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -21,13 +22,17 @@ from agno.run.agent import RunOutput
 from agno.run.authorization import AUTHORIZATION_KEY
 from agno.run.base import RunStatus
 from agno.run.requirement import RunRequirement
+from agno.run.workflow import WorkflowRunOutput
 from agno.tools import tool
 from agno.tools.function import UserInputField
+from agno.workflow import Step
+from agno.workflow.types import ErrorRequirement, StepRequirement
 from tests.unit.os.test_mini_agent_tasks import SCOPES, SECRET, ScriptedModel, System, headers
 
 pytestmark = pytest.mark.usefixtures("unavailable_manager_docs")
 
 STARTER = [*SCOPES, "agents:helper:run", "agents:helper:read", "teams:crew:run", "teams:crew:read"]
+STARTER += ["workflows:pipeline:run", "workflows:pipeline:read"]
 # An approver decides approvals and can read Tasks. They cannot run the executor.
 APPROVER = ["approvals:read", "approvals:write", "tasks:read"]
 
@@ -334,6 +339,105 @@ def test_an_approval_given_with_the_input_its_tool_needs_continues_the_run(syste
     assert read_task(system, task["id"])["result"]["content"] == "shipped to 1 Main St"
 
 
+# ----------------------------------------------------------------- a workflow whose step agent asks
+
+
+@pytest.fixture
+def pipeline(tmp_path):
+    value = System(tmp_path, pausing="workflow")
+    value.stepper.tools = [publish_release]
+    value.stepper.model = ScriptedModel([("publish_release", {})])
+    value.pipeline.steps = [Step(name="publish", agent=value.stepper)]
+    yield value
+    value.db.close()
+
+
+def paused_pipeline(system):
+    task, run_id = paused_task(system, executor=("workflow", "pipeline"))
+    waiting, _ = system.db.get_approvals(status="pending")
+    return task, run_id, waiting
+
+
+def test_an_approval_a_workflow_step_raised_shows_on_the_task(pipeline):
+    task, run_id, waiting = paused_pipeline(pipeline)
+    # The record carries the step agent's run, in the Task's session. It still names the Task.
+    assert len(waiting) == 1 and waiting[0]["run_id"] != run_id
+    assert waiting[0]["session_id"] == task["session_id"]
+    assert waiting[0]["context"]["company_task_id"] == task["id"]
+
+    shown = read_task(pipeline, task["id"])
+    assert shown["last_run"]["status"] == "PAUSED"
+    assert shown["pending_approvals"] == [
+        {
+            "id": waiting[0]["id"],
+            "tool_names": ["publish_release"],
+            "pause_type": "confirmation",
+            "created_at": waiting[0]["created_at"],
+        }
+    ]
+
+
+def test_approving_continues_a_workflow_run_and_the_task_reaches_review(pipeline):
+    task, run_id, waiting = paused_pipeline(pipeline)
+    resolve(pipeline, waiting[0]["id"], "approved")
+    parked = ticket(pipeline, run_id)
+    assert parked["status"] == "queued"
+    # The ticket carries the step's requirements with the decision applied, as a client would send them.
+    sent = json.loads(json.dumps(parked["payload"]["continue"]["step_requirements"]))
+    assert [entry["confirmation"] for entry in sent[0]["executor_requirements"]] == [True]
+
+    run_queued(pipeline)
+    done = read_task(pipeline, task["id"])
+    assert done["status"] == "in_review" and done["result"]["status"] == "COMPLETED"
+    assert done["result"]["content"] == "published"
+    assert done["pending_approvals"] == [] and ticket(pipeline, run_id)["status"] == "completed"
+
+
+def test_rejecting_continues_a_workflow_run_with_the_refusal(pipeline):
+    task, run_id, waiting = paused_pipeline(pipeline)
+    resolve(pipeline, waiting[0]["id"], "rejected")
+    assert ticket(pipeline, run_id)["status"] == "queued"
+
+    run_queued(pipeline)
+    done = read_task(pipeline, task["id"])
+    assert done["status"] == "in_review" and done["result"]["status"] == "COMPLETED"
+    # The tool did not run: the step's model was told the call was rejected.
+    assert "rejected" in done["result"]["content"] and "published" not in done["result"]["content"]
+
+
+def test_a_second_approval_of_the_same_step_continues_the_workflow_run_again(pipeline):
+    pipeline.stepper.model = ScriptedModel([("publish_release", {}), ("publish_release", {})])
+    task, run_id, waiting = paused_pipeline(pipeline)
+    resolve(pipeline, waiting[0]["id"], "approved")
+    run_queued(pipeline)
+    # The step's agent asked again: the run parks, and the Task shows the new approval only.
+    again, _ = pipeline.db.get_approvals(status="pending")
+    assert ticket(pipeline, run_id)["status"] == "paused" and len(again) == 1 and again[0]["id"] != waiting[0]["id"]
+    assert [entry["id"] for entry in read_task(pipeline, task["id"])["pending_approvals"]] == [again[0]["id"]]
+
+    resolve(pipeline, again[0]["id"], "approved")
+    assert ticket(pipeline, run_id)["status"] == "queued"
+    run_queued(pipeline)
+    done = read_task(pipeline, task["id"])
+    assert done["status"] == "in_review" and done["result"]["content"] == "published\npublished"
+
+
+def test_a_tool_that_paused_beside_the_approval_keeps_a_workflow_run_paused(pipeline):
+    pipeline.stepper.tools = [publish_release, notify_customers]
+    pipeline.stepper.model = BothAtOnce([("publish_release", {}), ("notify_customers", {})])
+    task, run_id, waiting = paused_pipeline(pipeline)
+    assert [entry["tool_execution"]["tool_name"] for entry in waiting[0]["requirements"]] == ["publish_release"]
+    assert [entry["id"] for entry in read_task(pipeline, task["id"])["pending_approvals"]] == [waiting[0]["id"]]
+
+    resolve(pipeline, waiting[0]["id"], "approved")
+    # The audit tool still waits on a person: the run is not continued past it.
+    assert ticket(pipeline, run_id)["status"] == "paused"
+    stored = pipeline.pipeline.get_run_output(run_id, session_id=task["session_id"])
+    asked = {entry["tool_execution"]["tool_name"]: entry for entry in stored.step_requirements[0].executor_requirements}
+    assert stored.status == RunStatus.paused and asked["notify_customers"]["tool_execution"]["confirmed"] is None
+    assert read_task(pipeline, task["id"])["pending_approvals"] == []
+
+
 class Records:
     def __init__(self, **records):
         self.records = records
@@ -424,3 +528,57 @@ def test_an_approval_that_leaves_its_tool_unanswered_keeps_the_run_paused():
     # A rejection leaves nothing to answer.
     for build in (asks, runs_elsewhere):
         assert continued(task_ticket(), build(), a="rejected") == (True, "queued")
+
+
+def step_waits_on(*requirements, **fields):
+    waits = [requirement.to_dict() for requirement in requirements]
+    return StepRequirement(step_id="publish", requires_executor_input=True, executor_requirements=waits, **fields)
+
+
+def paused_workflow_run(*steps):
+    return WorkflowRunOutput(run_id="run", session_id="s", status=RunStatus.paused, step_requirements=list(steps))
+
+
+def continued_workflow(*steps, **statuses):
+    job = task_ticket(component_type="workflow", component_id="pipeline")
+    worker = Worker(job, paused_workflow_run(*steps), **statuses)
+    accepted = asyncio.run(continue_decided_task_run(worker, job["id"]))
+    parked = worker.store._jobs[job["id"]]
+    return accepted, parked["status"], ((parked["payload"].get("continue") or {}).get("step_requirements"))
+
+
+def test_a_workflow_run_is_continued_only_when_its_steps_wait_on_decided_approvals_alone():
+    def confirmations(sent):
+        return [entry["confirmation"] for step in sent for entry in step.get("executor_requirements") or []]
+
+    accepted, status, sent = continued_workflow(step_waits_on(waits_on()), a="approved")
+    assert (accepted, status) == (True, "queued") and confirmations(sent) == [True]
+    accepted, status, sent = continued_workflow(step_waits_on(waits_on()), a="rejected")
+    assert (accepted, status) == (True, "queued") and confirmations(sent) == [False]
+    # An approval of the step is still open, or has no record.
+    other = waits_on(tool_name="delete_release", approval_id="b")
+    assert continued_workflow(step_waits_on(waits_on()), a="pending")[:2] == (False, "paused")
+    assert continued_workflow(step_waits_on(waits_on(), other), a="approved", b="pending")[:2] == (False, "paused")
+    assert continued_workflow(step_waits_on(waits_on(), other), a="approved")[:2] == (False, "paused")
+    # A tool that paused beside the approved one waits on a person's own answer.
+    for kind in ("audit", None):
+        beside = waits_on(tool_name="notify_customers", approval_type=kind, approval_id=None)
+        assert continued_workflow(step_waits_on(waits_on(), beside), a="approved")[:2] == (False, "paused")
+    # A step that waits on a person keeps the run paused, with or without a decided approval beside it.
+    review = StepRequirement(step_id="review", requires_confirmation=True)
+    assert continued_workflow(review)[:2] == (False, "paused")
+    assert continued_workflow(review, step_waits_on(waits_on()), a="approved")[:2] == (False, "paused")
+    asks = step_waits_on(waits_on(), requires_output_review=True)
+    assert continued_workflow(asks, a="approved")[:2] == (False, "paused")
+    # A step a person already answered is history: it is sent back as it was.
+    answered = StepRequirement(step_id="review", requires_confirmation=True, confirmed=True)
+    accepted, status, sent = continued_workflow(answered, step_waits_on(waits_on()), a="approved")
+    assert (accepted, status) == (True, "queued")
+    assert [step["step_id"] for step in sent] == ["review", "publish"] and sent[0]["confirmed"] is True
+    # A run with no step requirements has no decision to act on.
+    assert continued_workflow()[:2] == (False, "paused")
+    # A step that failed waits on a person to retry or skip it.
+    job = task_ticket(component_type="workflow", component_id="pipeline")
+    failed = paused_workflow_run(step_waits_on(waits_on()))
+    failed.error_requirements = [ErrorRequirement(step_id="publish", error_message="The step failed")]
+    assert continued(job, failed, a="approved") == (False, "paused")
