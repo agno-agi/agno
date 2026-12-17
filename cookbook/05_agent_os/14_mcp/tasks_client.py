@@ -2,13 +2,13 @@
 Follow an AgentOS run as an MCP task
 ====================================
 
-Start run_agent as a task, poll its status, answer the question the run asks
-when it pauses, and print the result. Pass "cancel" to cancel the task instead
-once it is working.
+Start run_agent as a task, or run_team with "team", poll its status, answer the
+question the run asks when it pauses, and print the result. Pass "cancel" to
+cancel the task instead once it is working.
 
 Prerequisites: tasks.py must be listening on http://localhost:7777, and
 pip install 'agno[mcp-tasks]' for the tasks client.
-Run: python cookbook/05_agent_os/14_mcp/tasks_client.py [cancel]
+Run: python cookbook/05_agent_os/14_mcp/tasks_client.py [cancel] [team]
 """
 
 import asyncio
@@ -22,6 +22,7 @@ from mcp_types import ElicitRequestFormParams
 
 MCP_URL = os.getenv("AGENTOS_MCP_URL", "http://localhost:7777/mcp")
 AGENT_ID = "report-agent"
+TEAM_ID = "report-team"
 
 # ---------------------------------------------------------------------------
 # Elicitation Handler
@@ -43,10 +44,16 @@ async def confirm(message, response_type, params, context):
 # ---------------------------------------------------------------------------
 
 
-async def main(cancel: bool) -> None:
+async def main(cancel: bool, team: bool) -> None:
+    message = "The MCP tasks extension"
+    tool, arguments = (
+        ("run_team", {"team_id": TEAM_ID, "message": message})
+        if team
+        else ("run_agent", {"agent_id": AGENT_ID, "message": message})
+    )
     # Tasks exist only on the 2026-07-28 protocol, which mode="auto" negotiates
     async with Client(MCP_URL, mode="auto", elicitation_handler=confirm) as client:
-        task = await call_tool_task(client, "run_agent", {"agent_id": AGENT_ID, "message": "The MCP tasks extension"})
+        task = await call_tool_task(client, tool, arguments)
         print(f"Started task {task.task_id[:24]}...")
         print(f"Status: {(await task.status()).status}")
         if cancel:
@@ -61,4 +68,4 @@ async def main(cancel: bool) -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main(cancel="cancel" in sys.argv[1:]))
+    asyncio.run(main(cancel="cancel" in sys.argv[1:], team="team" in sys.argv[1:]))

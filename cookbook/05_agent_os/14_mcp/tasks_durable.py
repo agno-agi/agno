@@ -1,8 +1,8 @@
 """
-Run agents as MCP tasks on a durable queue
-==========================================
+Run agents and teams as MCP tasks on a durable queue
+====================================================
 
-The same report agent as tasks.py, with a durable queue: QueueConfig(durable=True).
+The same report agent and report team as tasks.py, with a durable queue: QueueConfig(durable=True).
 A task's run is then a job in the queue table, not a background run inside the
 worker that took the call. Any worker that shares the database can claim it,
 and it survives a restart of the worker that accepted it. The job carries the
@@ -18,6 +18,7 @@ Run: python cookbook/05_agent_os/14_mcp/tasks_durable.py
      python cookbook/05_agent_os/14_mcp/tasks_durable.py --port 7778   (a second worker)
 Try: python cookbook/05_agent_os/14_mcp/tasks_client.py
      AGENTOS_MCP_URL=http://localhost:7778/mcp python cookbook/05_agent_os/14_mcp/tasks_client.py
+     python cookbook/05_agent_os/14_mcp/tasks_client.py team   (the team, run_team)
 """
 
 import argparse
@@ -26,6 +27,7 @@ from agno.agent import Agent
 from agno.db.postgres import PostgresDb
 from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS, MCPConfig, QueueConfig
+from agno.team import Team
 from agno.tools import tool
 
 # ---------------------------------------------------------------------------
@@ -57,11 +59,34 @@ report_agent = Agent(
     ),
 )
 
+# The same tool on a member of a team: run_team's task asks about the member's pause
+report_writer = Agent(
+    id="report-writer",
+    name="Report Writer",
+    role="Writes and publishes reports with publish_report",
+    model=OpenAIResponses(id="gpt-5.6-luna"),
+    tools=[publish_report],
+    instructions=(
+        "Write a three-sentence report on the topic you are given and publish it with publish_report. "
+        "Do not ask for confirmation in chat: the tool asks the user."
+    ),
+)
+
+report_team = Team(
+    id="report-team",
+    name="Report Team",
+    model=OpenAIResponses(id="gpt-5.6-luna"),
+    db=db,
+    members=[report_writer],
+    instructions="Delegate the report to the Report Writer, then reply with the report and whether it was published.",
+)
+
 agent_os = AgentOS(
     id="mcp-tasks-durable-os",
-    description="AgentOS that runs agents as MCP tasks on a durable queue.",
+    description="AgentOS that runs agents and teams as MCP tasks on a durable queue.",
     db=db,
     agents=[report_agent],
+    teams=[report_team],
     mcp=MCPConfig(default_tools=True, enable_tasks=True),
     # A task's run is a job any worker can claim, and it survives a restart
     queue=QueueConfig(durable=True, poll_interval=0.5),

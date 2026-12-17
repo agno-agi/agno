@@ -477,3 +477,43 @@ the budget governs every published tool, not just the built-in ones.
 **Result:** Elicitation, `legacy` and `auto`: the restart confirmation (`y`) and the scale form (`3`) each completed, asked once. Tasks: the task went `working`, then asked "Allow publish_report to run with {...}?" once; after `y` it completed with the report and "Published: Yes."; cancel went `working` then `cancelled`. No server errors. `tasks_durable.py` was not re-run: Postgres was not running.
 
 ---
+
+### elicitation.py + elicitation_client.py (teams)
+
+**Status:** PASS
+
+**Description:** The Operations Team (`gpt-5.6-luna`) served on port 7777, its Operator member holding `restart_service` and `scale_service`, called through `run_team` with `elicitation_client.py legacy team` and `auto team`; answers `y` and `3` piped on stdin. Run on 2026-12-17.
+
+**Result:** Both protocols asked "Operator: Allow restart_service to run with {"service": "payments"}?" and "Operator: scale_service needs some input to continue.", and both runs completed: "The payments service was restarted successfully." and "scaled to 3 replicas". Before the team's instructions said to delegate even when details are missing, the lead sometimes asked for the replica count in chat instead of delegating (two of four `auto` runs); with them, three of three `auto` runs delegated and asked. `elicitation_client.py auto` for the agent still asked and completed both. No server errors.
+
+---
+
+### tasks.py + tasks_client.py (teams)
+
+**Status:** PASS
+
+**Description:** The Report Team (`gpt-5.6-luna`) served on port 7777 with `enable_tasks=True`, its Report Writer member holding `publish_report`, called through `run_team` with `tasks_client.py team` and `tasks_client.py cancel team`; answer `y` piped on stdin. Run on 2026-12-17.
+
+**Result:** The team task (its id names a team) went `working`, asked "Report Writer: Allow publish_report to run with {...}?", and after `y` completed with the report and "Published: Yes". Cancel went `working`, then `cancelled`. The agent's task still asked and completed. No server errors. `tasks_durable.py` was not run: Postgres was not running.
+
+---
+
+### tasks_durable.py + tasks_client.py (teams)
+
+**Status:** PASS
+
+**Description:** Two workers (`tasks_durable.py` on 7777 and 7778) on one Postgres database with `QueueConfig(durable=True)`, both serving the Report Team and the Report Agent. `tasks_client.py team` against each worker, `tasks_client.py` (agent) against 7778, and `tasks_client.py cancel team`; answer `y` piped on stdin. Run on 2026-12-17.
+
+**Result:** Each team task was queued ("Team queued: report-team"), asked "Report Writer: Allow publish_report to run with {...}?", and after `y` completed with "Published". The queue table shows both team tickets `completed` (the answer continued the run through its ticket) and the cancelled one `cancelled`. The agent's task asked and completed. No server errors.
+
+---
+
+### elicitation.py + elicitation_client.py (teams, declining)
+
+**Status:** PASS
+
+**Description:** `elicitation_client.py legacy team` and `auto team` with every question left empty (declined), twice each, and `auto` for the agent. Run on 2026-12-17.
+
+**Result:** The first run, before the fix, failed: a declined form (`scale_service`'s replica count) was asked again, and the second decline raised "This requirement does not require confirmation", so the legacy call ended PAUSED. A team's continue kept the declined form open, and the server's form decline could not reject a form that already held a decision. After both fixes, every run asked each question once: "The restart ... was rejected" and "Scaling ... was not completed because a replica count was required but not provided", both COMPLETED. In a manual run the team's model then delegated the declined scale request again, which asked a new form (a new tool call, not the declined one); the team's instructions now say not to retry a declined request. With them, six runs (three `legacy team`, three `auto team`) each asked each question once and completed, and answering `y` and `3` still restarted and scaled on both protocols. No server errors.
+
+---
