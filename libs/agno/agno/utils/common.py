@@ -88,6 +88,42 @@ def check_type_compatibility(value: Any, expected_type: Type) -> bool:
             return all(check_type_compatibility(item, element_type) for item in value)
         return True
 
+    # Handle Dict types
+    if origin is dict or expected_type is dict:
+        if not isinstance(value, dict):
+            return False
+        args = get_args(expected_type)
+        if args:
+            key_type, value_type = args
+            return all(
+                check_type_compatibility(key, key_type) and check_type_compatibility(item, value_type)
+                for key, item in value.items()
+            )
+        return True
+
+    # Handle Set/FrozenSet types
+    if origin in (set, frozenset) or expected_type in (set, frozenset):
+        if not isinstance(value, (set, frozenset)):
+            return False
+        if get_args(expected_type):
+            element_type = get_args(expected_type)[0]
+            return all(check_type_compatibility(item, element_type) for item in value)
+        return True
+
+    # Handle Tuple types
+    if origin is tuple or expected_type is tuple:
+        if not isinstance(value, tuple):
+            return False
+        args = get_args(expected_type)
+        if args:
+            if len(args) == 2 and args[1] is Ellipsis:
+                element_type = args[0]
+                return all(check_type_compatibility(item, element_type) for item in value)
+            if len(args) != len(value):
+                return False
+            return all(check_type_compatibility(item, element_type) for item, element_type in zip(value, args))
+        return True
+
     if expected_type in (str, int, float, bool):
         return isinstance(value, expected_type)
 
