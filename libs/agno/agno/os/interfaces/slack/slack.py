@@ -6,6 +6,7 @@ from fastapi.routing import APIRouter
 
 from agno.agent import Agent, RemoteAgent
 from agno.agent.protocol import AgentProtocol
+from agno.models.decision import DecisionModel
 from agno.os.interfaces.base import BaseInterface
 from agno.os.interfaces.slack.context import SlackContext, build_context
 from agno.os.interfaces.slack.executor import aclose_runs
@@ -71,6 +72,8 @@ class Slack(BaseInterface):
         authorize_senders: bool = False,
         reply_to_thread_after_mention: bool = False,
         generated_views: bool = True,
+        reply_decision_model: Optional[DecisionModel] = None,
+        reply_decision_threshold: float = 0.9,
     ):
         """
         Initialize the Slack interface.
@@ -85,6 +88,12 @@ class Slack(BaseInterface):
             reply_to_thread_after_mention: In channels, follow threads the bot was mentioned or posted in.
                 Local agents and teams can call skip_reply in the same run to ignore side conversations.
                 Direct mentions and DMs always go straight to the agent.
+            reply_decision_model: A decision model asked, before the agent runs, whether an untagged thread
+                reply needs an answer. Used with reply_to_thread_after_mention for local agents and teams.
+                The agent runs as usual, and can still call skip_reply, unless the model is confident no
+                reply is needed, and whenever the model fails, times out or refuses.
+            reply_decision_threshold: How sure the decision model must be that no reply is needed, from
+                above 0.5 to 1, before the message is left unanswered
             token: The Slack bot token (defaults to SLACK_TOKEN)
             signing_secret: The Slack signing secret (defaults to SLACK_SIGNING_SECRET)
             streaming: Stream the reply as it is generated
@@ -118,6 +127,8 @@ class Slack(BaseInterface):
         self.tags = tags or ["Slack"]
         self.reply_to_mentions_only = reply_to_mentions_only
         self.reply_to_thread_after_mention = reply_to_thread_after_mention
+        self.reply_decision_model = reply_decision_model
+        self.reply_decision_threshold = reply_decision_threshold
         self.token = token
         self.signing_secret = signing_secret
         self.streaming = streaming
@@ -164,6 +175,8 @@ class Slack(BaseInterface):
             signing_secret=self.signing_secret,
             reply_to_mentions_only=self.reply_to_mentions_only,
             reply_to_thread_after_mention=self.reply_to_thread_after_mention,
+            reply_decision_model=self.reply_decision_model,
+            reply_decision_threshold=self.reply_decision_threshold,
             streaming=self.streaming,
             generated_views=self.generated_views,
             loading_messages=self.loading_messages,

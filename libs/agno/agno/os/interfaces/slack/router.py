@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from agno.agent import Agent, RemoteAgent
 from agno.agent.protocol import AgentProtocol
+from agno.models.decision import DecisionModel
 
 try:
     from slack_bolt.adapter.starlette.async_handler import AsyncSlackRequestHandler
@@ -171,6 +172,8 @@ def attach_routes(
     context: Optional[SlackContext] = None,
     reply_to_thread_after_mention: bool = False,
     generated_views: bool = True,
+    reply_decision_model: Optional[DecisionModel] = None,
+    reply_decision_threshold: float = 0.9,
 ) -> APIRouter:
     """
     Mount the Slack event and interaction routes on the router.
@@ -194,6 +197,8 @@ def attach_routes(
             signing_secret=signing_secret,
             reply_to_mentions_only=reply_to_mentions_only,
             reply_to_thread_after_mention=reply_to_thread_after_mention,
+            reply_decision_model=reply_decision_model,
+            reply_decision_threshold=reply_decision_threshold,
             streaming=streaming,
             generated_views=generated_views,
             loading_messages=loading_messages,

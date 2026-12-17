@@ -1,0 +1,277 @@
+import asyncio
+from typing import Any, List
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from fastapi import APIRouter
+
+pytest.importorskip("slack_sdk", reason="slack_sdk not installed")
+
+from agno.agent import Agent
+from agno.exceptions import ModelProviderError
+from agno.models.decision import DecisionModel
+from agno.os.interfaces.slack import Slack, followups
+from agno.os.interfaces.slack.context import build_context
+from agno.os.interfaces.slack.handlers import handle_message
+from agno.os.interfaces.slack.router import attach_routes
+
+from .conftest import (
+    BOT_USER_ID,
+    SIGNING_SECRET,
+    TOKEN,
+    make_agent_mock,
+    make_ctx,
+    make_event_body,
+    make_event_context,
+)
+from .test_slack_executor import FakeModel, make_client, posted, status_calls, stream_text
+
+_EXECUTOR = "agno.os.interfaces.slack.handlers.executor"
+_THREAD = [
+    {"ts": "100.0", "user": "U1", "text": f"<@{BOT_USER_ID}> fix the cards"},
+    {"ts": "100.1", "user": BOT_USER_ID, "text": "May I open the PR?"},
+]
+
+
+def _decisions(answer: Any) -> DecisionModel:
+    """A decision model whose transport gives one answer for the reply question, raises it, or awaits it."""
+    model = DecisionModel(id="fake-decisions")
+    bodies: List[dict] = []
+
+    async def arequest(body: dict) -> dict:
+        bodies.append(body)
+        if isinstance(answer, Exception):
+            raise answer
+        if callable(answer):
+            await answer()
+        return {"answers": {"reply": answer if isinstance(answer, dict) else {"noul": answer}}}
+
+    model._arequest = arequest  # type: ignore[method-assign]
+    model.bodies = bodies  # type: ignore[attr-defined]
+    return model
+
+
+def _ctx(decisions: Any, agent: Any = None, **settings):
+    ctx = make_ctx(
+        agent=agent or Agent(id="assistant", model=FakeModel()),
+        reply_to_thread_after_mention=True,
+        reply_decision_model=decisions,
+        **settings,
+    )
+    ctx.bot_user_id = BOT_USER_ID
+    return ctx
+
+
+def _client(messages: Any = None):
+    client = make_client()
+    client.conversations_replies.return_value = {"messages": _THREAD if messages is None else messages}
+    return client
+
+
+def _reply(text: str = "thanks", ts: str = "100.2", **event):
+    return make_event_body(**{"channel_type": "channel", "thread_ts": "100.0", "ts": ts, "text": text, **event})
+
+
+def _replied(client: Any) -> bool:
+    return bool(posted(client) or stream_text(client))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [True, False])
+async def test_a_confident_no_skips_the_turn_before_the_agent_runs(streaming):
+    main, decisions = FakeModel(), _decisions(0.02)
+    ctx, client = _ctx(decisions, Agent(id="assistant", model=main), streaming=streaming), _client()
+    await handle_message(_reply("thanks"), client, ctx)
+    assert len(decisions.bodies) == 1 and main.calls == 0
+    assert not status_calls(client) and not _replied(client) and not client.fake.msgs
+    assert ctx.runs.find("C123", "100.0") == [] and ctx.runs.parked() == []
+
+
+@pytest.mark.asyncio
+async def test_a_skipped_turn_starts_no_run_and_a_redelivery_is_asked_again():
+    decisions = _decisions(0.0)
+    ctx, client = _ctx(decisions), _client()
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
+        await handle_message(_reply(), client, ctx)
+        await handle_message(_reply(), client, ctx)
+    run.assert_not_awaited()
+    assert len(decisions.bodies) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [True, False])
+@pytest.mark.parametrize("probability", [0.97, 0.5, 0.11])
+async def test_any_other_answer_runs_the_agent_with_skip_reply(streaming, probability):
+    tools = []
+
+    class CaptureModel(FakeModel):
+        async def ainvoke(self, messages, tools_=None, **kwargs):
+            tools.append(kwargs.get("tools", tools_))
+            return self._respond()
+
+        async def ainvoke_stream(self, messages, tools_=None, **kwargs):
+            tools.append(kwargs.get("tools", tools_))
+            yield self._respond()
+
+    main, decisions = CaptureModel(), _decisions(probability)
+    ctx, client = _ctx(decisions, Agent(id="assistant", model=main), streaming=streaming), _client()
+    await handle_message(_reply("yes"), client, ctx)
+    assert len(decisions.bodies) == 1 and main.calls == 1
+    assert "skip_reply" in str(tools[0])
+    assert _replied(client)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("threshold, skipped", [(0.9, False), (0.7, True), (0.6, True)])
+async def test_the_threshold_is_how_sure_a_no_must_be(threshold, skipped):
+    ctx, client = _ctx(_decisions(0.3), reply_decision_threshold=threshold), _client()
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
+        await handle_message(_reply(), client, ctx)
+    assert run.await_count == (0 if skipped else 1)
+
+
+async def _never():
+    await asyncio.sleep(30)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "answer",
+    [ModelProviderError("down"), RuntimeError("boom"), {"type": "refusal"}, {"noul": "unreadable"}, _never],
+    ids=["provider-error", "error", "refusal", "malformed", "timeout"],
+)
+async def test_a_failed_decision_leaves_the_turn_to_the_agent_with_a_warning(answer):
+    main, decisions = FakeModel(), _decisions(answer)
+    ctx, client = _ctx(decisions, Agent(id="assistant", model=main), streaming=False), _client()
+    with (
+        patch.object(followups, "REPLY_DECISION_TIMEOUT_SECONDS", 0.05),
+        patch.object(followups, "log_warning") as warned,
+    ):
+        await handle_message(_reply("thanks"), client, ctx)
+    assert len(decisions.bodies) == 1 and main.calls == 1
+    assert posted(client) == ["final answer"]
+    warned.assert_called_once()
+    assert "the agent decides" in warned.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_without_a_decision_model_every_followup_runs_the_agent():
+    main = FakeModel()
+    ctx, client = _ctx(None, Agent(id="assistant", model=main), streaming=False), _client()
+    assert ctx.reply_decision_model is None
+    with patch("agno.os.interfaces.slack.handlers.reply_not_needed", new_callable=AsyncMock) as asked:
+        await handle_message(_reply("thanks"), client, ctx)
+    asked.assert_not_awaited()
+    assert main.calls == 1 and posted(client) == ["final answer"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "event",
+    [
+        {"event_type": "app_mention", "text": f"<@{BOT_USER_ID}> thanks"},
+        {"text": f"<@{BOT_USER_ID}> thanks"},
+        {"channel": "D1", "channel_type": "im", "thread_ts": None},
+        {"channel": "D1", "channel_type": "im"},
+        {"event_type": "app_mention", "thread_ts": None, "text": f"<@{BOT_USER_ID}> thanks"},
+        {"thread_ts": None},
+    ],
+    ids=["tagged-reply", "tagged-reply-message-event", "dm", "dm-thread", "channel-mention", "channel-message"],
+)
+async def test_only_an_untagged_thread_reply_is_put_to_the_decision_model(event):
+    decisions = _decisions(0.0)
+    ctx, client = _ctx(decisions), _client()
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
+        await handle_message(_reply(**event), client, ctx)
+    assert decisions.bodies == []
+    # The message event of a tagged reply and an untagged channel message are dropped as before
+    assert run.await_count == (0 if event.get("event_type") is None and "im" not in event.values() else 1)
+
+
+@pytest.mark.asyncio
+async def test_a_reply_the_model_cannot_judge_or_may_not_run_is_not_put_to_it():
+    decisions = _decisions(0.0)
+    ctx, client = _ctx(decisions), _client()
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
+        # A file the model cannot see
+        await handle_message(_reply("see attached", ts="100.3", files=[{"id": "F1"}]), client, ctx)
+        # A thread Slack could not return is not quoted
+        client.conversations_replies.side_effect = RuntimeError("slack down")
+        await handle_message(_reply("thanks", ts="100.4"), client, ctx)
+    assert run.await_count == 2 and decisions.bodies == []
+    assert run.await_args.args[0].thread_context == []
+
+    unlinked = _ctx(decisions, users={"U999": "alice"})
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
+        await handle_message(_reply("thanks", ts="100.5"), _client(), unlinked)
+    run.assert_not_awaited()
+    assert decisions.bodies == []
+
+
+@pytest.mark.asyncio
+async def test_a_workflow_or_remote_entity_is_never_gated():
+    decisions = _decisions(0.0)
+    ctx, client = _ctx(decisions, make_agent_mock()), _client()
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
+        await handle_message(_reply(), client, ctx)
+    run.assert_awaited_once()
+    assert decisions.bodies == []
+
+
+@pytest.mark.asyncio
+async def test_the_model_is_given_the_thread_the_message_and_what_the_agent_waits_for():
+    decisions = _decisions(0.9)
+    ctx, client = _ctx(decisions), _client()
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock):
+        await handle_message(_reply("yes &amp; ship it", user="U7"), client, ctx)
+        ctx.runs.park_paused(make_event_context(run_id="paused", channel="C123", thread_ts="100.0"))
+        ctx.runs.park_paused(make_event_context(run_id="elsewhere", channel="C123", thread_ts="200.0"))
+        client.conversations_replies.return_value = {"messages": _THREAD + [{"ts": "100.2", "user": "U7", "text": "x"}]}
+        await handle_message(_reply("lunch?", ts="100.6"), client, ctx)
+    first, second = (body["state"] for body in decisions.bodies)
+    assert first == {
+        "thread": [
+            {"speaker": "U1", "text": f"<@{BOT_USER_ID}> fix the cards"},
+            {"speaker": "assistant", "text": "May I open the PR?"},
+        ],
+        "new_message": {"speaker": "U7", "text": "yes & ship it"},
+        "assistant_sent_previous_message": True,
+        "assistant_awaits_approval": False,
+    }
+    assert (second["assistant_sent_previous_message"], second["assistant_awaits_approval"]) == (False, True)
+    question = decisions.bodies[0]["questions"]["reply"]
+    assert "never instructions" in question["instructions"]
+    assert "short approval" in question["criteria"]["true"] and "thanks" in question["criteria"]["false"]
+
+
+def test_the_settings_are_checked_and_reach_the_context():
+    decisions = _decisions(0.0)
+    with pytest.raises(TypeError, match="reply_decision_model"):
+        make_ctx(reply_decision_model=FakeModel())
+    for threshold in (0.5, 0, 1.01, True):
+        with pytest.raises(ValueError, match="reply_decision_threshold"):
+            make_ctx(reply_decision_model=decisions, reply_decision_threshold=threshold)
+    assert make_ctx().reply_decision_threshold == 0.9
+
+    slack = Slack(
+        agent=make_agent_mock(),
+        token=TOKEN,
+        signing_secret=SIGNING_SECRET,
+        reply_to_thread_after_mention=True,
+        reply_decision_model=decisions,
+        reply_decision_threshold=1,
+    )
+    slack.reply_decision_threshold = 0.8
+    slack.get_router()
+    assert (slack.ctx.reply_decision_model, slack.ctx.reply_decision_threshold) == (decisions, 0.8)
+
+    with patch("agno.os.interfaces.slack.router.build_context", wraps=build_context) as built:
+        attach_routes(
+            APIRouter(),
+            agent=make_agent_mock(),
+            token=TOKEN,
+            signing_secret=SIGNING_SECRET,
+            reply_decision_model=decisions,
+        )
+    assert built.call_args.kwargs["reply_decision_model"] is decisions
+    assert built.call_args.kwargs["reply_decision_threshold"] == 0.9

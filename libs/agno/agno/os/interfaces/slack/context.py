@@ -8,6 +8,7 @@ try:
 except ImportError as e:
     raise ImportError("Slack dependencies not installed. Please install using `pip install 'agno[slack]'`") from e
 
+from agno.models.decision import DecisionModel
 from agno.os.interfaces.slack.helpers import (
     BotNameResolver,
     EventDeduplicator,
@@ -37,6 +38,8 @@ class SlackContext:
     ssl: Optional[SSLContext] = None
     reply_to_mentions_only: bool = True
     reply_to_thread_after_mention: bool = False
+    reply_decision_model: Optional[DecisionModel] = None
+    reply_decision_threshold: float = 0.9
     streaming: bool = True
     generated_views: bool = True
     loading_messages: Optional[List[str]] = None
@@ -102,6 +105,8 @@ def build_context(
     authorize_senders: bool = False,
     reply_to_thread_after_mention: bool = False,
     generated_views: bool = True,
+    reply_decision_model: Optional[DecisionModel] = None,
+    reply_decision_threshold: float = 0.9,
 ) -> SlackContext:
     """Build the SlackContext from the Slack(...) arguments; see Slack.__init__ for each one.
 
@@ -109,6 +114,11 @@ def build_context(
     """
     if not isinstance(reply_to_thread_after_mention, bool):
         raise TypeError("reply_to_thread_after_mention must be True or False")
+    if reply_decision_model is not None and not isinstance(reply_decision_model, DecisionModel):
+        raise TypeError("reply_decision_model must be a DecisionModel")
+    # A threshold of one half or less would skip a message the model thinks needs a reply
+    if isinstance(reply_decision_threshold, bool) or not 0.5 < reply_decision_threshold <= 1:
+        raise ValueError("reply_decision_threshold must be above 0.5 and at most 1")
     entity = agent or team or workflow
     if entity is None:
         raise ValueError("Slack requires an agent, team, or workflow")
@@ -132,6 +142,8 @@ def build_context(
         ssl=ssl,
         reply_to_mentions_only=reply_to_mentions_only,
         reply_to_thread_after_mention=reply_to_thread_after_mention,
+        reply_decision_model=reply_decision_model,
+        reply_decision_threshold=reply_decision_threshold,
         streaming=streaming,
         generated_views=generated_views,
         loading_messages=loading_messages,

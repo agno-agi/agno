@@ -66,6 +66,27 @@ reached through a cloudflared tunnel, `slack_bolt` 1.30 and `slack_sdk` 3.43.
 
 ---
 
+### thread_followups_decision_model.py
+
+**Status:** PASS
+
+**Description:** A decision model decides, before the agent runs, which untagged thread replies need an answer.
+
+**Result:**
+- Tested on 2026-12-16 with simulated Slack, not a real workspace: the example's
+  own interface was handed message events and a fake Slack client, with live
+  `OpenAIDecisions` (`gpt-6-luna`) and a live agent model.
+- In a thread the bot had answered, an untagged "thanks!" and a message
+  addressed to another member started no agent run and posted nothing. An
+  untagged "What is my project?" ran the agent, which answered "Project: Cedar."
+- The reply question was also put to live `OpenAIDecisions` for 44 labelled
+  thread snippets, three times each. At the default threshold of 0.9 no message
+  that needed a reply was skipped (0 of 72), 57 of 60 that needed none were
+  skipped, and nothing was refused. Median latency was 0.17s.
+- Not tested: a real Slack workspace.
+
+---
+
 ### streaming_ux.py
 
 **Status:** PASS
