@@ -742,7 +742,7 @@ class TestSchedules:
         assert out["total"] == 1
         schedule = out["schedules"][0]
         assert schedule["name"] == "daily-report"
-        assert schedule["cron_expr"] == "0 9 * * *"
+        assert schedule["cron"] == "0 9 * * *"
         assert schedule["last_run"]["status"] == "success"
 
     def test_schedule_history_page_summary(self, db, toolkit):

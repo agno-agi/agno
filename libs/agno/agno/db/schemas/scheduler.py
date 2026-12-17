@@ -5,6 +5,7 @@ The constants live here rather than in ``agno.os`` because ``agno[scheduler]`` d
 
 import re
 from dataclasses import dataclass
+from functools import wraps
 from typing import Any, Dict, List, Optional
 
 from agno.utils.dttm import now_epoch_s, to_epoch_s
@@ -12,6 +13,7 @@ from agno.utils.dttm import now_epoch_s, to_epoch_s
 # Header the executor stamps with the schedule's owner, so routes scope the call to the owner
 # instead of the caller. Only honoured once the internal service token has authenticated the caller.
 SCHEDULE_OWNER_HEADER: str = "X-Schedule-Owner"
+SCHEDULE_ID_HEADER = "X-Agno-Schedule-Id"
 
 # The user_id the internal scheduler token authenticates as. Reserved: a JWT may never claim it
 # (see ``is_reserved_principal``) and it may not own a schedule.
@@ -21,12 +23,20 @@ INTERNAL_SCHEDULER_USER_ID: str = "__scheduler__"
 # Scheduler API. Nothing else changes it.
 COMPANY_AUTOMATION_SCHEDULE_ID = "agno-company-automation"
 
+# The built-in schedule of Super Agent's proactive check, kept in step with OSManager(proactive=...).
+PROACTIVE_SCHEDULE_ID = "agno-super-agent-proactive"
+
 
 def _require_mutable_schedule(schedule_id: str) -> None:
     if schedule_id == COMPANY_AUTOMATION_SCHEDULE_ID:
         raise ValueError(
             "Company automation is the built-in hourly schedule of Company. It cannot be changed here. "
             "An administrator can pause and resume it."
+        )
+    if schedule_id == PROACTIVE_SCHEDULE_ID:
+        raise ValueError(
+            "This is the built-in schedule of Super Agent's proactive check. It cannot be changed here. "
+            "An administrator can pause and resume it, and OSManager(proactive=...) sets when it runs."
         )
 
 
@@ -184,6 +194,24 @@ SCHEDULE_MUTABLE_COLUMNS = frozenset(
 )
 
 
+def routine_write_condition(row: Dict[str, Any]) -> Dict[str, Any]:
+    """The work, authority and scheduling state a Routine update was based on."""
+    return {
+        key: row.get(key)
+        for key in (
+            "managed_by",
+            "user_id",
+            "name",
+            "method",
+            "endpoint",
+            "payload",
+            "cron_expr",
+            "timezone",
+            "enabled",
+        )
+    }
+
+
 def validate_schedule_update(kwargs: dict) -> None:
     """Refuse update_schedule writes outside the mutable column set."""
     allowed = set(SCHEDULE_MUTABLE_COLUMNS)
@@ -202,13 +230,17 @@ def validate_schedule_update(kwargs: dict) -> None:
         )
 
 
+class RoutineDispatchChanged(ValueError):
+    """The selected Routine executor changed before its run was reserved."""
+
+
 @dataclass
 class Schedule:
     """Model for a scheduled job."""
 
     id: str
     name: str
-    cron_expr: str
+    cron: str
     endpoint: str
     description: Optional[str] = None
     method: str = "POST"
@@ -250,6 +282,15 @@ class Schedule:
         if self.locked_at is not None:
             self.locked_at = int(self.locked_at)
 
+    @property
+    def cron_expr(self) -> str:
+        """The earlier name of cron."""
+        return self.cron
+
+    @cron_expr.setter
+    def cron_expr(self, value: str) -> None:
+        self.cron = value
+
     def to_dict(self) -> Dict[str, Any]:
         """Serialize to dict. Preserves None values (important for DB updates)."""
         return {
@@ -259,7 +300,8 @@ class Schedule:
             "method": self.method,
             "endpoint": self.endpoint,
             "payload": self.payload,
-            "cron_expr": self.cron_expr,
+            # The stored column keeps the earlier name.
+            "cron_expr": self.cron,
             "timezone": self.timezone,
             "timeout_seconds": self.timeout_seconds,
             "max_retries": self.max_retries,
@@ -313,7 +355,25 @@ class Schedule:
             "updated_at",
         }
         filtered = {k: v for k, v in data.items() if k in valid_keys}
+        if "cron" in data:
+            filtered["cron"] = data["cron"]
         return cls(**filtered)
+
+
+_schedule_init = Schedule.__init__
+
+
+@wraps(_schedule_init)
+def _schedule_init_with_cron_expr(self: Schedule, *args: Any, **kwargs: Any) -> None:
+    """Take cron under its earlier name, cron_expr, as well."""
+    if "cron_expr" in kwargs:
+        from agno.scheduler.cron import one_cron
+
+        kwargs["cron"] = one_cron(kwargs.get("cron"), kwargs.pop("cron_expr"))
+    _schedule_init(self, *args, **kwargs)
+
+
+Schedule.__init__ = _schedule_init_with_cron_expr  # type: ignore[method-assign]
 
 
 @dataclass

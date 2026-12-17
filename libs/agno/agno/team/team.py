@@ -859,23 +859,35 @@ class Team:
         return await _run.acancel_run(run_id=run_id)
 
     @staticmethod
-    def steer_run(run_id: str, input: str, interrupt: bool = False) -> RunSteer:
+    def steer_run(run_id: str, input: str, interrupt: bool = False, steer_id: Optional[str] = None) -> RunSteer:
         """Send a message to a team run while it executes.
 
-        The leader takes it in after its current tool batch, as a user message its next
-        model call sees. A member that is working is not interrupted. A run that makes
-        no further tool call never takes it in.
+        The leader takes it in after its current tool batch, or once it has answered when
+        no tool is running, as a user message its next model call sees. A member that is
+        working is not interrupted.
 
         With ``interrupt=True`` an async run does not wait for the batch: the leader stops
         the model call or the tool calls it is in, a member that is working included, is
         told which calls were interrupted, and takes the message in at once.
+
+        ``steer_id`` names the steer, and so the message the run stores for it. A steer sent again
+        under the id of one that still waits replaces it: send it again with ``interrupt=True`` to
+        have the run take in at once a message it was holding for later, without holding it twice.
+        The run does not take in an id it already holds.
+
+        Fire-and-forget: the steer is held for ``run_id`` whether or not a run executes under it,
+        and the returned ``RunSteer`` says only that it is held. A steer for an unknown or finished
+        run stays held until the steering manager's TTL: no run reads it, unless one starts or continues
+        under that ``run_id`` in the meantime, which takes it in. Check
+        ``agno.run.cancel.is_run_executing(run_id)`` first when that matters; the AgentOS steer
+        endpoint does, and answers 404 or 409 instead.
         """
-        return _run.steer_run(run_id, input, interrupt=interrupt)
+        return _run.steer_run(run_id, input, interrupt=interrupt, steer_id=steer_id)
 
     @staticmethod
-    async def asteer_run(run_id: str, input: str, interrupt: bool = False) -> RunSteer:
-        """Send a message to a team run while it executes (async version)."""
-        return await _run.asteer_run(run_id, input, interrupt=interrupt)
+    async def asteer_run(run_id: str, input: str, interrupt: bool = False, steer_id: Optional[str] = None) -> RunSteer:
+        """Send a message to a team run while it executes (async version). Fire-and-forget, like ``steer_run``."""
+        return await _run.asteer_run(run_id, input, interrupt=interrupt, steer_id=steer_id)
 
     def fork_session(
         self,
@@ -2054,29 +2066,21 @@ _COMPONENT_LIST_PAGE = 100
 _COMPONENT_LIST_CAP = 1000
 
 
-def get_teams(
+def list_team_components(
     db: "BaseDb",
-    registry: Optional["Registry"] = None,
     exclude_component_ids: Optional[Set[str]] = None,
     user_id: Optional[str] = None,
-) -> List["Team"]:
+) -> List[Dict[str, Any]]:
     """
-    Get all teams from the database.
+    List the component rows of the stored teams, without reading their configs.
 
     Args:
-        db: Database to load teams from
-        registry: Optional registry for rehydrating tools
+        db: Database to list teams from
         exclude_component_ids: Component IDs to exclude from results.
-        user_id: If set, only load teams owned by this user, unowned (shared), or published.
-
-    Returns:
-        List of Team instances loaded from the database
+        user_id: If set, only list teams owned by this user, unowned (shared), or published.
     """
     exclude_component_ids = set(exclude_component_ids or ()) | RESERVED_MANAGER_IDS
-    teams: List[Team] = []
     try:
-        from agno.utils.component_scope import component_owner_scope
-
         # The DB default page is one small page and the catalog can exceed it
         # (other users' published components compete for the same slots), so
         # page until the filtered total is exhausted or the cap is hit.
@@ -2111,31 +2115,74 @@ def get_teams(
             if scanned >= _COMPONENT_LIST_CAP:
                 log_warning(f"Team listing truncated by safety cap: returning {len(components)} of {total} components")
                 break
-        for component in components:
-            component_id = component["component_id"]
-            try:
-                config = db.get_config(component_id=component_id)
-                if config is not None:
-                    team_config = config.get("config")
-                    if team_config is not None:
-                        if "id" not in team_config:
-                            team_config["id"] = component_id
-                        # Lenient on purpose: listings must show degraded
-                        # components so they stay visible and fixable. Listings
-                        # also show members at their current version; the
-                        # per-version pin links are a detail-read concern.
-                        # Resolve DB-backed members under the same owner scope as the team.
-                        with component_owner_scope(user_id):
-                            team = Team.from_dict(team_config, db=db, registry=registry, strict=False)
-                        team.id = component_id
-                        team._version = component.get("current_version")
-                        team._stage = config.get("stage")
-                        teams.append(team)
-            except Exception as e:
-                log_error(f"Error loading Team {component_id} from database: {str(e)}")
-                continue
-        return teams
-
+        return components
     except Exception as e:
         log_error(f"Error loading Teams from database: {str(e)}")
         return []
+
+
+def get_teams_from_components(
+    db: "BaseDb",
+    components: List[Dict[str, Any]],
+    registry: Optional["Registry"] = None,
+    user_id: Optional[str] = None,
+) -> List["Team"]:
+    """
+    Rebuild teams from the rows ``list_team_components`` returned. Each row costs a
+    config read and a rehydration, and a row that cannot be rebuilt is skipped.
+
+    Args:
+        db: Database to load teams from
+        components: Component rows to rebuild
+        registry: Optional registry for rehydrating tools
+        user_id: Owner scope the teams were listed under.
+    """
+    from agno.utils.component_scope import component_owner_scope
+
+    teams: List[Team] = []
+    for component in components:
+        component_id = component["component_id"]
+        try:
+            config = db.get_config(component_id=component_id)
+            if config is not None:
+                team_config = config.get("config")
+                if team_config is not None:
+                    if "id" not in team_config:
+                        team_config["id"] = component_id
+                    # Lenient on purpose: listings must show degraded
+                    # components so they stay visible and fixable. Listings
+                    # also show members at their current version; the
+                    # per-version pin links are a detail-read concern.
+                    # Resolve DB-backed members under the same owner scope as the team.
+                    with component_owner_scope(user_id):
+                        team = Team.from_dict(team_config, db=db, registry=registry, strict=False)
+                    team.id = component_id
+                    team._version = component.get("current_version")
+                    team._stage = config.get("stage")
+                    teams.append(team)
+        except Exception as e:
+            log_error(f"Error loading Team {component_id} from database: {str(e)}")
+            continue
+    return teams
+
+
+def get_teams(
+    db: "BaseDb",
+    registry: Optional["Registry"] = None,
+    exclude_component_ids: Optional[Set[str]] = None,
+    user_id: Optional[str] = None,
+) -> List["Team"]:
+    """
+    Get all teams from the database.
+
+    Args:
+        db: Database to load teams from
+        registry: Optional registry for rehydrating tools
+        exclude_component_ids: Component IDs to exclude from results.
+        user_id: If set, only load teams owned by this user, unowned (shared), or published.
+
+    Returns:
+        List of Team instances loaded from the database
+    """
+    components = list_team_components(db=db, exclude_component_ids=exclude_component_ids, user_id=user_id)
+    return get_teams_from_components(db=db, components=components, registry=registry, user_id=user_id)

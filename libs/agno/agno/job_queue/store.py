@@ -27,6 +27,9 @@ class InMemoryQueueStore:
     """Process-local job queue store with the DB adapters' queue contract."""
 
     serializes_sessions: bool = True
+    # Whether workers of other processes claim jobs from this store. A store that does not say is
+    # taken to be shared, as the database stores are.
+    reaches_other_processes: bool = False
 
     def __init__(self) -> None:
         self._jobs: Dict[str, Dict[str, Any]] = {}

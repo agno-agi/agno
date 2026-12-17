@@ -358,7 +358,8 @@ def test_a_trailing_slash_is_dropped_before_the_route(make):
     for url in [f"/company/tasks/{task_id}/files"]:
         assert client.get(url + "/").json() == client.get(url).json()
         assert client.get(url + "/own.md/").json() == client.get(url + "/own.md").json()
-        assert client.get(url + "/own.md%2f").json() == client.get(url + "/own.md").json()
+        # A slash sent as %2F is part of the file path, and no file path ends in a slash.
+        assert client.get(url + "/own.md%2f").status_code == 422
 
 
 def test_a_path_that_names_another_folder_stays_inside_its_own(make):

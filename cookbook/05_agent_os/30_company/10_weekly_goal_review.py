@@ -62,7 +62,7 @@ def build_os(
             Routine(
                 # No executor is named, so the Routine runs on Mini Agent.
                 name="weekly-review",
-                cron_expr="0 9 * * 1",
+                cron="0 9 * * 1",
                 timezone="Europe/London",
                 instructions=REVIEW,
                 auto_accept=False,

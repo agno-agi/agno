@@ -162,10 +162,20 @@ class TestSurface:
 class TestInstructions:
     def test_static_call_without_instance(self):
         text = FileSystem.instructions()
-        assert text.startswith("You have your own private, durable filesystem")
+        assert "across sessions and runs" in text
+        assert "private" not in text
         assert "Never store secrets, passwords, or API keys." in text
         assert "replace_lines" in text
         assert "move_file" in text and "archive/" in text
+
+    @pytest.mark.parametrize(
+        ("namespace", "user_scoped", "shared"),
+        [("notes", False, True), ("notes", True, False), ("notes/{user_id}", False, False)],
+    )
+    def test_explicitly_shared_notes_identify_their_scope(self, local_backend, namespace, user_scoped, shared):
+        fs = FileSystem(local_backend, namespace=namespace, user_scoped=user_scoped)
+        assert ("share its files" in fs.tools().instructions) == shared
+        assert ("share its files" in fs.tools(read_only=True).instructions) == shared
 
     def test_read_only_variant_names_no_write_tool(self, fs):
         text = FileSystem.instructions(read_only=True)

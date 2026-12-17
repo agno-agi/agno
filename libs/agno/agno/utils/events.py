@@ -1,4 +1,4 @@
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, Iterator, List, Optional, Set, Union
 
 from agno.media import Audio, Image
 from agno.models.message import Citations
@@ -85,6 +85,7 @@ from agno.run.team import TaskData as TeamTaskData
 from agno.run.team import TaskIterationCompletedEvent as TeamTaskIterationCompletedEvent
 from agno.run.team import TaskIterationStartedEvent as TeamTaskIterationStartedEvent
 from agno.run.team import TaskStateUpdatedEvent as TeamTaskStateUpdatedEvent
+from agno.run.steer import drain_steers
 from agno.run.steering_management.base import RunSteer
 from agno.run.team import TaskUpdatedEvent as TeamTaskUpdatedEvent
 from agno.run.team import TeamRunEvent, TeamRunInput, TeamRunOutput, TeamRunOutputEvent
@@ -206,16 +207,30 @@ def create_run_steered_event(from_run_response: RunOutput, steer: RunSteer) -> R
     )
 
 
-def create_team_run_steered_event(from_run_response: TeamRunOutput, steer: RunSteer) -> TeamRunSteeredEvent:
-    return TeamRunSteeredEvent(
-        session_id=from_run_response.session_id,
-        team_id=from_run_response.team_id,  # type: ignore
-        team_name=from_run_response.team_name,  # type: ignore
-        run_id=from_run_response.run_id,
-        steer_id=steer.id,
-        interrupt=steer.interrupt,
-        content=steer.content,
-    )
+def run_steered_events(
+    run_response: Union[RunOutput, TeamRunOutput],
+    steered: List[RunSteer],
+    reported: Optional[Set[str]] = None,
+    *,
+    stream_events: bool = False,
+    events_to_skip: Optional[List[Union[RunEvent, TeamRunEvent]]] = None,
+    store_events: bool = False,
+) -> Iterator[Union[RunOutputEvent, TeamRunOutputEvent]]:
+    """Empty ``steered``, the steers a run just took in, into the events that report them.
+
+    A steer is reported before the model call it steers. ``reported`` holds the ids already
+    reported: a steer a failed fallback model had taken in is taken in again by the next one, and
+    is reported once. The list is emptied whether or not events are streamed.
+    """
+    for steer in drain_steers(steered, reported):
+        if not stream_events:
+            continue
+        event: Union[RunOutputEvent, TeamRunOutputEvent]
+        if isinstance(run_response, TeamRunOutput):
+            event = create_team_run_steered_event(run_response, steer)
+        else:
+            event = create_run_steered_event(run_response, steer)
+        yield handle_event(event, run_response, events_to_skip=events_to_skip, store_events=store_events)
 
 
 def error_type_of(exc: BaseException) -> str:
@@ -304,6 +319,18 @@ def create_team_run_continued_event(from_run_response: TeamRunOutput) -> TeamRun
         team_id=from_run_response.team_id,  # type: ignore
         team_name=from_run_response.team_name,  # type: ignore
         run_id=from_run_response.run_id,
+    )
+
+
+def create_team_run_steered_event(from_run_response: TeamRunOutput, steer: RunSteer) -> TeamRunSteeredEvent:
+    return TeamRunSteeredEvent(
+        session_id=from_run_response.session_id,
+        team_id=from_run_response.team_id,  # type: ignore
+        team_name=from_run_response.team_name,  # type: ignore
+        run_id=from_run_response.run_id,
+        steer_id=steer.id,
+        interrupt=steer.interrupt,
+        content=steer.content,
     )
 
 

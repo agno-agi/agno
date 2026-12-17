@@ -651,9 +651,10 @@ class ResultStore:
     # ------------------------------------------------------------------
 
     def should_offload(self, tool_name: Optional[str], output: Any) -> bool:
-        """The trigger: character length over the threshold, and never for the
-        read-back tools' own output."""
-        if tool_name in NEVER_OFFLOADED_TOOLS:
+        """Keep read-back results and bounded Goal Source pages inline."""
+        # Findings verify citations against the actual pages in this run's messages.
+        # Unlike read-back tools, Source reads still count toward the tool call limit.
+        if tool_name in NEVER_OFFLOADED_TOOLS or tool_name == "read_goal_source":
             return False
         if not isinstance(output, str):
             output = str(output) if output is not None else ""

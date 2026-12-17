@@ -1,7 +1,7 @@
 """Redis-based run steering management."""
 
 import json
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple, Union
 
 from agno.run.steering_management.base import BaseRunSteeringManager, RunSteer
 from agno.utils.log import log_warning
@@ -32,7 +32,8 @@ except ImportError:
 class RedisRunSteeringManager(BaseRunSteeringManager):
     """Redis-based steering manager: reaches a run executing in any process.
 
-    Each run's steers are one hash, steer id to steer.
+    Each run's steers are one list, in the order Redis received them: no clock of the
+    process that accepted a steer decides where it stands.
 
     To use: call the set_steering_manager function to set the steering manager.
     Args:
@@ -83,74 +84,136 @@ class RedisRunSteeringManager(BaseRunSteeringManager):
 
     @staticmethod
     def _encode(steer: RunSteer) -> str:
-        return json.dumps({"content": steer.content, "created_at": steer.created_at, "interrupt": steer.interrupt})
+        return json.dumps(
+            {"id": steer.id, "content": steer.content, "created_at": steer.created_at, "interrupt": steer.interrupt}
+        )
 
     @staticmethod
-    def _decode(stored: Dict[Any, Any]) -> List[RunSteer]:
+    def _decode(stored: Iterable[Any]) -> List[Tuple[Any, RunSteer]]:
+        """Each stored entry with the steer it holds, oldest first."""
         steers = []
-        for steer_id, raw in stored.items():
+        for raw in stored:
             try:
                 data = json.loads(raw)
                 steers.append(
-                    RunSteer(
-                        id=steer_id.decode() if isinstance(steer_id, bytes) else str(steer_id),
-                        content=data["content"],
-                        created_at=float(data["created_at"]),
-                        interrupt=bool(data.get("interrupt", False)),
+                    (
+                        raw,
+                        RunSteer(
+                            id=str(data["id"]),
+                            content=data["content"],
+                            created_at=float(data["created_at"]),
+                            interrupt=bool(data.get("interrupt", False)),
+                        ),
                     )
                 )
             except Exception as e:
                 log_warning(f"Skipping a steer that could not be read: {e}")
-        return sorted(steers, key=lambda steer: (steer.created_at, steer.id))
+        return steers
+
+    @classmethod
+    def _held(cls, stored: Iterable[Any]) -> List[RunSteer]:
+        """The steers the stored entries hold, oldest first.
+
+        An entry added under the id of an earlier one replaces it, where that one stood: a steer
+        sent again (to be taken in at once, say) is held once. Adding stays one append, with no
+        read of the list that another process could change in between.
+        """
+        held: Dict[str, RunSteer] = {}
+        for _, steer in cls._decode(stored):
+            held[steer.id] = steer
+        return list(held.values())
 
     # Adding raises: the caller told a person their steer was accepted.
 
     def add_steer(self, run_id: str, steer: RunSteer) -> None:
+        """Hold a steer for a run. Raises when it cannot be held."""
         pipe = self._ensure_sync_client().pipeline()
-        pipe.hset(self._get_key(run_id), steer.id, self._encode(steer))
+        pipe.rpush(self._get_key(run_id), self._encode(steer))
         if self.ttl_seconds and self.ttl_seconds > 0:
             pipe.expire(self._get_key(run_id), self.ttl_seconds)
         pipe.execute()
 
     async def aadd_steer(self, run_id: str, steer: RunSteer) -> None:
+        """Hold a steer for a run (async version)."""
         pipe = self._ensure_async_client().pipeline()
-        pipe.hset(self._get_key(run_id), steer.id, self._encode(steer))
+        pipe.rpush(self._get_key(run_id), self._encode(steer))
         if self.ttl_seconds and self.ttl_seconds > 0:
             pipe.expire(self._get_key(run_id), self.ttl_seconds)
         await pipe.execute()
 
-    # Reading and acknowledging fail open: they run inside a run, at every tool batch,
-    # and a Redis fault there must not raise into execution. An unread steer waits for
-    # the next tool batch; an unacknowledged one is skipped by its id next time.
+    # Reading, acknowledging and dropping fail open: they run inside a run, and a Redis fault
+    # there must not raise into execution. An unread steer waits for the run's next read; an
+    # unacknowledged one is skipped by its id next time; an undropped one expires.
 
     def get_pending_steers(self, run_id: str) -> List[RunSteer]:
+        """The steers a run has not acknowledged, oldest first."""
         try:
-            return self._decode(self._ensure_sync_client().hgetall(self._get_key(run_id)))  # type: ignore[arg-type]
+            stored = self._ensure_sync_client().lrange(self._get_key(run_id), 0, -1)
+            return self._held(stored)  # type: ignore[arg-type]
         except Exception as e:
             log_warning(f"Steering unavailable (Redis fault, failing open): {e}")
             return []
 
     async def aget_pending_steers(self, run_id: str) -> List[RunSteer]:
+        """The steers a run has not acknowledged, oldest first (async version)."""
         try:
-            return self._decode(await self._ensure_async_client().hgetall(self._get_key(run_id)))  # type: ignore[misc]
+            stored = await self._ensure_async_client().lrange(self._get_key(run_id), 0, -1)  # type: ignore[misc]
+            return self._held(stored)
         except Exception as e:
             log_warning(f"Steering unavailable (Redis fault, failing open): {e}")
             return []
 
     def ack_steers(self, run_id: str, steer_ids: Iterable[str]) -> None:
-        ids = list(steer_ids)
+        """Drop the steers a run has stored."""
+        ids = set(steer_ids)
         if not ids:
             return
         try:
-            self._ensure_sync_client().hdel(self._get_key(run_id), *ids)
+            client = self._ensure_sync_client()
+            key = self._get_key(run_id)
+            # An entry is removed by its value, so the list is read to find the entries of these steers.
+            pipe = client.pipeline()
+            for raw, steer in self._decode(client.lrange(key, 0, -1)):  # type: ignore[arg-type]
+                if steer.id in ids:
+                    pipe.lrem(key, 1, raw)
+            pipe.execute()
         except Exception as e:
             log_warning(f"Steering acknowledgement unavailable (Redis fault, failing open): {e}")
 
     async def aack_steers(self, run_id: str, steer_ids: Iterable[str]) -> None:
-        ids = list(steer_ids)
+        """Drop the steers a run has stored (async version)."""
+        ids = set(steer_ids)
         if not ids:
             return
         try:
-            await self._ensure_async_client().hdel(self._get_key(run_id), *ids)  # type: ignore[misc]
+            client = self._ensure_async_client()
+            key = self._get_key(run_id)
+            pipe = client.pipeline()
+            for raw, steer in self._decode(await client.lrange(key, 0, -1)):  # type: ignore[misc]
+                if steer.id in ids:
+                    pipe.lrem(key, 1, raw)
+            await pipe.execute()
         except Exception as e:
             log_warning(f"Steering acknowledgement unavailable (Redis fault, failing open): {e}")
+
+    def drop_steers(self, run_id: str) -> int:
+        """Drop every steer held for a run. Returns how many."""
+        try:
+            pipe = self._ensure_sync_client().pipeline()
+            pipe.llen(self._get_key(run_id))
+            pipe.delete(self._get_key(run_id))
+            return int(pipe.execute()[0] or 0)
+        except Exception as e:
+            log_warning(f"Could not drop the steers of run {run_id} (Redis fault, failing open): {e}")
+            return 0
+
+    async def adrop_steers(self, run_id: str) -> int:
+        """Drop every steer held for a run (async version). Returns how many."""
+        try:
+            pipe = self._ensure_async_client().pipeline()
+            pipe.llen(self._get_key(run_id))
+            pipe.delete(self._get_key(run_id))
+            return int((await pipe.execute())[0] or 0)
+        except Exception as e:
+            log_warning(f"Could not drop the steers of run {run_id} (Redis fault, failing open): {e}")
+            return 0

@@ -55,6 +55,7 @@ from agno.run.cancel import (
     register_member_run,
     stopped_run,
 )
+from agno.run.steer import STOPPED_BY_STEER, stopped_by_steer
 from agno.run.team import (
     RunCancelledEvent as TeamMemberRunCancelledEvent,
 )
@@ -72,6 +73,12 @@ from agno.session import TeamSession
 from agno.team._members import member_knowledge_filters, member_storage
 from agno.tools.function import Function
 from agno.utils.agent import get_chat_history_json, search_chat_history_text
+from agno.utils.events import (
+    create_run_cancelled_event,
+    create_team_run_cancelled_event,
+    create_team_tool_call_completed_event,
+    create_tool_call_completed_event,
+)
 from agno.utils.knowledge import (
     get_agentic_or_user_search_filters,
     get_run_response_kwarg,
@@ -106,17 +113,45 @@ _MEMBER_TERMINAL_EVENT_TYPES = (
 )
 
 
-def _member_run_kwargs(team: "Team", member: Any) -> Dict[str, Any]:
-    """Run options that tell a harness member (Claude Code, Codex) it runs for this team.
+def _stopped_member_events(
+    member_run: Optional[Union[RunOutput, TeamRunOutput]], parent_run_id: Optional[str]
+) -> List[Union[RunOutputEvent, TeamRunOutputEvent]]:
+    """The events that end the run of a member that a steer to its team stopped while it streamed.
 
-    Membership is passed on every call instead of being stored on the member, because the same
-    harness agent instance can also run on its own, for example when AgentOS serves it directly.
-    A native Agent or sub-team gets nothing extra.
+    The member cannot yield them, because the cancellation of its task carries on up. Without them,
+    whoever reads the team's stream never learns that the member's run ended, nor the tool calls it
+    had started: each of those is reported as ended and interrupted, then the run as cancelled.
+    Empty when anything else stopped the member: that ends the team's run too.
     """
+    if member_run is None or not stopped_by_steer():
+        return []
+    events: List[Union[RunOutputEvent, TeamRunOutputEvent]] = []
+    of_team = isinstance(member_run, TeamRunOutput)
+    for tool in member_run.tools or []:
+        # A call the member's run was stopped in has no result (see mark_stopped_tool_calls)
+        if tool.interrupted and tool.result is None:
+            if of_team:
+                events.append(create_team_tool_call_completed_event(from_run_response=member_run, tool=tool))  # type: ignore[arg-type]
+            else:
+                events.append(create_tool_call_completed_event(from_run_response=member_run, tool=tool))  # type: ignore[arg-type]
+    if of_team:
+        events.append(create_team_run_cancelled_event(from_run_response=member_run, reason=STOPPED_BY_STEER))  # type: ignore[arg-type]
+    else:
+        events.append(create_run_cancelled_event(from_run_response=member_run, reason=STOPPED_BY_STEER))  # type: ignore[arg-type]
+    for event in events:
+        event.parent_run_id = member_run.parent_run_id or parent_run_id
+    return events
+
+
+def _member_run_kwargs(team: "Team", member: Any, parent_run_id: Optional[str]) -> Dict[str, Any]:
+    """Identify this delegation before the member runs its hooks or stores its result."""
     from agno.agents.base import BaseExternalAgent
+    from agno.team.team import Team
 
     if isinstance(member, BaseExternalAgent):
         return {"_team_id": team.id}
+    if isinstance(member, (Agent, Team)):
+        return {"_parent_run_id": parent_run_id}
     return {}
 
 
@@ -779,7 +814,7 @@ def _get_delegate_task_function(
                     knowledge_filters=member_knowledge_filters(member_agent, run_context),
                     run_id=member_run_id,
                     yield_run_output=True,
-                    **_member_run_kwargs(team, member_agent),
+                    **_member_run_kwargs(team, member_agent, run_response.run_id),
                 )
                 draining_after_cancel = False
                 for member_agent_run_output_event in member_agent_run_response_stream:
@@ -837,7 +872,7 @@ def _get_delegate_task_function(
                     metadata=run_context.metadata,
                     knowledge_filters=member_knowledge_filters(member_agent, run_context),
                     run_id=member_run_id,
-                    **_member_run_kwargs(team, member_agent),
+                    **_member_run_kwargs(team, member_agent, run_response.run_id),
                 )
 
                 check_if_run_cancelled(member_agent_run_response)  # type: ignore
@@ -965,7 +1000,7 @@ def _get_delegate_task_function(
                     knowledge_filters=member_knowledge_filters(member_agent, run_context),
                     run_id=member_run_id,
                     yield_run_output=True,
-                    **_member_run_kwargs(team, member_agent),
+                    **_member_run_kwargs(team, member_agent, run_response.run_id),
                 )
                 draining_after_cancel = False
                 async for member_agent_run_response_event in member_agent_run_response_stream:
@@ -1023,7 +1058,7 @@ def _get_delegate_task_function(
                     metadata=run_context.metadata,
                     knowledge_filters=member_knowledge_filters(member_agent, run_context),
                     run_id=member_run_id,
-                    **_member_run_kwargs(team, member_agent),
+                    **_member_run_kwargs(team, member_agent, run_response.run_id),
                 )
                 check_if_run_cancelled(member_agent_run_response)  # type: ignore
                 # Also check if the parent team's run was cancelled while the member was executing
@@ -1033,12 +1068,16 @@ def _get_delegate_task_function(
             # A cancelled run hands back what it has. A member stopped with its task (a steer stopped
             # the leader's tool batch, or the team's own task ended) hands it over on the cancellation.
             use_team_logger()
+            member_agent_run_response = member_agent_run_response or stopped_run(stopped)
             await _aprocess_delegate_task_to_member(
-                member_agent_run_response or stopped_run(stopped),
+                member_agent_run_response,
                 member_agent,
                 task,  # type: ignore
                 member_session_state_copy,  # type: ignore
             )
+            if stream and isinstance(stopped, asyncio.CancelledError):
+                for stopped_event in _stopped_member_events(member_agent_run_response, run_response.run_id):
+                    yield stopped_event  # type: ignore
             raise
 
         # Check if the member run is paused (HITL)
@@ -1137,7 +1176,7 @@ def _get_delegate_task_function(
                         metadata=run_context.metadata,
                         run_id=member_run_id,
                         yield_run_output=True,
-                        **_member_run_kwargs(team, member_agent),
+                        **_member_run_kwargs(team, member_agent, run_response.run_id),
                     )
                     draining_after_cancel = False
                     for member_agent_run_response_chunk in member_agent_run_response_stream:
@@ -1198,7 +1237,7 @@ def _get_delegate_task_function(
                         add_session_state_to_context=add_session_state_to_context,
                         metadata=run_context.metadata,
                         run_id=member_run_id,
-                        **_member_run_kwargs(team, member_agent),
+                        **_member_run_kwargs(team, member_agent, run_response.run_id),
                     )
 
                     check_if_run_cancelled(member_agent_run_response)  # type: ignore
@@ -1281,6 +1320,8 @@ def _get_delegate_task_function(
         if stream:
             # Concurrent streaming: launch each member as a streaming worker and merge events
             done_marker = object()
+            # The events that end the runs of the members a steer stopped, which they could not yield themselves
+            stopped_events: List[Union[RunOutputEvent, TeamRunOutputEvent]] = []
             queue: "asyncio.Queue[Union[RunOutputEvent, TeamRunOutputEvent, str, object]]" = asyncio.Queue()
 
             async def stream_member(agent: Union[Agent, "Team"]) -> None:
@@ -1311,7 +1352,7 @@ def _get_delegate_task_function(
                     metadata=run_context.metadata,
                     run_id=member_run_id,
                     yield_run_output=True,
-                    **_member_run_kwargs(team, agent),
+                    **_member_run_kwargs(team, agent, run_response.run_id),
                 )
                 member_agent_run_response = None
                 try:
@@ -1356,6 +1397,7 @@ def _get_delegate_task_function(
                     except asyncio.CancelledError as stopped:
                         # Stopped with its task: the member hands its run over on the cancellation
                         member_agent_run_response = member_agent_run_response or stopped_run(stopped)
+                        stopped_events.extend(_stopped_member_events(member_agent_run_response, run_response.run_id))
                         raise
                     finally:
                         # Check if the member run is paused (HITL)
@@ -1385,6 +1427,16 @@ def _get_delegate_task_function(
                 _initialize_member(team, current_agent)
                 tasks.append(asyncio.create_task(stream_member(current_agent)))
 
+            async def _stop_members() -> None:
+                # Ensure tasks do not leak on cancellation
+                for t in tasks:
+                    if not t.done():
+                        t.cancel()
+                # Await cancellation to suppress warnings
+                for t in tasks:
+                    with contextlib.suppress(Exception, asyncio.CancelledError):
+                        await t
+
             # Drain queue until all members reported done
             completed = 0
             try:
@@ -1394,15 +1446,14 @@ def _get_delegate_task_function(
                         completed += 1
                     else:
                         yield item  # type: ignore
+            except asyncio.CancelledError:
+                # Stopped with its members. When a steer did it, the stream goes on: say which runs ended.
+                await _stop_members()
+                for stopped_event in stopped_events:
+                    yield stopped_event  # type: ignore
+                raise
             finally:
-                # Ensure tasks do not leak on cancellation
-                for t in tasks:
-                    if not t.done():
-                        t.cancel()
-                # Await cancellation to suppress warnings
-                for t in tasks:
-                    with contextlib.suppress(Exception, asyncio.CancelledError):
-                        await t
+                await _stop_members()
 
             # Re-raise any member RunCancelledException so the team's outer loop sees the cancel.
             for t in tasks:
@@ -1451,7 +1502,7 @@ def _get_delegate_task_function(
                             add_session_state_to_context=add_session_state_to_context,
                             metadata=run_context.metadata,
                             run_id=member_run_id,
-                            **_member_run_kwargs(team, member_agent),
+                            **_member_run_kwargs(team, member_agent, run_response.run_id),
                         )
                         check_if_run_cancelled(member_agent_run_response)
                         if run_response.run_id is not None:

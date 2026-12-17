@@ -126,7 +126,9 @@ def drop_media_references(media_dicts: Any) -> Any:
     return media_dicts
 
 
-INTERNAL_RUN_OPTIONS = frozenset({"run_context", "debug_mode", "yield_run_output", "background_tasks", "websocket"})
+INTERNAL_RUN_OPTIONS = frozenset(
+    {"run_context", "debug_mode", "yield_run_output", "background_tasks", "websocket", "_parent_run_id"}
+)
 
 
 def _check_object_json_schema(schema: Dict[str, Any]) -> None:
@@ -342,6 +344,13 @@ async def is_form_field_omitted(request: Request, name: str) -> bool:
     return name not in await request.form()
 
 
+def public_payload(data: Any) -> Any:
+    """A serialized run or run event as AgentOS sends it to clients (see ``public_run_payload``)."""
+    from agno.run.utils import public_run_payload
+
+    return public_run_payload(data)
+
+
 def format_sse_event(event: Union[RunOutputEvent, TeamRunOutputEvent, WorkflowRunOutputEvent]) -> str:
     """Parse JSON data into SSE-compliant format.
 
@@ -364,7 +373,11 @@ def format_sse_event(event: Union[RunOutputEvent, TeamRunOutputEvent, WorkflowRu
         event_type = event.event or "message"
 
         # Serialize to valid JSON with double quotes and no newlines
-        clean_json = event.to_json(separators=(",", ":"), indent=None)
+        from agno.utils.serialize import json_serializer
+
+        clean_json = json.dumps(
+            public_payload(event.to_dict()), separators=(",", ":"), default=json_serializer, ensure_ascii=False
+        )
 
         return f"event: {event_type}\ndata: {clean_json}\n\n"
     except json.JSONDecodeError:
@@ -394,7 +407,7 @@ def format_sse_event_with_index(
 
     try:
         event_type = event.event or "message"
-        event_dict = event.to_dict()
+        event_dict = public_payload(event.to_dict())
 
         if event_index is not None:
             event_dict["event_index"] = event_index
@@ -670,7 +683,7 @@ def stored_event_replay_dicts(
     dicts: List[Dict[str, Any]] = []
     last_index = -1
     for position, event in enumerate(getattr(run_output, "events", None) or []):
-        event_dict = event.to_dict()
+        event_dict = public_payload(event.to_dict())
         stored_index = event_dict.get("event_index")
         if stored_index is not None and int(stored_index) <= floor:
             continue
@@ -789,6 +802,34 @@ async def astream_index_floor(
         if indices:
             return max(indices)
     return None
+
+
+async def arefuse_run_id_in_use(request: Request, run_id: Optional[str]) -> None:
+    """Refuse to start a run under an id that a run is executing or queued with.
+
+    Cancellation, steers and who a run belongs to are all keyed on the run_id, so two runs under
+    one id would share them: the second could be steered or cancelled as the first.
+    """
+    if not run_id:
+        return
+    from agno.run.cancel import aget_run_owner, ais_run_executing
+
+    in_use = False
+    try:
+        in_use = await ais_run_executing(run_id) or await aget_run_owner(run_id) is not None
+    except Exception:
+        pass
+    queue_worker = getattr(request.app.state, "queue_worker", None)
+    if not in_use and queue_worker is not None:
+        try:
+            ticket = await queue_worker.store.get_job(run_id)
+            in_use = ticket is not None and ticket.get("status") in ("queued", "running")
+        except Exception:
+            pass
+    if in_use:
+        raise HTTPException(
+            status_code=409, detail="A run with this run_id is already executing. Send a new run_id, or none."
+        )
 
 
 async def amark_continue_stream_running(

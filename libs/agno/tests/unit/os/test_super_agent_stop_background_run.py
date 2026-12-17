@@ -45,8 +45,14 @@ def test_super_agent_has_a_tool_that_stops_a_background_run(plain):  # noqa: F81
     assert not plain.tools.async_functions["stop_background_run"].requires_confirmation
     for said in (SHOWN, NOT_SHOWN):
         told = " ".join(said.split())
-        assert "Asked to stop one, call stop_background_run and report the status and note it returns" in told
-        assert "one it did not stop had ended or is paused" in told
+        assert (
+            "If someone asks you to stop a background run, call stop_background_run and report the status and note it returns."
+            in told
+        )
+        assert (
+            "If the run stopped at their request, say so. If it had already ended or was paused, tell them which."
+            in told
+        )
         assert "say it was stopped" not in told
     assert json.loads(plain.tools.stop_background_run("run"))["error"].startswith("Stopping a background run needs")
 

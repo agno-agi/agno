@@ -45,6 +45,7 @@ from urllib.parse import unquote
 from fastapi import HTTPException, Query, Request
 
 from agno.db.base import AsyncBaseDb, BaseDb
+from agno.db.schemas.scheduler import INTERNAL_SCHEDULER_USER_ID
 from agno.db.schemas.service_accounts import SERVICE_ACCOUNT_PRINCIPAL_PREFIX
 from agno.os.scopes import AgentOSScope
 from agno.os.utils import get_db
@@ -138,6 +139,13 @@ def get_scoped_user_id(request: Request) -> Optional[str]:
     debugging token mints one with the admin scope.
     """
     user_id = getattr(request.state, "user_id", None)
+    # The scheduler sends the run owner's ID in a header. When a service account owns
+    # the run, use its ID to filter session reads even if user isolation is off.
+    if user_id == INTERNAL_SCHEDULER_USER_ID:
+        user_id = _schedule_owner_from_header(request)
+        if user_id is None or user_id.startswith(SERVICE_ACCOUNT_PRINCIPAL_PREFIX):
+            return user_id
+
     scopes: List[str] = getattr(request.state, "scopes", [])
     admin_scope_raw = getattr(request.state, "admin_scope", None)
     # Ignore non-string values (e.g. MagicMock auto-attrs in tests).
@@ -173,13 +181,6 @@ def get_scoped_user_id(request: Request) -> Optional[str]:
         # An agno auth middleware ran (nothing else sets ``user_isolation_enabled``)
         # and produced no identity — fail closed instead of falling through to unscoped.
         raise HTTPException(status_code=403, detail=MISSING_USER_IDENTITY)
-
-    # The sentinel identifies the caller, not an owner: scope to the schedule owner the
-    # executor forwarded. An unowned (system) schedule forwards none and stays unscoped.
-    from agno.os.auth import INTERNAL_SCHEDULER_USER_ID
-
-    if user_id == INTERNAL_SCHEDULER_USER_ID:
-        return _schedule_owner_from_header(request)
 
     return user_id
 
@@ -243,7 +244,6 @@ def _schedule_owner_from_header(request: Request) -> Optional[str]:
     no usable identity is refused rather than treated as unowned.
     """
     from agno.db.schemas.scheduler import SCHEDULE_OWNER_HEADER
-    from agno.os.auth import INTERNAL_SCHEDULER_USER_ID
 
     raw = request.headers.get(SCHEDULE_OWNER_HEADER)
     if raw is None:
@@ -631,6 +631,7 @@ async def verify_run_belongs_to_component(
     component_id: str,
     run_id: Optional[str] = None,
     session_id: Optional[str] = None,
+    require_run: bool = False,
 ) -> None:
     """Bind the run and session a request names to the path component the per-resource
     gate authorised, for RBAC callers who are NOT isolation-scoped.
@@ -645,16 +646,24 @@ async def verify_run_belongs_to_component(
     with the component half of the same check and no owner predicate.
 
     Dormant when authorization is off (there is no per-resource grant to defend) and
-    for internal callers. A session or run that cannot be found is left to the handler:
+    for unscoped internal callers. A session or run that cannot be found is left to the handler:
     cancel-before-start legitimately targets a run that has no row yet, and the other
     verbs 404 on their own. A mismatch is a 404, masking the run's existence exactly as
     the owner check does.
+
+    ``require_run`` is for a verb that must not act on a run it cannot tie to the component:
+    a run with no row is then a 404 too. A steer puts a message in front of the run's model,
+    so unlike a cancel it is not accepted on the run_id alone.
     """
     if not getattr(request.state, "authorization_enabled", False):
         return
-    if getattr(request.state, "is_internal_service", False):
+    if getattr(request.state, "is_internal_service", False) and not getattr(
+        request.state, "_agno_scheduler_account", None
+    ):
         return
     if db is None or isinstance(db, RemoteDb):
+        if require_run:
+            raise HTTPException(status_code=404, detail="Run not found")
         return
 
     async def _get_session(sid: str):
@@ -685,6 +694,8 @@ async def verify_run_belongs_to_component(
     if run_id and run is None:
         run = await _get_run(run_id)
     if run is not None and not run_matches_component(run, component_type, component_id):
+        raise HTTPException(status_code=404, detail="Run not found")
+    if require_run and run_id and run is None:
         raise HTTPException(status_code=404, detail="Run not found")
 
 

@@ -11,8 +11,9 @@ from urllib.parse import quote
 from agno.db.schemas.scheduler import (
     RESERVED_RUN_METADATA_KEYS,
     RUN_ENDPOINT_RE,
-    SCHEDULED_RUN_METADATA_KEY,
+    SCHEDULE_ID_HEADER,
     SCHEDULE_OWNER_HEADER,
+    SCHEDULED_RUN_METADATA_KEY,
     Schedule,
     match_run_endpoint,
 )
@@ -51,22 +52,42 @@ def run_deadline(triggered_at: int, timeout_seconds: int) -> int:
 
 def terminal_run_status(data: Dict[str, Any], company_routine: bool) -> Optional[Tuple[str, Optional[str]]]:
     """Map a finished component run to its schedule run status and error; None while it has not finished."""
+    result = terminal_run_result(data, company_routine)
+    return (result["status"], result["error"]) if result else None
+
+
+def _http_failure(resp: Any) -> str:
+    """Like the Source readers' "request failed with status", plus the JSON ``detail`` when the body has one."""
+    message = f"Executor request failed with status {resp.status_code}"
+    try:
+        detail = resp.json().get("detail")
+    except Exception:
+        detail = None
+    return f"{message}: {detail}" if isinstance(detail, str) and detail else message
+
+
+def terminal_run_result(data: Dict[str, Any], company_routine: bool) -> Optional[Dict[str, Any]]:
+    """Fields persisted when polling or settling a finished run during cancellation."""
     run_status = data.get("status")
     if run_status not in _TERMINAL_STATUSES:
         return None
-    company_error = None
-    if company_routine:
-        from agno.company.routines import _routine_failure
-
-        company_error = _routine_failure(data)
-    if run_status == "COMPLETED":
-        return ("failed" if company_error else "success"), company_error
+    output = ScheduleExecutor._extract_output(data)
+    error = None
     if run_status == "PAUSED":
-        return "paused", None
-    if run_status == "CANCELLED":
-        # A cancelled run was stopped on purpose, so it is neither a failure nor retried.
-        return "cancelled", data.get("error") or "Run was cancelled"
-    return "failed", company_error or data.get("error") or f"Run failed with status {run_status}"
+        status = "paused"
+    elif run_status == "CANCELLED":
+        status, error = "cancelled", data.get("error") or "Run was cancelled"
+    else:
+        if company_routine:
+            from agno.company.routines import _routine_result
+
+            error, report = _routine_result(data)
+            if report:
+                output = {**(output or {}), **report}
+        if run_status == "ERROR" and not error:
+            error = data.get("error") or f"Run failed with status {run_status}"
+        status = "failed" if error else "success"
+    return {"status": status, "error": error, "output": output}
 
 
 _active_schedule_run: ContextVar[Optional[tuple]] = ContextVar("active_schedule_run", default=None)
@@ -124,6 +145,10 @@ class ScheduleExecutor:
         if self._client is not None and not self._client.is_closed:
             await self._client.aclose()
             self._client = None
+
+    def _manual_run_options(self, schedule: Schedule, db: Any) -> Dict[str, Any]:
+        """Additional conditions for inserting a manually triggered run."""
+        return {}
 
     # ------------------------------------------------------------------
     async def execute(
@@ -251,10 +276,11 @@ class ScheduleExecutor:
                     "created_at": now,
                 }
 
+                run_kwargs = {} if release_schedule else self._manual_run_options(sched, db)
                 if asyncio.iscoroutinefunction(getattr(db, "create_schedule_run", None)):
-                    await db.create_schedule_run(run_dict)
+                    await db.create_schedule_run(run_dict, **run_kwargs)
                 else:
-                    db.create_schedule_run(run_dict)
+                    db.create_schedule_run(run_dict, **run_kwargs)
 
                 try:
                     token = _active_schedule_run.set((db, run_record_id))
@@ -282,14 +308,7 @@ class ScheduleExecutor:
                         "output": last_output,
                         "requirements": last_requirements,
                     }
-                    if asyncio.iscoroutinefunction(getattr(db, "update_schedule_run", None)):
-                        await db.update_schedule_run(run_record_id, **updates)
-                    else:
-                        db.update_schedule_run(run_record_id, **updates)
-
-                    if last_status in ("success", "paused", "cancelled"):
-                        break
-
+                    retryable = result.get("retryable", True)
                 except Exception as exc:
                     last_status = "failed"
                     last_error = str(exc)
@@ -300,10 +319,14 @@ class ScheduleExecutor:
                         "status": "failed",
                         "error": last_error,
                     }
-                    if asyncio.iscoroutinefunction(getattr(db, "update_schedule_run", None)):
-                        await db.update_schedule_run(run_record_id, **updates)
-                    else:
-                        db.update_schedule_run(run_record_id, **updates)
+                    retryable = True
+
+                if asyncio.iscoroutinefunction(getattr(db, "update_schedule_run", None)):
+                    await db.update_schedule_run(run_record_id, **updates)
+                else:
+                    db.update_schedule_run(run_record_id, **updates)
+                if last_status in ("success", "paused", "cancelled") or not retryable:
+                    break
 
                 if attempt < max_attempts:
                     log_info(f"Schedule {schedule_id}: retrying in {retry_delay}s (attempt {attempt}/{max_attempts})")
@@ -344,7 +367,7 @@ class ScheduleExecutor:
             # Always release the schedule lock so it doesn't stay stuck
             if release_schedule and schedule_id is not None:
                 try:
-                    next_run_at = next_run_for(sched.cron_expr, sched.timezone or "UTC")
+                    next_run_at = next_run_for(sched.cron, sched.timezone or "UTC")
                 except Exception as e:
                     log_warning(
                         f"Failed to compute next_run_at for schedule {schedule_id}; "
@@ -398,8 +421,19 @@ class ScheduleExecutor:
             )
             snapshot["company_routine_unscoped"] = unscoped
             snapshot["company_routine_id"] = schedule.id
-            snapshot["company_goal_id"] = (payload.get("metadata") or {}).get("goal_id")
+            metadata = payload.get("metadata") or {}
+            snapshot["company_goal_id"] = metadata.get("goal_id")
             snapshot["company_routine"] = True
+            # One allowance across every member and step of this Routine execution.
+            active = _active_schedule_run.get()
+            skills = metadata.get("skills") or []
+            snapshot.pop("company_finding_run_id", None)
+            snapshot.pop("company_findings_only", None)
+            if active and isinstance(skills, list) and "report-finding" in skills:
+                from agno.company.routines import _findings_only_config
+
+                snapshot["company_finding_run_id"] = active[1]
+                snapshot["company_findings_only"] = _findings_only_config(metadata)
             has_authority = True
         elif snapshot is not None:
             # The saved authority is the creator's, and nobody is present when the schedule fires.
@@ -413,6 +447,8 @@ class ScheduleExecutor:
         headers: Dict[str, str] = {
             "Authorization": f"Bearer {self.internal_service_token}",
         }
+        if schedule.managed_by != "company":
+            headers[SCHEDULE_ID_HEADER] = quote(schedule.id, safe="")
         if has_authority:
             # Loaded from the schedule, where it was stored when a person saved it. It is None when the
             # schedule was saved with authorization off, and is forwarded as it is.
@@ -510,7 +546,7 @@ class ScheduleExecutor:
         resp = await client.request(method, url, **kwargs)
 
         status = "success" if 200 <= resp.status_code < 300 else "failed"
-        error = resp.text if status == "failed" else None
+        error = _http_failure(resp) if status == "failed" else None
         return {
             "status": status,
             "status_code": resp.status_code,
@@ -543,7 +579,7 @@ class ScheduleExecutor:
             return {
                 "status": "failed",
                 "status_code": resp.status_code,
-                "error": resp.text,
+                "error": _http_failure(resp),
                 "run_id": None,
                 "session_id": None,
                 "input": None,
@@ -556,6 +592,7 @@ class ScheduleExecutor:
         except (json.JSONDecodeError, ValueError):
             return {
                 "status": "failed",
+                "retryable": False,
                 "status_code": resp.status_code,
                 "error": f"Invalid JSON in background run response: {resp.text[:500]}",
                 "run_id": None,
@@ -565,12 +602,13 @@ class ScheduleExecutor:
                 "requirements": None,
             }
 
-        run_id = body.get("run_id")
-        session_id = body.get("session_id")
+        run_id = body.get("run_id") if isinstance(body, dict) else None
+        session_id = body.get("session_id") if isinstance(body, dict) else None
 
         if not run_id or not session_id:
             return {
                 "status": "failed",
+                "retryable": False,
                 "status_code": resp.status_code,
                 "error": f"Missing run_id or session_id in background run response: {body}",
                 "run_id": run_id,
@@ -580,23 +618,33 @@ class ScheduleExecutor:
                 "requirements": None,
             }
 
-        active = _active_schedule_run.get()
-        if active is not None:
-            db, record_id = active
-            if asyncio.iscoroutinefunction(db.update_schedule_run):
-                await db.update_schedule_run(record_id, run_id=run_id, session_id=session_id)
-            else:
-                await asyncio.to_thread(db.update_schedule_run, record_id, run_id=run_id, session_id=session_id)
+        try:
+            active = _active_schedule_run.get()
+            if active is not None:
+                db, record_id = active
+                if asyncio.iscoroutinefunction(db.update_schedule_run):
+                    await db.update_schedule_run(record_id, run_id=run_id, session_id=session_id)
+                else:
+                    await asyncio.to_thread(db.update_schedule_run, record_id, run_id=run_id, session_id=session_id)
 
-        return await self._poll_run(
-            client,
-            headers,
-            resource_type,
-            resource_id,
-            run_id,
-            session_id,
-            timeout_seconds,
-        )
+            return await self._poll_run(
+                client,
+                headers,
+                resource_type,
+                resource_id,
+                run_id,
+                session_id,
+                timeout_seconds,
+            )
+        except Exception as exc:
+            # The server already accepted the run. Preserve its identity if observation fails.
+            return {
+                "status": "failed",
+                "retryable": False,
+                "error": str(exc),
+                "run_id": run_id,
+                "session_id": session_id,
+            }
 
     async def _poll_run(
         self,
@@ -619,6 +667,7 @@ class ScheduleExecutor:
             if time.monotonic() >= deadline:
                 return {
                     "status": "failed",
+                    "retryable": False,
                     "status_code": None,
                     "error": f"Polling timed out after {timeout_seconds}s for run {run_id}",
                     "run_id": run_id,
@@ -645,6 +694,7 @@ class ScheduleExecutor:
             if resp.status_code >= 400:
                 return {
                     "status": "failed",
+                    "retryable": False,
                     "status_code": resp.status_code,
                     "error": resp.text,
                     "run_id": run_id,
@@ -661,23 +711,17 @@ class ScheduleExecutor:
                 continue
 
             run_status = data.get("status")
-            settled = terminal_run_status(data, company_routine)
+            settled = terminal_run_result(data, company_routine)
             if settled is not None:
-                status, error = settled
-
-                # Extract input, output, and requirements from RunOutput
                 run_input = data.get("input") if isinstance(data.get("input"), dict) else None
-                run_output = self._extract_output(data)
                 run_requirements = self._extract_requirements(data) if run_status == "PAUSED" else None
 
                 return {
-                    "status": status,
+                    **settled,
                     "status_code": resp.status_code,
-                    "error": error,
                     "run_id": run_id,
                     "session_id": session_id,
                     "input": run_input,
-                    "output": run_output,
                     "requirements": run_requirements,
                 }
 

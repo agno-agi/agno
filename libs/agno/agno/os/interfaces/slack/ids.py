@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from agno.run.requirement import PauseType
 
@@ -8,6 +8,8 @@ from agno.run.requirement import PauseType
 
 ROW_BLOCK_PREFIX = "row"
 PAUSE_BLOCK_PREFIX = "pause"
+VIEW_CHOICE_BLOCK_PREFIX = "view_choice"
+VIEW_PICKED_BLOCK_PREFIX = "view_picked"
 
 # --- Action IDs (Slack returns these on button clicks) ---
 
@@ -19,6 +21,9 @@ ACTION_REJECT_REASON = "reject_reason"
 ACTION_FEEDBACK_SELECT = "feedback_select"
 ACTION_EXTERNAL_RESULT = "external_result"
 ACTION_INPUT_FIELD_PREFIX = "input_field:"
+ACTION_VIEW_CHOICE_PREFIX = "agno_view_choice:"
+# A view offers at most this many choices, one button each
+VIEW_CHOICE_LIMIT = 5
 
 
 # --- Block ID builders/parsers ---
@@ -54,6 +59,26 @@ def pause_block_id(run_id: str) -> str:
     return f"{PAUSE_BLOCK_PREFIX}:{run_id}"
 
 
+def view_choice_block_id(owner: str) -> str:
+    return f"{VIEW_CHOICE_BLOCK_PREFIX}:{owner}"
+
+
+def parse_view_choice_block_id(block_id: str) -> Optional[str]:
+    if not block_id.startswith(f"{VIEW_CHOICE_BLOCK_PREFIX}:"):
+        return None
+    return block_id.split(":", 1)[1] or None
+
+
+def view_picked_block_id(choices: List[int]) -> str:
+    return f"{VIEW_PICKED_BLOCK_PREFIX}:{','.join(map(str, choices))}"
+
+
+def parse_view_picked_block_id(block_id: str) -> Optional[List[int]]:
+    if not block_id.startswith(f"{VIEW_PICKED_BLOCK_PREFIX}:"):
+        return None
+    return [int(index) for index in block_id.split(":", 1)[1].split(",") if index.isdigit()]
+
+
 def reject_reason_block_id(requirement_id: str) -> str:
     return f"reject_reason:{requirement_id}"
 
@@ -75,6 +100,17 @@ def user_feedback_block_id(requirement_id: str, question_index: int) -> str:
 
 def feedback_action_id(question_index: int) -> str:
     return f"{ACTION_FEEDBACK_SELECT}:{question_index}"
+
+
+def view_choice_action_id(choice_index: int) -> str:
+    return f"{ACTION_VIEW_CHOICE_PREFIX}{choice_index}"
+
+
+def parse_view_choice_action_id(action_id: str) -> Optional[int]:
+    if not action_id.startswith(ACTION_VIEW_CHOICE_PREFIX):
+        return None
+    index = action_id[len(ACTION_VIEW_CHOICE_PREFIX) :]
+    return int(index) if index.isdigit() else None
 
 
 def external_result_block_id(requirement_id: str) -> str:

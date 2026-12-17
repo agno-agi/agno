@@ -11,8 +11,9 @@ class InMemoryRunSteeringManager(BaseRunSteeringManager):
 
     Args:
         ttl_seconds: How long a steer waits for its run. Defaults to 3600 (1 hour).
-            A steer sent to a run that never reaches another tool batch is dropped
-            after this long. Set to None to disable expiration.
+            A steer nobody takes in or drops (its run never started, or stopped where it
+            can be continued and never was) is dropped after this long. Set to None to
+            disable expiration.
     """
 
     DEFAULT_TTL_SECONDS = 60 * 60  # 1 hour, matching RedisRunSteeringManager
@@ -20,6 +21,7 @@ class InMemoryRunSteeringManager(BaseRunSteeringManager):
 
     def __init__(self, ttl_seconds: Optional[float] = DEFAULT_TTL_SECONDS):
         self.ttl_seconds = ttl_seconds
+        # A dict keeps insertion order, so a run's steers are read in the order they were added.
         self._steers: Dict[str, Dict[str, RunSteer]] = {}
         # The runs waiting for an interrupting steer, each with the loop that waits.
         self._waiters: Dict[str, List[Tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = {}
@@ -40,6 +42,7 @@ class InMemoryRunSteeringManager(BaseRunSteeringManager):
                 del self._steers[run_id]
 
     def add_steer(self, run_id: str, steer: RunSteer) -> None:
+        """Hold a steer for a run. Raises when it cannot be held."""
         with self._lock:
             self._purge_expired()
             self._steers.setdefault(run_id, {})[steer.id] = steer
@@ -52,9 +55,11 @@ class InMemoryRunSteeringManager(BaseRunSteeringManager):
                 pass  # That loop is closed: nothing is waiting on it any more.
 
     async def aadd_steer(self, run_id: str, steer: RunSteer) -> None:
+        """Hold a steer for a run (async version)."""
         self.add_steer(run_id, steer)
 
     def get_pending_steers(self, run_id: str) -> List[RunSteer]:
+        """The steers a run has not acknowledged, oldest first."""
         with self._lock:
             # The common case, a run nobody steered, stays one dict lookup.
             if run_id not in self._steers:
@@ -63,9 +68,11 @@ class InMemoryRunSteeringManager(BaseRunSteeringManager):
             return list(self._steers.get(run_id, {}).values())
 
     async def aget_pending_steers(self, run_id: str) -> List[RunSteer]:
+        """The steers a run has not acknowledged, oldest first (async version)."""
         return self.get_pending_steers(run_id)
 
     def ack_steers(self, run_id: str, steer_ids: Iterable[str]) -> None:
+        """Drop the steers a run has stored."""
         with self._lock:
             steers = self._steers.get(run_id)
             if steers is None:
@@ -76,7 +83,17 @@ class InMemoryRunSteeringManager(BaseRunSteeringManager):
                 del self._steers[run_id]
 
     async def aack_steers(self, run_id: str, steer_ids: Iterable[str]) -> None:
+        """Drop the steers a run has stored (async version)."""
         self.ack_steers(run_id, steer_ids)
+
+    def drop_steers(self, run_id: str) -> int:
+        """Drop every steer held for a run. Returns how many."""
+        with self._lock:
+            return len(self._steers.pop(run_id, {}))
+
+    async def adrop_steers(self, run_id: str) -> int:
+        """Drop every steer held for a run (async version). Returns how many."""
+        return self.drop_steers(run_id)
 
     async def await_interrupt(self, run_id: str, seen: Collection[str] = ()) -> List[str]:
         # Told by add_steer, so a run nobody steers costs nothing while it waits.

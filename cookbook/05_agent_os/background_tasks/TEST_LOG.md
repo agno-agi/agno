@@ -131,4 +131,6 @@ scenario, or live streaming exercise was performed in this smoke check.
 
 **Result:** PASS. Both steers returned 202 with the queued run's id as `steer_id`. The running run completed with a French answer, and the queued run was settled CANCELLED with the content "Delivered to run {run_id} as a steer". With `interrupt=false` the lookup finished first. With `interrupt=true` and "Answer in French" the lookup was stopped and the agent started it again, as the docstring says; with "Skip the report. Just say bonjour." the run answered "Bonjour." two seconds after the steer. Without the steer both runs completed, the second after the first.
 
+**Update (2026-12-17):** after the merge of the current steering branches, ran the app again with gpt-5.6-luna against a disposable local Postgres, served with uvicorn on another port. Handed the queued run "Skip the report. Just say bonjour." to the running one with `interrupt=false`, and two seconds later again with `interrupt=true`. Both calls returned 202 with the queued run's id as `steer_id`. The run was still RUNNING between them, then the lookup was stopped and the run completed with "Bonjour." four seconds after the first call, with the message in it once. The queued run was settled CANCELLED with "Delivered to run {run_id} as a steer". The other cases above were not run again.
+
 ---

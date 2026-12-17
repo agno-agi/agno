@@ -32,11 +32,14 @@ from agno.company.manager import AsyncCompanyManager, CompanyManager
 from agno.db.base import AsyncBaseDb, BaseDb
 from agno.db.schemas.scheduler import COMPANY_TASK_METADATA_KEY
 from agno.db.schemas.tasks import (
+    NEEDS_INPUT_MEANING,
     TASK_STATUS_MEANING,
+    task_needs_input,
     task_next_attempt,
     task_run_fields,
     task_run_id,
     task_sessions,
+    task_waiting_since,
 )
 from agno.os.auth import get_authentication_dependency
 from agno.os.job_queue import ticket_status_to_api, validate_seam_input
@@ -164,6 +167,7 @@ def _task_state(value: Dict[str, Any], ticket: Optional[Dict[str, Any]] = None) 
         "title": value.get("title"),
         "status": value["status"],
         "meaning": _STATUS_MEANING.get(value["status"], value["status"]),
+        "waiting_since": task_waiting_since(value),
         "executor": value.get("executor_id"),
         "attempt": latest.get("attempt"),
         "run_id": value.get("job_id"),
@@ -192,6 +196,11 @@ def _task_state(value: Dict[str, Any], ticket: Optional[Dict[str, Any]] = None) 
         if value["status"] == "in_review" and result.get("status") in ("ERROR", "CANCELLED"):
             # The run did not finish the work. The Task waits for a person to retry it or close it.
             state["meaning"] = "its run failed or was cancelled, waiting for a person"
+        asked = task_needs_input(value)
+        if asked is not None:
+            # The run ended to ask a person. Their answer starts the next attempt.
+            state["meaning"] = NEEDS_INPUT_MEANING
+            state["needs_input"] = asked
     return state
 
 
@@ -276,9 +285,9 @@ class _TaskStarter:
             raise HTTPException(409, "A Task's runs must stay in the database of its first run")
         return run_db
 
-    async def task_message(self, value: Dict[str, Any]) -> str:
+    async def task_message(self, value: Dict[str, Any], *, approved_pr_repo: Optional[str] = None) -> str:
         try:
-            return await _task_input(self.manager, value, accepted_execution=True)
+            return await _task_input(self.manager, value, accepted_execution=True, approved_pr_repo=approved_pr_repo)
         except LookupError as exc:
             raise HTTPException(404, str(exc))
         except ValueError as exc:
@@ -627,6 +636,7 @@ class _TaskStarter:
                 "attempt": attempt,
                 "run_db_id": run_db.id,
                 "started_by": started_by,
+                "automatic_dispatch": observed is not None,
                 "requested_from": caller.requested_from,
                 # What this input carries of the Task's context, recorded on the attempt it starts.
                 "context_sent": context_sent(message),
@@ -661,6 +671,11 @@ def get_company_runs_router(os: Any) -> APIRouter:
         dependencies=[Depends(get_scoped_user_id), Depends(refuse_product_id)],
     )
     auth = get_authentication_dependency(os.settings)
+    from agno.os.routers.company.attention import get_attention_router
+    from agno.os.routers.company.findings import get_findings_router
+
+    router.include_router(get_attention_router(os))
+    router.include_router(get_findings_router(os))
     starter = _TaskStarter(os)
     db, manager = starter.db, starter.manager
     task, executor, endpoint = starter.task, starter.executor, starter.endpoint

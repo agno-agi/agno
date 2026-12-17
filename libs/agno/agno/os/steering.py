@@ -16,7 +16,14 @@ from agno.os.middleware.user_scope import (
     verify_run_in_session_via_db,
 )
 from agno.run.base import RunStatus
-from agno.run.cancel import ais_run_executing
+from agno.run.cancel import (
+    aget_run_owner,
+    ais_cancelled,
+    ais_run_executing,
+    ais_run_registered_here,
+    get_cancellation_manager,
+)
+from agno.run.cancellation_management.base import RunOwner
 from agno.run.steer import asteer_run, get_steering_manager
 from agno.utils.log import log_error
 
@@ -33,18 +40,37 @@ _NOT_EXECUTING = (
 _CONTINUED_FROM = (RunStatus.paused.value, RunStatus.error.value)
 
 
-async def _ais_being_continued(run_id: str, status: Optional[str]) -> bool:
-    """Whether a run whose row reads PAUSED or ERROR is executing again, in a process this one can ask.
+async def _ais_executing(run_id: str) -> bool:
+    """Whether the run is registered as executing, in a process a steer held here reaches.
 
-    A foreground continue has no queue ticket and does not store the run before it executes. The
-    run registers itself for cancellation for as long as it executes, which is what is asked here.
+    A run registers itself for cancellation for as long as it executes, whatever its stored row
+    says: a foreground run stores nothing before its first checkpoint, and a foreground continue
+    keeps the row it stopped with. A cancellation manager shared between processes lists the runs
+    of all of them, so when steers stay in this process the run must have registered in it too.
     """
-    if status not in _CONTINUED_FROM:
-        return False
     try:
-        return await ais_run_executing(run_id)
+        if not await ais_run_executing(run_id):
+            return False
     except Exception:
         return False
+    return get_steering_manager().reaches_other_processes or await ais_run_registered_here(run_id)
+
+
+async def _ais_being_cancelled(run_id: str) -> bool:
+    """Whether somebody asked to cancel the run and it has not ended yet. It reads no steer any more."""
+    try:
+        return await ais_cancelled(run_id)
+    except Exception:
+        return False
+
+
+def _unregistered_run_is_out_of_reach() -> bool:
+    """Whether a run the cancellation manager does not list as executing cannot take a steer held here.
+
+    True when steers stay in this process, or when the cancellation manager lists the runs of every
+    process. A cancellation manager of one process next to a shared steering manager cannot tell.
+    """
+    return not get_steering_manager().reaches_other_processes or get_cancellation_manager().reaches_other_processes
 
 
 async def _aread_run_status(db: Any, run_id: str) -> Optional[str]:
@@ -81,8 +107,53 @@ def _held_by_another_process(request: Request, ticket: Optional[Dict[str, Any]])
     return ticket.get("locked_by") != getattr(queue_worker, "worker_id", None)
 
 
+def _may_be_claimed_by_another_process(request: Request, ticket: Optional[Dict[str, Any]]) -> bool:
+    """Whether the run waits in a queue that workers of other processes claim from, while steers stay in this one.
+
+    No worker holds a queued run yet, so nothing says which process will execute it. A store says
+    whether other processes claim from it (``reaches_other_processes``); one that does not say is
+    taken to be shared, as the database stores are.
+    """
+    if ticket is None or ticket.get("status") != "queued" or get_steering_manager().reaches_other_processes:
+        return False
+    queue_worker = getattr(request.app.state, "queue_worker", None)
+    return bool(getattr(getattr(queue_worker, "store", None), "reaches_other_processes", True))
+
+
 # The ticket's name for the component type of each steer route.
 _TICKET_COMPONENT_TYPE = {"agents": "agent", "teams": "team"}
+
+
+def _is_path_component(
+    bound_type: Optional[str], bound_id: Optional[str], component: Any, component_type: ComponentType, component_id: str
+) -> bool:
+    """Whether the component a run is bound to is the path component."""
+    if bound_type != _TICKET_COMPONENT_TYPE.get(component_type):
+        return False
+    return bound_id in (component_id, getattr(component, "id", None) or component_id)
+
+
+def _ticket_binds(
+    ticket: Optional[Dict[str, Any]], component: Any, component_type: ComponentType, component_id: str
+) -> bool:
+    """Whether the run's queue ticket says it is a run of the path component."""
+    if ticket is None:
+        return False
+    return _is_path_component(
+        ticket.get("component_type"), ticket.get("component_id"), component, component_type, component_id
+    )
+
+
+async def _aread_owner(run_id: str) -> Optional[RunOwner]:
+    """Who the run says it belongs to while it executes, or None when it is not known.
+
+    A foreground run stores nothing before its first checkpoint, so until then this is all that
+    ties it to a component and a user.
+    """
+    try:
+        return await aget_run_owner(run_id)
+    except Exception:
+        return None
 
 
 def _queued_run_not_found(queued_run_id: str) -> HTTPException:
@@ -190,12 +261,31 @@ async def asteer_component_run(
     """
     if (input is None) == (queued_run_id is None):
         raise HTTPException(status_code=422, detail="Send either input or queued_run_id")
+    if queued_run_id is None and (not isinstance(input, str) or not input.strip()):
+        # Said first: what is wrong with the request does not depend on the run it names
+        raise HTTPException(status_code=400, detail="A steer needs a non-empty text input")
+    ticket = await _aread_ticket(request, run_id)
+    owner = await _aread_owner(run_id)
+    executes_as_component = owner is not None and _is_path_component(
+        owner.component_type, owner.component_id, component, component_type, component_id
+    )
     scoped_user_id = get_scoped_user_id(request)
+    if owner is not None:
+        # What an executing run says of itself is not overruled by a stored row or a queue ticket:
+        # a second run started under the same id can write those, and cannot replace the owner.
+        # A factory's run says so too: the component a factory produces carries the factory's id.
+        of_another_user = scoped_user_id is not None and owner.user_id not in (None, scoped_user_id)
+        if not executes_as_component or of_another_user:
+            raise HTTPException(status_code=404, detail="Run not found")
     if scoped_user_id is not None:
         # Non-admin JWT callers must supply a session_id and the run must live in a session they own.
         if not session_id:
             raise HTTPException(status_code=400, detail=SESSION_ID_REQUIRED)
-        if is_factory:
+        owned = owner is not None and (owner.session_id, owner.user_id) == (session_id, scoped_user_id)
+        # A run executing as the caller's own, in the session they named, needs no stored row to say so.
+        if executes_as_component and owned:
+            pass
+        elif is_factory:
             await verify_run_in_session_via_db(
                 db, session_id, run_id, scoped_user_id, component_type=component_type, component_id=component_id
             )
@@ -204,21 +294,46 @@ async def asteer_component_run(
                 component, session_id, run_id, scoped_user_id, component_type=component_type, component_id=component_id
             )
     else:
-        # RBAC without isolation: the run must still belong to the gated component.
+        # RBAC without isolation: the run must belong to the gated component. A run that nothing ties
+        # to it (a stored row, a queue ticket, what the run says while it executes) is not steered on
+        # the run_id alone: the steer would reach the model of a run of any other component.
         await verify_run_belongs_to_component(
-            request, db, component_type=component_type, component_id=component_id, run_id=run_id, session_id=session_id
+            request,
+            db,
+            component_type=component_type,
+            component_id=component_id,
+            run_id=run_id,
+            session_id=session_id,
+            require_run=not (executes_as_component or _ticket_binds(ticket, component, component_type, component_id)),
         )
 
     status = await _aread_run_status(db, run_id)
-    ticket = await _aread_ticket(request, run_id)
     # The queue still has work to do on a run whose ticket waits for a worker (a retry, a continue) or
     # is held by one. The row of such a run can read ERROR or PAUSED.
     queue_has_work = ticket is not None and ticket.get("status") in ("queued", "running")
-    if status in _NOT_EXECUTING and not queue_has_work and not await _ais_being_continued(run_id, status):
-        raise HTTPException(
-            status_code=409,
-            detail=f"Run is {status}. Only a run that is executing can be steered; send the input as a new run.",
-        )
+    if not queue_has_work:
+        executing = await _ais_executing(run_id)
+        if status in _NOT_EXECUTING and not (executing and status in _CONTINUED_FROM):
+            raise HTTPException(
+                status_code=409,
+                detail=f"Run is {status}. Only a run that is executing can be steered; send the input as a new run.",
+            )
+        if not executing and await _ais_being_cancelled(run_id):
+            raise HTTPException(
+                status_code=409,
+                detail="Run is being cancelled. Only a run that is executing can be steered; send the input as a new run.",
+            )
+        if not executing and _unregistered_run_is_out_of_reach():
+            # Accepting it would lose it: nothing that executes would read it.
+            if status is None:
+                raise HTTPException(status_code=404, detail="Run not found")
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Run is not executing in a process this one can steer. "
+                    "With more than one process, set QueueConfig(redis=...) so a steer reaches every process."
+                ),
+            )
     if _held_by_another_process(request, ticket):
         # Accepting it would lose it: the in-memory steering manager is read by this process only.
         raise HTTPException(
@@ -228,7 +343,18 @@ async def asteer_component_run(
                 "Set QueueConfig(redis=...) so a steer reaches every process."
             ),
         )
+    if _may_be_claimed_by_another_process(request, ticket):
+        # Accepting it would lose it whenever the worker that claims the run is not this process's.
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Run waits for a queue worker, and a worker of another process may take it, which this "
+                "one cannot steer. Set QueueConfig(redis=...) so a steer reaches every process."
+            ),
+        )
 
+    # The steer of a queued run is held under the queued run's id
+    named: Dict[str, Any] = {}
     if queued_run_id is not None:
         input = await _aqueued_input(
             request,
@@ -250,9 +376,13 @@ async def asteer_component_run(
             raise HTTPException(status_code=503, detail="Steering is unavailable")
         if not recorded:
             raise _queued_run_started(queued_run_id)
+        named["steer_id"] = queued_run_id
 
+    # The routes require the component to have asteer_run, so the component's own is the one called:
+    # a subclass or a remote component may hold steers its own way. A factory has no instance.
+    hold = asteer_run if is_factory else getattr(component, "asteer_run", asteer_run)
     try:
-        steer = await asteer_run(run_id, input or "", interrupt=interrupt, steer_id=queued_run_id)
+        steer = await hold(run_id, input or "", interrupt=interrupt, **named)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:

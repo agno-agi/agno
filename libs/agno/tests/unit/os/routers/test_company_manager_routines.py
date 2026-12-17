@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import threading
 import time
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -65,29 +66,34 @@ SCOPES = [
 class ScriptedModel(Model):
     """Choose calls from current-run tool results, without shared turn counters."""
 
-    def __init__(self, steps=()):
+    def __init__(self, steps=(), final_message="Review complete"):
         super().__init__(id="offline-company-review", provider="test")
-        self.steps = steps
+        self.turns = {}
+        result_count = 0
+        for step in steps:
+            calls = step if isinstance(step, list) else [step]
+            self.turns[result_count] = calls
+            result_count += len(calls)
+        self.final_message = final_message
 
     def invoke(self, messages, *args, **kwargs):
         start = max((i for i, message in enumerate(messages) if message.role == "user"), default=-1)
         results = [message for message in messages[start + 1 :] if message.role == "tool"]
-        if len(results) < len(self.steps):
-            name, arguments = self.steps[len(results)]
-            if callable(arguments):
-                arguments = arguments(results)
-            return ModelResponse(
-                role="assistant",
-                tool_calls=[
+        calls = self.turns.get(len(results))
+        if calls:
+            tool_calls = []
+            for index, (name, arguments) in enumerate(calls, start=len(results)):
+                if callable(arguments):
+                    arguments = arguments(results)
+                tool_calls.append(
                     {
-                        "id": "call-" + str(len(results)),
+                        "id": "call-" + str(index),
                         "type": "function",
                         "function": {"name": name, "arguments": json.dumps(arguments)},
                     }
-                ],
-                response_usage=MessageMetrics(),
-            )
-        return ModelResponse(role="assistant", content="Review complete", response_usage=MessageMetrics())
+                )
+            return ModelResponse(role="assistant", tool_calls=tool_calls, response_usage=MessageMetrics())
+        return ModelResponse(role="assistant", content=self.final_message, response_usage=MessageMetrics())
 
     async def ainvoke(self, *args, **kwargs):
         return self.invoke(*args, **kwargs)
@@ -816,6 +822,110 @@ def test_status_success_does_not_hide_unrecovered_failure(case):
     assert _routine_failure({"tools": tools}) is not None
 
 
+HASH_REFUSAL = "Proposal evidence changed; read the Source again before proposing work"
+
+
+def _mistyped(content_hash):
+    """The hash with its last character wrong, as a model copies 64 characters."""
+    return content_hash[:-1] + ("0" if content_hash[-1] != "0" else "1")
+
+
+@pytest.mark.parametrize("retry", ["same proposal", "mistyped again", "another proposal", "no retry"])
+async def test_a_proposal_refused_for_a_mistyped_hash_is_a_healthy_run_only_when_made_again_and_saved(tmp_path, retry):
+    async with system(tmp_path) as s:
+        manager = CompanyManager(s.db)
+        goal = manager.create(name="Docs", user_id="alice")
+        project = manager.create_project(goal_id=goal["id"], name="Guides", user_id="alice")
+        manager.transition_project(project_id=project["id"], target="active", reason="Approved")
+        path = tmp_path / "source.md"
+        path.write_text("The released API needs a guide.")
+        source = manager.create_source(goal_id=goal["id"], type="markdown", reference=str(path))
+
+        def proposal(results, wrong=False, **changes):
+            observed = json.loads(results[-1].content)["content_hash"]
+            return {
+                "source_id": source["id"],
+                "project_id": project["id"],
+                "title": "Document API",
+                "brief": "Write the missing guide",
+                "proposal_key": "api-guide",
+                "evidence_links": [path.as_uri()],
+                "evidence_hashes": {path.as_uri(): _mistyped(observed) if wrong else observed},
+                **changes,
+            }
+
+        read = ("read_goal_source", {"source_id": source["id"], "path": path.name})
+        steps = [read, ("intake_goal_source", lambda results: proposal(results, wrong=True))]
+        if retry == "same proposal":
+            # The model sends the fields it left out the first time as null.
+            steps += [read, ("intake_goal_source", lambda results: proposal(results, context=None, executor_id=None))]
+        elif retry == "mistyped again":
+            steps += [read, ("intake_goal_source", lambda results: proposal(results, wrong=True))]
+        elif retry == "another proposal":
+            other = {"title": "Document the CLI", "proposal_key": "cli-guide"}
+            steps += [read, ("intake_goal_source", lambda results: proposal(results, **other))]
+        s.os._mini_agent.model = ScriptedModel(steps)
+        row = await create_routine(s, goal["id"])
+        result = await s.executor.execute(s.db.get_schedule(row["id"]), s.db, release_schedule=False)
+        tasks, total = s.db.get_tasks(goal_id=goal["id"])
+        run = (await ScheduleManager(s.db).aget_runs(row["id"]))[0]
+        if retry == "same proposal":
+            assert result["status"] == "success" and run.status == "success", result
+            assert total == 1 and tasks[0]["title"] == "Document API"
+            # The Task carries the hash the Source was read with, not the mistyped one.
+            assert (
+                tasks[0]["evidence"][0]["content_hash"] == manager.read_source(source["id"], "run")[0]["content_hash"]
+            )
+        else:
+            assert result["status"] == "failed" and run.status == "failed", result
+            assert result["error"] == "intake_goal_source failed: " + HASH_REFUSAL
+            # A wrong hash never saves a proposal; another proposal is saved and does not hide the refusal.
+            assert [task["title"] for task in tasks] == (["Document the CLI"] if retry == "another proposal" else [])
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["recovered", "failed_retry", "retry_denied", "other_proposal", "other_source", "earlier_success", "other_refusal"],
+)
+def test_a_saved_proposal_hides_only_the_hash_refusal_of_the_same_proposal(case):
+    arguments = {
+        "source_id": "source-1",
+        "title": "Document API",
+        "brief": "Write the missing guide",
+        "proposal_key": "api-guide",
+        "evidence_links": ["file:///docs/api.md"],
+    }
+    refused = {
+        "tool_name": "intake_goal_source",
+        "tool_args": {**arguments, "evidence_hashes": {"file:///docs/api.md": "0" * 64}},
+        "tool_call_error": True,
+        "result": HASH_REFUSAL,
+    }
+    saved = {
+        "tool_name": "intake_goal_source",
+        "tool_args": {**arguments, "evidence_hashes": {"file:///docs/api.md": "1" * 64}, "context": None},
+        "tool_call_error": False,
+        "result": json.dumps({"id": "task-1"}),
+    }
+    if case == "failed_retry":
+        saved.update(tool_call_error=True, result=HASH_REFUSAL)
+    elif case == "retry_denied":
+        # The first refusal stays the one that is reported.
+        saved.update(tool_call_error=True, result="Missing permission: tasks:write")
+    elif case == "other_proposal":
+        saved["tool_args"]["title"] = "Document the CLI"
+    elif case == "other_source":
+        saved["tool_args"]["source_id"] = "source-2"
+    elif case == "other_refusal":
+        refused["result"] = "Missing permission: tasks:write"
+    tools = [saved, refused] if case == "earlier_success" else [refused, saved]
+    failure = _routine_failure({"tools": tools})
+    if case == "recovered":
+        assert failure is None
+    else:
+        assert failure == "intake_goal_source failed: " + refused["result"]
+
+
 async def test_no_auth_declared_review_can_run_locally(tmp_path):
     db = SqliteDb(db_file=str(tmp_path / "local.db"))
     os = make_os(db)
@@ -852,7 +962,10 @@ async def test_human_chat_configures_superagent_routine(tmp_path, tool, enabled)
         kwargs = {"name": "Docs", "routines": [declaration(enabled=enabled).model_dump()]}
         if tool == "create_goal_routine":
             goal = CompanyManager(s.db).create(name="Docs", user_id="alice")
-            kwargs = {"goal_id": goal["id"], **declaration(enabled=enabled).model_dump(exclude={"auto_accept"})}
+            kwargs = {
+                "goal_id": goal["id"],
+                **declaration(enabled=enabled).model_dump(exclude={"auto_accept", "service_account"}),
+            }
         s.os.manager.model = ScriptedModel([(tool, kwargs)])
         response = await s.client.post(
             "/teams/" + MANAGER_TEAM_ID + "/runs", headers=s.headers, data={"message": "Set up a weekly review"}
@@ -876,7 +989,7 @@ async def test_human_chat_routine_needs_runner_permission(tmp_path, tool):
         kwargs = {"name": "Docs", "routines": [declaration().model_dump()]}
         if tool == "create_goal_routine":
             goal = CompanyManager(s.db).create(name="Docs", user_id="alice")
-            kwargs = {"goal_id": goal["id"], **declaration().model_dump(exclude={"auto_accept"})}
+            kwargs = {"goal_id": goal["id"], **declaration().model_dump(exclude={"auto_accept", "service_account"})}
         s.os.manager.model = ScriptedModel([(tool, kwargs)])
         response = await s.client.post(
             "/teams/" + MANAGER_TEAM_ID + "/runs", headers=s.headers, data={"message": "Set up a weekly review"}
@@ -1051,14 +1164,27 @@ async def test_pending_disabled_routine_rejects_overlapping_activation(tmp_path,
     finish = asyncio.Event()
     original = db.add_goal_routine
 
+    loop = asyncio.get_running_loop()
+    paused = threading.Event()
+    release = threading.Event()
+
     async def pause_after_link(*args, **kwargs):
-        row = await original(*args, **kwargs) if async_db else await asyncio.to_thread(original, *args, **kwargs)
+        row = await original(*args, **kwargs)
         if not linked.is_set():
             linked.set()
             await asyncio.wait_for(finish.wait(), 10)
         return row
 
-    monkeypatch.setattr(db, "add_goal_routine", pause_after_link)
+    # A sync db's methods run in a worker thread, so its stub must be a plain function.
+    def pause_after_link_sync(*args, **kwargs):
+        row = original(*args, **kwargs)
+        if not paused.is_set():
+            paused.set()
+            loop.call_soon_threadsafe(linked.set)
+            release.wait(10)
+        return row
+
+    monkeypatch.setattr(db, "add_goal_routine", pause_after_link if async_db else pause_after_link_sync)
     try:
         async with AsyncClient(transport=ASGITransport(app=os.get_app()), base_url="http://test") as client:
             goal = await client.post("/company/goals", json={"name": "Docs"})
@@ -1071,6 +1197,7 @@ async def test_pending_disabled_routine_rejects_overlapping_activation(tmp_path,
                 assert duplicate.status_code == 409, duplicate.text
             finally:
                 finish.set()
+                release.set()
                 created = await first
             assert created.status_code == 201, created.text
             row = created.json()

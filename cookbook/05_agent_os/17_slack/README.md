@@ -21,6 +21,7 @@ hands each event to the interface. The demo environment installs both.
 | File | What it teaches |
 |---|---|
 | `basic.py` | One persistent Agent; DMs versus channel mention filtering |
+| `thread_followups.py` | Choose which untagged replies to answer after a mention |
 | `streaming_ux.py` | Loading messages, suggested prompts, task cards, long replies, and Stop |
 | `slack_tools.py` | Channel history, threads, workspace search, and file transfer |
 | `user_memory.py` | Cross-thread user memory with resolved Slack identity |
@@ -94,7 +95,7 @@ Add these only when you need them:
 
 | Event | Purpose |
 |---|---|
-| `message.channels`, `message.groups`, `message.mpim` | Answer channel and group-DM messages without a mention (`reply_to_mentions_only=False`, or `peer_agents.py`) |
+| `message.channels`, `message.groups`, `message.mpim` | Answer channel and group-DM messages without a mention (`reply_to_mentions_only=False`, `reply_to_thread_after_mention=True`, or `peer_agents.py`) |
 | `assistant_thread_started` | Suggested prompts on new threads of an assistant view app |
 
 The events URL is `https://YOUR-PUBLIC-HOST/slack/events`. Slack sends a signed
@@ -133,7 +134,8 @@ scopes.
 
 The manifest turns interactivity on, with the request URL
 `https://YOUR-PUBLIC-HOST/slack/interactions`. Approval buttons and submitted
-input resume paused runs through it.
+input resume paused runs through it, and view choices send their answer
+through it.
 
 ### 6. Environment Variables
 
@@ -174,7 +176,7 @@ view.
 | Method | Route | Purpose |
 |---|---|---|
 | `POST` | `/slack/events` | URL verification and incoming Slack events |
-| `POST` | `/slack/interactions` | HITL buttons and form submissions |
+| `POST` | `/slack/interactions` | HITL buttons, form submissions and view choices |
 
 A request with a missing, bad, or stale signature gets `403`. Custom prefixes
 replace `/slack`; each app in a multi-bot example points its event and
@@ -186,6 +188,31 @@ With `reply_to_mentions_only=True`, the interface answers `app_mention` events
 in channels and ignores other channel messages. Direct messages are always
 answered. With the flag off, ordinary channel messages are answered and the
 duplicate `app_mention` is ignored.
+
+With `reply_to_thread_after_mention=True` as well, the bot follows threads
+where it was mentioned or posted. Each untagged follow-up runs as its sender.
+A local Agent or Team sees the opening message and up to eight recent replies,
+including messages from before it joined. It can answer a follow-up or call
+`skip_reply` to leave a side conversation alone. This uses the normal run
+without a separate model call to decide. A skipped run can still appear in
+session history, but Slack shows no loading indicator, tool card or reply.
+The interface holds the first response until a regular tool starts or the
+turn ends, in case the model sends text before calling `skip_reply`.
+If Slack cannot refresh a thread the bot has already joined, the agent can
+still answer or skip using the message and any available session history.
+
+Direct mentions and DMs do not offer `skip_reply`. Workflows, remote components
+and external coding agents keep their existing behavior of answering each
+eligible follow-up because they cannot accept this per-run tool.
+
+With Super Agent and `report_finished_work=True`, a background run started from
+Slack also reports its outcome in the same thread. The reply can include the
+agent's output, so use a thread where everyone may see the result. Durable queue
+delivery can recover missed results after a restart. Structured results appear
+as JSON. If a run fails, Slack points you to AgentOS for the error details.
+A result waits for the turn that started it to finish saving, even if another
+tool takes more than five minutes. Until Slack confirms delivery, Super Agent
+can still report the outcome on the next turn.
 
 Each Slack thread becomes one AgentOS session:
 
@@ -345,7 +372,8 @@ agent_os.interfaces.append(
   change an admin makes applies to the next message. The same holds when a
   paused run is resumed and before a Task's result is posted back.
 - **Not allowed.** The sender gets a private reply that says to ask their admin.
-  For Super Agent the reply asks for platform access.
+  For Super Agent the reply asks for platform access. When their permissions
+  cannot be checked, e.g. the role database is down, the message is refused.
 - **Guests and people from other organizations** (shared channels) start
   disabled. An admin enables them in the user directory.
 - **Other apps** are not run. Map an app in `users=` to run it as a principal.
@@ -353,6 +381,19 @@ agent_os.interfaces.append(
   sender who holds none.
 
 Without `authorize_senders` nothing changes: see the next sections.
+
+**Audit.** With `Authorization(audit=True)`, in every mode (`users=`,
+`default_role=`, `authorize_senders` or none), each run, approval and Stop
+decision goes to `GET /authz/decisions` as an HTTP request would, with the
+sender or clicker as the actor. A sender `users=` does not link is recorded as
+refused, and each Task result posted or held back as a read of
+`SLACK /company/tasks/{task_id}` (`tasks:read`); a Task check that could not be
+made is recorded as refused on each retry. A Stop on the whole thread records
+only the runs it stops. Unlike HTTP, a Stop by someone who may not stop the run
+is recorded as refused (HTTP allows the cancel, 404 under user isolation), and
+so is a fail-closed directory outage (HTTP answers 503 with no row).
+`GET /authz/decisions` does not return the refusal reason; an `AuditSink`
+receives it.
 
 ## Workspace Search Action
 
@@ -409,6 +450,46 @@ Team-level approval lives in
 [`05_human_in_the_loop/team_approval.py`](../05_human_in_the_loop/team_approval.py);
 Slack renders those requirements through the same route.
 
+## Generated Views
+
+Ask for a dashboard, a chart or interactive choices in a channel thread.
+For example, try "Show a bar chart of open items for Juniper (2), Alder (12)
+and Cedar (0). Include the total and let me choose a project to discuss."
+
+The Slack interface describes a small reply format to the agent through its
+run dependencies. The agent decides whether to use it. Ordinary text still
+streams. A complete view appears together once the data has been validated.
+Set `Slack(..., generated_views=False)` to disable it. It also needs
+`markdown=True` (the default).
+
+Start the reply with the view. Text after the view's closing fence is
+posted as the next message. The view can include a summary, up to ten
+metrics, two [native charts](https://docs.slack.dev/reference/block-kit/blocks/data-visualization-block/),
+one rectangular table of strings (100 rows by 20 columns at most), ten
+sections and one question. Bar, line and area charts take up to 12 series
+with one value per label (up to 20). A pie takes one series with at most
+12 positive values. Longer labels and series names are shortened to 20
+characters and titles to 50. Slack receives a text version of the data
+for clients that only read text. If Slack rejects the layout, the
+interface retries as text. An invalid view is posted as plain text with
+its data. A view without its closing fence is posted as "Incomplete view",
+which asks for the data again as a table.
+
+Everyone in the conversation can see the view and the answer. Only the
+requester can send one of the two to five choices (up to 30 characters each).
+Enable the interaction URL in step 5 of the setup above. After confirmation the agent gets
+"I chose Alder" as a new turn in the original thread under the sender's
+usual permissions. Every button stays on the view with its own label, and
+a line under the buttons lists each choice sent ("Picked: Alder"), so anyone
+reading the thread later sees every option and which were taken.
+The requester can send another choice as a new turn in the same thread.
+Clicking the same choice again does not run it twice. A refused or busy
+choice leaves the view unchanged.
+The agent needs conversation history to interpret answers.
+Use choice buttons for conversation. For approvals and collecting input,
+use the human-in-the-loop examples above. The generated view
+accepts no custom actions, callback URLs or arbitrary Block Kit.
+
 ## Claude Code and Codex Agents
 
 `ClaudeAgent` and `CodexAgent` run behind the same interface. With a database
@@ -460,15 +541,25 @@ agent_os.interfaces.append(Slack(team=agent_os.manager))
 app = agent_os.get_app()
 ```
 
+- When a Task will open a PR, **Start Task** approves the displayed revision,
+  executor and repository. If the brief or attached context changes, Super Agent
+  needs a new confirmation. A delegated approver uses their own permissions and
+  is recorded as the person who accepted and started the Task. The conversation
+  keeps its original owner.
 - Starting a Task ends the turn with a receipt in the thread. The Task runs in
   its own session on the durable queue.
-- When the Task has a result (in review, done, or cancelled, or its run ended in
-  an error), the result is posted once into the thread that started it, with its
-  recorded evidence count. The posted message carries the Task and attempt in
-  its message metadata, so a restart does not post it again.
-- A result is posted only to the thread whose run started the Task, and only
-  when the run's user wrote the Slack message that started it (read back from
-  Slack). Anyone who asks in a thread gets their own Task's result there.
+- Super Agent replies in the thread that started a Task after checking the sender
+  and their current access. The result shows the outcome and how to respond.
+  Slack metadata identifies the Task and attempt across restarts.
+- When work starts outside Slack, Super Agent can return the result to its
+  original proposal in the configured proactive channel. Everyone in the channel
+  can read the result. Slack also shows the reply in the channel when the Task
+  needs review, asks a question or fails. Other outcomes stay in the thread.
+  The Goal and Project must still allow the post.
+- The proactive check skips a review, retry or question already delivered in that
+  channel. If a thread is eligible, the check allows 15 minutes for delivery
+  before considering a separate channel post. A reply to the result refers
+  to the current attempt.
 - On a durable queue, when a restart cuts a turn off, the thread is told its
   message was not answered, and the reply left streaming is closed.
 
@@ -500,9 +591,10 @@ list replaces the defaults, so keep `/health` and `/docs` in it.
   is posted only into a thread holding a real Slack message by that user, but
   the user id itself is not checked. For shared workspaces, turn on
   `authorization=` with `users=`.
-- **A Task result can be posted twice.** Slack interfaces that share a bot token
-  but differ in `users=` or `resolve_user_identity` each post Task results, so a
-  Task both accept can be posted twice.
+- **A Slack-started Task can get two replies.** Interfaces that share a bot token
+  but use different sender mappings may both accept the same starting message.
+  Only the configured proactive interface handles replies under proposals for
+  work started outside Slack.
 - **An approval decided outside Slack does not post into the thread.** When a
   Claude Code or Codex approval is decided through the AgentOS API or UI, the run
   finishes, but nothing is posted into the Slack thread; the next click on the

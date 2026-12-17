@@ -764,13 +764,13 @@ class SchedulerTools(Toolkit):
                 if_exists="update",
                 user_id=self._owner(run_context),
             )
-            log_debug(f"Schedule created: {schedule.name} ({schedule.cron_expr})")
+            log_debug(f"Schedule created: {schedule.name} ({schedule.cron})")
             return json.dumps(
                 {
                     "status": "created",
                     "id": schedule.id,
                     "name": schedule.name,
-                    "cron": schedule.cron_expr,
+                    "cron": schedule.cron,
                     "endpoint": schedule.endpoint,
                     "timezone": schedule.timezone,
                     "enabled": schedule.enabled,
@@ -798,7 +798,7 @@ class SchedulerTools(Toolkit):
                 {
                     "id": s.id,
                     "name": s.name,
-                    "cron": s.cron_expr,
+                    "cron": s.cron,
                     "endpoint": s.endpoint,
                     "timezone": s.timezone,
                     "enabled": s.enabled,
@@ -829,7 +829,7 @@ class SchedulerTools(Toolkit):
                 {
                     "id": schedule.id,
                     "name": schedule.name,
-                    "cron": schedule.cron_expr,
+                    "cron": schedule.cron,
                     "endpoint": schedule.endpoint,
                     "method": schedule.method,
                     "timezone": schedule.timezone,
@@ -1156,13 +1156,13 @@ class SchedulerTools(Toolkit):
                 if_exists="update",
                 user_id=self._owner(run_context),
             )
-            log_debug(f"Schedule created: {schedule.name} ({schedule.cron_expr})")
+            log_debug(f"Schedule created: {schedule.name} ({schedule.cron})")
             return json.dumps(
                 {
                     "status": "created",
                     "id": schedule.id,
                     "name": schedule.name,
-                    "cron": schedule.cron_expr,
+                    "cron": schedule.cron,
                     "endpoint": schedule.endpoint,
                     "timezone": schedule.timezone,
                     "enabled": schedule.enabled,
@@ -1190,7 +1190,7 @@ class SchedulerTools(Toolkit):
                 {
                     "id": s.id,
                     "name": s.name,
-                    "cron": s.cron_expr,
+                    "cron": s.cron,
                     "endpoint": s.endpoint,
                     "timezone": s.timezone,
                     "enabled": s.enabled,
@@ -1221,7 +1221,7 @@ class SchedulerTools(Toolkit):
                 {
                     "id": schedule.id,
                     "name": schedule.name,
-                    "cron": schedule.cron_expr,
+                    "cron": schedule.cron,
                     "endpoint": schedule.endpoint,
                     "method": schedule.method,
                     "timezone": schedule.timezone,

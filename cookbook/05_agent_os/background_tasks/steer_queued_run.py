@@ -38,6 +38,9 @@ Try it:
    With interrupt=true the lookup is stopped first. The agent then decides
    what to do: after "Answer in French" it starts the lookup again, after
    "Skip the report. Just say bonjour." it answers at once.
+   Sent with interrupt=false and then again with interrupt=true, the message
+   is still held once: the second call asks the run to take in at once what
+   it was holding for after the step.
 5. Poll GET /agents/research-agent/runs/{run_id}?session_id={session_id}.
    The run is COMPLETED and its answer is in French.
 6. Poll the queued run the same way. It is CANCELLED, with the content

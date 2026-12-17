@@ -11,6 +11,7 @@ from typing import (
     Iterator,
     List,
     Optional,
+    Set,
     Type,
     Union,
     cast,
@@ -31,7 +32,7 @@ from agno.run import RunContext
 from agno.run.agent import RUN_OUTPUT_EVENT_TYPES, RunOutput, RunOutputEvent
 from agno.run.messages import RunMessages
 from agno.run.requirement import RunRequirement
-from agno.run.steer import RunInterrupt
+from agno.run.steer import RunInterrupt, without_interrupted_text
 from agno.run.steering_management.base import RunSteer
 from agno.run.team import (
     TEAM_RUN_OUTPUT_EVENT_TYPES,
@@ -41,6 +42,7 @@ from agno.run.team import (
 )
 from agno.session import TeamSession
 from agno.tools.function import Function
+from agno.utils.agent import tool_call_limit_left
 from agno.utils.events import (
     create_team_compression_completed_event,
     create_team_compression_started_event,
@@ -48,7 +50,6 @@ from agno.utils.events import (
     create_team_followups_started_event,
     create_team_model_request_completed_event,
     create_team_model_request_started_event,
-    create_team_run_steered_event,
     create_team_parser_model_response_completed_event,
     create_team_parser_model_response_started_event,
     create_team_reasoning_completed_event,
@@ -60,10 +61,10 @@ from agno.utils.events import (
     create_team_tool_call_error_event,
     create_team_tool_call_started_event,
     handle_event,
+    run_steered_events,
 )
 from agno.utils.log import log_debug, log_warning
 from agno.utils.merge_dict import merge_dictionaries
-from agno.utils.message import tool_call_limit_left
 from agno.utils.reasoning import (
     add_reasoning_metrics_to_metadata,
     add_reasoning_step_to_metadata,
@@ -987,7 +988,7 @@ def _handle_model_response_stream(
     # A continued run has already spent part of its limit.
     tool_call_limit = team.tool_call_limit
     if continued:
-        tool_call_limit = tool_call_limit_left(tool_call_limit, run_messages.messages)
+        tool_call_limit = tool_call_limit_left(tool_call_limit, run_messages.messages, run_response)
 
     reasoning_state = {
         "reasoning_started": False,
@@ -1010,6 +1011,8 @@ def _handle_model_response_stream(
 
     full_model_response = ModelResponse()
     steered: List[RunSteer] = []
+    # A steer a failed fallback model had taken in is taken in again by the next one: it is reported once.
+    reported: Set[str] = set()
     for model_response_event in call_model_stream_with_fallback(
         team.model,
         team.fallback_config,
@@ -1030,16 +1033,14 @@ def _handle_model_response_stream(
             team, run_response, session, run_messages, run_context, steered=steered
         ),
     ):
-        # A steer the leader took in after the last tool batch, reported before the model call it steers.
-        while steered:
-            steer = steered.pop(0)
-            if stream_events:
-                yield handle_event(  # type: ignore
-                    create_team_run_steered_event(run_response, steer),
-                    run_response,
-                    events_to_skip=team.events_to_skip,
-                    store_events=team.store_events,
-                )
+        yield from run_steered_events(
+            run_response,
+            steered,
+            reported,
+            stream_events=stream_events,
+            events_to_skip=team.events_to_skip,  # type: ignore
+            store_events=team.store_events,
+        )  # type: ignore
         # Handle LLM request events and compression events from ModelResponse
         if isinstance(model_response_event, ModelResponse):
             if model_response_event.event == ModelResponseEvent.model_request_started.value:
@@ -1169,7 +1170,7 @@ async def _ahandle_model_response_stream(
     # A continued run has already spent part of its limit.
     tool_call_limit = team.tool_call_limit
     if continued:
-        tool_call_limit = tool_call_limit_left(tool_call_limit, run_messages.messages)
+        tool_call_limit = tool_call_limit_left(tool_call_limit, run_messages.messages, run_response)
 
     reasoning_state = {
         "reasoning_started": False,
@@ -1192,6 +1193,8 @@ async def _ahandle_model_response_stream(
 
     full_model_response = ModelResponse()
     steered: List[RunSteer] = []
+    # A steer a failed fallback model had taken in is taken in again by the next one: it is reported once.
+    reported: Set[str] = set()
     model_stream = acall_model_stream_with_fallback(
         team.model,
         team.fallback_config,
@@ -1214,16 +1217,15 @@ async def _ahandle_model_response_stream(
         interrupt=RunInterrupt(run_response.run_id, run_messages.messages),
     )  # type: ignore
     async for model_response_event in model_stream:
-        # A steer the leader took in after the last tool batch, reported before the model call it steers.
-        while steered:
-            steer = steered.pop(0)
-            if stream_events:
-                yield handle_event(  # type: ignore
-                    create_team_run_steered_event(run_response, steer),
-                    run_response,
-                    events_to_skip=team.events_to_skip,
-                    store_events=team.store_events,
-                )
+        for steered_event in run_steered_events(
+            run_response,
+            steered,
+            reported,
+            stream_events=stream_events,
+            events_to_skip=team.events_to_skip,  # type: ignore
+            store_events=team.store_events,
+        ):
+            yield steered_event  # type: ignore
         # Handle LLM request events and compression events from ModelResponse
         if isinstance(model_response_event, ModelResponse):
             if model_response_event.event == ModelResponseEvent.model_request_started.value:
@@ -1397,8 +1399,12 @@ def _handle_model_response_chunk(
             return
     else:
         model_response_event = cast(ModelResponse, model_response_event)
-        # If a fallback model was activated, reset accumulated content
-        if model_response_event.event == ModelResponseEvent.fallback_model_activated.value:
+        # If a fallback model was activated, reset accumulated content. So does a steer taken in
+        # after the model's answer: the answer is superseded by the one the model gives next.
+        if model_response_event.event in (
+            ModelResponseEvent.fallback_model_activated.value,
+            ModelResponseEvent.steered_after_answer.value,
+        ):
             full_model_response.content = None
             full_model_response.reasoning_content = None
             run_response.content = None
@@ -1406,8 +1412,6 @@ def _handle_model_response_chunk(
             return
         # A steer stopped the model call: its text is not part of the run's content
         if model_response_event.event == ModelResponseEvent.model_request_interrupted.value:
-            from agno.run.steer import without_interrupted_text
-
             full_model_response.content = without_interrupted_text(
                 full_model_response.content, model_response_event.content
             )

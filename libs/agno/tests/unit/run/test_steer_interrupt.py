@@ -8,17 +8,18 @@ from typing import AsyncIterator, Iterable, List
 
 import pytest
 
+from agno.exceptions import RunInterrupted
 from agno.models.message import Message
 from agno.run import steer as steer_module
 from agno.run.steer import (
     RunInterrupt,
-    RunInterrupted,
     ToolBatchInterrupt,
     ainterruptible,
     arun_interruptible,
     asteer_run,
     steer_run,
     stored_steers,
+    uninterrupted,
 )
 from agno.run.steering_management import BaseRunSteeringManager, InMemoryRunSteeringManager, RunSteer
 
@@ -135,6 +136,12 @@ class _PollingManager(BaseRunSteeringManager):
     async def aack_steers(self, run_id: str, steer_ids: Iterable[str]) -> None:
         pass
 
+    def drop_steers(self, run_id: str) -> int:
+        return 0
+
+    async def adrop_steers(self, run_id: str) -> int:
+        return 0
+
 
 @pytest.mark.asyncio
 async def test_default_wait_looks_until_an_interrupt_is_pending():
@@ -181,7 +188,8 @@ async def test_redis_keeps_whether_a_steer_interrupts(redis_manager):
 
 def test_redis_reads_a_steer_stored_before_the_flag_existed(redis_manager):
     key = redis_manager._get_key(RUN_ID)
-    redis_manager.redis_client.hset(key, "old", json.dumps({"content": "from an older process", "created_at": 1.0}))
+    stored = json.dumps({"id": "old", "content": "from an older process", "created_at": 1.0})
+    redis_manager.redis_client.rpush(key, stored)
 
     assert redis_manager.get_pending_steers(RUN_ID) == [
         RunSteer(content="from an older process", id="old", created_at=1.0)
@@ -395,6 +403,67 @@ async def test_batch_interrupt_stops_waiting_when_the_batch_is_over(manager: InM
 # -- What the stored run holds ------------------------------------------------
 
 
+@pytest.mark.asyncio
+async def test_work_that_holds_the_interrupt_back_is_stopped_once_it_has_ended(manager: InMemoryRunSteeringManager):
+    # A member runs inside a call of its leader's batch, and starts tasks of its own in it.
+    batch = ToolBatchInterrupt(RunInterrupt(RUN_ID))
+    release = asyncio.Event()
+    reached: List[str] = []
+
+    async def _protected() -> None:
+        with uninterrupted():
+            await release.wait()
+            reached.append("the end of the protected work")
+        await asyncio.Event().wait()
+
+    async def _member() -> None:
+        await asyncio.ensure_future(_protected())
+
+    holding = batch.start(_member())
+    plain = batch.start(asyncio.Event().wait())
+    batch.watch([holding, plain])
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+
+    await asteer_run(RUN_ID, "stop", interrupt=True)
+    await asyncio.gather(plain, return_exceptions=True)
+
+    # The call that holds nothing back is stopped at once, the other one when its protected work is over.
+    assert plain.cancelled() and not holding.done()
+    release.set()
+    await asyncio.gather(holding, return_exceptions=True)
+    assert holding.cancelled() and reached == ["the end of the protected work"]
+    await batch.aclose()
+
+
+@pytest.mark.asyncio
+async def test_holding_the_interrupt_back_does_not_hold_another_cancellation_back(manager: InMemoryRunSteeringManager):
+    batch = ToolBatchInterrupt(RunInterrupt(RUN_ID))
+    reached: List[str] = []
+
+    async def _protected() -> None:
+        with uninterrupted():
+            await asyncio.Event().wait()
+            reached.append("the end of the protected work")
+
+    call = batch.start(_protected())
+    batch.watch([call])
+    await asyncio.sleep(0)
+
+    # A cancelled run, a client that left: only a steer waits for the protected work.
+    call.cancel()
+    await asyncio.gather(call, return_exceptions=True)
+
+    assert call.cancelled() and reached == []
+    await batch.aclose()
+
+
+@pytest.mark.asyncio
+async def test_holding_the_interrupt_back_outside_a_tool_batch_does_nothing():
+    with uninterrupted():
+        await asyncio.sleep(0)
+
+
 def test_a_stored_run_without_a_tool_result_holds_no_steer():
     # A retry starts such a run over from its input, so the steer must stay pending.
     db = SimpleNamespace(
@@ -425,3 +494,63 @@ def test_the_text_of_an_interrupted_call_is_taken_out_of_the_content(accumulated
     from agno.run.steer import without_interrupted_text
 
     assert without_interrupted_text(accumulated, interrupted) == expected
+
+
+@pytest.mark.asyncio
+async def test_a_batch_that_is_left_stops_the_calls_still_running():
+    unwound: List[str] = []
+
+    async def _waits() -> str:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.sleep(0)
+            unwound.append("waits")
+        return "never"
+
+    async def _returns() -> str:
+        return "done"
+
+    batch = ToolBatchInterrupt(RunInterrupt(RUN_ID))
+    waiting, finished = batch.start(_waits()), batch.start(_returns())
+    batch.watch([waiting, finished])
+    await asyncio.sleep(0.01)
+
+    await batch.aclose()
+
+    # The call was stopped and has unwound by the time the batch is closed. A call that ended keeps its result.
+    assert waiting.cancelled() and unwound == ["waits"]
+    assert finished.result() == "done"
+
+
+@pytest.mark.parametrize("stopped_by", ["a steer", "the batch being left"])
+@pytest.mark.asyncio
+async def test_what_runs_in_a_call_can_tell_a_steer_from_another_cancellation(
+    stopped_by: str, manager: InMemoryRunSteeringManager
+):
+    seen: List[bool] = []
+
+    async def _member() -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            seen.append(steer_module.stopped_by_steer())
+            raise
+
+    async def _delegates() -> None:
+        # What the call starts runs in it too, as the member of a team does
+        await asyncio.create_task(_member())
+
+    batch = ToolBatchInterrupt(RunInterrupt(RUN_ID))
+    call = batch.start(_delegates())
+    batch.watch([call])
+    await asyncio.sleep(0.01)
+    assert steer_module.stopped_by_steer() is False
+
+    if stopped_by == "a steer":
+        await asteer_run(RUN_ID, "stop", interrupt=True)
+        await asyncio.gather(call, return_exceptions=True)
+    await batch.aclose()
+
+    assert call.cancelled()
+    assert seen == [stopped_by == "a steer"]

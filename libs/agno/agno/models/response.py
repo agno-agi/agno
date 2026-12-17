@@ -22,6 +22,8 @@ class ModelResponseEvent(str, Enum):
     model_request_completed = "ModelRequestCompleted"
     fallback_model_activated = "FallbackModelActivated"
     model_request_interrupted = "ModelRequestInterrupted"
+    # The run took a steer in after the model's answer: the answer is superseded by the next one.
+    steered_after_answer = "SteeredAfterAnswer"
 
 
 @dataclass
@@ -32,6 +34,9 @@ class ToolExecution:
     tool_name: Optional[str] = None
     tool_args: Optional[Dict[str, Any]] = None
     tool_call_error: Optional[bool] = None
+    # True when a steer sent with interrupt=True stopped the call before it returned. Such a call has
+    # no result of its own, so tool_call_error is set as well: this tells it from a call that failed.
+    interrupted: Optional[bool] = None
     result: Optional[str] = None
     metrics: Optional[ToolCallMetrics] = None
 
@@ -69,9 +74,29 @@ class ToolExecution:
     # Enclosing tool invocation, when an external harness delegates work to a subagent.
     parent_tool_call_id: Optional[str] = None
 
+    # A tool's own record of a call it paused mid-call to ask the user, handed back on resume.
+    # Owned by the run: continue keeps the stored copy, never a client's.
+    resume_state: Optional[Dict[str, Any]] = None
+    # What paused the call mid-way, such as "mcp_elicitation". Such a call can pause again after it is
+    # answered, each time with a new requirement id, so a UI keys its forms on the requirement id.
+    pause_source: Optional[str] = None
+    # Names the current round of a mid-call pause. A client sends it back with its answers, so an
+    # answer to an earlier round (even one asking the same question) cannot answer this one.
+    pause_id: Optional[str] = None
+
+    # A mid-call pause that asks the user to open links, each {"url", "message"}, instead of a form
+    requires_url_action: Optional[bool] = None
+    # Answered like a confirmation: confirmed=True retries the tool (accept), confirmed=False declines
+    url_requests: Optional[List[Dict[str, str]]] = None
+
     @property
     def is_paused(self) -> bool:
-        return bool(self.requires_confirmation or self.requires_user_input or self.external_execution_required)
+        return bool(
+            self.requires_confirmation
+            or self.requires_user_input
+            or self.external_execution_required
+            or self.requires_url_action
+        )
 
     def to_dict(self) -> Dict[str, Any]:
         _dict = asdict(self)
@@ -95,6 +120,7 @@ class ToolExecution:
             tool_args=data.get("tool_args"),
             toolkit=data.get("toolkit"),
             tool_call_error=data.get("tool_call_error"),
+            interrupted=data.get("interrupted"),
             result=data.get("result"),
             child_run_id=data.get("child_run_id"),
             stop_after_tool_call=data.get("stop_after_tool_call", False),
@@ -113,6 +139,11 @@ class ToolExecution:
             external_execution_silent=data.get("external_execution_silent"),
             approval_type=data.get("approval_type"),
             approval_id=data.get("approval_id"),
+            resume_state=data.get("resume_state"),
+            pause_source=data.get("pause_source"),
+            pause_id=data.get("pause_id"),
+            requires_url_action=data.get("requires_url_action"),
+            url_requests=data.get("url_requests"),
             metrics=ToolCallMetrics.from_dict(data["metrics"]) if data.get("metrics") else None,
             **{"created_at": data["created_at"]} if "created_at" in data else {},
         )

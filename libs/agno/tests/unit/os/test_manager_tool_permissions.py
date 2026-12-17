@@ -13,6 +13,7 @@ from agno.models.base import Model
 from agno.models.message import MessageMetrics
 from agno.models.response import ModelResponse
 from agno.os import AgentOS, CompanyConfig, OSManager
+from agno.os.authz import PLATFORM, READ, RUN
 from agno.os.authz.provider import AuthorizationContext
 from agno.os.authz.scope_provider import ScopeAuthorizationProvider
 from agno.registry._reserved import BUILDER_ID, MANAGER_TEAM_ID, MINI_AGENT_ID
@@ -24,6 +25,8 @@ from agno.tools.studio_runner import StudioRunnerTools
 pytestmark = pytest.mark.usefixtures("unavailable_manager_docs")
 
 RUN_ONLY = [f"teams:{MANAGER_TEAM_ID}:run"]
+# What Role("platform", scopes=READ + RUN + PLATFORM) holds.
+PLATFORM_USER = READ + RUN + PLATFORM
 
 # One call per tool, with the permission its first check asks for. Ids in braces are filled from the
 # seeded records.
@@ -56,6 +59,19 @@ MOVED_TOOLS = {
     "edit_company_task": ({"task_id": "{task}", "title": "Renamed", "brief": "New brief"}, "tasks:write"),
     # Removing asks for tasks:write alone; attaching also asks for the permission that reads the reference.
     "update_company_task_context": ({"task_id": "{task}", "remove": []}, "tasks:write"),
+    "list_goal_findings": ({"goal_id": "{goal}"}, "findings:read"),
+    "acknowledge_goal_findings": ({"goal_id": "{goal}", "all_findings": True}, "findings:write"),
+    "report_finding": (
+        {
+            "goal_id": "{goal}",
+            "key": "pilot",
+            "title": "Pilot access",
+            "finding": "Testing can start.",
+            "why_it_matters": "We can start earlier.",
+            "evidence_links": ["notes.md"],
+        },
+        "findings:write",
+    ),
     "list_goal_sources": ({"goal_id": "{goal}"}, "sources:read"),
     "add_goal_source": ({"goal_id": "{goal}", "reference": "https://example.com/docs"}, "sources:write"),
     "read_goal_source": ({"source_id": "{source}"}, "sources:read"),
@@ -108,7 +124,7 @@ TASK_RUN_TOOLS = {
 
 
 # Async only. test_super_agent_schedule_control.py checks each with the permissions of the API route it uses.
-SCHEDULE_TOOLS = {"pause_schedule", "resume_schedule", "delete_schedule"}
+SCHEDULE_TOOLS = {"pause_schedule", "resume_schedule", "delete_schedule", "run_routine"}
 # They read the whole platform, so a caller without administrator authority is not offered them.
 PLATFORM_REPORTS = {"get_run_activity", "list_schedules"}
 
@@ -218,6 +234,64 @@ def company_records(os):
     )
 
 
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("super_agent", [False, True])
+def test_agent_reports_a_finding_directly_from_a_goal_source(platform, use_async, super_agent):
+    from tests.unit.os.routers.test_company_manager_routines import ScriptedModel
+
+    os, ids = platform
+
+    def finding(results):
+        doc = json.loads(results[-1].content)
+        return dict(MOVED_TOOLS["report_finding"][0], goal_id=ids["goal"], evidence_links=[doc["link"]])
+
+    model = ScriptedModel(
+        [
+            ("read_goal_source", {"source_id": ids["source"], "path": "notes.md"}),
+            ("report_finding", finding),
+        ]
+    )
+    if super_agent:
+        reporter = os.manager
+        reporter.model = model
+    else:
+        reporter = Agent(id="researcher", model=model, tools=[CompanyTools(os.db)])
+    with authorization_scope(lambda: authority(["findings:write", "sources:read"])):
+        run = asyncio.run(reporter.arun("Check pilot access")) if use_async else reporter.run("Check pilot access")
+    rows, total = os.db.get_findings(goal_id=ids["goal"])
+    assert total == 1, run.tools
+    row = rows[0]
+    assert row["routine_id"] is None and row["schedule_run_id"] is None
+    assert row["run_id"] == run.run_id
+    assert row["agent_id"] == (None if super_agent else "researcher")
+    assert row["team_id"] == (reporter.id if super_agent else None)
+    assert row["evidence"][0]["source_id"] == ids["source"]
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_super_agent_reports_company_observation_without_source_access(platform, use_async):
+    os, ids = platform
+    args = dict(
+        key="exports",
+        title="Repeated export requests",
+        finding="Three customers asked for exports.",
+        why_it_matters="This changes our priorities.",
+    )
+    result = run_tool(os, ids, "report_finding", args, [*RUN_ONLY, "findings:write"], use_async)
+    (row,), _ = os.db.get_findings(company_only=True)
+    assert row["run_id"] == result.run_id and row["team_id"] == os.manager.id
+    assert row["goal_id"] is None and row["evidence"] == []
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_finding_writer_still_needs_source_access_to_report(platform, use_async):
+    os, ids = platform
+    args, _ = MOVED_TOOLS["report_finding"]
+    result = run_tool(os, ids, "report_finding", args, [*RUN_ONLY, "findings:write"], use_async)
+    assert "Permission required: sources:read" in str(result.content)
+    assert os.db.get_findings()[1] == 0
+
+
 def test_matrix_covers_every_tool_super_agent_holds(platform):
     os, _ = platform
     confirmed = {CONFIRMED_TOOL, OBJECTIVE_TOOL}
@@ -254,6 +328,16 @@ def test_tool_runs_with_its_permission(platform, tool, use_async):
     os, ids = platform
     arguments, _ = MOVED_TOOLS[tool]
     result = run_tool(os, ids, tool, arguments, [*RUN_ONLY, "agent_os:admin"], use_async)
+    assert "Permission required" not in str(result.content), result.content
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("tool", sorted(set(MOVED_TOOLS) - PLATFORM_REPORTS))
+def test_the_platform_role_holds_what_each_tool_asks_for(platform, tool, use_async):
+    # The platform reports are an administrator's. Every other tool is a platform user's to call.
+    os, ids = platform
+    arguments, _ = MOVED_TOOLS[tool]
+    result = run_tool(os, ids, tool, arguments, PLATFORM_USER, use_async)
     assert "Permission required" not in str(result.content), result.content
 
 
@@ -452,6 +536,33 @@ MINI_AGENT_ROUTINE = {
 
 def routine_names(os):
     return sorted(row["name"] for row in os.db.get_schedules()[0] if row.get("managed_by") == "company")
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("nested", [False, True])
+def test_finding_routine_checks_the_creators_permissions_before_saving(platform, use_async, nested):
+    os, ids = platform
+    scopes = [*ROUTINE_WRITE, f"agents:{MINI_AGENT_ID}:run", "sources:read"]
+    routine = dict(name="watch", skills=["scan-sources", "report-finding"])
+    tool = "create_company_goal" if nested else "create_goal_routine"
+    args = dict(name="Pilots", routines=[routine]) if nested else dict(goal_id="{goal}", **routine)
+
+    def prompt():
+        with authorization_scope(lambda: authority(scopes)):
+            instructions = os.manager.instructions
+            return " ".join(asyncio.run(instructions.__acall__()) if use_async else instructions())
+
+    before = company_records(os), routine_names(os)
+    for missing in ("findings:read", "findings:write"):
+        assert "choose scan-sources and propose-task" in prompt()
+        result = run_tool(os, ids, tool, args, scopes, use_async)
+        assert f"Permission required: {missing}" in str(result.content), result.content
+        assert (company_records(os), routine_names(os)) == before
+        scopes.append(missing)
+
+    assert "choose skills scan-sources, report-finding" in prompt()
+    result = run_tool(os, ids, tool, args, scopes, use_async)
+    assert len(routine_names(os)) == len(before[1]) + 1, result.content
 
 
 @pytest.mark.parametrize("use_async", [False, True])

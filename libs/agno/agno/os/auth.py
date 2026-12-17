@@ -29,6 +29,8 @@ def verify_internal_service_request(request: Request) -> bool:
     if len(headers) != 1 or not headers[0].lower().startswith("bearer "):
         return False
     token = headers[0][7:]
+    if getattr(request.state, "_agno_scheduler_account", None) is not None:
+        return hmac.compare_digest(token.encode(), request.app.state.scheduler_token.encode())
     internal = getattr(request.app.state, "internal_service_token", None)
     if not internal or not hmac.compare_digest(token, internal):
         return False
@@ -403,6 +405,17 @@ def _authorization_context(
     """
     admin_scope_raw = getattr(request.state, "admin_scope", None)
     admin_scope = admin_scope_raw if isinstance(admin_scope_raw, str) else None
+    scheduler = getattr(request.state, "_agno_scheduler_account", None)
+    if scheduler is not None:
+        from agno.os.service_accounts import get_principal
+
+        return AuthorizationContext(
+            principal_id=get_principal(scheduler.name),
+            roles=[scheduler.role.id],
+            resource_type=resource_type,
+            resource_id=resource_id,
+            action=action,
+        )
     return AuthorizationContext(
         principal_id=getattr(request.state, "user_id", None),
         scopes=list(getattr(request.state, "scopes", None) or []),
@@ -435,6 +448,41 @@ INTERNAL_SERVICE_SCOPES: List[str] = [
     "workflows:run",
     "schedules:read",
 ]
+
+
+def internal_http_scopes(method: str, path: str) -> List[str]:
+    if method == "POST" and path.startswith("/company/tasks/"):
+        from agno.company.execution import _automatic_task
+
+        task = _automatic_task.get()
+        if task is not None and path == f"/company/tasks/{task['id']}/runs":
+            return [*INTERNAL_SERVICE_SCOPES, "tasks:write", "wiki:read"]
+    return INTERNAL_SERVICE_SCOPES.copy()
+
+
+def scheduler_http_scopes(app: Any, method: str, path: str, required: List[str]) -> List[str]:
+    """Return the live grants needed for a dispatchable route. An empty result denies dispatch."""
+    from fastapi.routing import APIRoute
+    from starlette.routing import Match, Mount
+
+    def resolve(routes: Any, scope: Dict[str, Any], framework: bool = False) -> List[str]:
+        for entry in routes:
+            framework_owned = framework or getattr(entry, "_agno_framework_route", False)
+            # FastAPI's included routers expose effective matchers with their mount prefixes applied.
+            contexts = getattr(entry, "effective_route_contexts", None)
+            for matcher in contexts() if contexts else (entry,):
+                match, child = matcher.matches(scope)
+                if match != Match.FULL:
+                    continue
+                route = getattr(matcher, "original_route", matcher)
+                if isinstance(route, Mount):
+                    return resolve(route.routes, {**scope, **child}, framework_owned)
+                if required:
+                    return required if set(required).issubset(internal_http_scopes(method, path)) else []
+                return ["schedules:run"] if isinstance(route, APIRoute) and not framework_owned else []
+        return []
+
+    return resolve(app.routes, {"type": "http", "method": method, "path": path, "root_path": "", "headers": []})
 
 
 def get_auth_token_from_request(request: Request) -> Optional[str]:
@@ -921,7 +969,9 @@ def check_resource_access(request: Request, resource_id: str, resource_type: str
     # security-key dependency) AFTER a constant-time token match; it lives on
     # request.state, which is server-populated per request and cannot be set by a client
     # (no header/body maps onto it), so it is unforgeable.
-    if getattr(request.state, "is_internal_service", False):
+    if getattr(request.state, "is_internal_service", False) and not getattr(
+        request.state, "_agno_scheduler_account", None
+    ):
         return True
 
     ctx = _authorization_context(
@@ -935,7 +985,9 @@ def check_resource_access(request: Request, resource_id: str, resource_type: str
 
 async def acheck_resource_access(request: Request, resource_id: str, resource_type: str, action: str = "read") -> bool:
     """Async twin of :func:`check_resource_access` (awaits the provider off the loop)."""
-    if getattr(request.state, "is_internal_service", False):
+    if getattr(request.state, "is_internal_service", False) and not getattr(
+        request.state, "_agno_scheduler_account", None
+    ):
         return True
     ctx = _authorization_context(
         request,

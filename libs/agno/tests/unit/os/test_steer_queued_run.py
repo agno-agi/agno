@@ -228,18 +228,24 @@ async def test_the_runs_queued_before_a_steered_one_still_execute_in_order(manag
 @pytest.mark.parametrize("component_type", ["agent", "team"])
 @pytest.mark.asyncio
 async def test_a_queued_run_the_running_run_did_not_take_in_executes(component_type: str, manager):
-    # The running run makes no tool call, so it has no step to take the steer in at.
+    # The steer arrives once the model has stopped (here from a post-hook): the running run has
+    # looked for steers for the last time, and ends without it.
     queue = _Queue(component_type, plan=[])
+    responses: List[httpx.Response] = []
+
+    async def _steer_too_late() -> None:
+        responses.append(await queue.steer(queued_run_id=QUEUED))
+
+    queue.component.post_hooks = [_steer_too_late]
     await queue.accept(RUNNING)
     await queue.accept(QUEUED, MESSAGE)
     claimed = await queue.claim()
     assert claimed is not None
 
-    assert (await queue.steer(queued_run_id=QUEUED)).status_code == 202
     await queue.worker._execute_claimed(claimed)
 
+    assert [r.status_code for r in responses] == [202]
     assert _steer_messages(await queue.run(RUNNING)) == []
-    assert [s.id for s in manager.get_pending_steers(RUNNING)] == [QUEUED]
 
     assert await queue.run_next() == QUEUED
 
@@ -439,10 +445,15 @@ async def test_a_scoped_caller_must_own_the_queued_run(manager, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_queued_run_needs_a_queue(manager):
+    from agno.run.cancel import cleanup_run, register_run
+
     queue = _Queue()
     queue.app.state.queue_worker = None
-
-    response = await queue.steer(queued_run_id=QUEUED)
+    register_run(RUNNING)
+    try:
+        response = await queue.steer(queued_run_id=QUEUED)
+    finally:
+        cleanup_run(RUNNING)
 
     assert response.status_code == 409
     assert "no queue" in response.json()["detail"]

@@ -7,7 +7,7 @@ setups, and they add together because a user holds one role:
 - READ      see the agents, teams and workflows, and read sessions
 - RUN       run them, and create and rename sessions
 - PLATFORM  the built-in components (Super Agent and its helpers), the Company,
-            schedules and the build tools
+            schedules, the build tools and reading files
 
 This file defines two roles from those lists and sets one of them as the role a new
 user gets:

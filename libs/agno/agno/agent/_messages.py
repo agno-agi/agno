@@ -48,7 +48,13 @@ from agno.utils.agent import (
 from agno.utils.common import is_typed_dict
 from agno.utils.knowledge import get_run_response_kwarg, get_user_id_kwarg
 from agno.utils.log import log_debug, log_warning
-from agno.utils.message import copy_history_message, filter_tool_calls, get_text_from_message, render_instructions
+from agno.utils.message import (
+    copy_history_message,
+    filter_tool_calls,
+    get_text_from_message,
+    message_from_dict,
+    render_instructions,
+)
 from agno.utils.prompts import get_json_output_prompt, get_response_model_format_prompt
 from agno.utils.timer import Timer
 
@@ -1499,7 +1505,7 @@ def get_run_messages(
     elif isinstance(input, Message):
         user_message = input
 
-    # 4.3 If input is provided as a dict, try to validate it as a Message
+    # 4.3 If input is provided as a dict, use it as a Message or send it as JSON
     elif isinstance(input, dict):
         try:
             if agent.input_schema and is_typed_dict(agent.input_schema):
@@ -1508,7 +1514,7 @@ def get_run_messages(
                 content = json.dumps(input, indent=2, ensure_ascii=False)
                 user_message = Message(role=agent.user_message_role, content=content)
             else:
-                user_message = Message.model_validate(input)
+                user_message = message_from_dict(input, role=agent.user_message_role)
         except Exception as e:
             log_warning(f"Failed to validate message: {str(e)}")
 
@@ -1714,7 +1720,7 @@ async def aget_run_messages(
     elif isinstance(input, Message):
         user_message = input
 
-    # 4.3 If input is provided as a dict, try to validate it as a Message
+    # 4.3 If input is provided as a dict, use it as a Message or send it as JSON
     elif isinstance(input, dict):
         try:
             if agent.input_schema and is_typed_dict(agent.input_schema):
@@ -1723,7 +1729,7 @@ async def aget_run_messages(
                 content = json.dumps(input, indent=2, ensure_ascii=False)
                 user_message = Message(role=agent.user_message_role, content=content)
             else:
-                user_message = Message.model_validate(input)
+                user_message = message_from_dict(input, role=agent.user_message_role)
         except Exception as e:
             log_warning(f"Failed to validate message: {str(e)}")
 

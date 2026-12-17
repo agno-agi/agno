@@ -6,7 +6,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from hashlib import md5
 from pathlib import Path
-from time import sleep, time
+from time import perf_counter, sleep, time
 from types import AsyncGeneratorType, GeneratorType
 from typing import (
     TYPE_CHECKING,
@@ -38,6 +38,7 @@ from agno.exceptions import (
     ModelProviderError,
     RetryableModelProviderError,
     RunCancelledException,
+    RunInterrupted,
 )
 from agno.media import Audio, File, Image, Video
 from agno.metrics import MessageMetrics, ModelType, ToolCallMetrics
@@ -45,7 +46,16 @@ from agno.models.message import Citations, Message
 from agno.models.response import ModelResponse, ModelResponseEvent, ToolExecution
 from agno.run.agent import RUN_OUTPUT_EVENT_TYPES, CustomEvent, RunContentEvent, RunOutput, RunOutputEvent
 from agno.run.requirement import RunRequirement
-from agno.run.steer import RunInterrupt, RunInterrupted, ToolBatchInterrupt, ainterruptible, arun_interruptible
+from agno.run.steer import (
+    AsyncToolBatchCallback,
+    BaseToolBatchCallback,
+    RunInterrupt,
+    ToolBatchCallback,
+    ToolBatchInterrupt,
+    ainterruptible,
+    arun_interruptible,
+    uninterrupted,
+)
 from agno.run.team import TEAM_RUN_OUTPUT_EVENT_TYPES, TeamRunOutput, TeamRunOutputEvent
 from agno.run.team import RunContentEvent as TeamRunContentEvent
 from agno.run.workflow import WORKFLOW_RUN_OUTPUT_EVENT_TYPES
@@ -57,6 +67,7 @@ from agno.tools.function import (
     UserFeedbackQuestion,
     UserInputField,
 )
+from agno.tools.input_required import ToolInputRequired
 from agno.utils.log import log_debug, log_error, log_info, log_warning
 from agno.utils.timer import Timer
 from agno.utils.tools import get_function_call_for_tool_call, get_function_call_for_tool_execution
@@ -64,6 +75,17 @@ from agno.utils.tools import get_function_call_for_tool_call, get_function_call_
 # Every run-event type a tool-result generator can bubble up, cached once:
 # these isinstance checks run per streamed item on the hot path.
 _ALL_RUN_OUTPUT_EVENT_TYPES = RUN_OUTPUT_EVENT_TYPES + TEAM_RUN_OUTPUT_EVENT_TYPES + WORKFLOW_RUN_OUTPUT_EVENT_TYPES
+
+# What one model call answers into the response of a non-streaming loop.
+_ANSWER_FIELDS = (
+    "content",
+    "reasoning_content",
+    "redacted_reasoning_content",
+    "citations",
+    "audio",
+    "images",
+    "videos",
+)
 
 
 @dataclass
@@ -86,6 +108,15 @@ class MessageData:
     response_provider_data: Optional[Dict[str, Any]] = None
 
     extra: Optional[Dict[str, Any]] = None
+
+
+def _tool_call_metrics(timer: Timer, clock_offset: float) -> Optional[ToolCallMetrics]:
+    if timer.end_time is None or timer.elapsed <= 0:
+        return None
+    # Timer records monotonic seconds. Use its actual stop time even when the
+    # model receives this result after waiting for other calls in the batch.
+    end_time = clock_offset + timer.end_time
+    return ToolCallMetrics(timer=timer, duration=timer.elapsed, start_time=end_time - timer.elapsed, end_time=end_time)
 
 
 def _log_messages(messages: List[Message]) -> None:
@@ -130,6 +161,61 @@ def _handle_agent_exception(a_exc: AgentRunException, additional_input: Optional
     if a_exc.stop_execution:
         for m in additional_input:
             m.stop_after_tool_call = True
+
+
+def _steers_wait(after_tool_results: Any) -> bool:
+    """Whether steers wait for the run that is about to be answered from the cache.
+
+    A cached answer is the answer to the run's input alone, and returning it ends the model loop
+    before any point where a steer is taken in. With a steer waiting the model is asked instead.
+    """
+    return isinstance(after_tool_results, ToolBatchCallback) and after_tool_results.steers_wait()
+
+
+async def _asteers_wait(after_tool_results: Any) -> bool:
+    """Async variant of :func:`_steers_wait`."""
+    return isinstance(after_tool_results, AsyncToolBatchCallback) and await after_tool_results.steers_wait()
+
+
+def _steers_taken_in(after_tool_results: Any) -> int:
+    """How many steers the hook has taken in. A hook that is not a run's own takes none in."""
+    return after_tool_results.taken_in if isinstance(after_tool_results, BaseToolBatchCallback) else 0
+
+
+def _steered_before_stop(after_tool_results: Any, model_response: ModelResponse) -> bool:
+    """Whether the run took a steer in where the model loop was about to stop: the model is called once more.
+
+    A steer sent while the model answered would otherwise be accepted and never read. The answer it
+    came after is superseded, so the content gathered so far is dropped: the next answer is the run's.
+    """
+    if not isinstance(after_tool_results, ToolBatchCallback):
+        return False
+    try:
+        steered = after_tool_results.before_stop(model_response)
+    except Exception as e:
+        log_error(f"after_tool_results callback failed before the stop: {e}")
+        return False
+    if steered:
+        model_response.content = None
+        model_response.reasoning_content = None
+        model_response.parsed = None
+    return steered
+
+
+async def _asteered_before_stop(after_tool_results: Any, model_response: ModelResponse) -> bool:
+    """Async variant of :func:`_steered_before_stop`."""
+    if not isinstance(after_tool_results, AsyncToolBatchCallback):
+        return False
+    try:
+        steered = await after_tool_results.before_stop(model_response)
+    except Exception as e:
+        log_error(f"after_tool_results callback failed before the stop: {e}")
+        return False
+    if steered:
+        model_response.content = None
+        model_response.reasoning_content = None
+        model_response.parsed = None
+    return steered
 
 
 @dataclass
@@ -690,7 +776,7 @@ class Model(ABC):
             cache_key = self._get_model_cache_key(messages, stream=False, response_format=response_format, tools=tools)
             cached_data = self._get_cached_model_response(cache_key)
 
-            if cached_data:
+            if cached_data and not _steers_wait(after_tool_results):
                 log_info("Cache hit for model response")
                 return self._model_response_from_cache(cached_data)
 
@@ -851,19 +937,24 @@ class Model(ABC):
 
                 # Check if we should stop after tool calls
                 if any(m.stop_after_tool_call for m in function_call_results):
+                    # A steer sent while the tool ran is answered before the tool ends the run. It was
+                    # accepted, and would never be read otherwise. What the tool showed as the run's
+                    # answer is dropped with the rest: the answer to the steer is the run's.
+                    if _steered_before_stop(after_tool_results, model_response):
+                        steered = True
+                        continue
                     break
 
                 # Per-turn checkpoint hook: post-gather barrier. Tool results have been
                 # appended to messages; fire the hook before deciding whether to loop or break.
                 # Failure to checkpoint must not kill a working run — log and continue.
                 if after_tool_results is not None:
-                    held = len(messages)
+                    taken_in = _steers_taken_in(after_tool_results)
                     try:
                         after_tool_results(model_response)
                     except Exception as e:
                         log_error(f"after_tool_results callback failed: {e}")
-                    # The only message the hook adds is a steer
-                    steered = steered or len(messages) > held
+                    steered = steered or _steers_taken_in(after_tool_results) > taken_in
 
                 # If we have any tool calls that require confirmation, break the loop
                 if any(tc.requires_confirmation for tc in model_response.tool_executions or []):
@@ -887,7 +978,11 @@ class Model(ABC):
                 # Continue loop to get next response
                 continue
 
-            # No tool calls or finished processing them
+            # No tool calls: the model has answered. A steer sent while it did is taken in here.
+            if _steered_before_stop(after_tool_results, model_response):
+                # A response a steer changed is not cached.
+                steered = True
+                continue
             break
 
         log_debug(f"{self.get_provider()} Response End", center=True, symbol="-")
@@ -932,7 +1027,7 @@ class Model(ABC):
             cache_key = self._get_model_cache_key(messages, stream=False, response_format=response_format, tools=tools)
             cached_data = self._get_cached_model_response(cache_key)
 
-            if cached_data:
+            if cached_data and not await _asteers_wait(after_tool_results):
                 log_info("Cache hit for model response")
                 return self._model_response_from_cache(cached_data)
 
@@ -964,6 +1059,10 @@ class Model(ABC):
             assistant_message = Message(role=self.assistant_message_role)
             # Initialize message metrics and start timer before model call
             self._ensure_message_metrics_initialized(assistant_message)
+            # What the response holds before this call answers into it (see _drop_superseded_answer)
+            _answered_before = (
+                {name: getattr(model_response, name) for name in _ANSWER_FIELDS} if interrupt is not None else {}
+            )
             try:
                 _model_call = self._aprocess_model_response(
                     messages=messages,
@@ -1031,6 +1130,8 @@ class Model(ABC):
                         function_call_limit=tool_call_limit,
                         result_store=result_store,
                     )
+                # The content before this batch shows any result (see the stop_after_tool_call check below)
+                _content_before_batch = model_response.content
                 async for function_call_response in _function_call_responses:
                     if isinstance(function_call_response, ModelResponse):
                         # The session state is updated by the function call
@@ -1119,6 +1220,16 @@ class Model(ABC):
                         and await interrupt.acheck()
                         and await self._atake_interrupt(interrupt, after_tool_results, model_response, messages)
                     ):
+                        # The batch showed its results as the answer the run would end on. The run
+                        # goes on, so they are tool results only and the answer to the steer is not
+                        # appended to them.
+                        model_response.content = _content_before_batch
+                        continue
+                    # A steer sent while the tool ran is answered before the tool ends the run. It was
+                    # accepted, and would never be read otherwise. What the tool showed as the run's
+                    # answer is dropped with the rest: the answer to the steer is the run's.
+                    if await _asteered_before_stop(after_tool_results, model_response):
+                        steered = True
                         continue
                     break
 
@@ -1126,13 +1237,12 @@ class Model(ABC):
                 # appended to messages; fire the hook before deciding whether to loop or break.
                 # Failure to checkpoint must not kill a working run — log and continue.
                 if after_tool_results is not None:
-                    held = len(messages)
+                    taken_in = _steers_taken_in(after_tool_results)
                     try:
                         await after_tool_results(model_response)
                     except Exception as e:
                         log_error(f"after_tool_results callback failed: {e}")
-                    # The only message the hook adds is a steer
-                    steered = steered or len(messages) > held
+                    steered = steered or _steers_taken_in(after_tool_results) > taken_in
                 if interrupt is not None:
                     # A steer that stopped this batch was taken in with its results, just above.
                     interrupt.reset()
@@ -1163,9 +1273,14 @@ class Model(ABC):
             # run takes it in and the model answers it, instead of ending without it.
             if interrupt is not None and await interrupt.acheck():
                 if await self._atake_interrupt(interrupt, after_tool_results, model_response, messages):
+                    self._drop_superseded_answer(model_response, _answered_before)
                     continue
 
-            # No tool calls or finished processing them
+            # No tool calls: the model has answered. A steer sent while it did is taken in here.
+            if await _asteered_before_stop(after_tool_results, model_response):
+                # A response a steer changed is not cached.
+                steered = True
+                continue
             break
 
         log_debug(f"{self.get_provider()} Async Response End", center=True, symbol="-")
@@ -1460,7 +1575,7 @@ class Model(ABC):
             cache_key = self._get_model_cache_key(messages, stream=True, response_format=response_format, tools=tools)
             cached_data = self._get_cached_model_response(cache_key)
 
-            if cached_data:
+            if cached_data and not _steers_wait(after_tool_results):
                 log_info("Cache hit for streaming model response")
                 # Yield cached responses
                 for response in self._streaming_responses_from_cache(cached_data["streaming_responses"]):
@@ -1637,19 +1752,25 @@ class Model(ABC):
 
                 # Check if we should stop after tool calls
                 if any(m.stop_after_tool_call for m in function_call_results):
+                    # A steer sent while the tool ran is answered before the tool ends the run. It was
+                    # accepted, and would never be read otherwise. What the tool showed as the run's
+                    # answer is dropped with the rest: the answer to the steer is the run's.
+                    if _steered_before_stop(after_tool_results, model_response):
+                        steered = True
+                        yield ModelResponse(event=ModelResponseEvent.steered_after_answer.value)
+                        continue
                     break
 
                 # Per-turn checkpoint hook: post-gather barrier. Tool results have been
                 # appended to messages; fire the hook before deciding whether to loop or break.
                 # Failure to checkpoint must not kill a working run — log and continue.
                 if after_tool_results is not None:
-                    held = len(messages)
+                    taken_in = _steers_taken_in(after_tool_results)
                     try:
                         after_tool_results(model_response)
                     except Exception as e:
                         log_error(f"after_tool_results callback failed: {e}")
-                    # The only message the hook adds is a steer
-                    steered = steered or len(messages) > held
+                    steered = steered or _steers_taken_in(after_tool_results) > taken_in
 
                 # If we have any tool calls that require confirmation, break the loop
                 if any(fc.function.requires_confirmation and fc.error is None for fc in function_calls_to_run):
@@ -1673,7 +1794,12 @@ class Model(ABC):
                 # Continue loop to get next response
                 continue
 
-            # No tool calls or finished processing them
+            # No tool calls: the model has answered. A steer sent while it did is taken in here.
+            if _steered_before_stop(after_tool_results, model_response):
+                # A response a steer changed is not cached.
+                steered = True
+                yield ModelResponse(event=ModelResponseEvent.steered_after_answer.value)
+                continue
             break
 
         log_debug(f"{self.get_provider()} Response Stream End", center=True, symbol="-")
@@ -1752,7 +1878,7 @@ class Model(ABC):
             cache_key = self._get_model_cache_key(messages, stream=True, response_format=response_format, tools=tools)
             cached_data = self._get_cached_model_response(cache_key)
 
-            if cached_data:
+            if cached_data and not await _asteers_wait(after_tool_results):
                 log_info("Cache hit for async streaming model response")
                 # Yield cached responses
                 for response in self._streaming_responses_from_cache(cached_data["streaming_responses"]):
@@ -1921,6 +2047,7 @@ class Model(ABC):
                 function_call_results: List[Message] = []
 
                 # Execute function calls
+                tool_call_paused = False
                 if interrupt is None:
                     _function_call_responses = self.arun_function_calls(
                         function_calls=function_calls_to_run,
@@ -1938,9 +2065,23 @@ class Model(ABC):
                         function_call_limit=tool_call_limit,
                         result_store=result_store,
                     )
+                # The results this batch shows as content (see the stop_after_tool_call check below)
+                _shown_by_batch = ""
                 async for function_call_response in _function_call_responses:
                     if self.cache_response and isinstance(function_call_response, ModelResponse):
                         streaming_responses.append(function_call_response)
+                    if (
+                        isinstance(function_call_response, ModelResponse)
+                        and function_call_response.event == ModelResponseEvent.tool_call_paused.value
+                    ):
+                        tool_call_paused = True
+                    if (
+                        interrupt is not None
+                        and isinstance(function_call_response, ModelResponse)
+                        and function_call_response.event == ModelResponseEvent.assistant_response.value
+                        and isinstance(function_call_response.content, str)
+                    ):
+                        _shown_by_batch += function_call_response.content
                     yield function_call_response
 
                 # Add a function call for each successful execution
@@ -1989,6 +2130,20 @@ class Model(ABC):
                         and await interrupt.acheck()
                         and await self._atake_interrupt(interrupt, after_tool_results, model_response, messages)
                     ):
+                        # The batch showed its results as the answer the run would end on. The run
+                        # goes on, so they are tool results only: say what was shown, so whoever adds
+                        # the stream up takes it out and the answer to the steer is not appended to it.
+                        if _shown_by_batch:
+                            yield ModelResponse(
+                                event=ModelResponseEvent.model_request_interrupted.value, content=_shown_by_batch
+                            )
+                        continue
+                    # A steer sent while the tool ran is answered before the tool ends the run. It was
+                    # accepted, and would never be read otherwise. What the tool showed as the run's
+                    # answer is dropped with the rest: the answer to the steer is the run's.
+                    if await _asteered_before_stop(after_tool_results, model_response):
+                        steered = True
+                        yield ModelResponse(event=ModelResponseEvent.steered_after_answer.value)
                         continue
                     break
 
@@ -1996,13 +2151,12 @@ class Model(ABC):
                 # appended to messages; fire the hook before deciding whether to loop or break.
                 # Failure to checkpoint must not kill a working run — log and continue.
                 if after_tool_results is not None:
-                    held = len(messages)
+                    taken_in = _steers_taken_in(after_tool_results)
                     try:
                         await after_tool_results(model_response)
                     except Exception as e:
                         log_error(f"after_tool_results callback failed: {e}")
-                    # The only message the hook adds is a steer
-                    steered = steered or len(messages) > held
+                    steered = steered or _steers_taken_in(after_tool_results) > taken_in
                 if interrupt is not None:
                     # A steer that stopped this batch was taken in with its results, just above.
                     interrupt.reset()
@@ -2019,6 +2173,10 @@ class Model(ABC):
                 if any(fc.function.requires_user_input for fc in function_calls_to_run):
                     break
 
+                # A tool paused mid-call to ask the user
+                if tool_call_paused:
+                    break
+
                 # Check if run_response has requirements (e.g., from member agent HITL)
                 # This handles cases where a tool (like delegate_task_to_member) propagates
                 # HITL requirements from a member agent to the team's run_response
@@ -2033,9 +2191,27 @@ class Model(ABC):
             # run takes it in and the model answers it, instead of ending without it.
             if interrupt is not None and await interrupt.acheck():
                 if await self._atake_interrupt(interrupt, after_tool_results, model_response, messages):
+                    # The answer to the steer replaces the one this call gave. That one stays in the
+                    # messages; say what it was, so whoever adds the stream up can take it out again.
+                    _answered = stream_data.response_content if stream_model_response else model_response.content
+                    _reasoned = (
+                        stream_data.response_reasoning_content
+                        if stream_model_response
+                        else model_response.reasoning_content
+                    )
+                    yield ModelResponse(
+                        event=ModelResponseEvent.model_request_interrupted.value,
+                        content=_answered if isinstance(_answered, str) else None,
+                        reasoning_content=_reasoned if isinstance(_reasoned, str) else None,
+                    )
                     continue
 
-            # No tool calls or finished processing them
+            # No tool calls: the model has answered. A steer sent while it did is taken in here.
+            if await _asteered_before_stop(after_tool_results, model_response):
+                # A response a steer changed is not cached.
+                steered = True
+                yield ModelResponse(event=ModelResponseEvent.steered_after_answer.value)
+                continue
             break
 
         log_debug(f"{self.get_provider()} Async Response Stream End", center=True, symbol="-")
@@ -2224,9 +2400,27 @@ class Model(ABC):
         """
         function_calls_to_run: List[FunctionCall] = []
         if assistant_message.tool_calls is not None:
+            # Decide before dispatch: asynchronous calls in one batch may run concurrently.
+            exclusive = None
+            if functions and len(assistant_message.tool_calls) > 1:
+                for call in assistant_message.tool_calls:
+                    fn = functions.get(call.get("function", {}).get("name", ""))
+                    if fn and fn.stop_after_tool_call and fn.skip_other_tool_calls:
+                        exclusive = call
+                        break
             for tool_call in assistant_message.tool_calls:
                 _tool_call_id = tool_call.get("id")
                 _tool_call_name = tool_call.get("function", {}).get("name")
+                if exclusive is not None and tool_call is not exclusive:
+                    messages.append(
+                        Message(
+                            role=self.tool_message_role,
+                            tool_call_id=_tool_call_id,
+                            tool_name=_tool_call_name,
+                            content="Not executed because the same response ended the turn.",
+                        )
+                    )
+                    continue
                 _function_call = get_function_call_for_tool_call(tool_call, functions)
                 if _function_call is None:
                     messages.append(
@@ -2395,6 +2589,14 @@ class Model(ABC):
             tool_call_error=True,
         )
 
+    @staticmethod
+    def _drop_superseded_answer(model_response: ModelResponse, answered_before: Dict[str, Any]) -> None:
+        """A steer arrived as a model call answered, and the model is asked again: that call's answer
+        is not part of the response. What the response held before the call (earlier tool output)
+        is put back; the call's assistant message stays in the messages."""
+        for name, value in answered_before.items():
+            setattr(model_response, name, value)
+
     async def _atake_interrupt(
         self,
         interrupt: RunInterrupt,
@@ -2428,6 +2630,7 @@ class Model(ABC):
                     tool_args=result.tool_args,
                     toolkit=function_call.function.owning_toolkit,
                     tool_call_error=True,
+                    interrupted=True,
                     result=str(result.content),
                 )
             ],
@@ -2445,13 +2648,20 @@ class Model(ABC):
 
         When the run is interrupted the calls still running are cancelled and each gets a
         result that says so. A call that finished keeps its result, and one that waits on a
-        person keeps waiting. A batch with a tool that set ``interruptible=False`` runs to its end.
+        person keeps waiting. A batch with a tool that set ``interruptible=False`` runs to its end,
+        also when the run is a member's and the steer was sent to its team.
+
+        That holds for a batch that began before the steer. One the steer was sent ahead of (while
+        the model wrote its calls, say) is stopped as any other, before a call of it starts: a tool
+        that must not be stopped halfway is let finish, not begun for a request the person replaced.
         """
-        if any(getattr(fc.function, "interruptible", True) is False for fc in function_calls):
-            async for event in self.arun_function_calls(
-                function_calls=function_calls, function_call_results=function_call_results, **kwargs
-            ):
-                yield event
+        runs_to_its_end = any(getattr(fc.function, "interruptible", True) is False for fc in function_calls)
+        if runs_to_its_end and not await interrupt.acheck():
+            with uninterrupted():
+                async for event in self.arun_function_calls(
+                    function_calls=function_calls, function_call_results=function_call_results, **kwargs
+                ):
+                    yield event
             return
 
         batch = ToolBatchInterrupt(interrupt)
@@ -2481,6 +2691,7 @@ class Model(ABC):
         result_store: Optional["ResultStore"] = None,
     ) -> Iterator[Union[ModelResponse, RunOutputEvent, TeamRunOutputEvent]]:
         # Start function call
+        clock_offset = time() - perf_counter()
         function_call_timer = Timer()
         function_call_timer.start()
         # Yield a tool_call_started event
@@ -2502,6 +2713,12 @@ class Model(ABC):
         stop_after_tool_call_from_exception = False
         try:
             function_execution_result = function_call.execute()
+        except ToolInputRequired:
+            # A mid-call pause is resumed by acontinue_run only, so a sync run cannot take one
+            raise ValueError(
+                f"Tool {function_call.function.name} paused mid-call to ask the user, which only an async run "
+                "supports: use arun() and acontinue_run()"
+            )
         except AgentRunException as a_exc:
             # Update additional messages from function call
             _handle_agent_exception(a_exc, additional_input)
@@ -2606,18 +2823,7 @@ class Model(ABC):
             if function_call.function.show_result and function_call_output is not None:
                 yield ModelResponse(content=function_call_output)
 
-        # Create ToolCallMetrics for the tool execution
-        tool_metrics = None
-        if function_call_timer is not None and function_call_timer.elapsed > 0:
-            from time import time
-
-            tool_metrics = ToolCallMetrics()
-            tool_metrics.timer = function_call_timer
-            tool_metrics.duration = function_call_timer.elapsed
-            # Calculate Unix timestamps (Timer uses perf_counter which is relative)
-            current_time = time()
-            tool_metrics.end_time = current_time
-            tool_metrics.start_time = current_time - function_call_timer.elapsed
+        tool_metrics = _tool_call_metrics(function_call_timer, clock_offset)
 
         # Replace an oversized successful result with its stored envelope
         # BEFORE the tool message (and the ToolExecution derived from it) is
@@ -3117,6 +3323,7 @@ class Model(ABC):
         # thrown into it, and its task wrapper isolates the tool's contextvars.
         # A bare await loses both; replicating them needs Task.cancelling(),
         # which requires Python 3.11.
+        clock_offset = time() - perf_counter()
         if interrupt is None:
             results = await asyncio.gather(
                 *(self.arun_function_call(fc) for fc in function_calls_to_run), return_exceptions=True
@@ -3124,7 +3331,7 @@ class Model(ABC):
         else:
             # A steer that interrupts the run cancels the calls still running. gather then
             # returns a CancelledError for each of those, and the result of every other call.
-            call_tasks = [asyncio.ensure_future(self.arun_function_call(fc)) for fc in function_calls_to_run]
+            call_tasks = [interrupt.start(self.arun_function_call(fc)) for fc in function_calls_to_run]
             interrupt.watch(call_tasks)
             results = await asyncio.gather(*call_tasks, return_exceptions=True)
 
@@ -3221,8 +3428,10 @@ class Model(ABC):
         # Start all async generator tasks
         generator_tasks = []
         for i, result in enumerate(async_generator_results):
-            task = asyncio.create_task(process_async_generator(result, i))
-            if interrupt is not None:
+            if interrupt is None:
+                task = asyncio.create_task(process_async_generator(result, i))
+            else:
+                task = interrupt.start(process_async_generator(result, i))  # type: ignore[assignment]
                 task.add_done_callback(functools.partial(_generator_stopped, result=result, generator_id=i))
             generator_tasks.append(task)
         if interrupt is not None:
@@ -3294,6 +3503,28 @@ class Model(ABC):
             if stopped_while_yielding:
                 # A steer stopped this call while it was yielding.
                 yield self._interrupted_function_call(function_call, function_call_results)
+                continue
+
+            # The tool paused mid-call to ask the user: the call stays open until the run is continued
+            if isinstance(function_call_success, ToolInputRequired):
+                yield ModelResponse(
+                    tool_executions=[
+                        ToolExecution(
+                            tool_call_id=function_call.call_id,
+                            tool_name=function_call.function.name,
+                            tool_args=function_call.arguments,
+                            toolkit=function_call.function.owning_toolkit,
+                            requires_user_input=function_call_success.url_requests is None,
+                            user_input_schema=function_call_success.user_input_schema,
+                            requires_url_action=True if function_call_success.url_requests is not None else None,
+                            url_requests=function_call_success.url_requests,
+                            resume_state=function_call_success.resume_state,
+                            pause_source=function_call_success.source,
+                            pause_id=function_call_success.pause_id,
+                        )
+                    ],
+                    event=ModelResponseEvent.tool_call_paused.value,
+                )
                 continue
 
             updated_session_state = function_execution_result.updated_session_state
@@ -3401,18 +3632,7 @@ class Model(ABC):
                 if function_call.function.show_result and function_call_output is not None:
                     yield ModelResponse(content=function_call_output)
 
-            # Create ToolCallMetrics for the tool execution
-            tool_metrics = None
-            if function_call_timer is not None and function_call_timer.elapsed > 0:
-                from time import time
-
-                tool_metrics = ToolCallMetrics()
-                tool_metrics.timer = function_call_timer
-                tool_metrics.duration = function_call_timer.elapsed
-                # Calculate Unix timestamps (Timer uses perf_counter which is relative)
-                current_time = time()
-                tool_metrics.end_time = current_time
-                tool_metrics.start_time = current_time - function_call_timer.elapsed
+            tool_metrics = _tool_call_metrics(function_call_timer, clock_offset)
 
             # Replace an oversized successful result with its stored envelope
             # BEFORE the tool message (and the ToolExecution derived from it)

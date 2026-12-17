@@ -256,6 +256,27 @@ async def test_continue_of_a_failed_run_counts_the_tool_calls_it_kept_toward_the
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("component_type", ["agent", "team"])
 @pytest.mark.asyncio
+async def test_follow_up_to_a_finished_run_has_its_own_tool_call_limit(component_type: str, mode: str):
+    scenario = _Scenario(component_type, plan=[[("step_a", {})]], tool_call_limit=1)
+    finished = scenario.component.run("go", session_id=SESSION_ID, run_id=RUN_ID)
+    assert finished.status == RunStatus.completed
+    assert scenario.tool_calls == ["step_a"]
+
+    scenario.model._plan = [[("step_a", {})], [("step_b", {})], [("make_chart", {})]]
+    await scenario.continue_run(mode, input="and then?")
+
+    # The follow-up is a new run: step_a was the finished run's call, step_b spends the follow-up's limit.
+    assert scenario.tool_calls == ["step_a", "step_b"]
+    session = scenario.component.get_session(session_id=SESSION_ID)
+    follow_up = next(run for run in session.runs if run.run_id != RUN_ID)
+    assert follow_up.status == RunStatus.completed
+    refused = [m for m in follow_up.messages if m.role == "tool" and m.tool_name == "make_chart"]
+    assert len(refused) == 1 and refused[0].tool_call_error
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("component_type", ["agent", "team"])
+@pytest.mark.asyncio
 async def test_continue_of_a_failed_run_suggests_followups(component_type: str, mode: str):
     followup_model = _ScriptedModel([], final_content=json.dumps({"suggestions": ["one", "two"]}))
     scenario = _Scenario(component_type, followups=True, followup_model=followup_model)

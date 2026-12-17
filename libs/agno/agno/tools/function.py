@@ -633,6 +633,8 @@ def _derive_entrypoint_schema(
         # Filter out return type and only process parameters
         excluded_params = ["return", "self", *FRAMEWORK_INJECTED_PARAMS]
         excluded_params.extend(name for name in sig.parameters if name in AGNO_INJECTED_PARAMS)
+        # Names in _agno_hidden_params stay out of the schema; a caller can still pass them.
+        excluded_params.extend(getattr(entrypoint, "_agno_hidden_params", ()))
 
         # Also exclude parameters whose types are framework-injected,
         # even if the parameter name differs (e.g. my_agent: Agent). See issue #6344.
@@ -1016,12 +1018,45 @@ def _compute_framework_params(entrypoint: Callable) -> Tuple[Set[str], bool]:
     return found, False
 
 
+_FIELD_TYPE_NAMES: Dict[str, Type] = {"str": str, "int": int, "float": float, "bool": bool, "list": list, "dict": dict}
+_NONE_NAMES = {"None", "NoneType"}
+
+
+def _field_type_from_name(name: str) -> Type:
+    """The type a stored field_type name stands for; ``str`` when it cannot be read.
+
+    An optional field is stored as its annotation's text ("typing.Optional[int]", "int | None",
+    "typing.Union[int, NoneType]"), and reads back as the type it wraps, so a reloaded paused run
+    still asks for an integer rather than for text.
+    """
+    name = name.strip()
+    for prefix in ("typing.Optional[", "Optional["):
+        if name.startswith(prefix) and name.endswith("]"):
+            return _field_type_from_name(name[len(prefix) : -1])
+    members: Optional[List[str]] = None
+    for prefix in ("typing.Union[", "Union["):
+        if name.startswith(prefix) and name.endswith("]"):
+            members = name[len(prefix) : -1].split(",")
+    if members is None and "|" in name:
+        members = name.split("|")
+    if members is not None:
+        kept = [member.strip() for member in members if member.strip() not in _NONE_NAMES]
+        return _field_type_from_name(kept[0]) if len(kept) == 1 else str
+    return _FIELD_TYPE_NAMES.get(name, str)
+
+
 @dataclass
 class UserInputField:
     name: str
     field_type: Type
     description: Optional[str] = None
     value: Optional[Any] = None
+    # An optional field may stay empty: it does not hold the requirement open
+    required: bool = True
+
+    @property
+    def is_filled(self) -> bool:
+        return self.value is not None or not self.required
 
     def to_dict(self) -> Dict[str, Any]:
         if isinstance(self.field_type, type):
@@ -1031,19 +1066,22 @@ class UserInputField:
             # PEP 604 unions (e.g. `int | None`) and typing special forms have no
             # __name__; fall back to str() so serialization never crashes.
             serialized_field_type = str(self.field_type)
-        return {
+        data = {
             "name": self.name,
             "field_type": serialized_field_type,
             "description": self.description,
             "value": self.value,
         }
+        # Written only when False, so a required field serializes as it always has
+        if not self.required:
+            data["required"] = False
+        return data
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "UserInputField":
-        type_mapping = {"str": str, "int": int, "float": float, "bool": bool, "list": list, "dict": dict}
         field_type_raw = data["field_type"]
         if isinstance(field_type_raw, str):
-            field_type = type_mapping.get(field_type_raw, str)
+            field_type = _field_type_from_name(field_type_raw)
         elif isinstance(field_type_raw, type):
             field_type = field_type_raw
         else:
@@ -1053,6 +1091,7 @@ class UserInputField:
             field_type=field_type,
             description=data["description"],
             value=data["value"],
+            required=data.get("required", True),
         )
 
 
@@ -1218,6 +1257,10 @@ RUNTIME_ONLY_FIELDS = (
     "skip_entrypoint_processing",
     "show_result",
     "stop_after_tool_call",
+    # Decides whether the other calls of the same model response run, so it comes back with the tool
+    "skip_other_tool_calls",
+    # Decides whether a steer sent with interrupt=True may stop the tool, so it comes back with the tool
+    "interruptible",
     "prepare_confirmation",
     "pre_hook",
     "post_hook",
@@ -1343,6 +1386,8 @@ class Function(BaseModel):
     # If False, a steer sent with interrupt=True does not stop this function: a tool batch
     # that holds it runs to its end, and the steer is taken in after it.
     interruptible: bool = True
+    # A terminal opt-out must take precedence over other calls in the same model response.
+    skip_other_tool_calls: bool = Field(default=False, exclude=True, repr=False)
     # Hook that runs before the function is executed.
     # If defined, can accept the FunctionCall instance as a parameter.
     pre_hook: Optional[Callable] = None
@@ -1631,6 +1676,7 @@ class Function(BaseModel):
                 and name not in FRAMEWORK_INJECTED_PARAMS
                 and name not in AGNO_INJECTED_PARAMS
                 and name not in framework_typed_params
+                and name not in getattr(c, "_agno_hidden_params", ())
             }
 
             # Parse docstring for parameters

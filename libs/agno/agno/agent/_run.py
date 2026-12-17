@@ -78,16 +78,22 @@ from agno.run.cancel import (
 from agno.run.cancel import (
     cancel_run as cancel_run_global,
 )
+from agno.run.cancellation_management.base import RunOwner
 from agno.run.concurrency import SSE_KEEPALIVE_INTERVAL_SECONDS, background_run_slot
 from agno.run.messages import RunMessages
 from agno.run.requirement import RunRequirement
 from agno.run.status_persist import apersist_run_transition
 from agno.run.steer import (
+    STOPPED_BY_STEER,
+    AsyncToolBatchCallback,
     RunInterrupt,
+    ToolBatchCallback,
     aack_steers,
     ack_steers,
     astored_steers,
     atake_steers,
+    mark_stopped_tool_calls,
+    stopped_by_steer,
     stored_steers,
     take_steers,
 )
@@ -111,6 +117,7 @@ from agno.utils.agent import (
     scrub_media_from_run_output,
     scrub_tool_results_from_run_output,
     store_media_util,
+    tool_call_limit_left,
     validate_input,
     validate_media_object_id,
     wait_for_open_threads,
@@ -129,6 +136,7 @@ from agno.utils.events import (
     create_session_summary_started_event,
     error_type_of,
     handle_event,
+    run_steered_events,
 )
 from agno.utils.hooks import (
     continue_post_hooks,
@@ -142,7 +150,6 @@ from agno.utils.log import (
     log_info,
     log_warning,
 )
-from agno.utils.message import tool_call_limit_left
 from agno.utils.response import get_paused_content
 
 # Cancel raises immediately on every event. Only terminal events bypass so the
@@ -155,6 +162,11 @@ _CANCEL_BYPASS_EVENT_TYPES = (
 # ---------------------------------------------------------------------------
 # Run dependency resolution
 # ---------------------------------------------------------------------------
+
+
+def _owner_of(agent: Agent, run_response: RunOutput) -> RunOwner:
+    """Who a run belongs to, kept while it executes."""
+    return RunOwner("agent", agent.id, run_response.session_id, run_response.user_id)
 
 
 def resolve_run_dependencies(
@@ -432,7 +444,7 @@ def _run(
     from agno.agent._telemetry import log_agent_telemetry
     from agno.agent._tools import determine_tools_for_model
 
-    register_run(run_context.run_id)
+    register_run(run_context.run_id, _owner_of(agent, run_response), run_response)
     log_debug(f"Agent Run Start: {run_response.run_id}", center=True)
 
     memory_future = None
@@ -787,7 +799,7 @@ def _run(
         # Always disconnect connectable tools
         disconnect_connectable_tools(agent)
         # Always clean up the run tracking
-        cleanup_run(run_response.run_id)  # type: ignore
+        cleanup_run(run_response.run_id, run_response)  # type: ignore
 
     return run_response
 
@@ -840,7 +852,7 @@ def _run_stream(
     from agno.agent._telemetry import log_agent_telemetry
     from agno.agent._tools import determine_tools_for_model
 
-    register_run(run_context.run_id)
+    register_run(run_context.run_id, _owner_of(agent, run_response), run_response)
     log_debug(f"Agent Run Start: {run_response.run_id}", center=True)
 
     memory_future = None
@@ -1333,7 +1345,7 @@ def _run_stream(
         # Always disconnect connectable tools
         disconnect_connectable_tools(agent)
         # Always clean up the run tracking
-        cleanup_run(run_response.run_id)  # type: ignore
+        cleanup_run(run_response.run_id, run_response)  # type: ignore
 
 
 def run_dispatch(
@@ -1474,6 +1486,7 @@ def run_dispatch(
     # Create a new run_response for this attempt
     run_response = RunOutput(
         run_id=run_id,
+        parent_run_id=kwargs.pop("_parent_run_id", None),
         session_id=session_id,
         agent_id=agent.id,
         user_id=user_id,
@@ -1578,7 +1591,7 @@ async def _arun(
     from agno.agent._telemetry import alog_agent_telemetry
     from agno.agent._tools import determine_tools_for_model
 
-    await aregister_run(run_context.run_id)
+    await aregister_run(run_context.run_id, _owner_of(agent, run_response), run_response)
     log_debug(f"Agent Run Start: {run_response.run_id}", center=True)
 
     memory_task = None
@@ -1969,7 +1982,7 @@ async def _arun(
                 pass
 
         # Always clean up the run tracking
-        await acleanup_run(run_response.run_id)  # type: ignore
+        await acleanup_run(run_response.run_id, run_response)  # type: ignore
 
     return run_response
 
@@ -1999,7 +2012,7 @@ async def _arun_background(
     from agno.agent._storage import aread_or_create_session, update_metadata
 
     # 1. Register the run for cancellation tracking (before spawning the task)
-    await aregister_run(run_context.run_id)
+    await aregister_run(run_context.run_id, _owner_of(agent, run_response), run_response)
 
     # 2. Set status to PENDING
     run_response.status = RunStatus.pending
@@ -2093,7 +2106,7 @@ async def _arun_background_stream(
 
     from agno.run.background import _BackgroundStream, _execute_background, _spawn_background
 
-    await aregister_run(run_id)
+    await aregister_run(run_id, _owner_of(agent, run_response), run_response)
     transport = _BackgroundStream(run_response)
     await transport.register()
 
@@ -2188,7 +2201,7 @@ async def _arun_stream(
     from agno.agent._telemetry import alog_agent_telemetry
     from agno.agent._tools import determine_tools_for_model
 
-    await aregister_run(run_context.run_id)
+    await aregister_run(run_context.run_id, _owner_of(agent, run_response), run_response)
     log_debug(f"Agent Run Start: {run_response.run_id}", center=True)
 
     memory_task = None
@@ -2726,7 +2739,7 @@ async def _arun_stream(
                 pass
 
         # Always clean up the run tracking
-        await acleanup_run(run_response.run_id)  # type: ignore
+        await acleanup_run(run_response.run_id, run_response)  # type: ignore
 
 
 def arun_dispatch(  # type: ignore
@@ -2869,6 +2882,7 @@ def arun_dispatch(  # type: ignore
     # Create a new run_response for this attempt
     run_response = RunOutput(
         run_id=run_id,
+        parent_run_id=kwargs.pop("_parent_run_id", None),
         session_id=session_id,
         agent_id=agent.id,
         user_id=user_id,
@@ -3306,25 +3320,122 @@ def _apply_requirement_tools(run_response: RunOutput, requirements: List[Any]) -
     A call that already ran, was rejected or was answered keeps the run's own copy. A
     requirement can carry an out-of-date copy of that call (confirmed, no result), for
     example after an earlier pause was resolved from the approvals table; swapping it in
-    would execute or answer the call a second time.
+    would execute or answer the call a second time. A call paused mid-call keeps its stored
+    tool too, and takes only the client's answers (see ``_merge_mid_call_answers``).
     """
-    run_response.requirements = requirements
+    # A call paused mid-call keeps its stored tool even when no other tool comes with the continue
+    kept_mid_call = any(
+        tool.result is None and tool.is_paused and tool.pause_source for tool in run_response.tools or []
+    )
+    run_requirements, requirements = _merge_mid_call_answers(run_response, requirements)
+    run_response.requirements = run_requirements
     updated_tools = [req.tool_execution for req in requirements if req.tool_execution is not None]
     if updated_tools and run_response.tools:
         # Checked per tool, not per tool_call_id: ids can repeat across turns (some
         # providers send none and a fallback like call_{i} is used), and a new call
         # sharing an executed call's id must still take its requirement.
         updated_tools_map = {tool.tool_call_id: tool for tool in updated_tools}
-        # The toolkit is the run's record of which toolkit owns the call, not a client decision
+        # The toolkit and a pause's resume record and marker are the run's own, not a client decision
         for tool in run_response.tools:
             if tool.result is None and tool.is_paused and tool.tool_call_id in updated_tools_map:
                 updated_tools_map[tool.tool_call_id].toolkit = tool.toolkit
+                updated_tools_map[tool.tool_call_id].resume_state = tool.resume_state
+                updated_tools_map[tool.tool_call_id].pause_source = tool.pause_source
         run_response.tools = [
             updated_tools_map.get(tool.tool_call_id, tool) if tool.result is None and tool.is_paused else tool
             for tool in run_response.tools
         ]
-    else:
+    elif not kept_mid_call:
+        for tool in updated_tools:
+            tool.resume_state = None
+            tool.pause_source = None
         run_response.tools = updated_tools
+
+
+def _merge_mid_call_answers(run_response: RunOutput, requirements: List[Any]) -> Tuple[List[Any], List[Any]]:
+    """Merge a continue's requirements for tool calls the stored run marks as paused mid-call.
+
+    Returns the run's requirements and the requirements whose tools the client may still supply.
+    Such a call can ask several questions in turn, so it keeps its stored tool, its open question
+    and its answered questions, whatever the client sends back. The client supplies only answers:
+    an answer counts only when it names the current round (its requirement id or pause id), so an
+    earlier round's answer, replayed by id or rebuilt from old tools, cannot answer a new question.
+    Within the round a value lands in the field of the same name.
+    """
+    stored = run_response.requirements or []
+    # Answered mid-call questions stay on the run on every continue, a later ordinary pause's too
+    answered = [
+        req for req in stored if req.tool_execution is not None and req.tool_execution.pause_source and req.is_resolved()
+    ]
+    answered_ids = {req.id for req in answered}
+    live = {
+        tool.tool_call_id: tool
+        for tool in run_response.tools or []
+        if tool.result is None and tool.is_paused and tool.pause_source
+    }
+    if not live:
+        others = [req for req in requirements if req.id not in answered_ids]
+        return answered + others, others
+    open_questions = []
+    for call_id, tool in live.items():
+        own = next(
+            (
+                req
+                for req in stored
+                if req.tool_execution is not None
+                and req.tool_execution.tool_call_id == call_id
+                and not req.is_resolved()
+            ),
+            None,
+        )
+        if own is None:
+            own = RunRequirement(tool_execution=tool)
+        own.tool_execution = tool
+        own.user_input_schema = tool.user_input_schema
+        sent = [
+            req
+            for req in requirements
+            if req.tool_execution is not None
+            and req.tool_execution.tool_call_id == call_id
+            and req.id not in answered_ids
+        ]
+        # Only an answer to this round: its requirement id (an SDK client) or its pause id (a rebuilt payload)
+        answer = next(
+            (
+                req
+                for req in reversed(sent)
+                if req.id == own.id or (tool.pause_id is not None and req.tool_execution.pause_id == tool.pause_id)
+            ),
+            None,
+        )
+        if answer is not None and answer.tool_execution.confirmed is False:
+            # Declined: nothing is answered, and the tool tells its server
+            tool.confirmed = False
+            tool.confirmation_note = answer.tool_execution.confirmation_note
+            tool.answered = True
+        elif answer is not None and tool.requires_url_action:
+            # A link is continued with confirmed=True; declining it arrives as confirmed=False, above
+            if answer.tool_execution.confirmed is True:
+                tool.confirmed = True
+        elif answer is not None:
+            # The round is already pinned by requirement id or pause id: within it, a field is its name
+            given = {
+                field.name: field.value
+                for field in answer.tool_execution.user_input_schema or []
+                if field.value is not None
+            }
+            for field in tool.user_input_schema or []:
+                if field.name in given:
+                    field.value = given[field.name]
+            if all(field.is_filled for field in tool.user_input_schema or []):
+                tool.answered = True
+        open_questions.append(own)
+    others = [
+        req
+        for req in requirements
+        if req.id not in answered_ids and getattr(req.tool_execution, "tool_call_id", None) not in live
+    ]
+    return answered + open_questions + others, others
 
 
 def continue_run_dispatch(
@@ -3741,7 +3852,7 @@ def _continue_run(
     from agno.agent._telemetry import log_agent_telemetry
     from agno.agent._tools import handle_tool_call_updates
 
-    register_run(run_response.run_id)  # type: ignore
+    register_run(run_response.run_id, _owner_of(agent, run_response), run_response)  # type: ignore
 
     # Resume the run metrics timer: the run's duration runs from its start to its end, the wait included
     run_response.metrics = run_response.metrics or RunMetrics()
@@ -3788,7 +3899,7 @@ def _continue_run(
                     response_format=response_format,
                     tools=tools,
                     tool_choice=agent.tool_choice,
-                    tool_call_limit=tool_call_limit_left(agent.tool_call_limit, run_messages.messages),
+                    tool_call_limit=tool_call_limit_left(agent.tool_call_limit, run_messages.messages, run_response),
                     run_response=run_response,
                     send_media_to_model=agent.send_media_to_model,
                     compression_manager=agent.compression_manager if agent.compress_tool_results else None,
@@ -3948,7 +4059,7 @@ def _continue_run(
         # Always disconnect connectable tools
         disconnect_connectable_tools(agent)
         # Always clean up the run tracking
-        cleanup_run(run_response.run_id)  # type: ignore
+        cleanup_run(run_response.run_id, run_response)  # type: ignore
     return run_response
 
 
@@ -3989,7 +4100,7 @@ def _continue_run_stream(
     from agno.agent._telemetry import log_agent_telemetry
     from agno.agent._tools import handle_tool_call_updates_stream
 
-    register_run(run_response.run_id)  # type: ignore
+    register_run(run_response.run_id, _owner_of(agent, run_response), run_response)  # type: ignore
 
     # Resume the run metrics timer: the run's duration runs from its start to its end, the wait included
     run_response.metrics = run_response.metrics or RunMetrics()
@@ -4043,7 +4154,18 @@ def _continue_run_stream(
                     if not isinstance(event, _CANCEL_BYPASS_EVENT_TYPES):
                         raise_if_cancelled(run_response.run_id)  # type: ignore
                     yield event
-                checkpoint_resolved_tools(agent, run_response, session, run_messages, messages_before, run_context)
+                steered: List[RunSteer] = []
+                checkpoint_resolved_tools(
+                    agent, run_response, session, run_messages, messages_before, run_context, steered
+                )
+                # A steer taken in at the continue, reported before the model call it steers
+                yield from run_steered_events(
+                    run_response,
+                    steered,
+                    stream_events=stream_events,
+                    events_to_skip=agent.events_to_skip,  # type: ignore
+                    store_events=agent.store_events,
+                )  # type: ignore
 
                 # 3. Process model response
                 for event in handle_model_response_stream(
@@ -4285,7 +4407,7 @@ def _continue_run_stream(
         # Always disconnect connectable tools
         disconnect_connectable_tools(agent)
         # Always clean up the run tracking
-        cleanup_run(run_response.run_id)  # type: ignore
+        cleanup_run(run_response.run_id, run_response)  # type: ignore
 
 
 def acontinue_run_dispatch(  # type: ignore
@@ -4686,8 +4808,8 @@ async def _acontinue_run_background_stream(
             # the run from the session so the cancel is never silently skipped.
             log_info(f"Background continue-run stream {_run_id} cancelled while waiting for a slot")
             producer_terminal = RunStatus.cancelled
+            cancelled_run = run_response
             try:
-                cancelled_run = run_response
                 if cancelled_run is None:
                     # HITL continues arrive with run_response=None: load the
                     # run so the terminal persist is never silently skipped
@@ -4704,7 +4826,8 @@ async def _acontinue_run_background_stream(
                 log_error(
                     f"Failed to persist cancelled state for background continue-run stream {_run_id}", exc_info=True
                 )
-            await acleanup_run(_run_id)
+            # The run it cancelled ended for good: the steers still held for it are dropped
+            await acleanup_run(_run_id, cancelled_run)
         except Exception:
             log_error(f"Background continue-run stream {_run_id} failed", exc_info=True)
             producer_terminal = RunStatus.error
@@ -5075,7 +5198,7 @@ async def _acontinue_run(
                 run_response.status = RunStatus.running
 
                 # Register run for cancellation tracking
-                await aregister_run(run_response.run_id)  # type: ignore
+                await aregister_run(run_response.run_id, _owner_of(agent, run_response), run_response)  # type: ignore
 
                 # 7. Handle the updated tools
                 messages_before = len(run_messages.messages)
@@ -5085,6 +5208,17 @@ async def _acontinue_run(
                 await acheckpoint_resolved_tools(
                     agent, run_response, agent_session, run_messages, messages_before, run_context
                 )
+
+                # A resumed tool asked again: pause before the model sees the run
+                if any(tool_call.is_paused for tool_call in run_response.tools or []):
+                    run_response.messages = [m for m in run_messages.messages if m.add_to_agent_memory]
+                    return await ahandle_agent_run_paused(
+                        agent,
+                        run_response=run_response,
+                        session=agent_session,
+                        run_context=run_context,
+                        user_id=user_id,
+                    )
 
                 # 8. Get model response
                 model_response: ModelResponse = await acall_model_with_fallback(
@@ -5097,7 +5231,7 @@ async def _acontinue_run(
                     response_format=response_format,
                     tools=_tools,
                     tool_choice=agent.tool_choice,
-                    tool_call_limit=tool_call_limit_left(agent.tool_call_limit, run_messages.messages),
+                    tool_call_limit=tool_call_limit_left(agent.tool_call_limit, run_messages.messages, run_response),
                     run_response=run_response,
                     send_media_to_model=agent.send_media_to_model,
                     compression_manager=agent.compression_manager if agent.compress_tool_results else None,
@@ -5328,7 +5462,7 @@ async def _acontinue_run(
 
         # Always clean up the run tracking
         if run_response is not None and run_response.run_id:
-            await acleanup_run(run_response.run_id)
+            await acleanup_run(run_response.run_id, run_response)
     return run_response  # type: ignore
 
 
@@ -5629,7 +5763,7 @@ async def _acontinue_run_stream(
                 run_response.status = RunStatus.running
 
                 # Register run for cancellation tracking
-                await aregister_run(run_response.run_id)  # type: ignore
+                await aregister_run(run_response.run_id, _owner_of(agent, run_response), run_response)  # type: ignore
 
                 # Start the Run by yielding a RunContinued event
                 if stream_events:
@@ -5652,9 +5786,33 @@ async def _acontinue_run_stream(
                     if not isinstance(event, _CANCEL_BYPASS_EVENT_TYPES):
                         await araise_if_cancelled(run_response.run_id)  # type: ignore
                     yield event
+                steered: List[RunSteer] = []
                 await acheckpoint_resolved_tools(
-                    agent, run_response, agent_session, run_messages, messages_before, run_context
+                    agent, run_response, agent_session, run_messages, messages_before, run_context, steered
                 )
+                # A steer taken in at the continue, reported before the model call it steers
+                for steered_event in run_steered_events(
+                    run_response,
+                    steered,
+                    stream_events=stream_events,
+                    events_to_skip=agent.events_to_skip,  # type: ignore
+                    store_events=agent.store_events,
+                ):
+                    yield steered_event  # type: ignore
+
+                # A resumed tool asked again: pause before the model sees the run
+                if any(tool_call.is_paused for tool_call in run_response.tools or []):
+                    run_response.messages = [m for m in run_messages.messages if m.add_to_agent_memory]
+                    async for item in ahandle_agent_run_paused_stream(
+                        agent,
+                        run_response=run_response,
+                        session=agent_session,
+                        run_context=run_context,
+                        user_id=user_id,
+                        yield_run_output=yield_run_output or False,
+                    ):
+                        yield item
+                    return
 
                 # 8. Process model response
                 if agent.output_model is None:
@@ -6000,7 +6158,7 @@ async def _acontinue_run_stream(
         # Always clean up the run tracking
         cleanup_run_id = run_response.run_id if run_response and run_response.run_id is not None else run_id
         if cleanup_run_id is not None:
-            await acleanup_run(cleanup_run_id)
+            await acleanup_run(cleanup_run_id, run_response)
 
 
 # ---------------------------------------------------------------------------
@@ -6070,6 +6228,9 @@ def _normalize_cancellation_reason(
     """Return a non-empty, human-readable reason for a cancellation."""
     if isinstance(error, RunCancelledException):
         return str(error) or f"Run {run_response.run_id} was cancelled"
+    if stopped_by_steer():
+        # A member stopped with its leader's delegation call: nobody cancelled it
+        return STOPPED_BY_STEER
     return "Operation cancelled by user"
 
 
@@ -6109,6 +6270,9 @@ def _handle_run_cancellation(
     # Stop the timer for the Run duration
     if run_response.metrics:
         run_response.metrics.stop_timer()
+    if stopped_by_steer():
+        # A member stopped with its leader's delegation call: the calls it was in did not fail
+        mark_stopped_tool_calls(run_response)
     # Clear pause state so cancel wins over a paused HITL run
     if run_response.requirements:
         run_response.requirements = [req for req in run_response.requirements if req.is_resolved()]
@@ -6440,7 +6604,7 @@ def _persist_cancelled_run_in_background(
             # The _arun finally also cleans up, but on a disconnect that await can be
             # re-cancelled; clean up here too so the run is never left tracked.
             if run_response.run_id:
-                await acleanup_run(run_response.run_id)
+                await acleanup_run(run_response.run_id, run_response)
         except Exception as store_err:
             log_warning(f"Failed to persist cancelled run: {store_err}")
 
@@ -6458,6 +6622,7 @@ def _sync_run_response_with_model_response(
     run_response: RunOutput,
     run_messages: RunMessages,
     model_response: ModelResponse,
+    messages: Optional[List[Message]] = None,
 ) -> None:
     """Mirror the in-flight model_response/run_messages state onto run_response.
 
@@ -6468,7 +6633,9 @@ def _sync_run_response_with_model_response(
     """
     if model_response.tool_executions is not None:
         run_response.tools = merge_tool_executions(run_response.tools, model_response.tool_executions)
-    run_response.messages = [m for m in run_messages.messages if m.add_to_agent_memory]
+    # ``messages`` is the list the executing model reads, when that is not the run's own (a fallback model).
+    live = run_messages.messages if messages is None else messages
+    run_response.messages = [m for m in live if m.add_to_agent_memory]
     store_media_util(run_response, model_response)
 
 
@@ -6603,10 +6770,19 @@ def checkpoint_resolved_tools(
     run_messages: RunMessages,
     before: int,
     run_context: Optional[RunContext] = None,
+    steered: Optional[List[RunSteer]] = None,
 ) -> None:
-    """Checkpoint the tools a continue resolved, so a run cut short after them does not ask for them again."""
+    """Checkpoint the tools a continue resolved, so a run cut short after them does not ask for them again.
+
+    The steers sent while the run waited are taken in here too, before the continue's first model
+    call: the resolved tools are a tool batch like any other. ``steered`` collects them.
+    """
+    taken = take_steers(run_response, run_messages.messages, role=agent.user_message_role, delivered=steered)
     if _resolved_tools_to_checkpoint(agent, run_response, run_messages, before):
         checkpoint_run(agent, run_response, session, run_context)
+        if agent.db is not None:
+            taken = stored_steers(agent.db, run_response.run_id, session.session_id, taken)
+    ack_steers(run_response.run_id, taken)
 
 
 async def acheckpoint_resolved_tools(
@@ -6616,10 +6792,15 @@ async def acheckpoint_resolved_tools(
     run_messages: RunMessages,
     before: int,
     run_context: Optional[RunContext] = None,
+    steered: Optional[List[RunSteer]] = None,
 ) -> None:
     """Async variant of :func:`checkpoint_resolved_tools`."""
+    taken = await atake_steers(run_response, run_messages.messages, role=agent.user_message_role, delivered=steered)
     if _resolved_tools_to_checkpoint(agent, run_response, run_messages, before):
         await acheckpoint_run(agent, run_response, session, run_context)
+        if agent.db is not None:
+            taken = await astored_steers(agent.db, run_response.run_id, session.session_id, taken)
+    await aack_steers(run_response.run_id, taken)
 
 
 def build_after_tool_results_callback(
@@ -6629,31 +6810,28 @@ def build_after_tool_results_callback(
     run_messages: RunMessages,
     run_context: Optional[RunContext] = None,
     steered: Optional[List[RunSteer]] = None,
-) -> Any:
+) -> ToolBatchCallback:
     """Build the sync ``after_tool_results`` callback the model calls after each tool batch.
 
-    The callback takes in the steers sent to the run (see :mod:`agno.run.steer`): each
-    becomes a user message the next model call sees. ``steered`` collects them, for the
-    caller to report.
-
-    With ``checkpoint="tool-batch"`` it then syncs ``run_response`` with the in-flight
-    messages/tools and writes a checkpoint, steers included. A steer is acknowledged
-    only once the stored run is read back and holds it, so a run that stops before
-    that, or whose write failed, finds the steer again when it is resumed.
+    It takes in the steers sent to the run, there and once more before the model stops (see
+    :class:`agno.run.steer.BaseToolBatchCallback`). ``steered`` collects them, for the caller to report.
+    With ``checkpoint="tool-batch"`` it then syncs ``run_response`` with the in-flight messages and
+    tools and writes a checkpoint, steers included.
     """
-    checkpointing = agent.checkpoint == "tool-batch"
 
-    def _callback(model_response: ModelResponse) -> None:
-        taken = take_steers(run_response, run_messages.messages, role=agent.user_message_role, delivered=steered)
-        if checkpointing:
-            _sync_run_response_with_model_response(run_response, run_messages, model_response)
-            checkpoint_run(agent, run_response, session, run_context)
-            if agent.db is not None:
-                # A failed or fenced-out checkpoint write is not raised: keep the steers the store does not hold.
-                taken = stored_steers(agent.db, run_response.run_id, session.session_id, taken)
-        ack_steers(run_response.run_id, taken)
+    def _checkpoint(model_response: ModelResponse, live: List[Message]) -> None:
+        _sync_run_response_with_model_response(run_response, run_messages, model_response, live)
+        checkpoint_run(agent, run_response, session, run_context)
 
-    return _callback
+    return ToolBatchCallback(
+        run_response,
+        run_messages.messages,
+        role=agent.user_message_role,
+        steered=steered,
+        checkpoint=_checkpoint if agent.checkpoint == "tool-batch" else None,
+        db=agent.db,
+        session_id=session.session_id,
+    )
 
 
 def abuild_after_tool_results_callback(
@@ -6663,21 +6841,22 @@ def abuild_after_tool_results_callback(
     run_messages: RunMessages,
     run_context: Optional[RunContext] = None,
     steered: Optional[List[RunSteer]] = None,
-) -> Any:
+) -> AsyncToolBatchCallback:
     """Async variant of :func:`build_after_tool_results_callback`."""
-    checkpointing = agent.checkpoint == "tool-batch"
 
-    async def _callback(model_response: ModelResponse) -> None:
-        taken = await atake_steers(run_response, run_messages.messages, role=agent.user_message_role, delivered=steered)
-        if checkpointing:
-            _sync_run_response_with_model_response(run_response, run_messages, model_response)
-            await acheckpoint_run(agent, run_response, session, run_context)
-            if agent.db is not None:
-                # A failed or fenced-out checkpoint write is not raised: keep the steers the store does not hold.
-                taken = await astored_steers(agent.db, run_response.run_id, session.session_id, taken)
-        await aack_steers(run_response.run_id, taken)
+    async def _checkpoint(model_response: ModelResponse, live: List[Message]) -> None:
+        _sync_run_response_with_model_response(run_response, run_messages, model_response, live)
+        await acheckpoint_run(agent, run_response, session, run_context)
 
-    return _callback
+    return AsyncToolBatchCallback(
+        run_response,
+        run_messages.messages,
+        role=agent.user_message_role,
+        steered=steered,
+        checkpoint=_checkpoint if agent.checkpoint == "tool-batch" else None,
+        db=agent.db,
+        session_id=session.session_id,
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -1,20 +1,39 @@
 """Run steering: a message sent to a run while it executes.
 
-A steer waits in the steering manager until the run's next tool-batch boundary,
-the one point where every tool call has its result and a user message can follow.
-There the run appends it to its messages, so the next model call sees it. A run
-that makes no further tool call never takes it in.
+A steer waits in the steering manager until the run reaches a point where a user
+message can follow: after a tool batch, when every tool call has its result, or once
+the model has answered without calling a tool. There the run appends it to its
+messages and calls the model again, so the next model call sees it. A steer taken in
+after an answer starts the answer over: the run's content is what the model says next.
 
-A steer sent with ``interrupt=True`` does not wait for that boundary. The run stops
+A run checks one last time when its model is about to stop. A steer that arrives
+after that check is not taken in; it is dropped when the run ends for good.
+
+A steer sent with ``interrupt=True`` does not wait for one of those points. The run stops
 the model call or the tool batch it is in, gives every tool call that has no result
 one that says it was interrupted, and takes the steer in. Only the async run paths
-can be stopped that way; elsewhere such a steer waits for the boundary like any other.
+can be stopped that way; elsewhere such a steer waits like any other.
 """
 
 import asyncio
+from contextlib import contextmanager
+from contextvars import ContextVar
 from inspect import isawaitable
-from typing import Any, AsyncIterator, Awaitable, Iterable, List, Optional, Set, TypeVar
+from typing import (
+    Any,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Iterator,
+    List,
+    Optional,
+    Set,
+    Tuple,
+    TypeVar,
+)
 
+from agno.exceptions import RunInterrupted
 from agno.models.message import Message
 from agno.run.steering_management.base import BaseRunSteeringManager, RunSteer
 from agno.run.steering_management.in_memory_steering_manager import InMemoryRunSteeringManager
@@ -29,7 +48,21 @@ _steering_manager_explicitly_set: bool = False
 
 
 def set_steering_manager(manager: BaseRunSteeringManager) -> None:
-    """Set a custom steering manager."""
+    """Set a custom steering manager.
+
+    Args:
+        manager: A BaseRunSteeringManager instance or subclass. It holds the steers sent to a run
+            until the run takes them in. One that other processes read as well sets
+            ``reaches_other_processes``, so a steer can be sent to a run another process executes.
+
+    Example:
+        ```python
+        class MyCustomManager(BaseRunSteeringManager):
+            ....
+
+        set_steering_manager(MyCustomManager())
+        ```
+    """
     global _steering_manager, _steering_manager_explicitly_set
     _steering_manager = manager
     _steering_manager_explicitly_set = True
@@ -55,13 +88,17 @@ def _new_steer(input: str, interrupt: bool = False, steer_id: Optional[str] = No
 
 
 def steer_run(run_id: str, input: str, interrupt: bool = False, steer_id: Optional[str] = None) -> RunSteer:
-    """Send a message to a run that is executing.
+    """Send a message to a run that is executing. It is taken in after the run's current tool batch or answer.
 
-    It is taken in at the run's next tool-batch boundary. With ``interrupt=True`` the run
-    stops the model call or the tool batch it is in and takes it in at once.
+    With ``interrupt=True`` the run stops the model call or the tool batch it is in and takes it
+    in at once.
 
     ``steer_id`` names the steer, and so the message the run stores for it. A steer sent again
     under the id of one that still waits replaces it; the run does not take in an id it already holds.
+
+    Fire-and-forget: the steer is held for ``run_id`` whether or not a run executes under it, and
+    the returned :class:`RunSteer` says only that it is held. Ask ``agno.run.cancel.is_run_executing``
+    first when that matters; the AgentOS steer endpoint does, and refuses a run that is not executing.
     """
     steer = _new_steer(input, interrupt, steer_id)
     _steering_manager.add_steer(run_id, steer)
@@ -69,14 +106,10 @@ def steer_run(run_id: str, input: str, interrupt: bool = False, steer_id: Option
 
 
 async def asteer_run(run_id: str, input: str, interrupt: bool = False, steer_id: Optional[str] = None) -> RunSteer:
-    """Send a message to a run that is executing (async version)."""
+    """Send a message to a run that is executing (async version). Fire-and-forget, like :func:`steer_run`."""
     steer = _new_steer(input, interrupt, steer_id)
     await _steering_manager.aadd_steer(run_id, steer)
     return steer
-
-
-class RunInterrupted(Exception):
-    """Raised inside the model loop when a steer stopped the model call or the tool batch it was in."""
 
 
 class RunInterrupt:
@@ -133,22 +166,124 @@ class RunInterrupt:
         """The run acted on the interrupt: it can be stopped again by a steer it has not seen."""
         self.fired = False
 
+    def for_messages(self, messages: List[Message]) -> "RunInterrupt":
+        """The interrupt of a fallback attempt, which runs the model loop on its own copy of the messages.
+
+        What an attempt takes in is dropped with its messages when it fails, so the next attempt
+        cannot go by what this one has seen: it is stopped by every steer its own messages do not hold.
+        """
+        attempt = RunInterrupt(self.run_id, messages)
+        attempt.interrupted = self.interrupted
+        return attempt
+
+
+T = TypeVar("T")
+
+
+class _WatchedCall:
+    """One call of a tool batch that a steer can stop, and whether what runs in it may be stopped now."""
+
+    def __init__(self, task: Optional["asyncio.Future[Any]"] = None):
+        self.task = task
+        # True once a steer cancelled the call, which is how what runs in it tells a steer from
+        # any other cancellation (see stopped_by_steer)
+        self.stopped = False
+        self._held = 0
+        self._stop_asked = False
+
+    def stop(self) -> None:
+        if self._held:
+            self._stop_asked = True
+        elif self.task is not None and not self.task.done():
+            self.stopped = True
+            self.task.cancel()
+
+    def hold(self) -> None:
+        self._held += 1
+
+    def release(self) -> None:
+        self._held -= 1
+        if not self._held and self._stop_asked:
+            self._stop_asked = False
+            self.stop()
+
+
+# The watched calls that the running code executes in, outermost first. A member of a team runs
+# inside its leader's delegation call, so stopping that call stops whatever the member awaits.
+_watched_calls: ContextVar[Tuple[_WatchedCall, ...]] = ContextVar("agno_watched_calls", default=())
+
+
+# What a run records as the reason it ended, when a steer to its team stopped it
+STOPPED_BY_STEER = "Stopped by a new message from the user"
+
+
+def stopped_by_steer() -> bool:
+    """Whether a steer stopped a tool call this code executes in.
+
+    A member of a team is cancelled with its leader's delegation call. This tells that apart from a
+    cancellation nobody sent a message for: a client that disconnected, a process that shuts down.
+    """
+    return any(call.stopped for call in _watched_calls.get())
+
+
+def mark_stopped_tool_calls(run_response: Any) -> None:
+    """Say on the run of a member a steer stopped which of its tool calls had started and never returned.
+
+    The member's task was cancelled, so its model loop gave those calls no result. They are marked
+    as the calls of a run that a steer stops itself are: interrupted, and without a result.
+    """
+    for tool in getattr(run_response, "tools", None) or []:
+        if tool.result is None and tool.tool_call_error is None and not tool.is_paused:
+            tool.interrupted = True
+            tool.tool_call_error = True
+
+
+@contextmanager
+def uninterrupted() -> Iterator[None]:
+    """Hold back a steer that would stop the tool batches this code executes in, until it has run to its end.
+
+    A batch with a tool that set ``interruptible=False`` runs in it: a steer sent to the team does
+    not stop that tool of a member. The calls it holds are stopped as soon as it ends.
+    """
+    calls = _watched_calls.get()
+    for call in calls:
+        call.hold()
+    try:
+        yield
+    finally:
+        for call in calls:
+            call.release()
+
 
 class ToolBatchInterrupt:
     """Cancels the tasks of one tool batch when the run is interrupted."""
 
     def __init__(self, interrupt: RunInterrupt):
         self.interrupt = interrupt
-        self._tasks: List["asyncio.Future[Any]"] = []
+        self._calls: List[_WatchedCall] = []
         self._watcher: Optional["asyncio.Future[None]"] = None
 
     @property
     def fired(self) -> bool:
         return self.interrupt.fired
 
+    def start(self, work: Awaitable[T]) -> "asyncio.Future[T]":
+        """Run one call of the batch as a task that ``watch`` stops, unless what runs in it holds the steer back."""
+        call = _WatchedCall()
+
+        async def _run() -> T:
+            # Set in the task of the call: everything it awaits and every task it starts sees it.
+            _watched_calls.set(_watched_calls.get() + (call,))
+            return await work
+
+        call.task = asyncio.ensure_future(_run())
+        self._calls.append(call)
+        return call.task
+
     def watch(self, tasks: Iterable["asyncio.Future[Any]"]) -> None:
         """Cancel these tasks when the run is interrupted, or at once when it already was."""
-        self._tasks.extend(tasks)
+        started = {call.task for call in self._calls}
+        self._calls.extend(_WatchedCall(task) for task in tasks if task not in started)
         if self.interrupt.fired:
             self._stop()
         elif self._watcher is None:
@@ -159,17 +294,27 @@ class ToolBatchInterrupt:
         self._stop()
 
     def _stop(self) -> None:
-        for task in self._tasks:
-            if not task.done():
-                task.cancel()
+        for call in self._calls:
+            call.stop()
 
     async def aclose(self) -> None:
+        """End the batch. A call that still runs is stopped, and waited for until it has unwound.
+
+        A batch whose calls all ended has none. One is left when the batch was left first: the task
+        it runs in was cancelled, as a member's is when a steer stops its team. A tool that yields
+        its output runs in a task of its own, which nothing else would stop then.
+        """
+        ending: List["asyncio.Future[Any]"] = []
+        for call in self._calls:
+            if call.task is not None and not call.task.done():
+                call.task.cancel()
+                ending.append(call.task)
         if self._watcher is not None:
             self._watcher.cancel()
-            await asyncio.gather(self._watcher, return_exceptions=True)
+            ending.append(self._watcher)
+        if ending:
+            await asyncio.gather(*ending, return_exceptions=True)
 
-
-T = TypeVar("T")
 
 _ITEM, _ERROR, _END, _STOPPED = "item", "error", "end", "stopped"
 
@@ -270,9 +415,9 @@ def take_steers(
 ) -> List[str]:
     """Append a run's pending steers to ``messages`` as user messages.
 
-    Call it at a tool-batch boundary, on the list the model loop reads. Returns the
-    ids to pass to :func:`ack_steers` once the messages are stored. ``delivered``
-    collects the steers this call appended. Never raises.
+    Call it where a user message can follow, on the list the model loop reads: after a
+    tool batch, or after an answer. Returns the ids to pass to :func:`ack_steers` once the
+    messages are stored. ``delivered`` collects the steers this call appended. Never raises.
     """
     run_id = getattr(run_response, "run_id", None)
     if not run_id:
@@ -461,3 +606,219 @@ def without_interrupted_text(accumulated: Any, interrupted: Optional[str]) -> An
     if not interrupted or not isinstance(accumulated, str) or not accumulated.endswith(interrupted):
         return accumulated
     return accumulated[: -len(interrupted)] or None
+
+
+def _report_dropped(run_id: str, pending: List[RunSteer], dropped: int, run_output: Any) -> None:
+    # A steer the run's messages hold was taken in: only its acknowledgement was missing (a steer
+    # that stopped the run before its first tool result is not acknowledged until the run ends).
+    held = {getattr(message, "id", None) for message in getattr(run_output, "messages", None) or []}
+    missed = dropped - sum(1 for steer in pending if steer.id in held)
+    if missed > 0:
+        log_warning(f"Run {run_id} ended without taking in {missed} steer(s): dropped")
+
+
+def drop_steers(run_id: Optional[str], run_output: Any = None) -> None:
+    """Drop the steers still held for a run. Call it when the run has ended for good. Never raises.
+
+    ``run_output`` is the run that ended. The steers its messages do not hold were never taken in,
+    which is logged.
+    """
+    if not run_id:
+        return
+    try:
+        pending = _steering_manager.get_pending_steers(run_id)
+        dropped = _steering_manager.drop_steers(run_id)
+    except Exception as e:
+        log_warning(f"Could not drop the steers of run {run_id}: {e}")
+        return
+    _report_dropped(run_id, pending, dropped, run_output)
+
+
+async def adrop_steers(run_id: Optional[str], run_output: Any = None) -> None:
+    """Async variant of :func:`drop_steers`."""
+    if not run_id:
+        return
+    try:
+        pending = await _steering_manager.aget_pending_steers(run_id)
+        dropped = await _steering_manager.adrop_steers(run_id)
+    except Exception as e:
+        log_warning(f"Could not drop the steers of run {run_id}: {e}")
+        return
+    _report_dropped(run_id, pending, dropped, run_output)
+
+
+def drain_steers(steered: List[RunSteer], reported: Optional[Set[str]] = None) -> Iterator[RunSteer]:
+    """Empty ``steered``, the steers a run took in, yielding each one to report.
+
+    ``reported`` holds the ids already yielded. A steer a failed fallback model had taken in is
+    taken in again by the next one; with ``reported`` it is yielded once.
+    """
+    while steered:
+        steer = steered.pop(0)
+        if reported is not None:
+            if steer.id in reported:
+                continue
+            reported.add(steer.id)
+        yield steer
+
+
+class BaseToolBatchCallback:
+    """What a run does at each point where it can take a steer in. Passed to the model as ``after_tool_results``.
+
+    The model calls it after each tool batch, and calls ``before_stop`` when it has an answer and is
+    about to stop. Both take in the steers sent to the run, as user messages on ``messages``, the
+    list the model reads. ``steered`` collects them, for the caller to report.
+
+    ``checkpoint`` stores the run, steers included: it is called with the model response and
+    ``messages`` after each tool batch, and before a stop that took a steer in. A steer is
+    acknowledged only once the stored run is read back from ``db`` and holds it, so a run that
+    stops before that, or whose write failed, finds the steer again when it is resumed.
+
+    A fallback model runs on its own copy of the messages: ``for_messages`` gives the callback of
+    that copy. A copy is kept only when its attempt succeeds, so the steers taken into it are
+    acknowledged by ``messages_kept`` and a failed attempt leaves them for the next one.
+    """
+
+    def __init__(
+        self,
+        run_response: Any,
+        messages: List[Message],
+        *,
+        role: str = "user",
+        steered: Optional[List[RunSteer]] = None,
+        checkpoint: Optional[Callable[[Any, List[Message]], Any]] = None,
+        db: Any = None,
+        session_id: Optional[str] = None,
+    ):
+        self.run_response = run_response
+        self.messages = messages
+        self.role = role
+        self.steered = steered
+        self.checkpoint = checkpoint
+        self.db = db
+        self.session_id = session_id
+        # How many steers this callback appended to ``messages``
+        self.taken_in = 0
+        # True on the callback of a fallback attempt, which holds the steers it took in until its messages are kept.
+        self._of_attempt = False
+        self._held: List[str] = []
+
+    @property
+    def run_id(self) -> Optional[str]:
+        return getattr(self.run_response, "run_id", None)
+
+    def for_messages(self, messages: List[Message]) -> Any:
+        """The callback of a fallback attempt, which runs the model loop on ``messages``, its own copy."""
+        attempt = type(self)(
+            self.run_response,
+            messages,
+            role=self.role,
+            steered=self.steered,
+            checkpoint=self.checkpoint,
+            db=self.db,
+            session_id=self.session_id,
+        )
+        attempt._of_attempt = True
+        return attempt
+
+
+class ToolBatchCallback(BaseToolBatchCallback):
+    """The callback of a sync run. ``checkpoint`` is a plain function."""
+
+    def __call__(self, model_response: Any) -> None:
+        before = len(self.messages)
+        taken = take_steers(self.run_response, self.messages, self.role, self.steered)
+        self.taken_in += len(self.messages) - before
+        self._store(model_response, taken)
+
+    def steers_wait(self) -> bool:
+        """Whether steers wait for the run. Takes none in. False when the manager cannot be asked."""
+        if not self.run_id:
+            return False
+        try:
+            return bool(_steering_manager.get_pending_steers(self.run_id))
+        except Exception as e:
+            log_warning(f"Could not look for the steers of run {self.run_id}: {e}")
+            return False
+
+    def before_stop(self, model_response: Any) -> bool:
+        """Take in the steers sent while the model answered. True when there are some: the model is called once more."""
+        before = len(self.messages)
+        taken = take_steers(self.run_response, self.messages, self.role, self.steered)
+        if len(self.messages) == before:
+            return False
+        self.taken_in += len(self.messages) - before
+        try:
+            self._store(model_response, taken)
+        except Exception as e:
+            # The steer is in the messages: the model answers it whether or not it could be stored.
+            log_warning(f"Could not store the steers run {self.run_id} took in before it stopped: {e}")
+        return True
+
+    def messages_kept(self) -> None:
+        """Acknowledge the steers a fallback attempt took in: its messages are the run's now."""
+        held, self._held = self._held, []
+        ack_steers(self.run_id, held)
+
+    def _store(self, model_response: Any, taken: List[str]) -> None:
+        if self.checkpoint is not None:
+            self.checkpoint(model_response, self.messages)
+            if self.db is not None:
+                # A failed or fenced-out checkpoint write is not raised: keep the steers the store does not hold.
+                taken = stored_steers(self.db, self.run_id, self.session_id, taken)
+        if self._of_attempt:
+            self._held.extend(taken)
+        else:
+            ack_steers(self.run_id, taken)
+
+
+class AsyncToolBatchCallback(BaseToolBatchCallback):
+    """The callback of an async run. ``checkpoint`` is a coroutine function."""
+
+    checkpoint: Optional[Callable[[Any, List[Message]], Awaitable[None]]]
+
+    async def __call__(self, model_response: Any) -> None:
+        before = len(self.messages)
+        taken = await atake_steers(self.run_response, self.messages, self.role, self.steered)
+        self.taken_in += len(self.messages) - before
+        await self._store(model_response, taken)
+
+    async def steers_wait(self) -> bool:
+        """Async variant of :meth:`ToolBatchCallback.steers_wait`."""
+        if not self.run_id:
+            return False
+        try:
+            return bool(await _steering_manager.aget_pending_steers(self.run_id))
+        except Exception as e:
+            log_warning(f"Could not look for the steers of run {self.run_id}: {e}")
+            return False
+
+    async def before_stop(self, model_response: Any) -> bool:
+        """Async variant of :meth:`ToolBatchCallback.before_stop`."""
+        before = len(self.messages)
+        taken = await atake_steers(self.run_response, self.messages, self.role, self.steered)
+        if len(self.messages) == before:
+            return False
+        self.taken_in += len(self.messages) - before
+        try:
+            await self._store(model_response, taken)
+        except Exception as e:
+            # The steer is in the messages: the model answers it whether or not it could be stored.
+            log_warning(f"Could not store the steers run {self.run_id} took in before it stopped: {e}")
+        return True
+
+    async def messages_kept(self) -> None:
+        """Async variant of :meth:`ToolBatchCallback.messages_kept`."""
+        held, self._held = self._held, []
+        await aack_steers(self.run_id, held)
+
+    async def _store(self, model_response: Any, taken: List[str]) -> None:
+        if self.checkpoint is not None:
+            await self.checkpoint(model_response, self.messages)
+            if self.db is not None:
+                # A failed or fenced-out checkpoint write is not raised: keep the steers the store does not hold.
+                taken = await astored_steers(self.db, self.run_id, self.session_id, taken)
+        if self._of_attempt:
+            self._held.extend(taken)
+        else:
+            await aack_steers(self.run_id, taken)
