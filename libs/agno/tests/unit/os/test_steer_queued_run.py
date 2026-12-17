@@ -368,21 +368,11 @@ async def test_a_queued_run_is_handed_back_while_its_steer_cannot_be_withdrawn(m
     # The run the steer waits for failed without taking it in, and Redis fails as the worker
     # withdraws it. Executing the queued run now would leave the steer for a continue of the
     # failed run to take in once Redis is back: the message would be answered twice.
-    fakeredis = pytest.importorskip("fakeredis")
-    from agno.run.steering_management import RedisRunSteeringManager
-
-    server = fakeredis.FakeServer()
-    redis = RedisRunSteeringManager(
-        redis_client=fakeredis.FakeRedis(server=server), async_redis_client=fakeredis.FakeAsyncRedis(server=server)
-    )
-    monkeypatch.setattr(steer_module, "_steering_manager", redis)
+    redis = _redis_manager(monkeypatch)
     queue = _Queue(plan=[])
     await _held(queue)
     assert (await queue.steer(queued_run_id=QUEUED)).status_code == 202
     await _fails_and_the_queue_moves_on_to(queue, executes=False)
-
-    def _unreachable() -> Any:
-        raise ConnectionError("redis unavailable")
 
     with monkeypatch.context() as outage:
         outage.setattr(redis, "_ensure_async_client", _unreachable)
@@ -496,6 +486,101 @@ async def test_a_queued_run_cancelled_as_its_steer_is_held_has_the_steer_taken_b
     assert cancelled == [True]
     assert response.status_code == 409
     assert manager.get_pending_steers(RUNNING) == []
+
+
+def _redis_manager(monkeypatch) -> Any:
+    fakeredis = pytest.importorskip("fakeredis")
+    from agno.run.steering_management import RedisRunSteeringManager
+
+    server = fakeredis.FakeServer()
+    redis = RedisRunSteeringManager(
+        redis_client=fakeredis.FakeRedis(server=server), async_redis_client=fakeredis.FakeAsyncRedis(server=server)
+    )
+    monkeypatch.setattr(steer_module, "_steering_manager", redis)
+    return redis
+
+
+def _unreachable() -> Any:
+    raise ConnectionError("redis unavailable")
+
+
+@pytest.mark.asyncio
+async def test_a_queued_run_is_not_cancelled_while_its_steer_cannot_be_withdrawn(monkeypatch):
+    # Redis fails as the cancel withdraws the steer. A cancel that answered 200 here would leave
+    # the cancelled message for the running run to take in once Redis is back.
+    redis = _redis_manager(monkeypatch)
+    queue = _Queue()
+    await _held(queue)
+    assert (await queue.steer(queued_run_id=QUEUED, interrupt="true")).status_code == 202
+
+    with monkeypatch.context() as outage:
+        outage.setattr(redis, "_ensure_async_client", _unreachable)
+        response = await queue.client.post(f"/agents/component-1/runs/{QUEUED}/cancel")
+
+    assert response.status_code == 503
+    assert "could not be withdrawn" in response.json()["detail"]
+    # Nothing was written: the run still waits, sent as a steer, and the cancel can be sent again.
+    assert (await queue.ticket(QUEUED))["status"] == "queued"
+    assert (await queue.run(QUEUED)).status == RunStatus.pending
+    assert [s.id for s in await redis.aget_pending_steers(RUNNING)] == [QUEUED]
+
+    assert (await queue.client.post(f"/agents/component-1/runs/{QUEUED}/cancel")).status_code == 200
+    assert (await queue.ticket(QUEUED))["status"] == "cancelled"
+    assert await redis.aget_pending_steers(RUNNING) == []
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_that_could_not_withdraw_a_steer_sent_meanwhile_is_sent_again(monkeypatch):
+    # The run is sent as a steer after the cancel read its ticket, and Redis fails as the cancel
+    # looks for that steer once the ticket is marked. The cancel landed; it says the steer is
+    # still held, and sending it again takes the steer back.
+    redis = _redis_manager(monkeypatch)
+    queue = _Queue()
+    await _held(queue)
+    tombstone = queue.store.cancel_job
+
+    async def _sent_before_the_tombstone(job_id: str) -> bool:
+        assert (await queue.steer(queued_run_id=QUEUED)).status_code == 202
+        marked = await tombstone(job_id)
+        monkeypatch.setattr(redis, "_ensure_async_client", _unreachable)
+        return marked
+
+    monkeypatch.setattr(queue.store, "cancel_job", _sent_before_the_tombstone)
+
+    response = await queue.client.post(f"/agents/component-1/runs/{QUEUED}/cancel")
+
+    assert response.status_code == 503
+    assert (await queue.ticket(QUEUED))["status"] == "cancelled"
+    assert (await queue.run(QUEUED)).status == RunStatus.cancelled
+    monkeypatch.undo()
+    monkeypatch.setattr(steer_module, "_steering_manager", redis)
+    assert [s.id for s in await redis.aget_pending_steers(RUNNING)] == [QUEUED]
+
+    assert (await queue.client.post(f"/agents/component-1/runs/{QUEUED}/cancel")).status_code == 200
+    assert await redis.aget_pending_steers(RUNNING) == []
+
+
+@pytest.mark.asyncio
+async def test_cancelling_a_run_that_executed_does_not_look_for_the_steer_its_claim_withdrew(monkeypatch):
+    # The queued run was sent as a steer, was not taken in, and executes: its claim withdrew the
+    # steer. The record stays on the ticket, and a cancel of the paused or retried run must not
+    # fail on Redis for a steer that is long gone.
+    redis = _redis_manager(monkeypatch)
+    queue = _Queue(plan=[])
+    await _held(queue)
+    assert (await queue.steer(queued_run_id=QUEUED)).status_code == 202
+    await _fails_and_the_queue_moves_on_to(queue, executes=False)
+    claimed = await queue.claim()
+    assert claimed is not None and claimed["id"] == QUEUED
+    assert await queue.worker._ahonor_delivered_steer(queue.component, claimed) is False
+    # Back in the queue for a retry, as after a failed attempt.
+    queue.store._jobs[QUEUED].update(status="queued", locked_by=None, locked_at=None)
+    assert (await queue.ticket(QUEUED))["attempt"] == 1
+
+    monkeypatch.setattr(redis, "_ensure_async_client", _unreachable)
+
+    assert await queue.worker.acancel_queued(QUEUED) is True
+    assert (await queue.ticket(QUEUED))["status"] == "cancelled"
 
 
 @pytest.mark.parametrize("claimed", ["before the steer is held", "as the steer is held"])
