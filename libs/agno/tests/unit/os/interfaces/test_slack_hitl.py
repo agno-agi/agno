@@ -12,8 +12,10 @@ from agno.models.response import ToolExecution
 from agno.os.interfaces.slack import hitl, security
 from agno.os.interfaces.slack.context import EventContext
 from agno.os.interfaces.slack.executor import DecisionRefused
+from agno.os.interfaces.slack.handlers import _NOT_LINKED_MESSAGE
 from agno.os.interfaces.slack.ids import (
     ACTION_CHECK_STATUS,
+    ACTION_DISMISS,
     ACTION_ROW_APPROVE,
     ACTION_ROW_REJECT,
     ACTION_SUBMIT,
@@ -249,6 +251,22 @@ class TestSubmit:
         assert ctx.runs.claim_run("run-1") is True
 
     @pytest.mark.asyncio
+    async def test_already_submitted_note_is_dismissible_and_posted_at_once(self):
+        ctx = make_ctx(agent=_make_entity(_paused_run([_make_requirement()])))
+        client = make_async_client_mock()
+        ctx.runs.claim_run("run-1")
+
+        with (
+            patch.object(hitl, "continue_run", new=FakeContinue()),
+            patch.object(security.asyncio, "sleep", new_callable=AsyncMock) as sleep,
+        ):
+            await hitl.handle_submit(_submit_payload(_approved_blocks()), client, ctx)
+
+        assert _ephemerals(client) == [hitl._ALREADY_SUBMITTED_MESSAGE]
+        assert client.chat_postEphemeral.call_args.kwargs["blocks"][-1]["elements"][0]["action_id"] == ACTION_DISMISS
+        sleep.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_invalid_submit_then_valid_submit_continues_once(self):
         requirement = _make_requirement()
         entity = _make_entity(_paused_run([requirement]))
@@ -261,6 +279,10 @@ class TestSubmit:
             await hitl.handle_submit(_submit_payload(undecided), client, ctx)
             assert fake.calls == []
             assert "Please fix the following" in _ephemerals(client)[0]
+            # Each problem is a bullet of the note
+            problems = client.chat_postEphemeral.call_args.kwargs["blocks"][0]["elements"][1]
+            assert problems["type"] == "rich_text_list" and problems["style"] == "bullet"
+            assert len(problems["elements"]) == 1
             # The awaiting indicator stays while the card is still live
             client.chat_delete.assert_not_awaited()
             await hitl.handle_submit(_submit_payload(_approved_blocks()), client, ctx)
@@ -500,6 +522,43 @@ class TestWhoMayDecide:
         assert not fake.calls
         assert len(_ephemerals(client)) == 1 and "not linked" in _ephemerals(client)[0]
         client.chat_delete.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "approver, note",
+        [
+            # Checked as the sender of the PR: refused by the authorization provider, or not in users=
+            ({"U777": "bob"}, "Not run: no access"),
+            ({}, _NOT_LINKED_MESSAGE),
+        ],
+    )
+    async def test_refused_approver_is_told_at_once_on_every_click(self, monkeypatch, approver, note):
+        monkeypatch.setattr(security, "_REFUSAL_NOTE_SECONDS", 1.0)
+        args = {"start_and_open_pr_in": "example/sdk"}
+        entity = _make_entity()
+        # A click confirms its requirement, so each click finds the run paused afresh
+        entity.aget_run_output = AsyncMock(
+            side_effect=lambda *a, **k: _paused_run(
+                [_make_requirement(tool_name="accept_company_task", tool_args=args)], user_id="alice"
+            )
+        )
+        ctx = make_ctx(agent=entity, approvers=["U777"], users={OWNER: "alice", **approver})
+        client = make_async_client_mock()
+
+        # The owner keeps access
+        async def check(app, principal, *args):
+            if principal == "bob":
+                raise PermissionError("no access")
+
+        with (
+            patch.object(hitl, "continue_run", new=FakeContinue()),
+            patch.object(security, "resolve_principal_authorization", AsyncMock(side_effect=check)),
+            patch.object(security.asyncio, "sleep", new_callable=AsyncMock) as sleep,
+        ):
+            for _ in range(2):
+                await hitl.handle_submit(_submit_payload(_approved_blocks(), user="U777"), client, ctx)
+        assert _ephemerals(client) == [note, note]
+        sleep.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_parked_event_context_owner_is_used(self):

@@ -27,6 +27,7 @@ from agno.os.interfaces.slack.security import (
     authorize_run,
     authorize_sender,
     authorize_unmapped,
+    post_refusal,
 )
 from agno.team import Team
 from agno.utils.log import log_debug, log_warning
@@ -85,23 +86,23 @@ async def _authorize_event(event_context: EventContext, client: Any, ctx: SlackC
     """Run the message under the sender's authority, mapped, default or none; a refused user gets an ephemeral."""
     from agno.os.auth import _authorization_enforced
 
+    # A refusal of a message in the channel is shown under it; in the thread it would start, the sender never sees it
+    thread_ts = None if event_context.event.get("ts") == event_context.thread_ts else event_context.thread_ts
     # Under authorize_senders a sender users= does not list runs as their own user in the user directory
     if ctx.authorize_senders and (ctx.users is None or ctx.users.get(event_context.owner) is None):
-        return await authorize_sender(ctx, event_context, client)
+        return await authorize_sender(ctx, event_context, client, thread_ts)
     # Without users=, the message runs and its permission checks use the default role, or no roles
     if ctx.users is None:
-        return await authorize_unmapped(ctx, event_context, client, event_context.owner, event_context.thread_ts)
+        return await authorize_unmapped(ctx, event_context, client, event_context.owner, thread_ts)
     principal = ctx.users.get(event_context.owner)
     # Under authorization, a member users= leaves out runs with the default role's access when one is set
     if principal is None and ctx.default_role is not None and _authorization_enforced(ctx.app):
-        return await authorize_unmapped(ctx, event_context, client, event_context.owner, event_context.thread_ts)
+        return await authorize_unmapped(ctx, event_context, client, event_context.owner, thread_ts)
     if principal is None:
-        await post_ephemeral(
-            client, event_context.channel, event_context.owner, _NOT_LINKED_MESSAGE, event_context.thread_ts
-        )
+        await post_refusal(ctx, event_context, client, event_context.owner, _NOT_LINKED_MESSAGE, thread_ts)
         await arecord_slack_decision(ctx, event_context.owner, allowed=False, reason="user_not_linked")
         return False
-    if not await authorize_run(ctx, event_context, principal, client, event_context.owner, event_context.thread_ts):
+    if not await authorize_run(ctx, event_context, principal, client, event_context.owner, thread_ts):
         return False
     event_context.user_id = principal
     return True
@@ -351,6 +352,27 @@ async def handle_view_choice(payload: Dict[str, Any], client: Any, ctx: SlackCon
         choice=choice,
         on_start=partial(_mark_choice, client, ctx, channel, message, message.get("text") or text, choice),
     )
+
+
+async def handle_dismiss(payload: Dict[str, Any], client: Any, ctx: SlackContext) -> None:
+    """Remove the ephemeral whose Dismiss was pressed; only its reader sees and can press it."""
+    from slack_sdk.webhook.async_client import AsyncWebhookClient
+
+    # A delete through a click on a channel message would remove it for everyone
+    if not (payload.get("container") or {}).get("is_ephemeral"):
+        return
+    # An ephemeral cannot be deleted by id, only through the response_url of a click on it
+    response_url = payload.get("response_url")
+    if not response_url:
+        return
+    try:
+        response = await AsyncWebhookClient(response_url, ssl=ctx.ssl).send_dict({"delete_original": True})
+    except Exception as exc:
+        log_warning(f"Slack dismiss failed: {type(exc).__name__}: {exc}")
+        return
+    # Slack answers a refused delete with a status, not an exception
+    if response.status_code != 200:
+        log_warning(f"Slack dismiss failed: {response.status_code} {response.body}")
 
 
 async def handle_app_home_opened(payload: Dict[str, Any], client: Any, ctx: SlackContext) -> None:
