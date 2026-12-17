@@ -59,7 +59,7 @@ from agno.run.agent import (
     ToolCallCompletedEvent,
     ToolCallStartedEvent,
 )
-from agno.run.base import METRICS_FINAL_STATUSES, RunStatus
+from agno.run.base import METRICS_FINAL_STATUSES, RunStatus, resolve_retry_attempts, validate_retries
 from agno.session.agent import AgentSession
 from agno.utils.events import error_type_of
 from agno.utils.log import log_exception, log_warning
@@ -326,6 +326,7 @@ class BaseExternalAgent:
             self.id = generate_id_from_name(self.name)
         if self.events_to_skip is None:
             self.events_to_skip = [RunEvent.run_content]
+        self.retries = validate_retries(self.retries)
         self._check_output_schema(self.output_schema)
         if self._uses_native_hitl:
             from agno.agents._hitl import validate_native_hitl
@@ -2368,6 +2369,7 @@ class BaseExternalAgent:
         continuation: Optional[ExternalContinuation] = kwargs.get("continuation")
         # Convert before claiming the session, so the stored input is the text the agent received
         # and nothing between the claim and the try below can leave the session claimed.
+        num_attempts = resolve_retry_attempts(self.retries)
         input = self._input_text(input)
         record_input = input if continuation is None else continuation.record_input
         context = await self._adependencies_context(input, kwargs, run_id, session_id, user_id)
@@ -2405,7 +2407,6 @@ class BaseExternalAgent:
                     if refusal is not None:
                         # A team or workflow reads this as the member's failed run.
                         raise refusal
-                    num_attempts = self.retries + 1
                     for attempt in range(num_attempts):
                         attempts_made = attempt + 1
                         result = None
@@ -2566,6 +2567,7 @@ class BaseExternalAgent:
         yield_run_output = kwargs.pop("yield_run_output", False)
         continuation: Optional[ExternalContinuation] = kwargs.get("continuation")
         # Convert before claiming the session, as in the non-streaming path.
+        num_attempts = resolve_retry_attempts(self.retries)
         input = self._input_text(input)
         context = await self._adependencies_context(input, kwargs, run_id, session_id, user_id)
         prompt = input + context if context else input
@@ -2629,7 +2631,6 @@ class BaseExternalAgent:
                 async with self._run_cancellation(run_id):
                     if refusal is not None:
                         raise refusal
-                    num_attempts = self.retries + 1
                     for attempt in range(num_attempts):
                         attempts_made = attempt + 1
                         # Content is the final attempt's answer; tool calls from every attempt ran, so they are kept.
