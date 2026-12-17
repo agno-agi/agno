@@ -1,4 +1,5 @@
 import csv
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 try:
@@ -9,8 +10,10 @@ try:
 except ImportError:
     raise ImportError("`psycopg` not installed. Please install using `pip install 'psycopg-binary'`.")
 
+from agno.exceptions import PathSecurityError
 from agno.tools import Toolkit
 from agno.utils.log import log_debug, log_error
+from agno.utils.path_safety import safe_join_relative_path
 
 
 class PostgresTools(Toolkit):
@@ -263,6 +266,11 @@ class PostgresTools(Toolkit):
         """
         log_debug(f"Exporting Table {table} as CSV to local path {path}")
 
+        try:
+            safe_path = safe_join_relative_path(Path.cwd(), path)
+        except PathSecurityError as e:
+            return f"Error exporting table: {e}"
+
         table_identifier = sql.Identifier(self.table_schema, table)
         stmt = sql.SQL("SELECT * FROM {tbl};").format(tbl=table_identifier)
 
@@ -276,12 +284,13 @@ class PostgresTools(Toolkit):
 
                 columns = [desc[0] for desc in cursor.description]
 
-                with open(path, "w", newline="", encoding="utf-8") as f:
+                safe_path.parent.mkdir(parents=True, exist_ok=True)
+                with open(safe_path, "w", newline="", encoding="utf-8") as f:
                     writer = csv.writer(f)
                     writer.writerow(columns)
                     writer.writerows(row.values() for row in cursor)
 
-            return f"Successfully exported table '{table}' to '{path}'."
+            return f"Successfully exported table '{table}' to '{safe_path}'."
         except (psycopg.Error, IOError) as e:
             if self._connection and not self._connection.closed:
                 self._connection.rollback()

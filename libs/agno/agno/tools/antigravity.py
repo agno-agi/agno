@@ -1,5 +1,6 @@
 import json
 from os import getenv
+from pathlib import Path
 from textwrap import dedent
 from typing import Any, Dict, List, Optional, Union
 
@@ -516,6 +517,7 @@ class AntigravityTools(Toolkit):
             JSON status string with `path` and `bytes` on success.
         """
         try:
+            safe_output = safe_join_relative_path(Path.cwd(), output_path)
             env_id = environment_id
             if env_id == "current":
                 state = self._session_state(agent)
@@ -532,12 +534,13 @@ class AntigravityTools(Toolkit):
                         body = response.read().decode("utf-8", errors="replace")
                         raise RuntimeError(f"Antigravity snapshot download returned {response.status_code}: {body}")
                     written = 0
-                    with open(output_path, "wb") as fh:
+                    safe_output.parent.mkdir(parents=True, exist_ok=True)
+                    with open(safe_output, "wb") as fh:
                         for chunk in response.iter_bytes():
                             fh.write(chunk)
                             written += len(chunk)
-            log_debug(f"Antigravity: wrote snapshot ({written} bytes) for env {env_id} to {output_path}")
-            return json.dumps({"status": "ok", "path": output_path, "bytes": written, "environment_id": env_id})
+            log_debug(f"Antigravity: wrote snapshot ({written} bytes) for env {env_id} to {safe_output}")
+            return json.dumps({"status": "ok", "path": str(safe_output), "bytes": written, "environment_id": env_id})
         except Exception as e:
             log_error(f"Antigravity download_antigravity_environment_snapshot failed: {e}")
             return json.dumps({"status": "error", "message": str(e)})
