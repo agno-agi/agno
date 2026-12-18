@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from agno.agent import Agent
+from agno.approval import approval
 from agno.db.sqlite import SqliteDb
 from agno.metrics import MessageMetrics
 from agno.models.base import Model
@@ -124,6 +125,56 @@ def test_a_blank_answer_does_not_run_a_tool_whose_arguments_are_not_validated(tm
     paused.requirements[0].provide_user_input({"to_address": ""})
     done = agent.continue_run(run_id=paused.run_id, requirements=paused.requirements, session_id="s")
     assert sent == [] and done.tools[0].tool_call_error is True
+
+
+@pytest.fixture
+def audited_email(sent):
+    @approval(type="audit")
+    @tool(requires_user_input=True, user_input_fields=["to_address"])
+    def send_email(subject: str, body: str, to_address: str) -> str:
+        """Send an email."""
+        sent.append((subject, body, to_address))
+        return "sent"
+
+    return send_email
+
+
+def audit_records(agent):
+    return [(row["status"], row["tool_name"]) for row in agent.db.get_approvals(approval_type="audit")[0]]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_refused_blank_answer_is_in_the_audit_trail_as_rejected(tmp_path, audited_email, sent, stream):
+    agent = mailer(tmp_path, audited_email)
+    paused = agent.run("go", session_id="s")
+    paused.requirements[0].provide_user_input({"to_address": ""})
+    done = agent.continue_run(run_id=paused.run_id, requirements=paused.requirements, session_id="s", stream=stream)
+    if stream:
+        list(done)
+    assert sent == [] and audit_records(agent) == [("rejected", "send_email")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_a_refused_blank_answer_is_in_the_audit_trail_as_rejected_async(tmp_path, audited_email, sent, stream):
+    agent = mailer(tmp_path, audited_email)
+    paused = await agent.arun("go", session_id="s")
+    paused.requirements[0].provide_user_input({"to_address": ""})
+    done = agent.acontinue_run(run_id=paused.run_id, requirements=paused.requirements, session_id="s", stream=stream)
+    if stream:
+        async for _ in done:
+            pass
+    else:
+        await done
+    assert sent == [] and audit_records(agent) == [("rejected", "send_email")]
+
+
+def test_an_answered_audit_tool_is_still_recorded_as_approved(tmp_path, audited_email, sent):
+    agent = mailer(tmp_path, audited_email)
+    paused = agent.run("go", session_id="s")
+    paused.requirements[0].provide_user_input({"to_address": "a@b.c"})
+    agent.continue_run(run_id=paused.run_id, requirements=paused.requirements, session_id="s")
+    assert sent == [("Hi", "Text", "a@b.c")] and audit_records(agent) == [("approved", "send_email")]
 
 
 def test_a_blank_answer_sent_to_the_continue_route_does_not_run_the_tool(tmp_path, send_email, sent):

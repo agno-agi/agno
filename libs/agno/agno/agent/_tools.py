@@ -1279,7 +1279,7 @@ def handle_tool_call_updates(
 
         # A required field answered with a blank: the call is refused, not run
         elif _t.requires_user_input is True and refuse_blank_answer(agent, run_messages, _t, functions=_functions):
-            pass
+            _maybe_create_audit_approval(agent, _t, run_response, "rejected")
 
         # Case 4: Handle user input required tools
         elif _t.requires_user_input is not None and _t.requires_user_input is True:
@@ -1337,7 +1337,7 @@ def handle_tool_call_updates_stream(
 
         # A required field answered with a blank: the call is refused, not run
         elif _t.requires_user_input is True and refuse_blank_answer(agent, run_messages, _t, functions=_functions):
-            pass
+            _maybe_create_audit_approval(agent, _t, run_response, "rejected")
 
         # Case 4: Handle user input required tools
         elif _t.requires_user_input is not None and _t.requires_user_input is True:
@@ -1402,7 +1402,7 @@ async def ahandle_tool_call_updates(
             _t.answered = True
         # A required field answered with a blank: the call is refused, not run
         elif _t.requires_user_input is True and refuse_blank_answer(agent, run_messages, _t, functions=_functions):
-            pass
+            await _amaybe_create_audit_approval(agent, _t, run_response, "rejected")
 
         # Case 4: Handle user input required tools
         elif _t.requires_user_input is not None and _t.requires_user_input is True:
@@ -1474,7 +1474,7 @@ async def ahandle_tool_call_updates_stream(
             _t.answered = True
         # A required field answered with a blank: the call is refused, not run
         elif _t.requires_user_input is True and refuse_blank_answer(agent, run_messages, _t, functions=_functions):
-            pass
+            await _amaybe_create_audit_approval(agent, _t, run_response, "rejected")
 
         # Case 4: Handle user input required tools
         elif _t.requires_user_input is not None and _t.requires_user_input is True:
