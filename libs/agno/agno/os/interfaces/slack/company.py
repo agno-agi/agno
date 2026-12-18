@@ -51,12 +51,10 @@ class CompanyBridge:
         return manager is not None and manager.config.report_finished_work
 
     @property
-    def reply_decision(self) -> Optional[Tuple[Any, float]]:
-        """The decision model asked whether an untagged thread reply needs an answer, and how sure it must be."""
+    def decision_model(self) -> Any:
+        """The decision model asked whether an untagged thread reply needs an answer; None when not set."""
         manager = getattr(self.agent_os, "_manager", None)
-        if manager is None or manager.config.decision_model is None:
-            return None
-        return manager.config.decision_model, manager.config.reply_decision_threshold
+        return manager.config.decision_model if manager is not None else None
 
     @property
     def app(self) -> Any:

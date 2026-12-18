@@ -39,8 +39,6 @@ agent_os = AgentOS(
         model=OpenAIResponses(id="gpt-5.6-luna"),
         access_docs=False,
         decision_model=OpenAIDecisions(id="gpt-6-luna"),
-        # How sure the decision model must be that no reply is needed before Super Agent is not run
-        reply_decision_threshold=0.9,
     ),
 )
 # The manager exists only once AgentOS is constructed.

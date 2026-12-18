@@ -206,8 +206,7 @@ Super Agent can ask a decision model first. With
 `OSManager(decision_model=OpenAIDecisions())`, that model reads each
 untagged follow-up before Super Agent runs: the quoted thread, the new message,
 and whether Super Agent posted last or waits on an approval. When the
-probability that no reply is needed reaches `reply_decision_threshold` (0.9 by
-default), Super Agent does not run: no run is stored and Slack shows nothing.
+probability that no reply is needed reaches 0.9, Super Agent does not run: no run is stored and Slack shows nothing.
 Any other answer runs it as above, with `skip_reply` still on offer. So does an
 error, a timeout after ten seconds or a refusal from the decision model, each
 logged as a warning. The decision model judges plain short text

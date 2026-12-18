@@ -51,22 +51,22 @@ def _decisions(answer: Any) -> DecisionModel:
     return model
 
 
-def _company(decisions: Any, threshold: float = 0.9) -> SimpleNamespace:
+def _company(decisions: Any) -> SimpleNamespace:
     """What the Slack interface sees of the AgentOS whose Super Agent it serves."""
     return SimpleNamespace(
-        reply_decision=None if decisions is None else (decisions, threshold),
+        decision_model=decisions,
         agent_os=None,
         proactive_thread=AsyncMock(return_value=None),
         authorize=AsyncMock(return_value=None),
     )
 
 
-def _ctx(decisions: Any, agent: Any = None, threshold: float = 0.9, **settings):
+def _ctx(decisions: Any, agent: Any = None, **settings):
     ctx = make_ctx(
         agent=agent or Agent(id="assistant", model=FakeModel()), reply_to_thread_after_mention=True, **settings
     )
     ctx.bot_user_id = BOT_USER_ID
-    ctx.company = _company(decisions, threshold)
+    ctx.company = _company(decisions)
     return ctx
 
 
@@ -130,9 +130,9 @@ async def test_any_other_answer_runs_the_agent_with_skip_reply(streaming, probab
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("threshold, skipped", [(0.9, False), (0.7, True), (0.6, True)])
-async def test_the_threshold_is_how_sure_a_no_must_be(threshold, skipped):
-    ctx, client = _ctx(_decisions(0.3), threshold=threshold), _client()
+@pytest.mark.parametrize("probability, skipped", [(0.3, False), (0.11, False), (0.1, True), (0.0, True)])
+async def test_a_no_must_be_nine_in_ten_sure_to_skip(probability, skipped):
+    ctx, client = _ctx(_decisions(probability)), _client()
     with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
         await handle_message(_reply(), client, ctx)
     assert run.await_count == (0 if skipped else 1)
@@ -281,11 +281,8 @@ def test_the_setting_is_checked_on_the_super_agent_config():
     decisions = _decisions(0.0)
     with pytest.raises(TypeError, match="decision_model"):
         OSManager(decision_model=FakeModel())
-    for threshold in (0.5, 0, 1.01, True, "0.9"):
-        with pytest.raises(ValueError, match="reply_decision_threshold"):
-            OSManager(decision_model=decisions, reply_decision_threshold=threshold)
     config = OSManager(decision_model=decisions)
-    assert (config.decision_model, config.reply_decision_threshold) == (decisions, 0.9)
+    assert config.decision_model is decisions
     assert OSManager().decision_model is None
 
 
@@ -299,7 +296,7 @@ def test_slack_serving_super_agent_reads_the_setting_from_its_agent_os(tmp_path)
     slack = Slack(team=agent_os.manager, token=TOKEN, signing_secret=SIGNING_SECRET, reply_to_thread_after_mention=True)
     agent_os.interfaces.append(slack)
     agent_os.get_app()
-    assert slack.ctx.company.reply_decision == (decisions, 0.9)
+    assert slack.ctx.company.decision_model is decisions
 
     plain = AgentOS(
         db=SqliteDb(db_file=str(tmp_path / "plain.db")),
@@ -309,4 +306,4 @@ def test_slack_serving_super_agent_reads_the_setting_from_its_agent_os(tmp_path)
     slack = Slack(team=plain.manager, token=TOKEN, signing_secret=SIGNING_SECRET)
     plain.interfaces.append(slack)
     plain.get_app()
-    assert slack.ctx.company.reply_decision is None
+    assert slack.ctx.company.decision_model is None

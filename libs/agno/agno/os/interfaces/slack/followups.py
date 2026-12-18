@@ -11,6 +11,9 @@ from agno.utils.log import log_debug, log_warning
 # A longer reply goes to the agent, since a request can sit anywhere in it
 REPLY_DECISION_MAX_CHARS = 800
 
+# How sure the decision model must be that no reply is needed before a follow-up is left unanswered
+REPLY_DECISION_THRESHOLD = 0.9
+
 # The longest a follow-up waits for the decision model before the agent runs without it
 REPLY_DECISION_TIMEOUT_SECONDS = 10.0
 
@@ -80,7 +83,6 @@ def _reply_state(
 
 async def reply_not_needed(
     model: DecisionModel,
-    threshold: float,
     text: str,
     thread_context: List[Dict[str, str]],
     sender: str,
@@ -98,5 +100,7 @@ async def reply_not_needed(
         # An unanswered question never silences a message: the agent runs and can still call skip_reply
         log_warning(f"Slack reply decision failed, so the agent decides: {type(exc).__name__}: {exc}")
         return False
-    log_debug(f"Slack reply decision: {probability:.2f} that no reply is needed (skips at {threshold:.2f})")
-    return probability >= threshold
+    log_debug(
+        f"Slack reply decision: {probability:.2f} that no reply is needed (skips at {REPLY_DECISION_THRESHOLD:.2f})"
+    )
+    return probability >= REPLY_DECISION_THRESHOLD

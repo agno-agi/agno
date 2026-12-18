@@ -208,16 +208,15 @@ def _is_plain_short_text(event_context: EventContext) -> bool:
 
 async def _skips_followup(event_context: EventContext, ctx: SlackContext) -> bool:
     """Ask the reply decision model about an untagged thread reply it can judge; False leaves it to the agent."""
-    decision = getattr(ctx.company, "reply_decision", None)
-    if decision is None or not _is_plain_short_text(event_context):
+    model = getattr(ctx.company, "decision_model", None)
+    if model is None or not _is_plain_short_text(event_context):
         return False
-    model, threshold = decision
     awaits_approval = any(
         parked.channel == event_context.channel and parked.thread_ts == event_context.thread_ts
         for parked in ctx.runs.parked()
     )
     return await reply_not_needed(
-        model, threshold, event_context.text, event_context.thread_context or [], event_context.owner, awaits_approval
+        model, event_context.text, event_context.thread_context or [], event_context.owner, awaits_approval
     )
 
 

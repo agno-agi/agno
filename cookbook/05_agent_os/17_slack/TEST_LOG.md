@@ -81,7 +81,7 @@ reached through a cloudflared tunnel, `slack_bolt` 1.30 and `slack_sdk` 3.43.
   untagged "What is my project?" ran Super Agent, which answered "Cedar is your
   project."
 - The reply question was also put to live `OpenAIDecisions` for 44 labelled
-  thread snippets, three times each. At the default threshold of 0.9 no message
+  thread snippets, three times each. At the 0.9 threshold the interface uses, no message
   that needed a reply was skipped (0 of 72), 57 of 60 that needed none were
   skipped, and nothing was refused. Median latency was 0.17s.
 - Not tested: a real Slack workspace, or a durable queue.

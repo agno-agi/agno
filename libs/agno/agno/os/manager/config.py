@@ -130,8 +130,6 @@ class OSManager:
             in a Slack thread it follows needs an answer. Super Agent runs as usual, and can still stay
             silent itself, unless the model is confident no reply is needed, and whenever the model
             fails, times out or refuses. Used with Slack(reply_to_thread_after_mention=True).
-        reply_decision_threshold: How sure the decision model must be that no reply is needed, from
-            above 0.5 to 1, before the message is left unanswered.
     """
 
     name: str = MANAGER_TEAM_NAME
@@ -152,7 +150,6 @@ class OSManager:
     report_finished_work: bool = True
     proactive: Union[bool, Proactive, None] = False
     decision_model: Optional["DecisionModel"] = None
-    reply_decision_threshold: float = 0.9
 
     def __post_init__(self) -> None:
         if not self.name or not self.name.strip():
@@ -176,10 +173,6 @@ class OSManager:
 
             if not isinstance(self.decision_model, DecisionModel):
                 raise TypeError("OSManager.decision_model must be a DecisionModel")
-        # A threshold of one half or less would skip a message the model thinks needs a reply
-        threshold = self.reply_decision_threshold
-        if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not 0.5 < threshold <= 1:
-            raise ValueError("OSManager.reply_decision_threshold must be above 0.5 and at most 1")
 
         for name in ("tool_call_limit", "member_tool_call_limit"):
             value = getattr(self, name)
