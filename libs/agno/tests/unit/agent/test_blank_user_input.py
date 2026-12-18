@@ -78,8 +78,9 @@ def test_a_blank_answer_does_not_run_the_tool(tmp_path, send_email, sent, answer
     paused.requirements[0].provide_user_input({"to_address": answer})
     done = agent.continue_run(run_id=paused.run_id, requirements=paused.requirements, session_id="s")
     assert sent == []
-    # The same refusal an unanswered field gets: the tool's own validation, shown to the model.
-    assert done.tools[0].tool_call_error is True and "to_address" in str(done.content)
+    # The model is told which input was missing.
+    assert done.tools[0].tool_call_error is True
+    assert "Required input was left blank: to_address" in str(done.content)
 
 
 @pytest.mark.asyncio
@@ -88,6 +89,40 @@ async def test_a_blank_answer_does_not_run_the_tool_async(tmp_path, send_email, 
     paused = await agent.arun("go", session_id="s")
     paused.requirements[0].provide_user_input({"to_address": ""})
     done = await agent.acontinue_run(run_id=paused.run_id, requirements=paused.requirements, session_id="s")
+    assert sent == [] and done.tools[0].tool_call_error is True
+
+
+def test_a_blank_answer_does_not_run_the_tool_when_streaming(tmp_path, send_email, sent):
+    agent = mailer(tmp_path, send_email)
+    paused = agent.run("go", session_id="s")
+    paused.requirements[0].provide_user_input({"to_address": ""})
+    list(agent.continue_run(run_id=paused.run_id, requirements=paused.requirements, session_id="s", stream=True))
+    assert sent == []
+
+
+@pytest.mark.asyncio
+async def test_a_blank_answer_does_not_run_the_tool_when_streaming_async(tmp_path, send_email, sent):
+    agent = mailer(tmp_path, send_email)
+    paused = await agent.arun("go", session_id="s")
+    paused.requirements[0].provide_user_input({"to_address": ""})
+    stream = agent.acontinue_run(run_id=paused.run_id, requirements=paused.requirements, session_id="s", stream=True)
+    async for _ in stream:
+        pass
+    assert sent == []
+
+
+def test_a_blank_answer_does_not_run_a_tool_whose_arguments_are_not_validated(tmp_path, sent):
+    # A tool that takes the agent skips argument validation: nothing but the refusal stops it.
+    @tool(requires_user_input=True, user_input_fields=["to_address"])
+    def send_email(agent: Agent, subject: str, body: str, to_address: str) -> str:
+        """Send an email."""
+        sent.append((subject, body, to_address))
+        return "sent"
+
+    agent = mailer(tmp_path, send_email)
+    paused = agent.run("go", session_id="s")
+    paused.requirements[0].provide_user_input({"to_address": ""})
+    done = agent.continue_run(run_id=paused.run_id, requirements=paused.requirements, session_id="s")
     assert sent == [] and done.tools[0].tool_call_error is True
 
 

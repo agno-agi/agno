@@ -5521,6 +5521,7 @@ def _handle_team_tool_call_updates(
         handle_external_execution_update,
         handle_get_user_input_tool_update,
         handle_user_input_update,
+        refuse_blank_answer,
         reject_tool_call,
         run_tool,
     )
@@ -5558,6 +5559,10 @@ def _handle_team_tool_call_updates(
             _t.requires_user_input = False
             _t.answered = True
 
+        # A required field answered with a blank: the call is refused, not run
+        elif _t.requires_user_input is True and refuse_blank_answer(team, run_messages, _t, functions=_functions):  # type: ignore
+            pass
+
         # Case 4: Handle user input required tools
         elif _t.requires_user_input is not None and _t.requires_user_input is True:
             handle_user_input_update(team, tool=_t)  # type: ignore
@@ -5584,6 +5589,7 @@ def _handle_team_tool_call_updates_stream(
         handle_external_execution_update,
         handle_get_user_input_tool_update,
         handle_user_input_update,
+        refuse_blank_answer,
         reject_tool_call,
         run_tool,
     )
@@ -5629,6 +5635,10 @@ def _handle_team_tool_call_updates_stream(
             _t.requires_user_input = False
             _t.answered = True
 
+        # A required field answered with a blank: the call is refused, not run
+        elif _t.requires_user_input is True and refuse_blank_answer(team, run_messages, _t, functions=_functions):  # type: ignore
+            pass
+
         # Case 4: Handle user input required tools
         elif _t.requires_user_input is not None and _t.requires_user_input is True:
             handle_user_input_update(team, tool=_t)  # type: ignore
@@ -5662,6 +5672,7 @@ async def _ahandle_team_tool_call_updates(
         handle_external_execution_update,
         handle_get_user_input_tool_update,
         handle_user_input_update,
+        refuse_blank_answer,
         reject_tool_call,
     )
 
@@ -5728,6 +5739,10 @@ async def _ahandle_team_tool_call_updates(
             _t.requires_user_input = False
             _t.answered = True
 
+        # A required field answered with a blank: the call is refused, not run
+        elif _t.requires_user_input is True and refuse_blank_answer(team, run_messages, _t, functions=_functions):  # type: ignore
+            pass
+
         elif _t.requires_user_input is not None and _t.requires_user_input is True:
             handle_user_input_update(team, tool=_t)  # type: ignore
             _t.requires_user_input = False
@@ -5755,6 +5770,7 @@ async def _ahandle_team_tool_call_updates_stream(
         handle_external_execution_update,
         handle_get_user_input_tool_update,
         handle_user_input_update,
+        refuse_blank_answer,
         reject_tool_call,
     )
 
@@ -5831,6 +5847,10 @@ async def _ahandle_team_tool_call_updates_stream(
             )
             _t.requires_user_input = False
             _t.answered = True
+
+        # A required field answered with a blank: the call is refused, not run
+        elif _t.requires_user_input is True and refuse_blank_answer(team, run_messages, _t, functions=_functions):  # type: ignore
+            pass
 
         # Case 4: Handle user input required tools
         elif _t.requires_user_input is not None and _t.requires_user_input is True:

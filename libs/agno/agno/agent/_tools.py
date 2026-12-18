@@ -802,15 +802,35 @@ def handle_external_execution_update(
 
 
 def handle_user_input_update(agent: Agent, tool: ToolExecution):
-    # tool_args holds what the model supplied: every other field was left to the person.
-    supplied = {name for name, value in (tool.tool_args or {}).items() if value is not None}
     for field in tool.user_input_schema or []:
         if not tool.tool_args:
             tool.tool_args = {}
-        if field.name not in supplied and field.required and isinstance(field.value, str) and not field.value.strip():
-            # A blank answer to a required field is no answer: the tool's own validation refuses it.
-            field.value = None
         tool.tool_args[field.name] = field.value
+
+
+def refuse_blank_answer(
+    agent: Agent, run_messages: RunMessages, tool: ToolExecution, functions: Optional[Dict[str, Function]] = None
+) -> bool:
+    """Refuse a user-input tool call whose required field a person answered with a blank, instead of running it.
+
+    tool_args holds what the model supplied, so every other field was left to the person. A blank value
+    the model supplied is its own argument and is kept.
+    """
+    supplied = {name for name, value in (tool.tool_args or {}).items() if value is not None}
+    blank = [
+        field.name
+        for field in tool.user_input_schema or []
+        if field.name not in supplied and field.required and isinstance(field.value, str) and not field.value.strip()
+    ]
+    if not blank:
+        return False
+    tool.confirmation_note = f"Required input was left blank: {', '.join(blank)}"
+    reject_tool_call(agent, run_messages, tool, functions=functions)
+    tool.requires_user_input = False
+    tool.answered = True
+    tool.confirmed = False
+    tool.tool_call_error = True
+    return True
 
 
 def handle_get_user_input_tool_update(
@@ -1257,6 +1277,10 @@ def handle_tool_call_updates(
             _t.requires_user_input = False
             _t.answered = True
 
+        # A required field answered with a blank: the call is refused, not run
+        elif _t.requires_user_input is True and refuse_blank_answer(agent, run_messages, _t, functions=_functions):
+            pass
+
         # Case 4: Handle user input required tools
         elif _t.requires_user_input is not None and _t.requires_user_input is True:
             handle_user_input_update(agent, tool=_t)
@@ -1310,6 +1334,10 @@ def handle_tool_call_updates_stream(
             handle_ask_user_tool_update(agent, run_messages=run_messages, tool=_t, run_response=run_response)
             _t.requires_user_input = False
             _t.answered = True
+
+        # A required field answered with a blank: the call is refused, not run
+        elif _t.requires_user_input is True and refuse_blank_answer(agent, run_messages, _t, functions=_functions):
+            pass
 
         # Case 4: Handle user input required tools
         elif _t.requires_user_input is not None and _t.requires_user_input is True:
@@ -1372,6 +1400,10 @@ async def ahandle_tool_call_updates(
             )
             _t.requires_user_input = False
             _t.answered = True
+        # A required field answered with a blank: the call is refused, not run
+        elif _t.requires_user_input is True and refuse_blank_answer(agent, run_messages, _t, functions=_functions):
+            pass
+
         # Case 4: Handle user input required tools
         elif _t.requires_user_input is not None and _t.requires_user_input is True:
             handle_user_input_update(agent, tool=_t)
@@ -1440,6 +1472,10 @@ async def ahandle_tool_call_updates_stream(
             )
             _t.requires_user_input = False
             _t.answered = True
+        # A required field answered with a blank: the call is refused, not run
+        elif _t.requires_user_input is True and refuse_blank_answer(agent, run_messages, _t, functions=_functions):
+            pass
+
         # Case 4: Handle user input required tools
         elif _t.requires_user_input is not None and _t.requires_user_input is True:
             handle_user_input_update(agent, tool=_t)
