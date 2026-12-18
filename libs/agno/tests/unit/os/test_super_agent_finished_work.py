@@ -30,9 +30,8 @@ from agno.os.manager.finished_work import (
 )
 from agno.os.manager.linked_work import LINKED_WORK_KEY
 from agno.registry import Registry
-from agno.run import RunContext
+from agno.run import RunContext, concurrency
 from agno.run import background as run_background
-from agno.run import concurrency
 from agno.run.authorization import (
     FINISHED_WORK_REPORT_REFUSAL,
     RunAuthorization,
