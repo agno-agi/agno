@@ -45,6 +45,19 @@ def clear_all_knowledge_content(client: httpx.Client, db_id: str) -> None:
     # It's okay if this fails - we'll continue with tests
 
 
+def wait_for_content(client: httpx.Client, content_id: str, db_id: str, timeout: float = 30.0) -> None:
+    """Wait until an upload's background task has finished ingesting its content."""
+    deadline = time.monotonic() + timeout
+    while True:
+        response = client.get(f"/knowledge/content/{content_id}/status?db_id={db_id}")
+        status = response.json().get("status") if response.status_code == 200 else None
+        assert status != "failed", f"Content {content_id} failed to ingest: {response.json()}"
+        if status == "completed":
+            return
+        assert time.monotonic() < deadline, f"Content {content_id} was not ingested within {timeout}s, last: {status}"
+        time.sleep(0.25)
+
+
 class TestLocalKnowledgeRoutes:
     """Test knowledge routes with local database (gateway-db)."""
 
@@ -227,6 +240,7 @@ class TestLocalKnowledgeRoutes:
         )
         assert create_response.status_code == 202
         content_id = create_response.json()["id"]
+        wait_for_content(client, content_id, self.DB_ID)
 
         # Delete it
         delete_response = client.delete(f"/knowledge/content/{content_id}?db_id={self.DB_ID}")
@@ -399,6 +413,7 @@ class TestRemoteKnowledgeRoutes:
         )
         assert create_response.status_code == 202
         content_id = create_response.json()["id"]
+        wait_for_content(client, content_id, self.DB_ID)
 
         # Delete it
         delete_response = client.delete(f"/knowledge/content/{content_id}?db_id={self.DB_ID}")

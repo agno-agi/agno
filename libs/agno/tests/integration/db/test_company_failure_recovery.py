@@ -169,7 +169,8 @@ async def test_lost_ticket_after_real_enqueue_is_cancelled_and_retryable(system,
     saved = await _call(db, "get_task", task["id"])
     assert saved["result"]["status"] == "CANCELLED", saved
     assert "Queue ticket lost" in saved["result"]["content"]
-    assert saved["transitions"] == original["transitions"]
+    # The reservation is kept, followed by the step into review that the cancelled attempt's end added.
+    assert saved["transitions"][:-1] == original["transitions"] and saved["status"] == "in_review"
     assert (await _call(db, "get_run", run_id, deserialize=False))["status"] == "CANCELLED"
     assert await worker.store.get_job(run_id) is None
     # Reconciliation is idempotent and the automation does not replay the run.
@@ -233,7 +234,7 @@ async def test_project_completion_failure_history(system, tmp_path, monkeypatch,
     policy = routine["payload"]["metadata"]["auto_accept"]
     policy["complete_projects"] = True
     assert (await client.patch("/company/routines/" + routine["id"], json={"auto_accept": policy})).status_code == 200
-    await _manager_call(manager, "refresh", task["product_id"])
+    await _manager_call(manager, "refresh", task["goal_id"])
     executor, schedule = await automation(system)
     if failure == "database":
         original = db.get_tasks

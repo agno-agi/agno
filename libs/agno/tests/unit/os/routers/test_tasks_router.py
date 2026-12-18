@@ -1,4 +1,4 @@
-"""Task HTTP lifecycle and persistence contracts, following Products."""
+"""Task HTTP lifecycle and persistence contracts, following Goals."""
 
 import asyncio
 from datetime import datetime, timedelta, timezone
@@ -38,11 +38,11 @@ def client(request, tmp_path):
 
 
 def create(client):
-    parent = client.post("/company/products", json={"name": "SDK"}).json()["id"]
-    project = client.post("/company/projects", json={"product_id": parent, "name": "Release"}).json()
+    parent = client.post("/company/goals", json={"name": "SDK"}).json()["id"]
+    project = client.post("/company/projects", json={"goal_id": parent, "name": "Release"}).json()
     client.post("/company/projects/" + project["id"] + "/transitions", json={"target": "active", "reason": "Approved"})
     response = client.post(
-        "/company/tasks", json={"product_id": parent, "project_id": project["id"], "title": "Ship", "brief": "Build"}
+        "/company/tasks", json={"goal_id": parent, "project_id": project["id"], "title": "Ship", "brief": "Build"}
     )
     assert response.status_code == 201, response.text
     return response.json()
@@ -55,12 +55,30 @@ def transition(client, path, target):
     return client.post(path + "/transitions", json=body)
 
 
+def test_task_revision_is_checked_before_the_transition_commits(client):
+    from agno.company.execution import _call
+    from agno.db.schemas.tasks import task_revision
+
+    task = create(client)
+    db = client.app.state.task_test_db
+    changed = asyncio.run(_call(db, "update_task", task["id"], brief="Another change"))
+    options = dict(executor_type="agent", executor_id="writer", expected_updated_at=changed["updated_at"])
+
+    def accept(revision):
+        return asyncio.run(
+            _call(db, "transition_task", task["id"], "ready", "Approved", expected_revision=revision, **options)
+        )
+
+    with pytest.raises(ValueError, match="changed"):
+        accept(task_revision(task))
+    assert asyncio.run(_call(db, "get_task", task["id"])) == changed
+    assert accept(task_revision(changed))["status"] == "ready"
+
+
 def test_cancelled_project_allows_task_cancellation_but_not_restart_over_http(client):
-    product_id = client.post("/company/products", json={"name": "Rejected plan"}).json()["id"]
-    project = client.post("/company/projects", json={"product_id": product_id, "name": "Draft"}).json()
-    task = client.post(
-        "/company/tasks", json={"product_id": product_id, "project_id": project["id"], "title": "Work"}
-    ).json()
+    goal_id = client.post("/company/goals", json={"name": "Rejected plan"}).json()["id"]
+    project = client.post("/company/projects", json={"goal_id": goal_id, "name": "Draft"}).json()
+    task = client.post("/company/tasks", json={"goal_id": goal_id, "project_id": project["id"], "title": "Work"}).json()
     response = client.post(
         f"/company/projects/{project['id']}/transitions", json={"target": "cancelled", "reason": "Reject"}
     )
@@ -133,10 +151,10 @@ def test_cancel_from_every_nonterminal_state(client, states):
 
 
 def test_create_in_status(client):
-    parent = client.post("/company/products", json={"name": "SDK"}).json()["id"]
-    project = client.post("/company/projects", json={"product_id": parent, "name": "Release"}).json()["id"]
+    parent = client.post("/company/goals", json={"name": "SDK"}).json()["id"]
+    project = client.post("/company/projects", json={"goal_id": parent, "name": "Release"}).json()["id"]
     client.post("/company/projects/" + project + "/transitions", json={"target": "active", "reason": "Approved"})
-    body = {"product_id": parent, "project_id": project, "title": "Ship"}
+    body = {"goal_id": parent, "project_id": project, "title": "Ship"}
     ready = client.post(
         "/company/tasks", json={**body, "status": "ready", "executor_type": "agent", "executor_id": "writer"}
     )
@@ -172,9 +190,7 @@ def test_no_lifecycle_or_identity_edits(client, body):
 
 def test_missing_parent_and_invalid_transitions(client):
     assert (
-        client.post(
-            "/company/tasks", json={"product_id": "missing", "project_id": "missing", "title": "Work"}
-        ).status_code
+        client.post("/company/tasks", json={"goal_id": "missing", "project_id": "missing", "title": "Work"}).status_code
         == 404
     )
     path = "/company/tasks/" + create(client)["id"]
@@ -187,7 +203,7 @@ def test_missing_parent_and_invalid_transitions(client):
     assert client.get("/company/tasks?limit=0").status_code == 422
 
 
-def test_cross_product_status_pagination(client):
+def test_cross_goal_status_pagination(client):
     records = [create(client) for _ in range(3)]
     path = "/company/tasks/" + records[0]["id"]
     assert transition(client, path, "cancelled").status_code == 200
@@ -196,9 +212,7 @@ def test_cross_product_status_pagination(client):
     ]
     assert all(p["meta"]["total_count"] == 2 for p in pages)
     assert {p["data"][0]["id"] for p in pages} == {r["id"] for r in records[1:]}
-    assert (
-        client.get("/company/tasks", params={"product_id": records[0]["product_id"]}).json()["meta"]["total_count"] == 1
-    )
+    assert client.get("/company/tasks", params={"goal_id": records[0]["goal_id"]}).json()["meta"]["total_count"] == 1
 
 
 def test_allowed_transitions_follow_the_transition_rules(client):
@@ -232,7 +246,7 @@ def test_unsupported_database(db):
         ("get", "/company/runs/missing", None),
         ("post", "/company/runs/missing/cancel", None),
         ("get", "/company/tasks/missing", None),
-        ("post", "/company/tasks", {"product_id": "p", "project_id": "p", "title": "Work"}),
+        ("post", "/company/tasks", {"goal_id": "p", "project_id": "p", "title": "Work"}),
         ("patch", "/company/tasks/missing", {"title": "Work"}),
         ("delete", "/company/tasks/missing", None),
         ("post", "/company/tasks/missing/restore", None),
@@ -256,7 +270,9 @@ def test_acceptance_freezes_scope_and_backlog_clears_it(client):
     assert client.patch(path, json={"title": "Renamed"}).json()["executor_id"] == "writer"
     assert transition(client, path, "backlog").status_code == 200
     backlog = client.get(path).json()
-    assert all(backlog[key] is None for key in ["executor_type", "executor_id", "accepted_by", "accepted_at"])
+    # The return withdraws the acceptance. The executor stays, as the one the Task suggests.
+    assert (backlog["executor_type"], backlog["executor_id"]) == ("agent", "writer")
+    assert backlog["accepted_by"] is None and backlog["accepted_at"] is None
     assert client.patch(path, json={"brief": "Changed"}).status_code == 200
     assert transition(client, path, "ready").status_code == 200
     assert transition(client, path, "in_progress").status_code == 409
@@ -317,23 +333,30 @@ def test_title_edits_at_every_stage_and_the_brief_and_structure_only_in_backlog(
         assert client.patch(path, json={}).json() == snapshot
 
 
-def test_task_project_must_belong_to_same_product(client):
+def test_task_project_must_belong_to_same_goal(client):
     task = create(client)
     other = create(client)
-    project = client.post("/company/projects", json={"product_id": other["product_id"], "name": "Other"}).json()
+    project = client.post("/company/projects", json={"goal_id": other["goal_id"], "name": "Other"}).json()
     path = "/company/tasks/" + task["id"]
     assert client.patch(path, json={"project_id": project["id"]}).status_code == 422
     assert (
         client.post(
-            "/company/tasks", json={"product_id": task["product_id"], "title": "Bad", "project_id": project["id"]}
+            "/company/tasks", json={"goal_id": task["goal_id"], "title": "Bad", "project_id": project["id"]}
         ).status_code
         == 422
     )
     assert client.patch(path, json={"project_id": "missing"}).status_code == 404
-    own = client.post("/company/projects", json={"product_id": task["product_id"], "name": "Own"}).json()
+    own = client.post("/company/projects", json={"goal_id": task["goal_id"], "name": "Own"}).json()
     assert client.patch(path, json={"project_id": own["id"]}).status_code == 200
     assert client.get("/company/tasks", params={"project_id": own["id"]}).json()["meta"]["total_count"] == 1
-    assert client.patch(path, json={"project_id": None}).status_code == 422
+    # Taken out of its Project, the Task moves to the Default Project and keeps its Goal.
+    moved = client.patch(path, json={"project_id": None})
+    assert moved.status_code == 200, moved.text
+    assert (moved.json()["project_id"], moved.json()["goal_id"]) == ("default", task["goal_id"])
+    assert client.get("/company/tasks", params={"project_id": own["id"]}).json()["meta"]["total_count"] == 0
+    assert client.get("/company/projects/default").json()["is_default"] is True
+    # In the Default Project it still cannot be given to a Project of another Goal.
+    assert client.patch(path, json={"project_id": project["id"]}).status_code == 422
 
 
 @pytest.mark.parametrize(
@@ -360,9 +383,9 @@ def test_acceptance_with_no_executor_names_mini_agent_and_needs_it(client):
 
 
 def test_project_approval_keeps_ready_validation_and_permissions(client):
-    product = client.post("/company/products", json={"name": "SDK"}).json()
-    project = client.post("/company/projects", json={"product_id": product["id"], "name": "Release"}).json()
-    body = dict(product_id=product["id"], project_id=project["id"], title="Ship", status="ready")
+    goal = client.post("/company/goals", json={"name": "SDK"}).json()
+    project = client.post("/company/projects", json={"goal_id": goal["id"], "name": "Release"}).json()
+    body = dict(goal_id=goal["id"], project_id=project["id"], title="Ship", status="ready")
     missing_executor = client.post("/company/tasks", json=body)
     assert missing_executor.status_code == 422
     assert "executor" in missing_executor.text
@@ -408,9 +431,9 @@ def test_project_approval_keeps_ready_validation_and_permissions(client):
 
 
 def test_proposed_project_allows_backlog_preview_but_not_acceptance(client):
-    product = client.post("/company/products", json={"name": "SDK"}).json()
-    project = client.post("/company/projects", json={"product_id": product["id"], "name": "Review"}).json()
-    body = {"product_id": product["id"], "project_id": project["id"], "title": "Draft"}
+    goal = client.post("/company/goals", json={"name": "SDK"}).json()
+    project = client.post("/company/projects", json={"goal_id": goal["id"], "name": "Review"}).json()
+    body = {"goal_id": goal["id"], "project_id": project["id"], "title": "Draft"}
     created = client.post("/company/tasks", json=body)
     assert created.status_code == 201, created.text
     task = created.json()

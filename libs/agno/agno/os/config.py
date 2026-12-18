@@ -5,7 +5,7 @@ from typing import Any, Callable, Dict, Generic, List, Literal, Optional, Set, T
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from agno.company.declarations import CompanyDeclarations
+from agno.company.declarations import CompanyDeclarations, RoutineSkill
 
 # Tags carried by the built-in MCP tools, exposed here so callers (and the IDE) can see
 # the valid values for ``MCPConfig.include_tags`` / ``exclude_tags`` without reading
@@ -268,6 +268,18 @@ class MCPConfig(BaseModel):
     # not request-scoped progress or Agno run state. Only True is forwarded, so False leaves
     # FastMCP settings (including FASTMCP_STATELESS_HTTP) in control.
     stateless: bool = False
+
+    # Ask the client's user to resolve a paused agent run through MCP elicitation, when the
+    # client supports it: a yes or no for a tool call, or a form for user input. False returns
+    # the paused result for continue_run, as before.
+    elicit_on_pause: bool = True
+
+    # Run an agent as an MCP task when a 2026-07-28 client asks: the call returns a task id at once,
+    # and the client polls tasks/get and can tasks/cancel. The run is a background run, on the
+    # durable queue when one is configured, and needs a database so any worker can report on it.
+    # Only QueueConfig(durable=True) makes a task survive a restart: without it the run lives in the
+    # process that accepted it, and if that process restarts, tasks/get keeps reporting "working".
+    enable_tasks: bool = False
 
     @model_validator(mode="before")
     @classmethod
@@ -610,10 +622,18 @@ class MemoryConfig(MemoryDomainConfig):
     dbs: Optional[List[DatabaseConfig[MemoryDomainConfig]]] = None
 
 
+class RoutineSkillConfig(BaseModel):
+    name: RoutineSkill = Field(description="The value to send in a Routine's skills.")
+    description: str
+
+
 class CompanySectionConfig(CompanyDomainConfig):
     """Company database and table configuration exposed to clients."""
 
     dbs: List[DatabaseConfig[CompanyDomainConfig]] = Field(default_factory=list)
+    routine_skills: List[RoutineSkillConfig] = Field(
+        default_factory=list, description="Built-in skills a Routine can select, in declared order. Set by AgentOS."
+    )
 
 
 class LearningConfig(LearningDomainConfig):

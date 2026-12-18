@@ -372,9 +372,34 @@ LEARNINGS_TABLE_SCHEMA = {
 }
 
 
+FINDINGS_TABLE_SCHEMA = {
+    "id": {"type": String, "primary_key": True},
+    # Goal cards count unacknowledged Findings, including those already delivered to Slack.
+    "goal_id": {"type": String, "nullable": True, "index": True, "index_where": "acknowledged_at IS NULL"},
+    "routine_id": {"type": String, "nullable": True},
+    "schedule_run_id": {"type": String, "nullable": True, "index": True},
+    "agent_id": {"type": String, "nullable": True},
+    "team_id": {"type": String, "nullable": True},
+    "run_id": {"type": String, "nullable": True, "index": True},
+    "key": {"type": String, "nullable": True},
+    "title": {"type": Text, "nullable": True},
+    "finding": {"type": Text, "nullable": False},
+    "why_it_matters": {"type": Text, "nullable": True},
+    "uncertainty": {"type": Text, "nullable": True},
+    "recommendation": {"type": Text, "nullable": True},
+    "evidence": {"type": JSONB, "nullable": True},
+    "created_at": {"type": BigInteger, "nullable": False},
+    "acknowledged_at": {"type": BigInteger, "nullable": True, "index": True},
+    "acknowledged_by": {"type": String, "nullable": True},
+    "delivery": {"type": JSONB, "nullable": True},
+    "_unique_constraints": [{"name": "uq_finding", "columns": ["goal_id", "key"]}],
+    # A composite unique constraint allows repeated keys when goal_id is NULL.
+    "_partial_unique_indexes": [{"name": "uq_company_key", "columns": ["key"], "where": "goal_id IS NULL"}],
+}
+
 SOURCES_TABLE_SCHEMA = {
     "id": {"type": String, "primary_key": True},
-    "product_id": {"type": String, "nullable": False, "index": True},
+    "goal_id": {"type": String, "nullable": False, "index": True},
     "reference": {"type": Text, "nullable": False},
     "type": {"type": String, "nullable": False},
     "credential_ref": {"type": String, "nullable": True},
@@ -385,10 +410,10 @@ SOURCES_TABLE_SCHEMA = {
     "deleted_at": {"type": BigInteger, "nullable": True},
 }
 
-PRODUCTS_TABLE_SCHEMA = {
+GOALS_TABLE_SCHEMA = {
     "id": {"type": String, "primary_key": True},
     "name": {"type": String, "nullable": True, "index": True},
-    "purpose": {"type": Text, "nullable": True},
+    "objective": {"type": Text, "nullable": True},
     "user_id": {"type": String, "nullable": True, "index": True},
     "metadata": {"type": JSONB, "nullable": True},
     "created_at": {"type": BigInteger, "nullable": False, "index": True},
@@ -398,7 +423,8 @@ PRODUCTS_TABLE_SCHEMA = {
 
 TASKS_TABLE_SCHEMA = {
     "id": {"type": String, "primary_key": True},
-    "product_id": {"type": String, "nullable": False, "index": True},
+    # A Goal is optional: a Project, and a Task in the Default Project, may have none.
+    "goal_id": {"type": String, "nullable": True, "index": True},
     "project_id": {"type": String, "nullable": True, "index": True},
     "title": {"type": String, "nullable": True, "index": True},
     "brief": {"type": Text, "nullable": True},
@@ -411,6 +437,8 @@ TASKS_TABLE_SCHEMA = {
     "session_id": {"type": String, "nullable": True, "index": True},
     "job_id": {"type": String, "nullable": True, "index": True},
     "evidence": {"type": JSONB, "nullable": True},
+    # What a run of this Task is given beside its brief: a list of references, each with who added it and when.
+    "context": {"type": JSONB, "nullable": True},
     "result": {"type": JSONB, "nullable": True},
     "origin": {"type": String, "nullable": True},
     "routine_id": {"type": String, "nullable": True},
@@ -421,7 +449,7 @@ TASKS_TABLE_SCHEMA = {
     "updated_at": {"type": BigInteger, "nullable": True},
     "deleted_at": {"type": BigInteger, "nullable": True},
     "_unique_constraints": [
-        {"name": "uq_company_task_evidence", "columns": ["product_id", "dedupe_key"]},
+        {"name": "uq_company_task_evidence", "columns": ["goal_id", "dedupe_key"]},
     ],
 }
 
@@ -434,7 +462,8 @@ PROJECTS_TABLE_SCHEMA = {
     "created_at": {"type": BigInteger, "nullable": False, "index": True},
     "updated_at": {"type": BigInteger, "nullable": True},
     "deleted_at": {"type": BigInteger, "nullable": True},
-    "product_id": {"type": String, "nullable": False, "index": True},
+    # A Goal is optional: a Project, and a Task in the Default Project, may have none.
+    "goal_id": {"type": String, "nullable": True, "index": True},
     "status": {"type": String, "nullable": False, "index": True},
     "target_date": {"type": BigInteger, "nullable": True},
 }
@@ -721,6 +750,9 @@ COMPACTIONS_TABLE_SCHEMA = {
     # The run that produced this fold. A record is an immutable fact about one
     # run, so resuming that run resolves the fold it actually saw.
     "run_id": {"type": String, "nullable": True},
+    # The agent or team whose conversation was folded. A Team and its members run in
+    # one session, so each reads the session's records that carry its own id.
+    "owner_id": {"type": String, "nullable": True},
     "user_id": {"type": String, "nullable": True},
     # Anchors are message ids, never indexes: history is rebuilt from stored runs
     # each run, so a position means something different every time.
@@ -789,7 +821,12 @@ def get_table_schema_definition(
         "learnings": LEARNINGS_TABLE_SCHEMA,
         "schedules": SCHEDULE_TABLE_SCHEMA,
         "company": COMPANY_TABLE_SCHEMA,
-        "products": PRODUCTS_TABLE_SCHEMA,
+        "goal_declarations": {
+            "goal_id": {"type": String, "primary_key": True},
+            "baseline": {"type": JSONB, "nullable": False},
+        },
+        "goals": GOALS_TABLE_SCHEMA,
+        "findings": FINDINGS_TABLE_SCHEMA,
         "sources": SOURCES_TABLE_SCHEMA,
         "projects": PROJECTS_TABLE_SCHEMA,
         "tasks": TASKS_TABLE_SCHEMA,

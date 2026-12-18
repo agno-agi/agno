@@ -22,6 +22,7 @@ class OpenAILike(OpenAIChat):
 
     default_role_map = {
         "system": "system",
+        "developer": "system",
         "user": "user",
         "assistant": "assistant",
         "tool": "tool",
