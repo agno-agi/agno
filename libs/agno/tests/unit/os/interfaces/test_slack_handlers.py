@@ -568,9 +568,10 @@ async def test_refusal_note_waits_before_it_posts(monkeypatch):
     monkeypatch.setattr("agno.os.interfaces.slack.security._REFUSAL_NOTE_SECONDS", 1.0)
     ctx = make_ctx(users={"U_OTHER": "alice"})
     client = make_async_client_mock()
+    sleep = AsyncMock()
     with (
         patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock),
-        patch("agno.os.interfaces.slack.security.asyncio.sleep", new_callable=AsyncMock) as sleep,
+        patch("agno.os.interfaces.slack.security.asyncio", SimpleNamespace(sleep=sleep)),
     ):
         await handle_message(make_event_body(), client, ctx)
         sleep.assert_awaited_once_with(1.0)

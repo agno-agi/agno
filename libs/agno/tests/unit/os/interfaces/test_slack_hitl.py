@@ -1,6 +1,7 @@
 import asyncio
 import json
 import time
+from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Tuple
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -255,10 +256,11 @@ class TestSubmit:
         ctx = make_ctx(agent=_make_entity(_paused_run([_make_requirement()])))
         client = make_async_client_mock()
         ctx.runs.claim_run("run-1")
+        sleep = AsyncMock()
 
         with (
             patch.object(hitl, "continue_run", new=FakeContinue()),
-            patch.object(security.asyncio, "sleep", new_callable=AsyncMock) as sleep,
+            patch.object(security, "asyncio", SimpleNamespace(sleep=sleep)),
         ):
             await hitl.handle_submit(_submit_payload(_approved_blocks()), client, ctx)
 
@@ -550,10 +552,11 @@ class TestWhoMayDecide:
             if principal == "bob":
                 raise PermissionError("no access")
 
+        sleep = AsyncMock()
         with (
             patch.object(hitl, "continue_run", new=FakeContinue()),
             patch.object(security, "resolve_principal_authorization", AsyncMock(side_effect=check)),
-            patch.object(security.asyncio, "sleep", new_callable=AsyncMock) as sleep,
+            patch.object(security, "asyncio", SimpleNamespace(sleep=sleep)),
         ):
             for _ in range(2):
                 await hitl.handle_submit(_submit_payload(_approved_blocks(), user="U777"), client, ctx)
