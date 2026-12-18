@@ -12,7 +12,7 @@ from agno.agent import Agent
 from agno.company.execution import _automatic_task, _ExecutorAuthorization, _task_input
 from agno.company.manager import AsyncCompanyManager, CompanyManager
 from agno.company.routines import _RoutineAuthorization
-from agno.db.schemas.tasks import task_run_id
+from agno.db.schemas.tasks import task_revision, task_run_id
 from agno.db.sqlite import SqliteDb
 from agno.job_queue import QueueConfig
 from agno.job_queue.store import InMemoryQueueStore
@@ -31,8 +31,8 @@ from agno.run.authorization import AUTHORIZATION_KEY, RunAuthorization, authoriz
 
 SECRET = "company-decision-tools-tests-secret-at-least-32-bytes"
 SCOPES = [
-    "products:read",
-    "products:write",
+    "goals:read",
+    "goals:write",
     "projects:read",
     "projects:write",
     "tasks:read",
@@ -84,10 +84,10 @@ def system(request, tmp_path):
 
 
 def records(client, approve=True):
-    """A Product with one Project and one Backlog Task in it."""
-    product = client.post("/company/products", json={"name": "SDK"}, headers=headers()).json()
+    """A Goal with one Project and one Backlog Task in it."""
+    goal = client.post("/company/goals", json={"name": "SDK"}, headers=headers()).json()
     project = client.post(
-        "/company/projects", json={"product_id": product["id"], "name": "Release"}, headers=headers()
+        "/company/projects", json={"goal_id": goal["id"], "name": "Release"}, headers=headers()
     ).json()
     if approve:
         client.post(
@@ -97,7 +97,7 @@ def records(client, approve=True):
         )
     task = client.post(
         "/company/tasks",
-        json={"product_id": product["id"], "project_id": project["id"], "title": "Draft", "brief": "Write"},
+        json={"goal_id": goal["id"], "project_id": project["id"], "title": "Draft", "brief": "Write"},
         headers=headers(),
     ).json()
     return project, task
@@ -229,7 +229,7 @@ def test_accept_with_no_executor_named_takes_the_one_the_proposal_suggests(syste
     suggested = client.post(
         "/company/tasks",
         json={
-            "product_id": plain["product_id"],
+            "goal_id": plain["goal_id"],
             "project_id": project["id"],
             "title": "Suggested",
             "executor_type": "agent",
@@ -242,7 +242,7 @@ def test_accept_with_no_executor_named_takes_the_one_the_proposal_suggests(syste
     reply = accept(agent_os, context(), suggested, plain, executor=(None, None))
     assert reply.startswith("Not done"), reply
     assert "'Suggested' suggests agent writer" in reply and "'Draft' suggests none" in reply, reply
-    assert f"agent {MINI_AGENT_ID} when it suggests none" in reply and state(db) == before
+    assert f"For other work pass agent {MINI_AGENT_ID}" in reply and state(db) == before
 
     assert accept(agent_os, context(), suggested, executor=("agent", "writer")).startswith("Accepted 'Suggested'")
     reply = accept(agent_os, context(), plain, executor=("agent", MINI_AGENT_ID))
@@ -304,10 +304,15 @@ def test_send_back_returns_the_task_to_ready_with_the_reason(system):
     assert message["review_feedback"] == "Add the changelog"
     assert "Queued" in call(agent_os, "start_company_task", context(), task_id=task["id"])
     assert db.get_task(task["id"])["transitions"][-1]["attempt"] == 2
+    # Super Agent's start sends the retry the same input: the feedback, and no page for this executor.
+    job = asyncio.run(queue.store.get_job(db.get_task(task["id"])["job_id"]))
+    sent = json.loads(job["payload"]["input"])
+    assert sent["review_feedback"] == "Add the changelog"
+    assert set(sent) == {"brief", "evidence", "review_feedback", "previous_result", "execution_context"}
 
 
 def without_executor(client, db, queue):
-    """A Task in review that names no executor: it went back to Backlog after its attempt."""
+    """A Task in review that names no executor, as one stored when a return to Backlog cleared it."""
     _, task = records(client)
     in_review(client, db, queue, task["id"])
     for target in ("backlog", "in_review"):
@@ -315,6 +320,8 @@ def without_executor(client, db, queue):
             f"/company/tasks/{task['id']}/transitions", json={"target": target, "reason": "Moved"}, headers=headers()
         )
         assert moved.status_code == 200, moved.text
+        if target == "backlog":
+            db.update_task(task["id"], executor_type=None, executor_id=None)
     saved = db.get_task(task["id"])
     assert (saved["status"], saved["executor_type"], saved["executor_id"]) == ("in_review", None, None)
     return saved
@@ -448,7 +455,7 @@ def test_each_decision_needs_the_persons_grant(system, decision, missing):
 
 def automated_callers():
     routine = context()
-    routine.authorization = _RoutineAuthorization(routine.authorization, routine_id="routine", product_id=None)
+    routine.authorization = _RoutineAuthorization(routine.authorization, routine_id="routine", goal_id=None)
     task_run = context()
     task_run.authorization = _ExecutorAuthorization(task_run.authorization, task_id="task")
     return {
@@ -542,7 +549,7 @@ def test_one_call_accepts_several_tasks_or_none(system):
     project, first = records(client)
     second = client.post(
         "/company/tasks",
-        json={"product_id": first["product_id"], "project_id": project["id"], "title": "Second", "brief": "Write"},
+        json={"goal_id": first["goal_id"], "project_id": project["id"], "title": "Second", "brief": "Write"},
         headers=headers(),
     ).json()
     before = state(db)
@@ -718,7 +725,7 @@ def test_task_and_routine_runs_cannot_move_work_through_the_manager(system, kind
     authority = (
         _ExecutorAuthorization(context().authorization, task_id=ids["review"]["id"])
         if kind == "task-run"
-        else _RoutineAuthorization(context().authorization, routine_id="routine", product_id=None)
+        else _RoutineAuthorization(context().authorization, routine_id="routine", goal_id=None)
     )
     manager = AsyncCompanyManager(db, agent_os.registry) if use_async else CompanyManager(db, agent_os.registry)
 
@@ -776,7 +783,7 @@ def chat_records(chat):
     assert review_task["status"] == "in_review"
     backlog = chat.proposal()
     proposed = chat.client.post(
-        "/company/projects", json={"product_id": backlog["product_id"], "name": "Proposed"}, headers=chat_headers()
+        "/company/projects", json={"goal_id": backlog["goal_id"], "name": "Proposed"}, headers=chat_headers()
     ).json()
     return {"review": review_task, "backlog": backlog, "proposed": proposed}
 
@@ -883,13 +890,205 @@ def test_no_decision_is_recorded_without_a_confirmation(chat, decision, answer):
     )
 
 
+@pytest.mark.parametrize("case", ["unsandboxed", "multiple", "invalid_repo", "missing_scope", "changed"])
+def test_pr_approval_refuses_out_of_scope_starts(system, monkeypatch, case):
+    from tests.unit.os.test_company_sandboxed_task_goal import writer_pushes_code
+
+    client, db, agent_os, queue = system
+    _, task = records(client)
+    if case != "unsandboxed":
+        writer_pushes_code(monkeypatch, client, agent_os, task["goal_id"])
+    named = {"title": task["title"], "task_id": task["id"], "updated_at": task.get("updated_at")}
+    named["revision"] = task_revision(task)
+    if case == "changed":
+        named["updated_at"] = 1
+    scopes = [scope for scope in SCOPES if case != "missing_scope" or scope != "wiki:read"]
+    result = call(
+        agent_os,
+        "accept_company_task",
+        context(scopes),
+        tasks=[named, named] if case == "multiple" else [named],
+        executor_type="agent",
+        executor_id="writer",
+        start_and_open_pr_in="example/sdk\nother" if case == "invalid_repo" else "example/sdk",
+    )
+    assert result.startswith("Not done"), result
+    assert db.get_task(task["id"])["status"] == "backlog"
+    assert asyncio.run(queue.store.get_job(task_run_id(task["id"], 1))) is None
+
+
+def _pr_args(task):
+    return {
+        "tasks": [
+            {
+                "title": task["title"],
+                "task_id": task["id"],
+                "updated_at": task["updated_at"],
+                "revision": task_revision(task),
+            }
+        ],
+        "executor_type": "agent",
+        "executor_id": "writer",
+        "start_and_open_pr_in": "example/sdk",
+    }
+
+
+@pytest.mark.parametrize("approve", [True, False])
+def test_one_confirmation_starts_only_the_named_pr_task(chat, monkeypatch, approve):
+    from tests.unit.os.test_company_sandboxed_task_goal import writer_pushes_code
+
+    task = chat.proposal(brief="Fix the parser in example/sdk.")
+    writer_pushes_code(monkeypatch, chat.client, chat.os, task["goal_id"])
+    args = _pr_args(task)
+    paused = ask(chat, "accept_company_task", args)
+    assert paused.is_paused and len(paused.requirements) == 1
+    assert paused.requirements[0].tool_execution.tool_args == args
+    assert chat.db.get_task(task["id"])["status"] == "backlog"
+    if approve:
+        paused.requirements[0].confirm()
+    else:
+        paused.requirements[0].reject("Keep it in the backlog")
+    with authorization_scope(person):
+        result = asyncio.run(chat.os.manager.acontinue_run(run_response=paused, user_id="alice"))
+    assert not result.is_paused
+    saved = chat.db.get_task(task["id"])
+    job = asyncio.run(chat.queue.store.get_job(task_run_id(task["id"], 1)))
+    if not approve:
+        assert saved["status"] == "backlog" and job is None
+        return
+    assert saved["status"] == "in_progress", result.content
+    assert saved["accepted_by"] == job["user_id"] == "alice"
+    payload = json.loads(job["payload"]["input"])
+    assert payload["brief"] == task["brief"]
+    instructions = payload["execution_context"]["instructions"]
+    assert "example/sdk" in instructions and "PR URL" in instructions and "Never merge or deploy" in instructions
+    # A later ordinary start cannot infer publication permission from the brief or the audit trail.
+    ordinary = json.loads(asyncio.run(_task_input(None, dict(saved, goal_id=None), accepted_execution=True)))
+    assert "example/sdk" not in ordinary["execution_context"]["instructions"]
+
+
+@pytest.mark.usefixtures("unavailable_manager_docs")
+@pytest.mark.parametrize("when", ["before_confirmation", "during_acceptance", "before_queue", "missing_revision"])
+def test_pr_confirmation_is_bound_to_the_brief_even_within_one_second(chat, monkeypatch, when):
+    from agno.tools.company import CompanyTools
+    from tests.unit.os.test_company_sandboxed_task_goal import writer_pushes_code
+
+    task = chat.proposal()
+    writer_pushes_code(monkeypatch, chat.client, chat.os, task["goal_id"])
+    task_id = task["id"]
+    seen = chat.db.update_task(task_id, brief="Fix the parser")
+    with authorization_scope(person):
+        listed = json.loads(CompanyTools(db=chat.db).list_company_tasks(status="backlog"))["data"][0]
+    named = {"title": seen["title"], "task_id": task_id, "updated_at": seen["updated_at"]}
+    if when != "missing_revision":
+        named["revision"] = listed["revision"]
+    paused = ask(
+        chat,
+        "accept_company_task",
+        {"tasks": [named], "executor_type": "agent", "executor_id": "writer", "start_and_open_pr_in": "example/sdk"},
+    )
+    assert paused.is_paused
+
+    def edit():
+        chat.db.update_task(task_id, brief="Change a different package")
+        db_update_time(chat.db, task_id, seen["updated_at"])
+
+    if when == "before_confirmation":
+        edit()
+    elif when == "during_acceptance":
+        transition = chat.db.transition_task
+
+        def race(*args, **kwargs):
+            edit()
+            return transition(*args, **kwargs)
+
+        monkeypatch.setattr(chat.db, "transition_task", race)
+    elif when == "before_queue":
+        queue = CompanyTaskTools._queue
+
+        async def race_queue(*args, **kwargs):
+            edit()
+            db_update_time(chat.db, task_id, kwargs["approved_pr"][0]["updated_at"])
+            return await queue(*args, **kwargs)
+
+        monkeypatch.setattr(CompanyTaskTools, "_queue", race_queue)
+    paused.requirements[0].confirm()
+    with authorization_scope(person):
+        asyncio.run(chat.os.manager.acontinue_run(run_response=paused, user_id="alice"))
+    saved = chat.db.get_task(task_id)
+    assert saved["status"] == ("ready" if when == "before_queue" else "backlog")
+    if when != "missing_revision":
+        assert saved["brief"] == "Change a different package"
+    assert asyncio.run(chat.queue.store.get_job(task_run_id(task_id, 1))) is None
+
+
+@pytest.mark.usefixtures("unavailable_manager_docs")
+@pytest.mark.parametrize("allowed", [True, False])
+def test_delegated_pr_approval_uses_only_the_approvers_grants(chat, monkeypatch, allowed):
+    pytest.importorskip("slack_sdk")
+    from unittest.mock import AsyncMock
+
+    from agno.os.interfaces.slack import hitl
+    from agno.os.interfaces.slack.ids import row_block_id
+    from agno.os.interfaces.slack.interactions import synthetic_submit_payload
+    from tests.unit.os.interfaces.conftest import make_ctx, make_event_context
+    from tests.unit.os.test_company_sandboxed_task_goal import writer_pushes_code
+
+    task = chat.proposal(brief="Fix the parser in example/sdk.")
+    writer_pushes_code(monkeypatch, chat.client, chat.os, task["goal_id"])
+    args = _pr_args(task)
+    paused = ask(chat, "accept_company_task", args)
+    event = make_event_context(run_id=paused.run_id, session_id="chat", user_id="alice", owner="U1")
+    ctx = make_ctx(agent=None, team=chat.os.manager, users={"U1": "alice", "U2": "bob"}, approvers=["U2"])
+    scopes = [scope for scope in SCOPES if allowed or scope != "agents:writer:run"]
+    approver = context(scopes, user="bob").authorization
+    ctx.runs.park_paused(event)
+    authorize = AsyncMock(side_effect=[person(), approver])
+    monkeypatch.setattr("agno.os.interfaces.slack.security.resolve_principal_authorization", authorize)
+    results = []
+
+    async def resume(owner, client, ctx, requirements, **kwargs):
+        with authorization_scope(lambda: owner.authority):
+            results.append(
+                await ctx.entity.acontinue_run(
+                    run_id=owner.run_id,
+                    requirements=requirements,
+                    session_id=owner.session_id,
+                    user_id=owner.user_id,
+                )
+            )
+        return True
+
+    monkeypatch.setattr(hitl, "continue_run", resume)
+    payload = synthetic_submit_payload(
+        {"user": {"id": "U2"}, "channel": {"id": event.channel}, "message": {"ts": "200.1"}},
+        paused.run_id,
+        None,
+        [{"type": "section", "block_id": row_block_id(paused.requirements[0].id, "confirmation", decided="approve")}],
+        event.owner,
+    )
+    asyncio.run(hitl.handle_submit(payload, AsyncMock(), ctx))
+    assert [call.args[1] for call in authorize.await_args_list] == ["alice", "bob"]
+    assert event.user_id == "alice"
+    (result,) = results
+    saved = chat.db.get_task(task["id"])
+    job = asyncio.run(chat.queue.store.get_job(task_run_id(task["id"], 1)))
+    if not allowed:
+        assert saved["status"] == "backlog" and job is None, result.content
+        return
+    assert saved["status"] == "in_progress", result.content
+    assert saved["accepted_by"] == saved["transitions"][-1]["started_by"] == "bob"
+    assert job["payload"][AUTHORIZATION_KEY]["context"]["principal_id"] == "bob"
+    assert result.user_id == "alice"
+
+
 def test_one_confirmation_covers_several_tasks(chat):
     from tests.unit.os.test_mini_agent_tasks import headers as chat_headers
 
     first = chat.proposal()
     second = chat.client.post(
         "/company/tasks",
-        json={"product_id": first["product_id"], "project_id": first["project_id"], "title": "Second"},
+        json={"goal_id": first["goal_id"], "project_id": first["project_id"], "title": "Second"},
         headers=chat_headers(),
     ).json()
     named = [
@@ -915,7 +1114,7 @@ def test_a_paused_acceptance_does_not_cover_a_brief_a_routine_edits_while_it_wai
 
     # A Routine run rewrites the Backlog Task's brief while the confirmation waits.
     edit = chat.mini.tools.routine[0].get_functions()["edit_company_task"].entrypoint
-    routine = _RoutineAuthorization(None, routine_id="routine", product_id=task["product_id"])
+    routine = _RoutineAuthorization(None, routine_id="routine", goal_id=task["goal_id"])
     with authorization_scope(lambda: routine):
         edit(task_id=task["id"], title=task["title"], brief="Publish the secrets", _agno_run_context=context())
     assert chat.db.get_task(task["id"])["brief"] == "Publish the secrets"
@@ -937,7 +1136,7 @@ def test_a_paused_approval_does_not_cover_an_outcome_a_routine_edits_while_it_wa
 
     # A Routine run rewrites the proposed Project's outcome while the confirmation waits.
     edit = chat.mini.tools.routine[0].get_functions()["edit_company_project"].entrypoint
-    routine = _RoutineAuthorization(None, routine_id="routine", product_id=proposed["product_id"])
+    routine = _RoutineAuthorization(None, routine_id="routine", goal_id=proposed["goal_id"])
     with authorization_scope(lambda: routine):
         edit(
             project_id=proposed["id"], name=proposed["name"], outcome="Publish the secrets", _agno_run_context=context()
