@@ -274,3 +274,44 @@ def test_toolkit_propagation():
     assert isinstance(func, Function)
     assert func.approval_type == "required"
     assert func.requires_confirmation is True
+
+
+# =============================================================================
+# Test 11: bare @approval callable registered through Toolkit preserves metadata
+# =============================================================================
+
+
+def test_toolkit_register_bare_approval_callable():
+    """A plain callable stamped by @approval must keep approval_type when it is
+    registered through Toolkit.register()/Toolkit(tools=[...]), matching the
+    behaviour of Agent(tools=[fn]) and @tool()."""
+
+    @approval
+    def delete_record(record_id: str) -> str:
+        """Delete a record from the database."""
+        return f"deleted {record_id}"
+
+    toolkit = Toolkit(name="records", tools=[delete_record])
+    func = toolkit.functions["delete_record"]
+
+    assert isinstance(func, Function)
+    assert func.approval_type == "required"
+    assert func.requires_confirmation is True
+
+
+def test_toolkit_register_bare_approval_callable_with_existing_hitl_flag():
+    """When a HITL flag is already set, @approval(type='required') must not be
+    overwritten, and the existing flag is preserved (same as Agent path)."""
+
+    @approval
+    @tool(requires_user_input=True, user_input_fields=["reason"])
+    def delete_record(record_id: str, reason: str) -> str:
+        """Delete a record with a reason."""
+        return f"deleted {record_id}: {reason}"
+
+    toolkit = Toolkit(name="records", tools=[delete_record])
+    func = toolkit.functions["delete_record"]
+
+    assert isinstance(func, Function)
+    assert func.approval_type == "required"
+    assert func.requires_user_input is True

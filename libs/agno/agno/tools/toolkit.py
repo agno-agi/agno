@@ -313,16 +313,22 @@ class Toolkit:
             if self.exclude_tools is not None and tool_name in self.exclude_tools:
                 return
 
+            requires_confirmation = tool_name in self.requires_confirmation_tools
+            approval_type = getattr(function, "_agno_approval_type", None)
+            if approval_type == "required" and not requires_confirmation:
+                requires_confirmation = True
+
             f = Function(
                 name=tool_name,
                 entrypoint=function,
                 cache_results=self.cache_results,
                 cache_dir=self.cache_dir,
                 cache_ttl=self.cache_ttl,
-                requires_confirmation=tool_name in self.requires_confirmation_tools,
+                requires_confirmation=requires_confirmation,
                 external_execution=tool_name in self.external_execution_required_tools,
                 stop_after_tool_call=tool_name in self.stop_after_tool_call_tools,
                 show_result=tool_name in self.show_result_tools or tool_name in self.stop_after_tool_call_tools,
+                approval_type=approval_type,
             )
 
             if is_async:
