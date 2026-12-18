@@ -1092,6 +1092,24 @@ def test_symlink_aliases_are_hidden_from_listing_and_search():
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlinks require admin on Windows")
+def test_symlink_loop_is_skipped_not_fatal():
+    """A self-referential symlink must not fail the whole listing.
+
+    Path.resolve() raises RuntimeError on a symlink loop; the entry is
+    unresolvable, so listings skip it like any other hidden entry.
+    """
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        base = Path(tmp_dir)
+        (base / "app.py").write_text("print('app')\n")
+        (base / "loop").symlink_to(base / "loop")
+        ws = Workspace(tmp_dir)
+        assert [e["path"] for e in json.loads(ws.list_files())["files"]] == ["app.py"]
+        assert [e["path"] for e in json.loads(ws.list_files(recursive=True))["files"]] == ["app.py"]
+        assert [e["path"] for e in json.loads(ws.list_files(pattern="*"))["files"]] == ["app.py"]
+        assert json.loads(ws.search_content("print"))["matches_found"] == 1
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlinks require admin on Windows")
 def test_excluded_name_linking_to_unexcluded_file_is_refused():
     with tempfile.TemporaryDirectory() as tmp_dir:
         base = _secrets_repo(tmp_dir)
