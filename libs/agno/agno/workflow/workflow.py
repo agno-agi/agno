@@ -3026,7 +3026,7 @@ class Workflow:
 
                 for i, step in enumerate(self.steps):  # type: ignore[arg-type]
                     raise_if_cancelled(workflow_run_response.run_id)  # type: ignore
-                    step_name = getattr(step, "name", f"step_{i + 1}")
+                    step_name = getattr(step, "name", None) or f"step_{i + 1}"
                     current_step_name = step_name
                     current_step = step
                     log_debug(f"Step started: {step_name} step={i + 1}/{self._get_step_count()} streaming=false")
@@ -3419,7 +3419,7 @@ class Workflow:
 
                 for i, step in enumerate(self.steps):  # type: ignore[arg-type]
                     raise_if_cancelled(workflow_run_response.run_id)  # type: ignore
-                    step_name = getattr(step, "name", f"step_{i + 1}")
+                    step_name = getattr(step, "name", None) or f"step_{i + 1}"
                     log_debug(f"Step started: {step_name} step={i + 1}/{self._get_step_count()} streaming=true")
 
                     # Track current step for cancellation handler
@@ -4031,7 +4031,7 @@ class Workflow:
 
                 for i, step in enumerate(self.steps):  # type: ignore[arg-type]
                     await araise_if_cancelled(workflow_run_response.run_id)  # type: ignore
-                    step_name = getattr(step, "name", f"step_{i + 1}")
+                    step_name = getattr(step, "name", None) or f"step_{i + 1}"
                     current_step_name = step_name
                     current_step = step
                     log_debug(f"Step started: {step_name} step={i + 1}/{self._get_step_count()} streaming=false")
@@ -4449,7 +4449,7 @@ class Workflow:
                 for i, step in enumerate(self.steps):  # type: ignore[arg-type]
                     if workflow_run_response.run_id:
                         await araise_if_cancelled(workflow_run_response.run_id)
-                    step_name = getattr(step, "name", f"step_{i + 1}")
+                    step_name = getattr(step, "name", None) or f"step_{i + 1}"
                     log_debug(f"Step started: {step_name} step={i + 1}/{self._get_step_count()} streaming=true")
 
                     current_step_name = step_name
@@ -7066,7 +7066,7 @@ class Workflow:
             # Continue from the paused step
             for i, step in enumerate(self.steps[start_step_index:], start=start_step_index):  # type: ignore[arg-type, index]
                 raise_if_cancelled(workflow_run_response.run_id)  # type: ignore
-                step_name = getattr(step, "name", f"step_{i + 1}")
+                step_name = getattr(step, "name", None) or f"step_{i + 1}"
                 log_debug(f"Continuing step {i + 1}/{self._get_step_count()}: {step_name}")
 
                 # Create enhanced StepInput
@@ -7922,7 +7922,7 @@ class Workflow:
             for i, step in enumerate(self.steps[start_step_index:], start=start_step_index):  # type: ignore[arg-type, index]
                 current_step = step
                 raise_if_cancelled(workflow_run_response.run_id)  # type: ignore
-                step_name = getattr(step, "name", f"step_{i + 1}")
+                step_name = getattr(step, "name", None) or f"step_{i + 1}"
                 log_debug(f"Streaming continued step {i + 1}/{self._get_step_count()}: {step_name}")
 
                 # Create enhanced StepInput
@@ -9149,7 +9149,7 @@ class Workflow:
             # Continue from the paused step
             for i, step in enumerate(self.steps[start_step_index:], start=start_step_index):  # type: ignore[arg-type, index]
                 await araise_if_cancelled(workflow_run_response.run_id)  # type: ignore
-                step_name = getattr(step, "name", f"step_{i + 1}")
+                step_name = getattr(step, "name", None) or f"step_{i + 1}"
                 log_debug(f"Continuing step {i + 1}/{self._get_step_count()}: {step_name}")
 
                 # Create enhanced StepInput
@@ -9694,7 +9694,7 @@ class Workflow:
             for i, step in enumerate(self.steps[start_step_index:], start=start_step_index):  # type: ignore[arg-type, index]
                 current_step = step
                 await araise_if_cancelled(workflow_run_response.run_id)  # type: ignore
-                step_name = getattr(step, "name", f"step_{i + 1}")
+                step_name = getattr(step, "name", None) or f"step_{i + 1}"
                 log_debug(f"Streaming continued step {i + 1}/{self._get_step_count()}: {step_name}")
 
                 # Create enhanced StepInput
