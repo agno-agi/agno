@@ -18,10 +18,10 @@ from agno.db.sqlite import SqliteDb
 from agno.models.response import ToolExecution
 from agno.os import AgentOS, CompanyConfig
 from agno.os.authz import Authorization
-from agno.os.interfaces.slack.ids import view_choice_block_id
 from agno.os.interfaces.slack import delivery as delivery_module
 from agno.os.interfaces.slack.company import _RESULT_EVENT, CompanyBridge, TaskDelivery
 from agno.os.interfaces.slack.helpers import LookupCache
+from agno.os.interfaces.slack.ids import view_choice_block_id
 from agno.registry import Registry
 from agno.run.agent import RunOutput
 from agno.run.base import RunStatus
@@ -319,10 +319,16 @@ def test_the_result_says_what_became_of_the_task_and_what_a_reply_can_ask_for(co
 
 def test_a_question_at_the_end_of_a_long_report_is_shown_once(company):
     db, agent_os, task = company
-    result = {"status": "COMPLETED", "content": "Progress. " * 200 + "Which region?", "needs_input": "Which region?"}
+    link = "https://github.com/example/site/pull/42"
+    result = {
+        "status": "COMPLETED",
+        "content": "Progress. " * 200 + link + "\nWhich region?",
+        "needs_input": "Which region?",
+    }
     _set_task(db, task, result={"run_id": task_run_id(task["id"], 1), **result})
     text = _result_text(db, agent_os, task)
     assert text.count("Which region?") == 1 and "Progress." not in text
+    assert f"[PR #42]({link})" in text
 
 
 def test_a_long_question_keeps_all_the_options(company):
@@ -406,6 +412,74 @@ def test_a_long_reply_is_cut_and_says_where_the_rest_is(company):
     _set_task(db, task, result={"run_id": task_run_id(task["id"], 1), "status": "COMPLETED", "content": "x" * 2000})
     lines = _result_text(db, agent_os, task).split("\n\n")
     assert lines[1] == "x" * 700 + "…" and lines[2] == "Full result on the Task in AgentOS."
+
+
+def test_local_result_links_related_pr_from_brief_and_evidence_once(company):
+    db, agent_os, task = company
+    link = "https://github.com/example/site/pull/42"
+    _set_task(
+        db,
+        task,
+        brief=f"See {link}.",
+        evidence=[{"link": link}, {"link": "https://github.com/example/site/issues/5"}],
+        result={"run_id": task_run_id(task["id"], 1), "status": "COMPLETED", "content": "Fixed locally. No PR opened."},
+    )
+    body = _result_text(db, agent_os, task)
+    assert f"Related · [PR #42]({link})" in body and body.count(link) == 1
+    assert "[Issue #5](https://github.com/example/site/issues/5)" in body
+
+
+def test_review_links_both_numbers_after_the_brief_was_rewritten(company):
+    db, agent_os, task = company
+    _set_task(
+        db,
+        task,
+        title="Review #52 and PR #84 in a sandbox",
+        brief="Test current main and the PR head in example/site using offline tests.",
+        result={"run_id": task_run_id(task["id"], 1), "status": "COMPLETED", "content": "PR #84 needs more work."},
+    )
+    body = _result_text(db, agent_os, task)
+    assert body.count("[Issue #52](https://github.com/example/site/issues/52)") == 1
+    assert body.count("[PR #84](https://github.com/example/site/pull/84)") == 1
+
+
+def test_explicit_pr_in_result_disambiguates_a_bare_title_number(company):
+    db, agent_os, task = company
+    _set_task(
+        db,
+        task,
+        title="Check #84",
+        brief="Review the repository example/site.",
+        result={"run_id": task_run_id(task["id"], 1), "status": "COMPLETED", "content": "PR #84 passed."},
+    )
+    body = _result_text(db, agent_os, task)
+    assert "[PR #84](https://github.com/example/site/pull/84)" in body and "/issues/84" not in body
+
+
+def test_task_links_do_not_guess_a_repository_or_duplicate_existing_links(company):
+    db, agent_os, task = company
+    link = "https://github.com/example/site/issues/52"
+    _set_task(
+        db,
+        task,
+        title="Review #52 and PR #84",
+        brief=f"See {link} and https://github.com/example/other/pull/11.",
+        result={"run_id": task_run_id(task["id"], 1), "status": "COMPLETED", "content": f"[Issue #52]({link})"},
+    )
+    body = _result_text(db, agent_os, task)
+    assert body.count(link) == 1 and "/pull/84" not in body and "/issues/84" not in body
+    assert "[PR #11](https://github.com/example/other/pull/11)" in body
+
+
+def test_task_preview_keeps_each_pr_once_including_prs_after_the_cut(company):
+    db, agent_os, task = company
+    first = "https://github.com/example/site/pull/420"
+    second = "https://github.com/example/site/pull/42"
+    content = f"Reviewed {first}. " + "Details " * 150 + f"{second} and {second}/files."
+    _set_task(db, task, result={"run_id": task_run_id(task["id"], 1), "status": "COMPLETED", "content": content})
+    body = _result_text(db, agent_os, task)
+    assert body.count(first) == 1 and body.count(f"[PR #42]({second})") == 1
+    assert second + "\n" in _result_text(db, agent_os, task, markdown=False)
 
 
 def test_task_preview_preserves_the_conclusion_and_pr_link(company):
