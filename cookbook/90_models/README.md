@@ -21,6 +21,7 @@ Examples for all supported LLM providers in Agno.
 | **llmman** | Local models as OCI artifacts | Local |
 | **Tuning Engines** | Governed OpenAI-compatible endpoint | `TUNING_ENGINES_API_KEY` |
 | **Sarvam** | Sarvam-105B, GLM-5.3, Gemma 4, DeepSeek V4.1 on Token Factory | `SARVAM_API_KEY` |
+| **GenMagic** | OpenAI-compatible gateway for 400+ models (including `:free` models) | `GENMAGIC_API_KEY` |
 
 ## Getting Started
 

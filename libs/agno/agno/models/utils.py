@@ -37,6 +37,7 @@ _PROVIDERS: Dict[str, Tuple[str, str, str, str]] = {
     "deepseek": ("agno.models.deepseek", "DeepSeek", "DeepSeek", "deepseek"),
     "fireworks": ("agno.models.fireworks", "Fireworks", "Fireworks", "fireworks"),
     "flexai": ("agno.models.flexai", "FlexAI", "FlexAI", "flexai"),
+    "genmagic": ("agno.models.genmagic", "GenMagic", "GenMagic", "genmagic"),
     "google": ("agno.models.google", "Gemini", "Gemini", "google"),
     "google-decisions": ("agno.models.google.decisions", "GeminiDecisions", "GeminiDecisions", "google"),
     "google-interactions": ("agno.models.google", "GeminiInteractions", "GeminiInteractions", "google"),
