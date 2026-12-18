@@ -411,8 +411,9 @@ async def _arefuse(
     return False
 
 
-def _refusal_key(channel: str, thread_ts: Optional[str], user: str) -> str:
-    return f"refusal_shown:{channel}:{thread_ts or ''}:{user}"
+def _refusal_key(channel: str, thread_ts: Optional[str], user: str, retry: bool = False) -> str:
+    # A "try again" note keeps its own marker, so it never hides the refusal that follows it
+    return f"{'retry' if retry else 'refusal'}_shown:{channel}:{thread_ts or ''}:{user}"
 
 
 async def post_refusal(
@@ -436,13 +437,12 @@ async def post_refusal(
             and event.get("type") != "app_mention"
             and f"<@{event_context.bot_user_id}>" not in (event.get("text") or "")
         ):
-            key = _refusal_key(event_context.channel, thread_ts, user)
+            key = _refusal_key(event_context.channel, thread_ts, user, retry=retry)
             if ctx.lookup_cache.get(key):
                 return
-            # Taken before the wait, so a message sent during it is not told again; a "try again" note does not count
-            if not retry:
-                shown = key
-                ctx.lookup_cache.set(shown, True)
+            # Taken before the wait, so a message sent during it is not told again
+            shown = key
+            ctx.lookup_cache.set(shown, True)
         await asyncio.sleep(_REFUSAL_NOTE_SECONDS)
     # A note Slack did not take leaves the window to the next message
     if not await post_ephemeral(client, event_context.channel, user, text, thread_ts) and shown:

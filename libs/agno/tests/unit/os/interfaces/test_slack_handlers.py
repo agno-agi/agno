@@ -631,16 +631,18 @@ async def test_handle_message_refusal_of_a_mention_is_shown_while_the_bot_id_is_
 
 
 @pytest.mark.asyncio
-async def test_handle_message_refusal_to_try_again_does_not_start_the_window():
+async def test_handle_message_refusal_to_try_again_is_shown_once_and_does_not_hide_the_refusal():
     ctx = make_ctx(users={"U123": "alice"}, reply_to_mentions_only=False)
     client = make_async_client_mock()
-    # The role store is unreachable, then refuses
-    checks = AsyncMock(side_effect=[RuntimeError("store down"), PermissionError("no access"), PermissionError("no")])
+    # The role store is unreachable twice, then refuses
+    checks = AsyncMock(
+        side_effect=[RuntimeError("down"), RuntimeError("down"), PermissionError("no access"), PermissionError("no")]
+    )
     with (
         patch("agno.os.interfaces.slack.security.resolve_principal_authorization", checks),
         patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock),
     ):
-        for i in range(3):
+        for i in range(4):
             await handle_message(make_event_body(channel_type="channel", ts=f"1.{i}", event_id=f"Ev{i}"), client, ctx)
     texts = [call.kwargs["text"] for call in client.chat_postEphemeral.call_args_list]
     assert texts == [_PERMISSIONS_UNAVAILABLE_MESSAGE, "Not run: no access"]
