@@ -418,6 +418,69 @@ def create_audit_approval(
 # ---------------------------------------------------------------------------
 
 
+# Where an approver's edited arguments sit in resolution_data: {tool_call_id: {argument: value}}.
+EDITED_TOOL_ARGS_KEY = "tool_args"
+
+
+def _tool_value(tool: Any, name: str) -> Any:
+    return tool.get(name) if isinstance(tool, dict) else getattr(tool, name, None)
+
+
+def _takes_edited_args(tool: Any) -> bool:
+    """Only an approval that waits on a plain confirmation: user input and external results have their own data."""
+    return bool(
+        _tool_value(tool, "approval_type") == "required"
+        and _tool_value(tool, "requires_confirmation")
+        and not _tool_value(tool, "requires_user_input")
+        and not _tool_value(tool, "external_execution_required")
+    )
+
+
+def edited_tool_args(tool: Any, resolution_data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The arguments an approver changed for this tool call, as stored on its approval.
+
+    Only the arguments the call already has are taken: anything else in the edit is left out.
+    The tool is a ToolExecution or its stored dict.
+    """
+    edits = (resolution_data or {}).get(EDITED_TOOL_ARGS_KEY)
+    call_id = _tool_value(tool, "tool_call_id")
+    if not isinstance(edits, dict) or call_id is None or not isinstance(edits.get(call_id), dict):
+        return {}
+    if not _takes_edited_args(tool):
+        return {}
+    current = _tool_value(tool, "tool_args") or {}
+    return {name: value for name, value in edits[call_id].items() if name in current}
+
+
+def check_edited_tool_args(
+    approval: Dict[str, Any], status: str, resolution_data: Optional[Dict[str, Any]]
+) -> Optional[str]:
+    """Why the edited arguments in resolution_data cannot be taken for this approval, or None."""
+    edits = (resolution_data or {}).get(EDITED_TOOL_ARGS_KEY)
+    if edits is None:
+        return None
+    if not isinstance(edits, dict) or not all(isinstance(args, dict) for args in edits.values()):
+        return "tool_args must map a tool call id to the arguments to change"
+    if not edits:
+        return None
+    if status != "approved":
+        return "Arguments can only be edited when the approval is approved"
+    calls = {}
+    for requirement in approval.get("requirements") or []:
+        tool = (requirement or {}).get("tool_execution") or {}
+        if tool.get("tool_call_id"):
+            calls[tool["tool_call_id"]] = tool
+    for call_id, args in edits.items():
+        if call_id not in calls:
+            return f"Tool call '{call_id}' is not part of this approval"
+        if not _takes_edited_args(calls[call_id]):
+            return f"Tool call '{call_id}' waits on more than a confirmation, so its arguments cannot be edited"
+        unknown = sorted(set(args) - set(calls[call_id].get("tool_args") or {}))
+        if unknown:
+            return f"Tool call '{call_id}' has no argument named {', '.join(unknown)}"
+    return None
+
+
 def _apply_approval_to_tools(tools: List[Any], approval_status: str, resolution_data: Optional[Dict[str, Any]]) -> None:
     """Apply approval resolution status to tools that require approval.
 
@@ -432,6 +495,9 @@ def _apply_approval_to_tools(tools: List[Any], approval_status: str, resolution_
             # Confirmation tools
             if getattr(tool, "requires_confirmation", False):
                 tool.confirmed = True
+                edits = edited_tool_args(tool, resolution_data)
+                if edits:
+                    tool.tool_args = {**(tool.tool_args or {}), **edits}
 
             # User input tools: apply resolution_data values to user_input_schema
             if getattr(tool, "requires_user_input", False) and resolution_data:
