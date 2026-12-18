@@ -1612,10 +1612,10 @@ def handle_model_response_chunk(
             for update in model_response_event.tool_executions or []:
                 tools = run_response.tools or []
                 # A provider can reuse a call id on a later turn: the running call is the latest, as on completion
-                for index in reversed(range(len(tools))):
-                    if tools[index].tool_call_id == update.tool_call_id:
+                for position in reversed(range(len(tools))):
+                    if tools[position].tool_call_id == update.tool_call_id:
                         # A new entry: the call's start event shares the old one and keeps its snapshot
-                        tools[index] = replace(tools[index], mcp_task=update.mcp_task)
+                        tools[position] = replace(tools[position], mcp_task=update.mcp_task)
                         break
                 if stream_events:
                     yield handle_event(  # type: ignore
