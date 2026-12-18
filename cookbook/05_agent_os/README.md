@@ -3,7 +3,7 @@
 AgentOS is a FastAPI-based runtime that turns agents, teams, workflows, and
 knowledge into roughly 80 REST endpoints and makes them available to the
 [AgentOS control plane](https://os.agno.com). The same runtime can also expose
-MCP, A2A, AG-UI, Slack, Telegram, WhatsApp, and Microsoft Teams interfaces.
+MCP, A2A, AG-UI, Slack, Telegram, WhatsApp, Microsoft Teams, and Photon interfaces.
 
 ## Start here
 
@@ -60,6 +60,7 @@ surface.
 | [28_compaction](./28_compaction/) | Keep long sessions inside the context window, and fold a session on demand over the `/compact` route. |
 | [32_github](./32_github/) | Receive a GitHub App's signed deliveries for chosen repositories, hand each new issue or comment to a handler, and act with the App's installation token. |
 | [33_msteams](./33_msteams/) | Serve Microsoft Teams agents, teams, and workflows in personal chats, group chats, and channels, with inbound media. |
+| [34_photon](./34_photon/) | Answer iMessage, SMS, WhatsApp, email, and Telegram messages through Photon, over its event stream (no public URL) or a signed webhook. |
 
 ## Canonical ports
 
@@ -110,6 +111,7 @@ surface.
 | `28_compaction` | `OPENAI_API_KEY` | `./cookbook/scripts/run_pgvector.sh`; AgentOS on 7777 for the REST script |
 | `32_github` | `GITHUB_WEBHOOK_SECRET`, `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY_PATH`, `GITHUB_REPOSITORY` for serving; none for `--check` | A GitHub App installed on the repository and ngrok; `--check` needs neither |
 | `33_msteams` | Microsoft app IDs, passwords, and tenant IDs; provider keys used by each served entity | `agno[msteams]`, a Teams bot (Azure Bot or Teams Developer Portal), and a public HTTPS callback; live checks need a Teams tenant |
+| `34_photon` | `PHOTON_PROJECT_ID`, `PHOTON_API_KEY`, `OPENAI_API_KEY`; `PHOTON_WEBHOOK_SECRET` for `webhook.py`; the scripts set the Photon API date in code, otherwise `PHOTON_API_VERSION` | Python 3.11+, `agno[photon]`, and a Photon project with a connected line; `webhook.py` also needs a public HTTPS URL |
 
 Run cookbook files with `.venvs/demo/bin/python`. Development checks use
 `.venv`.
