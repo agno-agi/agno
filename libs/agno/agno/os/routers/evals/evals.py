@@ -8,6 +8,7 @@ from agno.agent import Agent, RemoteAgent
 from agno.db.base import AsyncBaseDb, BaseDb
 from agno.db.schemas.evals import EvalFilterType, EvalType
 from agno.exceptions import AgnoError
+from agno.models.base import Model
 from agno.models.utils import get_model
 from agno.os.auth import get_auth_token_from_request, get_authentication_dependency
 from agno.os.middleware.user_scope import apply_scope_to_kwargs, get_scoped_user_id
@@ -150,7 +151,7 @@ def attach_routes(
         filter_type: Optional[EvalFilterType] = Query(default=None, description="Filter type", alias="type"),
         eval_types: Optional[List[EvalType]] = Depends(parse_eval_types_filter),
         limit: Optional[int] = Query(default=20, description="Number of eval runs to return", ge=1),
-        page: Optional[int] = Query(default=1, description="Page number", ge=0),
+        page: Optional[int] = Query(default=1, description="Page number", ge=1),
         sort_by: Optional[str] = Query(default="created_at", description="Field to sort by"),
         sort_order: Optional[SortOrder] = Query(default=SortOrder.DESC, description="Sort order (asc or desc)"),
         db_id: Optional[str] = Query(default=None, description="The ID of the database to use"),
@@ -491,7 +492,7 @@ def attach_routes(
             default_model = None
             if (
                 hasattr(agent, "model")
-                and agent.model is not None
+                and isinstance(agent.model, Model)
                 and eval_run_input.model_id is not None
                 and eval_run_input.model_provider is not None
             ):

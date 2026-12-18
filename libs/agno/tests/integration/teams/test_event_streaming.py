@@ -7,6 +7,7 @@ from agno.agent import RunEvent
 from agno.agent.agent import Agent
 from agno.db.in_memory.in_memory_db import InMemoryDb
 from agno.models.openai.chat import OpenAIChat
+from agno.models.openai.responses import OpenAIResponses
 from agno.run.team import TeamRunInput, TeamRunOutput
 from agno.team import Team, TeamRunEvent
 from agno.tools.calculator import CalculatorTools
@@ -117,7 +118,7 @@ def test_basic_intermediate_steps_events(shared_db):
 
 def test_intermediate_steps_with_tools(shared_db):
     team = Team(
-        model=OpenAIChat(id="o3-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         members=[],
         tools=[YFinanceTools(cache_results=True)],
         db=shared_db,
@@ -795,7 +796,7 @@ def test_intermediate_steps_with_parser_model(shared_db):
 def test_intermediate_steps_with_member_agents():
     # gpt-4o-mini on purpose: a weak leader is the one that stops decomposing the request
     # when the delegation prompt drifts, and a stronger model hides that. This test caught
-    # the leader skipping the Analyst on 8 of 8 runs while gpt-5-mini delegated to both.
+    # the leader skipping the Analyst on 8 of 8 runs while gpt-5.6-luna delegated to both.
     agent_1 = Agent(
         name="Analyst",
         model=OpenAIChat(id="gpt-4o-mini"),
@@ -1088,20 +1089,20 @@ def test_intermediate_steps_with_member_agents_delegate_to_all_members():
 
     agent_1 = Agent(
         name="Web Researcher",
-        model=OpenAIChat(id="o3-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         instructions="You are an expert web researcher with strong analytical skills! Use your tools to find answers to questions.",
         tools=[get_news_from_duckduckgo],
         stream_events=True,
     )
     agent_2 = Agent(
         name="Hackernews Researcher",
-        model=OpenAIChat(id="o3-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         instructions="You are an expert hackernews researcher with strong analytical skills! Use your tools to find answers to questions.",
         tools=[get_news_from_hackernews],
         stream_events=True,
     )
     team = Team(
-        model=OpenAIChat(id="o3-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         members=[agent_1, agent_2],
         telemetry=False,
         delegate_to_all_members=True,
@@ -1144,11 +1145,11 @@ def test_intermediate_steps_with_member_agents_delegate_to_all_members():
 def test_tool_parent_run_id():
     agent_1 = Agent(
         name="Big questions agent",
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         instructions="You answer big questions.",
     )
     team = Team(
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         members=[agent_1],
         db=InMemoryDb(),
         instructions="You MUST always delegate to your member agents to answer questions. Never answer directly.",

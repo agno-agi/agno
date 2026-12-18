@@ -7,7 +7,6 @@ Try: Repeat with --executor claude. Use --config-only to inspect setup without m
 """
 
 import argparse
-import json
 import os
 import time
 from pathlib import Path
@@ -35,7 +34,7 @@ instructions = "Inspect the checked-out repository, name a file you read and rep
 claude = ClaudeAgent(
     id="claude-engineer",
     db=db,
-    repository=repository,
+    repositories=[repository],
     sandbox=DockerSandbox(
         image,
         namespace="company-claude",
@@ -49,7 +48,7 @@ claude = ClaudeAgent(
 codex = CodexAgent(
     id="codex-engineer",
     db=db,
-    repository=repository,
+    repositories=[repository],
     sandbox=DockerSandbox(
         image,
         namespace="company-codex",
@@ -58,7 +57,7 @@ codex = CodexAgent(
         execution_timeout=1800,
         checkpoints=checkpoints,
     ),
-    sandbox_mode="workspace-write",
+    sandbox_mode="full-access",
     instructions=instructions,
 )
 agent_os = AgentOS(
@@ -75,15 +74,13 @@ agent_os = AgentOS(
 
 def run(executor: str) -> None:
     with TestClient(agent_os.get_app()) as client:
-        product_response = client.post(
-            "/company/products", json={"name": "Hello World"}
-        )
-        product_response.raise_for_status()
-        product = product_response.json()
+        goal_response = client.post("/company/goals", json={"name": "Hello World"})
+        goal_response.raise_for_status()
+        goal = goal_response.json()
         source_response = client.post(
             "/company/sources",
             json={
-                "product_id": product["id"],
+                "goal_id": goal["id"],
                 "type": "git",
                 "reference": repository.url,
                 "config": {"branch": repository.branch},
@@ -92,13 +89,17 @@ def run(executor: str) -> None:
         source_response.raise_for_status()
         project_response = client.post(
             "/company/projects",
-            json={"product_id": product["id"], "name": "Repository inspection"},
+            json={"goal_id": goal["id"], "name": "Repository inspection"},
         )
         project_response.raise_for_status()
+        client.post(
+            "/company/projects/" + project_response.json()["id"] + "/transitions",
+            json={"target": "active", "reason": "Human approved Project scope"},
+        ).raise_for_status()
         task_response = client.post(
             "/company/tasks",
             json={
-                "product_id": product["id"],
+                "goal_id": goal["id"],
                 "project_id": project_response.json()["id"],
                 "title": "Inspect README",
                 "brief": "Read README and summarize its contents.",
@@ -130,7 +131,6 @@ def run(executor: str) -> None:
             time.sleep(1)
         assert task["status"] == "in_review", task.get("result")
         print(task["result"]["content"])
-        print(json.dumps(task["metadata"]["checkout"], indent=2))
         print("Task awaits human review")
 
 

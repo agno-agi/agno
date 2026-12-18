@@ -77,6 +77,7 @@ class ServiceAccountResponse(BaseModel):
 
     id: str
     name: str
+    role: Optional[str] = Field(default=None, description="Current managed role of a deployment-declared account.")
     principal: str = Field(..., description="The user_id attached to runs made with this token, e.g. 'sa:claude-code'")
     user_id: Optional[str] = Field(
         default=None,

@@ -298,6 +298,72 @@ def test_get_thread(slack_tools):
     assert data["messages"][0]["user"] == "User One"
 
 
+def test_get_thread_reads_a_message_with_only_blocks(slack_tools):
+    slack_tools.client.conversations_replies.return_value = {
+        "messages": [{"ts": "1", "blocks": [{"type": "markdown", "text": "Build passed"}]}]
+    }
+    assert json.loads(slack_tools.get_thread("C1", "1"))["messages"][0]["text"] == "Build passed"
+
+
+@pytest.mark.parametrize("mention", [None, "<!subteam^S123>", "<!subteam^S123|@oncall>"])
+def test_get_thread_preserves_usergroup_mention_once(slack_tools, mention):
+    section = {
+        "type": "rich_text_section",
+        "elements": [
+            {"type": "text", "text": "Please ask "},
+            {"type": "usergroup", "usergroup_id": "S123"},
+            {"type": "text", "text": " before releasing."},
+        ],
+    }
+    message = {"ts": "1", "blocks": [{"type": "rich_text", "elements": [section]}]}
+    if mention:
+        message["text"] = f"Please ask {mention} before releasing."
+    slack_tools.client.conversations_replies.return_value = {"messages": [message]}
+
+    result = json.loads(slack_tools.get_thread("C1", "1"))
+    assert result["messages"][0]["text"] == f"Please ask {mention or '<!subteam^S123>'} before releasing."
+
+
+def test_get_thread_includes_block_details_alongside_notification_text(slack_tools):
+    slack_tools.client.conversations_replies.return_value = {
+        "messages": [
+            {
+                "ts": "1",
+                "text": "Build report",
+                "blocks": [
+                    {"type": "header", "text": {"type": "plain_text", "text": "Build report"}},
+                    {"type": "section", "text": {"type": "mrkdwn", "text": "The build passed."}},
+                ],
+            }
+        ]
+    }
+    assert json.loads(slack_tools.get_thread("C1", "1"))["messages"][0]["text"] == "Build report\nThe build passed."
+
+
+def test_get_thread_keeps_link_previews_and_file_names_out_of_message_text(slack_tools):
+    link = "https://example.com/report"
+    text = f"See <{link}>"
+    attachments = [{"title": "Report preview", "title_link": link}]
+    section = {
+        "type": "rich_text_section",
+        "elements": [{"type": "text", "text": "See "}, {"type": "link", "url": link}],
+    }
+    slack_tools.client.conversations_replies.return_value = {
+        "messages": [
+            {
+                "ts": "1",
+                "text": text,
+                "blocks": [{"type": "rich_text", "elements": [section]}],
+                "attachments": attachments,
+                "files": [{"name": "report.pdf"}],
+            }
+        ]
+    }
+    message = json.loads(slack_tools.get_thread("C1", "1"))["messages"][0]
+    assert message["text"] == text
+    assert message["attachments"] == attachments
+
+
 def test_get_thread_resolves_channel_name(slack_tools):
     slack_tools.client.conversations_list.return_value = {
         "channels": [{"id": "C1", "name": "agents"}],
@@ -318,6 +384,55 @@ def test_list_users(slack_tools):
     }
     result = slack_tools.list_users()
     assert json.loads(result)["count"] == 1
+
+
+def test_find_people_by_name_across_pages_before_mentioning(slack_tools):
+    slack_tools.client.users_list.side_effect = [
+        {
+            "members": [
+                {"id": "U1", "profile": {"display_name": "Sam"}},
+                {"id": "U2", "name": "sam", "deleted": True},
+                {"id": "U3", "name": "samantha"},
+            ],
+            "response_metadata": {"next_cursor": "more"},
+        },
+        {"members": [{"id": "U4", "profile": {"real_name": "Sam Jones"}}]},
+    ]
+    matches = json.loads(slack_tools.list_users(name="@SAM"))
+    assert [user["id"] for user in matches["users"]] == ["U1", "U4"]
+    assert slack_tools.client.users_list.call_args.kwargs["cursor"] == "more"
+    instructions = SlackTools._build_instructions(["send_message", "send_message_thread"])
+    assert "list_users" not in instructions
+
+
+@pytest.mark.parametrize("second", ["sam", "pam"])
+def test_limited_name_lookup_checks_for_another_match(slack_tools, second):
+    slack_tools.client.users_list.side_effect = [
+        {"members": [{"id": "U1", "name": "sam"}], "response_metadata": {"next_cursor": "more"}},
+        {"members": [{"id": "U2", "name": second}]},
+    ]
+    result = json.loads(slack_tools.list_users(name="Sam", limit=1))
+    assert result["count"] == 1 and [user["id"] for user in result["users"]] == ["U1"]
+    assert result.get("truncated", False) is (second == "sam")
+    assert slack_tools.client.users_list.call_count == 2
+
+
+@pytest.mark.parametrize("limited_again", [False, True])
+def test_name_lookup_retries_only_the_rate_limited_page_once(slack_tools, limited_again):
+    limited = SlackApiError("rate limited", response=Mock(status_code=429, headers={"Retry-After": "7"}))
+    slack_tools.client.users_list.side_effect = [
+        {"members": [{"id": "U1", "name": "sam"}], "response_metadata": {"next_cursor": "more"}},
+        limited,
+        limited if limited_again else {"members": [{"id": "U2", "name": "sam"}]},
+    ]
+    with patch("time.sleep") as sleep:
+        result = json.loads(slack_tools.list_users(name="sam"))
+    sleep.assert_called_once_with(7)
+    assert [call.kwargs["cursor"] for call in slack_tools.client.users_list.call_args_list] == [None, "more", "more"]
+    if limited_again:
+        assert "error" in result and "users" not in result
+    else:
+        assert [user["id"] for user in result["users"]] == ["U1", "U2"]
 
 
 def test_get_user_info(slack_tools):
