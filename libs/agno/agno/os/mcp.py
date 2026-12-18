@@ -3257,7 +3257,9 @@ def build_mcp_server(
             _task_deps(), os, result_mode, _verify_run_ownership, _require_published_task
         )
         mcp.add_extension(
-            mcp_tasks.AgentOSTasks(get=task_methods["get"], cancel=task_methods["cancel"], update=task_methods["update"])
+            mcp_tasks.AgentOSTasks(
+                get=task_methods["get"], cancel=task_methods["cancel"], update=task_methods["update"]
+            )
         )
 
     @register_builtin_tool(
