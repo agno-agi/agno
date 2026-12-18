@@ -270,6 +270,32 @@ class TestExecutorPollRun:
         assert "timed out" in result["error"].lower()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("body", "expected_error"),
+        [
+            (ValueError("not json"), "Executor request failed with status 502"),
+            ({"detail": "upstream timeout"}, "Executor request failed with status 502: upstream timeout"),
+        ],
+    )
+    async def test_poll_http_error_is_summarized(self, executor, body, expected_error):
+        """A poll error stores a short HTTP failure message, not the raw body."""
+        mock_resp = MagicMock()
+        mock_resp.status_code = 502
+        mock_resp.text = "<html><body>" + "x" * 300 + "</body></html>"
+        if isinstance(body, Exception):
+            mock_resp.json = MagicMock(side_effect=body)
+        else:
+            mock_resp.json = MagicMock(return_value=body)
+
+        mock_client = AsyncMock()
+        mock_client.request = AsyncMock(return_value=mock_resp)
+
+        result = await executor._poll_run(mock_client, {}, "agents", "a1", "run-1", "sess-1", 60)
+        assert result["status"] == "failed"
+        assert result["status_code"] == 502
+        assert result["error"] == expected_error
+
+    @pytest.mark.asyncio
     async def test_poll_skips_404(self, executor):
         """404 responses should be retried (run not yet visible)."""
         call_count = 0
