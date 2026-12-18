@@ -527,6 +527,7 @@ async def upload_response_media_async(async_client: Any, response: Any, channel_
 
 
 async def post_ephemeral(client: Any, channel: str, user: str, text: str, thread_ts: Optional[str] = None) -> bool:
+    # Rich text shows the note as typed: only <@U…> mentions and "* " lines are converted, other markup stays literal
     kwargs: Dict[str, Any] = dict(channel=channel, user=user, text=text, thread_ts=thread_ts)
     try:
         try:
