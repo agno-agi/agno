@@ -602,7 +602,8 @@ class Workspace(Toolkit):
         """
         try:
             target = safe_join_relative_path(self.root, entry.relative_to(self.root).as_posix())
-        except (PathSecurityError, ValueError):
+        except (PathSecurityError, ValueError, RuntimeError):
+            # RuntimeError: unresolvable entry (e.g. symlink loop) — skip it
             return True
         if self._is_excluded(entry):
             return True
