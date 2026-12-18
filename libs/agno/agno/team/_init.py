@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -996,12 +997,17 @@ async def _connect_mcp_tools(team: "Team") -> None:
 
 async def _disconnect_mcp_tools(team: "Team") -> None:
     """Disconnect the MCP tools from the agent."""
-    for tool in team._mcp_tools_initialized_on_run:  # type: ignore[union-attr]
+    tools = list(team._mcp_tools_initialized_on_run or [])
+    team._mcp_tools_initialized_on_run = []
+    for tool in tools:
         try:
             await tool.close()
+        except asyncio.CancelledError:
+            # Keep closing the other tools, and let the run finish the cleanup that follows
+            # this call. A cancelled anyio scope raises again at the run's next checkpoint.
+            continue
         except Exception as e:
             log_warning(f"Error disconnecting tool: {str(e)}")
-    team._mcp_tools_initialized_on_run = []
 
 
 def _connect_connectable_tools(team: "Team") -> None:
