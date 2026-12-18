@@ -18,12 +18,11 @@ from agno.compaction._view import without_chaining
 from agno.compaction.compaction import Compaction
 from agno.compaction.types import CompactionRecord, CompactionResult, CompactionStatus
 from agno.metrics import RunMetrics, SessionMetrics, merge_background_metrics
+from agno.models.base import Model
 from agno.models.message import Message
 from agno.run.agent import RunOutput
 from agno.run.base import RunStatus
 from agno.utils.log import log_info, log_warning
-
-from agno.models.base import Model
 
 if TYPE_CHECKING:
     from agno.agent.agent import Agent
