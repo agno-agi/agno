@@ -14,6 +14,7 @@ from agno.utils.media import (
     reconstruct_images,
     reconstruct_videos,
 )
+from agno.utils.serialize import to_json_safe_input
 from agno.utils.timer import Timer
 
 
@@ -279,10 +280,8 @@ class WorkflowExecutionInput:
         """Convert to dictionary"""
         input_dict: Optional[Union[str, Dict[str, Any], List[Any]]] = None
         if self.input is not None:
-            if isinstance(self.input, BaseModel):
-                input_dict = self.input.model_dump(exclude_none=True)
-            elif isinstance(self.input, (dict, list)):
-                input_dict = self.input
+            if isinstance(self.input, (BaseModel, dict, list)):
+                input_dict = to_json_safe_input(self.input)
             else:
                 input_dict = str(self.input)
 
@@ -473,10 +472,8 @@ class StepInput:
         # Handle the unified message field
         input_dict: Optional[Union[str, Dict[str, Any], List[Any]]] = None
         if self.input is not None:
-            if isinstance(self.input, BaseModel):
-                input_dict = self.input.model_dump(exclude_none=True, mode="json")
-            elif isinstance(self.input, (dict, list)):
-                input_dict = self.input
+            if isinstance(self.input, (BaseModel, dict, list)):
+                input_dict = to_json_safe_input(self.input)
             else:
                 input_dict = str(self.input)
 

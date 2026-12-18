@@ -17,6 +17,7 @@ from agno.utils.media import (
     reconstruct_response_audio,
     reconstruct_videos,
 )
+from agno.utils.serialize import to_json_safe_input
 
 if TYPE_CHECKING:
     from agno.workflow.types import (
@@ -978,10 +979,9 @@ class WorkflowRunOutput:
             _dict["metrics"] = self.metrics.to_dict() if hasattr(self.metrics, "to_dict") else self.metrics
 
         if self.input is not None:
-            if isinstance(self.input, BaseModel):
-                _dict["input"] = self.input.model_dump(exclude_none=True)
-            else:
-                _dict["input"] = self.input
+            # The input is stored in a JSON column. A value JSON cannot hold, such as a Decimal
+            # field of an input_schema, would make the database reject the whole run.
+            _dict["input"] = to_json_safe_input(self.input)
 
         if self.content and isinstance(self.content, BaseModel):
             _dict["content"] = self.content.model_dump(exclude_none=True, mode="json")
