@@ -30,7 +30,7 @@ from agno.session.agent import AgentSession
 from agno.session.team import TeamSession
 from agno.team import Team
 
-from .conftest import slack_error
+from .conftest import make_service_account, slack_error
 
 SECRET = "slack-company-tests-secret-at-least-32-bytes"
 ENTITY_ID = "superagent"
@@ -186,6 +186,7 @@ def _delivery(
     default_role: Optional[str] = None,
     authorize_senders: bool = False,
     markdown: bool = True,
+    allowed_apps: Optional[Dict[str, str]] = None,
 ):
     ctx = SimpleNamespace(
         company=CompanyBridge(agent_os),
@@ -196,6 +197,7 @@ def _delivery(
         users=users,
         default_role=default_role,
         authorize_senders=authorize_senders,
+        allowed_apps=allowed_apps,
         resolve_user_identity=resolve_user_identity,
         web=lambda: slack,
         lookup_cache=LookupCache(),
@@ -780,6 +782,23 @@ async def test_a_choice_is_its_owners_turn_before_any_inbound_request(tmp_path):
     await delivery.sweep()
     assert slack.posted()
     slack.auth_test.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "scopes, posted",
+    [([f"teams:{ENTITY_ID}:run", "tasks:read"], True), ([f"teams:{ENTITY_ID}:run"], False)],
+    ids=["reads-tasks", "cannot-read-tasks"],
+)
+@pytest.mark.asyncio
+async def test_an_apps_task_is_posted_back_when_its_service_account_reads_tasks(tmp_path, scopes, posted):
+    db, agent_os = _authorized_company(tmp_path, "sa:reviewbot")
+    make_service_account(agent_os._company_app, "reviewbot", scopes)
+    # Another app's webhook post started the run: it names no user, and its bot's bots.info record names the app
+    slack = FakeSlack()
+    slack.root = {"bot_id": "B_APP", "ts": THREAD}
+    slack.bots_info = AsyncMock(return_value={"ok": True, "bot": {"id": "B_APP", "app_id": "A_APP"}})
+    await _delivery(agent_os, db, slack, allowed_apps={"A_APP": "reviewbot"}).sweep()
+    assert bool(slack.posted()) is posted
 
 
 @pytest.mark.parametrize("run_user, decision", [("alice", "access.allowed"), ("carol", "access.denied")])

@@ -1396,6 +1396,31 @@ async def test_slack_super_agent_without_users_checks_tool_permissions(db, autho
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "scopes, refusal",
+    [
+        (["teams:superagent:run", "agents:restricted:run"], None),
+        # The member's default role may run the agent, but the bot's own service account may not
+        (["teams:superagent:run"], "Permission required: agents:restricted:run"),
+    ],
+)
+async def test_slack_super_agent_tools_are_capped_by_the_bot_service_account(db, scopes, refusal):
+    pytest.importorskip("slack_bolt")
+    from .interfaces.conftest import make_service_account
+
+    os, ctx = _slack_super_agent(db, "default_role", service_account="slack-bot")
+    make_service_account(ctx.app, "slack-bot", scopes)
+    model = _ToolResultModel("run_agent", {"agent_id": "restricted", "message": "x"})
+    os.manager.model = model
+    await _send_slack_message(ctx)
+    assert len(model.tool_results) == 1
+    if refusal is None:
+        assert "Permission required" not in model.tool_results[0]
+    else:
+        assert model.tool_results[0] == refusal
+
+
+@pytest.mark.asyncio
 async def test_slack_default_role_without_the_run_grant_is_refused(db):
     pytest.importorskip("slack_bolt")
     os, ctx = _slack_super_agent(db, True, default_role="nobody")

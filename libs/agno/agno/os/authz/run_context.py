@@ -9,7 +9,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from agno.db.schemas.scheduler import SCHEDULE_ID_HEADER
 from agno.os.authz.provider import AuthorizationContext
-from agno.run.authorization import AUTHORIZATION_HEADER, RunAuthorization, authorization_scope
+from agno.run.authorization import AUTHORIZATION_HEADER, InterfaceAuthorization, RunAuthorization, authorization_scope
 from agno.run.schedule import schedule_dispatch
 
 
@@ -65,6 +65,20 @@ def restore_authorization(
         scheduled=bool(snapshot.get("scheduled")),
         saved=saved,
     )
+    interface = restore_authorization(app, snapshot.get("interface"), saved=saved)
+    if interface is not None:
+        # The interface's own service account still caps the run once it is restored, inside any Company authority
+        if snapshot.get("caller_unchecked"):
+            authority = InterfaceAuthorization(
+                interface.provider,
+                authority.context,
+                enforce_tools=authority.enforce_tools,
+                scheduled=authority.scheduled,
+                saved=saved,
+                interface=interface,
+            )
+        else:
+            authority = InterfaceAuthorization.wrap(authority, interface)
 
     if snapshot.get("company_routine"):
         from agno.company.routines import _RoutineAuthorization

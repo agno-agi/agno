@@ -33,7 +33,7 @@ from agno.run.agent import (
 from agno.run.base import RunStatus
 from agno.run.requirement import RunRequirement
 
-from .conftest import make_async_client_mock, make_ctx, make_event_context
+from .conftest import make_async_client_mock, make_ctx, make_event_context, make_service_account
 
 OWNER = "U123"
 SESSION_ID = "agent-1:C123:111.222"
@@ -957,6 +957,36 @@ class TestRestoredAuthorityWithoutUsers:
         assert fake.calls[0]["event_context"].authority is authority
         # The run stays the Slack user's own
         assert fake.calls[0]["event_context"].user_id == OWNER
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("revoked", [False, True])
+    async def test_an_apps_paused_run_resumes_only_while_its_service_account_covers_it(self, tmp_path, revoked):
+        from agno.agent import Agent
+        from agno.db.sqlite import SqliteDb
+        from agno.os import AgentOS
+
+        agent_os = AgentOS(db=SqliteDb(db_file=str(tmp_path / "os.db")), agents=[Agent(id="agent-1")], telemetry=False)
+        app = agent_os.get_app()
+        make_service_account(app, "reviewbot", ["agents:agent-1:run"], revoked=revoked)
+        entity = _make_entity(_paused_run([_make_requirement()], user_id="sa:reviewbot"))
+        ctx = make_ctx(
+            agent=entity,
+            respond_to_other_apps=True,
+            allowed_apps={"A_APP": "reviewbot"},
+            approvers=["U_APPROVER"],
+            default_role="member",
+        ).bind(app)
+        client = make_async_client_mock()
+        fake = FakeContinue()
+
+        with patch.object(hitl, "continue_run", new=fake):
+            await hitl.handle_submit(_submit_payload(_approved_blocks(), user="U_APPROVER", owner="U_APP"), client, ctx)
+
+        # The app's run is its service account's, so that account decides it, not the default role
+        assert len(fake.calls) == (0 if revoked else 1)
+        assert _ephemerals(client) == ([security._APP_NO_ACCESS_MESSAGE] if revoked else [])
+        if not revoked:
+            assert fake.calls[0]["event_context"].authority.context.principal_id == "sa:reviewbot"
 
 
 class TestRowActions:

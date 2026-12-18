@@ -24,6 +24,7 @@ from agno.os.interfaces.slack.helpers import (
 from agno.os.interfaces.slack.ids import parse_view_choice_action_id, parse_view_picked_block_id, view_picked_block_id
 from agno.os.interfaces.slack.security import (
     arecord_slack_decision,
+    authorize_app,
     authorize_run,
     authorize_sender,
     authorize_unmapped,
@@ -85,8 +86,14 @@ async def _authorize_event(event_context: EventContext, client: Any, ctx: SlackC
     """Run the message under the sender's authority, mapped, default or none; a refused user gets an ephemeral."""
     from agno.os.auth import _authorization_enforced
 
+    mapped = ctx.users is not None and ctx.users.get(event_context.owner) is not None
+    # allowed_apps runs each other app it lists as that app's service account, and no other app
+    if ctx.allowed_apps is not None and not mapped:
+        authorized = await authorize_app(ctx, event_context, client)
+        if authorized is not None:
+            return authorized
     # Under authorize_senders a sender users= does not list runs as their own user in the user directory
-    if ctx.authorize_senders and (ctx.users is None or ctx.users.get(event_context.owner) is None):
+    if ctx.authorize_senders and not mapped:
         return await authorize_sender(ctx, event_context, client)
     # Without users=, the message runs and its permission checks use the default role, or no roles
     if ctx.users is None:
@@ -101,10 +108,9 @@ async def _authorize_event(event_context: EventContext, client: Any, ctx: SlackC
         )
         await arecord_slack_decision(ctx, event_context.owner, allowed=False, reason="user_not_linked")
         return False
-    if not await authorize_run(ctx, event_context, principal, client, event_context.owner, event_context.thread_ts):
-        return False
+    # The run is the mapped user's from here on, so the bot's own service account caps it for that user too
     event_context.user_id = principal
-    return True
+    return await authorize_run(ctx, event_context, principal, client, event_context.owner, event_context.thread_ts)
 
 
 def _is_thread_followup(event: Dict[str, Any], ctx: SlackContext) -> bool:
