@@ -279,21 +279,21 @@ async def test_the_model_is_given_the_thread_the_message_and_what_the_agent_wait
 
 def test_the_setting_is_checked_on_the_super_agent_config():
     decisions = _decisions(0.0)
-    with pytest.raises(TypeError, match="reply_decision_model"):
-        OSManager(reply_decision_model=FakeModel())
+    with pytest.raises(TypeError, match="decision_model"):
+        OSManager(decision_model=FakeModel())
     for threshold in (0.5, 0, 1.01, True, "0.9"):
         with pytest.raises(ValueError, match="reply_decision_threshold"):
-            OSManager(reply_decision_model=decisions, reply_decision_threshold=threshold)
-    config = OSManager(reply_decision_model=decisions)
-    assert (config.reply_decision_model, config.reply_decision_threshold) == (decisions, 0.9)
-    assert OSManager().reply_decision_model is None
+            OSManager(decision_model=decisions, reply_decision_threshold=threshold)
+    config = OSManager(decision_model=decisions)
+    assert (config.decision_model, config.reply_decision_threshold) == (decisions, 0.9)
+    assert OSManager().decision_model is None
 
 
 def test_slack_serving_super_agent_reads_the_setting_from_its_agent_os(tmp_path):
     decisions = _decisions(0.0)
     agent_os = AgentOS(
         db=SqliteDb(db_file=str(tmp_path / "os.db")),
-        manager=OSManager(model=FakeModel(), access_docs=False, reply_decision_model=decisions),
+        manager=OSManager(model=FakeModel(), access_docs=False, decision_model=decisions),
         telemetry=False,
     )
     slack = Slack(team=agent_os.manager, token=TOKEN, signing_secret=SIGNING_SECRET, reply_to_thread_after_mention=True)

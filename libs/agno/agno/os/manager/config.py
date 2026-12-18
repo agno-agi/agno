@@ -126,7 +126,7 @@ class OSManager:
         proactive: Post the company's waiting decisions in a Slack channel without being asked. Off by
             default. True posts to the channel in AGENTOS_PROACTIVE_CHANNEL; pass a Proactive to
             name the channel or the schedule. A model runs only when an item is new.
-        reply_decision_model: A decision model asked, before Super Agent runs, whether an untagged reply
+        decision_model: A decision model asked, before Super Agent runs, whether an untagged reply
             in a Slack thread it follows needs an answer. Super Agent runs as usual, and can still stay
             silent itself, unless the model is confident no reply is needed, and whenever the model
             fails, times out or refuses. Used with Slack(reply_to_thread_after_mention=True).
@@ -151,7 +151,7 @@ class OSManager:
     member_tool_call_limit: Optional[int] = 96
     report_finished_work: bool = True
     proactive: Union[bool, Proactive, None] = False
-    reply_decision_model: Optional["DecisionModel"] = None
+    decision_model: Optional["DecisionModel"] = None
     reply_decision_threshold: float = 0.9
 
     def __post_init__(self) -> None:
@@ -171,11 +171,11 @@ class OSManager:
         elif not isinstance(self.proactive, Proactive):
             raise TypeError("OSManager.proactive must be True, False or a Proactive")
 
-        if self.reply_decision_model is not None:
+        if self.decision_model is not None:
             from agno.models.decision import DecisionModel
 
-            if not isinstance(self.reply_decision_model, DecisionModel):
-                raise TypeError("OSManager.reply_decision_model must be a DecisionModel")
+            if not isinstance(self.decision_model, DecisionModel):
+                raise TypeError("OSManager.decision_model must be a DecisionModel")
         # A threshold of one half or less would skip a message the model thinks needs a reply
         threshold = self.reply_decision_threshold
         if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not 0.5 < threshold <= 1:

@@ -203,7 +203,7 @@ If Slack cannot refresh a thread the bot has already joined, the agent can
 still answer or skip using the message and any available session history.
 
 Super Agent can ask a decision model first. With
-`OSManager(reply_decision_model=OpenAIDecisions())`, that model reads each
+`OSManager(decision_model=OpenAIDecisions())`, that model reads each
 untagged follow-up before Super Agent runs: the quoted thread, the new message,
 and whether Super Agent posted last or waits on an approval. When the
 probability that no reply is needed reaches `reply_decision_threshold` (0.9 by

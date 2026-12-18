@@ -54,9 +54,9 @@ class CompanyBridge:
     def reply_decision(self) -> Optional[Tuple[Any, float]]:
         """The decision model asked whether an untagged thread reply needs an answer, and how sure it must be."""
         manager = getattr(self.agent_os, "_manager", None)
-        if manager is None or manager.config.reply_decision_model is None:
+        if manager is None or manager.config.decision_model is None:
             return None
-        return manager.config.reply_decision_model, manager.config.reply_decision_threshold
+        return manager.config.decision_model, manager.config.reply_decision_threshold
 
     @property
     def app(self) -> Any:

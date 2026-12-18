@@ -38,7 +38,7 @@ agent_os = AgentOS(
     manager=OSManager(
         model=OpenAIResponses(id="gpt-5.6-luna"),
         access_docs=False,
-        reply_decision_model=OpenAIDecisions(id="gpt-6-luna"),
+        decision_model=OpenAIDecisions(id="gpt-6-luna"),
         # How sure the decision model must be that no reply is needed before Super Agent is not run
         reply_decision_threshold=0.9,
     ),
