@@ -33,6 +33,7 @@ Import the classes from the package, for example `from agno.sandbox.docker impor
 | `docker/` | Cookbooks for `DockerSandbox`: execution, warm reuse, the runtime transport, checkpoints, the session coordinator and AgentOS. Start with [docker/README.md](docker/README.md). |
 | `agentcore/` | Deploying the runtime to Amazon Bedrock AgentCore and running the same agents there. Start with [agentcore/README.md](agentcore/README.md), which has the step-by-step setup. |
 | `Dockerfile`, `build_image.py` | The one runtime image both providers use; `build_image.py --tag agno-sandbox:local` builds it from the package sources. |
+| `daytona/` | `DaytonaSandbox`: setup, how creates with an unknown outcome are tracked and resolved, what deleting a conversation does, and upgrade notes. Start with [daytona/README.md](daytona/README.md). |
 | `warm_turns.py` | Provider-neutral: four coordinator turns on Docker or AgentCore showing warm reuse and the cold fallback, with create and restore counted per turn. |
 | `clone_any_repository.py` | Coding agents that start with no repository: cloning on demand, ready repositories, a clone that fails, and reading what an agent changed, checked step by step. |
 
