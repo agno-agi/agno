@@ -54,6 +54,7 @@ from agno.tools.function import (
     UserFeedbackQuestion,
     UserInputField,
 )
+from agno.tools.call_updates import reporting_tool_call_updates
 from agno.tools.input_required import ToolInputRequired
 from agno.utils.log import log_debug, log_error, log_info, log_warning
 from agno.utils.model_retry import backoff_delay, next_retry_delay
@@ -2833,9 +2834,56 @@ class Model(ABC):
         # A bare await loses both; replicating them needs Task.cancelling(),
         # which requires Python 3.11.
         clock_offset = time() - perf_counter()
-        results = await asyncio.gather(
-            *(self.arun_function_call(fc) for fc in function_calls_to_run), return_exceptions=True
-        )
+        # A running call can report news about itself, such as its MCP task's status: streamed while the calls run
+        updates: asyncio.Queue = asyncio.Queue()
+        latest_updates: Dict[str, Dict[str, Any]] = {}
+
+        async def run_reporting_updates(fc: FunctionCall) -> Any:
+            def report(fields: Dict[str, Any]) -> None:
+                latest_updates[fc.call_id or ""] = {**latest_updates.get(fc.call_id or "", {}), **fields}
+                updates.put_nowait((fc, fields))
+
+            # Inside the call's own task, so only this call's updates are routed here
+            with reporting_tool_call_updates(report):
+                return await self.arun_function_call(fc)
+
+        gathering = asyncio.gather(*(run_reporting_updates(fc) for fc in function_calls_to_run), return_exceptions=True)
+        try:
+            while not gathering.done() or not updates.empty():
+                if updates.empty():
+                    next_update = asyncio.ensure_future(updates.get())
+                    try:
+                        await asyncio.wait({gathering, next_update}, return_when=asyncio.FIRST_COMPLETED)
+                    finally:
+                        if not next_update.done():
+                            next_update.cancel()
+                    if not next_update.done() or next_update.cancelled():
+                        continue
+                    updated_call, fields = next_update.result()
+                else:
+                    updated_call, fields = updates.get_nowait()
+                yield ModelResponse(
+                    tool_executions=[
+                        ToolExecution(
+                            tool_call_id=updated_call.call_id,
+                            tool_name=updated_call.function.name,
+                            tool_args=updated_call.arguments,
+                            toolkit=updated_call.function.owning_toolkit,
+                            **fields,
+                        )
+                    ],
+                    event=ModelResponseEvent.tool_call_updated.value,
+                )
+        except BaseException:
+            # The caller was cancelled or stopped reading: cancel the calls, as an awaited gather does
+            if not gathering.done():
+                gathering.cancel()
+                try:
+                    await gathering
+                except BaseException:
+                    pass
+            raise
+        results = gathering.result()
 
         # Separate async generators from other results for concurrent processing
         async_generator_results: List[Any] = []
@@ -3142,6 +3190,8 @@ class Model(ABC):
                         result=str(function_call_result.content),
                         stop_after_tool_call=function_call_result.stop_after_tool_call,
                         metrics=tool_metrics,
+                        # The last news the call reported, such as its MCP task's final status
+                        mcp_task=latest_updates.get(function_call.call_id or "", {}).get("mcp_task"),
                     )
                 ],
                 event=ModelResponseEvent.tool_call_completed.value,

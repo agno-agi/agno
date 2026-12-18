@@ -38,6 +38,15 @@ SERVER_SOURCE = textwrap.dedent(
         return f"slept {seconds}"
 
 
+    # Reports its progress, which tasks/get carries as the task's status message
+    @mcp.tool(task=True)
+    async def steps(ctx: Context) -> str:
+        for step in (1, 2):
+            await ctx.report_progress(step, 2, f"step {step} of 2")
+            await asyncio.sleep(1.5)
+        return "all steps done"
+
+
     @mcp.tool(task=TaskConfig(mode="optional"))
     async def where(ctx: Context) -> str:
         return "task" if ctx.is_background_task else "foreground"
@@ -368,3 +377,229 @@ async def test_cancelling_a_team_run_cancels_its_members_task_on_the_server(serv
         await team.acancel_run(run_ids[0])
         await asyncio.wait_for(asyncio.gather(running, return_exceptions=True), 15)
         assert await _wait_for_mark(mark) == "cancelled"
+
+
+# ---------------------------------------------------------------------------
+# The run streams a task's status while the call runs, and keeps it on the tool call
+# ---------------------------------------------------------------------------
+
+
+def _task_agent(tools, tool_name: str, arguments: dict):
+    from agno.agent import Agent
+    from tests.unit.tools.test_mcp_pause import CallOnceModel
+
+    return Agent(id="task-agent", model=CallOnceModel(tool_name, arguments), tools=[tools], telemetry=False)
+
+
+async def _stream(agent, message: str = "go") -> tuple:
+    from agno.run.agent import RunOutput, ToolCallCompletedEvent, ToolCallUpdatedEvent
+
+    updates, completed, run = [], [], None
+    async for event in agent.arun(message, stream=True, stream_events=True, yield_run_output=True):
+        if isinstance(event, ToolCallUpdatedEvent):
+            updates.append(event.tool.mcp_task)
+        elif isinstance(event, ToolCallCompletedEvent):
+            completed.append(event.tool)
+        elif isinstance(event, RunOutput):
+            run = event
+    return updates, completed, run
+
+
+@requires_fastmcp_tasks
+@pytest.mark.asyncio
+async def test_a_task_streams_its_status_while_the_call_runs(server):
+    command, _ = server
+    async with MCPTools(command=command, enable_tasks=True) as tools:
+        updates, [completed], run = await _stream(_task_agent(tools, "steps", {}))
+
+    # Created, each progress message the polls found, then completed: one update per change
+    statuses = [(update["status"], update["status_message"]) for update in updates]
+    assert statuses[0][0] == "working"
+    assert ("working", "step 2 of 2") in statuses
+    assert statuses[-1][0] == "completed"
+    assert len(statuses) == len(set(statuses))
+    task_id = updates[0]["task_id"]
+    assert task_id and all(update["task_id"] == task_id for update in updates)
+    assert updates[0]["poll_interval_ms"] and updates[0]["created_at"]
+
+    # The completed call, and the run's tool call, keep the task's final status
+    assert completed.mcp_task["status"] == "completed" and completed.mcp_task["task_id"] == task_id
+    [tool] = [t for t in run.tools if t.tool_name == "steps"]
+    assert tool.mcp_task["status"] == "completed"
+    assert "all steps done" in str(tool.result)
+
+
+@requires_fastmcp_tasks
+@pytest.mark.asyncio
+async def test_a_run_that_does_not_stream_keeps_the_tasks_final_status(server):
+    from agno.models.response import ToolExecution
+
+    command, _ = server
+    async with MCPTools(command=command, enable_tasks=True) as tools:
+        run = await _task_agent(tools, "slow", {"seconds": 1}).arun("go")
+    [tool] = [t for t in run.tools if t.tool_name == "slow"]
+    assert tool.mcp_task["status"] == "completed" and tool.mcp_task["task_id"]
+    # Saved with the run
+    assert ToolExecution.from_dict(tool.to_dict()).mcp_task == tool.mcp_task
+
+
+@requires_fastmcp_tasks
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_reaches_the_server", [True, False])
+async def test_a_cancelled_run_keeps_the_tasks_last_reported_status(server, monkeypatch, cancel_reaches_the_server):
+    from agno.run.agent import RunOutput, ToolCallUpdatedEvent
+    from agno.run.base import RunStatus
+    from agno.tools.mcp import tasks as mcp_tasks
+
+    if not cancel_reaches_the_server:
+        send_cancel = mcp_tasks._cancel_on_server
+
+        class FailingSession:
+            async def send_request(self, *args, **kwargs):
+                raise RuntimeError("the server did not answer tasks/cancel")
+
+        async def failing_cancel(session, task_id):
+            await send_cancel(FailingSession(), task_id)
+
+        monkeypatch.setattr(mcp_tasks, "_cancel_on_server", failing_cancel)
+
+    command, mark = server
+    async with MCPTools(command=command, enable_tasks=True) as tools:
+        agent = _task_agent(tools, "slow", {"seconds": 30})
+        updates: list = []
+        run_ids: list = []
+        runs: list = []
+
+        async def run_agent() -> None:
+            async for event in agent.arun("sleep", stream=True, stream_events=True, yield_run_output=True):
+                if getattr(event, "run_id", None) and not run_ids:
+                    run_ids.append(event.run_id)
+                if isinstance(event, ToolCallUpdatedEvent):
+                    updates.append(event.tool.mcp_task["status"])
+                if isinstance(event, RunOutput):
+                    runs.append(event)
+
+        running = asyncio.ensure_future(run_agent())
+        await asyncio.sleep(2)
+        await agent.acancel_run(run_ids[0])
+        await asyncio.wait_for(asyncio.gather(running, return_exceptions=True), 15)
+        if cancel_reaches_the_server:
+            assert await _wait_for_mark(mark) == "cancelled"
+
+    # The task shows only what the server reported; the cancel shows as the run's own status
+    assert updates == ["working"]
+    [run] = runs
+    assert run.status == RunStatus.cancelled
+    [tool] = [t for t in run.tools if t.tool_name == "slow"]
+    assert tool.mcp_task["status"] == "working"
+
+
+@requires_fastmcp_tasks
+@pytest.mark.asyncio
+async def test_a_call_that_is_not_a_task_reports_nothing(server):
+    command, _ = server
+    async with MCPTools(command=command, protocol_mode="auto") as tools:
+        updates, [completed], _ = await _stream(_task_agent(tools, "where", {}))
+    assert updates == []
+    assert completed.mcp_task is None
+
+
+def test_an_unchanged_poll_is_not_reported(monkeypatch):
+    from types import SimpleNamespace
+
+    from agno.tools.mcp import tasks as mcp_tasks
+
+    reported: list = []
+    monkeypatch.setattr(mcp_tasks, "report_tool_call_update", lambda task: reported.append(dict(task)))
+    reporter = mcp_tasks._TaskReporter()
+
+    def poll(status: str, message=None) -> SimpleNamespace:
+        return SimpleNamespace(
+            task_id="t1",
+            status=status,
+            status_message=message,
+            poll_interval_ms=500,
+            created_at="2026-12-18T00:00:00Z",
+            last_updated_at="2026-12-18T00:00:01Z",
+        )
+
+    for result in (
+        poll("working"),
+        poll("working"),
+        poll("working", "half"),
+        poll("working", "half"),
+        poll("completed"),
+    ):
+        reporter.seen(result)
+    reporter.seen(SimpleNamespace(result_type="complete"))  # not a task result
+    assert [(task["status"], task["status_message"]) for task in reported] == [
+        ("working", None),
+        ("working", "half"),
+        ("completed", None),
+    ]
+
+
+def test_an_update_reaches_only_the_latest_call_with_its_id():
+    from agno.agent import Agent
+    from agno.agent._response import handle_model_response_chunk
+    from agno.models.response import ModelResponse, ModelResponseEvent, ToolExecution
+    from agno.run.agent import RunOutput, ToolCallUpdatedEvent
+    from agno.session import AgentSession
+
+    # A provider reused the call id on a later turn: the earlier call completed with its own task
+    earlier = ToolExecution(tool_call_id="call-1", tool_name="slow", mcp_task={"task_id": "t-1", "status": "completed"})
+    latest = ToolExecution(tool_call_id="call-1", tool_name="slow")
+    run = RunOutput(run_id="r1", session_id="s1", tools=[earlier, latest])
+    update = ModelResponse(
+        tool_executions=[
+            ToolExecution(tool_call_id="call-1", tool_name="slow", mcp_task={"task_id": "t-2", "status": "working"})
+        ],
+        event=ModelResponseEvent.tool_call_updated.value,
+    )
+
+    events = list(
+        handle_model_response_chunk(
+            Agent(telemetry=False),
+            AgentSession(session_id="s1"),
+            run,
+            ModelResponse(),
+            update,
+            stream_events=True,
+        )
+    )
+
+    assert run.tools[1].mcp_task == {"task_id": "t-2", "status": "working"}
+    assert run.tools[0] is earlier and earlier.mcp_task == {"task_id": "t-1", "status": "completed"}
+    [event] = events
+    assert isinstance(event, ToolCallUpdatedEvent) and event.tool.mcp_task["task_id"] == "t-2"
+
+
+def test_an_update_leaves_the_calls_start_event_as_it_was():
+    from agno.agent import Agent
+    from agno.agent._response import handle_model_response_chunk
+    from agno.models.response import ModelResponse, ModelResponseEvent, ToolExecution
+    from agno.run.agent import RunOutput, ToolCallStartedEvent
+    from agno.session import AgentSession
+
+    agent, session, run = Agent(telemetry=False), AgentSession(session_id="s1"), RunOutput(run_id="r1", session_id="s1")
+
+    def handle(event: ModelResponse) -> list:
+        return list(handle_model_response_chunk(agent, session, run, ModelResponse(), event, stream_events=True))
+
+    [started] = handle(
+        ModelResponse(
+            tool_executions=[ToolExecution(tool_call_id="call-1", tool_name="slow")],
+            event=ModelResponseEvent.tool_call_started.value,
+        )
+    )
+    task = {"task_id": "t-1", "status": "completed"}
+    handle(
+        ModelResponse(
+            tool_executions=[ToolExecution(tool_call_id="call-1", tool_name="slow", mcp_task=task)],
+            event=ModelResponseEvent.tool_call_updated.value,
+        )
+    )
+
+    # The run's call has the task; the start event, as stored or replayed, keeps the call as it started
+    assert run.tools[0].mcp_task == task
+    assert isinstance(started, ToolCallStartedEvent) and started.tool.mcp_task is None

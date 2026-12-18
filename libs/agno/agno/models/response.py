@@ -15,6 +15,8 @@ class ModelResponseEvent(str, Enum):
     tool_call_paused = "ToolCallPaused"
     tool_call_started = "ToolCallStarted"
     tool_call_completed = "ToolCallCompleted"
+    # A tool call that is still running reports news about itself, such as an MCP task's status
+    tool_call_updated = "ToolCallUpdated"
     assistant_response = "AssistantResponse"
     compression_started = "CompressionStarted"
     compression_completed = "CompressionCompleted"
@@ -83,6 +85,11 @@ class ToolExecution:
     # Answered like a confirmation: confirmed=True retries the tool (accept), confirmed=False declines
     url_requests: Optional[List[Dict[str, str]]] = None
 
+    # The MCP task a call ran as: task_id, status, status_message, poll_interval_ms, created_at, last_updated_at.
+    # Always the last status the server reported: a cancelled run or a timed-out call shows in the run's or the
+    # call's own outcome, never as a task status the server did not confirm.
+    mcp_task: Optional[Dict[str, Any]] = None
+
     @property
     def is_paused(self) -> bool:
         return bool(
@@ -137,6 +144,7 @@ class ToolExecution:
             pause_id=data.get("pause_id"),
             requires_url_action=data.get("requires_url_action"),
             url_requests=data.get("url_requests"),
+            mcp_task=data.get("mcp_task"),
             metrics=ToolCallMetrics.from_dict(data["metrics"]) if data.get("metrics") else None,
             **{"created_at": data["created_at"]} if "created_at" in data else {},
         )
