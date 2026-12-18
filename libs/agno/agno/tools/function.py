@@ -657,8 +657,13 @@ def _derive_entrypoint_schema(
         if requires_user_input:
             _excluded_framework_params = list(excluded_params)
 
-        if requires_user_input and user_input_fields:
-            excluded_params.extend(user_input_fields)
+        if requires_user_input:
+            if user_input_fields:
+                excluded_params.extend(user_input_fields)
+            else:
+                # An empty user_input_fields means every parameter is provided
+                # by the user, so none of them are shown to the model.
+                excluded_params.extend(name for name in sig.parameters if name not in _excluded_framework_params)
 
         # Preserve Annotated metadata for schemas after filtering injected types.
         schema_type_hints = get_type_hints(entrypoint, include_extras=True)
@@ -1423,6 +1428,24 @@ class Function(BaseModel):
         # travel all the way to a client as "no such annotation". Reject it here, where
         # the developer wrote it.
         return validate_tool_annotations(annotations, "Function(annotations=...)")
+
+    def user_only_field_names(self) -> Set[str]:
+        """Names of the parameters reserved for the user, not the model.
+
+        ``user_input_fields`` lists them explicitly; an empty list means every
+        parameter is provided by the user (see the field comment above), in
+        which case the names come from ``user_input_schema`` -- which
+        ``process_entrypoint`` builds from the signature, framework-injected
+        parameters excluded. This is the single resolution used to hide the
+        fields from the model, to drop model-supplied values at pause time,
+        and to check at continue time that the user actually answered, so the
+        three cannot drift apart.
+        """
+        if not self.requires_user_input:
+            return set()
+        if self.user_input_fields:
+            return set(self.user_input_fields)
+        return {field.name for field in self.user_input_schema or [] if field.name}
 
     def to_dict(self) -> Dict[str, Any]:
         return self.model_dump(exclude_none=True, include=set(SERIALIZED_FIELDS))

@@ -811,17 +811,23 @@ def _unresolved_user_input_fields(
     still unresolved and the tool must not run with it.
     """
     function = (functions or {}).get(tool.tool_name or "") if tool.tool_name else None
-    user_only_fields = set(getattr(function, "user_input_fields", None) or [])
     schema = tool.user_input_schema or []
-    if not user_only_fields:
-        # The function is unavailable (or declares no user-only fields): fall
-        # back to requiring every field, so nothing unresolved can run.
+    if function is None:
+        # The function is unavailable: fall back to requiring every field in
+        # the schema, so nothing unresolved can run.
         return [field.name for field in schema if field.value is None and field.name]
-    return [
-        field.name
-        for field in schema
-        if field.name in user_only_fields and field.value is None and field.name
-    ]
+    # The required names come from the Function, never from the incoming
+    # schema: the schema round-trips through the client, so a field removed
+    # from it (or left without a value) is still unresolved. Checking only
+    # the fields present in the schema would let a tampered document drop a
+    # user-only field and run the tool with whatever value was left behind.
+    user_only_fields = function.user_only_field_names()
+    if not user_only_fields:
+        # No user-only fields resolved (e.g. the entrypoint was never
+        # processed): fall back to requiring every field in the schema.
+        return [field.name for field in schema if field.value is None and field.name]
+    answered = {field.name for field in schema if field.name and field.value is not None}
+    return sorted(name for name in user_only_fields if name not in answered)
 
 
 def handle_user_input_update(agent: Agent, tool: ToolExecution):
