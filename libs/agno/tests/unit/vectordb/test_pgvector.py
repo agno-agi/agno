@@ -1,7 +1,11 @@
 import uuid
+from datetime import date
 from unittest.mock import MagicMock, patch
 
 import pytest
+from sqlalchemy import Column, MetaData, String, Table
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.engine import URL, Engine
 from sqlalchemy.orm import Session
 
@@ -1306,3 +1310,70 @@ def test_hybrid_search_falls_back_to_vector_on_no_usable_tokens(mock_engine):
         # Embedder was called — vector search still runs even with no text tokens
         local_embedder.get_embedding.assert_called_once_with("!@#$")
         assert results == []
+
+
+# Regression tests for https://github.com/agno-agi/agno/issues/12046
+# Range filters used to hardcode CAST(... AS INTEGER), which crashed Postgres on
+# float metadata ("100.0") and ISO-date strings, and GTE/LTE raised outright.
+# These tests compile the generated SQL only — no live database needed.
+_RANGE_TABLE = Table(
+    "range_test",
+    MetaData(),
+    Column("id", String, primary_key=True),
+    Column("meta_data", JSONB),
+)
+
+
+def _compile_range_sql(filter_expr):
+    db = object.__new__(PgVector)
+    compiled = db._dsl_to_sqlalchemy(filter_expr, _RANGE_TABLE).compile(
+        dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+    )
+    return str(compiled)
+
+
+def test_range_filter_float_casts_to_numeric_not_integer():
+    sql = _compile_range_sql({"op": "LT", "key": "v", "value": 200.0})
+    assert "CAST((range_test.meta_data ->> 'v') AS NUMERIC)" in sql
+    assert "AS INTEGER" not in sql
+    assert sql.strip().endswith("< 200.0")
+
+
+def test_range_filter_int_still_uses_numeric_cast():
+    sql = _compile_range_sql({"op": "LT", "key": "v", "value": 200})
+    assert "CAST((range_test.meta_data ->> 'v') AS NUMERIC)" in sql
+    assert "AS INTEGER" not in sql
+
+
+def test_range_filter_iso_date_compares_as_text():
+    sql = _compile_range_sql({"op": "GT", "key": "dt", "value": "2025-01-05"})
+    assert "AS INTEGER" not in sql
+    assert "AS NUMERIC" not in sql
+    assert sql.strip().endswith("> '2025-01-05'")
+
+
+def test_range_filter_date_value_becomes_iso_string():
+    sql = _compile_range_sql({"op": "GT", "key": "dt", "value": date(2025, 1, 5)})
+    assert sql.strip().endswith("> '2025-01-05'")
+
+
+def test_range_filter_gte_and_lte_are_supported():
+    gte_sql = _compile_range_sql({"op": "GTE", "key": "v", "value": 100})
+    assert gte_sql.strip().endswith(">= 100")
+    lte_sql = _compile_range_sql({"op": "LTE", "key": "v", "value": 100.5})
+    assert lte_sql.strip().endswith("<= 100.5")
+
+
+def test_range_filter_mismatched_row_type_yields_null_not_cast_error():
+    # The cast lives inside CASE so rows holding another JSON type give NULL
+    # instead of aborting the whole query.
+    sql = _compile_range_sql({"op": "LT", "key": "v", "value": 200.0})
+    assert "CASE WHEN (jsonb_typeof(range_test.meta_data['v']) = 'number')" in sql
+    assert "ELSE NULL END" in sql
+
+
+def test_range_filter_rejects_bool_and_unsupported_values():
+    with pytest.raises(ValueError, match="needs a number or a string"):
+        _compile_range_sql({"op": "GT", "key": "v", "value": True})
+    with pytest.raises(ValueError, match="needs a number or a string"):
+        _compile_range_sql({"op": "GT", "key": "v", "value": ["a"]})
