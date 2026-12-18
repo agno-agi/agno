@@ -8,7 +8,7 @@ from agno.run.base import RunContext, RunStatus
 from agno.tools.function import Function
 from agno.utils.log import log_debug, log_warning
 
-# A longer reply would be judged on its opening alone, so it goes to the agent
+# A longer reply goes to the agent, since a request can sit anywhere in it
 REPLY_DECISION_MAX_CHARS = 800
 
 # The longest a follow-up waits for the decision model before the agent runs without it

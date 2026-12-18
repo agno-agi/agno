@@ -22,6 +22,7 @@ from agno.os.interfaces.slack.helpers import (
     slack_error_code,
     update_message,
 )
+from agno.os.interfaces.slack.message_links import links_message
 from agno.os.interfaces.slack.ids import parse_view_choice_action_id, parse_view_picked_block_id, view_picked_block_id
 from agno.os.interfaces.slack.security import (
     arecord_slack_decision,
@@ -192,14 +193,23 @@ async def _thread_engages_bot(event_context: EventContext, client: Any, ctx: Sla
     return engaged
 
 
+def _is_plain_short_text(event_context: EventContext) -> bool:
+    # The decision model is shown the text and the quoted thread only, so it judges a reply that is nothing more
+    event, text = event_context.event, event_context.text
+    return bool(
+        event_context.thread_context
+        and not event_context.proactive_thread
+        and not event.get("files")
+        and not event.get("attachments")
+        and not links_message(text)
+        and len(text) <= REPLY_DECISION_MAX_CHARS
+    )
+
+
 async def _skips_followup(event_context: EventContext, ctx: SlackContext) -> bool:
     """Ask the reply decision model about an untagged thread reply it can judge; False leaves it to the agent."""
     decision = getattr(ctx.company, "reply_decision", None)
-    # Without the quoted thread or with files the model cannot see, the agent decides
-    if decision is None or not event_context.thread_context or event_context.event.get("files"):
-        return False
-    # A reply under a proactive post may be the short approval the post asked for
-    if event_context.proactive_thread or len(event_context.text) > REPLY_DECISION_MAX_CHARS:
+    if decision is None or not _is_plain_short_text(event_context):
         return False
     model, threshold = decision
     awaits_approval = any(
@@ -207,7 +217,7 @@ async def _skips_followup(event_context: EventContext, ctx: SlackContext) -> boo
         for parked in ctx.runs.parked()
     )
     return await reply_not_needed(
-        model, threshold, event_context.text, event_context.thread_context, event_context.owner, awaits_approval
+        model, threshold, event_context.text, event_context.thread_context or [], event_context.owner, awaits_approval
     )
 
 

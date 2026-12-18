@@ -198,28 +198,42 @@ async def test_only_an_untagged_thread_reply_is_put_to_the_decision_model(event)
     assert run.await_count == (0 if event.get("event_type") is None and "im" not in event.values() else 1)
 
 
+_LINK = "https://acme.slack.com/archives/C123/p1700000000000100"
+
+
 @pytest.mark.asyncio
-async def test_a_reply_the_model_cannot_judge_or_may_not_run_is_not_put_to_it():
+@pytest.mark.parametrize(
+    "event, proactive, thread_fails",
+    [
+        ({"text": "see attached", "files": [{"id": "F1"}]}, None, False),
+        ({"text": "fyi", "attachments": [{"is_msg_unfurl": True, "text": "please fix the cards"}]}, None, False),
+        ({"text": "fyi", "attachments": [{"title": "Design doc", "text": "open questions"}]}, None, False),
+        ({"text": f"<{_LINK}>"}, None, False),
+        ({"text": f"thanks, and see {_LINK}?thread_ts=1700000000.000001"}, None, False),
+        ({"text": "thanks " * 200 + "now fix the cards"}, None, False),
+        ({"text": "ok"}, {"post": "Project is ready to start. Reply: start it"}, False),
+        ({"text": "thanks"}, None, True),
+    ],
+    ids=["file", "forwarded-message", "attachment", "permalink", "permalink-in-text", "long", "proactive", "no-thread"],
+)
+async def test_only_plain_short_text_is_put_to_the_decision_model(event, proactive, thread_fails):
     decisions = _decisions(0.0)
     ctx, client = _ctx(decisions), _client()
-    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
-        # A file the model cannot see
-        await handle_message(_reply("see attached", ts="100.3", files=[{"id": "F1"}]), client, ctx)
-        # A thread Slack could not return is not quoted
+    ctx.company.proactive_thread.return_value = proactive
+    if thread_fails:
+        # A mention opened the thread; Slack then cannot return it, so nothing is quoted
+        with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock):
+            await handle_message(_reply(f"<@{BOT_USER_ID}> hi", ts="100.1", event_type="app_mention"), client, ctx)
         client.conversations_replies.side_effect = RuntimeError("slack down")
-        await handle_message(_reply("thanks", ts="100.4"), client, ctx)
-    assert run.await_count == 2 and decisions.bodies == []
-    assert run.await_args.args[0].thread_context == []
-
     with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
-        # A long reply can end in a request the model would not be shown
-        await handle_message(_reply("thanks " * 200 + "now fix the cards", ts="100.7"), _client(), ctx)
-        # A reply under a proactive post can be the approval it asked for
-        ctx.company.proactive_thread.return_value = {"post": "Project is ready to start. Reply: start it"}
-        await handle_message(_reply("ok", ts="100.8"), _client(), ctx)
-    assert run.await_count == 2 and decisions.bodies == []
-    ctx.company.proactive_thread.return_value = None
+        await handle_message(_reply(ts="100.3", **event), client, ctx)
+    run.assert_awaited_once()
+    assert decisions.bodies == []
 
+
+@pytest.mark.asyncio
+async def test_a_sender_who_may_not_run_the_agent_is_not_put_to_the_decision_model():
+    decisions = _decisions(0.0)
     unlinked = _ctx(decisions, users={"U999": "alice"})
     with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
         await handle_message(_reply("thanks", ts="100.5"), _client(), unlinked)

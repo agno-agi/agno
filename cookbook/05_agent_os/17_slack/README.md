@@ -210,9 +210,11 @@ probability that no reply is needed reaches `reply_decision_threshold` (0.9 by
 default), Super Agent does not run: no run is stored and Slack shows nothing.
 Any other answer runs it as above, with `skip_reply` still on offer. So does an
 error, a timeout after ten seconds or a refusal from the decision model, each
-logged as a warning. A follow-up with a file, one longer than 800
-characters, one under a proactive post, or one whose thread Slack could not
-return, always goes to Super Agent. Agents and teams other than Super
+logged as a warning. The decision model judges plain short text
+only. A follow-up always goes to Super Agent when it has a file, a forwarded
+message or any other attachment, a link to a Slack message, or more than 800
+characters, when it is under a proactive post, or when Slack could not return
+its thread. Agents and teams other than Super
 Agent are not asked this way.
 
 Direct mentions and DMs do not offer `skip_reply`. Workflows, remote components
