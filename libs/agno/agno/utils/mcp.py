@@ -20,7 +20,6 @@ from agno.media import Audio, Image
 from agno.tools.function import ToolResult
 from agno.tools.input_required import ToolInputRequired
 
-
 # The run whose MCP tool call is in progress, handed to an elicitation_handler that takes run_context
 current_run_context: ContextVar[Optional["RunContext"]] = ContextVar("agno_mcp_run_context", default=None)
 

@@ -409,7 +409,11 @@ class ScriptedModel(Model):
         last_tool = next((m for m in reversed(messages or []) if getattr(m, "role", None) == "tool"), None)
         if last_tool is None:
             response.tool_calls = [
-                {"id": "call-1", "type": "function", "function": {"name": "delete_file", "arguments": '{"path": "a.txt"}'}}
+                {
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "delete_file", "arguments": '{"path": "a.txt"}'},
+                }
             ]
         else:
             response.content = f"done: {last_tool.content}"
@@ -620,7 +624,11 @@ class OrderModel(ScriptedModel):
         last_tool = next((m for m in reversed(messages or []) if getattr(m, "role", None) == "tool"), None)
         if last_tool is None:
             response.tool_calls = [
-                {"id": "call-1", "type": "function", "function": {"name": "place_order", "arguments": '{"item": "tea"}'}}
+                {
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "place_order", "arguments": '{"item": "tea"}'},
+                }
             ]
         else:
             response.content = f"done: {last_tool.content}"
@@ -658,7 +666,10 @@ async def test_a_declined_or_dismissed_question_is_asked_once_and_the_call_retur
     "responses,reason",
     [
         ({}, "is not answered"),
-        ({"unknown": {"action": "accept", "content": {"confirm": True}}}, "'unknown' is not one of this task's questions"),
+        (
+            {"unknown": {"action": "accept", "content": {"confirm": True}}},
+            "'unknown' is not one of this task's questions",
+        ),
         ("bad action", "is not an accept, decline or cancel reply"),
     ],
 )
@@ -907,7 +918,9 @@ async def test_an_answer_waits_for_an_admin_approval_the_run_still_needs(db, mon
             # The gate continue_run applies, here reporting a pending approval in storage
             monkeypatch.setattr("agno.os.auth.run_continuation_blocked_reason", awaiting_approval)
             with pytest.raises(MCPError, match="awaiting admin approval"):
-                await _send_update(alice.session, task.task_id, {key: {"action": "accept", "content": {"confirm": True}}})
+                await _send_update(
+                    alice.session, task.task_id, {key: {"action": "accept", "content": {"confirm": True}}}
+                )
             assert (await task.status()).status == "input_required"
     assert DELETED == []
 
@@ -933,7 +946,11 @@ class InvoiceModel(ScriptedModel):
         last_tool = next((m for m in reversed(messages or []) if getattr(m, "role", None) == "tool"), None)
         if last_tool is None:
             response.tool_calls = [
-                {"id": "call-1", "type": "function", "function": {"name": "send_invoice", "arguments": '{"customer": "acme"}'}}
+                {
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "send_invoice", "arguments": '{"customer": "acme"}'},
+                }
             ]
         else:
             response.content = f"done: {last_tool.content}"
@@ -948,7 +965,9 @@ async def test_a_pause_the_task_cannot_ask_about_keeps_it_working_until_continue
         handle = TaskHandle.decode(task.task_id)
 
         async def paused() -> None:
-            while (await agent.aget_run_output(run_id=handle.run_id, session_id=handle.session_id)).status != RunStatus.paused:
+            while (
+                await agent.aget_run_output(run_id=handle.run_id, session_id=handle.session_id)
+            ).status != RunStatus.paused:
                 await asyncio.sleep(0.05)
 
         await asyncio.wait_for(paused(), 5)
@@ -1027,4 +1046,3 @@ async def test_polling_an_unchanged_task_keeps_its_last_update_time(db):
     # Nothing changed between the two reads, so neither does the time
     assert again.status == "input_required"
     assert again.last_updated_at == first.last_updated_at
-

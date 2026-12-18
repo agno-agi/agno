@@ -601,10 +601,10 @@ def make_task_methods(
 @contextmanager
 def _caller_authorization() -> Iterator[None]:
     """Act for the caller of a tasks method, as a tool call does: tasks methods do not pass the tool middleware."""
+    from fastmcp.server.dependencies import get_http_request
+
     from agno.os.authz.run_context import request_authorization
     from agno.run.authorization import authorization_scope
-
-    from fastmcp.server.dependencies import get_http_request
 
     try:
         request = get_http_request()
