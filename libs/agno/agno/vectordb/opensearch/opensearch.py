@@ -16,7 +16,7 @@ except ImportError:
 from agno.knowledge.document import Document
 from agno.knowledge.embedder import Embedder
 from agno.knowledge.reranker.base import Reranker
-from agno.utils.log import log_debug, log_info, logger
+from agno.utils.log import log_debug, log_info, log_warning, logger
 from agno.vectordb.base import (
     VectorDb,
     aembed_before_replace,
@@ -2332,6 +2332,9 @@ class OpenSearch(VectorDb):
         Returns:
             bool: True if successful, False otherwise
         """
+        if not metadata:
+            log_warning("No metadata provided for deletion; refusing to match every document.")
+            return False
         filter_conditions = self._build_filter_conditions(metadata)
         return self._delete_by_query({"bool": {"filter": filter_conditions}}, f"metadata {metadata}")
 

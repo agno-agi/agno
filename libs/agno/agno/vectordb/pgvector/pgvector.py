@@ -1781,6 +1781,9 @@ class PgVector(VectorDb):
         """
         Delete content by metadata.
         """
+        if not metadata:
+            log_warning("No metadata provided for deletion; refusing to match every row.")
+            return False
         try:
             with self.Session() as sess, sess.begin():
                 stmt = self.table.delete().where(self.table.c.meta_data.contains(metadata))

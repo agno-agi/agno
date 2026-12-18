@@ -564,6 +564,9 @@ class UpstashVectorDb(VectorDb):
         Returns:
             bool: True if deletion was successful, False otherwise
         """
+        if not metadata:
+            log_warning("No metadata provided for deletion; refusing to match every vector.")
+            return False
         try:
             # Build filter string for Upstash metadata filtering
             filter_parts = []

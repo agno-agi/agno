@@ -679,6 +679,9 @@ class PineconeDb(VectorDb):
 
     def delete_by_metadata(self, metadata: Dict[str, Any]) -> bool:
         """Delete documents by metadata."""
+        if not metadata:
+            log_warning("No metadata provided for deletion; refusing to match every vector.")
+            return False
         try:
             # Build filter for metadata matching
             filter_conditions = {}

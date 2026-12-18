@@ -645,6 +645,14 @@ def test_delete_by_metadata(mock_pgvector, sample_documents):
         assert result is False
 
 
+def test_delete_by_metadata_empty_filter_deletes_nothing(mock_pgvector):
+    """An empty metadata dict must not match every row."""
+    result = mock_pgvector.delete_by_metadata({})
+
+    assert result is False
+    mock_pgvector.Session.assert_not_called()
+
+
 def test_delete_by_content_id(mock_pgvector, sample_documents):
     """Test deleting documents by content ID"""
     # Add content_id to sample documents
