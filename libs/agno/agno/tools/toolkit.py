@@ -325,6 +325,24 @@ class Toolkit:
                 show_result=tool_name in self.show_result_tools or tool_name in self.stop_after_tool_call_tools,
             )
 
+            # Preserve @approval metadata stamped on plain callables, matching
+            # Agent(tools=[fn]) and @tool (see #12203)
+            _approval_type = getattr(function, "_agno_approval_type", None)
+            if _approval_type is not None:
+                f.approval_type = _approval_type
+                if _approval_type == "required" and not any(
+                    [f.requires_user_input, f.requires_confirmation, f.external_execution]
+                ):
+                    f.requires_confirmation = True
+                elif _approval_type == "audit" and not any(
+                    [f.requires_user_input, f.requires_confirmation, f.external_execution]
+                ):
+                    raise ValueError(
+                        "@approval(type='audit') requires at least one HITL flag "
+                        "('requires_confirmation', 'requires_user_input', or 'external_execution') "
+                        "to be set on the Toolkit."
+                    )
+
             if is_async:
                 self.async_functions[f.name] = f
                 log_debug(f"Async function: {f.name} registered with {self.name}")
