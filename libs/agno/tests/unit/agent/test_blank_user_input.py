@@ -1,0 +1,137 @@
+"""A blank answer to a required user-input field is no answer: the tool does not run with it."""
+
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from agno.agent import Agent
+from agno.db.sqlite import SqliteDb
+from agno.metrics import MessageMetrics
+from agno.models.base import Model
+from agno.models.response import ModelResponse
+from agno.os import AgentOS
+from agno.team import Team
+from agno.tools import tool
+
+
+class ScriptedModel(Model):
+    """Call the scripted tool once, then reply with what the tool returned."""
+
+    def __init__(self, name, arguments):
+        super().__init__(id="scripted", provider="test")
+        self.call = (name, arguments)
+
+    def invoke(self, messages, tools=None, **kwargs):
+        results = [str(message.content) for message in messages if message.role == "tool"]
+        if results:
+            return ModelResponse(role="assistant", content=results[-1], response_usage=MessageMetrics())
+        function = {"name": self.call[0], "arguments": json.dumps(self.call[1])}
+        call = {"id": "call-0", "type": "function", "function": function}
+        return ModelResponse(role="assistant", tool_calls=[call], response_usage=MessageMetrics())
+
+    async def ainvoke(self, *args, **kwargs):
+        return self.invoke(*args, **kwargs)
+
+    def invoke_stream(self, *args, **kwargs):
+        yield self.invoke(*args, **kwargs)
+
+    async def ainvoke_stream(self, *args, **kwargs):
+        yield self.invoke(*args, **kwargs)
+
+    def _parse_provider_response(self, response, **kwargs):
+        return response
+
+    def _parse_provider_response_delta(self, response):
+        return response
+
+
+@pytest.fixture
+def sent():
+    return []
+
+
+@pytest.fixture
+def send_email(sent):
+    @tool(requires_user_input=True, user_input_fields=["to_address"])
+    def send_email(subject: str, body: str, to_address: str) -> str:
+        """Send an email."""
+        sent.append((subject, body, to_address))
+        return f"sent to {to_address}"
+
+    return send_email
+
+
+def mailer(tmp_path, send_email, **model_args):
+    return Agent(
+        id="mailer",
+        db=SqliteDb(db_file=str(tmp_path / "runs.db")),
+        model=ScriptedModel("send_email", {"subject": "Hi", "body": "Text", **model_args}),
+        tools=[send_email],
+    )
+
+
+@pytest.mark.parametrize("answer", ["", "   ", "\n"])
+def test_a_blank_answer_does_not_run_the_tool(tmp_path, send_email, sent, answer):
+    agent = mailer(tmp_path, send_email)
+    paused = agent.run("go", session_id="s")
+    paused.requirements[0].provide_user_input({"to_address": answer})
+    done = agent.continue_run(run_id=paused.run_id, requirements=paused.requirements, session_id="s")
+    assert sent == []
+    # The same refusal an unanswered field gets: the tool's own validation, shown to the model.
+    assert done.tools[0].tool_call_error is True and "to_address" in str(done.content)
+
+
+@pytest.mark.asyncio
+async def test_a_blank_answer_does_not_run_the_tool_async(tmp_path, send_email, sent):
+    agent = mailer(tmp_path, send_email)
+    paused = await agent.arun("go", session_id="s")
+    paused.requirements[0].provide_user_input({"to_address": ""})
+    done = await agent.acontinue_run(run_id=paused.run_id, requirements=paused.requirements, session_id="s")
+    assert sent == [] and done.tools[0].tool_call_error is True
+
+
+def test_a_blank_answer_sent_to_the_continue_route_does_not_run_the_tool(tmp_path, send_email, sent):
+    client = TestClient(AgentOS(agents=[mailer(tmp_path, send_email)], telemetry=False).get_app())
+    paused = client.post("/agents/mailer/runs", data={"message": "go", "stream": "false", "session_id": "s"}).json()
+    assert paused["status"] == "PAUSED"
+    for field in paused["tools"][0]["user_input_schema"]:
+        if field["name"] == "to_address":
+            field["value"] = ""
+    done = client.post(
+        f"/agents/mailer/runs/{paused['run_id']}/continue",
+        data={"tools": json.dumps(paused["tools"]), "session_id": "s", "stream": "false"},
+    )
+    assert done.status_code == 200 and sent == []
+
+
+def test_an_answer_runs_the_tool(tmp_path, send_email, sent):
+    agent = mailer(tmp_path, send_email)
+    paused = agent.run("go", session_id="s")
+    paused.requirements[0].provide_user_input({"to_address": "a@b.c"})
+    agent.continue_run(run_id=paused.run_id, requirements=paused.requirements, session_id="s")
+    assert sent == [("Hi", "Text", "a@b.c")]
+
+
+def test_a_blank_value_the_model_supplied_is_kept(tmp_path, send_email, sent):
+    # The model's own arguments are not a person's answer: an empty subject is its call to make.
+    agent = mailer(tmp_path, send_email, subject="")
+    paused = agent.run("go", session_id="s")
+    paused.requirements[0].provide_user_input({"to_address": "a@b.c"})
+    agent.continue_run(run_id=paused.run_id, requirements=paused.requirements, session_id="s")
+    assert sent == [("", "Text", "a@b.c")]
+
+
+def test_a_blank_answer_to_a_team_tool_does_not_run_it(tmp_path, send_email, sent):
+    team = Team(
+        id="crew",
+        members=[Agent(id="helper", model=ScriptedModel("noop", {}))],
+        db=SqliteDb(db_file=str(tmp_path / "team.db")),
+        model=ScriptedModel("send_email", {"subject": "Hi", "body": "Text"}),
+        tools=[send_email],
+    )
+    paused = team.run("go", session_id="s")
+    assert paused.is_paused
+    paused.requirements[0].provide_user_input({"to_address": ""})
+    team.continue_run(run_id=paused.run_id, requirements=paused.requirements, session_id="s")
+    assert sent == []

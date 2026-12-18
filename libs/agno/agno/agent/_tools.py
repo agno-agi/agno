@@ -802,9 +802,14 @@ def handle_external_execution_update(
 
 
 def handle_user_input_update(agent: Agent, tool: ToolExecution):
+    # tool_args holds what the model supplied: every other field was left to the person.
+    supplied = {name for name, value in (tool.tool_args or {}).items() if value is not None}
     for field in tool.user_input_schema or []:
         if not tool.tool_args:
             tool.tool_args = {}
+        if field.name not in supplied and field.required and isinstance(field.value, str) and not field.value.strip():
+            # A blank answer to a required field is no answer: the tool's own validation refuses it.
+            field.value = None
         tool.tool_args[field.name] = field.value
 
 
