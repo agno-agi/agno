@@ -126,6 +126,7 @@ def test_database_resolution_once_and_override(tmp_path):
         }
         assert paths == {
             "/company/goals": {"get", "post", "delete"},
+            "/company/goals/archive": {"post"},
             "/company/goals/{goal_id}": {"get", "patch", "delete"},
             "/company/goals/{goal_id}/archive": {"post"},
             "/company/goals/{goal_id}/restore": {"post"},

@@ -828,6 +828,10 @@ def get_heartbeat_router(agent_os: Any) -> APIRouter:
             await call(manager._unlink_routine, metadata["goal_id"], routine_id)
         return await routine_response(await routine(routine_id, request, include_deleted=True, needs_goal=False))
 
+    @router.post("/routines/archive", response_model=BulkDeleteResponse)
+    async def archive_routines(body: BulkDelete, request: Request, _: bool = Depends(auth)):
+        return await delete_each(body.ids, lambda routine_id: archive_routine(routine_id, request), success=200)
+
     @router.delete("/routines/{routine_id}", status_code=204)
     async def delete_routine(routine_id: str, request: Request, _: bool = Depends(auth)) -> None:
         row = await routine(routine_id, request, include_deleted=True, needs_goal=False)

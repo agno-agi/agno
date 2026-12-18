@@ -37,6 +37,7 @@ Archive and delete are separate on Goals, Projects, Tasks, Sources and Routines:
 | Archive | `POST /company/{goals,projects,tasks,sources,routines}/{id}/archive` | Hidden from lists. Restore brings it back. |
 | Restore | `POST /company/{...}/{id}/restore` | The archived record is active again. |
 | Delete | `DELETE /company/{...}/{id}` | Gone for good. An archived record can be deleted. |
+| Bulk archive | `POST /company/{goals,projects,tasks,routines}/archive` with `{"ids": [...]}` | One `{id, status_code, detail}` per id. A refused record does not stop the rest. |
 | Bulk delete | `DELETE /company/{goals,projects,tasks,routines}` with `{"ids": [...]}` | One `{id, status_code, detail}` per id. A refused record does not stop the rest. |
 
 Delete archives first, so it refuses what archive refuses: a Goal or Project with Ready, In progress

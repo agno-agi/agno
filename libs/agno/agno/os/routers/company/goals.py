@@ -153,6 +153,10 @@ def get_goals_router(
             return active_tasks_refusal(exc)
         return await _call("get", goal_id, include_deleted=True)
 
+    @router.post("/goals/archive", response_model=BulkDeleteResponse)
+    async def archive_goals(body: BulkDelete, _: bool = Depends(auth_dependency)) -> BulkDeleteResponse:
+        return await delete_each(body.ids, lambda goal_id: _remove("archive", goal_id), success=200)
+
     @router.delete("/goals/{goal_id}", status_code=204)
     async def delete_goal(goal_id: str, _: bool = Depends(auth_dependency)) -> Response:
         try:

@@ -376,6 +376,10 @@ def get_tasks_router(
         await _remove("archive_task", task_id)
         return await task_response(request, await _existing(task_id, include_deleted=True))
 
+    @router.post("/tasks/archive", response_model=BulkDeleteResponse)
+    async def archive_tasks(body: BulkDelete, _: bool = Depends(auth_dependency)) -> BulkDeleteResponse:
+        return await delete_each(body.ids, lambda task_id: _remove("archive_task", task_id), success=200)
+
     @router.delete("/tasks/{task_id}", status_code=204)
     async def delete_task(task_id: str, _: bool = Depends(auth_dependency)) -> None:
         await _remove("delete_task", task_id)

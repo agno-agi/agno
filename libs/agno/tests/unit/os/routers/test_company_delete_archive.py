@@ -198,6 +198,47 @@ def test_bulk_delete_reports_a_refused_record_and_deletes_the_rest(system):
 
 
 @pytest.mark.parametrize("resource", ["goals", "projects", "tasks"])
+def test_bulk_archive_answers_for_each_record(client, resource):
+    create = {"goals": _goal, "projects": _project, "tasks": _task}[resource]
+    first, second = create(client)["id"], create(client)["id"]
+    path = "/company/" + resource
+
+    response = client.post(path + "/archive", json={"ids": [first, "missing", first, second]})
+    assert response.status_code == 200, response.text
+    results = response.json()["results"]
+    assert [(row["id"], row["status_code"]) for row in results] == [(first, 200), ("missing", 404), (second, 200)]
+    assert set(_ids(client, path, show="archived")) == {first, second}
+    # Archived records can be restored, and archiving one twice is refused for that record only.
+    assert client.post(f"{path}/{first}/restore").status_code == 200
+    again = client.post(path + "/archive", json={"ids": [second, first]}).json()["results"]
+    assert [row["status_code"] for row in again] == [404, 200]
+
+    assert client.post(path + "/archive", json={"ids": []}).status_code == 422
+
+
+def test_bulk_archive_reports_a_refused_record_and_archives_the_rest(system):
+    client, db = system
+    busy, idle = _goal(client), _goal(client)
+    task = _task(client, goal_id=busy["id"])
+    _set_status(db, task["id"], "in_progress")
+    response = client.post("/company/goals/archive", json={"ids": [busy["id"], idle["id"]]})
+    assert [row["status_code"] for row in response.json()["results"]] == [409, 200]
+    assert _ids(client, "/company/goals", show="archived") == [idle["id"]]
+
+
+def test_bulk_archive_routines(system):
+    client, _ = system
+    goal = _goal(client)
+    body = dict(goal_id=goal["id"], template="intake", executor_type="agent", executor_id="reader")
+    first = client.post("/company/routines", json={**body, "name": "intake"}).json()["id"]
+    second = client.post("/company/routines", json={**body, "name": "triage"}).json()["id"]
+    response = client.post("/company/routines/archive", json={"ids": [first, "missing", second]})
+    assert [row["status_code"] for row in response.json()["results"]] == [200, 404, 200]
+    assert set(_ids(client, "/company/routines", show="archived")) == {first, second}
+    assert _ids(client, "/company/routines") == []
+
+
+@pytest.mark.parametrize("resource", ["goals", "projects", "tasks"])
 def test_show_lists_active_archived_or_all(client, resource):
     create = {"goals": _goal, "projects": _project, "tasks": _task}[resource]
     active, archived = create(client)["id"], create(client)["id"]
@@ -298,5 +339,8 @@ def test_archive_and_bulk_delete_routes_have_scopes():
         assert scopes[f"POST /company/{resource}/*/archive"] == [f"{resource}:delete"]
         # Deleting for good is an administrator's action, as it is for Routines.
         assert scopes[f"DELETE /company/{resource}/*"] == ["agent_os:admin"]
+    for resource in ("goals", "projects", "tasks"):
+        assert scopes[f"POST /company/{resource}/archive"] == [f"{resource}:delete"]
+    assert scopes["POST /company/routines/archive"] == ["routines:delete", "schedules:delete"]
     for resource in ("goals", "projects", "tasks", "routines"):
         assert scopes[f"DELETE /company/{resource}"] == ["agent_os:admin"]

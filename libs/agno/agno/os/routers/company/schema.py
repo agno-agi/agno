@@ -434,13 +434,15 @@ class BulkDeleteResponse(BaseModel):
     results: List[BulkDeleteResult]
 
 
-async def delete_each(ids: List[str], delete_one: Callable[[str], Awaitable[Any]]) -> BulkDeleteResponse:
-    """Delete one record at a time, in the order sent. A refused record does not stop the rest."""
+async def delete_each(
+    ids: List[str], delete_one: Callable[[str], Awaitable[Any]], success: int = 204
+) -> BulkDeleteResponse:
+    """Delete or archive one record at a time, in the order sent. A refused record does not stop the rest."""
     results = []
     for record_id in dict.fromkeys(ids):
         try:
             await delete_one(record_id)
-            results.append(BulkDeleteResult(id=record_id, status_code=204))
+            results.append(BulkDeleteResult(id=record_id, status_code=success))
         except HTTPException as exc:
             if exc.status_code >= 500:
                 raise

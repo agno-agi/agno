@@ -166,6 +166,10 @@ def get_projects_router(db: Optional[Union[BaseDb, AsyncBaseDb]], settings: Agno
             return active_tasks_refusal(exc)
         return await _call("get_project", project_id, include_deleted=True)
 
+    @router.post("/projects/archive", response_model=BulkDeleteResponse)
+    async def archive_projects(body: BulkDelete, _: bool = Depends(auth_dependency)) -> BulkDeleteResponse:
+        return await delete_each(body.ids, lambda project_id: _remove("archive_project", project_id), success=200)
+
     @router.delete("/projects/{project_id}", status_code=204)
     async def delete_project(project_id: str, _: bool = Depends(auth_dependency)) -> Response:
         try:
