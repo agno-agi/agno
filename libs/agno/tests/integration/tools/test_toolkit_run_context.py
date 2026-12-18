@@ -14,7 +14,7 @@ import pytest
 from agno.agent import Agent
 from agno.db.base import SessionType
 from agno.db.in_memory import InMemoryDb
-from agno.models.openai import OpenAIChat
+from agno.models.openai import OpenAIResponses
 from agno.run import RunContext
 from agno.tools import Toolkit, tool
 
@@ -63,7 +63,7 @@ class WatchlistTools(Toolkit):
 
 def _build_agent(toolkit: WatchlistTools, db: InMemoryDb, session_id: str) -> Agent:
     return Agent(
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         db=db,
         session_id=session_id,
         tools=[toolkit],
