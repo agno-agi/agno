@@ -15,10 +15,51 @@ _INCOMPLETE_EVIDENCE = "Cite only complete documents read with read_goal_source 
 _REPORTING_PERMISSIONS = (("findings", "read"), ("findings", "write"), ("sources", "read"))
 
 
-def _can_acknowledge(authority: Any) -> bool:
+def _restrict_finding_counts(goals, authority, readable):
+    """Check read permission once per page, then apply the Goal boundary of a Routine or Task."""
+    if readable and not isinstance(authority, _ExecutorAuthorization):
+        return
+    for goal in goals:
+        if not readable:
+            goal["counts"]["findings"] = 0
+            continue
+        try:
+            _finding_goal(goal["id"], authority)
+        except PermissionError:
+            goal["counts"]["findings"] = 0
+
+
+def _filter_finding_counts(goals, authority):
+    if authority is None or not any(goal["counts"].get("findings") for goal in goals):
+        return
+    try:
+        authority.require("findings", "read")
+    except PermissionError:
+        _restrict_finding_counts(goals, authority, readable=False)
+    else:
+        _restrict_finding_counts(goals, authority, readable=True)
+
+
+async def _afilter_finding_counts(goals, authority):
+    if authority is None or not any(goal["counts"].get("findings") for goal in goals):
+        return
+    try:
+        await authority.arequire("findings", "read")
+    except PermissionError:
+        _restrict_finding_counts(goals, authority, readable=False)
+    else:
+        _restrict_finding_counts(goals, authority, readable=True)
+
+
+def _acknowledgement_refusal(authority: Any) -> Optional[str]:
     if isinstance(authority, _RoutineAuthorization):
-        return bool(authority.goal_id)
-    return not isinstance(authority, _ExecutorAuthorization)
+        if not authority.goal_id:
+            return "A Routine requires a configured Goal"
+        if not authority.finding_run_id or not authority.routine_id:
+            return "This Routine requires the report-finding skill to acknowledge Findings"
+    elif isinstance(authority, _ExecutorAuthorization):
+        return "Task runs cannot acknowledge Findings"
+    return None
 
 
 def _finding_goal(goal_id: Optional[str], authority: Any) -> Optional[str]:
@@ -32,8 +73,9 @@ def _finding_goal(goal_id: Optional[str], authority: Any) -> Optional[str]:
 
 
 def _check_acknowledgement(authority, finding_id, all_findings):
-    if not _can_acknowledge(authority):
-        raise PermissionError("Task runs cannot acknowledge Findings")
+    refusal = _acknowledgement_refusal(authority)
+    if refusal:
+        raise PermissionError(refusal)
     if bool(finding_id) == (all_findings is True):
         raise ValueError("Specify either a finding_id or all_findings=true")
 

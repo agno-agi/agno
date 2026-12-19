@@ -5516,6 +5516,7 @@ def _handle_team_tool_call_updates(
     etc.) that ``Team`` also provides, so passing a ``Team`` is safe at runtime.
     """
     from agno.agent._tools import (
+        _refuse_mid_call_pause,
         handle_ask_user_tool_update,
         handle_external_execution_update,
         handle_get_user_input_tool_update,
@@ -5527,6 +5528,8 @@ def _handle_team_tool_call_updates(
     team.model = cast(Model, team.model)
     _functions = {tool.name: tool for tool in tools if isinstance(tool, Function)}
 
+    # A call paused mid-call resumes only on acontinue_run: refuse before any tool runs
+    _refuse_mid_call_pause(run_response)  # type: ignore[arg-type]
     for _t in run_response.tools or []:
         # Case 1: Handle confirmed tools and execute them
         if _t.requires_confirmation is not None and _t.requires_confirmation is True and _functions:
@@ -5576,6 +5579,7 @@ def _handle_team_tool_call_updates_stream(
     Yields events during tool execution for streaming responses.
     """
     from agno.agent._tools import (
+        _refuse_mid_call_pause,
         handle_ask_user_tool_update,
         handle_external_execution_update,
         handle_get_user_input_tool_update,
@@ -5587,6 +5591,8 @@ def _handle_team_tool_call_updates_stream(
     team.model = cast(Model, team.model)
     _functions = {tool.name: tool for tool in tools if isinstance(tool, Function)}
 
+    # A call paused mid-call resumes only on acontinue_run: refuse before any tool runs
+    _refuse_mid_call_pause(run_response)  # type: ignore[arg-type]
     for _t in run_response.tools or []:
         # Case 1: Handle confirmed tools and execute them
         if _t.requires_confirmation is not None and _t.requires_confirmation is True and _functions:
@@ -5650,6 +5656,7 @@ async def _ahandle_team_tool_call_updates(
     See _handle_team_tool_call_updates docstring for the Team/Agent duck-typing note.
     """
     from agno.agent._tools import (
+        aresume_paused_tool,
         arun_tool,
         handle_ask_user_tool_update,
         handle_external_execution_update,
@@ -5682,6 +5689,18 @@ async def _ahandle_team_tool_call_updates(
                 tool=_t,
                 run_response=run_response,  # type: ignore[arg-type]
             )
+
+        # A tool that paused mid-call resumes with the answers, and may ask again
+        elif (_t.requires_user_input is True or _t.requires_url_action is True) and _t.resume_state is not None:
+            async for _ in aresume_paused_tool(
+                team,  # type: ignore[arg-type]
+                run_response,  # type: ignore[arg-type]
+                run_messages,
+                _t,
+                functions=_functions,
+                team_mode=True,
+            ):
+                pass
 
         # Case 3a: Agentic user input required
         elif _t.tool_name == "get_user_input" and _t.requires_user_input is not None and _t.requires_user_input is True:
@@ -5730,6 +5749,7 @@ async def _ahandle_team_tool_call_updates_stream(
     Yields events during tool execution for async streaming responses.
     """
     from agno.agent._tools import (
+        aresume_paused_tool,
         arun_tool,
         handle_ask_user_tool_update,
         handle_external_execution_update,
@@ -5772,6 +5792,19 @@ async def _ahandle_team_tool_call_updates_stream(
                 tool=_t,
                 run_response=run_response,  # type: ignore[arg-type]
             )
+
+        # A tool that paused mid-call resumes with the answers, and may ask again
+        elif (_t.requires_user_input is True or _t.requires_url_action is True) and _t.resume_state is not None:
+            async for event in aresume_paused_tool(
+                team,  # type: ignore[arg-type]
+                run_response,  # type: ignore[arg-type]
+                run_messages,
+                _t,
+                functions=_functions,
+                stream_events=stream_events,
+                team_mode=True,
+            ):
+                yield event  # type: ignore
 
         # Case 3a: Agentic user input required
         elif _t.tool_name == "get_user_input" and _t.requires_user_input is not None and _t.requires_user_input is True:
@@ -6180,8 +6213,25 @@ def _apply_requirements_payload(
     """
     old_requirements = run_response.requirements
     old_tools = run_response.tools
-    decisions = _snapshot_requirement_decisions(old_requirements)
-    run_response.requirements = _normalize_requirements_payload(requirements)
+    payload = _normalize_requirements_payload(requirements)
+    # A team tool paused mid-call (an MCP tool asking its user) keeps its stored tool and takes only
+    # an answer to its current round, as an agent's does: an earlier round's answer cannot answer a
+    # newer question. Its answers are read before binding, which marks stored requirements answered.
+    from agno.run.requirement import RunRequirement
+
+    mid_call_tools = [tool for tool in old_tools or [] if tool.result is None and tool.is_paused and tool.pause_source]
+    decisions = _snapshot_requirement_decisions(old_requirements) + _snapshot_requirement_decisions(
+        [RunRequirement(tool_execution=tool) for tool in mid_call_tools]
+    )
+    mid_call_requirements: Optional[List[Any]] = None
+    if mid_call_tools:
+        from agno.agent._run import _merge_mid_call_answers
+
+        run_response.requirements = old_requirements
+        merged, payload = _merge_mid_call_answers(run_response, payload)  # type: ignore[arg-type]
+        # The answered and open questions; the entries it hands back are bound below
+        mid_call_requirements = [req for req in merged if not any(req is entry for entry in payload)]
+    run_response.requirements = payload
     try:
         _backfill_approval_to_requirements(run_response, old_requirements=old_requirements)
     except Exception:
@@ -6192,10 +6242,13 @@ def _apply_requirements_payload(
         # references alone leave those banked.
         _restore_requirement_decisions(decisions)
         raise
+    bound = run_response.requirements or []
+    if mid_call_requirements is not None:
+        run_response.requirements = mid_call_requirements + bound
     # Merge the bound tool executions into the run's tools, preserving
     # approval fields the FE omits. After binding these are the stored
     # requirements' own tool executions carrying the client's decisions.
-    updated_tools = [req.tool_execution for req in run_response.requirements or [] if req.tool_execution is not None]
+    updated_tools = [req.tool_execution for req in bound if req.tool_execution is not None]
     if updated_tools and run_response.tools:
         updated_tools_map = {tool.tool_call_id: tool for tool in updated_tools if tool.tool_call_id}
         run_response.tools = _merge_tools_preserving_approval(run_response.tools, updated_tools_map)
@@ -6540,6 +6593,47 @@ def _replace_member_response(
     ]
 
 
+def _apply_member_requirements(member_run_output: Any, reqs: List[Any]) -> None:
+    """Set the routed requirements on a member's paused run and swap in their tool executions.
+
+    A member call paused mid-call (an MCP tool asking its user) is applied as the member's own
+    continue applies it: the call keeps its stored tool and takes only an answer to its current round.
+    """
+    # A sub-team's own call, not one its requirements route on to its members
+    own_call = isinstance(member_run_output, RunOutput) or all(
+        getattr(req, "member_run_id", None) == member_run_output.run_id for req in reqs
+    )
+    if own_call and any(
+        tool.result is None and tool.is_paused and tool.pause_source for tool in member_run_output.tools or []
+    ):
+        from agno.agent._run import _apply_requirement_tools
+
+        _apply_requirement_tools(member_run_output, reqs)
+        return
+    member_run_output.requirements = reqs
+    updated_tools = [req.tool_execution for req in reqs if req.tool_execution is not None]
+    if updated_tools and member_run_output.tools:
+        updated_map = {t.tool_call_id: t for t in updated_tools}
+        member_run_output.tools = [updated_map.get(t.tool_call_id, t) for t in member_run_output.tools]
+
+
+def _refuse_mid_call_pauses(team_run: TeamRunOutput, groups: List[Any]) -> None:
+    """Refuse a sync continue before any member runs when the team's run, or a run it resumes, is paused mid-call."""
+    from agno.agent._tools import _refuse_mid_call_pause
+    from agno.remote.base import BaseRemote
+
+    def refuse(run: Any) -> None:
+        _refuse_mid_call_pause(run)
+        if isinstance(run, TeamRunOutput):
+            for member_run in run.member_responses or []:
+                refuse(member_run)
+
+    _refuse_mid_call_pause(team_run)  # type: ignore[arg-type]
+    for member, member_run_output, _ in groups:
+        if member_run_output is not None and not isinstance(member, BaseRemote):
+            refuse(member_run_output)
+
+
 def _route_requirements_to_members(
     team: "Team",
     run_response: TeamRunOutput,
@@ -6558,6 +6652,7 @@ def _route_requirements_to_members(
     from agno.utils.team import get_member_id, get_member_session_id
 
     groups = _group_requirements_for_continue(team, run_response, session, run_context)
+    _refuse_mid_call_pauses(run_response, groups)
     member_results: List[str] = []
 
     for member, member_run_output, reqs in groups:
@@ -6575,11 +6670,7 @@ def _route_requirements_to_members(
         # A remote member's run is kept by the AgentOS that ran it, so it is continued by its run id
         if member_run_output is not None and not isinstance(member, BaseRemote):
             # Update requirements and tool executions on the member's run output
-            member_run_output.requirements = reqs
-            updated_tools = [req.tool_execution for req in reqs if req.tool_execution is not None]
-            if updated_tools and member_run_output.tools:
-                updated_map = {t.tool_call_id: t for t in updated_tools}
-                member_run_output.tools = [updated_map.get(t.tool_call_id, t) for t in member_run_output.tools]
+            _apply_member_requirements(member_run_output, reqs)
 
             member_response = member.continue_run(
                 run_response=member_run_output,  # type: ignore[arg-type]
@@ -6646,6 +6737,7 @@ def _route_requirements_to_members_stream(
     from agno.utils.team import get_member_id, get_member_session_id
 
     groups = _group_requirements_for_continue(team, run_response, session, run_context)
+    _refuse_mid_call_pauses(run_response, groups)
 
     for member, member_run_output, reqs in groups:
         member_id = get_member_id(member) or ""
@@ -6661,11 +6753,7 @@ def _route_requirements_to_members_stream(
 
         # A remote member's run is kept by the AgentOS that ran it, so it is continued by its run id
         if member_run_output is not None and not isinstance(member, BaseRemote):
-            member_run_output.requirements = reqs
-            updated_tools = [req.tool_execution for req in reqs if req.tool_execution is not None]
-            if updated_tools and member_run_output.tools:
-                updated_map = {t.tool_call_id: t for t in updated_tools}
-                member_run_output.tools = [updated_map.get(t.tool_call_id, t) for t in member_run_output.tools]
+            _apply_member_requirements(member_run_output, reqs)
 
             member_response_stream = member.continue_run(  # type: ignore[call-overload]
                 run_response=member_run_output,  # type: ignore[arg-type]
@@ -6768,11 +6856,7 @@ async def _aroute_requirements_to_members(
 
         # A remote member's run is kept by the AgentOS that ran it, so it is continued by its run id
         if member_run_output is not None and not isinstance(member, BaseRemote):
-            member_run_output.requirements = reqs
-            updated_tools = [req.tool_execution for req in reqs if req.tool_execution is not None]
-            if updated_tools and member_run_output.tools:
-                updated_map = {t.tool_call_id: t for t in updated_tools}
-                member_run_output.tools = [updated_map.get(t.tool_call_id, t) for t in member_run_output.tools]
+            _apply_member_requirements(member_run_output, reqs)
 
             member_response = await member.acontinue_run(  # type: ignore[misc]
                 run_response=member_run_output,  # type: ignore[arg-type]
@@ -6869,11 +6953,7 @@ async def _aroute_requirements_to_members_stream(
 
         # A remote member's run is kept by the AgentOS that ran it, so it is continued by its run id
         if member_run_output is not None and not isinstance(member, BaseRemote):
-            member_run_output.requirements = reqs
-            updated_tools = [req.tool_execution for req in reqs if req.tool_execution is not None]
-            if updated_tools and member_run_output.tools:
-                updated_map = {t.tool_call_id: t for t in updated_tools}
-                member_run_output.tools = [updated_map.get(t.tool_call_id, t) for t in member_run_output.tools]
+            _apply_member_requirements(member_run_output, reqs)
 
             member_response_stream = member.acontinue_run(  # type: ignore[call-overload]
                 run_response=member_run_output,  # type: ignore[arg-type]
@@ -9933,6 +10013,15 @@ async def _acontinue_run(
                         team, run_response, team_session, run_messages, messages_before, run_context
                     )
 
+                    # A resumed team tool asked again: pause before the model sees the run
+                    if any(tool_call.is_paused and tool_call.pause_source for tool_call in run_response.tools or []):
+                        from agno.team import _hooks
+
+                        run_response.messages = [m for m in run_messages.messages if m.add_to_agent_memory]
+                        return await _hooks.ahandle_team_run_paused(
+                            team, run_response=run_response, session=team_session, run_context=run_context
+                        )
+
                     run_response.status = RunStatus.running
                     run_response.content = None
 
@@ -10482,6 +10571,19 @@ async def _acontinue_run_stream(
                     await acheckpoint_resolved_team_tools(
                         team, run_response, team_session, run_messages, messages_before, run_context
                     )
+
+                    # A resumed team tool asked again: pause before the model sees the run
+                    if any(tool_call.is_paused and tool_call.pause_source for tool_call in run_response.tools or []):
+                        from agno.team import _hooks
+
+                        run_response.messages = [m for m in run_messages.messages if m.add_to_agent_memory]
+                        async for item in _hooks.ahandle_team_run_paused_stream(
+                            team, run_response=run_response, session=team_session, run_context=run_context
+                        ):
+                            yield item
+                        if yield_run_output:
+                            yield run_response
+                        return
 
                     # Stream model response
                     if team.output_model is None:

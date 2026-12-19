@@ -2,8 +2,8 @@
 
 import asyncio
 import json
-from contextvars import ContextVar
 from contextlib import suppress
+from contextvars import ContextVar
 from typing import Any, AsyncGenerator, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Union
 
 from agno.exceptions import RunCancelledException

@@ -2,7 +2,7 @@ import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any, List, Optional
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import ANY, AsyncMock, Mock, patch
 
 import httpx
 import pytest
@@ -1194,13 +1194,31 @@ class TestStop:
     @pytest.mark.asyncio
     async def test_non_owner_stopping_that_message_gets_ephemeral(self):
         ctx = make_ctx(agent=make_streaming_entity(), streaming=True)
-        event_context = make_message_event_context(ctx, user="U_OWNER")
+        event_context = make_message_event_context(ctx, user="U0OWNER")
         ctx.runs.register(event_context)
         ctx.runs.attach_ts(event_context.run_id, "900.1")
         client = make_client()
         await stop_runs(ctx, client, "U_OTHER", "C123", "100.1", ["900.1"])
         assert not event_context.stopped
-        assert "Only <@U_OWNER> can stop this." in client.chat_postEphemeral.call_args.kwargs["text"]
+        assert "Only <@U0OWNER> can stop this." in client.chat_postEphemeral.call_args.kwargs["text"]
+        # The note shows the owner's name, not <@U0OWNER>
+        section = client.chat_postEphemeral.call_args.kwargs["blocks"][0]["elements"][0]
+        assert {"type": "user", "user_id": "U0OWNER"} in section["elements"]
+
+    @pytest.mark.asyncio
+    async def test_a_stop_on_a_run_is_recorded_as_its_cancel(self):
+        ctx = make_ctx(agent=make_streaming_entity(), streaming=True)
+        event_context = make_message_event_context(ctx, user="U_OWNER")
+        ctx.runs.register(event_context)
+        ctx.runs.attach_ts(event_context.run_id, "900.1")
+        record = AsyncMock()
+        with patch.object(executor, "arecord_click", new=record):
+            await stop_runs(ctx, make_client(), "U_OTHER", "C123", "100.1", ["900.1"])
+            await stop_runs(ctx, make_client(), "U_OWNER", "C123", "100.1", ["900.1"])
+        assert [(c.args[2], c.kwargs) for c in record.await_args_list] == [
+            ("U_OTHER", {"allowed": False, "action": "cancel", "client": ANY}),
+            ("U_OWNER", {"allowed": True, "action": "cancel", "client": ANY}),
+        ]
 
     @pytest.mark.asyncio
     async def test_thread_stop_skips_other_users_runs_silently(self):

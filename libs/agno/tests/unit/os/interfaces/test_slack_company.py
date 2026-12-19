@@ -21,6 +21,7 @@ from agno.os.authz import Authorization
 from agno.os.interfaces.slack import delivery as delivery_module
 from agno.os.interfaces.slack.company import _RESULT_EVENT, CompanyBridge, TaskDelivery
 from agno.os.interfaces.slack.helpers import LookupCache
+from agno.os.interfaces.slack.ids import view_choice_block_id
 from agno.registry import Registry
 from agno.run.agent import RunOutput
 from agno.run.base import RunStatus
@@ -201,6 +202,7 @@ def _delivery(
         runs=SimpleNamespace(spawn=asyncio.ensure_future),
         failing=set(),
         markdown=markdown,
+        generated_views=True,
         unfurl_links=True,
         unfurl_media=True,
     )
@@ -696,8 +698,10 @@ async def test_multi_page_sweep_doubles_each_read_from_the_top(company, monkeypa
 # ---------------------------------------------------------------------------
 # Participants: the run's user wrote the Slack message that started the run, in that thread
 # ---------------------------------------------------------------------------
-def _authorized_company(tmp_path, run_user: str, message_ts: str = THREAD, session_owner: Optional[str] = None):
-    auth = Authorization(verification_keys=[SECRET], algorithm="HS256")
+def _authorized_company(
+    tmp_path, run_user: str, message_ts: str = THREAD, session_owner: Optional[str] = None, audit: bool = False
+):
+    auth = Authorization(verification_keys=[SECRET], algorithm="HS256", audit=audit)
     # Super Agent is run through its own scope: a type-wide teams:run does not reach it
     auth.define_role("asker", [f"teams:{ENTITY_ID}:run", "tasks:read"])
     auth.define_role("runner", [f"teams:{ENTITY_ID}:run"])
@@ -714,6 +718,8 @@ def _authorized_company(tmp_path, run_user: str, message_ts: str = THREAD, sessi
 
 USERS = {"U_ALICE": "alice", "U_BOB": "bob", "U_CAROL": "carol"}
 BOB_REPLY = "1708123456.000200"
+# The bot's generated view whose choice Bob answered
+BOB_VIEW = "1708123456.000300"
 
 
 @pytest.mark.parametrize(
@@ -729,15 +735,124 @@ BOB_REPLY = "1708123456.000200"
         ("bob", "1708123456.000999", "U_ALICE", False),
         # Carol wrote the message but can no longer read Tasks.
         ("carol", THREAD, "U_CAROL", False),
+        # Bob's choice on the view offered to him.
+        ("bob", BOB_VIEW, "U_ALICE", True),
+        # Alice's run naming the view offered to Bob.
+        ("alice", BOB_VIEW, "U_ALICE", False),
     ],
-    ids=["root-message", "reply-under-others-root", "other-users-message", "no-such-message", "access-revoked"],
+    ids=[
+        "root-message",
+        "reply-under-others-root",
+        "other-users-message",
+        "no-such-message",
+        "access-revoked",
+        "choice-on-own-view",
+        "choice-on-others-view",
+    ],
 )
 @pytest.mark.asyncio
 async def test_authorization_posts_only_message_authors_task(tmp_path, run_user, message_ts, root_user, posted):
     db, agent_os = _authorized_company(tmp_path, run_user, message_ts, session_owner="alice")
-    slack = FakeSlack(root_user=root_user, replies=[{"user": "U_BOB", "ts": BOB_REPLY}])
+    view = {
+        "user": BOT,
+        "bot_id": "B1",
+        "ts": BOB_VIEW,
+        "blocks": [{"type": "context", "block_id": view_choice_block_id("U_BOB")}],
+    }
+    slack = FakeSlack(root_user=root_user, replies=[{"user": "U_BOB", "ts": BOB_REPLY}, view])
     await _delivery(agent_os, db, slack, users=USERS).sweep()
     assert bool(slack.posted()) is posted
+
+
+@pytest.mark.asyncio
+async def test_a_choice_is_its_owners_turn_before_any_inbound_request(tmp_path):
+    db, agent_os = _authorized_company(tmp_path, "bob", BOB_VIEW, session_owner="alice")
+    view = {
+        "user": BOT,
+        "bot_id": "B1",
+        "ts": BOB_VIEW,
+        "blocks": [{"type": "context", "block_id": view_choice_block_id("U_BOB")}],
+    }
+    slack = FakeSlack(replies=[view])
+    slack.auth_test = AsyncMock(return_value={"user_id": BOT, "bot_id": "B1"})
+    delivery = _delivery(agent_os, db, slack, users=USERS)
+    delivery.ctx.bot_user_id = None
+    await delivery.sweep()
+    assert slack.posted()
+    slack.auth_test.assert_awaited_once()
+
+
+@pytest.mark.parametrize("run_user, decision", [("alice", "access.allowed"), ("carol", "access.denied")])
+@pytest.mark.asyncio
+async def test_a_result_posted_or_held_back_is_recorded_as_a_read_of_its_task(tmp_path, run_user, decision):
+    db, agent_os = _authorized_company(tmp_path, run_user, audit=True)
+    slack = FakeSlack(root_user=f"U_{run_user.upper()}")
+    await _delivery(agent_os, db, slack, users=USERS).sweep()
+    (task,), _ = db.get_tasks()
+    rows = agent_os._company_app.state.authz_audit.read_decisions()
+    # Carol can no longer read Tasks, so her result is held back and recorded as a refused read
+    assert [(row["action"], row["actor"], row["target"]) for row in rows] == [
+        (decision, run_user, f"SLACK /company/tasks/{task['id']}")
+    ]
+
+
+@pytest.mark.parametrize("failing", ["post", "provider", "directory"])
+@pytest.mark.asyncio
+async def test_a_result_retried_after_a_failure_is_recorded_once_posted(tmp_path, monkeypatch, failing):
+    monkeypatch.setattr(delivery_module, "_RETRY_MIN", 0.0)
+    later = time.time() + 120
+    monkeypatch.setattr(delivery_module, "time", SimpleNamespace(time=lambda: later, monotonic=time.monotonic))
+    db, agent_os = _authorized_company(tmp_path, "alice", audit=True)
+    state, slack, down = agent_os._company_app.state, FakeSlack(), [True]
+    original_post, original_check = slack._post, state.authorization_provider.aauthorize_route
+
+    async def post(**kwargs: Any):
+        if failing == "post" and down[0]:
+            raise slack_error("internal_error")
+        return await original_post(**kwargs)
+
+    async def check(*args: Any, **kwargs: Any):
+        if failing == "provider" and down[0]:
+            raise RuntimeError("roles down")
+        return await original_check(*args, **kwargs)
+
+    async def is_disabled(user_id: str) -> bool:
+        if down[0]:
+            raise RuntimeError("directory down")
+        return False
+
+    slack.chat_postMessage.side_effect = post
+    monkeypatch.setattr(state.authorization_provider, "aauthorize_route", check)
+    if failing == "directory":
+        monkeypatch.setattr(state, "user_store", SimpleNamespace(ais_disabled=is_disabled), raising=False)
+        monkeypatch.setattr(state, "user_directory_fail_closed", True, raising=False)
+    delivery = _delivery(agent_os, db, slack, users=USERS)
+
+    await delivery.sweep()
+    down[0] = False
+    await delivery.sweep()
+
+    # A failed post or a check that could not be made is retried; only the post that went through is allowed
+    (task,), _ = db.get_tasks()
+    target = f"SLACK /company/tasks/{task['id']}"
+    rows = sorted((row["action"], row["actor"], row["target"]) for row in state.authz_audit.read_decisions())
+    refused = [] if failing == "post" else [("access.denied", "alice", target)]
+    assert [m["metadata"]["event_payload"] for m in slack.thread] == [{"task_id": task["id"], "attempt": 1}]
+    assert rows == [("access.allowed", "alice", target), *refused]
+
+
+@pytest.mark.asyncio
+async def test_a_second_choice_on_a_view_is_its_owners_turn(tmp_path):
+    from agno.os.interfaces.slack import handlers
+    from agno.os.interfaces.slack.views import SlackView
+
+    # The Task was started from Bob's second choice; both picks are marked on the view, and every button stays
+    db, agent_os = _authorized_company(tmp_path, "bob", BOB_VIEW, session_owner="alice")
+    blocks = SlackView(title="Next", question="What next?", choices=["Review bugs", "Check workload"]).blocks("U_BOB")
+    view = {"user": BOT, "bot_id": "B1", "ts": BOB_VIEW, "blocks": handlers._mark_choices(blocks, [1, 0])}
+    slack = FakeSlack(root_user="U_ALICE", replies=[view])
+    await _delivery(agent_os, db, slack, users=USERS).sweep()
+    assert slack.posted()
 
 
 @pytest.mark.parametrize(

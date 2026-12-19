@@ -22,7 +22,7 @@ def _get_reasoning_streaming_agent(**kwargs):
     default_config = {
         "model": OpenAIChat(id="gpt-4o-mini"),
         # The model reasons internally, so its content is treated as reasoning
-        "reasoning_model": OpenAIChat(id="gpt-5-mini"),
+        "reasoning_model": OpenAIChat(id="gpt-5.6-luna"),
         "instructions": "You are an expert problem-solving assistant. Think step by step.",
         "markdown": True,
         "telemetry": False,

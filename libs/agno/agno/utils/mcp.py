@@ -20,7 +20,6 @@ from agno.media import Audio, Image
 from agno.tools.function import ToolResult
 from agno.tools.input_required import ToolInputRequired
 
-
 # The run whose MCP tool call is in progress, handed to an elicitation_handler that takes run_context
 current_run_context: ContextVar[Optional["RunContext"]] = ContextVar("agno_mcp_run_context", default=None)
 
@@ -281,11 +280,11 @@ def get_entrypoint_for_tool(
                 return result
             if not pause.can_pause(_agno_run_context, _agno_agent, _agno_team):
                 return ToolResult(
-                    content=f"MCP tool '{tool_name}' needs user input, but only an agent's own run can pause for it."
+                    content=f"MCP tool '{tool_name}' needs user input, but a workflow step cannot pause for it."
                 )
             paused = pause.input_required(tool_name, arguments, result)
-            if paused is None:
-                return ToolResult(content=f"MCP tool '{tool_name}' asked for input that cannot be shown as a form.")
+            if isinstance(paused, str):
+                return ToolResult(content=f"MCP tool '{tool_name}' {paused}.")
             raise paused
 
         async def _call_with_session(active_session: MCPSession) -> ToolResult:
