@@ -1,5 +1,6 @@
 import asyncio
 from asyncio import Future, Task
+from copy import deepcopy
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -12,6 +13,7 @@ from typing import (
     Optional,
     Sequence,
     Type,
+    TypeVar,
     Union,
 )
 
@@ -22,7 +24,7 @@ from agno.media import Audio, File, Image, Video
 from agno.metrics import RunMetrics, SessionMetrics
 from agno.models.message import Message
 from agno.models.response import ModelResponse
-from agno.run import RunContext
+from agno.run import RunContext, RunStatus
 from agno.run.agent import RunEvent, RunInput, RunOutput, RunOutputEvent
 from agno.run.team import RunOutputEvent as TeamRunOutputEvent
 from agno.run.team import TeamRunOutput
@@ -39,6 +41,7 @@ from agno.utils.log import log_debug, log_warning
 
 if TYPE_CHECKING:
     from agno.agent.agent import Agent
+    from agno.media.reference import MediaReference
     from agno.team.team import Team
 
 
@@ -49,7 +52,6 @@ def _has_async_db(entity: Union["Agent", "Team"]) -> bool:
 
 async def await_for_open_threads(
     memory_task: Optional[Task] = None,
-    cultural_knowledge_task: Optional[Task] = None,
     learning_task: Optional[Task] = None,
 ) -> None:
     if memory_task is not None:
@@ -57,12 +59,6 @@ async def await_for_open_threads(
             await memory_task
         except Exception as e:
             log_warning(f"Error in memory creation: {str(e)}")
-
-    if cultural_knowledge_task is not None:
-        try:
-            await cultural_knowledge_task
-        except Exception as e:
-            log_warning(f"Error in cultural knowledge creation: {str(e)}")
 
     if learning_task is not None:
         try:
@@ -73,7 +69,6 @@ async def await_for_open_threads(
 
 def wait_for_open_threads(
     memory_future: Optional[Future] = None,
-    cultural_knowledge_future: Optional[Future] = None,
     learning_future: Optional[Future] = None,
 ) -> None:
     if memory_future is not None:
@@ -81,13 +76,6 @@ def wait_for_open_threads(
             memory_future.result()
         except Exception as e:
             log_warning(f"Error in memory creation: {str(e)}")
-
-    # Wait for cultural knowledge creation
-    if cultural_knowledge_future is not None:
-        try:
-            cultural_knowledge_future.result()
-        except Exception as e:
-            log_warning(f"Error in cultural knowledge creation: {str(e)}")
 
     if learning_future is not None:
         try:
@@ -99,7 +87,6 @@ def wait_for_open_threads(
 async def await_for_thread_tasks_stream(
     run_response: Union[RunOutput, TeamRunOutput],
     memory_task: Optional[Task] = None,
-    cultural_knowledge_task: Optional[Task] = None,
     learning_task: Optional[Task] = None,
     stream_events: bool = False,
     events_to_skip: Optional[List[RunEvent]] = None,
@@ -155,12 +142,6 @@ async def await_for_thread_tasks_stream(
                     store_events=store_events,
                 )
 
-    if cultural_knowledge_task is not None:
-        try:
-            await cultural_knowledge_task
-        except Exception as e:
-            log_warning(f"Error in cultural knowledge creation: {str(e)}")
-
     if learning_task is not None:
         try:
             await learning_task
@@ -171,7 +152,6 @@ async def await_for_thread_tasks_stream(
 def wait_for_thread_tasks_stream(
     run_response: Union[TeamRunOutput, RunOutput],
     memory_future: Optional[Future] = None,
-    cultural_knowledge_future: Optional[Future] = None,
     learning_future: Optional[Future] = None,
     stream_events: bool = False,
     events_to_skip: Optional[List[RunEvent]] = None,
@@ -222,14 +202,6 @@ def wait_for_thread_tasks_stream(
                     store_events=store_events,
                 )
 
-    # Wait for cultural knowledge creation
-    if cultural_knowledge_future is not None:
-        # TODO: Add events
-        try:
-            cultural_knowledge_future.result()
-        except Exception as e:
-            log_warning(f"Error in cultural knowledge creation: {str(e)}")
-
     if learning_future is not None:
         try:
             learning_future.result()
@@ -242,7 +214,7 @@ def collect_background_metrics(*futures_or_tasks: Any) -> List["RunMetrics"]:
 
     Call this after wait_for_open_threads / await_for_open_threads (or the
     streaming variants) to gather the isolated metrics collectors produced by
-    background memory, culture, and learning tasks.  Each argument can be a
+    background memory and learning tasks.  Each argument can be a
     ``concurrent.futures.Future``, ``asyncio.Task``, or ``None``.
     """
     collected: List[RunMetrics] = []
@@ -390,31 +362,19 @@ def collect_joint_files(
 
 
 def store_media_util(run_response: Union[RunOutput, TeamRunOutput], model_response: ModelResponse):
-    """Store media from model response in run_response for persistence"""
-    # Handle generated media fields from ModelResponse (generated media)
-    if model_response.images is not None:
-        for image in model_response.images:
-            if run_response.images is None:
-                run_response.images = []
-            run_response.images.append(image)  # Generated images go to run_response.images
+    """Store media from model response in run_response for persistence.
 
-    if model_response.videos is not None:
-        for video in model_response.videos:
-            if run_response.videos is None:
-                run_response.videos = []
-            run_response.videos.append(video)  # Generated videos go to run_response.videos
-
-    if model_response.audios is not None:
-        for audio in model_response.audios:
-            if run_response.audio is None:
-                run_response.audio = []
-            run_response.audio.append(audio)  # Generated audio go to run_response.audio
-
-    if model_response.files is not None:
-        for file in model_response.files:
-            if run_response.files is None:
-                run_response.files = []
-            run_response.files.append(file)  # Generated files go to run_response.files
+    Media already on the run is not added again: a checkpoint stores what the run has so far,
+    and the end of the run stores it all.
+    """
+    for source, target in (("images", "images"), ("videos", "videos"), ("audios", "audio"), ("files", "files")):
+        stored = getattr(run_response, target)
+        generated = getattr(model_response, source) or []
+        new = [item for item in generated if not any(item is kept for kept in stored or [])]
+        if new and stored is None:
+            setattr(run_response, target, new)
+        elif new:
+            stored.extend(new)
 
 
 def validate_media_object_id(
@@ -466,52 +426,138 @@ def validate_media_object_id(
     return image_list, video_list, audio_list, file_list
 
 
-def scrub_media_from_run_output(run_response: Union[RunOutput, TeamRunOutput]) -> None:
+def _media_carries_data(media: Any) -> bool:
+    """True if a media object still carries retrievable data.
+
+    Media with an offload reference, inline content, or a provider-managed handle (e.g. a
+    GeminiFile) is kept by the keep_references scrub; empty and url-only ones are dropped.
     """
-    Completely remove all media from RunOutput when store_media=False.
-    This includes media in input, output artifacts, and all messages.
+    return (
+        getattr(media, "media_reference", None) is not None
+        or getattr(media, "content", None) is not None
+        or getattr(media, "external", None) is not None
+    )
+
+
+def scrub_media_from_run_output(run_response: Union[RunOutput, TeamRunOutput], keep_references: bool = False) -> None:
+    """
+    Remove media from RunOutput when store_media=False.
+
+    With keep_references=True (media_storage configured), media that still carries data is
+    preserved: offloaded media as a lightweight MediaReference, un-offloaded media inline.
     """
     # 1. Scrub RunInput media
     if run_response.input is not None:
-        run_response.input.images = []
-        run_response.input.videos = []
-        run_response.input.audios = []
-        run_response.input.files = []
+        if keep_references:
+            run_response.input.images = [img for img in (run_response.input.images or []) if _media_carries_data(img)]
+            run_response.input.videos = [v for v in (run_response.input.videos or []) if _media_carries_data(v)]
+            run_response.input.audios = [a for a in (run_response.input.audios or []) if _media_carries_data(a)]
+            run_response.input.files = [f for f in (run_response.input.files or []) if _media_carries_data(f)]
+        else:
+            run_response.input.images = []
+            run_response.input.videos = []
+            run_response.input.audios = []
+            run_response.input.files = []
 
-    # 3. Scrub media from all messages
+    # 2. Scrub media from all messages
     if run_response.messages:
         for message in run_response.messages:
-            scrub_media_from_message(message)
+            scrub_media_from_message(message, keep_references=keep_references)
 
-    # 4. Scrub media from additional_input messages if any
+    # 3. Scrub media from additional_input messages if any
     if run_response.additional_input:
         for message in run_response.additional_input:
-            scrub_media_from_message(message)
+            scrub_media_from_message(message, keep_references=keep_references)
 
-    # 5. Scrub media from reasoning_messages if any
+    # 4. Scrub media from reasoning_messages if any
     if run_response.reasoning_messages:
         for message in run_response.reasoning_messages:
-            scrub_media_from_message(message)
+            scrub_media_from_message(message, keep_references=keep_references)
 
-    # 6. Null top-level output media fields
-    run_response.images = None
-    run_response.videos = None
-    run_response.audio = None
-    run_response.files = None
+    # 5. Null top-level output media fields
+    if keep_references:
+        run_response.images = [img for img in (run_response.images or []) if _media_carries_data(img)] or None
+        run_response.videos = [v for v in (run_response.videos or []) if _media_carries_data(v)] or None
+        run_response.audio = [a for a in (run_response.audio or []) if _media_carries_data(a)] or None
+        run_response.files = [f for f in (run_response.files or []) if _media_carries_data(f)] or None
+    else:
+        run_response.images = None
+        run_response.videos = None
+        run_response.audio = None
+        run_response.files = None
+
+    # 6. Member responses (TeamRunOutput only) follow this row's store_media; their own flags
+    # are applied by Team._scrub_member_responses.
+    member_responses = getattr(run_response, "member_responses", None)
+    if member_responses:
+        for member_response in member_responses:
+            scrub_media_from_run_output(member_response, keep_references=keep_references)
 
 
-def scrub_media_from_message(message: Message) -> None:
-    """Remove all media from a Message object."""
-    # Input media
-    message.images = None
-    message.videos = None
-    message.audio = None
-    message.files = None
+def scrub_media_from_message(message: Message, keep_references: bool = False) -> None:
+    """Remove media from a Message. If keep_references=True, preserve media that still
+    carries data (reference, inline content, or external handle).
+    """
+    if keep_references:
+        message.images = [img for img in (message.images or []) if _media_carries_data(img)] or None
+        message.videos = [v for v in (message.videos or []) if _media_carries_data(v)] or None
+        message.audio = [a for a in (message.audio or []) if _media_carries_data(a)] or None
+        message.files = [f for f in (message.files or []) if _media_carries_data(f)] or None
+        # Output media
+        if message.audio_output and not _media_carries_data(message.audio_output):
+            message.audio_output = None
+        if message.image_output and not _media_carries_data(message.image_output):
+            message.image_output = None
+        if message.video_output and not _media_carries_data(message.video_output):
+            message.video_output = None
+    else:
+        # Input media
+        message.images = None
+        message.videos = None
+        message.audio = None
+        message.files = None
+        # Output media
+        message.audio_output = None
+        message.image_output = None
+        message.video_output = None
 
-    # Output media
-    message.audio_output = None
-    message.image_output = None
-    message.video_output = None
+
+def scrub_workflow_media(run_response: Any, keep_references: bool = False) -> None:
+    """Remove media from a WorkflowRunOutput when store_media=False.
+
+    Mirrors scrub_media_from_run_output across the workflow shape: top-level media, step
+    outputs, step executor runs, and the workflow agent run.
+    """
+    from agno.run.workflow import WorkflowRunOutput
+    from agno.utils.media_offload import iter_step_outputs
+
+    def _filter(media_list: Optional[Sequence[Any]]) -> Optional[List[Any]]:
+        if not keep_references:
+            return None
+        return [m for m in (media_list or []) if _media_carries_data(m)] or None
+
+    run_response.images = _filter(run_response.images)
+    run_response.videos = _filter(run_response.videos)
+    run_response.audio = _filter(run_response.audio)
+    run_response.files = _filter(run_response.files)
+    response_audio = run_response.response_audio
+    if response_audio is not None and not (keep_references and _media_carries_data(response_audio)):
+        run_response.response_audio = None
+
+    for step_output in iter_step_outputs(run_response):
+        step_output.images = _filter(step_output.images)
+        step_output.videos = _filter(step_output.videos)
+        step_output.audio = _filter(step_output.audio)
+        step_output.files = _filter(step_output.files)
+
+    for executor_run in run_response.step_executor_runs or []:
+        if isinstance(executor_run, WorkflowRunOutput):
+            scrub_workflow_media(executor_run, keep_references=keep_references)
+        else:
+            scrub_media_from_run_output(executor_run, keep_references=keep_references)
+
+    if run_response.workflow_agent_run is not None:
+        scrub_media_from_run_output(run_response.workflow_agent_run, keep_references=keep_references)
 
 
 def scrub_tool_results_from_run_output(run_response: Union[RunOutput, TeamRunOutput]) -> None:
@@ -521,6 +567,7 @@ def scrub_tool_results_from_run_output(run_response: Union[RunOutput, TeamRunOut
     """
     if not run_response.messages:
         return
+    original = run_response.messages
 
     # Step 1: Collect all tool_call_ids from tool result messages
     tool_call_ids_to_remove = set()
@@ -546,6 +593,7 @@ def scrub_tool_results_from_run_output(run_response: Union[RunOutput, TeamRunOut
             filtered_messages.append(message)
 
     run_response.messages = filtered_messages
+    rebase_checkpoint_index(run_response, original)
 
 
 def scrub_history_messages_from_run_output(run_response: Union[RunOutput, TeamRunOutput]) -> None:
@@ -555,7 +603,191 @@ def scrub_history_messages_from_run_output(run_response: Union[RunOutput, TeamRu
     """
     # Remove messages with from_history=True
     if run_response.messages:
-        run_response.messages = [msg for msg in run_response.messages if not msg.from_history]
+        original = run_response.messages
+        run_response.messages = [msg for msg in original if not msg.from_history]
+        rebase_checkpoint_index(run_response, original)
+
+
+def rebase_checkpoint_index(run_response: Union[RunOutput, TeamRunOutput], original: List[Message]) -> None:
+    """Point last_checkpoint_at_message_index at the same message after some of ``original`` were dropped."""
+    index = getattr(run_response, "last_checkpoint_at_message_index", None)
+    if not isinstance(index, int) or isinstance(index, bool):
+        return
+    kept = {id(message) for message in run_response.messages or []}
+    run_response.last_checkpoint_at_message_index = sum(1 for message in original[:index] if id(message) in kept)
+
+
+def isolate_media_scrub_targets(run_response: Union[RunOutput, TeamRunOutput]) -> None:
+    """Give ``run_response`` its own shallow copies of the collections that media
+    scrubbing mutates in place (Message objects and RunInput).
+
+    ``scrub_media_from_run_output`` (store_media=False) reassigns attributes on
+    Message and RunInput objects. A shallow ``copy.copy`` of a RunOutput shares
+    those nested objects with the source, so scrubbing a *storage copy* on a
+    mid-run checkpoint would strip media off the still-running live run. Call
+    this on the storage copy before scrubbing on the in-flight (checkpoint) path.
+
+    Shallow per-element copies are enough — the scrub only reassigns attributes,
+    it does not mutate nested structures — and they avoid duplicating the media
+    payloads themselves (the copies share the payload refs until they are nulled).
+    """
+    import copy
+
+    if run_response.messages is not None:
+        run_response.messages = [copy.copy(message) for message in run_response.messages]
+    if run_response.additional_input is not None:
+        run_response.additional_input = [copy.copy(message) for message in run_response.additional_input]
+    if run_response.reasoning_messages is not None:
+        run_response.reasoning_messages = [copy.copy(message) for message in run_response.reasoning_messages]
+    if run_response.input is not None:
+        run_response.input = copy.copy(run_response.input)
+
+    # Member responses (TeamRunOutput only) are the same objects the member rows are written from.
+    if isinstance(run_response, TeamRunOutput) and run_response.member_responses:
+        isolated_members = []
+        for member_response in run_response.member_responses:
+            member_copy = copy.copy(member_response)
+            isolate_media_scrub_targets(member_copy)
+            isolated_members.append(member_copy)
+        run_response.member_responses = isolated_members
+
+
+RunOutputT = TypeVar("RunOutputT", RunOutput, TeamRunOutput)
+
+
+def drop_opted_out_member_media(entity: Union["Agent", "Team"], run_response: Any) -> None:
+    """Strip member media the team is not allowed to upload. No-op outside a team run.
+
+    Gated on the run being a team run, not on it holding member responses: media a member
+    surfaced as the team's own answer is filtered off the top level either way.
+    """
+    if not hasattr(run_response, "member_responses"):
+        return
+
+    from agno.team._run import drop_opted_out_member_media as drop_for_team
+
+    drop_for_team(entity, run_response)  # type: ignore[arg-type]
+
+
+def build_offloaded_storage_copy(
+    entity: Union["Agent", "Team"],
+    run_response: RunOutputT,
+    session_id: str,
+    cache: Optional[Dict[str, "MediaReference"]] = None,
+) -> Optional[RunOutputT]:
+    """Return a deep copy of ``run_response`` with its media offloaded, or None.
+
+    Used by the writes that persist a run while its media is still inline: background
+    PENDING/RUNNING rows and mid-run checkpoints. None means the caller writes the run
+    inline, either because there was nothing to offload or because the copy failed.
+    """
+    # With store_media off the media is scrubbed from the row anyway, so uploading it is wasted.
+    if not entity.store_media or entity.media_storage is None:
+        return None
+
+    import copy
+
+    from agno.media.storage.base import AsyncMediaStorage
+    from agno.utils.media_offload import offload_cache_for
+
+    # A caller that already holds a cache passes it in, so a run reached by two writes uploads once.
+    if cache is None:
+        cache = offload_cache_for(run_response)
+
+    # Raised, not caught below: an async backend on a sync run is a configuration error.
+    if isinstance(entity.media_storage, AsyncMediaStorage):
+        raise ValueError("Cannot use sync run() with an AsyncMediaStorage. Use arun() instead.")
+
+    try:
+        from agno.utils.media_offload import offload_run_media
+
+        storage_copy = copy.deepcopy(run_response)
+        drop_opted_out_member_media(entity, storage_copy)
+        offload_run_media(
+            storage_copy,
+            entity.media_storage,
+            session_id,
+            cache=cache,
+        )
+        return storage_copy
+    except Exception as e:
+        log_warning(f"Media offload failed, falling back to inline storage: {e}")
+        return None
+
+
+async def abuild_offloaded_storage_copy(
+    entity: Union["Agent", "Team"],
+    run_response: RunOutputT,
+    session_id: str,
+    cache: Optional[Dict[str, "MediaReference"]] = None,
+) -> Optional[RunOutputT]:
+    """Async variant of :func:`build_offloaded_storage_copy`."""
+    if not entity.store_media or entity.media_storage is None:
+        return None
+
+    import copy
+
+    from agno.media.storage.base import AsyncMediaStorage, MediaStorage
+    from agno.utils.media_offload import offload_cache_for
+
+    if cache is None:
+        cache = offload_cache_for(run_response)
+
+    try:
+        if isinstance(entity.media_storage, AsyncMediaStorage):
+            from agno.utils.media_offload import aoffload_run_media
+
+            storage_copy = copy.deepcopy(run_response)
+            drop_opted_out_member_media(entity, storage_copy)
+            await aoffload_run_media(
+                storage_copy,
+                entity.media_storage,
+                session_id,
+                cache=cache,
+            )
+            return storage_copy
+        if isinstance(entity.media_storage, MediaStorage):
+            # Sync storage in an async run: upload in a worker thread to keep the event loop free.
+            from agno.utils.media_offload import offload_run_media
+
+            storage_copy = copy.deepcopy(run_response)
+            drop_opted_out_member_media(entity, storage_copy)
+            await asyncio.to_thread(
+                offload_run_media,
+                storage_copy,
+                entity.media_storage,
+                session_id,
+                cache,
+            )
+            return storage_copy
+        log_warning("media_storage is not a MediaStorage or AsyncMediaStorage. Skipping media offload.")
+    except Exception as e:
+        log_warning(f"Media offload failed, falling back to inline storage: {e}")
+    return None
+
+
+async def abuild_full_run_storage_copy(
+    entity: Union["Agent", "Team"],
+    run_response: RunOutputT,
+    session_id: str,
+) -> RunOutputT:
+    """Return the ``full_run`` copy of ``run_response``, honouring ``store_media``.
+
+    Offloaded when ``store_media`` is on, scrubbed when it is off, so the row never carries
+    raw bytes. Async only: every ``full_run`` write goes through ``apersist_run_transition``.
+    """
+    if not entity.store_media:
+        import copy
+
+        try:
+            # An uncopyable payload must not take the persist down with it.
+            scrubbed = copy.deepcopy(run_response)
+        except Exception as e:
+            log_warning(f"Could not copy run for the media scrub, scrubbing in place: {e}")
+            scrubbed = run_response
+        scrub_media_from_run_output(scrubbed, keep_references=False)
+        return scrubbed
+    return await abuild_offloaded_storage_copy(entity, run_response, session_id) or run_response
 
 
 def get_run_output_util(
@@ -664,6 +896,9 @@ def get_last_run_output_util(
     Returns:
         RunOutput: The last run response from the database.
     """
+    from agno.agent.agent import Agent
+    from agno.team.team import Team
+
     _ensure_entity_id(entity)
 
     if session_id is not None:
@@ -673,12 +908,15 @@ def get_last_run_output_util(
         session = entity.get_session(session_id=session_id)
         if session is not None and session.runs is not None and len(session.runs) > 0:
             for run_output in reversed(session.runs):
-                if entity.__class__.__name__ == "Agent":
-                    if hasattr(run_output, "agent_id") and run_output.agent_id == entity.id:
-                        return run_output  # type: ignore
-                elif entity.__class__.__name__ == "Team":
-                    if hasattr(run_output, "team_id") and run_output.team_id == entity.id:
-                        return run_output  # type: ignore
+                # A copy of the caller's own: history run objects are shared
+                # between session reads, and callers of the last-run getter
+                # mutate what they fetch (the continue-run flow in particular).
+                if isinstance(entity, Team):
+                    if getattr(run_output, "team_id", None) == entity.id:
+                        return deepcopy(run_output)  # type: ignore
+                elif isinstance(entity, Agent):
+                    if getattr(run_output, "agent_id", None) == entity.id:
+                        return deepcopy(run_output)  # type: ignore
         else:
             log_warning(f"No run responses found in Session {session_id}")
 
@@ -688,12 +926,12 @@ def get_last_run_output_util(
         and len(entity.cached_session.runs) > 0
     ):
         for run_output in reversed(entity.cached_session.runs):
-            if entity.__class__.__name__ == "Agent":
-                if hasattr(run_output, "agent_id") and run_output.agent_id == entity.id:
-                    return run_output  # type: ignore
-            elif entity.__class__.__name__ == "Team":
-                if hasattr(run_output, "team_id") and run_output.team_id == entity.id:
-                    return run_output  # type: ignore
+            if isinstance(entity, Team):
+                if getattr(run_output, "team_id", None) == entity.id:
+                    return deepcopy(run_output)  # type: ignore
+            elif isinstance(entity, Agent):
+                if getattr(run_output, "agent_id", None) == entity.id:
+                    return deepcopy(run_output)  # type: ignore
     return None
 
 
@@ -709,18 +947,24 @@ async def aget_last_run_output_util(
     Returns:
         RunOutput: The last run response from the database.
     """
+    from agno.agent.agent import Agent
+    from agno.team.team import Team
+
     _ensure_entity_id(entity)
 
     if session_id is not None:
         session = await entity.aget_session(session_id=session_id)
         if session is not None and session.runs is not None and len(session.runs) > 0:
             for run_output in reversed(session.runs):
-                if entity.__class__.__name__ == "Agent":
-                    if hasattr(run_output, "agent_id") and run_output.agent_id == entity.id:
-                        return run_output  # type: ignore
-                elif entity.__class__.__name__ == "Team":
-                    if hasattr(run_output, "team_id") and run_output.team_id == entity.id:
-                        return run_output  # type: ignore
+                # A copy of the caller's own: history run objects are shared
+                # between session reads, and callers of the last-run getter
+                # mutate what they fetch (the continue-run flow in particular).
+                if isinstance(entity, Team):
+                    if getattr(run_output, "team_id", None) == entity.id:
+                        return deepcopy(run_output)  # type: ignore
+                elif isinstance(entity, Agent):
+                    if getattr(run_output, "agent_id", None) == entity.id:
+                        return deepcopy(run_output)  # type: ignore
         else:
             log_warning(f"No run responses found in Session {session_id}")
 
@@ -730,12 +974,12 @@ async def aget_last_run_output_util(
         and len(entity.cached_session.runs) > 0
     ):
         for run_output in reversed(entity.cached_session.runs):
-            if entity.__class__.__name__ == "Agent":
-                if hasattr(run_output, "agent_id") and run_output.agent_id == entity.id:
-                    return run_output  # type: ignore
-            elif entity.__class__.__name__ == "Team":
-                if hasattr(run_output, "team_id") and run_output.team_id == entity.id:
-                    return run_output  # type: ignore
+            if isinstance(entity, Team):
+                if getattr(run_output, "team_id", None) == entity.id:
+                    return deepcopy(run_output)  # type: ignore
+            elif isinstance(entity, Agent):
+                if getattr(run_output, "agent_id", None) == entity.id:
+                    return deepcopy(run_output)  # type: ignore
     return None
 
 
@@ -986,6 +1230,61 @@ async def aget_chat_history_util(entity: Union["Agent", "Team"], session_id: str
     return session.get_chat_history()  # type: ignore
 
 
+def get_chat_history_json(
+    session: Union[AgentSession, TeamSession], num_chats: Optional[int] = None, team_id: Optional[str] = None
+) -> str:
+    """Serialize the last `num_chats` runs as user messages and assistant replies, oldest first.
+
+    System prompts, tool results and assistant turns that only carry tool calls are dropped.
+    `num_chats=None` returns every run; `num_chats <= 0` returns none.
+    """
+    import json
+
+    from agno.session._utils import continue_history_session
+
+    messages = continue_history_session(session, None).get_messages(
+        team_id=team_id, last_n_runs=num_chats, skip_roles=["system", "tool"]
+    )
+    history = [message.to_dict() for message in messages if message.role == "user" or message.content]
+    return json.dumps(history, ensure_ascii=False)
+
+
+def search_chat_history_text(
+    session: Union[AgentSession, TeamSession], pattern: str, context_lines: int = 2, team_id: Optional[str] = None
+) -> str:
+    """Search the user messages and assistant replies stored in one session for a pattern.
+
+    Every line is labelled with its turn, counted from 1 at the first user message, so a match says
+    where in the conversation it was said. The pattern is literal text with "|" between alternatives.
+    Matching and the limits on the output are those of the compacted history search.
+    """
+    from agno.compaction.compaction import grep_text
+    from agno.session._utils import continue_history_session
+
+    messages = continue_history_session(session, None).get_messages(team_id=team_id, skip_roles=["system", "tool"])
+    lines: List[str] = []
+    labels: List[str] = []
+    turn = 0
+    for message in messages:
+        if message.role == "user":
+            turn += 1
+        content = message.get_content_string()
+        if not content:
+            continue
+        label = f"[turn {max(turn, 1)} {'user' if message.role == 'user' else 'assistant'}]"
+        for line in content.split("\n"):
+            if line.strip():
+                lines.append(line)
+                labels.append(label)
+    if not lines:
+        return "This conversation has no earlier turns stored."
+    # Labels go beside the text, not in it, so a pattern never matches one and clipping never cuts one.
+    found = grep_text("\n".join(lines), pattern, context_lines, line_labels=labels)
+    if not found:
+        return f"No earlier turn matches {pattern[:200]!r}. {turn} turns are stored."
+    return f"{turn} turns are stored, numbered from 1 at the start of the conversation.\n{found}"
+
+
 def execute_instructions(
     instructions: Callable,
     agent: Optional[Union["Agent", "Team"]] = None,
@@ -1056,6 +1355,8 @@ async def aexecute_instructions(
     """Execute the instructions function."""
     import inspect
 
+    # Callable objects may provide an asynchronous counterpart for I/O-bound context.
+    instructions = getattr(instructions, "__acall__", instructions)
     signature = inspect.signature(instructions)
     instruction_args: Dict[str, Any] = {}
 
@@ -1101,6 +1402,45 @@ async def aexecute_system_message(
         return await system_message(**system_message_args)
     else:
         return system_message(**system_message_args)
+
+
+def resumes_stopped_run(status: Optional[RunStatus], fork: bool) -> bool:
+    """True when a continue carries on, in place, a run that stopped before it finished or paused.
+
+    Such a continue is another attempt at the run, so the pre-hooks that open a run are run again.
+    """
+    return not fork and status in (RunStatus.running, RunStatus.error)
+
+
+def tool_call_limit_left(
+    limit: Optional[int], messages: Sequence[Message], run: Union[RunOutput, TeamRunOutput]
+) -> Optional[int]:
+    """What is left of a run's tool call limit after the tool results the run already has.
+
+    The messages a fork copied from the run it was forked from are not its own, so they are not counted.
+    """
+    if limit is None:
+        return None
+    from agno.offload.types import NEVER_OFFLOADED_TOOLS
+
+    copied = {id(m) for m in (run.messages or [])[: run.forked_from_message_index or 0]}
+    used = sum(
+        1
+        for m in messages
+        if m.tool_call_id and not m.from_history and id(m) not in copied and m.tool_name not in NEVER_OFFLOADED_TOOLS
+    )
+    return max(limit - used, 0)
+
+
+def continue_field_conflict(
+    regenerate: bool, replace_original: Optional[bool], additional_instructions: Optional[str], input: Any
+) -> Optional[str]:
+    """Why a continue call's fields cannot be used together, or None when they can."""
+    if additional_instructions is not None and input is not None:
+        return "Provide either `additional_instructions` or `input`, not both."
+    if replace_original is not None and not regenerate:
+        return "`replace_original` only makes sense with `regenerate=True`."
+    return None
 
 
 def validate_input(

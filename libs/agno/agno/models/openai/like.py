@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from typing import Optional
 
+from agno.models.base import Model
 from agno.models.openai.chat import OpenAIChat
 
 
@@ -21,7 +22,11 @@ class OpenAILike(OpenAIChat):
 
     default_role_map = {
         "system": "system",
+        "developer": "system",
         "user": "user",
         "assistant": "assistant",
         "tool": "tool",
     }
+
+    def get_provider(self) -> str:
+        return Model.get_provider(self)

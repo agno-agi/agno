@@ -9,8 +9,9 @@ if TYPE_CHECKING:
     from agno.agent.factory import AgentFactory
 
 from agno.agent import Agent
+from agno.agent._init import has_filesystem
 from agno.models.message import Message
-from agno.os.schema import ModelResponse
+from agno.os.schema import ModelResponse, stored_component_fields
 from agno.os.utils import (
     format_tools,
 )
@@ -24,6 +25,7 @@ class AgentResponse(BaseModel):
     id: Optional[str] = None
     name: Optional[str] = None
     db_id: Optional[str] = None
+    filesystem: bool = False
     description: Optional[str] = None
     role: Optional[str] = None
     is_factory: bool = False
@@ -45,6 +47,7 @@ class AgentResponse(BaseModel):
     is_component: bool = False
     current_version: Optional[int] = None
     stage: Optional[str] = None
+    sandboxed: bool = False
 
     @classmethod
     def from_factory(cls, factory: AgentFactory) -> AgentResponse:
@@ -67,10 +70,27 @@ class AgentResponse(BaseModel):
         )
 
     @classmethod
+    def from_harness_agent(cls, agent: Any) -> "AgentResponse":
+        """A harness agent (Claude Code, Codex) as a team member or workflow step, shown the way the
+        agents route shows it."""
+        from agno.os.schema import AgentSummaryResponse
+
+        summary = AgentSummaryResponse.from_agent(agent)
+        return cls(
+            id=agent.id,
+            name=agent.name,
+            description=agent.description,
+            role=agent.role,
+            metadata=summary.metadata or {"sdk": agent.sdk},
+            sandboxed=summary.sandboxed,
+            **stored_component_fields(agent),
+        )
+
+    @classmethod
     async def from_agent(
         cls,
         agent: Agent,
-        is_component: bool = False,
+        is_component: Optional[bool] = None,
     ) -> "AgentResponse":
         def filter_meaningful_config(d: Dict[str, Any], defaults: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             """Filter out fields that match their default values, keeping only meaningful user configurations"""
@@ -100,12 +120,9 @@ class AgentResponse(BaseModel):
             # Memory defaults
             "enable_agentic_memory": False,
             "update_memory_on_run": False,
-            # Reasoning defaults
-            "reasoning": False,
-            "reasoning_min_steps": 1,
-            "reasoning_max_steps": 10,
             # Default tools defaults
             "read_chat_history": False,
+            "search_chat_history": False,
             "search_knowledge": True,
             "update_knowledge": False,
             "read_tool_call_history": False,
@@ -207,7 +224,6 @@ class AgentResponse(BaseModel):
             memory_info = {
                 "enable_agentic_memory": agent.enable_agentic_memory,
                 "update_memory_on_run": agent.update_memory_on_run,
-                "enable_user_memories": agent.enable_user_memories,  # Soon to be deprecated. Use update_memory_on_run
                 "metadata": agent.metadata,
                 "memory_table": agent.db.memory_table_name if agent.db and agent.update_memory_on_run else None,
             }
@@ -220,10 +236,8 @@ class AgentResponse(BaseModel):
                 ).model_dump()
 
         reasoning_info: Dict[str, Any] = {
-            "reasoning": agent.reasoning,
+            "reasoning": agent.reasoning_model is not None,
             "reasoning_agent_id": agent.reasoning_agent.id if agent.reasoning_agent else None,
-            "reasoning_min_steps": agent.reasoning_min_steps,
-            "reasoning_max_steps": agent.reasoning_max_steps,
         }
 
         if agent.reasoning_model:
@@ -235,6 +249,7 @@ class AgentResponse(BaseModel):
 
         default_tools_info = {
             "read_chat_history": agent.read_chat_history,
+            "search_chat_history": agent.search_chat_history,
             "search_knowledge": agent.search_knowledge,
             "update_knowledge": agent.update_knowledge,
             "read_tool_call_history": agent.read_tool_call_history,
@@ -311,6 +326,7 @@ class AgentResponse(BaseModel):
             id=agent.id,
             name=agent.name,
             db_id=agent.db.id if agent.db else None,
+            filesystem=has_filesystem(agent),
             description=agent.description,
             role=agent.role,
             model=ModelResponse(**_agent_model_data) if _agent_model_data else None,
@@ -327,7 +343,5 @@ class AgentResponse(BaseModel):
             introduction=agent.introduction,
             metadata=agent.metadata,
             input_schema=input_schema_dict,
-            is_component=is_component,
-            current_version=getattr(agent, "_version", None),
-            stage=getattr(agent, "_stage", None),
+            **stored_component_fields(agent, is_component),
         )

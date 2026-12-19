@@ -19,10 +19,10 @@ from pydantic import BaseModel
 
 from agno.exceptions import ModelProviderError
 from agno.media import Audio, Image
+from agno.metrics import MessageMetrics
 from agno.models.base import Model
 from agno.models.google.utils import media_to_content_item
 from agno.models.message import Citations, Message, UrlCitation
-from agno.models.metrics import MessageMetrics
 from agno.models.response import ModelResponse, ModelResponseEvent, ToolExecution
 from agno.run.agent import RunOutput
 from agno.utils.gemini import inject_agno_client_header
@@ -52,33 +52,31 @@ try:
         ThoughtStep,
         URLContextCallStep,
         URLContextResultStep,
-        step_delta,
     )
 
-    # step_delta is exposed as a submodule attribute, not a sub-package, so
-    # the Delta* types need attribute access rather than a direct import.
-    DeltaArgumentsDelta = step_delta.DeltaArgumentsDelta
-    DeltaImage = step_delta.DeltaImage
-    DeltaText = step_delta.DeltaText
-    DeltaThoughtSignature = step_delta.DeltaThoughtSignature
-    DeltaThoughtSummary = step_delta.DeltaThoughtSummary
-    # Typed call deltas. Non-function call families stream their typed
-    # Arguments object here (DeltaArgumentsDelta only fires for functions).
-    DeltaCodeExecutionCall = step_delta.DeltaCodeExecutionCall
-    DeltaFileSearchCall = step_delta.DeltaFileSearchCall
-    DeltaGoogleMapsCall = step_delta.DeltaGoogleMapsCall
-    DeltaGoogleSearchCall = step_delta.DeltaGoogleSearchCall
-    DeltaMCPServerToolCall = step_delta.DeltaMCPServerToolCall
-    DeltaURLContextCall = step_delta.DeltaURLContextCall
-    # Result deltas. Every *ResultStep arrives empty at StepStart and its
-    # actual payload streams here (one or more deltas, then StepStop).
-    DeltaCodeExecutionResult = step_delta.DeltaCodeExecutionResult
-    DeltaFileSearchResult = step_delta.DeltaFileSearchResult
-    DeltaFunctionResult = step_delta.DeltaFunctionResult
-    DeltaGoogleMapsResult = step_delta.DeltaGoogleMapsResult
-    DeltaGoogleSearchResult = step_delta.DeltaGoogleSearchResult
-    DeltaMCPServerToolResult = step_delta.DeltaMCPServerToolResult
-    DeltaURLContextResult = step_delta.DeltaURLContextResult
+    # Streaming delta types: the location and naming differs between google-genai
+    # <2.9.0 and >=2.9.0. The compat module version-detects once and exposes a
+    # stable set of `Delta*` aliases so the rest of this file stays unchanged.
+    from agno.utils.models._genai_compat import (
+        DeltaArgumentsDelta,
+        DeltaCodeExecutionCall,
+        DeltaCodeExecutionResult,
+        DeltaFileSearchCall,
+        DeltaFileSearchResult,
+        DeltaFunctionResult,
+        DeltaGoogleMapsCall,
+        DeltaGoogleMapsResult,
+        DeltaGoogleSearchCall,
+        DeltaGoogleSearchResult,
+        DeltaImage,
+        DeltaMCPServerToolCall,
+        DeltaMCPServerToolResult,
+        DeltaText,
+        DeltaThoughtSignature,
+        DeltaThoughtSummary,
+        DeltaURLContextCall,
+        DeltaURLContextResult,
+    )
 except ImportError:
     raise ImportError(
         "`google-genai` not installed or not at the latest version. "
@@ -157,7 +155,7 @@ class GeminiInteractions(Model):
         ```
     """
 
-    id: str = "gemini-3-flash-preview"
+    id: str = "gemini-3.7-flash"
     name: str = "GeminiInteractions"
     provider: str = "Google"
 
@@ -204,7 +202,7 @@ class GeminiInteractions(Model):
     # generation_config. The SDK enforces these are mutually exclusive.
     # Examples:
     #   agent="deep-research-preview-04-2026"
-    #   agent="antigravity-preview-05-2026"
+    #   agent="antigravity-preview-09-2026"
     agent: Optional[str] = None
     # Deep Research agent_config knobs (only sent when `agent` is a deep-research id):
     collaborative_planning: Optional[bool] = None  # turn 1 returns a plan; flip to False to execute
@@ -355,6 +353,7 @@ class GeminiInteractions(Model):
 
         The v2.x SDK uses a step_list format:
         - UserInputStep: {"type": "user_input", "content": [{"type": "text", "text": "..."}, ...]}
+        - ModelOutputStep: {"type": "model_output", "content": [{"type": "text", "text": "..."}]}
         - FunctionCallStep: {"type": "function_call", "id": "...", "name": "...", "arguments": {...}}
         - FunctionResultStep: {"type": "function_result", "call_id": "...", "result": "...", "name": "..."}
 
@@ -368,7 +367,7 @@ class GeminiInteractions(Model):
         steps: List[Dict[str, Any]] = []
 
         for message in messages:
-            if message.role == "system":
+            if message.role in ["system", "developer"]:
                 # System messages are passed via system_instruction param, skip here
                 continue
 
@@ -413,8 +412,12 @@ class GeminiInteractions(Model):
                 else:
                     log_warning("Skipping user message with no usable content (all media may have failed to load)")
 
-            # Assistant messages with tool calls become FunctionCallSteps
+            # Assistant text becomes a ModelOutputStep and tool calls become FunctionCallSteps.
+            # Without the text, an unchained request (store=False, or a compacted history) would
+            # show the model the user's turns but none of its own replies.
             elif message.role == "assistant":
+                if message.content and isinstance(message.content, str):
+                    steps.append({"type": "model_output", "content": [{"type": "text", "text": message.content}]})
                 if message.tool_calls:
                     for tool_call in message.tool_calls:
                         func = tool_call.get("function", {})
@@ -466,19 +469,16 @@ class GeminiInteractions(Model):
         else:
             kwargs["model"] = self.id
 
-        # System instruction from the last system message (consistent with gemini.py)
-        system_message = None
-        for msg in messages:
-            if msg.role == "system":
-                if isinstance(msg.content, str):
-                    system_message = msg.content
-
-        if system_message and not use_agent_path:
-            # Agent path (Deep Research, etc.) rejects `system_instruction` and
-            # treats anything in `input` as the research request. Agno's
-            # auto-injected formatting boilerplate is not user research intent,
-            # so it is dropped on the agent path rather than folded in.
-            kwargs["system_instruction"] = system_message
+        # Agent path (Deep Research, etc.) rejects `system_instruction` and
+        # treats anything in `input` as the research request. Agno's
+        # auto-injected formatting boilerplate is not user research intent,
+        # so it is dropped on the agent path rather than folded in.
+        if not use_agent_path:
+            # The API takes one system instruction, so every system and developer message is joined into it in order
+            texts = [msg.get_content_string() for msg in messages if msg.role in ["system", "developer"]]
+            system_message = "\n\n".join(text for text in texts if isinstance(text, str) and text)
+            if system_message:
+                kwargs["system_instruction"] = system_message
 
         # When store=False on the model path, the user has opted out of
         # server-side state - send the full message history and don't chain
@@ -924,8 +924,10 @@ class GeminiInteractions(Model):
                         "arguments": args_str,
                     },
                 }
-                if step.signature:
-                    tool_call["thought_signature"] = step.signature
+                # FunctionCallStep dropped the `signature` field in google-genai 2.9.0.
+                step_signature = getattr(step, "signature", None)
+                if step_signature:
+                    tool_call["thought_signature"] = step_signature
                 model_response.tool_calls.append(tool_call)
 
         # Parse usage metrics
@@ -1095,8 +1097,10 @@ class GeminiInteractions(Model):
                         "arguments": "",
                     },
                 }
-                if step.signature:
-                    tool_call["thought_signature"] = step.signature
+                # FunctionCallStep dropped the `signature` field in google-genai 2.9.0.
+                step_signature = getattr(step, "signature", None)
+                if step_signature:
+                    tool_call["thought_signature"] = step_signature
                 args = step.arguments
                 args_buffer = json.dumps(args) if isinstance(args, dict) and args else ""
                 stream_state["pending_calls"][idx] = {"tool_call": tool_call, "args_buffer": args_buffer}

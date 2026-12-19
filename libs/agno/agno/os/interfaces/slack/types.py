@@ -37,6 +37,7 @@ class RowActionContext:
     channel: str
     card_ts: str
     blocks: List[Dict[str, Any]]
+    owner: Optional[str] = None
 
 
 @dataclass
@@ -45,11 +46,11 @@ class SubmitContext:
     channel: str
     msg_ts: str
     thread_ts: str
-    session_id: str
     awaiting_ts: Optional[str]
     user_id: str
     team_id: Optional[str]
     state_values: SlackState
+    owner: Optional[str] = None
 
 
 @dataclass

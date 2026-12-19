@@ -3,7 +3,7 @@ from uuid import uuid4
 import pytest
 
 from agno.agent import Agent
-from agno.models.openai import OpenAIChat
+from agno.models.openai import OpenAIResponses
 from agno.team import Team
 
 
@@ -15,7 +15,7 @@ def team(shared_db):
         return f"The weather in {city} is sunny."
 
     return Team(
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         members=[],
         tools=[get_weather],
         db=shared_db,
@@ -35,7 +35,7 @@ def team_with_members(shared_db):
     weather_agent = Agent(
         name="Weather Agent",
         role="Provides weather information",
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         tools=[get_weather],
     )
 
@@ -45,12 +45,12 @@ def team_with_members(shared_db):
     time_agent = Agent(
         name="Time Agent",
         role="Provides time information",
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         tools=[get_time],
     )
 
     return Team(
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         members=[weather_agent, time_agent],
         db=shared_db,
         instructions="Delegate weather questions to Weather Agent and time questions to Time Agent.",
@@ -90,7 +90,7 @@ def test_num_history_runs(shared_db):
         return f"Result: {value}"
 
     team = Team(
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         members=[],
         tools=[simple_tool],
         db=shared_db,
@@ -126,13 +126,13 @@ def test_add_team_history_to_members(shared_db):
     acknowledge_agent = Agent(
         name="Acknowledge Agent",
         role="Acknowledges all tasks",
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         db=shared_db,
         instructions="Acknowledge the task that was delegated to you with a simple 'Ack.'",
     )
 
     team = Team(
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         members=[acknowledge_agent],
         db=shared_db,
         instructions="Delegate all tasks to Acknowledge Agent.",
@@ -158,6 +158,82 @@ def test_add_team_history_to_members(shared_db):
     assert "Task 1003" in acknowledge_agent_input_str, acknowledge_agent_input_str
 
 
+def test_add_team_history_to_members_nested_team(shared_db):
+    """A nested sub-team receives its OWN history (team_id-filtered), not the root team's.
+
+    The root routes one task to a solo agent and the rest to the sub-team. The sub-team's
+    injected history must contain its own prior task but never the solo branch's task -
+    that solo task is exactly what leaked into the sub-team before the team_id filter.
+    """
+
+    analyst = Agent(
+        name="Analyst",
+        id="analyst",
+        role="Internal worker; only acts when the Research Team assigns it a subtask",
+        model=OpenAIResponses(id="gpt-5.6-luna"),
+        instructions="Acknowledge the task with a simple 'Ack.'",
+    )
+
+    research_team = Team(
+        name="Research Team",
+        id="research_team",
+        model=OpenAIResponses(id="gpt-5.6-luna"),
+        members=[analyst],
+        role="The only member that handles SUB tasks",
+    )
+
+    solo_agent = Agent(
+        name="Solo Agent",
+        id="solo_agent",
+        role="The only member that handles SOLO tasks",
+        model=OpenAIResponses(id="gpt-5.6-luna"),
+        instructions="Acknowledge the task with a simple 'Ack.'",
+    )
+
+    team = Team(
+        model=OpenAIResponses(id="gpt-5.6-luna"),
+        members=[solo_agent, research_team],
+        db=shared_db,
+        instructions=[
+            "You are a router. Delegate every request to exactly one member and never answer directly.",
+            "If the request starts with 'SOLO', delegate the whole request to member id 'solo_agent'.",
+            "If the request starts with 'SUB', delegate the whole request to member id 'research_team' (the Research Team).",
+            "For 'SUB' requests always delegate to 'research_team' itself - never to any agent nested inside it.",
+        ],
+        add_team_history_to_members=True,
+        num_team_history_runs=5,  # Send all history so the solo task would leak if unfiltered
+        determine_input_for_members=False,
+    )
+
+    session_id = str(uuid4())
+
+    # SOLO tasks route to the solo agent; SUB tasks route to the sub-team.
+    team.run("SOLO-TASK-1", session_id=session_id)
+    team.run("SUB-TASK-1", session_id=session_id)
+    team.run("SUB-TASK-2", session_id=session_id)
+
+    # The sub-team's runs live in the parent's shared session, tagged with its team_id.
+    session = shared_db.get_session(session_id=session_id, session_type="team")
+    research_team_runs = [run for run in session.runs if getattr(run, "team_id", None) == "research_team"]
+    assert research_team_runs, "Expected at least one SUB task to be delegated to the sub-team"
+
+    # (1) Delegation wiring: the sub-team is fed its OWN history, so the solo branch's task
+    # must never appear in what was injected into any of its runs. On the pre-fix code the
+    # sub-team received the ROOT history, which includes SOLO-TASK-1.
+    all_sub_team_input = "\n".join(run.input.input_content_string() for run in research_team_runs)
+    assert "SOLO-TASK-1" not in all_sub_team_input, all_sub_team_input
+
+    # (2) Own-history recall, checked routing-independently against the accumulated session:
+    # the sub-team's own history holds whichever SUB task(s) actually reached it (not a
+    # hardcoded one), is scoped to it, and differs from the root history that leaked before
+    # the fix. Only requires the sub-team to have run at least once (asserted above).
+    own_history = session.get_team_history_context(team_id="research_team")
+    root_history = session.get_team_history_context()
+    assert own_history is not None and "SUB-TASK" in own_history, own_history
+    assert "SOLO-TASK-1" not in own_history, own_history
+    assert root_history is not None and "SOLO-TASK-1" in root_history, root_history
+
+
 def test_share_member_interactions(shared_db):
     """Test that member interactions during the current run are shared when share_member_interactions=True."""
 
@@ -165,7 +241,7 @@ def test_share_member_interactions(shared_db):
         name="Agent A",
         role="First agent",
         db=shared_db,
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         instructions="You are Agent A. Answer questions about yourself.",
     )
 
@@ -173,12 +249,12 @@ def test_share_member_interactions(shared_db):
         name="Agent B",
         role="Second agent",
         db=shared_db,
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         instructions="You are Agent B. You can see what other agents have said during this conversation.",
     )
 
     team = Team(
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         members=[agent_a, agent_b],
         db=shared_db,
         instructions="First delegate to Agent A, then delegate to Agent B asking what Agent A said.",
@@ -195,11 +271,11 @@ def test_share_member_interactions(shared_db):
     assert "<member_interaction_context>" in acknowledge_agent_input_str
 
 
-def test_search_session_history(shared_db):
+def test_search_past_sessions(shared_db):
     """Test that the team can search through previous sessions when search_past_sessions=True."""
 
     team = Team(
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         members=[],
         db=shared_db,
         instructions="You MUST always search through previous sessions using available tools when asked about past conversations. Never ask clarifying questions - just search and respond with what you find.",
@@ -232,14 +308,14 @@ def test_member_history_independent(shared_db):
     agent_a = Agent(
         name="Agent A",
         role="Specialist A",
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         db=shared_db,
         add_history_to_context=True,  # Agent A has its own history
         store_history_messages=True,
     )
 
     team = Team(
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         members=[agent_a],
         db=shared_db,
         instructions="Delegate to Agent A for color questions and information, especially if you don't know the answer. Don't answer yourself! You have to delegate.",

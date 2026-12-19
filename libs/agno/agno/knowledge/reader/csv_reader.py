@@ -41,8 +41,15 @@ class CSVReader(Reader):
         ```
     """
 
-    def __init__(self, chunking_strategy: Optional[ChunkingStrategy] = RowChunking(), **kwargs):
+    def __init__(self, chunking_strategy: Optional[ChunkingStrategy] = None, **kwargs):
+        if chunking_strategy is None:
+            chunking_strategy = RowChunking()
         super().__init__(chunking_strategy=chunking_strategy, **kwargs)
+
+    @staticmethod
+    def _get_stream_name(file: IO[Any]) -> str:
+        stream_name = getattr(file, "name", None)
+        return stream_name.split(".")[0] if isinstance(stream_name, str) else "csv_file"
 
     @classmethod
     def get_supported_chunking_strategies(cls) -> List[ChunkingStrategyType]:
@@ -62,12 +69,12 @@ class CSVReader(Reader):
         return [ContentType.CSV]
 
     def read(
-        self, file: Union[Path, IO[Any]], delimiter: str = ",", quotechar: str = '"', name: Optional[str] = None
+        self, file: Union[Path, str, IO[Any]], delimiter: str = ",", quotechar: str = '"', name: Optional[str] = None
     ) -> List[Document]:
         """Read a CSV file and return a list of documents.
 
         Args:
-            file: Path to CSV file or file-like object.
+            file: Path to CSV file, file path string, or file-like object.
             delimiter: CSV field delimiter. Default is comma.
             quotechar: CSV quote character. Default is double quote.
             name: Optional name override for the document.
@@ -79,19 +86,23 @@ class CSVReader(Reader):
             FileNotFoundError: If the file path doesn't exist.
         """
         try:
-            if isinstance(file, Path):
-                if not file.exists():
-                    raise FileNotFoundError(f"Could not find file: {file}")
-                log_debug(f"Reading: {file}")
-                csv_name = name or file.stem
-                file_content: Union[io.TextIOWrapper, io.StringIO] = file.open(
+            if isinstance(file, (Path, str)):
+                file_path = Path(file)
+                if not file_path.exists():
+                    raise FileNotFoundError(f"Could not find file: {file_path}")
+                log_debug(f"Reading: {file_path}")
+                csv_name = name or file_path.stem
+                file_content: Union[io.TextIOWrapper, io.StringIO] = file_path.open(
                     newline="", mode="r", encoding=self.encoding or "utf-8"
                 )
             else:
                 log_debug(f"Reading retrieved file: {getattr(file, 'name', 'BytesIO')}")
-                csv_name = name or getattr(file, "name", "csv_file").split(".")[0]
+                csv_name = name or self._get_stream_name(file)
                 file.seek(0)
-                file_content = io.StringIO(file.read().decode(self.encoding or "utf-8"))
+                file_contents = file.read()
+                if isinstance(file_contents, bytes):
+                    file_contents = file_contents.decode(self.encoding or "utf-8")
+                file_content = io.StringIO(file_contents, newline="")
 
             csv_lines: List[str] = []
             with file_content as csvfile:
@@ -126,7 +137,7 @@ class CSVReader(Reader):
 
     async def async_read(
         self,
-        file: Union[Path, IO[Any]],
+        file: Union[Path, str, IO[Any]],
         delimiter: str = ",",
         quotechar: str = '"',
         page_size: int = 1000,
@@ -135,7 +146,7 @@ class CSVReader(Reader):
         """Read a CSV file asynchronously, processing batches of rows concurrently.
 
         Args:
-            file: Path to CSV file or file-like object.
+            file: Path to CSV file, file path string, or file-like object.
             delimiter: CSV field delimiter. Default is comma.
             quotechar: CSV quote character. Default is double quote.
             page_size: Number of rows per page for large files.
@@ -145,22 +156,32 @@ class CSVReader(Reader):
             List of Document objects.
 
         Raises:
+            ValueError: If page_size is not positive.
             FileNotFoundError: If the file path doesn't exist.
         """
+        if page_size <= 0:
+            raise ValueError("page_size must be a positive value.")
+
         try:
-            if isinstance(file, Path):
-                if not file.exists():
-                    raise FileNotFoundError(f"Could not find file: {file}")
-                log_debug(f"Reading async: {file}")
-                async with aiofiles.open(file, mode="r", encoding=self.encoding or "utf-8", newline="") as file_content:
+            if isinstance(file, (Path, str)):
+                file_path = Path(file)
+                if not file_path.exists():
+                    raise FileNotFoundError(f"Could not find file: {file_path}")
+                log_debug(f"Reading async: {file_path}")
+                async with aiofiles.open(
+                    file_path, mode="r", encoding=self.encoding or "utf-8", newline=""
+                ) as file_content:
                     content = await file_content.read()
-                    file_content_io = io.StringIO(content)
-                csv_name = name or file.stem
+                    file_content_io = io.StringIO(content, newline="")
+                csv_name = name or file_path.stem
             else:
                 log_debug(f"Reading retrieved file async: {getattr(file, 'name', 'BytesIO')}")
                 file.seek(0)
-                file_content_io = io.StringIO(file.read().decode(self.encoding or "utf-8"))
-                csv_name = name or getattr(file, "name", "csv_file").split(".")[0]
+                file_contents = file.read()
+                if isinstance(file_contents, bytes):
+                    file_contents = file_contents.decode(self.encoding or "utf-8")
+                file_content_io = io.StringIO(file_contents, newline="")
+                csv_name = name or self._get_stream_name(file)
 
             file_content_io.seek(0)
             csv_reader = csv.reader(file_content_io, delimiter=delimiter, quotechar=quotechar)

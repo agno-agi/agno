@@ -144,8 +144,11 @@ class SchedulePoller:
                 return
 
             log_info(f"Manually triggering schedule: {sched.name or schedule_id}")
-            task = asyncio.create_task(self.executor.execute(sched, self.db, release_schedule=False))
-            self._in_flight.add(task)
-            task.add_done_callback(self._in_flight.discard)
+            self.track(asyncio.create_task(self.executor.execute(sched, self.db, release_schedule=False)))
         except Exception as exc:
             log_error(f"Error triggering schedule {schedule_id}: {exc}")
+
+    def track(self, task: "asyncio.Task[Any]") -> None:
+        """Hold a run started outside the poll loop, so stop() cancels and awaits it with the rest."""
+        self._in_flight.add(task)
+        task.add_done_callback(self._in_flight.discard)

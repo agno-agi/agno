@@ -9,69 +9,59 @@
 </div>
 
 <p align="center">
-  Build, run, and manage agent platforms.<br/>
+  The proactive agent platform<br/>
 </p>
 
 ## Introduction
 
-Agno is an SDK for building agent platforms.
+Agno is a proactive agent platform. Give your agents goals like "fix issues reported in #bugs", "keep our docs in sync" or "turn customer questions into help articles". Agno monitors sources like GitHub and Slack, figures out what needs to be done and puts the right agents to work.
 
-- Build agents using any agent framework.
-- Run them as production services with tracing, scheduling, and RBAC.
-- Manage using a single control plane.
+Agno can accomplish work using coding agents, custom agents, multi-agent teams and workflows. Your platform runs securely in your cloud, with access controlled using roles and service accounts. You own the code, data, and workflows that make your agents useful to your business.
 
-Agno allows you to own your agent stack. Maintain control of your data, context, tools, permissions, memory and human-review loops. Run your platform in your cloud, and manage it using a beautiful UI.
+**Build agents for your company and customers, run them in your cloud, put them to work.**
 
-<img width="3192" height="2038" alt="demo-os" src="https://github.com/user-attachments/assets/6d21e6bc-111f-4b81-ba29-6550fead89b2" />
-
-## What you can build
-
-Agno can bring any agent to life, here are some examples:
-
-- [Coda →](https://docs.agno.com/tutorials/coda/overview) A code companion that lives in Slack and works alongside your team.
-- [Dash →](https://docs.agno.com/tutorials/dash/overview) A self-learning data agent that grounds answers in 6 layers of context.
-- [Scout →](https://docs.agno.com/tutorials/scout/overview) A context agent that navigates Slack and Google Drive to answer questions.
-- [Auto Improving Agent Platform →](https://docs.agno.com/tutorials/starter/overview) Build your own agent platform with an auto-improvement loop.
+<img width="3266" height="2584" alt="agentos-home" src="https://github.com/user-attachments/assets/d79d0c02-2b8a-43f1-acb7-989bf5243e61" />
 
 ## Get started
 
-- [Read the docs](https://docs.agno.com)
-- [Build your first agent in 20 lines of code.](https://docs.agno.com/first-agent)
-- [Build an auto-improving agent platform managed entirely by claude code.](https://docs.agno.com/tutorials/starter/overview)
+Give this prompt to your coding agent to set up your agent platform locally. We'll use the Render template here. See the [setup guide](https://docs.agno.com/agent-platform/setup) for other cloud providers.
 
-## Features
+```text
+Help me set up my agent platform.
 
-- [Production API](https://docs.agno.com/runtime/serve-as-api). 50+ endpoints with SSE and websockets to build a product on top.
-- [Storage](https://docs.agno.com/runtime/storage). Store sessions, memory, knowledge, and traces in your own database.
-- [100+ integrations](https://docs.agno.com/tools/toolkits/overview). Integrate with 100+ tools using pre-built toolkits.
-- [Context Providers](https://docs.agno.com/runtime/context). Access live data from Slack, Drive, wikis, MCP, and custom sources.
-- [Human approval](https://docs.agno.com/runtime/human-approval). Pause runs for user confirmation. Block tools that require admin approval.
-- [Observability](https://docs.agno.com/runtime/observability). Get monitoring via OpenTelemetry tracing, run history, and audit logs out of the box.
-- [Security](https://docs.agno.com/runtime/security-and-auth). Get JWT-based RBAC and multi-user, multi-tenant isolation out of the box.
-- [Interfaces](https://docs.agno.com/runtime/interfaces). Expose your agents via Slack, Telegram, WhatsApp, Discord, AG-UI, A2A.
-- [Scheduling](https://docs.agno.com/runtime/scheduling). Cron-based scheduling and background jobs with no external infrastructure.
-- [Deploy anywhere](https://docs.agno.com/runtime/deploy). Run on any cloud platform that runs containers. Docker, Railway, AWS, GCP.
+Clone https://github.com/agno-agi/agentos-render into a folder called agent-platform, cd in, and run the setup-platform skill (in .agents/skills/).
+```
 
-## Use Agno with your coding agent
+Your coding agent will configure your local environment, start AgentOS and PostgreSQL, and check that Super Agent can answer a message. Add your model credentials to `.env` when prompted.
 
-Two options:
+Connect your platform to [os.agno.com](https://os.agno.com) and [build your first agent](https://docs.agno.com/agent-platform/first-agent).
 
-1. Add Agno docs as an indexed source. In Cursor: Settings → Indexing & Docs → Add `https://docs.agno.com/llms-full.txt`. Also works in VSCode, Windsurf, and similar tools.
-2. Add Agno docs as an MCP server. Add [docs.agno.com/mcp](https://docs.agno.com/mcp) to your favourite coding agent.
+## Templates for every cloud
 
-Read the full guide [here](https://docs.agno.com/coding-agents).
+The Agno Agent Platform runs in your cloud. Choose the starter template for your cloud: [Docker](https://github.com/agno-agi/agentos-docker) · [Railway](https://github.com/agno-agi/agentos-railway) · [AWS](https://github.com/agno-agi/agentos-aws) · [GCP](https://github.com/agno-agi/agentos-gcp) · [Azure](https://github.com/agno-agi/agentos-azure) · [Fly.io](https://github.com/agno-agi/agentos-fly) · [Render](https://github.com/agno-agi/agentos-render) · [Modal](https://github.com/agno-agi/agentos-modal) · [Helm](https://github.com/agno-agi/agentos-helm)
+
+## What's in your agent platform?
+
+| Component | What you can do |
+| --- | --- |
+| [Agno SDK](https://docs.agno.com/features/sdk/overview) | Build agents, teams and workflows in Python. Choose your models, connect tools and give agents access to your knowledge base. |
+| [AgentOS](https://docs.agno.com/features/runtime) | Run agents in your cloud. Embed them in your product through the [API](https://docs.agno.com/features/api), connect Claude and ChatGPT over [MCP](https://docs.agno.com/features/mcp-server) or talk to them in [Slack](https://docs.agno.com/agent-platform/connect-slack). |
+| [Super Agent](https://docs.agno.com/features/super-agent) | Ask Super Agent to build agents and delegate work. Connect Slack to get a message when your team needs to make a decision. |
+| [CompanyOS](https://docs.agno.com/features/company-os/overview) | Set goals, choose where agents look for work and track each task from proposal to review. |
+| [Control Plane](https://docs.agno.com/features/control-plane) | Inspect conversations and traces, review approvals and manage who can run each agent. |
 
 ## Community
 
-- [X](https://x.com/AgnoAgi): follow for releases and demos
-- [Newsletter](https://www.agno.com/the-agno-loop-newsletter): monthly updates on what's shipping
+Follow [Agno on X](https://x.com/AgnoAgi) for releases and demos, or subscribe to [The Agno Loop](https://www.agno.com/the-agno-loop-newsletter).
 
-## Contributing
+See the [contributing guide](CONTRIBUTING.md) to contribute.
 
-See the [contributing guide](https://github.com/agno-agi/agno/blob/main/CONTRIBUTING.md).
+## License
+
+Agno is distributed under the [Apache 2.0 license](LICENSE).
 
 ## Telemetry
 
-Agno logs which model providers are used to prioritize updates. Disable with `AGNO_TELEMETRY=false`.
+Agno sends a telemetry event per agent so we know which model providers to prioritize. Prompts, messages, and outputs are never sent. Disable by setting `AGNO_TELEMETRY=false`.
 
 <p align="right"><a href="#top">↑ Back to top</a></p>

@@ -4,9 +4,8 @@ from time import time
 from typing import Any, Dict, List, Optional
 
 from agno.media import Audio, File, Image, Video
-from agno.metrics import ToolCallMetrics
+from agno.metrics import MessageMetrics, ToolCallMetrics
 from agno.models.message import Citations
-from agno.models.metrics import MessageMetrics
 from agno.tools.function import UserFeedbackQuestion, UserInputField
 
 
@@ -34,6 +33,9 @@ class ToolExecution:
     tool_call_error: Optional[bool] = None
     result: Optional[str] = None
     metrics: Optional[ToolCallMetrics] = None
+
+    # Name of the Toolkit the called function came from, if any
+    toolkit: Optional[str] = None
 
     # In the case where a tool call creates a run of an agent/team/workflow
     child_run_id: Optional[str] = None
@@ -63,9 +65,32 @@ class ToolExecution:
     # ID of the approval record created for this tool (set when the run pauses).
     approval_id: Optional[str] = None
 
+    # Enclosing tool invocation, when an external harness delegates work to a subagent.
+    parent_tool_call_id: Optional[str] = None
+
+    # A tool's own record of a call it paused mid-call to ask the user, handed back on resume.
+    # Owned by the run: continue keeps the stored copy, never a client's.
+    resume_state: Optional[Dict[str, Any]] = None
+    # What paused the call mid-way, such as "mcp_elicitation". Such a call can pause again after it is
+    # answered, each time with a new requirement id, so a UI keys its forms on the requirement id.
+    pause_source: Optional[str] = None
+    # Names the current round of a mid-call pause. A client sends it back with its answers, so an
+    # answer to an earlier round (even one asking the same question) cannot answer this one.
+    pause_id: Optional[str] = None
+
+    # A mid-call pause that asks the user to open links, each {"url", "message"}, instead of a form
+    requires_url_action: Optional[bool] = None
+    # Answered like a confirmation: confirmed=True retries the tool (accept), confirmed=False declines
+    url_requests: Optional[List[Dict[str, str]]] = None
+
     @property
     def is_paused(self) -> bool:
-        return bool(self.requires_confirmation or self.requires_user_input or self.external_execution_required)
+        return bool(
+            self.requires_confirmation
+            or self.requires_user_input
+            or self.external_execution_required
+            or self.requires_url_action
+        )
 
     def to_dict(self) -> Dict[str, Any]:
         _dict = asdict(self)
@@ -84,8 +109,10 @@ class ToolExecution:
     def from_dict(cls, data: Dict[str, Any]) -> "ToolExecution":
         return cls(
             tool_call_id=data.get("tool_call_id"),
+            parent_tool_call_id=data.get("parent_tool_call_id"),
             tool_name=data.get("tool_name"),
             tool_args=data.get("tool_args"),
+            toolkit=data.get("toolkit"),
             tool_call_error=data.get("tool_call_error"),
             result=data.get("result"),
             child_run_id=data.get("child_run_id"),
@@ -105,9 +132,51 @@ class ToolExecution:
             external_execution_silent=data.get("external_execution_silent"),
             approval_type=data.get("approval_type"),
             approval_id=data.get("approval_id"),
+            resume_state=data.get("resume_state"),
+            pause_source=data.get("pause_source"),
+            pause_id=data.get("pause_id"),
+            requires_url_action=data.get("requires_url_action"),
+            url_requests=data.get("url_requests"),
             metrics=ToolCallMetrics.from_dict(data["metrics"]) if data.get("metrics") else None,
             **{"created_at": data["created_at"]} if "created_at" in data else {},
         )
+
+
+def merge_tool_executions(current: Optional[List[ToolExecution]], incoming: List[ToolExecution]) -> List[ToolExecution]:
+    """Merge tool executions into a run's list.
+
+    An incoming entry replaces the stored one in place and a new one is appended. Entries the
+    incoming list does not carry stay: a streamed run and a continued run hold executions the
+    model response never saw. A stored child_run_id is kept when the incoming entry has none.
+
+    Matched on the call, not on tool_call_id alone: ids can repeat across turns (some providers
+    send none and a fallback like call_{i} is used), and each stored entry is matched at most once.
+    """
+    if current is None:
+        return list(incoming)
+    unmatched = list(range(len(current)))
+    for tool in incoming:
+        index = next((i for i in unmatched if _is_same_call(current[i], tool)), None)
+        if index is None:
+            current.append(tool)
+            continue
+        unmatched.remove(index)
+        if tool.child_run_id is None:
+            tool.child_run_id = current[index].child_run_id
+        current[index] = tool
+    return current
+
+
+def _is_same_call(stored: ToolExecution, incoming: ToolExecution) -> bool:
+    """Whether two tool executions are the same call."""
+    if stored is incoming:
+        return True
+    return (
+        bool(incoming.tool_call_id)
+        and stored.tool_call_id == incoming.tool_call_id
+        and stored.tool_name == incoming.tool_name
+        and stored.tool_args == incoming.tool_args
+    )
 
 
 @dataclass
@@ -143,7 +212,7 @@ class ModelResponse:
 
     response_usage: Optional[MessageMetrics] = None
 
-    created_at: int = int(time())
+    created_at: int = field(default_factory=lambda: int(time()))
 
     extra: Optional[Dict[str, Any]] = None
 
@@ -224,7 +293,7 @@ class ModelResponse:
 
         # Reconstruct response usage (Metrics)
         if data.get("response_usage") and isinstance(data["response_usage"], dict):
-            from agno.models.metrics import MessageMetrics as _MessageMetrics
+            from agno.metrics import MessageMetrics as _MessageMetrics
 
             data["response_usage"] = _MessageMetrics.from_dict(data["response_usage"])
 

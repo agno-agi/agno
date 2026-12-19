@@ -2,32 +2,44 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import deque
 from typing import (
     TYPE_CHECKING,
+    Any,
     AsyncIterator,
     Callable,
     Dict,
     Iterator,
     List,
     Optional,
+    Set,
     Union,
     cast,
 )
 
 if TYPE_CHECKING:
     from agno.agent.agent import Agent
+    from agno.fs.toolkit import FileSystemTools
+    from agno.offload.store import ResultStore
 
+from agno.metrics import MessageMetrics
 from agno.models.base import Model
 from agno.models.message import Message
-from agno.models.metrics import MessageMetrics
 from agno.models.response import ModelResponse, ModelResponseEvent, ToolExecution
 from agno.run import RunContext
 from agno.run.agent import RunOutput, RunOutputEvent
 from agno.run.messages import RunMessages
 from agno.session import AgentSession
 from agno.tools import Toolkit
-from agno.tools.function import Function
+from agno.tools.function import Function, entrypoint_accepts_media
+from agno.tools.input_required import ToolResume, tool_resume
+from agno.tools.toolkit import (
+    ToolkitKey,
+    _emits_toolkit_instructions,
+    _group_source_toolkits,
+    _toolkit_key,
+)
 from agno.utils.agent import (
     collect_joint_audios,
     collect_joint_files,
@@ -41,6 +53,22 @@ from agno.utils.events import (
     handle_event,
 )
 from agno.utils.log import log_debug, log_warning
+
+
+def _active_result_store(owner: Any) -> Optional["ResultStore"]:
+    """The ResultStore of the Agent or Team this run belongs to, or None when offloading is off."""
+    return getattr(owner, "_result_store", None)
+
+
+def result_store_kwargs(owner: Any) -> Dict[str, Any]:
+    """The ``result_store=`` kwarg for a model call, or nothing at all.
+
+    With offloading off the kwarg is omitted entirely, so a Model subclass
+    that overrides ``response`` with an older parameter list keeps working
+    until its owner actually opts into offloading.
+    """
+    store = getattr(owner, "_result_store", None)
+    return {"result_store": store} if store is not None else {}
 
 
 def raise_if_async_tools(agent: Agent) -> None:
@@ -102,6 +130,98 @@ def _raise_if_async_tools_in_list(tools: list) -> None:
                 )
 
 
+def _namespace_filesystem_toolkit(toolkit: FileSystemTools, index: int) -> FileSystemTools:
+    """Qualify each store's tools without mutating the supplied toolkit.
+
+    Position distinguishes duplicate namespace labels. Truncation keeps built-in
+    tool names within model providers' 64-character limit. A store's description
+    follows its namespace on every tool, so the model can pick a store from the
+    tool list alone. The description is shown as written: the tool names in it
+    are not qualified.
+    """
+    import re
+
+    namespace = toolkit.fs.namespace
+    label = re.sub(r"[^a-zA-Z0-9_]", "_", namespace)[:24]
+    return _prefixed_filesystem_toolkit(toolkit, f"fs_{index}_{label}", f"Filesystem namespace: {namespace!r}.")
+
+
+def _prefixed_filesystem_toolkit(toolkit: FileSystemTools, prefix: str, header: str) -> FileSystemTools:
+    """A copy of a store's toolkit with every tool named ``<prefix>_<tool>``.
+
+    ``header`` opens each tool's description and the toolkit's instructions, followed by the
+    store's description. The supplied toolkit is not changed.
+    """
+    import re
+    from copy import copy
+
+    from agno.tools.function import get_entrypoint_docstring
+
+    renamed = copy(toolkit)
+    renamed.name = prefix
+    renamed.id = prefix
+    names = {name: f"{prefix}_{name}" for name in toolkit.FULL_TOOLS}
+    pattern = re.compile(r"\b(" + "|".join(names) + r")\b")
+
+    def qualify(text: str) -> str:
+        return pattern.sub(lambda match: names[match.group(0)], text)
+
+    described = toolkit.description_line
+    tool_header = f"{header} {described}" if described else header
+
+    def rename_functions(functions: Dict[str, Function]) -> Dict[str, Function]:
+        result: Dict[str, Function] = {}
+        for name, function in functions.items():
+            renamed_function = function._per_run_copy()
+            renamed_function.name = names.get(name, f"{prefix}_{name}")
+            description = function.description or (
+                get_entrypoint_docstring(function.entrypoint) if function.entrypoint else ""
+            )
+            renamed_function.description = f"{tool_header}\n{qualify(description)}"
+            renamed_function.source_toolkit = renamed
+            result[renamed_function.name] = renamed_function
+        return result
+
+    renamed.functions = rename_functions(toolkit.functions)
+    renamed.async_functions = rename_functions(toolkit.async_functions)
+    if toolkit.instructions:
+        guidance = toolkit.instructions
+        lead = ""
+        if described and guidance.startswith(f"{described}\n"):
+            # The description leads the toolkit's instructions and is not qualified.
+            lead = f"{described}\n"
+            guidance = guidance[len(lead) :]
+        renamed.instructions = f"{header}\n{lead}{qualify(guidance)}"
+    return renamed
+
+
+def _append_filesystem_tools(
+    agent: Agent,
+    agent_tools: List[Union[Toolkit, Callable, Function, Dict]],
+) -> None:
+    """Inject the managed filesystem toolkit into this run's resolved tools."""
+    filesystem = agent.filesystem_instance
+    if filesystem is None:
+        return
+
+    from agno.fs.toolkit import FileSystemTools
+
+    if any(isinstance(tool, FileSystemTools) for tool in agent_tools):
+        raise ValueError(
+            "filesystem manages its own FileSystemTools. Remove the manually configured "
+            "FileSystemTools or disable the filesystem setting."
+        )
+    # Each FileSystem carries its own tool options (read_only, allow_delete, include_tools).
+    if isinstance(agent.filesystem, list):
+        for index, store in enumerate(agent.filesystem, start=1):
+            toolkit = store.tools(add_instructions=True)
+            if len(agent.filesystem) > 1:
+                toolkit = _namespace_filesystem_toolkit(toolkit, index)
+            agent_tools.append(toolkit)
+        return
+    agent_tools.append(filesystem.tools(add_instructions=True))
+
+
 def get_tools(
     agent: Agent,
     run_response: RunOutput,
@@ -126,6 +246,10 @@ def get_tools(
     resolved_tools = get_resolved_tools(agent, run_context)
     resolved_knowledge = get_resolved_knowledge(agent, run_context)
 
+    # Append client_tools (e.g., AG-UI frontend tools) if present
+    if run_context.client_tools:
+        resolved_tools = list(resolved_tools or []) + list(run_context.client_tools)
+
     # Connect tools that require connection management
     _init.connect_connectable_tools(agent)
 
@@ -135,9 +259,20 @@ def get_tools(
         _raise_if_async_tools_in_list(resolved_tools)
         agent_tools.extend(resolved_tools)
 
+    # Read-only search over history this session compacted away. Scoped to
+    # this session's archive namespace, so one session can never read another's,
+    # and for a team member to its own folds, never the leader's.
+    from agno.agent._messages import search_tools
+
+    agent_tools.extend(search_tools(agent, session, run_response))
+
+    _append_filesystem_tools(agent, agent_tools)
+
     # Add tools for accessing memory
     if agent.read_chat_history:
         agent_tools.append(_default_tools.get_chat_history_function(agent, session=session))
+    if agent.search_chat_history:
+        agent_tools.append(_default_tools.search_chat_history_function(agent, session=session))
     if agent.read_tool_call_history:
         agent_tools.append(_default_tools.get_tool_call_history_function(agent, session=session))
     if agent.search_past_sessions:
@@ -158,7 +293,18 @@ def get_tools(
         )
 
     if agent.enable_agentic_memory:
-        agent_tools.append(_default_tools.get_update_user_memory_function(agent, user_id=user_id, async_mode=False))
+        agent_tools.append(
+            _default_tools.get_update_user_memory_function(
+                agent, user_id=user_id, run_response=run_response, async_mode=False
+            )
+        )
+
+    # Read-back tools for offloaded results
+    if agent._result_store is not None:
+        from agno.offload.tools import get_read_result_function, get_search_result_function
+
+        agent_tools.append(get_read_result_function(agent, run_context=run_context, async_mode=False))
+        agent_tools.append(get_search_result_function(agent, run_context=run_context, async_mode=False))
 
     # Add learning machine tools
     if agent._learning is not None:
@@ -166,11 +312,10 @@ def get_tools(
             user_id=user_id,
             session_id=session.session_id if session else None,
             agent_id=agent.id,
+            run_context=run_context,
+            run_metrics=run_response.metrics,
         )
         agent_tools.extend(learning_tools)
-
-    if agent.enable_agentic_culture:
-        agent_tools.append(_default_tools.get_update_cultural_knowledge_function(agent, async_mode=False))
 
     if agent.enable_agentic_state:
         agent_tools.append(
@@ -196,7 +341,7 @@ def get_tools(
         )
 
     if resolved_knowledge is not None and agent.update_knowledge:
-        agent_tools.append(agent.add_to_knowledge)
+        agent_tools.append(_default_tools.create_add_to_knowledge_tool(agent, run_context=run_context))
 
     # Add tools for accessing skills
     if agent.skills is not None:
@@ -230,6 +375,10 @@ async def aget_tools(
     resolved_tools = get_resolved_tools(agent, run_context)
     resolved_knowledge = get_resolved_knowledge(agent, run_context)
 
+    # Append client_tools (e.g., AG-UI frontend tools) if present
+    if run_context.client_tools:
+        resolved_tools = list(resolved_tools or []) + list(run_context.client_tools)
+
     # Connect tools that require connection management
     _init.connect_connectable_tools(agent)
 
@@ -239,10 +388,8 @@ async def aget_tools(
     # Add provided tools
     if resolved_tools is not None:
         for tool in resolved_tools:
-            # Alternate method of using isinstance(tool, (MCPTools, MultiMCPTools)) to avoid imports
-            is_mcp_tool = hasattr(type(tool), "__mro__") and any(
-                c.__name__ in ["MCPTools", "MultiMCPTools"] for c in type(tool).__mro__
-            )
+            # Alternate method of using isinstance(tool, MCPTools) to avoid imports
+            is_mcp_tool = hasattr(type(tool), "__mro__") and any(c.__name__ == "MCPTools" for c in type(tool).__mro__)
 
             if is_mcp_tool:
                 if tool.refresh_connection:  # type: ignore
@@ -250,14 +397,10 @@ async def aget_tools(
                         is_alive = await tool.is_alive()  # type: ignore
                         if not is_alive:
                             await tool.connect(force=True)  # type: ignore
-                    except (RuntimeError, BaseException) as e:
-                        log_warning(f"Failed to check if MCP tool is alive or to connect to it: {str(e)}")
-                        continue
-
-                    try:
-                        await tool.build_tools()  # type: ignore
-                    except (RuntimeError, BaseException) as e:
-                        log_warning(f"Failed to build tools for {str(tool)}: {str(e)}")
+                        else:
+                            await tool.build_tools()  # type: ignore
+                    except Exception as e:
+                        log_warning(f"Failed to refresh MCP tool {str(tool)}: {str(e)}")
                         continue
 
                 # Only add the tool if it successfully connected and built its tools
@@ -267,9 +410,20 @@ async def aget_tools(
             # Add the tool (MCP tools that passed checks, or any non-MCP tool)
             agent_tools.append(tool)
 
+    # Read-only search over history this session compacted away. Scoped to
+    # this session's archive namespace, so one session can never read another's,
+    # and for a team member to its own folds, never the leader's.
+    from agno.agent._messages import search_tools
+
+    agent_tools.extend(search_tools(agent, session, run_response))
+
+    _append_filesystem_tools(agent, agent_tools)
+
     # Add tools for accessing memory
     if agent.read_chat_history:
         agent_tools.append(_default_tools.get_chat_history_function(agent, session=session))
+    if agent.search_chat_history:
+        agent_tools.append(_default_tools.search_chat_history_function(agent, session=session))
     if agent.read_tool_call_history:
         agent_tools.append(_default_tools.get_tool_call_history_function(agent, session=session))
     if agent.search_past_sessions:
@@ -290,7 +444,18 @@ async def aget_tools(
         )
 
     if agent.enable_agentic_memory:
-        agent_tools.append(_default_tools.get_update_user_memory_function(agent, user_id=user_id, async_mode=True))
+        agent_tools.append(
+            _default_tools.get_update_user_memory_function(
+                agent, user_id=user_id, run_response=run_response, async_mode=True
+            )
+        )
+
+    # Read-back tools for offloaded results
+    if agent._result_store is not None:
+        from agno.offload.tools import get_read_result_function, get_search_result_function
+
+        agent_tools.append(get_read_result_function(agent, run_context=run_context, async_mode=True))
+        agent_tools.append(get_search_result_function(agent, run_context=run_context, async_mode=True))
 
     # Add learning machine tools (async)
     if agent._learning is not None:
@@ -298,11 +463,10 @@ async def aget_tools(
             user_id=user_id,
             session_id=session.session_id if session else None,
             agent_id=agent.id,
+            run_context=run_context,
+            run_metrics=run_response.metrics,
         )
         agent_tools.extend(learning_tools)
-
-    if agent.enable_agentic_culture:
-        agent_tools.append(_default_tools.get_update_cultural_knowledge_function(agent, async_mode=True))
 
     if agent.enable_agentic_state:
         agent_tools.append(
@@ -328,7 +492,7 @@ async def aget_tools(
         )
 
     if resolved_knowledge is not None and agent.update_knowledge:
-        agent_tools.append(agent.add_to_knowledge)
+        agent_tools.append(_default_tools.create_add_to_knowledge_tool(agent, run_context=run_context))
 
     # Add tools for accessing skills
     if agent.skills is not None:
@@ -346,7 +510,37 @@ def parse_tools(
 ) -> List[Union[Function, dict]]:
     _function_names: List[str] = []
     _functions: List[Union[Function, dict]] = []
+    _toolkit_instruction_keys: Set[ToolkitKey] = set()
+    _source_toolkit_last_index, _source_toolkit_members, _toolkit_keys = _group_source_toolkits(tools)
     agent._tool_instructions = []
+
+    def toolkit_key(toolkit: Toolkit) -> ToolkitKey:
+        # The key folds the toolkit's whole function surface; memoized so one
+        # collection pass computes it once per toolkit, not once per member.
+        key = _toolkit_keys.get(id(toolkit))
+        if key is None:
+            key = _toolkit_keys[id(toolkit)] = _toolkit_key(toolkit)
+        return key
+
+    def add_toolkit_instructions(toolkit: Toolkit) -> None:
+        key = toolkit_key(toolkit)
+        if key in _toolkit_instruction_keys:
+            return
+        if toolkit.add_instructions and toolkit.instructions is not None:
+            if agent._tool_instructions is None:
+                agent._tool_instructions = []
+            agent._tool_instructions.append(toolkit.instructions)
+            _toolkit_instruction_keys.add(key)
+
+    def emits_toolkit_instructions(source_toolkit: Toolkit, index: int) -> bool:
+        return _emits_toolkit_instructions(
+            source_toolkit,
+            index,
+            key=toolkit_key(source_toolkit),
+            last_index=_source_toolkit_last_index,
+            members=_source_toolkit_members,
+            async_mode=async_mode,
+        )
 
     # Get output_schema from run_context
     output_schema = run_context.output_schema if run_context else None
@@ -361,7 +555,10 @@ def parse_tools(
     ):
         strict = True
 
-    for tool in tools:
+    for tool_index, tool in enumerate(tools):
+        # ComponentTool markers are rejected at the API boundary (Agent __init__ /
+        # set_tools / add_tool), so anything reaching here is already a real tool -- no
+        # per-run guard, which would tax every run to catch a case the entry points own.
         if isinstance(tool, Dict):
             # If a dict is passed, it is a builtin tool
             # that is run by the model provider and not the Agent
@@ -379,7 +576,9 @@ def parse_tools(
                     )
                     continue
                 _function_names.append(name)
-                _func = _func.model_copy(deep=True)
+                _func = _func._per_run_copy()
+                if isinstance(tool.name, str) and tool.name:
+                    _func.owning_toolkit = tool.recorded_name
                 _func._agent = agent
                 if agent._team is not None:
                     _func._team = agent._team
@@ -398,16 +597,25 @@ def parse_tools(
                     agent._tool_instructions.append(_func.instructions)
 
             # Add instructions from the toolkit
-            if tool.add_instructions and tool.instructions is not None:
-                agent._tool_instructions.append(tool.instructions)
+            add_toolkit_instructions(tool)
 
         elif isinstance(tool, Function):
+            source_toolkit = tool.source_toolkit if isinstance(tool.source_toolkit, Toolkit) else None
+            emit_toolkit_instructions = source_toolkit is not None and emits_toolkit_instructions(
+                source_toolkit, tool_index
+            )
             if tool.name in _function_names:
                 log_warning(f"Duplicate tool name '{tool.name}' already registered on agent; skipping the duplicate.")
+                if emit_toolkit_instructions and source_toolkit is not None:
+                    add_toolkit_instructions(source_toolkit)
                 continue
             _function_names.append(tool.name)
 
-            tool = tool.model_copy(deep=True)
+            tool = tool._per_run_copy()
+            # The saved toolkit name can be stale (renamed, or an MCP default name
+            # holding the old command's arguments): record the live toolkit's name,
+            # and no name when no live toolkit runs the function
+            tool.owning_toolkit = tool.bound_toolkit.recorded_name if isinstance(tool.bound_toolkit, Toolkit) else None
             # Respect the function's explicit strict setting if set
             effective_strict = strict if tool.strict is None else tool.strict
             tool.process_entrypoint(strict=effective_strict)
@@ -426,6 +634,13 @@ def parse_tools(
             if tool.add_instructions and tool.instructions is not None:
                 agent._tool_instructions.append(tool.instructions)
 
+            # DB-loaded toolkit members are bare Functions. Their live owning
+            # Toolkit is restored by Registry.rehydrate_function; add its
+            # guidance after all its member Functions, matching live Toolkit
+            # instruction order, and only once.
+            if emit_toolkit_instructions and source_toolkit is not None:
+                add_toolkit_instructions(source_toolkit)
+
         elif callable(tool):
             try:
                 function_name = tool.__name__
@@ -437,6 +652,8 @@ def parse_tools(
                     continue
                 _function_names.append(function_name)
 
+                # from_callable caches the derivation and returns an isolated
+                # per-run copy, so no further copy is needed before mutating it.
                 _func = Function.from_callable(tool, strict=strict)
                 # Detect @approval sentinel on raw callable
                 _approval_type = getattr(tool, "_agno_approval_type", None)
@@ -454,7 +671,6 @@ def parse_tools(
                             "('requires_confirmation', 'requires_user_input', or 'external_execution') "
                             "to be set on @tool()."
                         )
-                _func = _func.model_copy(deep=True)
                 _func._agent = agent
                 if agent._team is not None:
                     _func._team = agent._team
@@ -490,11 +706,9 @@ def determine_tools_for_model(
 
     # Update the session state for the functions
     if _functions:
-        from inspect import signature
-
         # Check if any functions need media before collecting
         needs_media = any(
-            any(param in signature(func.entrypoint).parameters for param in ["images", "videos", "audios", "files"])
+            entrypoint_accepts_media(func.entrypoint)
             for func in _functions
             if isinstance(func, Function) and func.entrypoint is not None
         )
@@ -521,7 +735,43 @@ def determine_tools_for_model(
 # ---------------------------------------------------------------------------
 
 
-def handle_external_execution_update(agent: Agent, run_messages: RunMessages, tool: ToolExecution):
+def _offload_continue_result(agent: Any, run_response: Optional[RunOutput], tool: ToolExecution, content: str) -> str:
+    """The tool message content for a result produced on a continue-run path.
+
+    A result that arrives after a pause (external execution, user input, user
+    feedback) is a tool result like any other: an oversized one is stored and
+    the message holds the envelope. A result that ends the run stays inline,
+    since it is the answer the caller receives.
+    """
+    result_store = _active_result_store(agent)
+    if (
+        result_store is None
+        or run_response is None
+        or run_response.session_id is None
+        or run_response.run_id is None
+        or tool.tool_call_error
+        or tool.stop_after_tool_call
+        or not result_store.should_offload(tool.tool_name, content)
+    ):
+        return content
+    return result_store.offload_for_model(
+        session_id=run_response.session_id,
+        run_id=run_response.run_id,
+        tool_call_id=tool.tool_call_id or tool.tool_name or "continue",
+        tool_name=tool.tool_name or "continue",
+        tool_args=tool.tool_args,
+        output=content,
+        user_id=run_response.user_id,
+        shared=getattr(agent, "members", None) is not None,
+    )
+
+
+def handle_external_execution_update(
+    agent: Agent,
+    run_messages: RunMessages,
+    tool: ToolExecution,
+    run_response: Optional[RunOutput] = None,
+):
     agent.model = cast(Model, agent.model)
 
     if tool.result is not None:
@@ -530,6 +780,11 @@ def handle_external_execution_update(agent: Agent, run_messages: RunMessages, to
             if msg.tool_call_id == tool.tool_call_id:
                 break
         else:
+            # Only text is offloaded. A list result is structured content the
+            # model must receive as it is. The ToolExecution carries the
+            # envelope too, so the persisted session row stays small.
+            if isinstance(tool.result, str):
+                tool.result = _offload_continue_result(agent, run_response, tool, tool.result)
             run_messages.messages.append(
                 Message(
                     role=agent.model.tool_message_role,
@@ -553,7 +808,9 @@ def handle_user_input_update(agent: Agent, tool: ToolExecution):
         tool.tool_args[field.name] = field.value
 
 
-def handle_get_user_input_tool_update(agent: Agent, run_messages: RunMessages, tool: ToolExecution):
+def handle_get_user_input_tool_update(
+    agent: Agent, run_messages: RunMessages, tool: ToolExecution, run_response: Optional[RunOutput] = None
+):
     import json
 
     agent.model = cast(Model, agent.model)
@@ -564,11 +821,12 @@ def handle_get_user_input_tool_update(agent: Agent, run_messages: RunMessages, t
         {"name": user_input_field.name, "value": user_input_field.value}
         for user_input_field in tool.user_input_schema or []
     ]
+    content = f"User inputs retrieved: {json.dumps(user_input_result, ensure_ascii=False)}"
     # Add the tool call result to the run_messages
     run_messages.messages.append(
         Message(
             role=agent.model.tool_message_role,
-            content=f"User inputs retrieved: {json.dumps(user_input_result)}",
+            content=_offload_continue_result(agent, run_response, tool, content),
             tool_call_id=tool.tool_call_id,
             tool_name=tool.tool_name,
             tool_args=tool.tool_args,
@@ -577,7 +835,9 @@ def handle_get_user_input_tool_update(agent: Agent, run_messages: RunMessages, t
     )
 
 
-def handle_ask_user_tool_update(agent: Agent, run_messages: RunMessages, tool: ToolExecution):
+def handle_ask_user_tool_update(
+    agent: Agent, run_messages: RunMessages, tool: ToolExecution, run_response: Optional[RunOutput] = None
+):
     import json
 
     agent.model = cast(Model, agent.model)
@@ -586,10 +846,11 @@ def handle_ask_user_tool_update(agent: Agent, run_messages: RunMessages, tool: T
     feedback_result = [
         {"question": q.question, "selected": q.selected_options or []} for q in tool.user_feedback_schema
     ]
+    content = f"User feedback received: {json.dumps(feedback_result, ensure_ascii=False)}"
     run_messages.messages.append(
         Message(
             role=agent.model.tool_message_role,
-            content=f"User feedback received: {json.dumps(feedback_result)}",
+            content=_offload_continue_result(agent, run_response, tool, content),
             tool_call_id=tool.tool_call_id,
             tool_name=tool.tool_name,
             tool_args=tool.tool_args,
@@ -660,6 +921,7 @@ def run_tool(
     for call_result in agent.model.run_function_call(
         function_call=function_call,
         function_call_results=function_call_results,
+        result_store=_active_result_store(agent),
     ):
         if isinstance(call_result, ModelResponse):
             if call_result.event == ModelResponseEvent.tool_call_started.value:
@@ -683,6 +945,7 @@ def run_tool(
                 tool_execution = call_result.tool_executions[0]
                 tool.result = tool_execution.result
                 tool.tool_call_error = tool_execution.tool_call_error
+                tool.metrics = tool_execution.metrics
                 if stream_events:
                     if team_mode:
                         yield handle_event(  # type: ignore
@@ -775,6 +1038,7 @@ async def arun_tool(
         function_calls=[function_call],
         function_call_results=function_call_results,
         skip_pause_check=True,
+        result_store=_active_result_store(agent),
     ):
         if isinstance(call_result, ModelResponse):
             if call_result.event == ModelResponseEvent.tool_call_started.value:
@@ -793,10 +1057,25 @@ async def arun_tool(
                             events_to_skip=agent.events_to_skip,  # type: ignore
                             store_events=agent.store_events,
                         )
+            if call_result.event == ModelResponseEvent.tool_call_paused.value and call_result.tool_executions:
+                # A resumed tool asked again: the call stays paused with the new questions
+                paused_tool = call_result.tool_executions[0]
+                tool.requires_user_input = paused_tool.requires_user_input
+                tool.answered = None
+                # A new question: a decline of the last one does not carry over
+                tool.confirmed = None
+                tool.confirmation_note = None
+                tool.user_input_schema = paused_tool.user_input_schema
+                tool.requires_url_action = paused_tool.requires_url_action
+                tool.url_requests = paused_tool.url_requests
+                tool.resume_state = paused_tool.resume_state
+                tool.pause_source = paused_tool.pause_source
+                tool.pause_id = paused_tool.pause_id
             if call_result.event == ModelResponseEvent.tool_call_completed.value and call_result.tool_executions:
                 tool_execution = call_result.tool_executions[0]
                 tool.result = tool_execution.result
                 tool.tool_call_error = tool_execution.tool_call_error
+                tool.metrics = tool_execution.metrics
                 if stream_events:
                     if team_mode:
                         yield handle_event(  # type: ignore
@@ -847,12 +1126,100 @@ async def arun_tool(
         run_messages.messages.extend(function_call_results)
 
 
+async def aresume_paused_tool(
+    agent: Agent,
+    run_response: RunOutput,
+    run_messages: RunMessages,
+    tool: ToolExecution,
+    functions: Optional[Dict[str, Function]] = None,
+    stream_events: bool = False,
+    team_mode: bool = False,
+) -> AsyncIterator[RunOutputEvent]:
+    """Resume a tool that paused mid-call, handing it its stored record and the user's answers.
+
+    team_mode=True when a team resumes its own tool: ``agent`` and ``run_response`` are then the team's.
+    """
+    from copy import deepcopy
+
+    from agno.run.requirement import RunRequirement
+
+    if tool.requires_url_action:
+        answers: Dict[str, Any] = {"action": "accept" if tool.confirmed is True else None}
+    else:
+        answers = {field.name: field.value for field in tool.user_input_schema or []}
+    asked = tool.resume_state
+    # The question as asked and answered: the tool's own fields are replaced if it asks again
+    answered_requirement = next((req for req in run_response.requirements or [] if req.tool_execution is tool), None)
+    answered_tool = deepcopy(tool)
+    answered_tool.answered = True
+    answered_tool.resume_state = None
+    token = tool_resume.set(ToolResume(state=asked or {}, answers=answers, declined=tool.confirmed is False))
+    try:
+        async for event in arun_tool(
+            agent,
+            run_response,
+            run_messages,
+            tool,
+            functions=functions,
+            stream_events=stream_events,
+            team_mode=team_mode,
+        ):
+            yield event
+    finally:
+        tool_resume.reset(token)
+
+    if tool.resume_state is not asked:
+        if tool.resume_state == asked:
+            # The same question again, an answer missing or rejected: it keeps its id and adds no history
+            run_response.requirements = [
+                req for req in run_response.requirements or [] if req.tool_execution is not tool
+            ] + [
+                RunRequirement(
+                    tool_execution=tool,
+                    id=answered_requirement.id if answered_requirement is not None else None,
+                    created_at=answered_requirement.created_at if answered_requirement is not None else None,
+                )
+            ]
+            return
+        # A new question: the answered one stays, resolved under its own id, and the new one is added
+        answered_record = RunRequirement(
+            tool_execution=answered_tool,
+            id=answered_requirement.id if answered_requirement is not None else None,
+            created_at=answered_requirement.created_at if answered_requirement is not None else None,
+        )
+        kept = [
+            req
+            for req in run_response.requirements or []
+            if req.tool_execution is not tool
+            and not (
+                req.tool_execution is not None
+                and req.tool_execution.tool_call_id == tool.tool_call_id
+                and req.tool_execution.tool_name == tool.tool_name
+                and not req.is_resolved()
+            )
+        ]
+        run_response.requirements = kept + [answered_record, RunRequirement(tool_execution=tool)]
+        return
+    tool.requires_user_input = False
+    tool.requires_url_action = False
+    tool.answered = True
+    tool.resume_state = None
+
+
+def _refuse_mid_call_pause(run_response: RunOutput) -> None:
+    """Refuse a sync continue of a call paused mid-call, before any tool runs: only acontinue_run can resume it."""
+    for _t in run_response.tools or []:
+        if (_t.requires_user_input is True or _t.requires_url_action is True) and _t.resume_state is not None:
+            raise ValueError(f"Tool {_t.tool_name} paused mid-call; continue the run with acontinue_run")
+
+
 def handle_tool_call_updates(
     agent: Agent, run_response: RunOutput, run_messages: RunMessages, tools: List[Union[Function, dict]]
 ):
     agent.model = cast(Model, agent.model)
     _functions = {tool.name: tool for tool in tools if isinstance(tool, Function)}
 
+    _refuse_mid_call_pause(run_response)
     for _t in run_response.tools or []:
         # Case 1: Handle confirmed tools and execute them
         if _t.requires_confirmation is not None and _t.requires_confirmation is True and _functions:
@@ -870,18 +1237,18 @@ def handle_tool_call_updates(
 
         # Case 2: Handle external execution required tools
         elif _t.external_execution_required is not None and _t.external_execution_required is True:
-            handle_external_execution_update(agent, run_messages=run_messages, tool=_t)
+            handle_external_execution_update(agent, run_messages=run_messages, tool=_t, run_response=run_response)
             _maybe_create_audit_approval(agent, _t, run_response, "approved")
 
         # Case 3a: Agentic user input required
         elif _t.tool_name == "get_user_input" and _t.requires_user_input is not None and _t.requires_user_input is True:
-            handle_get_user_input_tool_update(agent, run_messages=run_messages, tool=_t)
+            handle_get_user_input_tool_update(agent, run_messages=run_messages, tool=_t, run_response=run_response)
             _t.requires_user_input = False
             _t.answered = True
 
         # Case 3b: User feedback (ask_user) required
         elif _t.tool_name == "ask_user" and _t.requires_user_input is not None and _t.requires_user_input is True:
-            handle_ask_user_tool_update(agent, run_messages=run_messages, tool=_t)
+            handle_ask_user_tool_update(agent, run_messages=run_messages, tool=_t, run_response=run_response)
             _t.requires_user_input = False
             _t.answered = True
 
@@ -905,6 +1272,7 @@ def handle_tool_call_updates_stream(
     agent.model = cast(Model, agent.model)
     _functions = {tool.name: tool for tool in tools if isinstance(tool, Function)}
 
+    _refuse_mid_call_pause(run_response)
     for _t in run_response.tools or []:
         # Case 1: Handle confirmed tools and execute them
         if _t.requires_confirmation is not None and _t.requires_confirmation is True and _functions:
@@ -923,18 +1291,18 @@ def handle_tool_call_updates_stream(
 
         # Case 2: Handle external execution required tools
         elif _t.external_execution_required is not None and _t.external_execution_required is True:
-            handle_external_execution_update(agent, run_messages=run_messages, tool=_t)
+            handle_external_execution_update(agent, run_messages=run_messages, tool=_t, run_response=run_response)
             _maybe_create_audit_approval(agent, _t, run_response, "approved")
 
         # Case 3a: Agentic user input required
         elif _t.tool_name == "get_user_input" and _t.requires_user_input is not None and _t.requires_user_input is True:
-            handle_get_user_input_tool_update(agent, run_messages=run_messages, tool=_t)
+            handle_get_user_input_tool_update(agent, run_messages=run_messages, tool=_t, run_response=run_response)
             _t.requires_user_input = False
             _t.answered = True
 
         # Case 3b: User feedback (ask_user) required
         elif _t.tool_name == "ask_user" and _t.requires_user_input is not None and _t.requires_user_input is True:
-            handle_ask_user_tool_update(agent, run_messages=run_messages, tool=_t)
+            handle_ask_user_tool_update(agent, run_messages=run_messages, tool=_t, run_response=run_response)
             _t.requires_user_input = False
             _t.answered = True
 
@@ -974,16 +1342,29 @@ async def ahandle_tool_call_updates(
 
         # Case 2: Handle external execution required tools
         elif _t.external_execution_required is not None and _t.external_execution_required is True:
-            handle_external_execution_update(agent, run_messages=run_messages, tool=_t)
+            # The handler may offload an oversized result; the write must not run on the event loop.
+            await asyncio.to_thread(
+                handle_external_execution_update, agent, run_messages=run_messages, tool=_t, run_response=run_response
+            )
             await _amaybe_create_audit_approval(agent, _t, run_response, "approved")
+        # A tool that paused mid-call resumes with the answers, and may ask again
+        elif (_t.requires_user_input is True or _t.requires_url_action is True) and _t.resume_state is not None:
+            async for _ in aresume_paused_tool(agent, run_response, run_messages, _t, functions=_functions):
+                pass
         # Case 3a: Agentic user input required
         elif _t.tool_name == "get_user_input" and _t.requires_user_input is not None and _t.requires_user_input is True:
-            handle_get_user_input_tool_update(agent, run_messages=run_messages, tool=_t)
+            # The handler may offload an oversized result; the write must not run on the event loop.
+            await asyncio.to_thread(
+                handle_get_user_input_tool_update, agent, run_messages=run_messages, tool=_t, run_response=run_response
+            )
             _t.requires_user_input = False
             _t.answered = True
         # Case 3b: User feedback (ask_user) required
         elif _t.tool_name == "ask_user" and _t.requires_user_input is not None and _t.requires_user_input is True:
-            handle_ask_user_tool_update(agent, run_messages=run_messages, tool=_t)
+            # The handler may offload an oversized result; the write must not run on the event loop.
+            await asyncio.to_thread(
+                handle_ask_user_tool_update, agent, run_messages=run_messages, tool=_t, run_response=run_response
+            )
             _t.requires_user_input = False
             _t.answered = True
         # Case 4: Handle user input required tools
@@ -1027,16 +1408,31 @@ async def ahandle_tool_call_updates_stream(
 
         # Case 2: Handle external execution required tools
         elif _t.external_execution_required is not None and _t.external_execution_required is True:
-            handle_external_execution_update(agent, run_messages=run_messages, tool=_t)
+            # The handler may offload an oversized result; the write must not run on the event loop.
+            await asyncio.to_thread(
+                handle_external_execution_update, agent, run_messages=run_messages, tool=_t, run_response=run_response
+            )
             await _amaybe_create_audit_approval(agent, _t, run_response, "approved")
+        # A tool that paused mid-call resumes with the answers, and may ask again
+        elif (_t.requires_user_input is True or _t.requires_url_action is True) and _t.resume_state is not None:
+            async for event in aresume_paused_tool(
+                agent, run_response, run_messages, _t, functions=_functions, stream_events=stream_events
+            ):
+                yield event
         # Case 3a: Agentic user input required
         elif _t.tool_name == "get_user_input" and _t.requires_user_input is not None and _t.requires_user_input is True:
-            handle_get_user_input_tool_update(agent, run_messages=run_messages, tool=_t)
+            # The handler may offload an oversized result; the write must not run on the event loop.
+            await asyncio.to_thread(
+                handle_get_user_input_tool_update, agent, run_messages=run_messages, tool=_t, run_response=run_response
+            )
             _t.requires_user_input = False
             _t.answered = True
         # Case 3b: User feedback (ask_user) required
         elif _t.tool_name == "ask_user" and _t.requires_user_input is not None and _t.requires_user_input is True:
-            handle_ask_user_tool_update(agent, run_messages=run_messages, tool=_t)
+            # The handler may offload an oversized result; the write must not run on the event loop.
+            await asyncio.to_thread(
+                handle_ask_user_tool_update, agent, run_messages=run_messages, tool=_t, run_response=run_response
+            )
             _t.requires_user_input = False
             _t.answered = True
         # Case 4: Handle user input required tools

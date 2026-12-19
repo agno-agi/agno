@@ -6,11 +6,14 @@ from typing import Any, Dict, List, Optional, Union
 import httpx
 
 from agno.agent import Agent
+from agno.exceptions import PathSecurityError
 from agno.team import Team
 from agno.tools import Toolkit
 from agno.utils.log import log_debug, log_error, log_warning
+from agno.utils.path_safety import safe_join_relative_path
 
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
+DEFAULT_AGENT = "antigravity-preview-09-2026"
 INLINE_SOURCE_MAX_BYTES = 75 * 1024  # API limit for inline source content per file
 
 DEFAULT_INSTRUCTIONS = dedent(
@@ -44,7 +47,7 @@ class AntigravityTools(Toolkit):
         self,
         api_key: Optional[str] = None,
         base_url: str = DEFAULT_BASE_URL,
-        agent: str = "antigravity-preview-05-2026",
+        agent: str = DEFAULT_AGENT,
         default_sources: Optional[List[Dict[str, Any]]] = None,
         persistent: bool = True,
         timeout: int = 600,
@@ -76,7 +79,7 @@ class AntigravityTools(Toolkit):
 
         if agent_directory:
             # Validate conflicting args before touching the filesystem.
-            if agent != "antigravity-preview-05-2026":
+            if agent != DEFAULT_AGENT:
                 raise ValueError("agent_directory conflicts with explicit `agent=` argument")
             if default_sources:
                 raise ValueError("agent_directory conflicts with explicit `default_sources=` argument")
@@ -162,10 +165,14 @@ class AntigravityTools(Toolkit):
         path = Path(directory)
         if not path.is_dir():
             raise FileNotFoundError(f"agent directory not found: {directory}")
-        config_path = path / "agent.yaml"
+
+        try:
+            config_path = safe_join_relative_path(path, "agent.yaml")
+        except PathSecurityError as e:
+            raise FileNotFoundError(f"agent.yaml not found in {directory}") from e
         if not config_path.is_file():
             raise FileNotFoundError(f"agent.yaml not found in {directory}")
-        config = yaml.safe_load(config_path.read_text()) or {}
+        config = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
 
         agent_id = config.get("id")
         base_agent = config.get("base_agent")
@@ -173,9 +180,12 @@ class AntigravityTools(Toolkit):
             raise ValueError("agent.yaml must contain both `id` and `base_agent`")
 
         instructions = config.get("system_instruction")
-        agents_md = path / "AGENTS.md"
-        if agents_md.is_file():
-            instructions = agents_md.read_text()
+        try:
+            agents_md = safe_join_relative_path(path, "AGENTS.md")
+            if agents_md.is_file():
+                instructions = agents_md.read_text(encoding="utf-8")
+        except PathSecurityError:
+            pass
 
         sources = self._build_sources_from_directory(path)
 
@@ -230,23 +240,28 @@ class AntigravityTools(Toolkit):
                 )
                 return
             try:
-                content = file_path.read_text()
+                content = file_path.read_text(encoding="utf-8")
             except UnicodeDecodeError:
                 log_warning(f"agent_directory: {file_path} is not UTF-8 text; skipping (binary not supported)")
                 return
             sources.append({"type": "inline", "content": content, "target": target})
 
-        workspace = path / "workspace"
-        if workspace.is_dir():
-            for f in workspace.rglob("*"):
-                if f.is_file():
-                    add(f, "/" + str(f.relative_to(workspace)))
-
-        skills = path / "skills"
-        if skills.is_dir():
-            for f in skills.rglob("*"):
-                if f.is_file():
-                    add(f, "/.agents/skills/" + str(f.relative_to(skills)))
+        for source_name, target_prefix in (("workspace", "/"), ("skills", "/.agents/skills/")):
+            try:
+                source_dir = safe_join_relative_path(path, source_name)
+            except PathSecurityError:
+                continue
+            if not source_dir.is_dir():
+                continue
+            for f in source_dir.rglob("*"):
+                if not f.is_file():
+                    continue
+                rel = f.relative_to(source_dir).as_posix()
+                try:
+                    safe_join_relative_path(source_dir, rel)
+                except PathSecurityError:
+                    continue
+                add(f, target_prefix + rel)
 
         return sources
 

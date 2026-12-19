@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from agno.models.response import ToolExecution, UserFeedbackQuestion, UserInputField
 
-PauseType = Literal["confirmation", "user_input", "user_feedback", "external_execution"]
+PauseType = Literal["confirmation", "user_input", "user_feedback", "external_execution", "url_action"]
 
 
 @dataclass
@@ -73,9 +73,12 @@ class RunRequirement:
             return False
         if self.tool_execution.answered is True:
             return False
+        # A declined mid-call question has nothing left to answer
+        if self.tool_execution.pause_source and self.tool_execution.confirmed is False:
+            return False
         if self.tool_execution.requires_user_input:
             return True
-        if self.user_input_schema and not all(field.value is not None for field in self.user_input_schema):
+        if self.user_input_schema and not all(field.is_filled for field in self.user_input_schema):
             return True
 
         return False
@@ -91,6 +94,14 @@ class RunRequirement:
         return False
 
     @property
+    def _is_open_mid_call_question(self) -> bool:
+        """An unanswered question a tool asked mid-call, such as an MCP server's form or link."""
+        tool = self.tool_execution
+        if not tool or not tool.pause_source:
+            return False
+        return bool((tool.requires_user_input and self.needs_user_input) or self.needs_url_action)
+
+    @property
     def needs_external_execution(self) -> bool:
         if not self.tool_execution:
             return False
@@ -99,7 +110,27 @@ class RunRequirement:
 
         return self.tool_execution.external_execution_required or False
 
+    @property
+    def needs_url_action(self) -> bool:
+        """True while the user has not answered a request to open links (MCP URL elicitation)."""
+        if not self.tool_execution or not self.tool_execution.requires_url_action:
+            return False
+        # Answered with confirm() (continue) or reject() (decline)
+        return self.tool_execution.confirmed is None
+
+    @property
+    def external_execution_silent(self) -> bool:
+        """Return True if this is a silent external execution (no verbose messages)."""
+        return bool(
+            self.needs_external_execution and self.tool_execution and self.tool_execution.external_execution_silent
+        )
+
     def confirm(self):
+        if self.needs_url_action:
+            # Done with the links: the tool retries, and its server decides if the step is complete
+            self.confirmation = True
+            self.tool_execution.confirmed = True  # type: ignore[union-attr]
+            return
         if not self.needs_confirmation:
             raise ValueError("This requirement does not require confirmation")
         self.confirmation = True
@@ -107,6 +138,14 @@ class RunRequirement:
             self.tool_execution.confirmed = True
 
     def reject(self, note: Optional[str] = None):
+        if self._is_open_mid_call_question:
+            # Declines a question a tool asked mid-call: the tool tells its server, which decides what follows
+            self.confirmation = False
+            self.confirmation_note = note
+            self.tool_execution.confirmed = False  # type: ignore[union-attr]
+            self.tool_execution.confirmation_note = note  # type: ignore[union-attr]
+            self.tool_execution.answered = True  # type: ignore[union-attr]
+            return
         if not self.needs_confirmation:
             raise ValueError("This requirement does not require confirmation")
         self.confirmation = False
@@ -133,7 +172,7 @@ class RunRequirement:
                     if tool_input_field.name in values:
                         tool_input_field.value = values[tool_input_field.name]
             # Only mark as answered when all fields have values
-            if all(f.value is not None for f in self.user_input_schema) and self.tool_execution:
+            if all(f.is_filled for f in self.user_input_schema) and self.tool_execution:
                 self.tool_execution.answered = True
 
     def provide_user_feedback(self, selections: Dict[str, List[str]]) -> None:
@@ -177,6 +216,7 @@ class RunRequirement:
             and not self.needs_user_input
             and not self.needs_user_feedback
             and not self.needs_external_execution
+            and not self.needs_url_action
         )
 
     @property
@@ -189,6 +229,8 @@ class RunRequirement:
             return "user_feedback"
         if getattr(tool, "external_execution_required", False):
             return "external_execution"
+        if getattr(tool, "requires_url_action", False):
+            return "url_action"
         if getattr(tool, "requires_user_input", False):
             return "user_input"
         return "confirmation"
@@ -265,6 +307,19 @@ class RunRequirement:
         requirement.member_agent_name = data.get("member_agent_name")
         requirement.member_run_id = data.get("member_run_id")
 
+        # A top-level resolution must reach tool_execution: the continue paths
+        # rebuild run tools from tool_execution alone, and dispatch reads only
+        # tool_execution.confirmed - a bare {"confirmation": true} payload would
+        # otherwise be dropped and audited as a rejection. An explicitly set nested
+        # value stays authoritative.
+        if requirement.tool_execution is not None:
+            if requirement.confirmation is not None and requirement.tool_execution.confirmed is None:
+                requirement.tool_execution.confirmed = requirement.confirmation
+                if requirement.confirmation is False and requirement.confirmation_note is not None:
+                    requirement.tool_execution.confirmation_note = requirement.confirmation_note
+            if requirement.external_execution_result is not None and requirement.tool_execution.result is None:
+                requirement.tool_execution.result = requirement.external_execution_result
+
         # Handle user_input_schema
         schema_raw = data.get("user_input_schema")
         if schema_raw is not None:
@@ -286,5 +341,57 @@ class RunRequirement:
                 elif isinstance(item, dict):
                     rebuilt_feedback.append(UserFeedbackQuestion.from_dict(item))
             requirement.user_feedback_schema = rebuilt_feedback if rebuilt_feedback else None
+
+        # The same rule applies to the schema lanes: to_dict ships each schema
+        # both at the requirement level and inside tool_execution, but dispatch
+        # reads only tool_execution's copy - values filled on the requirement-level
+        # copy must reach it. Merging mirrors provide_user_input and
+        # provide_user_feedback; a value already set on the nested copy stays
+        # authoritative. answered is inferred only when this merge resolves the
+        # last open field: a paused schema can arrive with every value pre-filled
+        # by the model, so a plain reload of a stored pause must never read as
+        # answered.
+        if requirement.tool_execution is not None:
+            if requirement.user_input_schema:
+                tool_input_schema = requirement.tool_execution.user_input_schema
+                if tool_input_schema is None:
+                    requirement.tool_execution.user_input_schema = requirement.user_input_schema
+                else:
+                    input_values = {f.name: f.value for f in requirement.user_input_schema if f.value is not None}
+                    input_merged = False
+                    for tool_field in tool_input_schema:
+                        if tool_field.value is None and tool_field.name in input_values:
+                            tool_field.value = input_values[tool_field.name]
+                            input_merged = True
+                    if (
+                        input_merged
+                        and requirement.tool_execution.answered is None
+                        and all(f.is_filled for f in tool_input_schema)
+                    ):
+                        requirement.tool_execution.answered = True
+            if requirement.user_feedback_schema:
+                tool_feedback_schema = requirement.tool_execution.user_feedback_schema
+                if tool_feedback_schema is None:
+                    requirement.tool_execution.user_feedback_schema = requirement.user_feedback_schema
+                else:
+                    selections = {
+                        q.question: q.selected_options
+                        for q in requirement.user_feedback_schema
+                        if q.selected_options is not None
+                    }
+                    feedback_merged = False
+                    for tool_question in tool_feedback_schema:
+                        if tool_question.selected_options is None and tool_question.question in selections:
+                            tool_question.selected_options = selections[tool_question.question]
+                            if tool_question.options:
+                                for opt in tool_question.options:
+                                    opt.selected = opt.label in tool_question.selected_options
+                            feedback_merged = True
+                    if (
+                        feedback_merged
+                        and requirement.tool_execution.answered is None
+                        and all(q.selected_options is not None for q in tool_feedback_schema)
+                    ):
+                        requirement.tool_execution.answered = True
 
         return requirement

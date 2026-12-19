@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import re
+import string
+from collections import ChainMap, Counter
+from functools import partial
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -9,8 +13,11 @@ from typing import (
     List,
     Optional,
     Sequence,
+    Set,
+    Tuple,
     Type,
     Union,
+    cast,
 )
 
 from pydantic import BaseModel
@@ -18,15 +25,20 @@ from pydantic import BaseModel
 if TYPE_CHECKING:
     from agno.agent.agent import Agent
 
+from agno.agent._init import chat_model
 from agno.agent._utils import convert_dependencies_to_string, convert_documents_to_string
+from agno.compaction import _conversation
+from agno.compaction.types import CompactionResult, CompactionStatus
 from agno.filters import FilterExpr
 from agno.media import Audio, File, Image, Video
+from agno.metrics import RunMetrics
 from agno.models.message import Message, MessageReferences
 from agno.models.response import ModelResponse
 from agno.run import RunContext
 from agno.run.agent import RunOutput
 from agno.run.messages import RunMessages
-from agno.session import AgentSession
+from agno.session import AgentSession, TeamSession
+from agno.session._utils import continue_history_session, resolve_run_index
 from agno.tools.function import Function
 from agno.utils.agent import (
     aexecute_instructions,
@@ -35,10 +47,257 @@ from agno.utils.agent import (
     execute_system_message,
 )
 from agno.utils.common import is_typed_dict
+from agno.utils.knowledge import get_run_response_kwarg, get_user_id_kwarg
 from agno.utils.log import log_debug, log_warning
-from agno.utils.message import filter_tool_calls, get_text_from_message
+from agno.utils.message import (
+    copy_history_message,
+    filter_tool_calls,
+    get_text_from_message,
+    message_from_dict,
+    render_instructions,
+)
 from agno.utils.prompts import get_json_output_prompt, get_response_model_format_prompt
 from agno.utils.timer import Timer
+
+
+def _own_message_ids(
+    agent: "Agent", session: Union[AgentSession, TeamSession], messages: Optional[List[Message]] = None
+) -> Optional[Set[str]]:
+    """The ids of the messages in this agent's conversation, or None when the session holds no other.
+
+    A Team and its members run in one session, and compaction records are stored by session. Each
+    reads only the records anchored on its own messages, so a member never replays the leader's
+    fold or the other way round. A standalone agent's session holds one conversation, so nothing is
+    filtered. ``messages`` adds a live message list, for a fold anchored inside the current run.
+    """
+    if agent.team_id is None:
+        return None
+    if isinstance(session, TeamSession):
+        return _conversation.message_ids_of(
+            lambda: session.get_messages(member_ids=[agent.id] if agent.id else None), messages
+        )
+    return _conversation.message_ids_of(lambda: session.get_messages(agent_id=agent.id), messages)
+
+
+def _stored_member_message_ids(agent: "Agent", session: AgentSession) -> Optional[Set[str]]:
+    """The ids of the messages a team member has stored in this session.
+
+    A member's runs are stored in its team's session, which a member's own run does not load: the
+    session a member runs with holds no runs. So the team's session is read from the database.
+    """
+    from agno.agent import _storage
+    from agno.db.base import SessionType
+
+    def read() -> List[Message]:
+        stored = _storage.read_session(
+            agent, session_id=session.session_id, session_type=SessionType.TEAM, user_id=session.user_id
+        )
+        return stored.get_messages(member_ids=[agent.id]) if isinstance(stored, TeamSession) and agent.id else []
+
+    return _conversation.message_ids_of(read)
+
+
+def search_tools(agent: "Agent", session: AgentSession, run_response: RunOutput) -> List[Any]:
+    """The tool that searches what this conversation compacted away, when there is one to offer.
+
+    A standalone agent is offered it once the session has a fold. A team member shares its session
+    with the leader, so its tool reads only the member's own folds: those anchored on the messages
+    it has stored, read when the model searches, and those this run makes. It is offered from the
+    start, because finding out whether the member has a fold would cost a session read every run.
+    """
+    compaction = _conversation.compaction_of(agent)
+    if compaction is None:
+        return []
+    if agent.team_id is None:
+        return compaction.tools_for(session.session_id, agent.db) or []
+    return (
+        compaction.tools_for(
+            session.session_id,
+            _conversation.records_db(agent),
+            # Read only for a fold that names no owner
+            message_ids=partial(_stored_member_message_ids, agent, session),
+            run_id=run_response.run_id,
+            offer_before_first_fold=True,
+            owner_id=agent.id,
+        )
+        or []
+    )
+
+
+def _skip_role(agent: "Agent") -> Optional[str]:
+    """The system role, when it is not a conversation role: history never replays it."""
+    return agent.system_message_role if agent.system_message_role not in ["user", "assistant", "tool"] else None
+
+
+def _fetch(agent: "Agent", session: AgentSession, skip_role: Optional[str]) -> _conversation.Fetch:
+    """Reads the agent's stored messages, the way a run without compaction reads its history."""
+
+    def fetch(last_n_runs: Optional[int], limit: Optional[int]) -> List[Message]:
+        return session.get_messages(
+            last_n_runs=last_n_runs,
+            limit=limit,
+            skip_roles=[skip_role] if skip_role else None,
+            agent_id=agent.id if agent.team_id is not None else None,
+        )
+
+    return fetch
+
+
+def _history_for_run(
+    agent: "Agent", session: AgentSession, run_response: Optional[RunOutput], skip_role: Optional[str]
+) -> Tuple[List[Message], Any, Optional[Counter[str]]]:
+    """The history a run of the agent works from, the fold in force for it, and the replay window.
+
+    See :func:`agno.compaction._conversation.history_for_run` for what each of the three is.
+    """
+    session = continue_history_session(session, run_response)
+    return _conversation.history_for_run(
+        agent,
+        session,
+        run_response,
+        _fetch(agent, session, skip_role),
+        own_message_ids=partial(_own_message_ids, agent, session),
+    )
+
+
+def _history_for_compaction(agent: "Agent", session: AgentSession) -> List[Message]:
+    """The history a manual compaction folds.
+
+    Deliberately not limited by ``num_history_runs`` or ``num_history_messages``: those govern how
+    much history a RUN replays, and applying them here would let them silently cap what compaction
+    can ever see - the same starvation the automatic path guards against.
+    """
+    return _fetch(agent, session, _skip_role(agent))(None, None)
+
+
+def _not_enabled() -> CompactionResult:
+    return CompactionResult(status=CompactionStatus.NOT_ENABLED, message="Compaction is not enabled on this agent.")
+
+
+def compact_now(agent: "Agent", session: AgentSession, history: List[Message]) -> CompactionResult:
+    """Fold ``history`` now, without waiting for the size trigger. A decline is reported, not raised."""
+    if _conversation.compaction_of(agent) is None:
+        return _not_enabled()
+    return _conversation.compact_history(
+        agent,
+        session,
+        history,
+        fetch=_fetch(agent, session, _skip_role(agent)),
+        own_message_ids=partial(_own_message_ids, agent, session),
+    )
+
+
+async def acompact_now(agent: "Agent", session: AgentSession, history: List[Message]) -> CompactionResult:
+    """Async variant of :func:`compact_now`."""
+    if _conversation.compaction_of(agent) is None:
+        return _not_enabled()
+    return await _conversation.acompact_history(
+        agent,
+        session,
+        history,
+        fetch=_fetch(agent, session, _skip_role(agent)),
+        own_message_ids=partial(_own_message_ids, agent, session),
+    )
+
+
+def _add_to_session_and_latest_run(agent: "Agent", session: AgentSession, metrics: RunMetrics) -> Optional[RunOutput]:
+    """Add a manual compaction's usage to the agent's latest finished run, returned for saving, and to the
+    session's metrics."""
+    from agno.agent._session import update_session_metrics
+
+    latest_run = _conversation.add_usage_to_latest_run(session, metrics, is_own_run=lambda run: True)
+    update_session_metrics(agent, session=session)
+    return cast(Optional[RunOutput], latest_run)
+
+
+def compact_session(
+    agent: "Agent", session_id: Optional[str] = None, user_id: Optional[str] = None
+) -> CompactionResult:
+    from agno.agent import _session
+
+    # compaction=True becomes a Compaction when the agent is initialized, which a run does and this must too
+    agent.initialize_agent()
+    session = _session.get_session(agent, session_id=session_id, user_id=user_id)
+    if session is None or not isinstance(session, AgentSession):
+        return CompactionResult(status=CompactionStatus.NO_HISTORY, message="No such session.")
+    result = compact_now(agent, session, _history_for_compaction(agent, session))
+    if result.metrics is not None:
+        # Read the session again: a run may have finished while the summarizer ran
+        session = cast(
+            AgentSession, _session.get_session(agent, session_id=session.session_id, user_id=user_id) or session
+        )
+        latest_run = _add_to_session_and_latest_run(agent, session, result.metrics)
+        try:
+            _session.save_session(agent, session)
+            if latest_run is not None:
+                _session.save_run(
+                    agent,
+                    run=latest_run,
+                    session_id=session.session_id,
+                    user_id=session.user_id,
+                    run_index=resolve_run_index(session, latest_run),
+                )
+        except Exception as e:  # noqa: BLE001 - the fold is already stored; only the totals are lost
+            log_warning(f"Could not add the compaction's usage to the session metrics: {e}")
+    return result
+
+
+async def acompact_session(
+    agent: "Agent", session_id: Optional[str] = None, user_id: Optional[str] = None
+) -> CompactionResult:
+    from agno.agent import _session
+
+    # compaction=True becomes a Compaction when the agent is initialized, which a run does and this must too
+    agent.initialize_agent()
+    session = await _session.aget_session(agent, session_id=session_id, user_id=user_id)
+    if session is None or not isinstance(session, AgentSession):
+        return CompactionResult(status=CompactionStatus.NO_HISTORY, message="No such session.")
+    result = await acompact_now(agent, session, _history_for_compaction(agent, session))
+    if result.metrics is not None:
+        # Read the session again: a run may have finished while the summarizer ran
+        session = cast(
+            AgentSession, await _session.aget_session(agent, session_id=session.session_id, user_id=user_id) or session
+        )
+        latest_run = _add_to_session_and_latest_run(agent, session, result.metrics)
+        try:
+            await _session.asave_session(agent, session)
+            if latest_run is not None:
+                await _session.asave_run(
+                    agent,
+                    run=latest_run,
+                    session_id=session.session_id,
+                    user_id=session.user_id,
+                    run_index=resolve_run_index(session, latest_run),
+                )
+        except Exception as e:  # noqa: BLE001 - the fold is already stored; only the totals are lost
+            log_warning(f"Could not add the compaction's usage to the session metrics: {e}")
+    return result
+
+
+def _recompact_after_overflow(
+    agent: "Agent",
+    session: AgentSession,
+    run_messages: Any,
+    run_response: Optional[RunOutput] = None,
+    tools: Optional[List[Any]] = None,
+) -> bool:
+    """Fold the agent's live messages after the provider rejected a request as too long. True if it shrank."""
+    return _conversation.recompact_after_overflow(
+        agent, session, run_messages, run_response, tools, own_message_ids=partial(_own_message_ids, agent, session)
+    )
+
+
+async def _arecompact_after_overflow(
+    agent: "Agent",
+    session: AgentSession,
+    run_messages: Any,
+    run_response: Optional[RunOutput] = None,
+    tools: Optional[List[Any]] = None,
+) -> bool:
+    """Async variant of :func:`_recompact_after_overflow`."""
+    return await _conversation.arecompact_after_overflow(
+        agent, session, run_messages, run_response, tools, own_message_ids=partial(_own_message_ids, agent, session)
+    )
 
 
 def _get_resolved_knowledge(agent: "Agent", run_context: Optional[RunContext] = None) -> Any:
@@ -59,12 +318,13 @@ def format_message_with_state_variables(
     run_context: Optional[RunContext] = None,
 ) -> Any:
     """Format a message with the session state variables from run_context."""
-    import re
-    import string
-    from collections import ChainMap
-    from copy import deepcopy
-
     if not isinstance(message, str):
+        return message
+
+    # A message without "{" cannot contain a {var} placeholder, and without "$"
+    # Template.safe_substitute is an identity transform - skip the regex and
+    # template machinery entirely for the common plain-text case.
+    if "{" not in message and "$" not in message:
         return message
 
     # Extract values from run_context
@@ -81,7 +341,7 @@ def format_message_with_state_variables(
         {"user_id": user_id} if user_id is not None else {},
     )
 
-    converted_msg = deepcopy(message)
+    converted_msg = message
     for var_name in format_variables.keys():
         # Only convert standalone {var_name} patterns, not nested ones
         pattern = r"\{" + re.escape(var_name) + r"\}"
@@ -103,12 +363,41 @@ def format_message_with_state_variables(
 # ---------------------------------------------------------------------------
 
 
+def _learning_message_text(input: Any) -> Optional[str]:
+    """Flatten the run input to text for message-scoped learning recall.
+
+    Textual parts only: multimodal content parts contribute their "text"
+    values, and non-text parts are skipped rather than leaking Python reprs
+    into the recall terms.
+    """
+    if input is None:
+        return None
+    if isinstance(input, str):
+        return input or None
+    if isinstance(input, Message):
+        return _learning_message_text(input.content)
+    if isinstance(input, list):
+        parts = [_learning_message_text(item) for item in input]
+        return "\n".join(part for part in parts if part) or None
+    if isinstance(input, dict):
+        # A multimodal content part or a payload dict: keep its string values.
+        parts = [value for value in input.values() if isinstance(value, str)]
+        return "\n".join(part for part in parts if part) or None
+    if isinstance(input, BaseModel):
+        try:
+            return _learning_message_text(input.model_dump())
+        except Exception:
+            return None
+    return str(input)
+
+
 def get_system_message(
     agent: Agent,
     session: AgentSession,
     run_context: Optional[RunContext] = None,
     tools: Optional[List[Union[Function, dict]]] = None,
     add_session_state_to_context: Optional[bool] = None,
+    input: Optional[Any] = None,
 ) -> Optional[Message]:
     """Return the system message for the Agent.
 
@@ -118,7 +407,7 @@ def get_system_message(
     """
 
     # Extract values from run_context
-    from agno.agent._init import set_culture_manager, set_memory_manager
+    from agno.agent._init import set_memory_manager
 
     session_state = run_context.session_state if run_context else None
     user_id = run_context.user_id if run_context else None
@@ -174,7 +463,7 @@ def get_system_message(
             instructions.extend(_instructions)
 
     # 3.1.1 Add instructions from the Model
-    _model_instructions = agent.model.get_instructions_for_model(tools)
+    _model_instructions = chat_model(agent).get_instructions_for_model(tools)
     if _model_instructions is not None:
         instructions.extend(_model_instructions)
 
@@ -228,6 +517,11 @@ def get_system_message(
     # 3.2.4 Add agent name if provided
     if agent.name is not None and agent.add_name_to_context:
         additional_information.append(f"Your name is: {agent.name}.")
+    # Tell the model what a result envelope is and how to read the rest
+    if agent._result_store is not None:
+        from agno.offload.tools import OFFLOAD_INSTRUCTION
+
+        additional_information.append(OFFLOAD_INSTRUCTION)
 
     # 3.3 Build the default system message for the Agent.
     system_message_content: str = ""
@@ -239,20 +533,11 @@ def get_system_message(
         system_message_content += f"\n<your_role>\n{agent.role}\n</your_role>\n\n"
     # 3.3.3 Then add instructions for the Agent
     if len(instructions) > 0:
+        rendered = render_instructions(instructions)
         if agent.use_instruction_tags:
-            system_message_content += "<instructions>"
-            if len(instructions) > 1:
-                for _upi in instructions:
-                    system_message_content += f"\n- {_upi}"
-            else:
-                system_message_content += "\n" + instructions[0]
-            system_message_content += "\n</instructions>\n\n"
+            system_message_content += f"<instructions>\n{rendered}\n</instructions>\n\n"
         else:
-            if len(instructions) > 1:
-                for _upi in instructions:
-                    system_message_content += f"- {_upi}\n"
-            else:
-                system_message_content += instructions[0] + "\n\n"
+            system_message_content += rendered + "\n\n"
     # 3.3.4 Add additional information
     if len(additional_information) > 0:
         system_message_content += "<additional_information>"
@@ -324,68 +609,7 @@ def get_system_message(
                 "</updating_user_memories>\n\n"
             )
 
-    # 3.3.10 Then add cultural knowledge to the system prompt
-    if agent.add_culture_to_context:
-        _culture_manager_not_set = False
-        if not agent.culture_manager:
-            set_culture_manager(agent)
-            _culture_manager_not_set = True
-
-        cultural_knowledge = agent.culture_manager.get_all_knowledge()  # type: ignore
-
-        if cultural_knowledge and len(cultural_knowledge) > 0:
-            system_message_content += (
-                "You have access to shared **Cultural Knowledge**, which provides context, norms, rules and guidance "
-                "for your reasoning, communication, and decision-making. "
-                "Cultural Knowledge represents the collective understanding, values, rules and practices that have "
-                "emerged across agents and teams. It encodes collective experience — including preferred "
-                "approaches, common patterns, lessons learned, and ethical guardrails.\n\n"
-                "When performing any task:\n"
-                "- **Reference Cultural Knowledge** to align with shared norms and best practices.\n"
-                "- **Apply it contextually**, not mechanically — adapt principles to the current situation.\n"
-                "- **Preserve consistency** with cultural values (tone, reasoning, and style) unless explicitly told otherwise.\n"
-                "- **Extend it** when you discover new insights — your outputs may become future Cultural Knowledge.\n"
-                "- **Clarify conflicts** if Cultural Knowledge appears to contradict explicit user instructions.\n\n"
-                "Your goal is to act not only intelligently but also *culturally coherently* — reflecting the "
-                "collective intelligence of the system.\n\n"
-                "Below is the currently available Cultural Knowledge for this context:\n\n"
-            )
-            system_message_content += "<cultural_knowledge>"
-            for _knowledge in cultural_knowledge:  # type: ignore
-                system_message_content += "\n---"
-                system_message_content += f"\nName: {_knowledge.name}"
-                system_message_content += f"\nSummary: {_knowledge.summary}"
-                system_message_content += f"\nContent: {_knowledge.content}"
-            system_message_content += "\n</cultural_knowledge>\n"
-        else:
-            system_message_content += (
-                "You have the capability to access shared **Cultural Knowledge**, which normally provides "
-                "context, norms, and guidance for your behavior and reasoning. However, no cultural knowledge "
-                "is currently available in this session.\n"
-                "Proceed thoughtfully and document any useful insights you create — they may become future "
-                "Cultural Knowledge for others.\n\n"
-            )
-
-        if _culture_manager_not_set:
-            agent.culture_manager = None
-
-        if agent.enable_agentic_culture:
-            system_message_content += (
-                "\n<contributing_to_culture>\n"
-                "When you discover an insight, pattern, rule, or best practice that will help future agents, use the `create_or_update_cultural_knowledge` tool to add or update entries in the shared cultural knowledge.\n"
-                "\n"
-                "When to contribute:\n"
-                "- You discover a reusable insight, pattern, rule, or best practice that will help future agents.\n"
-                "- You correct or clarify an existing cultural entry.\n"
-                "- You capture a guardrail, decision rationale, postmortem lesson, or example template.\n"
-                "- You identify missing context that should persist across sessions or teams.\n"
-                "\n"
-                "Cultural knowledge should capture reusable insights, best practices, or contextual knowledge that transcends individual conversations.\n"
-                "Mention your contribution to the user only if it is relevant to their request or they asked to be notified.\n"
-                "</contributing_to_culture>\n\n"
-            )
-
-    # 3.3.11 Then add a summary of the interaction to the system prompt
+    # 3.3.10 Then add a summary of the interaction to the system prompt
     if agent.add_session_summary_to_context and session.summary is not None:
         system_message_content += "Here is a brief summary of your previous interactions:\n\n"
         system_message_content += "<summary_of_previous_interactions>\n"
@@ -396,29 +620,42 @@ def get_system_message(
             "You should ALWAYS prefer information from this conversation over the past summary.\n\n"
         )
 
-    # 3.3.12 then add learnings to the system prompt
+    # 3.3.12 then add learnings to the system prompt: guidance (how to use the
+    # tools) plus data (what was recalled), concatenated here so the automatic
+    # door renders exactly what the manual door's instructions() + build_context()
+    # would.
     if agent._learning is not None and agent.add_learnings_to_context:
+        learning_guidance = agent._learning._framework_instructions()
         learning_context = agent._learning.build_context(
             user_id=user_id,
             session_id=session.session_id if session else None,
             agent_id=agent.id,
+            message=_learning_message_text(input),
+            run_context=run_context,
+            metadata=run_context.metadata if run_context else None,
+            dependencies=run_context.dependencies if run_context else None,
+            session_state=session_state,
         )
-        if learning_context:
-            system_message_content += learning_context + "\n"
+        learning_block = "\n".join(part for part in (learning_guidance, learning_context) if part)
+        if learning_block:
+            system_message_content += learning_block + "\n"
 
     # 3.3.13 then add search_knowledge instructions to the system prompt
     _resolved_knowledge = _get_resolved_knowledge(agent, run_context)
     if _resolved_knowledge is not None and agent.search_knowledge and agent.add_search_knowledge_instructions:
         build_context_fn = getattr(_resolved_knowledge, "build_context", None)
         if callable(build_context_fn):
-            knowledge_context = build_context_fn(
-                enable_agentic_filters=agent.enable_agentic_knowledge_filters,
+            # The filter keys rendered here come from stored content, so scope them like retrieval
+            build_context_kwargs: Dict[str, Any] = {"enable_agentic_filters": agent.enable_agentic_knowledge_filters}
+            build_context_kwargs.update(
+                get_user_id_kwarg(build_context_fn, run_context.user_id if run_context else agent.user_id)
             )
+            knowledge_context = build_context_fn(**build_context_kwargs)
             if knowledge_context is not None:
                 system_message_content += knowledge_context + "\n"
 
     # 3.3.14 Add the system message from the Model
-    system_message_from_model = agent.model.get_system_message_for_model(tools)
+    system_message_from_model = chat_model(agent).get_system_message_for_model(tools)
     if system_message_from_model is not None:
         system_message_content += system_message_from_model
 
@@ -428,7 +665,7 @@ def get_system_message(
         output_schema is not None
         and agent.parser_model is None
         and not (
-            (agent.model.supports_native_structured_outputs or agent.model.supports_json_schema_outputs)
+            (chat_model(agent).supports_native_structured_outputs or chat_model(agent).supports_json_schema_outputs)
             and (not agent.use_json_mode or agent.structured_outputs is True)
         )
     ):
@@ -456,6 +693,7 @@ async def aget_system_message(
     run_context: Optional[RunContext] = None,
     tools: Optional[List[Union[Function, dict]]] = None,
     add_session_state_to_context: Optional[bool] = None,
+    input: Optional[Any] = None,
 ) -> Optional[Message]:
     """Return the system message for the Agent.
 
@@ -465,7 +703,7 @@ async def aget_system_message(
     """
 
     # Extract values from run_context
-    from agno.agent._init import has_async_db, set_culture_manager, set_memory_manager
+    from agno.agent._init import has_async_db, set_memory_manager
 
     session_state = run_context.session_state if run_context else None
     user_id = run_context.user_id if run_context else None
@@ -522,7 +760,7 @@ async def aget_system_message(
             instructions.extend(_instructions)
 
     # 3.1.1 Add instructions from the Model
-    _model_instructions = agent.model.get_instructions_for_model(tools)
+    _model_instructions = chat_model(agent).get_instructions_for_model(tools)
     if _model_instructions is not None:
         instructions.extend(_model_instructions)
 
@@ -576,6 +814,11 @@ async def aget_system_message(
     # 3.2.4 Add agent name if provided
     if agent.name is not None and agent.add_name_to_context:
         additional_information.append(f"Your name is: {agent.name}.")
+    # Tell the model what a result envelope is and how to read the rest
+    if agent._result_store is not None:
+        from agno.offload.tools import OFFLOAD_INSTRUCTION
+
+        additional_information.append(OFFLOAD_INSTRUCTION)
 
     # 3.3 Build the default system message for the Agent.
     system_message_content: str = ""
@@ -587,20 +830,11 @@ async def aget_system_message(
         system_message_content += f"\n<your_role>\n{agent.role}\n</your_role>\n\n"
     # 3.3.3 Then add instructions for the Agent
     if len(instructions) > 0:
+        rendered = render_instructions(instructions)
         if agent.use_instruction_tags:
-            system_message_content += "<instructions>"
-            if len(instructions) > 1:
-                for _upi in instructions:
-                    system_message_content += f"\n- {_upi}"
-            else:
-                system_message_content += "\n" + instructions[0]
-            system_message_content += "\n</instructions>\n\n"
+            system_message_content += f"<instructions>\n{rendered}\n</instructions>\n\n"
         else:
-            if len(instructions) > 1:
-                for _upi in instructions:
-                    system_message_content += f"- {_upi}\n"
-            else:
-                system_message_content += instructions[0] + "\n\n"
+            system_message_content += rendered + "\n\n"
     # 3.3.4 Add additional information
     if len(additional_information) > 0:
         system_message_content += "<additional_information>"
@@ -675,68 +909,7 @@ async def aget_system_message(
                 "</updating_user_memories>\n\n"
             )
 
-    # 3.3.10 Then add cultural knowledge to the system prompt
-    if agent.add_culture_to_context:
-        _culture_manager_not_set = False
-        if not agent.culture_manager:
-            set_culture_manager(agent)
-            _culture_manager_not_set = True
-
-        cultural_knowledge = await agent.culture_manager.aget_all_knowledge()  # type: ignore
-
-        if cultural_knowledge and len(cultural_knowledge) > 0:
-            system_message_content += (
-                "You have access to shared **Cultural Knowledge**, which provides context, norms, rules and guidance "
-                "for your reasoning, communication, and decision-making.\n\n"
-                "Cultural Knowledge represents the collective understanding, values, rules and practices that have "
-                "emerged across agents and teams. It encodes collective experience — including preferred "
-                "approaches, common patterns, lessons learned, and ethical guardrails.\n\n"
-                "When performing any task:\n"
-                "- **Reference Cultural Knowledge** to align with shared norms and best practices.\n"
-                "- **Apply it contextually**, not mechanically — adapt principles to the current situation.\n"
-                "- **Preserve consistency** with cultural values (tone, reasoning, and style) unless explicitly told otherwise.\n"
-                "- **Extend it** when you discover new insights — your outputs may become future Cultural Knowledge.\n"
-                "- **Clarify conflicts** if Cultural Knowledge appears to contradict explicit user instructions.\n\n"
-                "Your goal is to act not only intelligently but also *culturally coherently* — reflecting the "
-                "collective intelligence of the system.\n\n"
-                "Below is the currently available Cultural Knowledge for this context:\n\n"
-            )
-            system_message_content += "<cultural_knowledge>"
-            for _knowledge in cultural_knowledge:  # type: ignore
-                system_message_content += "\n---"
-                system_message_content += f"\nName: {_knowledge.name}"
-                system_message_content += f"\nSummary: {_knowledge.summary}"
-                system_message_content += f"\nContent: {_knowledge.content}"
-            system_message_content += "\n</cultural_knowledge>\n"
-        else:
-            system_message_content += (
-                "You have the capability to access shared **Cultural Knowledge**, which normally provides "
-                "context, norms, and guidance for your behavior and reasoning. However, no cultural knowledge "
-                "is currently available in this session.\n"
-                "Proceed thoughtfully and document any useful insights you create — they may become future "
-                "Cultural Knowledge for others.\n\n"
-            )
-
-        if _culture_manager_not_set:
-            agent.culture_manager = None
-
-        if agent.enable_agentic_culture:
-            system_message_content += (
-                "\n<contributing_to_culture>\n"
-                "When you discover an insight, pattern, rule, or best practice that will help future agents, use the `create_or_update_cultural_knowledge` tool to add or update entries in the shared cultural knowledge.\n"
-                "\n"
-                "When to contribute:\n"
-                "- You discover a reusable insight, pattern, rule, or best practice that will help future agents.\n"
-                "- You correct or clarify an existing cultural entry.\n"
-                "- You capture a guardrail, decision rationale, postmortem lesson, or example template.\n"
-                "- You identify missing context that should persist across sessions or teams.\n"
-                "\n"
-                "Cultural knowledge should capture reusable insights, best practices, or contextual knowledge that transcends individual conversations.\n"
-                "Mention your contribution to the user only if it is relevant to their request or they asked to be notified.\n"
-                "</contributing_to_culture>\n\n"
-            )
-
-    # 3.3.11 Then add a summary of the interaction to the system prompt
+    # 3.3.10 Then add a summary of the interaction to the system prompt
     if agent.add_session_summary_to_context and session.summary is not None:
         system_message_content += "Here is a brief summary of your previous interactions:\n\n"
         system_message_content += "<summary_of_previous_interactions>\n"
@@ -747,15 +920,22 @@ async def aget_system_message(
             "You should ALWAYS prefer information from this conversation over the past summary.\n\n"
         )
 
-    # 3.3.12 then add learnings to the system prompt
+    # 3.3.12 then add learnings to the system prompt (see the sync twin)
     if agent._learning is not None and agent.add_learnings_to_context:
+        learning_guidance = agent._learning._framework_instructions()
         learning_context = await agent._learning.abuild_context(
             user_id=user_id,
             session_id=session.session_id if session else None,
             agent_id=agent.id,
+            message=_learning_message_text(input),
+            run_context=run_context,
+            metadata=run_context.metadata if run_context else None,
+            dependencies=run_context.dependencies if run_context else None,
+            session_state=session_state,
         )
-        if learning_context:
-            system_message_content += learning_context + "\n"
+        learning_block = "\n".join(part for part in (learning_guidance, learning_context) if part)
+        if learning_block:
+            system_message_content += learning_block + "\n"
 
     # 3.3.13 then add search_knowledge instructions to the system prompt
     _resolved_knowledge = _get_resolved_knowledge(agent, run_context)
@@ -763,21 +943,22 @@ async def aget_system_message(
         # Prefer async version if available for async databases
         abuild_context_fn = getattr(_resolved_knowledge, "abuild_context", None)
         build_context_fn = getattr(_resolved_knowledge, "build_context", None)
+        scope_uid = run_context.user_id if run_context else agent.user_id
         if callable(abuild_context_fn):
-            knowledge_context = await abuild_context_fn(
-                enable_agentic_filters=agent.enable_agentic_knowledge_filters,
-            )
+            abuild_context_kwargs: Dict[str, Any] = {"enable_agentic_filters": agent.enable_agentic_knowledge_filters}
+            abuild_context_kwargs.update(get_user_id_kwarg(abuild_context_fn, scope_uid))
+            knowledge_context = await abuild_context_fn(**abuild_context_kwargs)
             if knowledge_context is not None:
                 system_message_content += knowledge_context + "\n"
         elif callable(build_context_fn):
-            knowledge_context = build_context_fn(
-                enable_agentic_filters=agent.enable_agentic_knowledge_filters,
-            )
+            build_context_kwargs: Dict[str, Any] = {"enable_agentic_filters": agent.enable_agentic_knowledge_filters}
+            build_context_kwargs.update(get_user_id_kwarg(build_context_fn, scope_uid))
+            knowledge_context = build_context_fn(**build_context_kwargs)
             if knowledge_context is not None:
                 system_message_content += knowledge_context + "\n"
 
     # 3.3.14 Add the system message from the Model
-    system_message_from_model = agent.model.get_system_message_for_model(tools)
+    system_message_from_model = chat_model(agent).get_system_message_for_model(tools)
     if system_message_from_model is not None:
         system_message_content += system_message_from_model
 
@@ -787,7 +968,7 @@ async def aget_system_message(
         output_schema is not None
         and agent.parser_model is None
         and not (
-            (agent.model.supports_native_structured_outputs or agent.model.supports_json_schema_outputs)
+            (chat_model(agent).supports_native_structured_outputs or chat_model(agent).supports_json_schema_outputs)
             and (not agent.use_json_mode or agent.structured_outputs is True)
         )
     ):
@@ -924,7 +1105,12 @@ def get_user_message(
                     retrieval_timer = Timer()
                     retrieval_timer.start()
                     docs_from_knowledge = get_relevant_docs_from_knowledge(
-                        agent, query=user_msg_content, filters=knowledge_filters, run_context=run_context, **kwargs
+                        agent,
+                        query=user_msg_content,
+                        filters=knowledge_filters,
+                        run_context=run_context,
+                        run_response=run_response,
+                        **kwargs,
                     )
                     if docs_from_knowledge is not None:
                         references = MessageReferences(
@@ -1089,7 +1275,12 @@ async def aget_user_message(
                     retrieval_timer = Timer()
                     retrieval_timer.start()
                     docs_from_knowledge = await aget_relevant_docs_from_knowledge(
-                        agent, query=user_msg_content, filters=knowledge_filters, run_context=run_context, **kwargs
+                        agent,
+                        query=user_msg_content,
+                        filters=knowledge_filters,
+                        run_context=run_context,
+                        run_response=run_response,
+                        **kwargs,
                     )
                     if docs_from_knowledge is not None:
                         references = MessageReferences(
@@ -1153,6 +1344,15 @@ async def aget_user_message(
 # ---------------------------------------------------------------------------
 
 
+def _resolve_media_storage(agent: Agent) -> Optional[Any]:
+    """The agent's own media storage, falling back to the team's.
+
+    A member reads its history out of the shared team session, whose rows were written through
+    the team's backend, so a member with no backend of its own cannot resolve those references.
+    """
+    return agent.media_storage or getattr(getattr(agent, "_team", None), "media_storage", None)
+
+
 def get_run_messages(
     agent: Agent,
     *,
@@ -1205,6 +1405,7 @@ def get_run_messages(
         run_context=run_context,
         tools=tools,
         add_session_state_to_context=add_session_state_to_context,
+        input=input,
     )
     if system_message is not None:
         run_messages.system_message = system_message
@@ -1239,8 +1440,6 @@ def get_run_messages(
 
     # 3. Add history to run_messages
     if add_history_to_context:
-        from copy import deepcopy
-
         # Only skip messages from history when system_message_role is NOT a standard conversation role.
         # Standard conversation roles ("user", "assistant", "tool") should never be filtered
         # to preserve conversation continuity.
@@ -1248,24 +1447,28 @@ def get_run_messages(
             agent.system_message_role if agent.system_message_role not in ["user", "assistant", "tool"] else None
         )
 
-        history: List[Message] = session.get_messages(
-            last_n_runs=agent.num_history_runs,
-            limit=agent.num_history_messages,
-            skip_roles=[skip_role] if skip_role else None,
-            agent_id=agent.id if agent.team_id is not None else None,
-        )
+        history, stored_record, replay_ids = _history_for_run(agent, session, run_response, skip_role)
 
         if len(history) > 0:
-            # Create a deep copy of the history messages to avoid modifying the original messages
-            history_copy = [deepcopy(msg) for msg in history]
-
-            # Tag each message as coming from history
-            for _msg in history_copy:
-                _msg.from_history = True
+            history_copy = [copy_history_message(msg) for msg in history]
 
             # Filter tool calls from history if limit is set (before adding to run_messages)
             if agent.max_tool_calls_from_history is not None:
                 filter_tool_calls(history_copy, agent.max_tool_calls_from_history)
+
+            # Replace the older part of the history with a summary once it has
+            # grown past the configured threshold.
+            history_copy = _conversation.apply_compaction(
+                agent,
+                session,
+                history_copy,
+                stored_record,
+                run_response,
+                events=run_messages.events,
+                context_prefix=run_messages.messages,
+                tools=tools,
+                replay_ids=replay_ids,
+            )
 
             log_debug(f"Adding {len(history_copy)} messages from history")
 
@@ -1303,7 +1506,7 @@ def get_run_messages(
     elif isinstance(input, Message):
         user_message = input
 
-    # 4.3 If input is provided as a dict, try to validate it as a Message
+    # 4.3 If input is provided as a dict, use it as a Message or send it as JSON
     elif isinstance(input, dict):
         try:
             if agent.input_schema and is_typed_dict(agent.input_schema):
@@ -1312,7 +1515,7 @@ def get_run_messages(
                 content = json.dumps(input, indent=2, ensure_ascii=False)
                 user_message = Message(role=agent.user_message_role, content=content)
             else:
-                user_message = Message.model_validate(input)
+                user_message = message_from_dict(input, role=agent.user_message_role)
         except Exception as e:
             log_warning(f"Failed to validate message: {str(e)}")
 
@@ -1351,6 +1554,13 @@ def get_run_messages(
     if user_message is not None:
         run_messages.user_message = user_message
         run_messages.messages.append(user_message)
+
+    # Read offloaded media back on every message headed for the model: a member's history arrives as input.
+    media_storage = _resolve_media_storage(agent)
+    if media_storage is not None:
+        from agno.utils.media_offload import refresh_messages_media
+
+        refresh_messages_media(run_messages.messages, media_storage)
 
     # Set messages on run_context so tool hooks can access the current message history
     run_context.messages = run_messages.messages
@@ -1410,6 +1620,7 @@ async def aget_run_messages(
         run_context=run_context,
         tools=tools,
         add_session_state_to_context=add_session_state_to_context,
+        input=input,
     )
     if system_message is not None:
         run_messages.system_message = system_message
@@ -1444,8 +1655,6 @@ async def aget_run_messages(
 
     # 3. Add history to run_messages
     if add_history_to_context:
-        from copy import deepcopy
-
         # Only skip messages from history when system_message_role is NOT a standard conversation role.
         # Standard conversation roles ("user", "assistant", "tool") should never be filtered
         # to preserve conversation continuity.
@@ -1453,24 +1662,28 @@ async def aget_run_messages(
             agent.system_message_role if agent.system_message_role not in ["user", "assistant", "tool"] else None
         )
 
-        history: List[Message] = session.get_messages(
-            last_n_runs=agent.num_history_runs,
-            limit=agent.num_history_messages,
-            skip_roles=[skip_role] if skip_role else None,
-            agent_id=agent.id if agent.team_id is not None else None,
-        )
+        history, stored_record, replay_ids = _history_for_run(agent, session, run_response, skip_role)
 
         if len(history) > 0:
-            # Create a deep copy of the history messages to avoid modifying the original messages
-            history_copy = [deepcopy(msg) for msg in history]
-
-            # Tag each message as coming from history
-            for _msg in history_copy:
-                _msg.from_history = True
+            history_copy = [copy_history_message(msg) for msg in history]
 
             # Filter tool calls from history if limit is set (before adding to run_messages)
             if agent.max_tool_calls_from_history is not None:
                 filter_tool_calls(history_copy, agent.max_tool_calls_from_history)
+
+            # Replace the older part of the history with a summary once it has
+            # grown past the configured threshold.
+            history_copy = await _conversation.aapply_compaction(
+                agent,
+                session,
+                history_copy,
+                stored_record,
+                run_response,
+                events=run_messages.events,
+                context_prefix=run_messages.messages,
+                tools=tools,
+                replay_ids=replay_ids,
+            )
 
             log_debug(f"Adding {len(history_copy)} messages from history")
 
@@ -1508,7 +1721,7 @@ async def aget_run_messages(
     elif isinstance(input, Message):
         user_message = input
 
-    # 4.3 If input is provided as a dict, try to validate it as a Message
+    # 4.3 If input is provided as a dict, use it as a Message or send it as JSON
     elif isinstance(input, dict):
         try:
             if agent.input_schema and is_typed_dict(agent.input_schema):
@@ -1517,7 +1730,7 @@ async def aget_run_messages(
                 content = json.dumps(input, indent=2, ensure_ascii=False)
                 user_message = Message(role=agent.user_message_role, content=content)
             else:
-                user_message = Message.model_validate(input)
+                user_message = message_from_dict(input, role=agent.user_message_role)
         except Exception as e:
             log_warning(f"Failed to validate message: {str(e)}")
 
@@ -1557,18 +1770,26 @@ async def aget_run_messages(
         run_messages.user_message = user_message
         run_messages.messages.append(user_message)
 
+    # Read offloaded media back on every message headed for the model: a member's history arrives as input.
+    media_storage = _resolve_media_storage(agent)
+    if media_storage is not None:
+        from agno.utils.media_offload import arefresh_messages_media
+
+        await arefresh_messages_media(run_messages.messages, media_storage)
+
     # Set messages on run_context so tool hooks can access the current message history
     run_context.messages = run_messages.messages
 
     return run_messages
 
 
-def get_continue_run_messages(
+def _build_continue_run_messages(
     agent: Agent,
     input: List[Message],
     session: Optional[AgentSession] = None,
     add_history_to_context: Optional[bool] = None,
     run_context: Optional[RunContext] = None,
+    run_response: Optional[RunOutput] = None,
 ) -> RunMessages:
     """This function returns a RunMessages object with the following attributes:
         - system_message: The system message for this run
@@ -1616,8 +1837,6 @@ def get_continue_run_messages(
 
     # 2. Add history messages if not already present in input
     if add_history_to_context and session is not None and not input_has_history:
-        from copy import deepcopy
-
         # Only skip messages from history when system_message_role is NOT a standard conversation role.
         # Standard conversation roles ("user", "assistant", "tool") should never be filtered
         # to preserve conversation continuity.
@@ -1625,24 +1844,18 @@ def get_continue_run_messages(
             agent.system_message_role if agent.system_message_role not in ["user", "assistant", "tool"] else None
         )
 
-        history: List[Message] = session.get_messages(
-            last_n_runs=agent.num_history_runs,
-            limit=agent.num_history_messages,
-            skip_roles=[skip_role] if skip_role else None,
-            agent_id=agent.id if agent.team_id is not None else None,
-        )
+        history, stored_record, replay_ids = _history_for_run(agent, session, run_response, skip_role)
 
         if len(history) > 0:
-            # Create a deep copy of the history messages to avoid modifying the original messages
-            history_copy = [deepcopy(msg) for msg in history]
-
-            # Tag each message as coming from history
-            for _msg in history_copy:
-                _msg.from_history = True
+            history_copy = [copy_history_message(msg) for msg in history]
 
             # Filter tool calls from history if limit is set (before adding to run_messages)
             if agent.max_tool_calls_from_history is not None:
                 filter_tool_calls(history_copy, agent.max_tool_calls_from_history)
+
+            # Replay the stored fold, as a fresh run does. No new fold is planned here: the run
+            # checked this same history before it paused, and its own messages are never folded.
+            history_copy = _conversation.replayed_history(agent, history_copy, stored_record, replay_ids, input)
 
             log_debug(f"Adding {len(history_copy)} messages from history")
             run_messages.messages += history_copy
@@ -1656,6 +1869,49 @@ def get_continue_run_messages(
     if run_context is not None:
         run_context.messages = run_messages.messages
 
+    return run_messages
+
+
+def get_continue_run_messages(
+    agent: Agent,
+    input: List[Message],
+    session: Optional[AgentSession] = None,
+    add_history_to_context: Optional[bool] = None,
+    run_context: Optional[RunContext] = None,
+    run_response: Optional[RunOutput] = None,
+) -> RunMessages:
+    """Build the messages that resume a paused run, reading offloaded media back first.
+
+    The paused run's own messages come off the database carrying a reference and no bytes.
+    """
+    run_messages = _build_continue_run_messages(
+        agent, input, session, add_history_to_context, run_context, run_response
+    )
+    media_storage = _resolve_media_storage(agent)
+    if media_storage is not None:
+        from agno.utils.media_offload import refresh_messages_media
+
+        refresh_messages_media(run_messages.messages, media_storage)
+    return run_messages
+
+
+async def aget_continue_run_messages(
+    agent: Agent,
+    input: List[Message],
+    session: Optional[AgentSession] = None,
+    add_history_to_context: Optional[bool] = None,
+    run_context: Optional[RunContext] = None,
+    run_response: Optional[RunOutput] = None,
+) -> RunMessages:
+    """Async variant of :func:`get_continue_run_messages`."""
+    run_messages = _build_continue_run_messages(
+        agent, input, session, add_history_to_context, run_context, run_response
+    )
+    media_storage = _resolve_media_storage(agent)
+    if media_storage is not None:
+        from agno.utils.media_offload import arefresh_messages_media
+
+        await arefresh_messages_media(run_messages.messages, media_storage)
     return run_messages
 
 
@@ -1745,6 +2001,7 @@ def get_relevant_docs_from_knowledge(
     filters: Optional[Union[Dict[str, Any], List[FilterExpr]]] = None,
     validate_filters: bool = False,
     run_context: Optional[RunContext] = None,
+    run_response: Optional[RunOutput] = None,
     **kwargs: Any,
 ) -> Optional[List[Union[Dict[str, Any], str]]]:
     """Get relevant docs from the knowledge base to answer a query.
@@ -1756,6 +2013,7 @@ def get_relevant_docs_from_knowledge(
         filters (Optional[Dict[str, Any]]): Filters to apply to the search.
         validate_filters (bool): Whether to validate the filters against known valid filter keys.
         run_context (Optional[RunContext]): Runtime context containing dependencies and other context.
+        run_response (Optional[RunOutput]): Run a query transformer's model call is billed to.
         **kwargs: Additional keyword arguments.
 
     Returns:
@@ -1770,10 +2028,17 @@ def get_relevant_docs_from_knowledge(
 
     if num_documents is None and resolved_knowledge is not None:
         num_documents = getattr(resolved_knowledge, "max_results", None)
+
     # Validate the filters against known valid filter keys
     if resolved_knowledge is not None and filters is not None:
         if validate_filters:
-            valid_filters, invalid_keys = resolved_knowledge.validate_filters(filters)  # type: ignore
+            validate_kwargs: Dict[str, Any] = {}
+            validate_kwargs.update(
+                get_user_id_kwarg(
+                    resolved_knowledge.validate_filters, run_context.user_id if run_context else agent.user_id
+                )  # type: ignore
+            )
+            valid_filters, invalid_keys = resolved_knowledge.validate_filters(filters, **validate_kwargs)  # type: ignore
 
             # Warn about invalid filter keys
             if invalid_keys:
@@ -1805,6 +2070,13 @@ def get_relevant_docs_from_knowledge(
                 # Backward compatibility: support dependencies parameter
                 knowledge_retriever_kwargs["dependencies"] = dependencies
             knowledge_retriever_kwargs.update({"query": query, "num_documents": num_documents, **kwargs})
+            # After the **kwargs merge so caller kwargs cannot override the run context owner
+            knowledge_retriever_kwargs.update(
+                get_user_id_kwarg(
+                    agent.knowledge_retriever,
+                    run_context.user_id if run_context else agent.user_id,
+                )
+            )
             return agent.knowledge_retriever(**knowledge_retriever_kwargs)
         except Exception as e:
             log_warning(f"Knowledge retriever failed: {str(e)}")
@@ -1825,7 +2097,15 @@ def get_relevant_docs_from_knowledge(
             num_documents = getattr(resolved_knowledge, "max_results", 10)
 
         log_debug(f"Retrieving from knowledge base with filters: {filters}")
-        relevant_docs: List[Document] = retrieve_fn(query=query, max_results=num_documents, filters=filters)
+        retrieve_kwargs: Dict[str, Any] = {
+            "query": query,
+            "max_results": num_documents,
+            "filters": filters,
+        }
+        retrieve_kwargs.update(get_user_id_kwarg(retrieve_fn, run_context.user_id if run_context else agent.user_id))
+        # Bills an LLM call a query transformer makes to this run.
+        retrieve_kwargs.update(get_run_response_kwarg(retrieve_fn, run_response))
+        relevant_docs: List[Document] = retrieve_fn(**retrieve_kwargs)
 
         if not relevant_docs or len(relevant_docs) == 0:
             log_debug("No relevant documents found for query")
@@ -1844,6 +2124,7 @@ async def aget_relevant_docs_from_knowledge(
     filters: Optional[Union[Dict[str, Any], List[FilterExpr]]] = None,
     validate_filters: bool = False,
     run_context: Optional[RunContext] = None,
+    run_response: Optional[RunOutput] = None,
     **kwargs: Any,
 ) -> Optional[List[Union[Dict[str, Any], str]]]:
     """Get relevant documents from knowledge base asynchronously."""
@@ -1860,7 +2141,13 @@ async def aget_relevant_docs_from_knowledge(
     # Validate the filters against known valid filter keys
     if resolved_knowledge is not None and filters is not None:
         if validate_filters:
-            valid_filters, invalid_keys = await resolved_knowledge.avalidate_filters(filters)  # type: ignore
+            avalidate_kwargs: Dict[str, Any] = {}
+            avalidate_kwargs.update(
+                get_user_id_kwarg(
+                    resolved_knowledge.avalidate_filters, run_context.user_id if run_context else agent.user_id
+                )  # type: ignore
+            )
+            valid_filters, invalid_keys = await resolved_knowledge.avalidate_filters(filters, **avalidate_kwargs)  # type: ignore
 
             # Warn about invalid filter keys
             if invalid_keys:  # type: ignore
@@ -1891,6 +2178,13 @@ async def aget_relevant_docs_from_knowledge(
                 # Backward compatibility: support dependencies parameter
                 knowledge_retriever_kwargs["dependencies"] = dependencies
             knowledge_retriever_kwargs.update({"query": query, "num_documents": num_documents, **kwargs})
+            # After the **kwargs merge so caller kwargs cannot override the run context owner
+            knowledge_retriever_kwargs.update(
+                get_user_id_kwarg(
+                    agent.knowledge_retriever,
+                    run_context.user_id if run_context else agent.user_id,
+                )
+            )
             result = agent.knowledge_retriever(**knowledge_retriever_kwargs)
 
             if isawaitable(result):
@@ -1919,10 +2213,22 @@ async def aget_relevant_docs_from_knowledge(
 
         log_debug(f"Retrieving from knowledge base with filters: {filters}")
 
+        scope_user_id = run_context.user_id if run_context else agent.user_id
+        retrieve_kwargs: Dict[str, Any] = {
+            "query": query,
+            "max_results": num_documents,
+            "filters": filters,
+        }
+
+        # Bills an LLM call a query transformer makes to this run.
         if callable(aretrieve_fn):
-            relevant_docs: List[Document] = await aretrieve_fn(query=query, max_results=num_documents, filters=filters)
+            retrieve_kwargs.update(get_user_id_kwarg(aretrieve_fn, scope_user_id))
+            retrieve_kwargs.update(get_run_response_kwarg(aretrieve_fn, run_response))
+            relevant_docs: List[Document] = await aretrieve_fn(**retrieve_kwargs)
         elif callable(retrieve_fn):
-            relevant_docs = retrieve_fn(query=query, max_results=num_documents, filters=filters)
+            retrieve_kwargs.update(get_user_id_kwarg(retrieve_fn, scope_user_id))
+            retrieve_kwargs.update(get_run_response_kwarg(retrieve_fn, run_response))
+            relevant_docs = retrieve_fn(**retrieve_kwargs)
         else:
             return None
 
