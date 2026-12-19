@@ -1,8 +1,8 @@
 """The scope check reads a request path the way the router does.
 
-The router ends each route pattern with `$`, which also matches just before one trailing
-newline. A request path that ends in an encoded newline reaches the route of the path
-without it, so it needs that route's scopes. The auth middleware also answers 404 for any
+Starlette before 1.11.1 ends each route pattern with `$`, which also matches just before one
+trailing newline. There, a request path that ends in an encoded newline reaches the route of
+the path without it, so it needs that route's scopes. The auth middleware also answers 404 for any
 path that holds a control character.
 """
 
@@ -14,6 +14,7 @@ import unicodedata
 import jwt
 import pytest
 from fastapi.testclient import TestClient
+from starlette.routing import compile_path
 
 from agno.company.files import CompanyFiles
 from agno.db.sqlite import SqliteDb
@@ -28,6 +29,7 @@ OS_ID = "scope-check-test"
 INTERNAL_TOKEN = "scope-check-internal-service-token"
 TABLE = get_default_scope_mappings(company=True)
 NOT_FOUND = {"detail": "Not Found"}
+ROUTER_MATCHES_TRAILING_NEWLINE = compile_path("/x")[0].match("/x\n") is not None
 
 
 def headers(scopes, user="casey"):
@@ -214,7 +216,8 @@ def test_the_scope_lookup_alone_asks_for_the_scopes_of_the_route(client, monkeyp
     refused = client.get(wiki, headers=headers(["goals:read"]))
     assert refused.status_code == 403
     assert refused.json() == {"detail": "Insufficient permissions. Required scope(s): wiki:read"}
-    assert client.get(wiki, headers=headers(["wiki:read"])).status_code == 200
+    routed = 200 if ROUTER_MATCHES_TRAILING_NEWLINE else 404
+    assert client.get(wiki, headers=headers(["wiki:read"])).status_code == routed
 
 
 @pytest.mark.parametrize("encoded", ["%0A", "%0D", "%00", "%09", "%1F", "%7F", "%C2%85", "%C2%9F"])
