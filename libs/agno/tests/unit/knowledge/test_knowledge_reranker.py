@@ -561,3 +561,26 @@ def test_replacing_an_existing_vector_db_reranker_still_warns(monkeypatch):
     store.reranker = ReverseReranker()
 
     assert any("deprecated" in message for message in messages)
+
+
+@pytest.mark.asyncio
+async def test_arerank_forwards_a_keyword_only_limit():
+    class KeywordOnlyReranker(Reranker):
+        def rerank(self, query, documents, *, limit=None):
+            return list(reversed(documents))[:limit]
+
+    docs = [Document(id=str(i), content=f"d{i}") for i in range(4)]
+    out = await KeywordOnlyReranker().arerank("q", docs, limit=2)
+    assert [d.content for d in out] == ["d3", "d2"]
+
+
+@pytest.mark.asyncio
+async def test_arerank_forwards_a_positional_only_limit():
+    class PositionalOnlyReranker(Reranker):
+        def rerank(self, query, documents, limit=None, /):
+            return list(reversed(documents))[:limit]
+
+    docs = [Document(id=str(i), content=f"d{i}") for i in range(4)]
+    out = await PositionalOnlyReranker().arerank("q", docs, limit=2)
+    assert [d.content for d in out] == ["d3", "d2"]
+

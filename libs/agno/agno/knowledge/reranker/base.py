@@ -1,5 +1,5 @@
 import asyncio
-from inspect import signature
+from inspect import Parameter, signature
 from typing import List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -46,5 +46,8 @@ class Reranker(BaseModel):
         """Async rerank. Runs the sync implementation off the event loop, since a
         reranker that calls a provider would otherwise block it."""
         if self.accepts_limit():
-            return await asyncio.to_thread(self.rerank, query, documents, limit)
+            param = signature(self.rerank).parameters.get("limit")
+            if param is not None and param.kind == Parameter.POSITIONAL_ONLY:
+                return await asyncio.to_thread(self.rerank, query, documents, limit)
+            return await asyncio.to_thread(self.rerank, query, documents, limit=limit)
         return await asyncio.to_thread(self.rerank, query, documents)
