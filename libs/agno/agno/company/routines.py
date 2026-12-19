@@ -410,7 +410,7 @@ def _routine_executor_endpoint(executor_type: str, executor_id: str, registry: A
         component = getattr(agent_os, "_mini_agent", None)
         if component is None:
             reason = getattr(agent_os, "_mini_agent_unavailable_reason", None)
-            raise ValueError(reason or "Mini Agent unavailable: configure CompanyConfig on the owning AgentOS")
+            raise ValueError(reason or "Mini Agent unavailable: configure Goals on the owning AgentOS")
     elif executor_id in RESERVED_MANAGER_IDS:
         # Super Agent and Platform Builder can edit the platform; Routines run unattended on untrusted Sources.
         raise ValueError(

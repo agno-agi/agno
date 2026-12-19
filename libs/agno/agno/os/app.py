@@ -108,8 +108,8 @@ if TYPE_CHECKING:
     # runtime here would break `import agno.os` when the extra is not installed.
     from fastmcp.server.auth import AuthProvider
 
-    from agno.goals import Goal, Goals
     from agno.fs import FileSystem
+    from agno.goals import Goal, Goals
     from agno.os.authz.audit import AuditSink
     from agno.os.authz.authorization import Authorization
     from agno.os.authz.provider import AuthorizationProvider
@@ -449,6 +449,7 @@ def _resolve_goals(
     company: Optional["Goals"],
     config: Optional[AgentOSConfig],
     db: Optional[Union[BaseDb, AsyncBaseDb]],
+    manager_enabled: bool,
 ) -> Optional["Goals"]:
     """Combine runtime resources and declarations without mutating the caller's configuration."""
     from dataclasses import replace
@@ -485,6 +486,12 @@ def _resolve_goals(
         elif not company.goals:
             company = replace(company, goals=declarations)
 
+    if company is None and manager_enabled:
+        if db is not None and _supports_goals(db):
+            return Goals()
+        log_warning(
+            "Goals disabled: the manager database does not support Goals. Pass goals=Goals(db=...) to use a separate database."
+        )
     # Preserve legacy adapters that only implement part of the Company API.
     if company is not None and not legacy:
         storage = company.db if company.db is not None else db
@@ -565,7 +572,8 @@ class AgentOS:
             workflows: List of workflows to include in the OS
             knowledge: List of knowledge bases to include in the OS
             interfaces: List of interfaces to include in the OS
-            manager: Adds an OS Manager team to the OS.
+            manager: Enable Super Agent. Requires a synchronous db. Enables Goals by default
+                on supported databases, including the Company routes and tools. Scheduling remains opt-in.
             goals: A list of Goal declarations or a Goals configuration. Pass False to disable Goals.
             company: Earlier name for the Goals configuration. Use either company or goals.
             a2a_interface: Whether to expose the OS agents and teams in an A2A server
@@ -647,8 +655,20 @@ class AgentOS:
                 /config and browsable through the /filesystem routes whether or not an agent holds
                 it. An agent gets file tools on one only by holding it.
         """
+        from agno.os.manager import OSManager
+
+        if manager is not None and not isinstance(manager, (bool, OSManager)):
+            raise TypeError("AgentOS.manager must be True, False, None, or OSManager")
+        if manager:
+            if db is None:
+                raise ValueError("The manager needs AgentOS(db=...). Set a database for the manager.")
+            if isinstance(db, AsyncBaseDb) or not isinstance(db, BaseDb):
+                raise ValueError(
+                    "The manager needs a synchronous OS database; the Studio tools write the component catalog"
+                )
+
         self.config = load_yaml_config(config) if isinstance(config, str) else config
-        company = _resolve_goals(goals, company, self.config, db)
+        company = _resolve_goals(goals, company, self.config, db, manager_enabled=bool(manager))
         if (
             not agents
             and not workflows
@@ -896,7 +916,6 @@ class AgentOS:
         # Create the manager using this OS's registry and database, then initialize
         # it with the other components. Keep its members and tools out of the registry
         # so Studio cannot add them to new components.
-        from agno.os.manager import OSManager
         from agno.os.manager.manager import _build_manager
 
         self._manager_catalog_checked: Set[int] = set()
@@ -919,7 +938,7 @@ class AgentOS:
 
             _mount_executors(self)
 
-            # CompanyConfig's model, else Super Agent's when it is on, else the registry's first model.
+            # The Goals model, else Super Agent's when it is on, else the registry's first model.
             company_model = self.company.model
             if company_model is None and isinstance(manager, OSManager):
                 company_model = manager.model
@@ -930,8 +949,7 @@ class AgentOS:
             self._mini_agent = _build_mini_agent(self, company_model, tool_call_limit=limits.tool_call_limit)
             if self._mini_agent is None:
                 self._mini_agent_unavailable_reason = (
-                    "Mini Agent unavailable: configure CompanyConfig(model=...), OSManager(model=...) "
-                    "or Registry(models=[...])"
+                    "Mini Agent unavailable: configure Goals(model=...), OSManager(model=...) or Registry(models=[...])"
                     if company_model is None
                     else "Mini Agent unavailable: Company requires a database"
                 )
@@ -939,8 +957,6 @@ class AgentOS:
         self._manager: Optional["_Manager"] = None
         self._manager_app: Optional[Any] = None
         self._schedule_app: Optional[FastAPI] = None
-        if manager is not None and not isinstance(manager, (bool, OSManager)):
-            raise TypeError("AgentOS.manager must be True, False, None, or OSManager")
         if manager:
             manager_config = manager if isinstance(manager, OSManager) else OSManager()
             if self.registry is None:

@@ -407,3 +407,34 @@ async def test_automatic_dispatch_context_overrides_human_grants(db, use_async):
             await invoke(tools, "create_company_goal", use_async, name="Denied", _agno_run_context=context())
     finally:
         _automatic_task.reset(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("db", ["sqlite", "postgres"], indirect=True)
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_manager_creates_and_recalls_goal_after_restart(db, use_async):
+    from fastapi.testclient import TestClient
+
+    from agno.os import OSManager
+    from tests.unit.os.test_mini_agent_tasks import ScriptedModel
+
+    def build(tool, arguments):
+        model = ScriptedModel([(tool, arguments)])
+        return AgentOS(db=db, manager=OSManager(model=model, access_docs=False), telemetry=False)
+
+    async def chat(agent_os, message, session):
+        if use_async:
+            return await agent_os.manager.arun(message, session_id=session, user_id="ana")
+        return await asyncio.to_thread(agent_os.manager.run, message, session_id=session, user_id="ana")
+
+    first = build("create_company_goal", {"name": "Improve docs"})
+    with TestClient(first.get_app()) as client:
+        result = await chat(first, "Create a Goal to improve docs", "create")
+        assert "Improve docs" in result.content
+        (goal,) = client.get("/company/goals").json()["data"]
+        assert goal["name"] == "Improve docs"
+    restarted = build("list_company_goals", {})
+    with TestClient(restarted.get_app()) as client:
+        recalled = await chat(restarted, "List my Goals", "recall")
+        assert goal["id"] in recalled.content
+        assert [row["id"] for row in client.get("/company/goals").json()["data"]] == [goal["id"]]
