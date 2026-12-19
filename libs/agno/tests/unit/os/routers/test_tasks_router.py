@@ -188,6 +188,20 @@ def test_no_lifecycle_or_identity_edits(client, body):
     assert client.patch(path, json=body).status_code == 422
 
 
+def test_creator_is_taken_from_the_body_without_auth(client):
+    created = client.post("/company/tasks", json={"title": "Ship", "user_id": "alice"})
+    assert created.status_code == 201, created.text
+    assert created.json()["user_id"] == "alice"
+    assert client.get("/company/tasks/" + created.json()["id"]).json()["user_id"] == "alice"
+    assert client.post("/company/tasks", json={"title": "Ship"}).json()["user_id"] is None
+
+
+@pytest.mark.parametrize("user_id, status", [("__scheduler__", 403), ("sa:bot", 403), ("", 422)])
+def test_creator_cannot_be_reserved_or_empty(client, user_id, status):
+    assert client.post("/company/tasks", json={"title": "Ship", "user_id": user_id}).status_code == status
+    assert client.get("/company/tasks").json()["meta"]["total_count"] == 0
+
+
 def test_missing_parent_and_invalid_transitions(client):
     assert (
         client.post("/company/tasks", json={"goal_id": "missing", "project_id": "missing", "title": "Work"}).status_code
