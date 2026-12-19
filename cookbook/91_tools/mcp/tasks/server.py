@@ -27,9 +27,18 @@ mcp.add_extension(TasksExtension())
 
 
 @mcp.tool(task=True)
-async def generate_report(topic: str) -> str:
+async def generate_report(topic: str, ctx: Context) -> str:
     """Generate a report on a topic. Takes about 20 seconds."""
-    await asyncio.sleep(20)
+    # Each step's progress message is the task's status message, which tasks/get reports
+    steps = [
+        "Collecting data",
+        "Analyzing demand",
+        "Writing the report",
+        "Checking figures",
+    ]
+    for number, step in enumerate(steps, start=1):
+        await ctx.report_progress(number, len(steps), step)
+        await asyncio.sleep(5)
     return f"Report on {topic}: demand is up 12% quarter over quarter, led by enterprise customers."
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
+from dataclasses import replace
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -56,6 +57,7 @@ from agno.utils.events import (
     create_tool_call_completed_event,
     create_tool_call_error_event,
     create_tool_call_started_event,
+    create_tool_call_updated_event,
     handle_event,
 )
 from agno.utils.log import log_debug, log_warning
@@ -1604,6 +1606,24 @@ def handle_model_response_chunk(
                             events_to_skip=agent.events_to_skip,  # type: ignore
                             store_events=agent.store_events,
                         )
+
+        # A running tool call reported news: keep it on the run's tool call, then pass it on
+        elif model_response_event.event == ModelResponseEvent.tool_call_updated.value:
+            for update in model_response_event.tool_executions or []:
+                tools = run_response.tools or []
+                # A provider can reuse a call id on a later turn: the running call is the latest, as on completion
+                for position in reversed(range(len(tools))):
+                    if tools[position].tool_call_id == update.tool_call_id:
+                        # A new entry: the call's start event shares the old one and keeps its snapshot
+                        tools[position] = replace(tools[position], mcp_task=update.mcp_task)
+                        break
+                if stream_events:
+                    yield handle_event(  # type: ignore
+                        create_tool_call_updated_event(from_run_response=run_response, tool=update),
+                        run_response,
+                        events_to_skip=agent.events_to_skip,  # type: ignore
+                        store_events=agent.store_events,
+                    )
 
         # If the model response is a tool_call_completed, update the existing tool call in the run_response
         elif model_response_event.event == ModelResponseEvent.tool_call_completed.value:
