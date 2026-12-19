@@ -2143,3 +2143,35 @@ class TestTeamFollowupConfigRoundtrip:
             assert secret not in serialized
             for forbidden in ("api_key", "base_url", "client", "http://"):
                 assert forbidden not in serialized
+
+
+class TestToolDictTaxonomyTeamLoad:
+    """Team.from_dict mirrors Agent.from_dict for tool-dict taxonomy."""
+
+    def test_strict_refuses_partial_reference_warns_client_schema_and_keeps_builtin(self):
+        from agno.exceptions import ComponentRehydrationError
+
+        partial = {"name": "search", "strict": True}
+        with pytest.raises(ComponentRehydrationError, match="search"):
+            Team.from_dict({"id": "partial-team", "tools": [partial]}, registry=Registry(), strict=True)
+        with pytest.raises(ComponentRehydrationError, match="search"):
+            Team.from_dict({"id": "partial-team", "tools": [partial]}, registry=None, strict=True)
+
+        anthropic_custom = {"name": "get_weather", "input_schema": {"type": "object"}}
+        with patch("agno.team._storage.log_warning") as mock_warn:
+            loaded_client = Team.from_dict(
+                {"id": "client-team", "tools": [anthropic_custom]}, registry=Registry(), strict=True
+            )
+        assert loaded_client.tools == [anthropic_custom]
+        assert any(
+            "get_weather" in str(call) and "runtime entrypoint" in str(call).lower()
+            for call in mock_warn.call_args_list
+        )
+
+        builtin = {"type": "web_search"}
+        with patch("agno.team._storage.log_warning") as mock_warn:
+            loaded_builtin = Team.from_dict(
+                {"id": "builtin-team", "tools": [builtin]}, registry=Registry(), strict=True
+            )
+        assert loaded_builtin.tools == [builtin]
+        mock_warn.assert_not_called()

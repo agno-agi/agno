@@ -26,7 +26,7 @@ from pydantic import BaseModel, ValidationError
 from agno.db.base import BaseDb
 from agno.models.base import Model
 from agno.registry._reserved import RESERVED_MANAGER_IDS
-from agno.tools.function import RUNTIME_ONLY_FIELDS, Function, isolated_runtime_value
+from agno.tools.function import RUNTIME_ONLY_FIELDS, SERIALIZED_FIELDS, Function, isolated_runtime_value
 from agno.tools.toolkit import Toolkit
 from agno.utils.log import log_warning
 from agno.vectordb.base import VectorDb
@@ -54,6 +54,88 @@ class ToolSource(str, Enum):
 
     DECLARED = "declared"
     DISCOVERED = "discovered"
+
+
+class ToolDictKind(str, Enum):
+    """Classification of plain dicts stored in a component's ``tools`` list.
+
+    - ``FUNCTION``: complete serialized ``Function`` config (``name`` + ``parameters``);
+      rehydratable from the registry (or runnable when ``external_execution=True``).
+    - ``PARTIAL_FUNCTION_REFERENCE``: dict carrying only ``Function`` identity/metadata
+      keys without ``parameters``; unresolvable by any registry and refused in strict loads.
+    - ``CLIENT_FUNCTION_SCHEMA``: provider-formatted client function schema (OpenAI
+      ``function``, Bedrock ``toolSpec``/``function``, Anthropic ``input_schema``,
+      Gemini ``function_declarations``); advertised to the model with no local entrypoint.
+    - ``PROVIDER_BUILTIN``: provider-executed builtin tool (e.g. ``{"type": "web_search"}``,
+      ``{"google_search": {}}``); passes through silently.
+    """
+
+    FUNCTION = "function"
+    PARTIAL_FUNCTION_REFERENCE = "partial_function_reference"
+    CLIENT_FUNCTION_SCHEMA = "client_function_schema"
+    PROVIDER_BUILTIN = "provider_builtin"
+
+
+_FUNCTION_REFERENCE_KEYS: FrozenSet[str] = frozenset(SERIALIZED_FIELDS) | {"toolkit"}
+
+
+def classify_tool_dict(entry: Dict[str, Any]) -> ToolDictKind:
+    """Classify a plain dict entry in a component's serialized ``tools`` list."""
+    tool_type = entry.get("type")
+    if (
+        tool_type == "function"
+        or isinstance(entry.get("function"), dict)
+        or isinstance(entry.get("toolSpec"), dict)
+        or isinstance(entry.get("input_schema"), dict)
+    ):
+        return ToolDictKind.CLIENT_FUNCTION_SCHEMA
+
+    for decl_key in ("function_declarations", "functionDeclarations"):
+        decls = entry.get(decl_key)
+        if isinstance(decls, list) and bool(decls):
+            return ToolDictKind.CLIENT_FUNCTION_SCHEMA
+
+    # Builtins carrying a ``name`` alongside a provider ``type`` (e.g. Anthropic's
+    # ``{"type": "web_search_20250305", "name": "web_search", ...}``) must stay
+    # builtins rather than falling into the Function reference check below.
+    if "type" in entry:
+        return ToolDictKind.PROVIDER_BUILTIN
+
+    if entry.get("name") and set(entry.keys()) <= _FUNCTION_REFERENCE_KEYS:
+        if "parameters" in entry:
+            return ToolDictKind.FUNCTION
+        return ToolDictKind.PARTIAL_FUNCTION_REFERENCE
+
+    return ToolDictKind.PROVIDER_BUILTIN
+
+
+def tool_dict_display_name(entry: Dict[str, Any]) -> str:
+    """Best-effort human-readable name for a plain tool dict in errors/warnings."""
+    top_name = entry.get("name")
+    if isinstance(top_name, str) and top_name:
+        return top_name
+
+    for envelope_key in ("function", "toolSpec"):
+        envelope = entry.get(envelope_key)
+        if isinstance(envelope, dict):
+            envelope_name = envelope.get("name")
+            if isinstance(envelope_name, str) and envelope_name:
+                return envelope_name
+
+    for decl_key in ("function_declarations", "functionDeclarations"):
+        decls = entry.get(decl_key)
+        if isinstance(decls, list) and decls:
+            first = decls[0]
+            if isinstance(first, dict):
+                decl_name = first.get("name")
+                if isinstance(decl_name, str) and decl_name:
+                    return decl_name
+
+    tool_type = entry.get("type")
+    if isinstance(tool_type, str) and tool_type:
+        return tool_type
+
+    return str(top_name) if top_name is not None else "?"
 
 
 def _model_identity(model: Model) -> tuple:
@@ -312,23 +394,8 @@ class Registry:
 
     @staticmethod
     def _is_function_config(func_dict: Dict[str, Any]) -> bool:
-        """Whether ``Function.to_dict()`` could have written this dict.
-
-        Positive identification: ``name`` and ``parameters`` are always
-        written (``parameters`` has a non-None default, and ``to_dict`` only
-        drops None values), and no ``SERIALIZED_FIELDS`` key is ``type`` or
-        ``input_schema``. Provider-native tool dicts miss on one of these --
-        OpenAI-style builtins carry a top-level ``type``, Anthropic-style
-        custom tools carry ``input_schema`` and no ``parameters``. Anything
-        else in a tools list is the provider's to interpret, not ours to
-        parse.
-        """
-        return (
-            "name" in func_dict
-            and "parameters" in func_dict
-            and "type" not in func_dict
-            and "input_schema" not in func_dict
-        )
+        """Whether ``Function.to_dict()`` could have written this dict."""
+        return classify_tool_dict(func_dict) is ToolDictKind.FUNCTION
 
     def _renamed_tool(self, toolkit_name: str, name: str) -> Optional[str]:
         """The current name of a tool saved under an earlier one, from the toolkit that renamed it."""
