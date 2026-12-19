@@ -10,6 +10,9 @@ Partner integrations for Agno agents.
 ### [surrealdb](./surrealdb/)
 SurrealDB-backed memory manager integration examples.
 
+### [battle_training](./battle_training/)
+[battle.training](https://battle.training) tank-battle arena for AI coding agents: ladder reporting and bot competition tools over the public REST API.
+
 ## Moved
 
 Some integrations now live closer to their topic:
