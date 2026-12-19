@@ -2887,6 +2887,27 @@ class QueueWorker:
         is_stream = bool(payload.get("stream"))
         slot_acquired = False
         try:
+            from agno.run.authorization import current_authorization
+
+            authority = current_authorization()
+            if authority is not None and getattr(authority, "_credential_id", None):
+                from dataclasses import replace
+
+                from agno.exceptions import InputCheckError
+
+                verifier = self.authorization_app.state.service_account_verifier
+                checked = await verifier._verify_managed(token_id=authority._credential_id)
+                kind = job["component_type"] + "s"
+                if (
+                    not checked.ok
+                    or checked.account is None
+                    or checked.account.principal != authority.context.principal_id
+                    or authority.context.roles != [checked.role_id]
+                    or not await authority.provider.acheck(
+                        replace(authority.context, resource_type=kind, resource_id=job["component_id"], action="run")
+                    )
+                ):
+                    raise InputCheckError("Service account no longer authorized to execute this job")
             # Shared per-replica cap: worker executions acquire the SAME slot
             # the SSE/detached background paths use, so max_concurrency bounds
             # one population instead of two (worker + limiter previously each

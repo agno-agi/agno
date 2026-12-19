@@ -957,12 +957,11 @@ async def _require_tool_scopes(method: str, path: str, *, check_only: bool = Fal
     # has_required_scopes, so the tool gate stays byte-identical to v2.7's
     # check_route_scopes. (The MCP tools have no GET-listing escape hatch: an
     # unauthorised call is a hard denial, matching the prior behaviour.)
-    # A service-account PAT carries its own scopes as its ACL and has no subject/role in
-    # a managed store, so it is evaluated by the scope provider here too -- mirroring the
-    # REST per-resource gate. Routing PATs through a configured provider would deny every
-    # MCP tool call for a caller the transport already authenticated on scope math.
+    # Legacy PATs carry stored scopes. Declared accounts use the current managed role.
     provider = _provider_for(request)
+    role = getattr(state, "_agno_service_role", None)
     ctx = AuthorizationContext(
+        roles=[role] if role else None,
         principal_id=getattr(state, "user_id", None),
         scopes=list(getattr(state, "scopes", None) or []),
         claims=getattr(state, "claims", None) or {},

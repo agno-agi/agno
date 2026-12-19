@@ -78,6 +78,8 @@ class ServiceAccountResponse(BaseModel):
     id: str
     name: str
     role: Optional[str] = Field(default=None, description="Current managed role of a deployment-declared account.")
+    managed_by: Optional[str] = None
+    disabled_at: Optional[int] = None
     principal: str = Field(..., description="The user_id attached to runs made with this token, e.g. 'sa:claude-code'")
     user_id: Optional[str] = Field(
         default=None,
@@ -98,6 +100,9 @@ class ServiceAccountResponse(BaseModel):
     def from_dict(cls, data: Dict[str, Any]) -> "ServiceAccountResponse":
         return cls(
             id=data["id"],
+            managed_by=data.get("managed_by") or "api",
+            role=data.get("role_id"),
+            disabled_at=data.get("disabled_at"),
             name=data["name"],
             principal=get_principal(data["name"]),
             token_prefix=data["token_prefix"],
@@ -115,3 +120,34 @@ class ServiceAccountCreateResponse(ServiceAccountResponse):
     """Returned once, at creation. The token is never retrievable again."""
 
     token: str = Field(..., description="The plaintext token. Shown exactly once - store it securely now.")
+
+
+class TokenLifetime(BaseModel, extra="forbid"):
+    expires_in_days: int = Field(DEFAULT_EXPIRY_DAYS, ge=1, le=3650, strict=True)
+
+
+class TokenCreate(TokenLifetime):
+    name: str = Field(..., pattern=r"^[a-z0-9][a-z0-9_-]{0,62}$")
+
+
+class AccountStatusUpdate(BaseModel, extra="forbid"):
+    disabled: bool = Field(strict=True)
+
+
+class TokenMetadata(BaseModel):
+    id: str
+    service_account_id: str
+    name: str
+    token_prefix: str
+    created_at: int
+    created_by: str
+    expires_at: int
+    last_used_at: Optional[int] = None
+    revoked_at: Optional[int] = None
+    revoked_by: Optional[str] = None
+    rotated_from_id: Optional[str] = None
+    status: str
+
+
+class TokenIssued(TokenMetadata):
+    token: str = Field(repr=False, description="Store this secret now. It cannot be retrieved again.")

@@ -592,6 +592,9 @@ def get_default_scope_mappings(*, company: bool = False) -> Dict[str, List[str]]
         # Service account endpoints
         "POST /service-accounts": ["service_accounts:write"],
         "GET /service-accounts": ["service_accounts:read"],
+        "GET /service-accounts/*": ["service_accounts:read"],
+        "PATCH /service-accounts/*": ["service_accounts:write"],
+        "POST /service-accounts/*": ["service_accounts:write"],
         "DELETE /service-accounts/*": ["service_accounts:delete"],
         # Schedule endpoints
         "GET /schedules": ["schedules:read"],

@@ -1,4 +1,4 @@
-"""Tokenless workspace identities for deployment-managed work."""
+"""Deployment-managed workspace identities."""
 
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, List, Optional
@@ -18,7 +18,7 @@ class ServiceAccount:
     """Declare a workspace account whose live managed role authorizes scheduled work.
 
     Register it in Authorization(service_accounts=[...]). Creating this object does no I/O.
-    Its name can be used in YAML and API requests. No bearer token is issued.
+    Its name can be used in YAML and API requests. An administrator can issue credentials separately through the service accounts API.
     """
 
     _created_by: ClassVar[str] = "deployment"
@@ -81,6 +81,8 @@ class ServiceAccount:
             or (self._created_by != "deployment" and row["created_by"] != self._created_by)
         ):
             return "unavailable"
+        if row.get("disabled_at") is not None or row.get("managed_by") == "retired":
+            return "disabled"
         if row["revoked_at"] is not None:
             return "revoked"
         if row["token_prefix"] == PENDING_SCHEDULER_PREFIX:

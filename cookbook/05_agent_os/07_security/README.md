@@ -27,6 +27,7 @@ the documented construction smoke.
 | `jwt_claims.py` | Move trusted claims through request state into agent dependencies |
 | `user_isolation.py` | Restrict sessions and other user-owned data to the JWT subject |
 | `user_isolation_knowledge.py` | Read shared and owned knowledge content, but modify only owned rows |
+| [`declared_service_accounts.py`](declared_service_accounts.py) | Issue an expiring credential for a code-declared account and run a private workflow |
 | `service_accounts.py` | Mint, use, list, and revoke opaque `agno_pat_` machine credentials |
 | `workos_byot.py` | Verify WorkOS JWKS tokens and read scopes from `permissions` |
 | `test_scopes.py` | Executable and pytest enforcement matrix |
@@ -218,3 +219,100 @@ Run the folder checks with:
 ```
 
 See `TEST_LOG.md` for the observed live and construction-smoke results.
+
+## Credentials for declared service accounts
+
+[Run the example](declared_service_accounts.py) with a temporary SQLite database
+or set `PAGE_DEMO_DB_URL` to a dedicated PostgreSQL database to include public chat.
+
+```bash
+.venv/bin/python cookbook/05_agent_os/07_security/declared_service_accounts.py
+```
+
+Define the identity and its permissions once in Python.
+
+```python
+from agno.os.authz import Authorization, Role, ServiceAccount
+
+docs_sync = Role("docs-sync", scopes=["workflows:sync-docs:run", "workflows:sync-docs:read"])
+worker = ServiceAccount(name="docs-sync-worker", role=docs_sync)
+authorization = Authorization(roles=[docs_sync], service_accounts=[worker])
+```
+
+Pass this authorization to AgentOS with your JWT verification settings and
+register `sync_docs` in `AgentOS(workflows=[sync_docs], ...)`. Leave it out
+of `PublicSurface`. The account starts with no credentials. A Routine can
+continue to use the identity without a token.
+
+### Issue and manage credentials
+
+Use an administrator JWT with a verified subject. The new management routes
+also enforce the normal service account route permissions. A token with just
+`service_accounts:write` cannot issue credentials for a declared account.
+Issuance is an explicit administrator action. No Python opt-in flag is needed.
+The scheduler dispatch identity and roles granting admin or service account
+write/delete access are ineligible for external credentials.
+
+Find the account and its role with `GET /service-accounts`. Substitute its
+`id` for `{id}` below. Send this request over HTTPS from a trusted admin client.
+
+```http
+POST /service-accounts/{id}/tokens
+Content-Type: application/json
+Authorization: Bearer <administrator JWT>
+
+{"name":"github-actions","expires_in_days":90}
+```
+
+Save the response's `token` field directly in a GitHub Actions secret. The
+plaintext is available only in the issue or rotation response. Keep bearer
+headers and response bodies out of CI output, proxy logs and traces. Credentials
+expire after 90 days by default. Choose from 1 to 3650 days. Each integration
+can use a separate name. All credentials have the same principal
+(`sa:docs-sync-worker`), role and ownership boundary. Use different accounts
+for integrations that must be isolated from one another.
+
+| Method and path | Effect |
+|---|---|
+| `GET /service-accounts/{id}` | Inspect the identity, role and account status. |
+| `GET /service-accounts/{id}/tokens?page=1&limit=20` | Read paginated metadata, including prefix, expiration, last use and revocation. |
+| `POST /service-accounts/{id}/tokens/{token_id}/rotate` | Replace a live token atomically. Send an optional `expires_in_days`. The previous secret stops working immediately. |
+| `DELETE /service-accounts/{id}/tokens/{token_id}` | Revoke only this credential. Other tokens and internal work continue. |
+| `PATCH /service-accounts/{id}` | Send `{"disabled":true}` to suspend internal and external use. Set it to false to resume unexpired, unrevoked credentials. |
+| `DELETE /service-accounts/{id}` | Permanently revoke the identity and its credentials. Restarting does not restore them. |
+
+For an overlapping rollout, issue a second name, switch the integration,
+then revoke the old token. Revoke expired entries before reusing their names.
+Credential changes and their audit records commit together. The audit contains
+actor and credential IDs, with no secret. Use the authorization audit API
+with auditing enabled to inspect these events.
+
+The hook sends the saved bearer with a form POST to
+`/workflows/sync-docs/runs`, then reads
+`/workflows/sync-docs/runs/{run_id}?session_id={session_id}` with the same
+identity. Match the workflow input schema. Use `background=true` with a
+configured durable queue to poll a long run. Service accounts stay subject to
+request validation, ownership checks and the public deployment's limits.
+
+### Migration and rolling deployments
+
+Use a stable AgentOS ID and a shared database for all replicas. PostgreSQL and
+SQLite automatically add nullable management columns to the service account
+table and a separate credential table (by default `agno_service_account_tokens`).
+The first startup with declared accounts needs schema change permissions.
+Existing API-created accounts retain their original tokens and scopes.
+Only a digest and display prefix are stored for new secrets. Each authentication
+checks the database and live role. Edit existing role grants through the roles
+API. A Python role declaration seeds a new role, and later restarts preserve
+stored permissions, including an intentionally empty machine role.
+
+Removing or renaming a declaration blocks the old token on upgraded replicas.
+A different role ID also fails closed until reconciliation. **After all replicas
+agree on the new declarations**, an administrator must call
+`POST /service-accounts/reconcile` to apply reassignments and permanently
+revoke credentials for removed names. Reconcile before reusing a removed name.
+During a rolling update an old replica can still serve the previous declaration.
+For an immediate cutoff, revoke credentials before deploying. A renamed account
+has a new identity and needs fresh credentials. Reconciliation never transfers
+tokens to a different name. When rolling back to an older framework version,
+leave the additive schema in place and revoke new credentials before rollback.

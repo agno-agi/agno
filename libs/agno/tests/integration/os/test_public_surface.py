@@ -343,13 +343,14 @@ def test_selected_agents_and_teams_share_run_and_cancel_limits(engine):
         assert client.post(f"/agents/same/runs/{run_id}/cancel").status_code == 429
 
 
-def test_private_background_workflow_and_revocation_across_replicas(engine):
+@pytest.mark.parametrize("managed", [False, True])
+def test_private_background_workflow_and_revocation_across_replicas(engine, managed):
     import time
 
     import jwt
 
     from agno.os import QueueConfig
-    from agno.os.authz import Authorization, Role
+    from agno.os.authz import Authorization, Role, ServiceAccount
 
     key = "public-service-account-test-key-32-bytes"
     db = PostgresDb(db_engine=engine)
@@ -357,6 +358,9 @@ def test_private_background_workflow_and_revocation_across_replicas(engine):
         id="sync-docs", name="Sync", input_schema=SyncInput, db=db, steps=[Step(name="sync", executor=sync_step)]
     )
     public = Agent(id="docs", telemetry=False)
+
+    role = Role("docs-sync", ["workflows:sync-docs:run", "workflows:sync-docs:read"])
+    hook = ServiceAccount("docs-sync-worker", role)
 
     def replica():
         return AgentOS(
@@ -369,7 +373,10 @@ def test_private_background_workflow_and_revocation_across_replicas(engine):
             user_isolation=True,
             telemetry=False,
             authorization=Authorization(
-                roles=[Role("member", scopes=["agents:docs:run"])], verification_keys=[key], algorithm="HS256"
+                roles=[Role("member", scopes=["agents:docs:run"]), role],
+                service_accounts=[hook] if managed else [],
+                verification_keys=[key],
+                algorithm="HS256",
             ),
         ).get_app()
 
@@ -382,14 +389,19 @@ def test_private_background_workflow_and_revocation_across_replicas(engine):
         )
     }
     with TestClient(replica()) as first, TestClient(replica()) as second:
-        issued = first.post(
-            "/service-accounts",
-            headers=admin,
-            json={
-                "name": "deployment",
-                "scopes": [{"scope": "workflows:sync-docs:run"}, {"scope": "workflows:sync-docs:read"}],
-            },
-        )
+        if managed:
+            path = f"/service-accounts/{hook._id}/tokens"
+            issued = first.post(path, headers=admin, json={"name": "github-actions"})
+        else:
+            path = "/service-accounts"
+            issued = first.post(
+                "/service-accounts",
+                headers=admin,
+                json={
+                    "name": "deployment",
+                    "scopes": [{"scope": "workflows:sync-docs:run"}, {"scope": "workflows:sync-docs:read"}],
+                },
+            )
         assert issued.status_code == 201, issued.text
         headers = {"Authorization": "Bearer " + issued.json()["token"]}
         route = "/workflows/sync-docs/runs"
@@ -407,7 +419,11 @@ def test_private_background_workflow_and_revocation_across_replicas(engine):
                 break
             assert time.monotonic() < deadline, status.text
             time.sleep(0.05)
-        assert status.json()["user_id"] == "sa:deployment"
-        assert first.delete("/service-accounts/" + issued.json()["id"], headers=admin).status_code == 204
+        assert status.json()["user_id"] == ("sa:docs-sync-worker" if managed else "sa:deployment")
+        if managed:
+            first.app.state.role_store.set_role_scopes(role.id, ["workflows:sync-docs:read"])
+            assert second.post(route, headers=headers, data=fields).status_code == 403
+            assert second.get(poll, headers=headers, params=params).status_code == 200
+        assert first.delete(path + "/" + issued.json()["id"], headers=admin).status_code == 204
         assert second.get(poll, headers=headers, params=params).status_code == 401
         assert second.post(route, headers=headers, data=fields).status_code == 401

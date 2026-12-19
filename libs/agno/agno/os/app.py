@@ -282,6 +282,10 @@ async def db_lifespan(app: FastAPI, agent_os: "AgentOS"):
             await agent_os._authz_role_store._aapply_pending_setup()
             await agent_os._authz_role_store._aprovision_service_accounts(agent_os._service_account_db)
             await agent_os._authz_role_store._araise_if_former_manager_policies()
+            if agent_os._authz_role_store._has_declared_accounts:
+                from agno.os.service_accounts import _prepare_credentials
+
+                await _prepare_credentials(app)
 
         yield
     finally:
@@ -2531,6 +2535,8 @@ class AgentOS:
         # Set agent_os_id and cors_allowed_origins on app state
         # This allows middleware (like JWT) to access these values
         fastapi_app.state.agent_os_id = self.id
+        # An unnamed AgentOS has a random runtime ID. Its account database is the stable namespace.
+        fastapi_app.state.service_account_deployment_id = self.id if self._public_explicit_id or self.name else ""
         fastapi_app.state.cors_allowed_origins = self.cors_allowed_origins
 
         # Store internal service token for scheduler auth bypass

@@ -1830,8 +1830,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
             request.state.authenticated = True
             setattr(request.state, _AUTH_COMPLETE_ATTR, True)
 
-            if mixed_public and self.authorization and self.validate:
-                request.state._agno_verified_api_jwt = _VERIFIED_API_JWT
+            if self.authorization and self.validate:
+                request.state._agno_verified_jwt_app = request.app
+                if mixed_public:
+                    request.state._agno_verified_api_jwt = _VERIFIED_API_JWT
 
         except jwt.InvalidAudienceError as e:
             log_warning(f"Invalid token audience - expected: {expected_audience}: {str(e)}")

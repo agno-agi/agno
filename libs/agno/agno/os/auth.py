@@ -366,6 +366,8 @@ def caller_scopes_are_authoritative(request: Any) -> bool:
     endpoint gate, job-queue admin, ...) so a legitimate admin PAT is not denied under a
     managed-roles/ReBAC plane, while a raw JWT admin scope stays inert there.
     """
+    if getattr(request.state, "_agno_service_role", None):
+        return False
     return _caller_is_service_account(request) or token_scopes_are_authoritative(request)
 
 
@@ -387,13 +389,12 @@ def planes_beside_token_scopes(request: Any) -> bool:
 def _provider_for(request: Any) -> AuthorizationProvider:
     """The provider that decides for *this caller*.
 
-    Service accounts authenticate with a PAT whose scopes ARE their ACL: they are
-    first-party machine credentials, not directory users, so they have no subject or
-    role in a managed store. Routing them through a configured provider would deny
-    every request (the store has no row for ``sa:<name>``) even though the route gate
-    already admitted them on scope math -- so PAT callers are always evaluated by the
-    scope provider, exactly as they were before the provider seam existed.
+    API-created credentials have a stored scope list. Their machine principal
+    has no directory role. Declared accounts use the deployment provider with
+    the role bound to their identity.
     """
+    if getattr(request.state, "_agno_service_role", None):
+        return resolve_authorization_provider(request)
     if getattr(request.state, "service_account_name", None) is not None:
         return _default_authorization_provider()
     return resolve_authorization_provider(request)
@@ -415,6 +416,15 @@ def _authorization_context(
     """
     admin_scope_raw = getattr(request.state, "admin_scope", None)
     admin_scope = admin_scope_raw if isinstance(admin_scope_raw, str) else None
+    role = getattr(request.state, "_agno_service_role", None)
+    if role:
+        return AuthorizationContext(
+            principal_id=request.state.user_id,
+            roles=[role],
+            resource_type=resource_type,
+            resource_id=resource_id,
+            action=action,
+        )
     scheduler = getattr(request.state, "_agno_scheduler_account", None)
     if scheduler is not None:
         from agno.os.service_accounts import get_principal
@@ -513,6 +523,8 @@ def get_auth_token_from_request(request: Request) -> Optional[str]:
         if auth_token and isinstance(agent, RemoteAgent):
             await agent.arun(message, auth_token=auth_token)
     """
+    if getattr(request.state, "_agno_service_role", None):
+        return None  # This credential is scoped to the local deployment.
     auth_header = request.headers.get("Authorization")
     if auth_header and auth_header.lower().startswith("bearer "):
         return auth_header[7:]  # Remove "Bearer " prefix
