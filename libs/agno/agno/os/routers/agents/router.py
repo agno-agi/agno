@@ -99,6 +99,7 @@ from agno.os.schema import (
     stored_component_fields,
 )
 from agno.os.settings import AgnoAPISettings
+from agno.os.steering import asteer_component_run
 from agno.os.utils import (
     adraft_preview_identity,
     afinalize_continue_stream,
@@ -110,6 +111,7 @@ from agno.os.utils import (
     find_factory_by_id,
     format_sse_event,
     get_agent_by_id,
+    arefuse_run_id_in_use,
     get_request_kwargs,
     is_form_field_omitted,
     is_served_from_code,
@@ -753,6 +755,7 @@ def get_agent_router(
         ),
     ):
         kwargs = await get_request_kwargs(request, create_agent_run)
+        await arefuse_run_id_in_use(request, kwargs.get("run_id"))
         if await is_form_field_omitted(request, "stream"):
             stream = True
 
@@ -1362,6 +1365,91 @@ def get_agent_router(
         # in cancel-before-start scenarios), so we always return success.
         await agent.acancel_run(run_id=run_id)  # type: ignore[union-attr]
         return JSONResponse(content={}, status_code=200)
+
+    @router.post(
+        "/agents/{agent_id}/runs/{run_id}/steer",
+        tags=["Agents"],
+        operation_id="steer_agent_run",
+        response_model_exclude_none=True,
+        summary="Steer Agent Run",
+        description=(
+            "Send a message to an agent run while it executes. The run takes it in after its current "
+            "tool batch, or once the model has answered when no tool is running, as a user message the next "
+            "model call sees, and the run emits a `RunSteered` event. A message taken in after an answer "
+            "starts the answer over.\n\n"
+            "**Note:** A run checks one last time when its model is about to stop. A message that arrives "
+            "after that is not taken in and is dropped when the run completes: the run then ends without a "
+            "`RunSteered` event for it, and the message should be sent as a new run."
+        ),
+        responses={
+            202: {"description": "Steer accepted. Returns the run_id and the steer_id."},
+            400: {
+                "description": "Empty input, or no session_id from a caller who needs one",
+                "model": BadRequestResponse,
+            },
+            404: {"description": "Agent or run not found", "model": NotFoundResponse},
+            409: {"description": "The run is not executing, or not in a process this one can steer"},
+            501: {"description": "This agent does not support steer_run"},
+            503: {"description": "The steer could not be held"},
+        },
+        dependencies=[Depends(require_resource_access("agents", "run", "agent_id"))],
+    )
+    async def steer_agent_run(
+        request: Request,
+        agent_id: str,
+        run_id: str,
+        input: str = Form(..., description="The message to send to the run."),
+        session_id: Optional[str] = Query(
+            default=None,
+            description="Session ID the run belongs to. Required for non-admin JWT users.",
+        ),
+    ):
+        # Factory agents: a steer is static, no agent instance needed.
+        factory = find_factory_by_id(agent_id, os.agents)
+        if factory:
+            return await asteer_component_run(
+                request,
+                factory,
+                getattr(factory, "db", None) or os.db,
+                component_type="agents",
+                component_id=agent_id,
+                run_id=run_id,
+                session_id=session_id,
+                input=input,
+                is_factory=True,
+            )
+
+        try:
+            agent = get_agent_by_id(
+                agent_id=agent_id,
+                agents=os.agents,
+                db=os.db,
+                registry=os.registry,
+                create_fresh=True,
+                user_id=get_scoped_user_id(request),
+                strict=False,
+                published_only=False,
+            )  # type: ignore[assignment]
+        except HTTPException:
+            raise
+        except Exception as e:
+            log_error(f"Error resolving agent '{agent_id}': {e}")
+            raise HTTPException(status_code=500, detail="Internal server error")
+        if agent is None:
+            raise HTTPException(status_code=404, detail="Agent not found")
+
+        _require_capability(agent, "asteer_run", "steer_run")
+
+        return await asteer_component_run(
+            request,
+            agent,
+            getattr(agent, "db", None) or os.db,
+            component_type="agents",
+            component_id=agent_id,
+            run_id=run_id,
+            session_id=session_id,
+            input=input,
+        )
 
     @router.post(
         "/agents/{agent_id}/runs/{run_id}/continue",

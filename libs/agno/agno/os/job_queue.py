@@ -61,12 +61,12 @@ def apply_queue_config(config: QueueConfig) -> None:
     """Apply a QueueConfig to the process.
 
     Sets the background concurrency cap, and - when ``config.redis`` is given -
-    wires the cross-container transports (cancellation manager + event stream)
-    from shared Redis clients. Transports are only wired over the never
-    explicitly-set process defaults: any backend installed via
-    ``set_event_stream``/``set_cancellation_manager`` (including an in-memory
-    one, e.g. a test double) is never replaced, so granular configuration
-    always wins.
+    wires the cross-container transports (cancellation manager, steering manager
+    and event stream) from shared Redis clients. Transports are only wired over
+    the never explicitly-set process defaults: any backend installed via
+    ``set_event_stream``/``set_cancellation_manager``/``set_steering_manager``
+    (including an in-memory one, e.g. a test double) is never replaced, so
+    granular configuration always wins.
     """
     from agno.run.concurrency import set_background_max_concurrency
 
@@ -120,6 +120,23 @@ def _apply_coordination(redis: Union[str, RedisCoordination]) -> None:
         log_debug("Queue coordination: Redis cancellation manager configured")
     else:
         log_debug("Queue coordination: keeping explicitly configured cancellation manager")
+
+    # Control in: steering, on the same Redis and under the same rule.
+    from agno.run.steer import set_steering_manager, steering_manager_explicitly_set
+    from agno.run.steering_management.redis_steering_manager import RedisRunSteeringManager
+
+    if not steering_manager_explicitly_set():
+        steering_prefix = (
+            f"{coordination.key_prefix}:run:steering:" if coordination.key_prefix else "agno:run:steering:"
+        )
+        set_steering_manager(
+            RedisRunSteeringManager(
+                redis_client=sync_client, async_redis_client=async_client, key_prefix=steering_prefix
+            )
+        )
+        log_debug("Queue coordination: Redis steering manager configured")
+    else:
+        log_debug("Queue coordination: keeping explicitly configured steering manager")
 
     # Events out: Redis event stream. Same rule: only the never-explicitly-set
     # process default is replaced.

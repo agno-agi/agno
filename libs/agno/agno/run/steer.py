@@ -1,0 +1,439 @@
+"""Run steering: a message sent to a run while it executes.
+
+A steer waits in the steering manager until the run reaches a point where a user
+message can follow: after a tool batch, when every tool call has its result, or once
+the model has answered without calling a tool. There the run appends it to its
+messages and calls the model again, so the next model call sees it. A steer taken in
+after an answer starts the answer over: the run's content is what the model says next.
+
+A run checks one last time when its model is about to stop. A steer that arrives
+after that check is not taken in; it is dropped when the run ends for good.
+"""
+
+from inspect import isawaitable
+from typing import Any, Awaitable, Callable, Iterable, Iterator, List, Optional, Set
+
+from agno.models.message import Message
+from agno.run.steering_management.base import BaseRunSteeringManager, RunSteer
+from agno.run.steering_management.in_memory_steering_manager import InMemoryRunSteeringManager
+from agno.utils.log import log_warning, logger
+from agno.utils.message import first_unanswered_tool_call_index
+
+# Global steering manager instance
+_steering_manager: BaseRunSteeringManager = InMemoryRunSteeringManager()
+# True once set_steering_manager() has been called, so queue wiring can tell the
+# default nobody chose (replaceable) from an explicitly configured manager.
+_steering_manager_explicitly_set: bool = False
+
+
+def set_steering_manager(manager: BaseRunSteeringManager) -> None:
+    """Set a custom steering manager.
+
+    Args:
+        manager: A BaseRunSteeringManager instance or subclass. It holds the steers sent to a run
+            until the run takes them in. One that other processes read as well sets
+            ``reaches_other_processes``, so a steer can be sent to a run another process executes.
+
+    Example:
+        ```python
+        class MyCustomManager(BaseRunSteeringManager):
+            ....
+
+        set_steering_manager(MyCustomManager())
+        ```
+    """
+    global _steering_manager, _steering_manager_explicitly_set
+    _steering_manager = manager
+    _steering_manager_explicitly_set = True
+    logger.info(f"Steering manager set to {type(manager).__name__}")
+
+
+def get_steering_manager() -> BaseRunSteeringManager:
+    """Get the current steering manager instance."""
+    return _steering_manager
+
+
+def steering_manager_explicitly_set() -> bool:
+    """Whether a manager was ever installed via ``set_steering_manager()``."""
+    return _steering_manager_explicitly_set
+
+
+def _new_steer(input: str) -> RunSteer:
+    if not isinstance(input, str) or not input.strip():
+        raise ValueError("A steer needs a non-empty text input")
+    return RunSteer(content=input)
+
+
+def steer_run(run_id: str, input: str) -> RunSteer:
+    """Send a message to a run that is executing. It is taken in after the run's current tool batch or answer.
+
+    Fire-and-forget: the steer is held for ``run_id`` whether or not a run executes under it, and
+    the returned :class:`RunSteer` says only that it is held. Ask ``agno.run.cancel.is_run_executing``
+    first when that matters; the AgentOS steer endpoint does, and refuses a run that is not executing.
+    """
+    steer = _new_steer(input)
+    _steering_manager.add_steer(run_id, steer)
+    return steer
+
+
+async def asteer_run(run_id: str, input: str) -> RunSteer:
+    """Send a message to a run that is executing (async version). Fire-and-forget, like :func:`steer_run`."""
+    steer = _new_steer(input)
+    await _steering_manager.aadd_steer(run_id, steer)
+    return steer
+
+
+def _append_steers(
+    pending: List[RunSteer],
+    messages: List[Message],
+    run_response: Any,
+    role: str,
+    delivered: Optional[List[RunSteer]],
+) -> List[str]:
+    # The model loop stops after this batch when a tool waits on a person. A user
+    # message after an unanswered tool call is invalid, so the steers wait.
+    if first_unanswered_tool_call_index(messages) is not None:
+        return []
+    if any(not requirement.is_resolved() for requirement in getattr(run_response, "requirements", None) or []):
+        return []
+    # A steer that was appended but not acknowledged (the run stopped in between, or
+    # the acknowledgement failed) is already in the messages under its id.
+    stored = {message.id for message in messages}
+    for steer in pending:
+        if steer.id not in stored:
+            messages.append(Message(role=role, content=steer.content, id=steer.id))
+            if delivered is not None:
+                delivered.append(steer)
+    return [steer.id for steer in pending]
+
+
+def take_steers(
+    run_response: Any,
+    messages: List[Message],
+    role: str = "user",
+    delivered: Optional[List[RunSteer]] = None,
+) -> List[str]:
+    """Append a run's pending steers to ``messages`` as user messages.
+
+    Call it where a user message can follow, on the list the model loop reads: after a
+    tool batch, or after an answer. Returns the ids to pass to :func:`ack_steers` once the
+    messages are stored. ``delivered`` collects the steers this call appended. Never raises.
+    """
+    run_id = getattr(run_response, "run_id", None)
+    if not run_id:
+        return []
+    try:
+        pending = _steering_manager.get_pending_steers(run_id)
+        return _append_steers(pending, messages, run_response, role, delivered) if pending else []
+    except Exception as e:
+        log_warning(f"Could not take in the steers of run {run_id}: {e}")
+        return []
+
+
+async def atake_steers(
+    run_response: Any,
+    messages: List[Message],
+    role: str = "user",
+    delivered: Optional[List[RunSteer]] = None,
+) -> List[str]:
+    """Async variant of :func:`take_steers`."""
+    run_id = getattr(run_response, "run_id", None)
+    if not run_id:
+        return []
+    try:
+        pending = await _steering_manager.aget_pending_steers(run_id)
+        return _append_steers(pending, messages, run_response, role, delivered) if pending else []
+    except Exception as e:
+        log_warning(f"Could not take in the steers of run {run_id}: {e}")
+        return []
+
+
+def _stored_run_in(session: Any, run_id: str) -> Any:
+    runs = (session.get("runs") if isinstance(session, dict) else getattr(session, "runs", None)) or []
+    for run in runs:
+        if (run.get("run_id") if isinstance(run, dict) else getattr(run, "run_id", None)) == run_id:
+            return run
+    return None
+
+
+def _steers_in(run: Any, steer_ids: List[str]) -> List[str]:
+    messages = (run.get("messages") if isinstance(run, dict) else getattr(run, "messages", None)) or []
+    stored = {message.get("id") if isinstance(message, dict) else getattr(message, "id", None) for message in messages}
+    return [steer_id for steer_id in steer_ids if steer_id in stored]
+
+
+def stored_steers(db: Any, run_id: Optional[str], session_id: Optional[str], steer_ids: Iterable[str]) -> List[str]:
+    """The steers among ``steer_ids`` that the stored run holds as messages.
+
+    A checkpoint write that fails is logged and not raised, and one that is refused
+    because a newer attempt owns the run reports as handled. So the only proof that a
+    steer was stored is to read the run back. Reads the database, never a cached
+    session. Never raises: a run that cannot be read holds no steers.
+    """
+    ids = list(steer_ids)
+    if db is None or not run_id or not ids:
+        return []
+    try:
+        run = None
+        try:
+            run = db.get_run(run_id=run_id)
+        except NotImplementedError:
+            pass
+        if run is None and session_id:
+            # An adapter that keeps runs inside the session row.
+            run = _stored_run_in(db.get_session(session_id=session_id, deserialize=False), run_id)
+        return _steers_in(run, ids) if run is not None else []
+    except Exception as e:
+        log_warning(f"Could not confirm the stored steers of run {run_id}: {e}")
+        return []
+
+
+async def astored_steers(
+    db: Any, run_id: Optional[str], session_id: Optional[str], steer_ids: Iterable[str]
+) -> List[str]:
+    """Async variant of :func:`stored_steers`. Accepts a sync or an async database."""
+    ids = list(steer_ids)
+    if db is None or not run_id or not ids:
+        return []
+    try:
+        run = None
+        try:
+            run = db.get_run(run_id=run_id)
+            if isawaitable(run):
+                run = await run
+        except NotImplementedError:
+            pass
+        if run is None and session_id:
+            session = db.get_session(session_id=session_id, deserialize=False)
+            if isawaitable(session):
+                session = await session
+            run = _stored_run_in(session, run_id)
+        return _steers_in(run, ids) if run is not None else []
+    except Exception as e:
+        log_warning(f"Could not confirm the stored steers of run {run_id}: {e}")
+        return []
+
+
+def ack_steers(run_id: Optional[str], steer_ids: Iterable[str]) -> None:
+    """Drop the steers a run has stored. Never raises."""
+    ids = list(steer_ids)
+    if not run_id or not ids:
+        return
+    try:
+        _steering_manager.ack_steers(run_id, ids)
+    except Exception as e:
+        log_warning(f"Could not acknowledge the steers of run {run_id}: {e}")
+
+
+async def aack_steers(run_id: Optional[str], steer_ids: Iterable[str]) -> None:
+    """Async variant of :func:`ack_steers`."""
+    ids = list(steer_ids)
+    if not run_id or not ids:
+        return
+    try:
+        await _steering_manager.aack_steers(run_id, ids)
+    except Exception as e:
+        log_warning(f"Could not acknowledge the steers of run {run_id}: {e}")
+
+
+def drop_steers(run_id: Optional[str]) -> None:
+    """Drop the steers a run never took in. Call it when the run has ended for good. Never raises."""
+    if not run_id:
+        return
+    try:
+        dropped = _steering_manager.drop_steers(run_id)
+    except Exception as e:
+        log_warning(f"Could not drop the steers of run {run_id}: {e}")
+        return
+    if dropped:
+        log_warning(f"Run {run_id} ended without taking in {dropped} steer(s): dropped")
+
+
+async def adrop_steers(run_id: Optional[str]) -> None:
+    """Async variant of :func:`drop_steers`."""
+    if not run_id:
+        return
+    try:
+        dropped = await _steering_manager.adrop_steers(run_id)
+    except Exception as e:
+        log_warning(f"Could not drop the steers of run {run_id}: {e}")
+        return
+    if dropped:
+        log_warning(f"Run {run_id} ended without taking in {dropped} steer(s): dropped")
+
+
+def drain_steers(steered: List[RunSteer], reported: Optional[Set[str]] = None) -> Iterator[RunSteer]:
+    """Empty ``steered``, the steers a run took in, yielding each one to report.
+
+    ``reported`` holds the ids already yielded. A steer a failed fallback model had taken in is
+    taken in again by the next one; with ``reported`` it is yielded once.
+    """
+    while steered:
+        steer = steered.pop(0)
+        if reported is not None:
+            if steer.id in reported:
+                continue
+            reported.add(steer.id)
+        yield steer
+
+
+class BaseToolBatchCallback:
+    """What a run does at each point where it can take a steer in. Passed to the model as ``after_tool_results``.
+
+    The model calls it after each tool batch, and calls ``before_stop`` when it has an answer and is
+    about to stop. Both take in the steers sent to the run, as user messages on ``messages``, the
+    list the model reads. ``steered`` collects them, for the caller to report.
+
+    ``checkpoint`` stores the run, steers included: it is called with the model response and
+    ``messages`` after each tool batch, and before a stop that took a steer in. A steer is
+    acknowledged only once the stored run is read back from ``db`` and holds it, so a run that
+    stops before that, or whose write failed, finds the steer again when it is resumed.
+
+    A fallback model runs on its own copy of the messages: ``for_messages`` gives the callback of
+    that copy. A copy is kept only when its attempt succeeds, so the steers taken into it are
+    acknowledged by ``messages_kept`` and a failed attempt leaves them for the next one.
+    """
+
+    def __init__(
+        self,
+        run_response: Any,
+        messages: List[Message],
+        *,
+        role: str = "user",
+        steered: Optional[List[RunSteer]] = None,
+        checkpoint: Optional[Callable[[Any, List[Message]], Any]] = None,
+        db: Any = None,
+        session_id: Optional[str] = None,
+    ):
+        self.run_response = run_response
+        self.messages = messages
+        self.role = role
+        self.steered = steered
+        self.checkpoint = checkpoint
+        self.db = db
+        self.session_id = session_id
+        # How many steers this callback appended to ``messages``
+        self.taken_in = 0
+        # True on the callback of a fallback attempt, which holds the steers it took in until its messages are kept.
+        self._of_attempt = False
+        self._held: List[str] = []
+
+    @property
+    def run_id(self) -> Optional[str]:
+        return getattr(self.run_response, "run_id", None)
+
+    def for_messages(self, messages: List[Message]) -> Any:
+        """The callback of a fallback attempt, which runs the model loop on ``messages``, its own copy."""
+        attempt = type(self)(
+            self.run_response,
+            messages,
+            role=self.role,
+            steered=self.steered,
+            checkpoint=self.checkpoint,
+            db=self.db,
+            session_id=self.session_id,
+        )
+        attempt._of_attempt = True
+        return attempt
+
+
+class ToolBatchCallback(BaseToolBatchCallback):
+    """The callback of a sync run. ``checkpoint`` is a plain function."""
+
+    def __call__(self, model_response: Any) -> None:
+        before = len(self.messages)
+        taken = take_steers(self.run_response, self.messages, self.role, self.steered)
+        self.taken_in += len(self.messages) - before
+        self._store(model_response, taken)
+
+    def steers_wait(self) -> bool:
+        """Whether steers wait for the run. Takes none in. False when the manager cannot be asked."""
+        if not self.run_id:
+            return False
+        try:
+            return bool(_steering_manager.get_pending_steers(self.run_id))
+        except Exception as e:
+            log_warning(f"Could not look for the steers of run {self.run_id}: {e}")
+            return False
+
+    def before_stop(self, model_response: Any) -> bool:
+        """Take in the steers sent while the model answered. True when there are some: the model is called once more."""
+        before = len(self.messages)
+        taken = take_steers(self.run_response, self.messages, self.role, self.steered)
+        if len(self.messages) == before:
+            return False
+        self.taken_in += len(self.messages) - before
+        try:
+            self._store(model_response, taken)
+        except Exception as e:
+            # The steer is in the messages: the model answers it whether or not it could be stored.
+            log_warning(f"Could not store the steers run {self.run_id} took in before it stopped: {e}")
+        return True
+
+    def messages_kept(self) -> None:
+        """Acknowledge the steers a fallback attempt took in: its messages are the run's now."""
+        held, self._held = self._held, []
+        ack_steers(self.run_id, held)
+
+    def _store(self, model_response: Any, taken: List[str]) -> None:
+        if self.checkpoint is not None:
+            self.checkpoint(model_response, self.messages)
+            if self.db is not None:
+                # A failed or fenced-out checkpoint write is not raised: keep the steers the store does not hold.
+                taken = stored_steers(self.db, self.run_id, self.session_id, taken)
+        if self._of_attempt:
+            self._held.extend(taken)
+        else:
+            ack_steers(self.run_id, taken)
+
+
+class AsyncToolBatchCallback(BaseToolBatchCallback):
+    """The callback of an async run. ``checkpoint`` is a coroutine function."""
+
+    checkpoint: Optional[Callable[[Any, List[Message]], Awaitable[None]]]
+
+    async def __call__(self, model_response: Any) -> None:
+        before = len(self.messages)
+        taken = await atake_steers(self.run_response, self.messages, self.role, self.steered)
+        self.taken_in += len(self.messages) - before
+        await self._store(model_response, taken)
+
+    async def steers_wait(self) -> bool:
+        """Async variant of :meth:`ToolBatchCallback.steers_wait`."""
+        if not self.run_id:
+            return False
+        try:
+            return bool(await _steering_manager.aget_pending_steers(self.run_id))
+        except Exception as e:
+            log_warning(f"Could not look for the steers of run {self.run_id}: {e}")
+            return False
+
+    async def before_stop(self, model_response: Any) -> bool:
+        """Async variant of :meth:`ToolBatchCallback.before_stop`."""
+        before = len(self.messages)
+        taken = await atake_steers(self.run_response, self.messages, self.role, self.steered)
+        if len(self.messages) == before:
+            return False
+        self.taken_in += len(self.messages) - before
+        try:
+            await self._store(model_response, taken)
+        except Exception as e:
+            # The steer is in the messages: the model answers it whether or not it could be stored.
+            log_warning(f"Could not store the steers run {self.run_id} took in before it stopped: {e}")
+        return True
+
+    async def messages_kept(self) -> None:
+        """Async variant of :meth:`ToolBatchCallback.messages_kept`."""
+        held, self._held = self._held, []
+        await aack_steers(self.run_id, held)
+
+    async def _store(self, model_response: Any, taken: List[str]) -> None:
+        if self.checkpoint is not None:
+            await self.checkpoint(model_response, self.messages)
+            if self.db is not None:
+                # A failed or fenced-out checkpoint write is not raised: keep the steers the store does not hold.
+                taken = await astored_steers(self.db, self.run_id, self.session_id, taken)
+        if self._of_attempt:
+            self._held.extend(taken)
+        else:
+            await aack_steers(self.run_id, taken)

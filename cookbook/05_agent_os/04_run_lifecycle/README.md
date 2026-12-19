@@ -1,8 +1,9 @@
 # Run Lifecycle
 
-These six examples cover the lifecycle APIs around an AgentOS agent run:
-background submission and polling, cancellation, resumable SSE, persisted
-checkpoints, background hooks, and preprocessing uploads before the model call.
+These seven examples cover the lifecycle APIs around an AgentOS agent run:
+background submission and polling, cancellation, steering, resumable SSE,
+persisted checkpoints, background hooks, and preprocessing uploads before the
+model call.
 
 ## Setup
 
@@ -21,6 +22,7 @@ Each server example listens on port 7777. Start only one at a time.
 |---|---|
 | `background_run.py` | Submit a database-backed run for HTTP 202/PENDING and poll its nested run route. |
 | `cancel_run.py` | Cancel an accepted background run and observe its persisted terminal status. |
+| `steer_run.py` | Send a message to a streaming run while a tool executes and watch for `RunSteered`. |
 | `sse_reconnect.py` | Resume both a new background SSE run and a background continuation with raw `httpx`. |
 | `checkpoints.py` | List `tool-batch` checkpoints and continue from a selected `message_index`. |
 | `hooks_in_background.py` | Choose AgentOS-wide background hooks or mix blocking and per-hook background work. |
@@ -101,6 +103,31 @@ Terminal 2:
 The client starts the same HTTP 202/PENDING background flow, posts to
 `/agents/{agent_id}/runs/{run_id}/cancel` with the returned `session_id`, and
 polls the nested run route until it observes `CANCELLED`.
+
+### `steer_run.py`
+
+Terminal 1:
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/04_run_lifecycle/steer_run.py
+```
+
+Terminal 2:
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/04_run_lifecycle/steer_run.py --demo
+```
+
+The client starts a streaming run and, when the first `ToolCallStarted` event
+arrives, posts to `/agents/{agent_id}/runs/{run_id}/steer` with the run's
+`session_id`. AgentOS answers HTTP 202 with a `steer_id`. The run takes the
+message in after the tool batch it is running and emits `RunSteered` with the
+same `steer_id`; a run that completes without that event did not take the
+message in, and the client should send it as a new run. A steer sent after the
+run has completed is refused with HTTP 409.
+
+With more than one API process, set `QueueConfig(redis=...)` so a steer
+reaches the process that executes the run.
 
 ### `sse_reconnect.py`
 

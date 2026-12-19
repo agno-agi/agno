@@ -804,6 +804,34 @@ async def astream_index_floor(
     return None
 
 
+async def arefuse_run_id_in_use(request: Request, run_id: Optional[str]) -> None:
+    """Refuse to start a run under an id that a run is executing or queued with.
+
+    Cancellation, steers and who a run belongs to are all keyed on the run_id, so two runs under
+    one id would share them: the second could be steered or cancelled as the first.
+    """
+    if not run_id:
+        return
+    from agno.run.cancel import aget_run_owner, ais_run_executing
+
+    in_use = False
+    try:
+        in_use = await ais_run_executing(run_id) or await aget_run_owner(run_id) is not None
+    except Exception:
+        pass
+    queue_worker = getattr(request.app.state, "queue_worker", None)
+    if not in_use and queue_worker is not None:
+        try:
+            ticket = await queue_worker.store.get_job(run_id)
+            in_use = ticket is not None and ticket.get("status") in ("queued", "running")
+        except Exception:
+            pass
+    if in_use:
+        raise HTTPException(
+            status_code=409, detail="A run with this run_id is already executing. Send a new run_id, or none."
+        )
+
+
 async def amark_continue_stream_running(
     run_id: str, component: Any = None, session_id: Optional[str] = None, user_id: Optional[str] = None
 ) -> None:

@@ -452,7 +452,7 @@ class TestQueuedCancelWithoutRunResponse:
             patch("agno.team._storage._update_metadata"),
             patch("agno.team._session.asave_session", new_callable=AsyncMock) as mock_save,
             patch("agno.os.event_streams.get_event_stream", return_value=mock_stream),
-            patch("agno.team._run.acleanup_run", new_callable=AsyncMock),
+            patch("agno.team._run.acleanup_run", new_callable=AsyncMock) as mock_cleanup,
         ):
             mock_slot.return_value.__aenter__ = AsyncMock(side_effect=RunCancelledException("r-1"))
             mock_slot.return_value.__aexit__ = AsyncMock()
@@ -473,6 +473,8 @@ class TestQueuedCancelWithoutRunResponse:
         assert session_run.status == RunStatus.cancelled
         assert session_run.cancellation_stage is CancellationStage.paused
         assert mock_save.await_count >= 1
+        # The cleanup is told which run ended, so the steers still held for it are dropped
+        mock_cleanup.assert_awaited_once_with("r-1", session_run)
         # The event stream was marked CANCELLED, not COMPLETED
         assert mock_stream.complete_run.call_args is not None
         assert mock_stream.complete_run.call_args.args[1] == RunStatus.cancelled

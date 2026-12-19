@@ -11,6 +11,7 @@ from agno.models.base import Model
 from agno.models.message import Message
 from agno.models.response import ModelResponse, ModelResponseEvent
 from agno.run.agent import RunOutputEvent
+from agno.run.steer import AsyncToolBatchCallback, BaseToolBatchCallback, ToolBatchCallback
 from agno.run.team import TeamRunOutputEvent
 from agno.utils.log import log_warning
 
@@ -183,7 +184,26 @@ def _copy_kwargs_with_fresh_messages(kwargs: dict) -> dict:
     attempt = dict(kwargs)
     if "messages" in attempt:
         attempt["messages"] = list(attempt["messages"])
+        # The callback run after each tool batch adds to the messages the model reads next (a steer)
+        # and stores them (a checkpoint). It has to act on this attempt's list, not the caller's.
+        callback = attempt.get("after_tool_results")
+        if isinstance(callback, BaseToolBatchCallback):
+            attempt["after_tool_results"] = callback.for_messages(attempt["messages"])
     return attempt
+
+
+def _messages_kept(attempt_kwargs: dict) -> None:
+    """Tell the attempt's tool-batch callback that its messages were kept (see ``for_messages``)."""
+    callback = attempt_kwargs.get("after_tool_results")
+    if isinstance(callback, ToolBatchCallback):
+        callback.messages_kept()
+
+
+async def _amessages_kept(attempt_kwargs: dict) -> None:
+    """Async variant of :func:`_messages_kept`."""
+    callback = attempt_kwargs.get("after_tool_results")
+    if isinstance(callback, AsyncToolBatchCallback):
+        await callback.messages_kept()
 
 
 def _sync_appended_messages(
@@ -427,6 +447,7 @@ def _try_fallback_models(
             attempt_kwargs = _copy_kwargs_with_fresh_messages(kwargs)
             result = getattr(fallback, method_name)(**attempt_kwargs)
             _sync_appended_messages(original_messages, attempt_kwargs.get("messages"), seed_len)
+            _messages_kept(attempt_kwargs)
             _notify_fallback(fallback_config, primary_model_id, fallback.id, primary_error)
             return result
         except ModelProviderError as e:
@@ -456,6 +477,7 @@ async def _atry_fallback_models(
             attempt_kwargs = _copy_kwargs_with_fresh_messages(kwargs)
             result = await getattr(fallback, method_name)(**attempt_kwargs)
             _sync_appended_messages(original_messages, attempt_kwargs.get("messages"), seed_len)
+            await _amessages_kept(attempt_kwargs)
             _notify_fallback(fallback_config, primary_model_id, fallback.id, primary_error)
             return result
         except ModelProviderError as e:
@@ -484,6 +506,7 @@ def _try_fallback_models_stream(
             attempt_kwargs = _copy_kwargs_with_fresh_messages(kwargs)
             yield from fallback.response_stream(**attempt_kwargs)
             _sync_appended_messages(original_messages, attempt_kwargs.get("messages"), seed_len)
+            _messages_kept(attempt_kwargs)
             _notify_fallback(fallback_config, primary_model_id, fallback.id, primary_error)
             return
         except ModelProviderError as e:
@@ -513,6 +536,7 @@ async def _atry_fallback_models_stream(
             async for event in fallback.aresponse_stream(**attempt_kwargs):
                 yield event
             _sync_appended_messages(original_messages, attempt_kwargs.get("messages"), seed_len)
+            await _amessages_kept(attempt_kwargs)
             _notify_fallback(fallback_config, primary_model_id, fallback.id, primary_error)
             return
         except ModelProviderError as e:

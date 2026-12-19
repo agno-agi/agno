@@ -19,6 +19,7 @@ Advanced examples covering caching, compression, concurrency, events, retries, d
 - `metrics.py` - Access agent run metrics.
 - `reasoning_agent_events.py` - Events during reasoning steps.
 - `retries.py` - Retry configuration with exponential backoff.
+- `steer_run.py` - Send a message to an agent while it is working.
 - `tool_call_compression.py` - Compress tool call results in context.
 
 ## Prerequisites
