@@ -102,15 +102,17 @@ def build_context(
     authorize_senders: bool = False,
     reply_to_thread_after_mention: bool = False,
     generated_views: bool = True,
+    source_only: bool = False,
 ) -> SlackContext:
     """Build the SlackContext from the Slack(...) arguments; see Slack.__init__ for each one.
 
     Raises when no agent, team or workflow is given, or the token or the signing secret is missing.
+    source_only allows none of the three: the interface then only hands its events to triggers.
     """
     if not isinstance(reply_to_thread_after_mention, bool):
         raise TypeError("reply_to_thread_after_mention must be True or False")
     entity = agent or team or workflow
-    if entity is None:
+    if entity is None and not source_only:
         raise ValueError("Slack requires an agent, team, or workflow")
     # entity_type drives event dispatch (agent vs team vs workflow events)
     entity_type: Literal["agent", "team", "workflow"] = "agent" if agent else "team" if team else "workflow"
@@ -121,6 +123,8 @@ def build_context(
     raw_name = getattr(entity, "name", None)
     # entity_name labels task cards; entity_id namespaces session IDs
     entity_name = raw_name if isinstance(raw_name, str) else entity_type
+    if entity is None:
+        entity_name = "slack"
     return SlackContext(
         entity=entity,
         entity_id=getattr(entity, "id", None) or entity_name,

@@ -334,8 +334,8 @@ async def handle_view_choice(payload: Dict[str, Any], client: Any, ctx: SlackCon
     user = (payload.get("user") or {}).get("id")
     channel = (payload.get("channel") or {}).get("id")
     thread = message.get("thread_ts")
-    if not ctx.generated_views or not ctx.markdown:
-        # Choices posted before views were turned off start no turn
+    if ctx.entity is None or not ctx.generated_views or not ctx.markdown:
+        # Choices posted before views were turned off, or before this interface served nobody, start no turn
         if user and channel:
             await post_ephemeral(client, channel, user, _CHOICES_OFF_MESSAGE, thread)
         return

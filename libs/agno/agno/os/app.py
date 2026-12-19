@@ -76,6 +76,7 @@ from agno.os.routers.service_accounts import get_service_accounts_router
 from agno.os.routers.session import get_session_router
 from agno.os.routers.teams import get_team_router
 from agno.os.routers.traces import get_traces_router
+from agno.os.routers.triggers import get_triggers_router
 from agno.os.routers.workflows import get_workflow_router
 from agno.os.settings import AgnoAPISettings
 from agno.os.utils import (
@@ -116,6 +117,7 @@ if TYPE_CHECKING:
     from agno.os.authz.user_directory import UserDirectory
     from agno.os.diagnostics import DiagnosticReport
     from agno.os.manager import OSManager
+    from agno.triggers.trigger import Trigger
     from agno.os.manager.manager import _Manager
     from agno.os.schema import FileSystemConfig
 
@@ -260,6 +262,9 @@ async def interface_lifespan(_, agent_os: "AgentOS"):
     """Starts the interfaces' background work on startup and closes their running work (e.g. A2A tasks) on shutdown."""
     for interface in agent_os.interfaces:
         await interface.astart()
+    if agent_os._trigger_runtime is not None:
+        # Ignored trigger events only explain why nothing ran; old ones are dropped at each start.
+        await agent_os._trigger_runtime.aprune()
 
     yield
 
@@ -319,6 +324,10 @@ async def scheduler_lifespan(app: FastAPI, agent_os: "AgentOS"):
     from agno.os.manager.proactive import _ensure_proactive_schedule
 
     await _ensure_proactive_schedule(agent_os)
+    from agno.triggers.runtime import adeclare_schedules
+
+    # Also with no trigger declared: the schedules of triggers that code dropped are turned off.
+    await adeclare_schedules(agent_os.db, agent_os.triggers)
     executor: ScheduleExecutor
     if agent_os.company is not None:
         from agno.company.routines import _CompanyScheduleExecutor
@@ -458,6 +467,7 @@ class AgentOS:
         workflows: Optional[List[Union[Workflow, RemoteWorkflow, WorkflowFactory]]] = None,
         knowledge: Optional[List[Knowledge]] = None,
         interfaces: Optional[List[BaseInterface]] = None,
+        triggers: Optional[List["Trigger"]] = None,
         a2a_interface: bool = False,
         authorization: Union[bool, "Authorization"] = False,
         authorization_config: Optional[AuthorizationConfig] = None,
@@ -507,6 +517,8 @@ class AgentOS:
             workflows: List of workflows to include in the OS
             knowledge: List of knowledge bases to include in the OS
             interfaces: List of interfaces to include in the OS
+            triggers: Triggers that start a run of an agent, team or workflow when an event arrives from an
+                interface, e.g. ``Trigger(on=github.on("issues.opened"), ...)``, or when a ``Schedule`` is due
             manager: Adds an OS Manager team to the OS.
             company: Enable Company Goals, inheriting db unless a Company database is provided.
             a2a_interface: Whether to expose the OS agents and teams in an A2A server
@@ -809,13 +821,23 @@ class AgentOS:
         if self.db is not None and self._authz_role_store is not None and not supports_service_accounts(self.db):
             self._service_account_db = self._authz_role_store._db
 
+        # Triggers start runs through the run routes, and a Schedule trigger is a row the scheduler fires.
+        self.triggers: List["Trigger"] = list(triggers or [])
+        self._trigger_runtime: Optional[Any] = None
+        if self.triggers:
+            self._check_triggers()
+            from agno.triggers.runtime import TriggerRuntime
+
+            self._trigger_runtime = TriggerRuntime(self, self.triggers)
+            scheduler = scheduler or any(trigger.is_schedule for trigger in self.triggers)
+
         # Scheduler configuration
         self._scheduler_enabled = scheduler
         self._scheduler_poll_interval = scheduler_poll_interval
         self._scheduler_base_url = scheduler_base_url
         # Super Agent starts background runs through the run routes, as the scheduler and Company do.
         shared_internal_token = internal_service_token is not None
-        if (self._scheduler_enabled or company is not None or manager) and not internal_service_token:
+        if (self._scheduler_enabled or company is not None or manager or self.triggers) and not internal_service_token:
             import secrets
 
             internal_service_token = secrets.token_urlsafe(32)
@@ -1215,6 +1237,7 @@ class AgentOS:
                     agent_os=self,
                 )
             )
+            updated_routers.append(get_triggers_router(self, self.settings))
             updated_routers.append(get_approval_router(os_db=self.db, settings=self.settings))
             updated_routers.append(get_service_accounts_router(os_db=self._service_account_db, settings=self.settings))
             updated_routers.extend(self._admin_api_routers())
@@ -1222,6 +1245,7 @@ class AgentOS:
             for prefix, tag in [
                 ("/components", "Components"),
                 ("/schedules", "Schedules"),
+                ("/triggers", "Triggers"),
                 ("/approvals", "Approvals"),
                 ("/service-accounts", "Service Accounts"),
             ]:
@@ -1253,6 +1277,43 @@ class AgentOS:
         # Mount MCP if needed
         if self.mcp:
             self._mount_mcp_app(app)
+
+    def _check_triggers(self) -> None:
+        """Refuse triggers that could never fire: a repeated name, an unknown target or source, no database."""
+        from agno.triggers.trigger import Events
+
+        listed = {"agent": self.agents, "team": self.teams, "workflow": self.workflows}
+        names: Set[str] = set()
+        for trigger in self.triggers:
+            if trigger.name in names:
+                raise ValueError(f"Two triggers are named '{trigger.name}'. A trigger's name is unique in an AgentOS.")
+            names.add(trigger.name)
+            target = next(
+                (item for item in listed[trigger.target_type] or [] if getattr(item, "id", None) == trigger.target_id),
+                None,
+            )
+            if target is None:
+                raise ValueError(
+                    f"Trigger '{trigger.name}' runs {trigger.target_type} '{trigger.target_id}', which is not one "
+                    f"of this AgentOS's {trigger.target_type}s. Add it to {trigger.target_type}s=[...]."
+                )
+            if trigger.is_schedule:
+                if self.db is None:
+                    raise ValueError(
+                        f"Trigger '{trigger.name}' is a schedule, which needs a database: pass db= to AgentOS"
+                    )
+                continue
+            assert isinstance(trigger.on, Events)
+            if not any(trigger.on.source is interface for interface in self.interfaces):
+                raise ValueError(
+                    f"Trigger '{trigger.name}' listens to a source that is not one of this AgentOS's interfaces. "
+                    "Add it to interfaces=[...]."
+                )
+            if self.db is None and getattr(target, "db", None) is None:
+                raise ValueError(
+                    f"Trigger '{trigger.name}' starts runs in the background, which needs a database: "
+                    f"pass db= to AgentOS or to the {trigger.target_type}"
+                )
 
     def _add_built_in_routes(self, app: FastAPI) -> None:
         """Add all AgentOS built-in routes to the given app."""
@@ -1317,6 +1378,12 @@ class AgentOS:
                     bridge = CompanyBridge(self, delivery_owner=delivery_owners.get(key))
                     interface.company = bridge  # type: ignore[attr-defined]
                     delivery_owners.setdefault(key, bridge)
+            if self._trigger_runtime is not None and getattr(interface, "accepts_triggers", False):
+                # The interface is a source of events: it hands each verified one to the triggers.
+                kinds = self._trigger_runtime.kinds_of(interface)
+                if kinds:
+                    interface.events = kinds  # type: ignore[attr-defined]
+                    interface.triggers = self._trigger_runtime  # type: ignore[attr-defined]
             interface_router = interface.get_router()
             if getattr(interface, "authenticates_own_requests", False):
                 self._public_interface_routes.extend(
@@ -2399,16 +2466,18 @@ class AgentOS:
                     agent_os=self,
                 )
             )
+            routers.append(get_triggers_router(self, self.settings))
             routers.append(get_approval_router(os_db=self.db, settings=self.settings))
             routers.append(get_service_accounts_router(os_db=self._service_account_db, settings=self.settings))
         else:
             log_debug(
-                "Components, Scheduler, Approval, and Service Account routers not enabled: "
+                "Components, Scheduler, Trigger, Approval, and Service Account routers not enabled: "
                 "requires a db to be provided to AgentOS"
             )
             for prefix, tag in [
                 ("/components", "Components"),
                 ("/schedules", "Schedules"),
+                ("/triggers", "Triggers"),
                 ("/approvals", "Approvals"),
                 ("/service-accounts", "Service Accounts"),
             ]:
@@ -2540,6 +2609,8 @@ class AgentOS:
             fastapi_app.state.scheduler_token = self._scheduler_token
             fastapi_app.state.scheduler_account = self._scheduler_account
             fastapi_app.state.scheduler_account_db = self._service_account_db
+        if self._trigger_runtime is not None:
+            self._trigger_runtime.app = fastapi_app
 
         # Install the single auth layer whenever any credential is configured. It
         # covers the REST routes and the mounted /mcp app together (one middleware on

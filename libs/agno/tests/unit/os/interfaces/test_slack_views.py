@@ -505,8 +505,10 @@ def test_series_names_alike_once_shortened_post_their_data_as_text():
 
 
 @pytest.mark.asyncio
-async def test_choice_while_views_are_off_says_so():
-    ctx = make_ctx(generated_views=False)
+# The second is an interface that only hands its events to triggers.
+@pytest.mark.parametrize("settings", [{"generated_views": False}, {"agent": None, "source_only": True}])
+async def test_choice_while_views_are_off_says_so(settings):
+    ctx = make_ctx(**settings)
     payload = {"user": {"id": "U1"}, "channel": {"id": "C1"}, "message": {"thread_ts": "1.1"}, "actions": [{}]}
     client = make_client()
     with patch.object(handlers.executor, "run_event", new_callable=AsyncMock) as run:

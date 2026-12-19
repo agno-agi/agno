@@ -197,6 +197,7 @@ class AsyncPostgresDb(AsyncBaseDb):
         approvals_table: Optional[str] = None,
         auth_tokens_table: Optional[str] = None,
         service_accounts_table: Optional[str] = None,
+        trigger_events_table: Optional[str] = None,
         create_schema: bool = True,
         sandbox_table: Optional[str] = None,
         products_table: Optional[str] = None,
@@ -298,6 +299,7 @@ class AsyncPostgresDb(AsyncBaseDb):
             approvals_table=approvals_table,
             auth_tokens_table=auth_tokens_table,
             service_accounts_table=service_accounts_table,
+            trigger_events_table=trigger_events_table,
         )
         if metrics_table is not None:
             log_warning("metrics_table is deprecated; use component_metrics_table and aggregate_metrics_table.")
@@ -371,6 +373,7 @@ class AsyncPostgresDb(AsyncBaseDb):
             approvals_table=data.get("approvals_table"),
             auth_tokens_table=data.get("auth_tokens_table"),
             service_accounts_table=data.get("service_accounts_table"),
+            trigger_events_table=data.get("trigger_events_table"),
             sandbox_table=data.get("sandbox_table"),
         )
 
@@ -413,6 +416,7 @@ class AsyncPostgresDb(AsyncBaseDb):
             (self.schedule_runs_table_name, "schedule_runs"),
             (self.approvals_table_name, "approvals"),
             (self.service_accounts_table_name, "service_accounts"),
+            (self.trigger_events_table_name, "trigger_events"),
             (self.tool_results_table_name, "tool_results"),
         ]
 
@@ -828,6 +832,14 @@ class AsyncPostgresDb(AsyncBaseDb):
                 create_table_if_not_found=create_table_if_not_found,
             )
             return self.service_accounts_table
+
+        if table_type == "trigger_events":
+            self.trigger_events_table = await self._get_or_create_table(
+                table_name=self.trigger_events_table_name,
+                table_type="trigger_events",
+                create_table_if_not_found=create_table_if_not_found,
+            )
+            return self.trigger_events_table
 
         if table_type in AUTHZ_TABLE_NAME_ATTRS:
             return await self._get_or_create_table(
@@ -7466,6 +7478,90 @@ class AsyncPostgresDb(AsyncBaseDb):
         except Exception as e:
             log_debug(f"Error deleting service account: {e}")
             return False
+
+    # --- Trigger events ---
+
+    async def create_trigger_event(self, event: Dict[str, Any]) -> Dict[str, Any]:
+        from agno.db.sql import triggers as trigger_sql
+
+        table = await self._get_table(table_type="trigger_events", create_table_if_not_found=True)
+        if table is None:
+            raise RuntimeError("Failed to get or create the trigger events table")
+        # Not caught: a unique violation tells the caller this trigger already has the delivery.
+        async with self.async_session_factory() as sess:
+            async with sess.begin():
+                await sess.execute(trigger_sql.insert_event(table, event))
+        return event
+
+    async def get_trigger_event(self, event_id: str) -> Optional[Dict[str, Any]]:
+        from agno.db.sql import triggers as trigger_sql
+
+        try:
+            table = await self._get_table(table_type="trigger_events")
+            if table is None:
+                return None
+            async with self.async_session_factory() as sess:
+                row = (await sess.execute(trigger_sql.select_event(table, event_id))).fetchone()
+                return dict(row._mapping) if row else None
+        except Exception as e:
+            log_error(f"Error getting trigger event: {e}")
+            raise
+
+    async def get_trigger_events(
+        self,
+        trigger_name: Optional[str] = None,
+        status: Optional[Union[str, List[str]]] = None,
+        event_key: Optional[str] = None,
+        delivery_id: Optional[str] = None,
+        limit: int = 20,
+        page: int = 1,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        from agno.db.sql import triggers as trigger_sql
+
+        filters = dict(trigger_name=trigger_name, status=status, event_key=event_key, delivery_id=delivery_id)
+        try:
+            table = await self._get_table(table_type="trigger_events")
+            if table is None:
+                return [], 0
+            async with self.async_session_factory() as sess:
+                total = (await sess.execute(trigger_sql.count_events(table, **filters))).scalar() or 0
+                rows = (
+                    await sess.execute(trigger_sql.select_events(table, limit=limit, page=page, **filters))
+                ).fetchall()
+                return [dict(row._mapping) for row in rows], int(total)
+        except Exception as e:
+            log_error(f"Error listing trigger events: {e}")
+            raise
+
+    async def update_trigger_event(self, event_id: str, **kwargs: Any) -> Optional[Dict[str, Any]]:
+        from agno.db.sql import triggers as trigger_sql
+
+        try:
+            table = await self._get_table(table_type="trigger_events")
+            if table is None:
+                return None
+            async with self.async_session_factory() as sess:
+                async with sess.begin():
+                    await sess.execute(trigger_sql.update_event(table, event_id, kwargs))
+            return await self.get_trigger_event(event_id)
+        except Exception as e:
+            log_error(f"Error updating trigger event: {e}")
+            raise
+
+    async def delete_trigger_events(self, before: int, status: Optional[str] = None) -> int:
+        from agno.db.sql import triggers as trigger_sql
+
+        try:
+            table = await self._get_table(table_type="trigger_events")
+            if table is None:
+                return 0
+            async with self.async_session_factory() as sess:
+                async with sess.begin():
+                    result = await sess.execute(trigger_sql.delete_events(table, before, status))
+                    return int(result.rowcount or 0)  # type: ignore[attr-defined]
+        except Exception as e:
+            log_error(f"Error deleting trigger events: {e}")
+            raise
 
     # --- Authorization ---
     # Async twins of the sync Postgres authz delegations: each resolves its table via the

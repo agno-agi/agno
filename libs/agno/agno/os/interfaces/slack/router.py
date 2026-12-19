@@ -46,6 +46,8 @@ from agno.utils.log import log_error, log_warning
 from agno.workflow import RemoteWorkflow, Workflow
 
 _Handler = Callable[[Dict[str, Any], Any, SlackContext], Awaitable[None]]
+# Takes the body of a verified event and hands it to the triggers that listen to this interface.
+TriggerDelivery = Callable[[Dict[str, Any], Any], Awaitable[None]]
 
 
 class SlackEventResponse(BaseModel):
@@ -59,7 +61,7 @@ class SlackChallengeResponse(BaseModel):
 _ACK = {"status": "ok"}
 
 
-def _build_bolt_app(ctx: SlackContext) -> AsyncApp:
+def _build_bolt_app(ctx: SlackContext, deliver: Optional[TriggerDelivery] = None) -> AsyncApp:
     """The Bolt app of one Slack interface: it verifies, authorizes, acks and hands each request to a handler."""
 
     async def _authorize(enterprise_id: Optional[str] = None, team_id: Optional[str] = None) -> AuthorizeResult:
@@ -116,8 +118,26 @@ def _build_bolt_app(ctx: SlackContext) -> AsyncApp:
 
         return listener
 
-    app.event("message")(_listener(handle_message))
-    app.event("app_mention")(_listener(handle_message))
+    async def _on_message(ack: Any, body: Dict[str, Any], client: Any, context: Any) -> None:
+        await ack()
+        # A message is an event for triggers, and a turn for the agent the interface serves, if any.
+        if deliver is not None:
+            ctx.runs.spawn(deliver(body, client))
+        if ctx.entity is not None:
+            ctx.runs.spawn(handle_message(body, client, ctx.bind(context.get("app"))))
+
+    app.event("message")(_on_message)
+    app.event("app_mention")(_on_message)
+    if deliver is not None:
+        send = deliver
+
+        async def _on_trigger_event(ack: Any, body: Dict[str, Any], client: Any) -> None:
+            await ack()
+            ctx.runs.spawn(send(body, client))
+
+        # Events only triggers act on. Without triggers they fall to the ack below.
+        app.event("reaction_added")(_on_trigger_event)
+        app.event("member_joined_channel")(_on_trigger_event)
     app.event("app_home_opened")(_listener(handle_app_home_opened))
     app.event("assistant_thread_started")(_listener(handle_assistant_thread_started))
     app.event("agent_session_stopped")(_listener(handle_session_stopped))
@@ -174,6 +194,7 @@ def attach_routes(
     context: Optional[SlackContext] = None,
     reply_to_thread_after_mention: bool = False,
     generated_views: bool = True,
+    deliver: Optional[TriggerDelivery] = None,
 ) -> APIRouter:
     """
     Mount the Slack event and interaction routes on the router.
@@ -217,7 +238,7 @@ def attach_routes(
         # Without AgentOS nothing else closes the runs
         router.add_event_handler("shutdown", partial(aclose_runs, context))
     if context.bolt_app is None:
-        context.bolt_app = _build_bolt_app(context)
+        context.bolt_app = _build_bolt_app(context, deliver)
     handler = AsyncSlackRequestHandler(context.bolt_app)
     verifier = SignatureVerifier(context.signing_secret)
     # Multiple Slack instances can be mounted on one FastAPI app (e.g. /research
