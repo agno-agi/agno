@@ -19,10 +19,14 @@ from agno.utils.log import log_error, log_warning
 
 
 def _validate_agent_source(type: str, executor_type: str, executor_id: Optional[str], run_id: Optional[str]) -> None:
-    """An identified agent or team may add website, GitHub and Slack channel Sources only."""
-    if type not in {"website", "github", "slack"}:
+    """An identified agent or team may add website Sources and the remote Sources whose reader allows it."""
+    from agno.company.readers import remote_reader, remote_readers
+
+    reader = remote_reader(type)
+    if type != "website" and (reader is None or not reader.agent_addable):
+        names = ["website", *(item.provider_name for item in remote_readers() if item.agent_addable)]
         raise PermissionError(
-            "Agents may add only website, GitHub and Slack channel Sources; "
+            f"Agents may add only {', '.join(names[:-1])} and {names[-1]} Sources; "
             "local repository and path Sources require a human"
         )
     if executor_type not in {"agent", "team"} or not executor_id or not run_id:
@@ -1390,7 +1394,7 @@ class CompanyManager:
         its brief; a proposal that already exists keeps the context it has.
         """
         from agno.company.declarations import IntakeProposal
-        from agno.company.sources import _proposal_fields
+        from agno.company.sources import _proposal_fields, proposal_identity
         from agno.db.schemas.tasks import validate_task_fields
 
         validate_task_fields({"executor_type": executor_type, "executor_id": executor_id, "project_id": project_id})
@@ -1407,14 +1411,10 @@ class CompanyManager:
         project_id = project["id"]
         _task_goal(source["goal_id"], project)
         proposal = IntakeProposal.model_validate(proposal)
-        if source["type"] == "slack":
-            from agno.company.slack_source import slack_proposal_key
-
-            # One Task per thread across scans, whatever key the model chose.
-            key = slack_proposal_key(source, proposal.evidence_links, self.slack)
-            proposal = proposal.model_copy(update={"proposal_key": key})
+        # A remote Source names one Task per item it cites, across scans, whatever key the model chose.
+        identity = proposal_identity(source, proposal.evidence_links, self.slack)
         evidence = self.read_source(source_id, run_id, links=proposal.evidence_links)
-        fields = _proposal_fields(source, proposal, evidence)
+        fields = _proposal_fields(source, proposal, evidence, identity)
         routine_id = _proposal_origin().get("routine_id", routine_id)
         if context:
             from agno.company.context import context_entries, require_context_writer
@@ -2653,7 +2653,7 @@ class AsyncCompanyManager:
         its brief; a proposal that already exists keeps the context it has.
         """
         from agno.company.declarations import IntakeProposal
-        from agno.company.sources import _proposal_fields
+        from agno.company.sources import _proposal_fields, proposal_identity
         from agno.db.schemas.tasks import validate_task_fields
 
         validate_task_fields({"executor_type": executor_type, "executor_id": executor_id, "project_id": project_id})
@@ -2670,14 +2670,10 @@ class AsyncCompanyManager:
         project_id = project["id"]
         _task_goal(source["goal_id"], project)
         proposal = IntakeProposal.model_validate(proposal)
-        if source["type"] == "slack":
-            from agno.company.slack_source import slack_proposal_key
-
-            # One Task per thread across scans, whatever key the model chose.
-            key = await asyncio.to_thread(slack_proposal_key, source, proposal.evidence_links, self.slack)
-            proposal = proposal.model_copy(update={"proposal_key": key})
+        # A remote Source names one Task per item it cites, across scans, whatever key the model chose.
+        identity = await asyncio.to_thread(proposal_identity, source, proposal.evidence_links, self.slack)
         evidence = await self.read_source(source_id, run_id, links=proposal.evidence_links)
-        fields = _proposal_fields(source, proposal, evidence)
+        fields = _proposal_fields(source, proposal, evidence, identity)
         routine_id = _proposal_origin().get("routine_id", routine_id)
         if context:
             from agno.company.context import acontext_entries, require_context_writer

@@ -28,8 +28,9 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
+from agno.company.readers import RemoteReader
 from agno.company.sources import SourceUnavailable
-from agno.db.schemas.sources import source_revision
+from agno.db.schemas.sources import source_revision, validate_credential_ref, validate_reference
 from agno.knowledge.document import Document
 
 API_URL = "https://api.github.com"
@@ -301,7 +302,7 @@ def read_items(source: Dict[str, Any], paths: Optional[List[str]], run_id: Optio
 
 def proposal_identity(source: Dict[str, Any], links: List[str]) -> List[Any]:
     """What makes two proposals the same one: the repository and the issues or pull requests cited."""
-    return ["github", source["reference"].lower(), sorted(paths_for_links(source, links))]
+    return ["github", source["reference"].lower(), sorted(set(paths_for_links(source, links)))]
 
 
 def paths_for_links(source: Dict[str, Any], links: List[str]) -> List[str]:
@@ -314,3 +315,52 @@ def paths_for_links(source: Dict[str, Any], links: List[str]) -> List[str]:
             raise ValueError("Proposal evidence must link to issues or pull requests of this Source's repository")
         paths.append(path)
     return paths
+
+
+class GitHubReader(RemoteReader):
+    type = "github"
+    provider_name = "GitHub"
+    noun = "a GitHub repository"
+    is_open = True
+    added_note = (
+        "This Goal has a GitHub Source, and anyone can write an issue. So every proposal a Routine makes for "
+        "the Goal stays in Backlog until a person accepts it, also where auto-accept is on, unless the policy "
+        "names every GitHub Source of the Goal in source_ids. Auto-accept then takes proposals only from the "
+        "Sources the policy names. A person sets source_ids through the Routine API."
+    )
+    wait_note = added_note
+    # GitHub reads a repository's name in any case.
+    case_insensitive_reference = True
+
+    def validate(self, fields: Dict[str, Any]) -> None:
+        validate_reference(fields)
+        validate_credential_ref(fields)
+        validate_github_source(fields)
+
+    def describe(self, source: Dict[str, Any]) -> str:
+        return describe(source)
+
+    def list_items(
+        self, source: Dict[str, Any], run_id: str, pattern: Optional[str], access: Any = None
+    ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+        return list_items(source, run_id, pattern)
+
+    def read_items(
+        self, source: Dict[str, Any], paths: Optional[List[str]], run_id: Optional[str], access: Any = None
+    ) -> List[Document]:
+        return read_items(source, paths, run_id)
+
+    def paths_for_links(self, source: Dict[str, Any], links: List[str]) -> List[str]:
+        return paths_for_links(source, links)
+
+    def proposal_identity(self, source: Dict[str, Any], links: List[str], access: Any = None) -> List[Any]:
+        return proposal_identity(source, links)
+
+    def could_contain(self, path: str) -> bool:
+        return _PATH.fullmatch(path) is not None
+
+    def normalize_filters(self, config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        return filters(config)
+
+
+READER = GitHubReader()

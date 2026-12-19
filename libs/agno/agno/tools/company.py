@@ -20,6 +20,7 @@ from agno.company.findings import _afilter_finding_counts, _filter_finding_count
 from agno.company.intake import corrected_proposal_source, retry_source, scans_sources
 from agno.company.manager import AsyncCompanyManager, CompanyManager
 from agno.company.playbook import PageNotFound
+from agno.company.readers import remote_reader
 from agno.company.routines import (
     _FINDINGS_ONLY_NOTE,
     _findings_only,
@@ -49,15 +50,9 @@ def _intake_goal(context):
 
 
 def _source_reads(source: Dict[str, Any]) -> Dict[str, Any]:
-    """What a GitHub or Slack Source reads, in one sentence a person can be told."""
-    if source.get("type") == "github":
-        from agno.company.github_source import describe
-    elif source.get("type") == "slack":
-        from agno.company.slack_source import describe
-    else:
-        return {}
-
-    return {"reads": describe(source)}
+    """What a remote Source reads, in one sentence a person can be told."""
+    reader = remote_reader(source.get("type"))
+    return {} if reader is None else {"reads": reader.describe(source)}
 
 
 def _public_source(source: Dict[str, Any]) -> Dict[str, Any]:
@@ -71,32 +66,24 @@ def _public_source(source: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-_GITHUB_SOURCE_NOTE = (
-    "This Goal has a GitHub Source, and anyone can write an issue. So every proposal a Routine makes for "
-    "the Goal stays in Backlog until a person accepts it, also where auto-accept is on, unless the policy "
-    "names every GitHub Source of the Goal in source_ids. Auto-accept then takes proposals only from the "
-    "Sources the policy names. A person sets source_ids through the Routine API."
-)
+def _source_type(source: Any) -> str:
+    return source["type"] if isinstance(source, dict) else source.type
 
 
-def _github_wait(note, sources):
-    """A Routine's auto-accept note, led by what happens to proposals in a Goal with a GitHub Source."""
-    github = any((source["type"] if isinstance(source, dict) else source.type) == "github" for source in sources)
-    return f"{_GITHUB_SOURCE_NOTE} {note}" if github else note
-
-
-_SLACK_SOURCE_NOTE = (
-    "This Goal has a Slack channel Source, and anyone in the channel can write a message. So every proposal a "
-    "Routine makes for the Goal stays in Backlog until a person accepts it, also where auto-accept is on, "
-    "unless the policy names every Slack channel and GitHub Source of the Goal in source_ids. A person sets "
-    "source_ids through the Routine API."
-)
+def _open_source_wait(note, sources):
+    """A Routine's auto-accept note, led by what happens to proposals in a Goal with an open Source."""
+    for source in sources:
+        reader = remote_reader(_source_type(source))
+        if reader is not None and reader.wait_note:
+            return f"{reader.wait_note} {note}"
+    return note
 
 
 def _added_source(row: Dict[str, Any]) -> str:
     """A saved Source as the caller is shown it."""
     shown = {**{key: value for key, value in row.items() if key != "credential_ref"}, **_source_reads(row)}
-    note = {"github": _GITHUB_SOURCE_NOTE, "slack": _SLACK_SOURCE_NOTE}.get(row["type"])
+    reader = remote_reader(row["type"])
+    note = reader.added_note if reader is not None else None
     return json.dumps({**shown, "note": note} if note else shown, default=str)
 
 
@@ -260,7 +247,7 @@ def _skip_auto_accept(schedule, sources):
     """Explain why a new Routine in chat should have no personal auto-accept grant."""
     if _findings_only_config(schedule["payload"]["metadata"]):
         return _FINDINGS_ONLY_NOTE
-    if any((source["type"] if isinstance(source, dict) else source.type) == "slack" for source in sources):
+    if any(_source_type(source) == "slack" for source in sources):
         return _SLACK_PROPOSAL_ONLY
     return None
 
@@ -819,7 +806,7 @@ class CompanyTools(Toolkit):
             raise
         notes = {
             routine.name: _skip_auto_accept(fields, goal.sources)
-            or _github_wait(_auto_accept_left_off(leave_auto_accept_off), goal.sources)
+            or _open_source_wait(_auto_accept_left_off(leave_auto_accept_off), goal.sources)
             for routine, fields in plans
         }
         created = manager.get(goal_id)
@@ -881,7 +868,7 @@ class CompanyTools(Toolkit):
             agent_os=self._agent_os_ref() if self._agent_os_ref else None,
         )
         rows, sources = manager.list_sources(goal_id=goal_id, limit=100)
-        note = _skip_auto_accept(row, rows) or _github_wait(_auto_accept_left_off(leave_auto_accept_off), rows)
+        note = _skip_auto_accept(row, rows) or _open_source_wait(_auto_accept_left_off(leave_auto_accept_off), rows)
         return _public_json(
             {**_with_source_note(row, routine, sources), "runs": _routine_runs(routine), "auto_accept": note}
         )
@@ -971,7 +958,7 @@ class CompanyTools(Toolkit):
         agent_os = self._agent_os_ref() if self._agent_os_ref else None
         notes = {
             routine.name: _skip_auto_accept(row, goal.sources)
-            or _github_wait(
+            or _open_source_wait(
                 await _adefault_auto_accept(agent_os, row, leave_auto_accept_off, _agno_run_context), goal.sources
             )
             for routine, row in written
@@ -1042,7 +1029,7 @@ class CompanyTools(Toolkit):
         )
         rows, sources = await manager.list_sources(goal_id=goal_id, limit=100)
         agent_os = self._agent_os_ref() if self._agent_os_ref else None
-        note = _skip_auto_accept(row, rows) or _github_wait(
+        note = _skip_auto_accept(row, rows) or _open_source_wait(
             await _adefault_auto_accept(agent_os, row, leave_auto_accept_off, _agno_run_context), rows
         )
         return _public_json(
