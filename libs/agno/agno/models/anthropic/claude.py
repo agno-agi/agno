@@ -142,6 +142,15 @@ class Claude(Model):
     cache_system_prompt: Optional[bool] = False
     extended_cache_time: Optional[bool] = False
     cache_tools: bool = False
+    # Enable Anthropic's fine-grained tool input streaming on streamed requests
+    # (``invoke_stream`` and ``ainvoke_stream``). When True, client tools (those
+    # with ``input_schema``) that do not set ``strict=True`` receive
+    # ``eager_input_streaming: True`` so long tool arguments stream incrementally
+    # instead of buffering until completion and risking read timeouts. Note that
+    # the API skips server-side JSON schema validation while streaming eagerly, so
+    # a tool call truncated at ``max_tokens`` can arrive with missing arguments;
+    # Agno's argument validation reports that back to the model.
+    eager_input_streaming: bool = False
     # Optional multi-block system prompt with per-block cache control.
     # Appended after the agent-built system message in the Anthropic ``system``
     # array. See SystemPromptBlock for cache/ttl semantics. May be a list, or a
@@ -477,6 +486,7 @@ class Claude(Model):
                 "cache_system_prompt": self.cache_system_prompt,
                 "extended_cache_time": self.extended_cache_time,
                 "cache_tools": self.cache_tools,
+                "eager_input_streaming": self.eager_input_streaming,
                 "betas": self.betas,
             }
         )
@@ -611,6 +621,29 @@ class Claude(Model):
         """Tag the last tool with cache_control when cache_tools is enabled."""
         if self.cache_tools and "tools" in request_kwargs and request_kwargs["tools"]:
             request_kwargs["tools"][-1]["cache_control"] = {"type": "ephemeral"}
+
+    def _apply_eager_input_streaming(self, request_kwargs: Dict[str, Any]) -> None:
+        """Tag eligible client tools with eager_input_streaming for streamed requests.
+
+        Applies only to client tools (dicts carrying ``input_schema``) that do not
+        opt into ``strict=True``. Server tools (web search, code execution, MCP
+        toolsets) and strict tools are left unchanged. Modified tool dicts are
+        shallow-copied so caller-owned definitions are never mutated in place.
+        """
+        if not self.eager_input_streaming:
+            return
+        tools = request_kwargs.get("tools")
+        if not tools:
+            return
+        request_kwargs["tools"] = [
+            {**tool, "eager_input_streaming": True}
+            if isinstance(tool, dict)
+            and "input_schema" in tool
+            and tool.get("strict") is not True
+            and "eager_input_streaming" not in tool
+            else tool
+            for tool in tools
+        ]
 
     def _build_system(self, system_message: str) -> List[Dict[str, Any]]:
         """Assemble the Anthropic ``system`` array.
@@ -824,6 +857,7 @@ class Claude(Model):
         request_kwargs = self._prepare_request_kwargs(
             system_message, tools=tools, response_format=response_format, messages=messages
         )
+        self._apply_eager_input_streaming(request_kwargs)
 
         try:
             # Beta features
@@ -934,6 +968,7 @@ class Claude(Model):
             request_kwargs = self._prepare_request_kwargs(
                 system_message, tools=tools, response_format=response_format, messages=messages
             )
+            self._apply_eager_input_streaming(request_kwargs)
 
             if self._has_beta_features(response_format=response_format, tools=tools):
                 assistant_message.metrics.start_timer()
