@@ -539,6 +539,7 @@ def get_default_scope_mappings(*, company: bool = False) -> Dict[str, List[str]]
         "POST /sessions/search": ["sessions:read"],
         "POST /sessions/*/rename": ["sessions:write"],
         "PATCH /sessions/*": ["sessions:write"],
+        "PUT /sessions/*/sharing": ["sessions:write"],
         "DELETE /sessions": ["sessions:delete"],
         "DELETE /sessions/*": ["sessions:delete"],
         # Memory endpoints
