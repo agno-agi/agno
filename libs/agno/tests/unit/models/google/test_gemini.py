@@ -996,3 +996,24 @@ def test_gemini_api_error_message_uses_a_response_body():
     error.response = MagicMock(text='{"error": {"message": "Unknown field"}}')  # type: ignore[attr-defined]
 
     assert Gemini._format_api_error(error) == '{"error": {"message": "Unknown field"}}'
+
+
+@pytest.mark.parametrize("mime_type", ["audio/wav", "Audio/wav", "AUDIO/WAV", "AUDIO/L16;codec=pcm;rate=24000"])
+def test_gemini_inline_audio_mime_type_case_insensitive(mime_type: str):
+    model = Gemini(api_key="test-key")
+    inline_data = MagicMock(data=b"audio-bytes", mime_type=mime_type)
+    part = MagicMock(text=None, thought=False, inline_data=inline_data, function_call=None)
+    candidate = MagicMock(content=MagicMock(role="model", parts=[part]))
+    response = MagicMock(candidates=[candidate], usage_metadata=None)
+
+    parsed = model._parse_provider_response(response)
+    assert parsed.audio is not None
+    assert parsed.audio.content == b"audio-bytes"
+    assert parsed.audio.mime_type == mime_type
+    assert parsed.images is None
+
+    delta = model._parse_provider_response_delta(response)
+    assert delta.audio is not None
+    assert delta.audio.content == b"audio-bytes"
+    assert delta.audio.mime_type == mime_type
+    assert delta.images is None
