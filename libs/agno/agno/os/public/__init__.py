@@ -41,8 +41,10 @@ class PublicSurface:
 
     With AgentOS(authorization=True), anonymous requests retain these limits while
     verified JWT callers use the normal REST API with endpoint permissions. MCP
-    remains restricted to its explicit tools and public limits. Scheduler and
-    service-account credentials retain their existing public request contracts.
+    remains restricted to its explicit tools and public limits. Verified service
+    accounts can run and poll registered components within their permissions,
+    including components omitted here. They retain public input and quota rules.
+    Selecting a workflow still requires authentication, even on an open server.
 
     ``enforce_browser_origins=True`` rejects run and workflow-socket requests with
     an Origin outside AgentOS's exact/regex CORS policy. Browsers also send Origin

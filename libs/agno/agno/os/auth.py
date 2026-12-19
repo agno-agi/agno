@@ -41,8 +41,18 @@ def verify_internal_service_request(request: Request) -> bool:
     return True
 
 
+async def _verify_public_run_token(request: Request) -> bool:
+    """A DB-only deployment has no outer auth middleware. Verify a supplied PAT here."""
+    if getattr(request.state, "_agno_verified_pat_app", None) is request.app:
+        return True
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not token.startswith(SERVICE_ACCOUNT_TOKEN_PREFIX):
+        return False
+    return await _authenticate_service_account(request, token, treat_unverifiable_as_anonymous=False)
+
+
 async def require_verified_public_workflow(request: Request, settings: AgnoAPISettings, workflow_id: str) -> None:
-    """Require real bearer verification on selected workflows, including open instances."""
+    """Require real bearer verification on bounded workflow routes, including open instances."""
     headers = request.headers.getlist("authorization")
     if len(headers) != 1 or not headers[0].lower().startswith("bearer ") or not headers[0][7:]:
         raise HTTPException(status_code=401, detail="Authorization required")

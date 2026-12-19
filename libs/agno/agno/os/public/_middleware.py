@@ -18,7 +18,7 @@ from starlette.datastructures import UploadFile
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from agno.os.auth import require_verified_public_workflow, verify_internal_service_request
+from agno.os.auth import _verify_public_run_token, require_verified_public_workflow, verify_internal_service_request
 from agno.os.middleware.cors import OriginPolicy
 from agno.os.public import _client_id
 from agno.os.public._policy import RUN_ROUTE, PublicRoutePolicy
@@ -439,14 +439,23 @@ class PublicMiddleware:
                 await self.app(scope, receive, send)
                 return
             if not mcp:
-                if not match or component_id not in self.selected[component_kind]:
+                if not match:
                     raise Rejected(404, "not_found")
                 workflow = component_kind == "workflows"
+                selected = component_id in self.selected[component_kind]
+                # Only widen component selection. PATs still use bounded forms, quotas,
+                # response handling and the native resource and ownership checks.
+                polling = method == "GET" and bool(run_id) and not cancellation
+                if not selected or (polling and not workflow):
+                    if component_id not in self.registered[component_kind] or not await _verify_public_run_token(
+                        request
+                    ):
+                        raise Rejected(404, "not_found")
                 if workflow:
                     await require_verified_public_workflow(request, self.agent_os.settings, component_id)
                 if run_id:
                     _uuid(run_id)
-                if method == "GET" and workflow and run_id and not cancellation:
+                if polling:
                     params = parse_qsl(scope.get("query_string", b"").decode(), keep_blank_values=True)
                     if len(params) != 1 or params[0][0] != "session_id":
                         raise Rejected(400, "invalid_query")

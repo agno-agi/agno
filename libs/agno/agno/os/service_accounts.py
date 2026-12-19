@@ -390,6 +390,9 @@ async def authenticate_service_account_request(
     if not scope_check.allowed:
         return 403, "Insufficient permissions", scope_check.required_scopes
 
+    # Bind the successful verification and route check to this app. A mounted
+    # AgentOS shares request state with its parent, but can have a different DB.
+    request.state._agno_verified_pat_app = request.scope.get("app")
     log_debug(f"Service account authenticated: {account.principal}")
     return None
 

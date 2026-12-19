@@ -570,3 +570,16 @@ the contributing guide's inline-code mentions.
 
 - PASS: `browser_origins.py --check` with `AgentOS(cors=CORSConfig(...))`.
 - PASS: 202 origin, MCP routing, JWT helper and public authorization tests, including legacy `cors_allowed_origins=[]` falling back to defaults, `cors` + `cors_allowed_origins` rejected, and `(?i)` / `(?x)` patterns from `CORSConfig` and a `base_app` combined without errors.
+
+### public_control_plane.py
+
+**Status:** PASS
+
+**Description:** Ran --check and posted the README deployment example through
+TestClient using PostgreSQL 18 and a service account scoped to check-docs.
+
+**Result:** Fixed the step to read the validated Deployment object. The private
+workflow returned HTTP 200 and reported /api as the page missing a title.
+No model call was needed.
+
+---
