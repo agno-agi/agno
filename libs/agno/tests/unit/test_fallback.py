@@ -142,6 +142,28 @@ class TestGetFallbackModels:
         result = get_fallback_models(config, error)
         assert result is None
 
+    @pytest.mark.parametrize(
+        "message,status_code",
+        [
+            ("prompt is too long: 210000 tokens > 200000 maximum", 400),
+            ("request entity too large: maximum context length exceeded", 413),
+        ],
+    )
+    def test_get_fallback_models_unclassified_4xx_context_overflow(self, message, status_code):
+        """A context-window overflow reported as a plain 4xx is still a valid fallback.
+
+        Providers such as Anthropic, Gemini and Bedrock surface context overflow
+        as a generic ModelProviderError (HTTP 400/413) rather than raising
+        ContextWindowExceededError directly. classify() recognizes the message,
+        so the general on_error fallback must not be blocked by the client-error
+        guard even when no dedicated on_context_overflow list is configured.
+        """
+        general_model = _make_model("general")
+        config = FallbackConfig(on_error=[general_model])
+        error = ModelProviderError(message, status_code=status_code)
+        result = get_fallback_models(config, error)
+        assert result == [general_model]
+
     def test_get_fallback_models_allows_500_server_error(self):
         """500 server errors do fall through to on_error."""
         general_model = _make_model("fallback")

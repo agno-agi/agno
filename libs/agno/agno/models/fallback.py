@@ -129,28 +129,34 @@ def get_fallback_models(fallback_config: Optional[FallbackConfig], error: Except
     if fallback_config is None:
         return None
 
+    # Work with the classified error throughout. A provider can report a
+    # context-window overflow or rate limit as a plain 4xx ModelProviderError
+    # (e.g. HTTP 400/413 with "prompt is too long"), so classify once here and
+    # use the result both for specific-route matching and for the client-error
+    # guard below.
+    classified = ModelProviderError.classify(error) if isinstance(error, ModelProviderError) else error
+
     if isinstance(error, ModelRateLimitError) and fallback_config.on_rate_limit:
         return fallback_config.on_rate_limit  # type: ignore[return-value]
     if isinstance(error, ContextWindowExceededError) and fallback_config.on_context_overflow:
         return fallback_config.on_context_overflow  # type: ignore[return-value]
-    # For any ModelProviderError that wasn't already classified, try to classify it
-    if isinstance(error, ModelProviderError):
-        classified = ModelProviderError.classify(error)
-        if isinstance(classified, ModelRateLimitError) and fallback_config.on_rate_limit:
-            return fallback_config.on_rate_limit  # type: ignore[return-value]
-        if isinstance(classified, ContextWindowExceededError) and fallback_config.on_context_overflow:
-            return fallback_config.on_context_overflow  # type: ignore[return-value]
+    if isinstance(classified, ModelRateLimitError) and fallback_config.on_rate_limit:
+        return fallback_config.on_rate_limit  # type: ignore[return-value]
+    if isinstance(classified, ContextWindowExceededError) and fallback_config.on_context_overflow:
+        return fallback_config.on_context_overflow  # type: ignore[return-value]
     # Don't mask non-retryable client errors (401/403/etc.) — these are
     # configuration bugs that the developer needs to see and fix.
-    # Rate-limit (429/529) and context-window errors are excluded since they
-    # are legitimate fallback scenarios even when their specific lists are empty.
+    # Rate-limit and context-window errors are excluded since they are
+    # legitimate fallback scenarios even when their specific lists are empty.
+    # Check the *classified* error so an unclassified 4xx that is really a
+    # context-window overflow (or rate limit) is not mistaken for a bad request.
     _retryable_status_codes = {429, 529}
     if (
-        isinstance(error, ModelProviderError)
-        and not isinstance(error, (ModelRateLimitError, ContextWindowExceededError))
-        and error.status_code
-        and 400 <= error.status_code < 500
-        and error.status_code not in _retryable_status_codes
+        isinstance(classified, ModelProviderError)
+        and not isinstance(classified, (ModelRateLimitError, ContextWindowExceededError))
+        and classified.status_code
+        and 400 <= classified.status_code < 500
+        and classified.status_code not in _retryable_status_codes
     ):
         return None
     return fallback_config.on_error or None  # type: ignore[return-value]
