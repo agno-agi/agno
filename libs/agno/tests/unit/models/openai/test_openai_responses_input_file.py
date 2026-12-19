@@ -99,6 +99,15 @@ def test_format_file_filepath():
         Path(tmp_path).unlink()
 
 
+def test_format_file_mime_type_csv_from_in_memory_bytes():
+    """In-memory CSV bytes with a .csv filename should default to text/csv."""
+    file = File(content=b"a,b,c\n1,2,3\n", filename="report.csv")
+    result = OpenAIResponses._format_file_for_input(file)
+
+    assert result is not None
+    assert result["file_data"].startswith("data:text/csv;base64,")
+
+
 def test_format_file_content_bytes():
     """Raw bytes content should produce a file_data block."""
     file = File(content=b"hello world", mime_type="text/plain", filename="greeting.txt")
@@ -136,6 +145,15 @@ def test_format_file_mime_type_guessed_from_filepath():
         assert "text/csv" in result["file_data"]
     finally:
         Path(tmp_path).unlink()
+
+
+def test_format_file_mime_type_csv_from_in_memory_bytes():
+    """In-memory CSV bytes with a .csv filename should default to text/csv."""
+    file = File(content=b"a,b,c\n1,2,3\n", filename="report.csv")
+    result = OpenAIResponses._format_file_for_input(file)
+
+    assert result is not None
+    assert result["file_data"].startswith("data:text/csv;base64,")
 
 
 def test_format_file_mime_type_fallback():
