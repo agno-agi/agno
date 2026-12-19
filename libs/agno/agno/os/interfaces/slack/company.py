@@ -8,7 +8,7 @@ from agno.db.schemas.tasks import NEEDS_INPUT_KEY
 from agno.os.interfaces.slack.context import SlackContext
 from agno.os.interfaces.slack.delivery import Key, ThreadDelivery, _marked_message
 from agno.os.interfaces.slack.helpers import is_slack_session, thread_of_session
-from agno.os.interfaces.slack.results import result_body, result_text
+from agno.os.interfaces.slack.results import missing_github_links, result_body, result_text, task_github_links
 from agno.os.interfaces.slack.security import (
     UserDirectoryUnavailableError,
     arecord_task_read,
@@ -328,6 +328,10 @@ class TaskDelivery(_WorkDelivery):
                 self.ctx, heading, content, "Full result on the Task in AgentOS.", shorten=outcome != "needs_input"
             )
         ]
+        links = task_github_links(row, result.get("content"))
+        related = missing_github_links(parts[0], links, self.ctx.markdown, related=True)
+        if related:
+            parts.append(related)
         # A run that was read and recorded nothing says so; a run that recorded work, or was not read, adds no line
         if result and (await _TaskStarter(self.company.agent_os).run_evidence(row)).get("evidence") == []:
             parts.append("The run recorded no commands, tool calls or files.")
