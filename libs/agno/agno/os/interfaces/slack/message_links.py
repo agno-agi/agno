@@ -17,6 +17,11 @@ _PERMALINK = re.compile(
 )
 
 
+def links_message(text: str) -> bool:
+    """Whether the text holds a Slack message permalink, which a run reads the message of."""
+    return _PERMALINK.search(text) is not None
+
+
 def _timestamp(match: re.Match[str]) -> str:
     return f"{match['seconds']}.{match['micros']}"
 
