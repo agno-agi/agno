@@ -108,7 +108,7 @@ if TYPE_CHECKING:
     # runtime here would break `import agno.os` when the extra is not installed.
     from fastmcp.server.auth import AuthProvider
 
-    from agno.company.config import CompanyConfig
+    from agno.goals import Goal, Goals
     from agno.fs import FileSystem
     from agno.os.authz.audit import AuditSink
     from agno.os.authz.authorization import Authorization
@@ -444,6 +444,62 @@ def _get_disabled_feature_router(prefix: str, tag: str, requires: str) -> APIRou
     return router
 
 
+def _resolve_goals(
+    goals: Optional[Union["Goals", List["Goal"], Literal[False]]],
+    company: Optional["Goals"],
+    config: Optional[AgentOSConfig],
+    db: Optional[Union[BaseDb, AsyncBaseDb]],
+) -> Optional["Goals"]:
+    """Combine runtime resources and declarations without mutating the caller's configuration."""
+    from dataclasses import replace
+
+    from agno.goals import Goals
+
+    settings = config.company if config else None
+    declarations = config.goals if config else None
+    legacy = goals is None and declarations is None
+    if goals is not None and company is not None:
+        raise ValueError("Pass either goals= or company= to AgentOS, not both")
+    if goals is False:
+        if settings is not None or declarations is not None:
+            raise ValueError("goals=False conflicts with goals or company in config.yaml")
+        return None
+
+    if isinstance(goals, list):
+        company = Goals(goals=goals)
+    elif isinstance(goals, Goals):
+        company = goals
+    elif goals is not None:
+        raise TypeError("AgentOS.goals must be a list of Goal declarations, Goals, False or None")
+
+    if settings is not None:
+        if declarations is not None and settings.goals:
+            raise ValueError("Declare Goals in either goals or company.goals in config.yaml")
+        if declarations is None:
+            declarations = settings.goals
+    if declarations is not None:
+        if company is None:
+            company = Goals(goals=declarations)
+        elif company.goals and declarations:
+            raise ValueError("Declare Company Goals in code or config.yaml, not both")
+        elif not company.goals:
+            company = replace(company, goals=declarations)
+
+    # Preserve legacy adapters that only implement part of the Company API.
+    if company is not None and not legacy:
+        storage = company.db if company.db is not None else db
+        if storage is None or not _supports_goals(storage):
+            raise ValueError("Goals need a supported database. Set AgentOS(db=...) or Goals(db=...).")
+    return company
+
+
+def _supports_goals(db: Union[BaseDb, AsyncBaseDb]) -> bool:
+    """Check for an adapter implementation without connecting or provisioning tables."""
+    if isinstance(db, AsyncBaseDb):
+        return type(db).create_goal is not AsyncBaseDb.create_goal
+    return isinstance(db, BaseDb) and type(db).create_goal is not BaseDb.create_goal
+
+
 class AgentOS:
     def __init__(
         self,
@@ -487,8 +543,10 @@ class AgentOS:
         internal_service_token: Optional[str] = None,
         public: Optional[Any] = None,
         manager: Optional[Union[bool, "OSManager"]] = None,
-        company: Optional["CompanyConfig"] = None,
+        company: Optional["Goals"] = None,
         filesystem: Optional[Union["FileSystem", List["FileSystem"]]] = None,
+        *,
+        goals: Optional[Union["Goals", List["Goal"], Literal[False]]] = None,
     ):
         """Initialize AgentOS.
 
@@ -508,7 +566,8 @@ class AgentOS:
             knowledge: List of knowledge bases to include in the OS
             interfaces: List of interfaces to include in the OS
             manager: Adds an OS Manager team to the OS.
-            company: Enable Company Goals, inheriting db unless a Company database is provided.
+            goals: A list of Goal declarations or a Goals configuration. Pass False to disable Goals.
+            company: Earlier name for the Goals configuration. Use either company or goals.
             a2a_interface: Whether to expose the OS agents and teams in an A2A server
             config: Configuration file path or AgentOSConfig instance
             settings: API settings for the OS
@@ -588,6 +647,8 @@ class AgentOS:
                 /config and browsable through the /filesystem routes whether or not an agent holds
                 it. An agent gets file tools on one only by holding it.
         """
+        self.config = load_yaml_config(config) if isinstance(config, str) else config
+        company = _resolve_goals(goals, company, self.config, db)
         if (
             not agents
             and not workflows
@@ -600,8 +661,6 @@ class AgentOS:
             raise ValueError(
                 "Either agents, teams, workflows, knowledge bases, a filesystem or a database must be provided."
             )
-
-        self.config = load_yaml_config(config) if isinstance(config, str) else config
 
         self.agents: Optional[List[Union[Agent, RemoteAgent, AgentProtocol, AgentFactory]]] = agents
         self.teams: Optional[List[Union[Team, RemoteTeam, TeamFactory]]] = teams
@@ -633,23 +692,6 @@ class AgentOS:
         self.version = version
         self.description = description
         self.db = db
-        if (
-            company is not None
-            and company.goals
-            and self.config is not None
-            and self.config.company is not None
-            and self.config.company.goals
-        ):
-            raise ValueError("Declare Company Goals in code or config.yaml, not both")
-        if self.config is not None and self.config.company is not None and (company is None or not company.goals):
-            from agno.company.config import CompanyConfig
-
-            if company is None:
-                company = CompanyConfig(goals=self.config.company.goals)
-            else:
-                from dataclasses import replace
-
-                company = replace(company, goals=self.config.company.goals)
         self.company = company
         self._company_db = (company.db if company.db is not None else db) if company is not None else None
         # Whether Company still has to start, because a database was not migrated yet.
@@ -945,6 +987,11 @@ class AgentOS:
 
         if self.tracing:
             self._setup_tracing()
+
+    @property
+    def goals(self) -> Optional["Goals"]:
+        """The resolved Goals configuration, also available through the earlier company attribute."""
+        return self.company
 
     @property
     def manager(self) -> Optional[Team]:

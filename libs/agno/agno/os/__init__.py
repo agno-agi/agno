@@ -1,6 +1,6 @@
 from typing import TYPE_CHECKING, Any
 
-from agno.company.config import CompanyConfig
+from agno.company.config import CompanyConfig, Goals
 from agno.job_queue import QueueConfig, RedisCoordination
 from agno.os.app import AgentOS
 from agno.os.auth import create_dev_token
@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "AgentOS",
+    "Goals",
     "CompanyConfig",
     "OSManager",  # AgentOS(manager=OSManager(...)): the conversational entry point to the OS
     "Proactive",  # OSManager(proactive=Proactive(...)): scheduled checks that post to Slack
