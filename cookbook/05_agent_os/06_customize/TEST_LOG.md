@@ -136,3 +136,15 @@ returned 200; config listed `secured-agent`.
 - Targeted Ruff format and check passed.
 - All eight examples passed live; no construction-smoke substitutions were
   used.
+
+## 2026-12-19
+
+### cors_and_security_key.py
+
+**Status:** PASS
+
+**Description:** Used FastAPI TestClient with `RUNTIME_ENV=dev` and `RUNTIME_ENV=prod`.
+
+**Result:** `/docs`, `/redoc` and `/openapi.json` returned 200 in development
+and 404 in production mode. In both modes, `/config` returned 401 without
+a key and 200 with the key. The CORS preflight allowed the configured origin.

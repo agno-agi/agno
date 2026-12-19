@@ -1,0 +1,107 @@
+"""AgentOS settings compatibility and HTTP documentation routes."""
+
+from inspect import signature
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from agno.agent import Agent
+from agno.os import AgentOS, AgentOSSettings
+from agno.os.app import AgnoAPISettings as AppSettings
+from agno.os.settings import AgentOSSettings as ModuleSettings
+from agno.os.settings import AgnoAPISettings
+
+
+@pytest.fixture(autouse=True)
+def clean_env(monkeypatch):
+    for name in ("DOCS_ENABLED", "OS_SECURITY_KEY", "JWT_VERIFICATION_KEY", "JWT_JWKS_FILE", "AUTHORIZATION_ENABLED"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def _os(**kwargs):
+    return AgentOS(agents=[Agent(id="example", telemetry=False)], telemetry=False, **kwargs)
+
+
+def test_settings_imports():
+    assert AgnoAPISettings is AppSettings is ModuleSettings is AgentOSSettings
+
+
+def test_existing_positional_arguments_keep_their_positions():
+    parameters = list(signature(AgentOS).parameters)
+    assert parameters[20:23] == ["settings", "lifespan", "mcp"]
+    assert parameters.index("docs_enabled") > parameters.index("filesystem")
+
+
+@pytest.mark.parametrize(
+    "settings_value, options, enabled",
+    [
+        (None, {}, True),
+        (None, {"docs_enabled": False}, False),
+        (False, {}, False),
+        (False, {"docs_enabled": True}, True),
+        (True, {"docs_enabled": False}, False),
+    ],
+)
+def test_docs_routes(settings_value, options, enabled):
+    settings = AgnoAPISettings(docs_enabled=settings_value) if settings_value is not None else None
+    client = TestClient(_os(settings=settings, **options).get_app())
+    assert ("docs" in client.get("/").json()) is enabled
+    for path in ("/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"):
+        assert client.get(path).status_code == (200 if enabled else 404), path
+    assert client.get("/health").status_code == 200
+    assert client.get("/agents").status_code == 200
+
+
+def test_environment_defaults_and_direct_override(monkeypatch):
+    monkeypatch.setenv("DOCS_ENABLED", "false")
+    monkeypatch.setenv("OS_SECURITY_KEY", "test-key")
+    assert _os().settings.docs_enabled is False
+    client = TestClient(_os(docs_enabled=True).get_app())
+    assert client.get("/docs").status_code == 200
+    assert client.get("/config").status_code == 401
+    assert client.get("/config", headers={"Authorization": "Bearer test-key"}).status_code == 200
+
+
+def test_docs_override_preserves_shared_settings_and_auth(monkeypatch):
+    monkeypatch.setenv("METRICS_CALCULATION_INTERVAL_SECONDS", "123")
+    settings = AgentOSSettings(os_security_key="test-key", cors_origin_list=["https://example.com"])
+    original = settings.model_dump()
+    server = _os(settings=settings, docs_enabled=False)
+    client = TestClient(server.get_app())
+    assert server.settings.model_dump() == {**original, "docs_enabled": False}
+    assert server.settings.metrics_calculation_interval_seconds == 123
+    assert settings.model_dump() == original
+    assert client.get("/openapi.json").status_code == 404
+    assert client.get("/config").status_code == 401
+    assert client.get("/config", headers={"Authorization": "Bearer test-key"}).status_code == 200
+
+
+def test_authorization_does_not_mutate_caller_settings(monkeypatch):
+    monkeypatch.setenv("JWT_VERIFICATION_KEY", "test-signing-key")
+    settings = AgnoAPISettings()
+    server = _os(settings=settings, authorization=True)
+    server.get_app()
+    assert server.settings.authorization_enabled is True
+    assert settings.authorization_enabled is False
+
+
+def test_omitting_docs_enabled_preserves_existing_fastapi_routes(monkeypatch):
+    monkeypatch.setenv("DOCS_ENABLED", "false")
+    client = TestClient(_os(base_app=FastAPI(docs_url="/swagger")).get_app())
+    for path in ("/swagger", "/redoc", "/openapi.json"):
+        assert client.get(path).status_code == 200
+
+
+def test_disabled_docs_on_existing_fastapi_app():
+    base_app = FastAPI(docs_url="/swagger")
+
+    @base_app.get("/docs")
+    async def user_docs():
+        return "User guide"
+
+    client = TestClient(_os(base_app=base_app, docs_enabled=False).get_app())
+    for path in ("/swagger", "/redoc", "/openapi.json", "/docs/oauth2-redirect"):
+        assert client.get(path).status_code == 404
+    assert client.get("/docs").json() == "User guide"
+    assert client.get("/agents").status_code == 200
