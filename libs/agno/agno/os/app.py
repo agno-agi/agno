@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import inspect
 from contextlib import asynccontextmanager
+from copy import copy
 from functools import partial
 from os import getenv
 from typing import TYPE_CHECKING, Any, Dict, FrozenSet, Iterator, List, Literal, Optional, Sequence, Set, Tuple, Union
@@ -16,6 +17,7 @@ from httpx import HTTPStatusError
 from rich import box
 from rich.panel import Panel
 from starlette.requests import Request
+from starlette.routing import Route
 
 from agno.agent import Agent, AgentFactory, RemoteAgent
 from agno.agent.protocol import AgentProtocol
@@ -77,7 +79,8 @@ from agno.os.routers.session import get_session_router
 from agno.os.routers.teams import get_team_router
 from agno.os.routers.traces import get_traces_router
 from agno.os.routers.workflows import get_workflow_router
-from agno.os.settings import AgnoAPISettings
+from agno.os.settings import AgentOSSettings
+from agno.os.settings import AgnoAPISettings as AgnoAPISettings
 from agno.os.utils import (
     _generate_knowledge_id,
     _is_cors_middleware,
@@ -467,7 +470,7 @@ class AgentOS:
         cors: Optional[CORSConfig] = None,
         media_storage: Optional[Union[MediaStorage, AsyncMediaStorage]] = None,
         config: Optional[Union[str, AgentOSConfig]] = None,
-        settings: Optional[AgnoAPISettings] = None,
+        settings: Optional[AgentOSSettings] = None,
         lifespan: Optional[Any] = None,
         mcp: Optional[Union[bool, MCPConfig]] = None,
         mcp_server: Optional[Union[bool, MCPConfig]] = None,
@@ -489,6 +492,7 @@ class AgentOS:
         manager: Optional[Union[bool, "OSManager"]] = None,
         company: Optional["CompanyConfig"] = None,
         filesystem: Optional[Union["FileSystem", List["FileSystem"]]] = None,
+        docs_enabled: Optional[bool] = None,
     ):
         """Initialize AgentOS.
 
@@ -511,7 +515,10 @@ class AgentOS:
             company: Enable Company Goals, inheriting db unless a Company database is provided.
             a2a_interface: Whether to expose the OS agents and teams in an A2A server
             config: Configuration file path or AgentOSConfig instance
-            settings: API settings for the OS
+            settings: AgentOSSettings for this instance. By default, AgentOS reads settings from the environment.
+            docs_enabled: Serve Swagger UI at ``/docs``, ReDoc at ``/redoc`` and the schema at ``/openapi.json``.
+                Overrides ``settings.docs_enabled``, which defaults to ``DOCS_ENABLED`` or ``True`` if unset.
+                Passing ``False`` also disables FastAPI's built-in docs on a supplied ``base_app``.
             lifespan: Optional lifespan context manager for the FastAPI app
             mcp: Serve the OS over MCP (Model Context Protocol) at ``/mcp``. Pass
                 ``True`` for the default surface (all default tools), or an
@@ -609,10 +616,15 @@ class AgentOS:
         self.a2a_interface = a2a_interface
         self.knowledge = knowledge
         self.filesystems: List["FileSystem"] = self._normalize_filesystems(filesystem)
-        self.settings: AgnoAPISettings = settings or AgnoAPISettings()
+        # App setup also sets authorization_enabled. Keep both changes local to this instance.
+        self.settings = copy(settings) if settings is not None else AgentOSSettings()
+        if docs_enabled is not None:
+            self.settings.docs_enabled = docs_enabled
         self.auto_provision_dbs = auto_provision_dbs
         self._app_set = False
 
+        # Existing base apps own their docs unless the caller explicitly opts out.
+        self._disable_base_app_docs = docs_enabled is False
         if base_app:
             self.base_app: Optional[FastAPI] = base_app
             self._app_set = True
@@ -1600,8 +1612,6 @@ class AgentOS:
         The value is set on a copy, so the declared FileSystem is not changed and one declared on
         two AgentOS instances follows each. One that set ``user_scoped``, True or False, keeps it.
         """
-        from copy import copy
-
         user_isolation = self._user_isolation_enabled()
         served: List["FileSystem"] = []
         for filesystem in self.filesystems:
@@ -2190,6 +2200,20 @@ class AgentOS:
             # a second copy of every route.
             if self._base_app_prepared:
                 return fastapi_app
+
+            if self._disable_base_app_docs:
+                # FastAPI already registered its docs on the base app. Keep user-defined API routes.
+                docs_routes = {
+                    "openapi": fastapi_app.openapi_url,
+                    "swagger_ui_html": fastapi_app.docs_url,
+                    "swagger_ui_redirect": fastapi_app.swagger_ui_oauth2_redirect_url,
+                    "redoc_html": fastapi_app.redoc_url,
+                }
+                fastapi_app.router.routes = [
+                    route
+                    for route in fastapi_app.routes
+                    if not (type(route) is Route and docs_routes.get(route.name) == route.path)
+                ]
 
             # Initialize MCP server if enabled
             if self.mcp and self._mcp_app is None:
