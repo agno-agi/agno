@@ -3,7 +3,7 @@ import json
 import os
 import re
 import warnings
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from importlib import import_module
@@ -1145,7 +1145,10 @@ class CodexAgent(BaseExternalAgent):
         app-server reports usage after each, so both are needed to size the whole turn.
         """
         outcome = _TurnOutcome()
+        trace = (run_state or {}).get("_trace")
         async for notification in handle.stream():
+            if trace:
+                self._trace_item(trace, notification)
             method = getattr(notification, "method", "") or ""
             payload = getattr(notification, "payload", None)
             if payload is None:
@@ -1191,6 +1194,75 @@ class CodexAgent(BaseExternalAgent):
         if outcome.final_response is None:
             outcome.final_response = unphased
         return outcome
+
+    def _trace_item(self, trace: Any, notification: Any) -> None:
+        # Capture native timing before translation synthesizes missing starts.
+        # Collaboration notifications describe the operation, not the child transcript.
+        with suppress(Exception):
+            method = notification.method
+            if method in ("item/autoApprovalReview/started", "item/autoApprovalReview/completed"):
+                review = notification.payload
+                status = getattr(review.review.status, "value", review.review.status)
+                end = getattr(review, "completed_at_ms", None)
+                trace.tool(
+                    ToolExecution(
+                        tool_call_id=review.review_id,
+                        tool_name="approval",
+                        parent_tool_call_id=getattr(review, "target_item_id", None),
+                        tool_call_error=status in ("timedOut", "aborted"),
+                    ),
+                    completed=method.endswith("/completed"),
+                    start_ns=review.started_at_ms * 1_000_000,
+                    end_ns=end * 1_000_000 if end else None,
+                    outcome=status,
+                )
+                return
+            if method not in ("item/started", "item/completed"):
+                return
+            item = _item_root(notification.payload.item)
+            if not getattr(item, "id", None):
+                return
+            tool: Optional[ToolExecution]
+            status = getattr(item, "status", None)
+            status = getattr(status, "value", status)
+            if item.type == "collabAgentToolCall":
+                tool = ToolExecution(tool_call_id=item.id, tool_name=getattr(item.tool, "value", item.tool))
+            elif item.type == "subAgentActivity":
+                # Each activity is a distinct item. A subagent can outlive this turn.
+                tool = ToolExecution(tool_call_id=item.id, tool_name="subAgentActivity")
+                status = getattr(item.kind, "value", item.kind)
+            elif item.type in ("imageView", "imageGeneration"):
+                args = {"path": _item_root(item.path)} if item.type == "imageView" else None
+                tool = ToolExecution(tool_call_id=item.id, tool_name=item.type, tool_args=args)
+                if getattr(item, "failure", None):
+                    status = "failed"
+                elif status not in ("completed", "failed", "interrupted"):
+                    status = None
+            else:
+                tool = self._tool_from_item(item)
+            if tool is None:
+                return
+            if item.type == "commandExecution" and tool.tool_args is not None:
+                # Use Codex's parsed actions instead of guessing paths from shell syntax.
+                actions = []
+                for entry in (getattr(item, "command_actions", None) or [])[:10]:
+                    action = _item_root(entry)
+                    if action.type in ("read", "listFiles", "search"):
+                        actions.append({"kind": action.type, "path": _item_root(getattr(action, "path", None))})
+                if actions:
+                    tool.tool_args["actions"] = actions
+            tool.tool_call_error = self._tool_error_from_item(item) or status in ("failed", "interrupted")
+            start = getattr(item, "started_at_ms", None)
+            end = getattr(item, "completed_at_ms", None)
+            exit_code = getattr(item, "exit_code", None)
+            outcome = f"exit code {exit_code}" if isinstance(exit_code, int) else status
+            trace.tool(
+                tool,
+                completed=method == "item/completed",
+                start_ns=start * 1_000_000 if start else None,
+                end_ns=end * 1_000_000 if end else None,
+                outcome=outcome,
+            )
 
     def _tools_from_items(self, items: List[Any]) -> List[ToolExecution]:
         tools = []
@@ -1248,7 +1320,10 @@ class CodexAgent(BaseExternalAgent):
             )
             self._set_run_handle(run_id, handle)
             try:
+                trace = (kwargs.get("run_state") or {}).get("_trace")
                 async for notification in handle.stream():
+                    if trace:
+                        self._trace_item(trace, notification)
                     for event in self._translate_notification(notification, run_id=run_id, state=state):
                         yield event
             finally:

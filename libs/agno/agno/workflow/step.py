@@ -115,7 +115,7 @@ def _harness_step_kwargs(executor: Any, workflow_run_response: Optional["Workflo
             raise ValueError(
                 f"Harness agent '{executor.get_id()}' cannot run as a step of a workflow without a workflow id"
             )
-        return {"_workflow_id": workflow_run_response.workflow_id}
+        return {"_workflow_id": workflow_run_response.workflow_id, "_parent_run_id": workflow_run_response.run_id}
     return {}
 
 

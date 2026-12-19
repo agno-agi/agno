@@ -28,6 +28,7 @@ Observability examples for tracing and monitoring Agno agents, teams, and workfl
 
 ## Subdirectories
 
+- [Coding agents](./coding_agents/) covers standalone, workflow and AgentOS traces.
 - [`teams`](./teams/): Multi-agent team tracing examples.
 - [`workflows`](./workflows/): Workflow tracing examples.
 

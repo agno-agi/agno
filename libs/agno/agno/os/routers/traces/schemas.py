@@ -45,6 +45,26 @@ def _derive_span_type(span: Any) -> str:
     return span_kind
 
 
+def _external_metadata(span: Any) -> Dict[str, Any]:
+    """Harnesses report turn totals, without individual model spans."""
+    keys = {
+        "agno.agent.sdk": "sdk",
+        "agno.agent.id": "agent_id",
+        "agno.run.source_id": "source_run_id",
+        "agno.run.status": "status",
+        "agno.run.id": "run_id",
+        "agno.parent.run.id": "parent_run_id",
+        "llm.model_name": "model",
+        "llm.provider": "provider",
+        "llm.token_count.prompt": "input_tokens",
+        "llm.token_count.completion": "output_tokens",
+        "llm.token_count.prompt_details.cache_read": "cache_read_tokens",
+        "llm.token_count.prompt_details.cache_write": "cache_write_tokens",
+        "llm.token_count.completion_details.reasoning": "reasoning_tokens",
+    }
+    return {name: span.attributes[key] for key, name in keys.items() if key in span.attributes}
+
+
 class TraceNode(BaseModel):
     """Recursive node structure for rendering trace hierarchy in the frontend"""
 
@@ -88,7 +108,9 @@ class TraceNode(BaseModel):
         metadata: Dict[str, Any] = {}
 
         if span_kind == "AGENT":
-            if run_id := span.attributes.get("agno.run.id"):
+            if span.attributes.get("agno.agent.sdk"):
+                metadata.update(_external_metadata(span))
+            elif run_id := span.attributes.get("agno.run.id"):
                 metadata["run_id"] = run_id
 
         elif span_kind == "LLM":
@@ -100,6 +122,8 @@ class TraceNode(BaseModel):
                 metadata["output_tokens"] = output_tokens
 
         elif span_kind == "TOOL":
+            if tool_id := span.attributes.get("tool.call.id"):
+                metadata["tool_call_id"] = tool_id
             if tool_name := span.attributes.get("tool.name"):
                 metadata["tool_name"] = tool_name
             if tool_params := span.attributes.get("tool.parameters"):
@@ -252,11 +276,11 @@ class TraceDetail(BaseModel):
                     # Get output from the last step
                     trace_output = last_step.attributes.get("output.value")
 
-        # Calculate total tokens from all LLM spans
+        # External harnesses report aggregate usage on the agent itself.
         total_input_tokens = 0
         total_output_tokens = 0
         for span in spans:
-            if span.attributes.get("openinference.span.kind") == "LLM":
+            if span.attributes.get("openinference.span.kind") == "LLM" or span.attributes.get("agno.agent.sdk"):
                 input_tokens = span.attributes.get("llm.token_count.prompt", 0)
                 output_tokens = span.attributes.get("llm.token_count.completion", 0)
                 if input_tokens:
@@ -362,6 +386,8 @@ class TraceDetail(BaseModel):
             if is_root:
                 # Build simplified metadata for root with token totals
                 root_metadata: Dict[str, Any] = {}
+                if span.attributes.get("agno.agent.sdk"):
+                    root_metadata.update(_external_metadata(span))
                 if total_input_tokens > 0:
                     root_metadata["total_input_tokens"] = total_input_tokens
                 if total_output_tokens > 0:

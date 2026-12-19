@@ -5,6 +5,7 @@ Setup helper functions for configuring Agno tracing.
 from os import getenv
 from typing import Any, Optional, Union
 
+from agno.agents import _tracing
 from agno.db.base import AsyncBaseDb, BaseDb
 from agno.remote.base import RemoteDb
 from agno.tracing.exporter import DatabaseSpanExporter
@@ -52,6 +53,7 @@ def setup_tracing(
     while respecting explicit OpenTelemetry attribute limit settings.
     Traces are automatically captured for:
     - Agent runs (agent.run, agent.arun)
+    - External agent runs and the tool calls their harnesses report
     - Model calls (model.response)
     - Tool executions
     - Team coordination
@@ -90,7 +92,8 @@ def setup_tracing(
     # Check if tracing is already set up (handles reload scenarios)
     current_provider = trace_api.get_tracer_provider()
     if isinstance(current_provider, TracerProvider):
-        # Already configured with a real TracerProvider, skip
+        # Use the application's processors and exporters without installing our own.
+        _tracing.configure(current_provider)
         return
 
     try:
@@ -131,6 +134,7 @@ def setup_tracing(
 
         # Instrument Agno with OpenInference
         AgnoInstrumentor().instrument(tracer_provider=tracer_provider)
+        _tracing.configure(tracer_provider)
 
         log_info("Agno tracing successfully set up with database storage")
     except Exception as e:

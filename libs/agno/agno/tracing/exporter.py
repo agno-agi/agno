@@ -4,7 +4,8 @@ Custom OpenTelemetry SpanExporter that writes traces to Agno database.
 
 import asyncio
 from collections import defaultdict
-from typing import Dict, List, Sequence, Union
+from contextvars import ContextVar
+from typing import Dict, List, Optional, Sequence, Union
 
 from opentelemetry.sdk.trace import ReadableSpan  # type: ignore
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult  # type: ignore
@@ -13,6 +14,12 @@ from agno.db.base import AsyncBaseDb, BaseDb
 from agno.remote.base import RemoteDb
 from agno.tracing.schemas import Span, create_trace_from_spans
 from agno.utils.log import log_debug, log_error, log_warning
+
+# A synchronous span.end() cannot await an async database. External agents
+# collect their own immediate exports and flush them together before returning,
+# including when run() is about to close its temporary event loop.
+_AsyncBatch = Dict["DatabaseSpanExporter", Dict[str, List[Span]]]
+_async_batch: ContextVar[Optional[_AsyncBatch]] = ContextVar("agno_async_span_batch", default=None)
 
 
 class DatabaseSpanExporter(SpanExporter):
@@ -76,7 +83,13 @@ class DatabaseSpanExporter(SpanExporter):
                 # Skipping remote database because it handles its own tracing
                 pass
             elif isinstance(self.db, AsyncBaseDb):
-                self._export_async(spans_by_trace)
+                batch = _async_batch.get()
+                if batch is None:
+                    self._export_async(spans_by_trace)
+                else:
+                    pending = batch.setdefault(self, {})
+                    for trace_id, group in spans_by_trace.items():
+                        pending.setdefault(trace_id, []).extend(group)
             else:
                 # Synchronous database
                 self._export_sync(spans_by_trace)
