@@ -24,10 +24,28 @@ For HTTP access, configure `AgentOS(db=db, company=CompanyConfig())` using
 overrides the OS database. Omitting Company leaves its routes and scopes absent.
 
 The routes are `GET` and `POST /company/goals`, `GET`, `PATCH` and
-`DELETE /company/goals/{id}`, and `POST /company/goals/{id}/restore`.
+`DELETE /company/goals/{id}`, and `POST /company/goals/{id}/archive` and `/restore`.
 Lists return `{data, meta}` with `limit` and `page`; reads accept
-`include_deleted=true`. Restore requires `goals:delete`, like deletion.
-Deleting a Goal archives its Routines with it and keeps their run history. It returns 409 while one
+`include_deleted=true`. Lists take `show=active` (default), `show=archived` or `show=all`;
+`include_deleted=true` is the older name for `show=all`, and `show` wins when both are sent.
+Archive and restore require `goals:delete`. Delete requires `agent_os:admin`, on every Company resource.
+
+Archive and delete are separate on Goals, Projects, Tasks, Sources and Routines:
+
+| Action | Route | Result |
+|---|---|---|
+| Archive | `POST /company/{goals,projects,tasks,sources,routines}/{id}/archive` | Hidden from lists. Restore brings it back. |
+| Restore | `POST /company/{...}/{id}/restore` | The archived record is active again. |
+| Delete | `DELETE /company/{...}/{id}` | Gone for good. An archived record can be deleted. |
+| Bulk archive | `POST /company/{goals,projects,tasks,routines}/archive` with `{"ids": [...]}` | One `{id, status_code, detail}` per id. A refused record does not stop the rest. |
+| Bulk delete | `DELETE /company/{goals,projects,tasks,routines}` with `{"ids": [...]}` | One `{id, status_code, detail}` per id. A refused record does not stop the rest. |
+
+Delete archives first, so it refuses what archive refuses: a Goal or Project with Ready, In progress
+or In review Tasks returns 409 with the Tasks. A Task in progress returns 409 until its run is cancelled.
+Deleting a Goal removes its Projects, Tasks, Sources, Findings and Routines with their run history.
+Deleting a Project removes its Tasks. Sessions, run history of agents, and files a Task wrote are kept.
+
+Archiving a Goal archives its Routines with it and keeps their run history. It returns 409 while one
 of them is running. Restoring the Goal brings back its Projects, Tasks and those Routines. A Routine
 that was already archived stays archived. A scheduled Routine that was enabled comes back paused;
 resume it with `POST /company/routines/{id}/resume`.
@@ -2066,8 +2084,8 @@ reader options or model-supplied identities. Matching additions reuse the same
 Source; conflicting settings or archived references are refused with the existing
 Source id. Policies may name these website Sources in `source_ids`;
 `has_source_evidence` reads and verifies them like human-added Sources.
-A human can inspect provenance in GET `/company/sources` and archive
-through DELETE `/company/sources/{id}`. AgentOS applies its isolation setting to
+A human can inspect provenance in GET `/company/sources`, archive
+through POST `/company/sources/{id}/archive` and delete through DELETE `/company/sources/{id}`. AgentOS applies its isolation setting to
 custom Company toolkits. Non-admin scoped tokens missing a subject are rejected
 under isolation on Company reads as well as writes; the existing administrator
 exemption is unchanged.

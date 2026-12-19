@@ -12,7 +12,7 @@ def test_reopen_schema_and_serialization(tmp_path):
     db = SqliteDb(db_file=path, goals_table="custom_goals")
     manager = CompanyManager(db)
     goal = manager.create(name="SDK", user_id="alice", metadata={"nested": {"x": [1, 2]}})
-    assert manager.delete(goal["id"])
+    assert manager.archive(goal["id"])
     serialized = db.to_dict()
     assert serialized["goals_table"] == "custom_goals"
     assert "goals_table" in DB_TABLE_NAME_KEYS

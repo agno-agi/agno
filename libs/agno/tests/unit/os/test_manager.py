@@ -653,7 +653,8 @@ def test_company_chat_card_belongs_to_super_agent_only(db, with_manager):
     config = TestClient(os.get_app()).get("/config").json()
     manifest = config.get("manifest") or {}
     assert MINI_AGENT_ID not in manifest and "company-manager" not in manifest
-    assert MINI_AGENT_ID not in {agent["id"] for agent in config["agents"]}
+    # Mini Agent is listed as an agent, with no chat card of its own.
+    assert MINI_AGENT_ID in {agent["id"] for agent in config["agents"]}
     assert bool(manifest.get(MANAGER_TEAM_ID, {}).get("quick_prompts")) is with_manager
 
     custom = AgentOSConfig(manifest={MANAGER_TEAM_ID: Manifest(quick_prompts=["Ours"])})
@@ -2210,8 +2211,10 @@ def test_manager_details_show_members_without_exposing_them_in_registry(db, comp
         assert all(registry.is_component_excluded(member) for member in os.manager.members)
         # Mini Agent is served for the scheduler but never listed; Platform Builder is never served.
         assert [agent.id for agent in os.agents] == ["ordinary", *([MINI_AGENT_ID] if company_enabled else [])]
-        assert [agent["id"] for agent in client.get("/agents").json()] == ["ordinary"]
-        assert [agent["id"] for agent in client.get("/config").json()["agents"]] == ["ordinary"]
+        # Mini Agent is listed where the Company is on; Platform Builder is listed nowhere.
+        listed = ["ordinary", *([MINI_AGENT_ID] if company_enabled else [])]
+        assert [agent["id"] for agent in client.get("/agents").json()] == listed
+        assert [agent["id"] for agent in client.get("/config").json()["agents"]] == listed
         assert client.get(f"/agents/{BUILDER_ID}").status_code == 422
 
 

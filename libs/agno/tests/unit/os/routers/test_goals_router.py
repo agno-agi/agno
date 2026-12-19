@@ -48,10 +48,10 @@ def test_lifecycle(client):
     assert updated.json()["updated_at"] is not None
     assert client.patch(path, json={}).json() == updated.json()
     assert client.post(path + "/restore").status_code == 409
-    assert client.delete(path).status_code == 204
+    assert client.post(path + "/archive").status_code == 200
     assert client.get(path).status_code == 404
     assert client.patch(path, json={"name": "Hidden"}).status_code == 404
-    assert client.delete(path).status_code == 404
+    assert client.post(path + "/archive").status_code == 404
     deleted = client.get(path, params={"include_deleted": True}).json()
     assert isinstance(deleted["deleted_at"], int)
     assert client.get("/company/goals").json()["meta"]["total_count"] == 0
@@ -125,8 +125,10 @@ def test_database_resolution_once_and_override(tmp_path):
             if path.startswith("/company/goals") and "/wiki" not in path
         }
         assert paths == {
-            "/company/goals": {"get", "post"},
+            "/company/goals": {"get", "post", "delete"},
+            "/company/goals/archive": {"post"},
             "/company/goals/{goal_id}": {"get", "patch", "delete"},
+            "/company/goals/{goal_id}/archive": {"post"},
             "/company/goals/{goal_id}/restore": {"post"},
             "/company/goals/{goal_id}/findings": {"get"},
             "/company/goals/{goal_id}/findings/acknowledge": {"post"},
@@ -198,6 +200,7 @@ def test_manager_unsupported():
         (manager.list, {}),
         (manager.get, {"goal_id": "id"}),
         (manager.update, {"goal_id": "id"}),
+        (manager.archive, {"goal_id": "id"}),
         (manager.delete, {"goal_id": "id"}),
         (manager.restore, {"goal_id": "id"}),
     ]:
@@ -224,6 +227,7 @@ async def test_async_manager_unsupported():
         (manager.list, {}),
         (manager.get, {"goal_id": "id"}),
         (manager.update, {"goal_id": "id"}),
+        (manager.archive, {"goal_id": "id"}),
         (manager.delete, {"goal_id": "id"}),
         (manager.restore, {"goal_id": "id"}),
     ]:

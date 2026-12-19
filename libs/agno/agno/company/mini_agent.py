@@ -10,7 +10,7 @@ from typing import Any, Iterator, List, Optional
 
 from agno.agent import Agent
 from agno.company.execution import ASK_A_PERSON_TOOL
-from agno.registry._reserved import MINI_AGENT_ID, RESERVED_MANAGER_IDS
+from agno.registry._reserved import MINI_AGENT_ID, MINI_AGENT_NAME, RESERVED_MANAGER_IDS
 from agno.tools import tool
 from agno.tools.company import CompanyTools
 from agno.tools.company_files import CompanyFileTools
@@ -378,7 +378,7 @@ def _build_mini_agent(agent_os: Any, model: Any, tool_call_limit: Optional[int])
     )
     return Agent(
         id=MINI_AGENT_ID,
-        name="Mini Agent",
+        name=MINI_AGENT_NAME,
         model=model,
         db=db,
         metadata={"_agno": {"internal": True, "id": MINI_AGENT_ID}},

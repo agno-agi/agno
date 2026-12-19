@@ -446,6 +446,31 @@ def _refuse_open_tasks(sess: Any, tasks: Any, condition: Any) -> None:
         raise ValueError({"message": "Cannot archive with active Tasks", "tasks": [dict(row) for row in rows]})
 
 
+def deleted_filter(stmt: Any, table: Any, include_deleted: bool, deleted_only: bool = False) -> Any:
+    """Hide archived records unless they are asked for; deleted_only lists only the archived ones."""
+    if deleted_only:
+        return stmt.where(table.c.deleted_at.is_not(None))
+    return stmt if include_deleted else stmt.where(table.c.deleted_at.is_(None))
+
+
+def permanently_delete_record(sess: Any, tables: Dict[str, Any], kind: str, record_id: str) -> bool:
+    """Remove an archived Goal, Project, Task or Source for good, with the records inside it.
+
+    Only an archived record is removed. The caller archives first, so the archive checks apply.
+    """
+    table = tables[kind + "s"]
+    archived = select(table.c.id).where(table.c.id == record_id, table.c.deleted_at.is_not(None))
+    if sess.execute(archived).first() is None:
+        return False
+    children = {"goal": ["tasks", "projects", "sources", "findings"], "project": ["tasks"]}.get(kind, [])
+    for name in children:
+        child = tables.get(name)
+        if child is not None:
+            sess.execute(child.delete().where(child.c[kind + "_id"] == record_id))
+    sess.execute(table.delete().where(table.c.id == record_id))
+    return True
+
+
 def archive_goal(
     sess: Any, goals: Any, projects: Any, tasks: Any, goal_id: str, user_id: Optional[str], schedule_db: Any
 ) -> bool:

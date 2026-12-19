@@ -165,7 +165,7 @@ async def test_disabled_on_demand_routine_stays_disabled_through_goal_delete_and
     await _call(db, "update_schedule", routine["id"], enabled=False)
     before = await _call(db, "get_schedule", routine["id"])
     goal_id = routine["payload"]["metadata"]["goal_id"]
-    assert (await client.delete("/company/goals/" + goal_id)).status_code == 204
+    assert (await client.post("/company/goals/" + goal_id + "/archive")).status_code == 200
     archived = await _call(db, "get_schedule", routine["id"])
     assert archived["enabled"] is False and archived["payload"]["metadata"]["deleted_at"] is not None
     refused = await client.post(path + "/resume")
@@ -193,7 +193,7 @@ async def test_goal_delete_waits_for_routine_work_then_keeps_history(system, in_
             "create_schedule_run",
             ScheduleRun(id="live", schedule_id=schedule_id, triggered_at=int(time.time())).to_dict(),
         )
-    refused = await client.delete(goal_path)
+    refused = await client.post(goal_path + "/archive")
     assert refused.status_code == 409 and schedule_id in refused.json()["detail"]
     assert (await client.get(goal_path)).json()["metadata"]["routine_ids"] == [schedule_id]
     assert await _call(db, "get_schedule", schedule_id)
@@ -204,7 +204,7 @@ async def test_goal_delete_waits_for_routine_work_then_keeps_history(system, in_
     else:
         await _call(db, "update_schedule_run", "live", status="success", completed_at=int(time.time()))
     edited = (await _call(db, "get_schedule", schedule_id))["updated_at"]
-    assert (await client.delete(goal_path)).status_code == 204
+    assert (await client.post(goal_path + "/archive")).status_code == 200
     archived = await _call(db, "get_schedule", schedule_id)
     assert archived["enabled"] is False and archived["payload"]["metadata"]["deleted_at"] is not None
     assert archived["updated_at"] == edited
@@ -899,7 +899,7 @@ async def test_archived_children_apply_pending_declaration_after_restore(system)
     (sid,) = (await deploy())["metadata"]["routine_ids"]
     path = "/company/routines/" + sid
     assert (await client.post(path + "/archive")).status_code == 200
-    assert (await client.delete("/company/sources/feed")).status_code == 204
+    assert (await client.post("/company/sources/feed/archive")).status_code == 200
     goal.routines = [routine.model_copy(update={"instructions": "Review regressions."})]
     goal.sources = [source.model_copy(update={"reference": "org/new"})]
     await deploy()

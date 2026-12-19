@@ -72,9 +72,9 @@ async def test_goal_cascade_exact_restore_and_repeated_cycles(db, monkeypatch):
     old_project_task = await call(
         m.create_task, goal_id=goal["id"], title="Old project task", project_id=old_project["id"]
     )
-    await call(m.delete_project, old_project["id"])
+    await call(m.archive_project, old_project["id"])
     old_task = await call(m.create_task, goal_id=goal["id"], title="Separately archived", project_id=project["id"])
-    await call(m.delete_task, old_task["id"])
+    await call(m.archive_task, old_task["id"])
     tasks = [
         await call(m.create_task, goal_id=goal["id"], title="Release notes", project_id=project["id"], user_id="other"),
         await call(
@@ -90,9 +90,9 @@ async def test_goal_cascade_exact_restore_and_repeated_cycles(db, monkeypatch):
         ),
     ]
     for _ in range(2):
-        assert not await call(m.delete, goal["id"], user_id="wrong")
-        assert await call(m.delete, goal["id"], user_id="owner")
-        assert not await call(m.delete, goal["id"], user_id="owner")
+        assert not await call(m.archive, goal["id"], user_id="wrong")
+        assert await call(m.archive, goal["id"], user_id="owner")
+        assert not await call(m.archive, goal["id"], user_id="owner")
         for get, row in [(m.get_project, project), *[(m.get_task, t) for t in tasks]]:
             saved = await call(get, row["id"], include_deleted=True)
             assert saved["deleted_at"] is not None
@@ -119,8 +119,8 @@ async def test_goal_cascade_exact_restore_and_repeated_cycles(db, monkeypatch):
     assert await call(m.get_task, old_project_task["id"])
     assert await call(m.get_task, old_task["id"]) is None
     # A new, separate archive must not be revived by an old cascade.
-    await call(m.delete_task, tasks[0]["id"])
-    await call(m.delete, goal["id"])
+    await call(m.archive_task, tasks[0]["id"])
+    await call(m.archive, goal["id"])
     await call(m.restore, goal["id"])
     assert await call(m.get_task, tasks[0]["id"]) is None
     assert await call(m.get_task, tasks[1]["id"])
@@ -133,7 +133,7 @@ async def test_project_cascade_and_parent_visibility_before_pagination(db):
     project = await call(m.create_project, goal_id=goal["id"], name="Release")
     await call(m.transition_project, project_id=project["id"], target="active", reason="Approved")
     old = await call(m.create_task, goal_id=goal["id"], title="Old", project_id=project["id"])
-    await call(m.delete_task, old["id"])
+    await call(m.archive_task, old["id"])
     task = await call(m.create_task, goal_id=goal["id"], title="New", project_id=project["id"])
     independent = await call(
         db.create_task,
@@ -146,7 +146,7 @@ async def test_project_cascade_and_parent_visibility_before_pagination(db):
             transitions=[],
         ),
     )
-    await call(m.delete_project, project["id"])
+    await call(m.archive_project, project["id"])
     assert (await call(m.get_task, task["id"], include_deleted=True))["transitions"][-1]["archived_by"] == {
         "type": "project",
         "id": project["id"],
@@ -211,7 +211,7 @@ async def test_http_refuses_all_active_work_then_cascades_and_restores(db, paren
     path = "/company/" + parent_type + "s/" + parent["id"]
     app = AgentOS(db=db, company=CompanyConfig(), telemetry=False).get_app()
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.delete(path)
+        response = await client.post(path + "/archive")
         assert response.status_code == 409, response.text
         assert response.json()["detail"]["tasks"] == sorted(
             [{"id": t["id"], "title": t["title"]} for t in active], key=lambda t: t["id"]
@@ -220,7 +220,7 @@ async def test_http_refuses_all_active_work_then_cascades_and_restores(db, paren
         assert (await call(m.get_task, backlog["id"]))["deleted_at"] is None
         for task in active:
             await call(m.transition_task, task_id=task["id"], target="cancelled", reason="Stop")
-        assert (await client.delete(path)).status_code == 204
+        assert (await client.post(path + "/archive")).status_code == 200
         for include_deleted in [False, True]:
             response = await client.get("/company/tasks", params={"include_deleted": include_deleted})
             assert response.json()["data"] == []
@@ -256,10 +256,10 @@ async def test_backlog_patch_move_and_cross_goal_refusal(db):
         assert "same Goal" in refused.text
         with pytest.raises(ValueError, match="same Goal"):
             await call(db.update_task, task["id"], project_id=other["id"])
-        await call(m.delete_project, projects[0]["id"])
+        await call(m.archive_project, projects[0]["id"])
         assert await call(m.get_task, task["id"])
         assert (await client.patch(path, json={"project_id": projects[0]["id"]})).status_code == 404
-        await call(m.delete_project, projects[1]["id"])
+        await call(m.archive_project, projects[1]["id"])
         await call(m.restore_project, projects[1]["id"])
         assert (await call(m.get_task, task["id"]))["project_id"] == projects[1]["id"]
 
@@ -275,7 +275,7 @@ async def test_cascade_failure_rolls_back_parent_children_and_provenance(db, mon
     await call(m.transition_project, project_id=project["id"], target="active", reason="Approved")
     task = await call(m.create_task, goal_id=goal["id"], title="Work", project_id=project["id"])
     if operation == "restore":
-        await call(m.delete, goal["id"])
+        await call(m.archive, goal["id"])
 
     async def snapshot():
         return [
@@ -292,7 +292,7 @@ async def test_cascade_failure_rolls_back_parent_children_and_provenance(db, mon
 
     monkeypatch.setattr(archive, "_" + operation + "_children", fail_after_child_write)
     with pytest.raises(RuntimeError, match="injected"):
-        await call(m.delete if operation == "archive" else m.restore, goal["id"])
+        await call(m.archive if operation == "archive" else m.restore, goal["id"])
     assert await snapshot() == before
 
 
@@ -380,7 +380,7 @@ async def test_acceptance_racing_archive_never_hides_active_work(db, parent_type
         try:
             archived, accepted = await asyncio.wait_for(
                 asyncio.gather(
-                    client.delete("/company/" + parent_type + "s/" + parent["id"]),
+                    client.post("/company/" + parent_type + "s/" + parent["id"] + "/archive"),
                     client.post(path + "/transitions", json=payload),
                 ),
                 timeout=30,
@@ -391,7 +391,7 @@ async def test_acceptance_racing_archive_never_hides_active_work(db, parent_type
         assert winner_locked.is_set() and loser_at_lock.is_set()
         saved = await call(m.get_task, task["id"], include_deleted=True)
         if winner == "archive":
-            assert archived.status_code == 204, archived.text
+            assert archived.status_code == 200, archived.text
             assert accepted.status_code in [404, 409], accepted.text
             assert "missing from the registry" not in accepted.text
             assert saved["deleted_at"] is not None and saved["status"] == "backlog"
@@ -412,14 +412,14 @@ async def test_lists_hide_legacy_children_without_cascade_provenance(db, monkeyp
     await call(m.transition_project, project_id=project["id"], target="active", reason="Approved")
     await call(m.create_task, goal_id=goal["id"], title="Still active", project_id=project["id"])
     monkeypatch.setattr(archive, "_archive_children", lambda *args: None)
-    await call(m.delete, goal["id"])
+    await call(m.archive, goal["id"])
     for include_deleted in [False, True]:
         assert await call(m.list_projects, include_deleted=include_deleted) == ([], 0)
         assert await call(m.list_tasks, include_deleted=include_deleted) == ([], 0)
     assert (await call(m.get, goal["id"], include_deleted=True))["counts"]["projects"] == 0
     assert (await call(m.get, goal["id"], include_deleted=True))["counts"]["tasks"]["backlog"] == 0
     await call(m.restore, goal["id"])
-    await call(m.delete_project, project["id"])
+    await call(m.archive_project, project["id"])
     assert (await call(m.get, goal["id"]))["counts"]["tasks"]["backlog"] == 0
     for include_deleted in [False, True]:
         assert await call(m.list_tasks, include_deleted=include_deleted) == ([], 0)
@@ -438,10 +438,10 @@ async def test_response_counts_match_filtered_lists_and_exclude_archives(db):
     archived_project = await call(m.create_project, goal_id=goal["id"], name="Archived")
     await call(m.transition_project, project_id=archived_project["id"], target="active", reason="Approved")
     await call(m.create_task, goal_id=goal["id"], title="Hidden by Project", project_id=archived_project["id"])
-    await call(m.delete_project, archived_project["id"])
+    await call(m.archive_project, archived_project["id"])
     for name in ("one", "two", "archived"):
         source = await call(m.create_source, goal_id=goal["id"], type="markdown", reference="/notes/" + name)
-    await call(m.delete_source, source["id"])
+    await call(m.archive_source, source["id"])
     statuses = ["backlog", "ready", "in_progress", "in_review", "done", "cancelled"]
     archived_active = []
     for status in statuses:
@@ -474,7 +474,7 @@ async def test_response_counts_match_filtered_lists_and_exclude_archives(db):
                 "transitions": [],
             },
         )
-        await call(m.delete_task, archived["id"])
+        await call(m.archive_task, archived["id"])
         if status in {"ready", "in_progress", "in_review"}:
             archived_active.append(archived)
     app = AgentOS(db=db, company=CompanyConfig(), telemetry=False).get_app()
@@ -506,8 +506,8 @@ async def test_response_counts_match_filtered_lists_and_exclude_archives(db):
     for archived in archived_active:
         await call(m.restore_task, archived["id"])
         await call(m.transition_task, task_id=archived["id"], target="cancelled", reason="Finish archived work")
-        await call(m.delete_task, archived["id"])
-    await call(m.delete, goal["id"])
+        await call(m.archive_task, archived["id"])
+    await call(m.archive, goal["id"])
     archived_counts = (await call(m.get, goal["id"], include_deleted=True))["counts"]
     assert archived_counts == {
         "projects": 0,
@@ -550,7 +550,7 @@ async def test_goal_counts_its_outstanding_findings(db):
     # Acknowledged Findings stay in the history but no longer count.
     await call(db.acknowledge_goal_findings, goal["id"], "sam", finding_id="one")
     assert (await call(m.get, goal["id"]))["counts"]["findings"] == 1
-    await call(m.delete, goal["id"])
+    await call(m.archive, goal["id"])
     assert (await call(m.get, goal["id"], include_deleted=True))["counts"]["findings"] == 0
 
 
@@ -680,7 +680,7 @@ async def test_separately_archived_active_task_does_not_block_parent_archive(db,
         executor_type="agent",
         executor_id="writer",
     )
-    await call(m.delete_task, task["id"])
+    await call(m.archive_task, task["id"])
     active = await call(m.create_task, goal_id=goal["id"], title="Still active", project_id=project["id"])
     await call(
         m.transition_task,
@@ -690,7 +690,7 @@ async def test_separately_archived_active_task_does_not_block_parent_archive(db,
         executor_type="agent",
         executor_id="writer",
     )
-    method, parent = (m.delete, goal) if parent_type == "goal" else (m.delete_project, project)
+    method, parent = (m.archive, goal) if parent_type == "goal" else (m.archive_project, project)
     # A visible active Task still blocks, and only it is reported.
     with pytest.raises(ValueError) as error:
         await call(method, parent["id"])
@@ -742,7 +742,7 @@ async def test_attention_excludes_archived_ancestors_with_execution_results(db, 
         # Reproduce parents archived by older releases, with live children left behind.
         monkeypatch.setattr(archive, "_archive_children", lambda *args: None)
         monkeypatch.setattr(archive, "_refuse_open_tasks", lambda *args: None)
-        method, parent = (m.delete, goal) if parent_type == "goal" else (m.delete_project, project)
+        method, parent = (m.archive, goal) if parent_type == "goal" else (m.archive_project, project)
         assert await call(method, parent["id"])
         for params in [{}, {"goal_id": goal["id"]}]:
             response = await client.get("/company/attention", params=params)
@@ -778,3 +778,62 @@ async def test_argless_storage_value_error_remains_validation_error(db, monkeypa
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.post("/company/" + resource, json=payload)
         assert response.status_code == 422, response.text
+
+
+@pytest.mark.asyncio
+async def test_permanent_delete_removes_only_the_record_and_what_is_inside_it(db):
+    m = manager(db)
+    goal = await call(m.create, name="SDK")
+    kept_goal = await call(m.create, name="Docs")
+    project = await call(m.create_project, goal_id=goal["id"], name="Release")
+    await call(m.transition_project, project_id=project["id"], target="active", reason="Approved")
+    task = await call(m.create_task, goal_id=goal["id"], title="Ship", project_id=project["id"])
+    loose = await call(m.create_task, goal_id=goal["id"], title="In the Default Project")
+    kept_task = await call(m.create_task, goal_id=kept_goal["id"], title="Write")
+    lone = await call(m.create_task, title="No goal")
+
+    # A Task goes alone, archived or not.
+    assert await call(m.delete_task, lone["id"]) is True
+    assert await call(m.get_task, lone["id"], include_deleted=True) is None
+    assert await call(m.delete_task, lone["id"]) is False
+
+    # An active Task refuses the Goal's delete, and nothing is removed.
+    ready = await call(
+        m.transition_task,
+        task_id=task["id"],
+        target="ready",
+        reason="Accepted",
+        executor_type="agent",
+        executor_id="writer",
+    )
+    assert ready["status"] == "ready"
+    with pytest.raises(ValueError):
+        await call(m.delete, goal["id"])
+    assert (await call(m.get, goal["id"]))["deleted_at"] is None
+    assert (await call(m.get_task, task["id"]))["deleted_at"] is None
+    await call(m.transition_task, task_id=task["id"], target="cancelled", reason="Stop")
+
+    # An archived Goal is deleted with its Projects and Tasks.
+    assert await call(m.archive, goal["id"]) is True
+    assert await call(m.delete, goal["id"]) is True
+    assert await call(m.get, goal["id"], include_deleted=True) is None
+    assert await call(m.get_project, project["id"], include_deleted=True) is None
+    rows, total = await call(m.list_tasks, include_deleted=True)
+    assert {row["id"] for row in rows} == {kept_task["id"]} and total == 1
+    assert task["id"] != loose["id"]
+    assert await call(m.delete, goal["id"]) is False
+
+    # Another Goal, and the Default Project, stay.
+    assert (await call(m.get, kept_goal["id"]))["deleted_at"] is None
+    with pytest.raises(ValueError):
+        await call(m.delete_project, "default")
+
+    # A Project takes its Tasks with it, and deleted_only lists what is archived.
+    other = await call(m.create_project, goal_id=kept_goal["id"], name="Guides")
+    inside = await call(m.create_task, goal_id=kept_goal["id"], title="Draft", project_id=other["id"])
+    assert await call(m.archive_task, kept_task["id"]) is True
+    rows, total = await call(m.list_tasks, deleted_only=True)
+    assert [row["id"] for row in rows] == [kept_task["id"]] and total == 1
+    assert await call(m.delete_project, other["id"]) is True
+    assert await call(m.get_task, inside["id"], include_deleted=True) is None
+    assert (await call(m.get_task, kept_task["id"], include_deleted=True))["id"] == kept_task["id"]
