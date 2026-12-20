@@ -370,7 +370,9 @@ async def test_compaction_breaks_chain_but_keeps_phase_instructions_and_turn_con
         Message(role="user", content="Old question"),
         Message(role="assistant", content="Old answer"),
         Message(role="user", content="Kept question"),
-        Message(role="assistant", content="Kept answer", provider_data={"response_id": "resp_old", "phase": "final_answer"}),
+        Message(
+            role="assistant", content="Kept answer", provider_data={"response_id": "resp_old", "phase": "final_answer"}
+        ),
     ]
     record = CompactionRecord(messages_compacted=2, summary="Earlier summary", first_kept_message_id=history[2].id)
     messages = [
