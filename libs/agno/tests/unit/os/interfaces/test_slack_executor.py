@@ -378,18 +378,48 @@ async def test_super_followup_respects_the_repository_before_a_reference(kind, p
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("other", ["another/site#84", "https://github.com/another/site/pull/84"])
-async def test_super_followup_skips_links_after_a_participant_switches_repositories(other):
+@pytest.mark.parametrize(
+    "speaker, other",
+    [
+        ("U123", "another/site#84"),
+        ("U123", "https://github.com/another/site/pull/84"),
+        ("assistant", "another/site PR #84"),
+        ("assistant", "PR #84 in `another/site`"),
+    ],
+)
+async def test_super_followup_skips_links_after_a_repository_switch(speaker, other):
     reply = "PR #84 passed."
     ctx, client = make_ctx(agent=make_streaming_entity([content(reply)])), make_client()
     ctx.company = SimpleNamespace(report_background_runs=False, agent_os=None)
     event = make_message_event_context(ctx, text="Did it pass?")
     event.thread_context = [
         {"speaker": "assistant", "text": "https://github.com/example/site/pull/84"},
-        {"speaker": "U123", "text": f"Now check {other}."},
+        {"speaker": speaker, "text": f"Now checking {other}."},
     ]
     await run_event(event, client, ctx)
     assert stream_text(client) == reply
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [True, False])
+async def test_super_followup_scopes_repository_conflicts_to_each_number(streaming):
+    reply = "PR #84 and issue #52 are closed."
+    issue = "https://github.com/example/site/issues/52"
+    entity = make_streaming_entity([content(reply)])
+    if not streaming:
+        entity.arun = AsyncMock(return_value=RunOutput(status=RunStatus.completed, content=reply))
+    ctx, client = make_ctx(agent=entity, streaming=streaming), make_client()
+    ctx.company = SimpleNamespace(report_background_runs=False, agent_os=None)
+    event = make_message_event_context(ctx, text="Check `another/site` PR #84 and example/site issue #52.")
+    event.thread_context = [
+        {"speaker": "assistant", "text": f"https://github.com/example/site/pull/84 and {issue}"},
+        {"speaker": "assistant", "text": "Checking upstream/lib PR #17."},
+    ]
+    await run_event(event, client, ctx)
+    if streaming:
+        assert stream_text(client) == f"{reply}\n\n[Issue #52]({issue})"
+    else:
+        assert posted(client) == [f"{reply}\n\n{issue}"]
 
 
 @pytest.mark.asyncio
