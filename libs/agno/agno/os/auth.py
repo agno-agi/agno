@@ -74,6 +74,7 @@ async def require_verified_public_workflow(request: Request, settings: AgnoAPISe
         action = "read" if request.method == "GET" else "run"
         if not await acheck_resource_access(request, workflow_id, "workflows", action):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
+    request.state._agno_public_workflow_app = request.app
 
 
 @lru_cache(maxsize=1)
@@ -710,6 +711,13 @@ def get_authentication_dependency(settings: AgnoAPISettings):
     """
 
     async def auth_dependency(request: Request, credentials: HTTPAuthorizationCredentials = Depends(security)) -> bool:
+        # A DB-only child has no AuthMiddleware to recheck a parent's PAT against its own route and database.
+        pat_app = getattr(request.state, "_agno_verified_pat_app", None)
+        if pat_app is not None and pat_app is not request.app:
+            if not credentials or not credentials.credentials.startswith(SERVICE_ACCOUNT_TOKEN_PREFIX):
+                raise HTTPException(status_code=401, detail="Invalid authentication token")
+            return await _authenticate_service_account(request, credentials.credentials)
+
         # If JWT authorization is enabled via settings (authorization=True on AgentOS)
         if settings and settings.authorization_enabled:
             return True

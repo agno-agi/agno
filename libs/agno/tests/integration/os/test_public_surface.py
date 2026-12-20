@@ -80,6 +80,9 @@ def test_two_apps_share_atomic_admission_and_reject_overrides(engine):
     with TestClient(first) as a, TestClient(second) as b:
         assert a.get("/agents").json() == [{"id": "docs-agent", "name": "Docs", "description": ""}]
         assert a.get("/agents/hidden").status_code == 404
+        invalid = {"Authorization": "Bearer agno_pat_unknown"}
+        for path in ("/agents/hidden/runs", "/agents/unknown/runs"):
+            assert a.post(path, headers=invalid, data={"message": "hello"}).status_code == 401
         assert a.get("/config").status_code == 404
         assert a.get("/readyz").status_code == 200
         # Malformed admitted requests still consume the shared allowance.
@@ -220,7 +223,7 @@ def test_scoped_service_credentials_and_native_mcp(engine, selected):
     from agno.db.schemas.service_accounts import ServiceAccount
     from agno.os import MCPConfig
     from agno.os.public import get_public_client_id
-    from agno.os.service_accounts import generate_token
+    from agno.os.service_accounts import DEFAULT_SERVICE_ACCOUNT_SCOPES, generate_token
 
     db = PostgresDb(db_engine=engine)
     workflow = Workflow(
@@ -271,7 +274,16 @@ def test_scoped_service_credentials_and_native_mcp(engine, selected):
         payload = {"message": '{"reason":"scope regression"}', "stream": "false"}
         route = "/workflows/scoped-sync/runs"
         assert client.post(route, data=payload).status_code == (401 if selected else 404)
-        assert client.post(route, data=payload, headers={"Authorization": "Bearer agno_pat_unknown"}).status_code == 401
+        invalid = {"Authorization": "Bearer agno_pat_unknown"}
+        for path in (route, "/workflows/unknown/runs"):
+            assert client.post(path, data=payload, headers=invalid).status_code == 401
+            assert (
+                client.get(path + "/" + str(uuid4()), headers=invalid, params={"session_id": str(uuid4())}).status_code
+                == 401
+            )
+        for scopes in (DEFAULT_SERVICE_ACCOUNT_SCOPES, ["workflows:*:run"]):
+            assert client.post(route, data=payload, headers=mint(scopes)).status_code == (200 if selected else 403)
+        assert client.post(route, data=payload, headers=mint(["agent_os:admin"])).status_code == 200
         assert client.post(route, data=payload, headers=mint([])).status_code == 403
         response = client.post(route, data=payload, headers=both)
         assert response.status_code == 200, response.text
@@ -281,6 +293,8 @@ def test_scoped_service_credentials_and_native_mcp(engine, selected):
         assert client.get(poll, params={"session_id": str(uuid4())}, headers=both).status_code == 404
         params = {"session_id": run["session_id"]}
         assert client.get(poll, params=params, headers=mint(["workflows:scoped-sync:run"])).status_code == 403
+        broad_reader = mint(["workflows:read"])
+        assert client.get(poll, params=params, headers=broad_reader).status_code == (404 if selected else 403)
         reader = mint(["workflows:scoped-sync:read"])
         assert client.get(poll, params=params, headers=reader).status_code == 404  # different principal
         assert client.get(poll, params={**params, "user_id": "other"}, headers=both).status_code == 400

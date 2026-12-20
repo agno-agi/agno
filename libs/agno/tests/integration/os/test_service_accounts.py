@@ -645,7 +645,10 @@ class TestServiceAccountsOverWebSocket:
         assert frame["error"] == UNIFORM_401_DETAIL
 
 
-def test_workflow_poll_requires_read_for_owner_without_public_surface(sqlite_db):
+@pytest.mark.parametrize("setup", ["direct", "both", "parent_only"])
+def test_workflow_poll_requires_read_for_owner_without_public_surface(sqlite_db, setup):
+    from fastapi import FastAPI
+
     from agno.os.service_accounts import ServiceAccountVerifier, hash_token
     from agno.workflow import Step, StepInput, StepOutput, Workflow
 
@@ -656,8 +659,23 @@ def test_workflow_poll_requires_read_for_owner_without_public_surface(sqlite_db)
     os = AgentOS(id="docs", workflows=[workflow], db=sqlite_db, user_isolation=True, telemetry=False)
     os._service_account_verifier = ServiceAccountVerifier(sqlite_db, cache_ttl_seconds=0)
     app = os.get_app()
-    app.add_middleware(JWTMiddleware, verification_keys=[JWT_SECRET], algorithm="HS256", authorization=True)
-    with TestClient(app) as client:
+    if setup != "parent_only":
+        app.add_middleware(JWTMiddleware, verification_keys=[JWT_SECRET], algorithm="HS256", authorization=True)
+    base_url = "http://testserver"
+    if setup != "direct":
+        parent = FastAPI()
+        # The parent caches the original scopes while the child sees each change.
+        parent.add_middleware(
+            JWTMiddleware,
+            verification_keys=[JWT_SECRET],
+            algorithm="HS256",
+            authorization=True,
+            service_account_verifier=ServiceAccountVerifier(sqlite_db),
+        )
+        parent.mount("/runtime", app)
+        app = parent
+        base_url += "/runtime/"
+    with TestClient(app, base_url=base_url) as client:
         admin = _make_jwt(["agent_os:admin"])
         read = "workflows:sync-docs:read"
         run = "workflows:sync-docs:run"
@@ -678,3 +696,24 @@ def test_workflow_poll_requires_read_for_owner_without_public_surface(sqlite_db)
         assert client.get(poll, params=params, headers=headers).status_code == 200
         assert client.post(route, headers=headers, data={"message": "hello"}).status_code == 403
         assert client.get(poll, params=params, headers={"Authorization": "Bearer " + other["token"]}).status_code == 404
+        with sqlite_db.db_engine.begin() as conn:
+            conn.execute(
+                table.update().where(table.c.token_hash == hash_token(owner["token"])).values(scopes=[read, run])
+            )
+        assert client.get(poll, params=params, headers=headers).status_code == 200
+
+
+def test_mounted_workflow_rejects_token_known_only_to_parent(jwt_client, tmp_path):
+    from agno.workflow import Workflow
+
+    owner = _mint(jwt_client, _make_jwt(["agent_os:admin"]), scopes=["workflows:sync:read"]).json()
+    child_db = SqliteDb(db_file=str(tmp_path / "child.db"))
+    app = AgentOS(workflows=[Workflow(id="sync", db=child_db)], db=child_db, telemetry=False).get_app()
+    app.add_middleware(JWTMiddleware, verification_keys=[JWT_SECRET], algorithm="HS256", authorization=True)
+    jwt_client.app.mount("/runtime", app)
+    response = jwt_client.get(
+        "/runtime/workflows/sync/runs/run-id",
+        params={"session_id": "session-id"},
+        headers={"Authorization": "Bearer " + owner["token"]},
+    )
+    assert response.status_code == 401

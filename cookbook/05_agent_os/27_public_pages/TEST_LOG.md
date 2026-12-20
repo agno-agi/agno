@@ -575,11 +575,12 @@ the contributing guide's inline-code mentions.
 
 **Status:** PASS
 
-**Description:** Ran --check and posted the README deployment example through
-TestClient using PostgreSQL 18 and a service account scoped to check-docs.
+**Description:** Ran `--check` and both README commands against the local
+cookbook server with PostgreSQL 18 and a temporary RS256 administrator JWT.
 
-**Result:** Fixed the step to read the validated Deployment object. The private
-workflow returned HTTP 200 and reported /api as the page missing a title.
+**Result:** Created the scoped service account, ran check-docs and polled
+the result with the returned token. Both responses listed /api as missing
+a title. Sending a page without a path returned HTTP 400 during validation.
 No model call was needed.
 
 ---

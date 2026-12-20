@@ -20,6 +20,7 @@ from starlette.responses import JSONResponse
 
 from agno.os.auth import _verify_public_run_token, require_verified_public_workflow, verify_internal_service_request
 from agno.os.middleware.cors import OriginPolicy
+from agno.os.middleware.user_scope import caller_is_admin
 from agno.os.public import _client_id
 from agno.os.public._policy import RUN_ROUTE, PublicRoutePolicy
 from agno.utils.bounded import BoundedWorkers
@@ -443,18 +444,29 @@ class PublicMiddleware:
                     raise Rejected(404, "not_found")
                 workflow = component_kind == "workflows"
                 selected = component_id in self.selected[component_kind]
-                # Only widen component selection. PATs still use bounded forms, quotas,
-                # response handling and the native resource and ownership checks.
                 polling = method == "GET" and bool(run_id) and not cancellation
+                starting = method == "POST" and not run_id
+                if not selected and not (starting or polling):
+                    raise Rejected(404, "not_found")
                 if not selected or (polling and not workflow):
-                    if component_id not in self.registered[component_kind] or not await _verify_public_run_token(
-                        request
+                    # Authenticate before looking up private IDs so invalid tokens get the same response.
+                    if not await _verify_public_run_token(request):
+                        raise Rejected(404, "not_found")
+                    if not self.policy._allows_service_account(
+                        component_kind,
+                        component_id,
+                        request.state.scopes,
+                        is_admin=caller_is_admin(request),
+                        polling=polling,
                     ):
+                        raise Rejected(403, "access_denied")
+                    if component_id not in self.registered[component_kind]:
                         raise Rejected(404, "not_found")
                 if workflow:
                     await require_verified_public_workflow(request, self.agent_os.settings, component_id)
                 if run_id:
                     _uuid(run_id)
+                public_run = not workflow and not cancellation
                 if polling:
                     params = parse_qsl(scope.get("query_string", b"").decode(), keep_blank_values=True)
                     if len(params) != 1 or params[0][0] != "session_id":
@@ -500,7 +512,6 @@ class PublicMiddleware:
                     raise Rejected(400, "mcp_batch_not_supported")
             else:
                 await self._validate_form(scope, body, workflow=workflow, cancel=bool(cancellation))
-                public_run = component_kind in ("agents", "teams") and not cancellation
             delivered = False
 
             async def replay():

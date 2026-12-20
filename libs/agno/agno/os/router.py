@@ -597,19 +597,25 @@ def get_websocket_router(
             )
             # Legacy PATs carry stored scopes. Declared accounts use the current managed role.
             provider = ws_authorization_provider
+            service_account = ws_is_service_account()
             credential = websocket_user_context.get("credential_id")
             valid = True
-            if credential and ws_is_service_account():
+            if service_account and credential:
                 from agno.os.authz.run_context import _credential_is_current
 
                 ctx.roles = [websocket_user_context["role_id"]]
                 ctx._credential_id = credential
                 valid = await _credential_is_current(websocket.app, ctx)
-            elif ws_is_service_account():
+            elif service_account:
                 from agno.os.auth import _default_authorization_provider
 
                 provider = _default_authorization_provider()
             allowed = valid and await provider.aauthorize_route(ctx, ws_workflow_run_scopes)
+            public_policy = getattr(websocket.app.state, "public_route_policy", None)
+            if allowed and service_account and public_policy is not None:
+                allowed = public_policy._allows_service_account(
+                    "workflows", workflow_id, ctx.scopes, is_admin=ws_is_admin()
+                )
             # Same access trail the REST gate writes to: the equivalent
             # POST /workflows/{id}/runs decision is recorded, so the streaming
             # transport must not be a blind spot in the audit.

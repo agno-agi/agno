@@ -481,8 +481,8 @@ async def authenticate_service_account_request(
     # authorization gates (require_resource_access etc.) must be active too.
     request.state.authorization_enabled = True
     request.state.service_account_name = account.name
-    if admin_scope:
-        request.state.admin_scope = admin_scope
+    # A mounted child may use the default admin scope even if its parent overrides it.
+    request.state.admin_scope = admin_scope or AgentOSScope.ADMIN.value
     if user_isolation is not None:
         request.state.user_isolation_enabled = user_isolation
 
