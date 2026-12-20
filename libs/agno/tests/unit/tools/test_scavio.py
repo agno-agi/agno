@@ -56,7 +56,7 @@ def test_init_with_param():
 
 
 def test_all_flag_registers_every_tool():
-    """all=True should register all 195 provider tools.
+    """all=True should register all 198 tools.
 
     Toolkit keeps `tools` exactly as passed, so the count is the number of
     registrations in __init__: 14 google + 4 amazon + 7 walmart + 15 youtube +
@@ -64,14 +64,15 @@ def test_all_flag_registers_every_tool():
     6 threads + 14 kuaishou + 3 ebay + 5 target + 3 home_depot + 3 zillow +
     3 booking + 4 tripadvisor + 4 indeed + 3 airbnb + 4 glassdoor + 3 yelp +
     3 app_store + 3 google_play + 6 sec + 3 redfin + 4 companies_house + 3 g2 +
-    3 capterra + 3 google_ads + 3 meta_ads + 1 extract + 5 crawl = 195, one tool
+    3 capterra + 3 google_ads + 3 meta_ads + 1 extract + 5 crawl + 3 catalog = 198, one tool
     for every live billable Scavio endpoint except /youtube/metadata, which is a
     deprecated alias of /youtube/video and is reached through youtube_video, plus
-    the two free crawl and batch status reads.
+    the two free crawl and batch status reads, plus search_tools, get_tool_details
+    and call_tool, which reach every other endpoint.
     """
     with patch("agno.tools.scavio.ScavioClient"):
         tools = ScavioTools(all=True)
-        assert len(tools.tools) == 195
+        assert len(tools.tools) == 198
 
 
 def test_default_registers_the_ten_original_providers():
@@ -1247,3 +1248,39 @@ def test_crawl_errors_are_returned_as_json(scavio_tools, mock_scavio_client):
     mock_scavio_client.extract.crawl.side_effect = Exception("Active job limit reached")
 
     assert json.loads(scavio_tools.crawl_website("https://hono.dev/docs")) == {"error": "Active job limit reached"}
+
+
+# ============================================================================
+# CATALOG TOOLS: every endpoint, through the tool list bundled with scavio
+# ============================================================================
+
+
+def test_catalog_tools_are_opt_in():
+    with patch("agno.tools.scavio.ScavioClient"):
+        assert "call_tool" not in _tool_names(ScavioTools())
+        names = _tool_names(ScavioTools(enable_catalog=True))
+    assert {"search_tools", "get_tool_details", "call_tool"} <= set(names)
+
+
+def test_search_tools_and_details_need_no_request():
+    """A real client: searching and reading the bundled list make no HTTP call."""
+    tools = ScavioTools(api_key="test_api_key", enable_catalog=True)
+    found = json.loads(tools.search_tools("etsy ceramic mug", limit=3))
+    assert found["tools"][0]["name"] == "etsy_search"
+    details = json.loads(tools.get_tool_details("homedepot_clearance"))
+    assert details["path"] == "/api/v1/homedepot/clearance"
+    assert "store_id" in details["input_schema"]["required"]
+
+
+def test_call_tool_refuses_bad_input_before_any_request():
+    tools = ScavioTools(api_key="test_api_key", enable_catalog=True)
+    assert "needs query" in tools.call_tool("etsy_search", {})
+
+
+def test_call_tool_forwards_name_and_arguments(scavio_tools, mock_scavio_client):
+    mock_scavio_client.tools.run_agent_tool.return_value = {"data": {"ok": True}}
+    out = json.loads(scavio_tools.call_tool("costco_gas", {"zip": "98052"}))
+    assert out == {"data": {"ok": True}}
+    mock_scavio_client.tools.run_agent_tool.assert_called_once_with(
+        "call_tool", {"name": "costco_gas", "arguments": {"zip": "98052"}}
+    )

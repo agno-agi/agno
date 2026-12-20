@@ -78,6 +78,7 @@ class ScavioTools(Toolkit):
         enable_meta_ads: bool = False,
         enable_extract: bool = False,
         enable_crawl: bool = False,
+        enable_catalog: bool = False,
         all: bool = False,
         **kwargs,
     ):
@@ -175,6 +176,11 @@ class ScavioTools(Toolkit):
                 ``crawl_website`` and ``get_crawl_status`` (crawl a site from one URL), and
                 ``batch_extract_urls`` and ``get_batch_status`` (extract a list of URLs in
                 one job). Defaults to False.
+            enable_catalog: Register ``search_tools``, ``get_tool_details`` and ``call_tool``,
+                three tools that reach every Scavio endpoint (2,400+ on 337 platforms) through
+                the tool list bundled with the ``scavio`` package: the agent searches for the
+                endpoint, reads its inputs and calls it. Searching and reading are free and
+                make no request. Defaults to False.
             all: Register every available tool, ignoring the individual flags. Defaults to False.
             **kwargs: Additional arguments passed to Toolkit.
         """
@@ -414,6 +420,10 @@ class ScavioTools(Toolkit):
             tools.append(self.get_crawl_status)
             tools.append(self.batch_extract_urls)
             tools.append(self.get_batch_status)
+        if all or enable_catalog:
+            tools.append(self.search_tools)
+            tools.append(self.get_tool_details)
+            tools.append(self.call_tool)
 
         super().__init__(name="scavio", tools=tools, **kwargs)
 
@@ -5938,3 +5948,47 @@ class ScavioTools(Toolkit):
         except Exception as e:
             log_error(f"Scavio request failed: {e}")
             return json.dumps({"error": str(e)})
+
+    # Every endpoint ---------------------------------------------------------------
+
+    def search_tools(self, query: str, limit: Optional[int] = None) -> str:
+        """Find the Scavio tool for a job among 2,400+ endpoints on 337 platforms. Free, no request.
+
+        Then read its inputs with get_tool_details and run it with call_tool.
+
+        Args:
+            query (str): What you need, with the site name if known, e.g. "costco gas prices".
+            limit (Optional[int]): Tools to return, 1-20. Default 8.
+
+        Returns:
+            str: JSON {"tools": [{"name", "title", "credits", "description"}]}.
+        """
+        args: dict[str, Any] = {"query": query}
+        if limit is not None:
+            args["limit"] = limit
+        return self._call(self.client.tools.run_agent_tool, "search_tools", args)
+
+    def get_tool_details(self, name: str) -> str:
+        """Read one Scavio tool's inputs and credit cost before calling it. Free, no request.
+
+        Args:
+            name (str): Tool name from search_tools, e.g. "walmart_reviews".
+
+        Returns:
+            str: JSON with the tool's path, credits and input JSON Schema.
+        """
+        return self._call(self.client.tools.run_agent_tool, "get_tool_details", {"name": name})
+
+    def call_tool(self, name: str, arguments: Optional[dict[str, Any]] = None) -> str:
+        """Run any Scavio tool by name. Bills that endpoint's credits, stated in its details.
+
+        An input the API refuses comes back with the tool's schema and is not charged.
+
+        Args:
+            name (str): Tool name from search_tools.
+            arguments (Optional[dict[str, Any]]): The tool's inputs, as get_tool_details lists them.
+
+        Returns:
+            str: JSON response from the endpoint, or {"error": ...} with the tool's schema.
+        """
+        return self._call(self.client.tools.run_agent_tool, "call_tool", {"name": name, "arguments": arguments or {}})
