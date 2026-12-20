@@ -39,10 +39,26 @@ routes and WebSockets.
 
 In `public_control_plane.py`, visitors can chat with Support. A deployment hook
 can run `check-docs` even though the workflow is absent from `PublicSurface`.
-Give its service account `workflows:check-docs:run` to start the check and
-`workflows:check-docs:read` to poll it. The same read permission lets a service
-account poll its own runs on an AgentOS without PublicSurface. Save the token
-in your secret store.
+Use an administrator JWT in `ADMIN_JWT` to create the service account once.
+The API returns the token only when you create the account. This example uses
+`jq` to capture it in `CHECK_DOCS_TOKEN`. Store it in your deployment's secret
+store.
+
+```sh
+CHECK_DOCS_TOKEN=$(curl -fsS http://localhost:7777/service-accounts \
+  -H "Authorization: Bearer $ADMIN_JWT" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "check-docs",
+    "scopes": [
+      {"scope": "workflows:check-docs:run"},
+      {"scope": "workflows:check-docs:read"}
+    ]
+  }' | jq -er '.token')
+```
+
+The hook uses `workflows:check-docs:run` to start a check. Each page needs a
+`path`. The workflow reports pages with a missing or empty `title`.
 
 ```sh
 curl -fsS http://localhost:7777/workflows/check-docs/runs \
@@ -55,15 +71,16 @@ The result lists `/api` as missing a title. To poll a background run, also send
 `-F background=true` and use the returned IDs with the same credential at
 `GET /workflows/check-docs/runs/{run_id}?session_id={session_id}`.
 
-**Upgrade note.** Review existing tokens before upgrading. Broad grants such
-as `agents:run`, `teams:run` and `workflows:run` now cover registered private
-components too. Prefer scopes that name the component. Built-in components
-still require explicit permission. Agent and team polling retains the native
-read and run checks. A service account keeps its own session identity and
-cannot supply a scheduler owner or override request parameters. Run quotas,
-body and output limits, and MCP restrictions still apply. AgentOS verifies
-tokens against the database on public deployments so replicas see revocations
-on the next request.
+The `workflows:check-docs:read` scope lets the service account poll its own
+runs with or without `PublicSurface`. Polling an agent or team requires both
+read and run permissions.
+
+With `PublicSurface`, service accounts need scopes naming each private
+component or administrator access. Default grants such as `workflows:run`
+and wildcards such as `workflows:*:run` only cover selected workflows.
+Public input limits, run quotas, output limits and MCP restrictions still
+apply. AgentOS checks the database on each service account request so all
+replicas see revocations on the next request.
 
 Existing `PublicSurface(workflows=[...])` selections still require a verified
 credential. They can also be used with the OS security key.
