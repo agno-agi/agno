@@ -430,6 +430,17 @@ def _combine_app_lifespans(lifespans: list) -> Any:
     return combined_lifespan
 
 
+def _fastapi_docs_routes(app: FastAPI) -> List[Route]:
+    """Identify FastAPI's built-in docs without matching application handlers at the same paths."""
+    paths = {
+        "openapi": app.openapi_url,
+        "swagger_ui_html": app.docs_url,
+        "swagger_ui_redirect": app.swagger_ui_oauth2_redirect_url,
+        "redoc_html": app.redoc_url,
+    }
+    return [route for route in app.routes if type(route) is Route and paths.get(route.name) == route.path]
+
+
 def _get_disabled_feature_router(prefix: str, tag: str, requires: str) -> APIRouter:
     """Return a stub router that returns 503 for a feature that requires a missing dependency."""
     detail = f"{tag} not available: pass a `{requires}` to AgentOS to enable this feature."
@@ -2395,18 +2406,8 @@ class AgentOS:
                 return fastapi_app
 
             if self._docs_enabled is False:
-                # FastAPI already registered its docs on the base app. Keep user-defined API routes.
-                docs_routes = {
-                    "openapi": fastapi_app.openapi_url,
-                    "swagger_ui_html": fastapi_app.docs_url,
-                    "swagger_ui_redirect": fastapi_app.swagger_ui_oauth2_redirect_url,
-                    "redoc_html": fastapi_app.redoc_url,
-                }
-                fastapi_app.router.routes = [
-                    route
-                    for route in fastapi_app.routes
-                    if not (type(route) is Route and docs_routes.get(route.name) == route.path)
-                ]
+                for route in _fastapi_docs_routes(fastapi_app):
+                    fastapi_app.router.routes.remove(route)
 
             # Initialize MCP server if enabled
             if self.mcp and self._mcp_app is None:
@@ -3086,10 +3087,12 @@ class AgentOS:
         # (e.g. A2A) stay behind AuthMiddleware, so enabling authentication protects them
         # too. Passing excluded_route_paths replaces the middleware defaults, so custom,
         # interface, and MCP exclusions are merged with the defaults here.
-        # A base app can serve its own protected handlers at these paths when docs are off.
+        # A base app can keep its built-in docs even when DOCS_ENABLED is false.
         public_paths = ["/", "/health", "/info"]
-        if self.settings.docs_enabled:
-            public_paths.extend(["/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"])
+        default_docs_paths = {"/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"}
+        public_paths.extend(
+            route.path for route in _fastapi_docs_routes(fastapi_app) if route.path in default_docs_paths
+        )
         interface_prefixes: List[str] = []
         if self.interfaces:
             interface_prefixes = [

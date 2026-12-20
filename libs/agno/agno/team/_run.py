@@ -43,7 +43,7 @@ from agno.models.fallback import acall_model_with_fallback, call_model_with_fall
 from agno.models.message import Message
 from agno.models.response import ModelResponse, ToolExecution, merge_tool_executions
 from agno.run import CancellationStage, RunContext, RunStatus
-from agno.run._context import ContextError, ContextResolution
+from agno.run._context import ContextError, ContextResolution, log_run_error
 from agno.run.agent import (
     RunCancelledEvent as AgentRunCancelledEvent,
 )
@@ -561,7 +561,7 @@ def _run_tasks(
         run_response.events = add_team_error_event(error=run_error, events=run_response.events)
         if run_response.content is None:
             run_response.content = str(e)
-        log_error(f"Error in Team task run: {str(e)}")
+        log_run_error("Team task run", e, team.context)
         _cleanup_and_store(team, run_response=run_response, session=session)
         return run_response
 
@@ -1080,7 +1080,7 @@ def _run_tasks_stream(
         run_response.events = add_team_error_event(error=run_error, events=run_response.events)
         if run_response.content is None:
             run_response.content = str(e)
-        log_error(f"Error in Team task run (stream): {str(e)}")
+        log_run_error("Team task run (stream)", e, team.context)
         _cleanup_and_store(team, run_response=run_response, session=session)
         yield run_error
 
@@ -1440,7 +1440,7 @@ def _run(
                 if run_response.content is None:
                     run_response.content = str(e)
 
-                log_error(f"Error in Team run: {str(e)}")
+                log_run_error("Team run", e, team.context)
 
                 # Cleanup and store the run response and session
                 _cleanup_and_store(team, run_response=run_response, session=session)
@@ -1915,7 +1915,7 @@ def _run_stream(
                 if run_response.content is None:
                     run_response.content = str(e)
 
-                log_error(f"Error in Team run: {str(e)}")
+                log_run_error("Team run", e, team.context)
 
                 _cleanup_and_store(team, run_response=run_response, session=session)
                 yield run_error
@@ -2505,7 +2505,7 @@ async def _arun_tasks(
         run_response.events = add_team_error_event(error=run_error, events=run_response.events)
         if run_response.content is None:
             run_response.content = str(e)
-        log_error(f"Error in Team task run: {str(e)}")
+        log_run_error("Team task run", e, team.context)
         if team_session is not None:
             await _acleanup_and_store(team, run_response=run_response, session=team_session)
         return run_response
@@ -3065,7 +3065,7 @@ async def _arun_tasks_stream(
         run_response.events = add_team_error_event(error=run_error, events=run_response.events)
         if run_response.content is None:
             run_response.content = str(e)
-        log_error(f"Error in Team task run (async stream): {str(e)}")
+        log_run_error("Team task run (async stream)", e, team.context)
         if team_session is not None:
             await _acleanup_and_store(team, run_response=run_response, session=team_session)
         yield run_error
@@ -3473,7 +3473,7 @@ async def _arun(
                 if run_response.content is None:
                     run_response.content = str(e)
 
-                log_error(f"Error in Team run: {str(e)}")
+                log_run_error("Team run", e, team.context)
 
                 # Cleanup and store the run response and session
                 await _acleanup_and_store(team, run_response=run_response, session=team_session)
@@ -4166,7 +4166,7 @@ async def _arun_stream(
                 if run_response.content is None:
                     run_response.content = str(e)
 
-                log_error(f"Error in Team run: {str(e)}")
+                log_run_error("Team run", e, team.context)
 
                 # Cleanup and store the run response and session
                 await _acleanup_and_store(team, run_response=run_response, session=team_session)

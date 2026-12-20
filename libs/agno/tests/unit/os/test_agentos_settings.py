@@ -128,6 +128,22 @@ def test_omitting_docs_enabled_preserves_existing_fastapi_routes(monkeypatch):
         assert client.get(path).status_code == 200
 
 
+@pytest.mark.parametrize("use_jwt", [False, True])
+def test_base_app_docs_stay_public_without_direct_override(monkeypatch, use_jwt):
+    if use_jwt:
+        monkeypatch.setenv("DOCS_ENABLED", "false")
+        auth = Authorization(verification_keys=["local-test-signing-key-for-agentos-docs"], algorithm="HS256")
+        server = _os(base_app=FastAPI(), authorization=auth)
+    else:
+        settings = AgentOSSettings(docs_enabled=False, os_security_key="test-key")
+        server = _os(base_app=FastAPI(), settings=settings)
+
+    client = TestClient(server.get_app())
+    for path in ("/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"):
+        assert client.get(path).status_code == 200
+    assert client.get("/config").status_code == 401
+
+
 def test_disabled_docs_on_existing_fastapi_app():
     base_app = FastAPI(docs_url="/swagger")
 
@@ -142,8 +158,9 @@ def test_disabled_docs_on_existing_fastapi_app():
     assert client.get("/agents").status_code == 200
 
 
-def test_disabled_docs_paths_require_the_same_key_as_other_routes():
-    base_app = FastAPI()
+@pytest.mark.parametrize("base_options, os_options", [({}, {"docs_enabled": False}), ({"openapi_url": None}, {})])
+def test_disabled_docs_paths_require_the_same_key_as_other_routes(base_options, os_options):
+    base_app = FastAPI(**base_options)
 
     @base_app.get("/docs")
     @base_app.get("/redoc")
@@ -153,7 +170,7 @@ def test_disabled_docs_paths_require_the_same_key_as_other_routes():
         return "Private"
 
     settings = AgentOSSettings(os_security_key="test-key")
-    client = TestClient(_os(base_app=base_app, docs_enabled=False, settings=settings).get_app())
+    client = TestClient(_os(base_app=base_app, settings=settings, **os_options).get_app())
     for path in ("/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"):
         assert client.get(path).status_code == 401
         assert client.get(path, headers={"Authorization": "Bearer test-key"}).json() == "Private"
