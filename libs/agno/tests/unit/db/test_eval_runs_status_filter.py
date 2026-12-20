@@ -64,14 +64,15 @@ def test_db_filters_suite_runs_by_status(db):
     assert total == 3
 
 
-def test_route_passes_status_through():
+@pytest.mark.parametrize("status", ["FAIL", "CANCELLED"])
+def test_route_passes_status_through(status):
     db = InMemoryDb()
     _suite(db, "s-pass", "PASS")
-    _suite(db, "s-fail", "FAIL")
+    _suite(db, "s-filtered", status)
     client = TestClient(AgentOS(agents=[Agent(id="assistant", db=db)], db=db).get_app())
 
-    body = client.get("/eval-runs", params={"status": "FAIL", "eval_types": "suite"}).json()
-    assert [run["id"] for run in body["data"]] == ["s-fail"]
+    body = client.get("/eval-runs", params={"status": status, "eval_types": "suite"}).json()
+    assert [run["id"] for run in body["data"]] == ["s-filtered"]
     assert body["meta"]["total_count"] == 1
 
     assert client.get("/eval-runs", params={"status": "nope"}).status_code == 422

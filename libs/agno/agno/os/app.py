@@ -557,7 +557,7 @@ class AgentOS:
         docs_enabled: Optional[bool] = None,
         *,
         goals: Optional[Union["Goals", List["Goal"], Literal[False]]] = None,
-        eval_suites: Optional[List[EvalSuite]] = None,
+        evals: Optional[List[EvalSuite]] = None,
     ):
         """Initialize AgentOS.
 
@@ -661,7 +661,7 @@ class AgentOS:
             filesystem: A FileSystem, or a list of them, to include in the OS. Each one is listed in
                 /config and browsable through the /filesystem routes whether or not an agent holds
                 it. An agent gets file tools on one only by holding it.
-            eval_suites: List of eval suites to include in the OS
+            evals: Eval suites to register for local agents and teams.
         """
         from agno.os.manager import OSManager
 
@@ -695,7 +695,7 @@ class AgentOS:
         self.workflows: Optional[List[Union[Workflow, RemoteWorkflow, WorkflowFactory]]] = workflows
         self.a2a_interface = a2a_interface
         self.knowledge = knowledge
-        self.eval_suites = eval_suites
+        self.evals = evals
         self._eval_suites: Optional[List[EvalSuite]] = None
         self.filesystems: List["FileSystem"] = self._normalize_filesystems(filesystem)
         self.settings = settings if settings is not None else AgentOSSettings()
@@ -1269,6 +1269,7 @@ class AgentOS:
                 dbs=self.dbs,
                 agents=self._agents or None,  # type: ignore[arg-type]
                 teams=self._teams or None,  # type: ignore[arg-type]
+                settings=self.settings,
                 eval_suites=self._eval_suites,
             ),
             get_metrics_router(
@@ -1283,6 +1284,7 @@ class AgentOS:
             get_filesystem_router(self, settings=self.settings),
         ]
         if self.company is not None:
+            from agno.company.execution import _task_run_database
             from agno.os.routers.company.details import get_company_details_router
             from agno.os.routers.company.files import get_company_files_router
             from agno.os.routers.company.goals import get_goals_router
@@ -1290,7 +1292,6 @@ class AgentOS:
             from agno.os.routers.company.playbook import get_playbook_router
             from agno.os.routers.company.projects import get_projects_router
             from agno.os.routers.company.runs import get_company_runs_router
-            from agno.company.execution import _task_run_database
             from agno.os.routers.company.tasks import get_tasks_router
 
             updated_routers.append(get_company_details_router(self))
@@ -1508,7 +1509,7 @@ class AgentOS:
         teams = self._teams
         registered: List[EvalSuite] = []
         seen_ids: set[str] = set()
-        for eval_suite in self.eval_suites or []:
+        for eval_suite in self.evals or []:
             if not eval_suite.id or not eval_suite.cases:
                 log_warning(f"Eval suite '{eval_suite.id}' is not served: it needs an id and at least one case.")
                 continue
@@ -2569,6 +2570,7 @@ class AgentOS:
                 dbs=self.dbs,
                 agents=self._agents or None,  # type: ignore[arg-type]
                 teams=self._teams or None,  # type: ignore[arg-type]
+                settings=self.settings,
                 eval_suites=self._eval_suites,
             ),
             get_metrics_router(
@@ -2583,6 +2585,7 @@ class AgentOS:
             get_filesystem_router(self, settings=self.settings),
         ]
         if self.company is not None:
+            from agno.company.execution import _task_run_database
             from agno.os.routers.company.details import get_company_details_router
             from agno.os.routers.company.files import get_company_files_router
             from agno.os.routers.company.goals import get_goals_router
@@ -2590,7 +2593,6 @@ class AgentOS:
             from agno.os.routers.company.playbook import get_playbook_router
             from agno.os.routers.company.projects import get_projects_router
             from agno.os.routers.company.runs import get_company_runs_router
-            from agno.company.execution import _task_run_database
             from agno.os.routers.company.tasks import get_tasks_router
 
             routers.append(get_company_details_router(self))

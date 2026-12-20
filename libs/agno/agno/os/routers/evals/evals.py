@@ -140,8 +140,8 @@ def get_eval_router(
     dbs: dict[str, list[Union[BaseDb, AsyncBaseDb, RemoteDb]]],
     agents: Optional[List[Union[Agent, RemoteAgent]]] = None,
     teams: Optional[List[Union[Team, RemoteTeam]]] = None,
-    eval_suites: Optional[List[EvalSuite]] = None,
     settings: AgnoAPISettings = AgnoAPISettings(),
+    eval_suites: Optional[List[EvalSuite]] = None,
 ) -> APIRouter:
     """Create eval router with comprehensive OpenAPI documentation for agent/team evaluation endpoints."""
     router = APIRouter(
@@ -217,7 +217,7 @@ def attach_routes(
         filter_type: Optional[EvalFilterType] = Query(default=None, description="Filter type", alias="type"),
         eval_types: Optional[List[EvalType]] = Depends(parse_eval_types_filter),
         status: Optional[EvalRunStatus] = Query(
-            default=None, description="Filter by suite status (PASS, FAIL, RUNNING or ERROR)"
+            default=None, description="Filter by suite status (PASS, FAIL, RUNNING, ERROR or CANCELLED)"
         ),
         limit: Optional[int] = Query(default=20, description="Number of eval runs to return", ge=1),
         page: Optional[int] = Query(default=1, description="Page number", ge=1),

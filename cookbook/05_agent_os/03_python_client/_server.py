@@ -96,7 +96,7 @@ agent_os = AgentOS(
     teams=[research_team],
     workflows=[qa_workflow],
     knowledge=[knowledge],
-    eval_suites=[assistant_quality],
+    evals=[assistant_quality],
     settings=AgentOSSettings(os_security_key=os.getenv("OS_SECURITY_KEY")),
 )
 app = agent_os.get_app()

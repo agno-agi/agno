@@ -6,7 +6,7 @@ so the pass rate shows up in ``GET /eval-runs`` like any other eval.
 """
 
 import asyncio
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from functools import partial
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -25,7 +25,7 @@ from agno.exceptions import RunCancelledException
 from agno.job_queue.config import QueueConfig
 from agno.job_queue.store import InMemoryQueueStore
 from agno.models.response import ToolExecution
-from agno.os import AgentOS
+from agno.os import AgentOS, AgentOSSettings
 from agno.os.config import AuthorizationConfig
 from agno.os.job_queue import QueueWorker
 from agno.os.routers.evals.utils import arun_queued_eval_suite
@@ -51,8 +51,8 @@ def create_token(user_id: str, scopes: list[str] | None = None) -> str:
         "aud": TEST_OS_ID,
         # Running a suite executes the target agent, so the default token also holds run on it.
         "scopes": scopes or ["evals:read", "evals:write", "agents:assistant:read", "agents:assistant:run"],
-        "exp": datetime.now(UTC) + timedelta(hours=1),
-        "iat": datetime.now(UTC),
+        "exp": datetime.now(timezone.utc) + timedelta(hours=1),
+        "iat": datetime.now(timezone.utc),
     }
     return jwt.encode(payload, JWT_SECRET, algorithm="HS256")
 
@@ -100,7 +100,7 @@ def client(db, suite):
     agent_os = AgentOS(
         id=TEST_OS_ID,
         agents=[suite.cases[0].agent],
-        eval_suites=[suite],
+        evals=[suite],
         db=db,
         authorization=True,
         authorization_config=AuthorizationConfig(
@@ -116,7 +116,7 @@ def client(db, suite):
 def queued(db, suite):
     """A client whose app has a durable queue worker; the worker never runs, so a 202 means a ticket was
     enqueued and the tests call the queued runner themselves."""
-    agent_os = AgentOS(id=TEST_OS_ID, agents=[suite.cases[0].agent], eval_suites=[suite], db=db)
+    agent_os = AgentOS(id=TEST_OS_ID, agents=[suite.cases[0].agent], evals=[suite], db=db)
     app = agent_os.get_app()
     store = InMemoryQueueStore()
     queue_worker = SimpleNamespace(store=store, config=QueueConfig(durable=True))
@@ -227,12 +227,12 @@ def test_eval_suite_without_an_id_or_cases_is_dropped(db, suite):
     agent = suite.cases[0].agent
     no_id = EvalSuite(id="", cases=suite.cases)
     no_cases = EvalSuite(id="empty", cases=())
-    agent_os = AgentOS(id=TEST_OS_ID, agents=[agent], eval_suites=[no_id, no_cases, suite], db=db, telemetry=False)
+    agent_os = AgentOS(id=TEST_OS_ID, agents=[agent], evals=[no_id, no_cases, suite], db=db, telemetry=False)
     assert [eval_suite.id for eval_suite in agent_os._eval_suites] == ["assistant-quality"]
 
 
 def test_eval_suite_targeting_an_unregistered_agent_is_dropped(db, suite):
-    agent_os = AgentOS(id=TEST_OS_ID, agents=[Agent(id="other", db=db)], eval_suites=[suite], db=db, telemetry=False)
+    agent_os = AgentOS(id=TEST_OS_ID, agents=[Agent(id="other", db=db)], evals=[suite], db=db, telemetry=False)
     client = TestClient(agent_os.get_app())
     assert agent_os._eval_suites is None
     assert client.get("/eval-suites").json() == []
@@ -255,7 +255,7 @@ def test_eval_suite_over_an_agent_and_a_team_is_dropped(db):
             Case(name="team-case", team=team, input="10 times 5", expected_tool_calls=("multiply",)),
         ),
     )
-    agent_os = AgentOS(id=TEST_OS_ID, agents=[agent], teams=[team], eval_suites=[mixed], db=db, telemetry=False)
+    agent_os = AgentOS(id=TEST_OS_ID, agents=[agent], teams=[team], evals=[mixed], db=db, telemetry=False)
     assert agent_os._eval_suites is None
     assert TestClient(agent_os.get_app()).get("/eval-suites").json() == []
 
@@ -339,7 +339,7 @@ def test_run_eval_suite_runs_every_case_as_the_caller(db):
     agent_os = AgentOS(
         id=TEST_OS_ID,
         agents=[agent],
-        eval_suites=[eval_suite],
+        evals=[eval_suite],
         db=db,
         authorization=True,
         authorization_config=AuthorizationConfig(
@@ -369,7 +369,7 @@ def test_scheduled_eval_suite_runs_as_the_schedule_owner(db):
     agent_os = AgentOS(
         id=TEST_OS_ID,
         agents=[agent],
-        eval_suites=[eval_suite],
+        evals=[eval_suite],
         db=db,
         authorization=True,
         authorization_config=AuthorizationConfig(verification_keys=[JWT_SECRET], algorithm="HS256"),
@@ -395,9 +395,26 @@ def test_scheduled_eval_suite_runs_as_the_schedule_owner(db):
     assert resp.json()["user_id"] == "bob"
 
 
+def test_eval_routes_keep_instance_settings_after_resync(db, suite):
+    settings = AgentOSSettings()
+    os = AgentOS(
+        agents=[suite.cases[0].agent], db=db, evals=[suite], settings=settings, docs_enabled=False, telemetry=False
+    )
+    settings.os_security_key = "test-eval-key"
+    app = os.get_app()
+    client = TestClient(app)
+    for resync in (False, True):
+        if resync:
+            os.resync(app)
+        assert client.get("/eval-suites").status_code == 401
+        response = client.get("/eval-suites", headers={"Authorization": "Bearer test-eval-key"})
+        assert response.status_code == 200
+        assert [item["id"] for item in response.json()] == [suite.id]
+
+
 def test_eval_suite_dropped_at_startup_is_served_after_resync(db, suite):
     """A suite dropped because its agent was not registered is served once the agent is added and the OS resyncs."""
-    agent_os = AgentOS(id=TEST_OS_ID, eval_suites=[suite], db=db, telemetry=False)
+    agent_os = AgentOS(id=TEST_OS_ID, evals=[suite], db=db, telemetry=False)
     app = agent_os.get_app()
     assert TestClient(app).get("/eval-suites").json() == []
 
@@ -417,7 +434,7 @@ def test_eval_suites_are_listed_only_for_readable_targets(db):
     agent_os = AgentOS(
         id=TEST_OS_ID,
         agents=[sales, hr],
-        eval_suites=[sales_suite, hr_suite],
+        evals=[sales_suite, hr_suite],
         db=db,
         authorization=True,
         authorization_config=AuthorizationConfig(verification_keys=[JWT_SECRET], algorithm="HS256"),
@@ -499,7 +516,7 @@ def test_run_eval_suite_refuses_another_users_pinned_session(db):
     agent_os = AgentOS(
         id=TEST_OS_ID,
         agents=[agent],
-        eval_suites=[pinned],
+        evals=[pinned],
         db=db,
         authorization=True,
         authorization_config=AuthorizationConfig(
