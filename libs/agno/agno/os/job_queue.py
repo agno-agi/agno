@@ -2887,6 +2887,10 @@ class QueueWorker:
         is_stream = bool(payload.get("stream"))
         slot_acquired = False
         try:
+            from agno.os.authz.run_context import _check_job_credential
+            from agno.run.authorization import current_authorization
+
+            await _check_job_credential(self.authorization_app, current_authorization(), job)
             # Shared per-replica cap: worker executions acquire the SAME slot
             # the SSE/detached background paths use, so max_concurrency bounds
             # one population instead of two (worker + limiter previously each

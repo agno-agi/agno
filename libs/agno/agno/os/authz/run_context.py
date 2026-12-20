@@ -39,8 +39,16 @@ def restore_authorization(
     provider = (
         _default_authorization_provider() if snapshot.get("service_account") else resolve_authorization_provider(app)
     )
+    credential_id = snapshot.get("service_account_credential")
     name = snapshot.get("routine_service_account")
     context = AuthorizationContext(**snapshot["context"])
+    if credential_id:
+        # The worker rechecks this credential before executing. Never use the static PAT
+        # provider or a default user role for a managed service account.
+        provider = resolve_authorization_provider(app)
+        if not context.roles or not snapshot.get("service_account") or name:
+            raise PermissionError("Missing service account binding")
+        context._credential_id = credential_id
     if name:
         from agno.os.service_accounts import get_principal
 
@@ -91,6 +99,29 @@ def restore_authorization(
     return authority
 
 
+async def _check_job_credential(app: Any, authority: Optional[RunAuthorization], job: Dict[str, Any]) -> None:
+    """Recheck the original credential and current role at execution time, including delegated jobs."""
+    from dataclasses import replace
+
+    from agno.exceptions import InputCheckError
+
+    if authority is None or not authority.context._credential_id:
+        return
+    context = authority.context
+    verifier = app.state.service_account_verifier
+    checked = await verifier._verify_managed(token_id=context._credential_id)
+    if (
+        not checked.ok
+        or checked.account is None
+        or checked.account.principal != context.principal_id
+        or context.roles != [checked.role_id]
+        or not await authority.provider.acheck(
+            replace(context, resource_type=job["component_type"] + "s", resource_id=job["component_id"], action="run")
+        )
+    ):
+        raise InputCheckError("Service account no longer authorized to execute this job")
+
+
 def request_authorization(request: Any) -> Optional[RunAuthorization]:
     from agno.os.auth import _authorization_context, _provider_for
 
@@ -110,12 +141,14 @@ def request_authorization(request: Any) -> Optional[RunAuthorization]:
     is_service_account = getattr(request.state, "service_account_name", None) is not None
     if not is_service_account and not getattr(request.state, "authorization_enabled", False):
         return None
-    return RunAuthorization(
+    authority = RunAuthorization(
         _provider_for(request),
         _authorization_context(request),
         is_service_account,
         enforce_tools=False,
     )
+    authority.context._credential_id = getattr(request.state, "_agno_credential_id", None)
+    return authority
 
 
 class RunAuthorizationMiddleware:
