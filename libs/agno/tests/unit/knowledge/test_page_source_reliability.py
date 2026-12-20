@@ -69,7 +69,17 @@ def test_unsafe_or_cancelled_fetch_does_not_retry(monkeypatch, mode):
 
 
 @pytest.mark.parametrize(
-    "entry", ["- [Tools](#)", "- Tools](tools.md)", "- ", "1. [Tools](tools.md)", "[Tools](tools.md)"]
+    "entry",
+    [
+        "- [Tools](#)",
+        "- Tools](tools.md)",
+        "- ",
+        "1. [Tools](tools.md)",
+        "[Tools](tools.md)",
+        "- **[Tools](tools.md)**",
+        "- https://docs.example.com/tools.md",
+        "- <https://docs.example.com/tools.md>",
+    ],
 )
 def test_unresolved_links_in_a_nested_index_prevent_pruning(monkeypatch, entry):
     root = "https://docs.example.com"
@@ -84,7 +94,12 @@ def test_unresolved_links_in_a_nested_index_prevent_pruning(monkeypatch, entry):
 
 
 def test_discovery_allows_descriptive_prose_and_plain_lists(monkeypatch):
-    index = "# Docs\n\n- Unlinked note\n1. Prerequisite\n\n## Guides\n- [Agent](/agent.md): A guide"
+    index = (
+        "# Docs\n\n- Unlinked note\n1. Prerequisite\n"
+        "- For tutorials, use [Docker Learn](https://docs.docker.com/learn/).\n"
+        "- See [one](/one) and [two](/two).\n"
+        "1. Read [the guide](/guide) before you start.\n\n## Guides\n- [Agent](/agent.md): A guide"
+    )
     monkeypatch.setattr(PageSource, "fetch", lambda *args: index)
     source = PageSource("https://docs.example.com/llms.txt", None, WorkBudget(5))
     assert set(source.discover()) == {"/agent.md"}
