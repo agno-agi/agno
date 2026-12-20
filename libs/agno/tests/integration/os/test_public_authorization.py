@@ -736,6 +736,10 @@ def test_service_account_private_components_keep_bounded_admission(runtime, kind
         assert client.get(poll, headers=auth(_mint_token(runtime.db, scopes)), params=params).status_code == 403
     assert client.get("/config", headers=headers).status_code == 404
     assert client.get(f"/{kind}/private", headers=headers).status_code == 404
+    admin = auth(_mint_token(runtime.db, ["agent_os:admin"]))
+    for caller in (headers, admin):
+        assert client.post(poll + "/cancel", headers=caller, params=params).status_code == 404
+        assert client.post(poll + "/cancel", headers=caller, data=params).status_code == 404
     assert client.post("/agents/docs/runs", headers=headers, data=fields).status_code == 403
     assert runtime.limiter.calls == ["run"] * 3
     runtime.limiter.allowed = False
@@ -797,3 +801,54 @@ def test_selected_workflow_poll_with_manual_jwt_middleware(runtime):
     params = {"session_id": result["session_id"]}
     assert client.get(poll, headers=auth(token([read])), params=params).status_code == 200
     assert client.get(poll, headers=auth(token([run])), params=params).status_code == 403
+
+
+@pytest.mark.parametrize(
+    "selected,scopes,allowed",
+    [
+        (False, None, False),
+        (False, ["workflows:*:run"], False),
+        (False, ["workflows:sync:run"], True),
+        (False, ["agent_os:admin"], True),
+        (True, None, True),
+        (True, ["workflows:*:run"], True),
+        (True, ["workflows:sync:read"], False),
+    ],
+)
+def test_public_workflow_socket_respects_service_account_scopes(runtime, selected, scopes, allowed):
+    from agno.os.service_accounts import DEFAULT_SERVICE_ACCOUNT_SCOPES, ServiceAccountVerifier
+    from agno.workflow import Step, StepInput, StepOutput, Workflow
+
+    calls = []
+
+    def sync(step_input: StepInput) -> StepOutput:
+        calls.append(step_input.input)
+        return StepOutput(content="done")
+
+    workflow = Workflow(id="sync", db=runtime.db, steps=[Step(name="sync", executor=sync)])
+    runtime.os.workflows = [workflow]
+    runtime.surface.workflows = [workflow] if selected else []
+    runtime.os._service_account_verifier = ServiceAccountVerifier(runtime.db)
+    pat = _mint_token(runtime.db, DEFAULT_SERVICE_ACCOUNT_SCOPES if scopes is None else scopes)
+    client = TestClient(runtime.os.get_app())
+    with client.websocket_connect("/workflows/ws") as socket:
+        assert socket.receive_json()["event"] == "connected"
+        socket.send_json({"action": "authenticate", "token": pat})
+        assert socket.receive_json()["event"] == "authenticated"
+        assert socket.receive_json()["event"] == "authenticated"
+        socket.send_json({"action": "start-workflow", "workflow_id": "sync", "message": "deploy"})
+        if allowed:
+            for _ in range(20):
+                frame = socket.receive_text()
+                assert frame.startswith("event: ") and "WorkflowError" not in frame, frame
+                if frame.startswith("event: WorkflowCompleted"):
+                    break
+            else:
+                pytest.fail("No completion event for the authorized workflow")
+            assert calls == ["deploy"]
+        else:
+            assert socket.receive_json() == {"event": "error", "error": "Insufficient permissions to run this workflow"}
+            for action in ("continue-workflow", "reconnect"):
+                socket.send_json({"action": action, "workflow_id": "sync"})
+                assert "Insufficient permissions" in socket.receive_json()["error"]
+            assert not calls

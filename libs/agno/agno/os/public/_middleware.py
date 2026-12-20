@@ -43,17 +43,6 @@ def _uuid(value: str) -> None:
         raise Rejected(400, "invalid_handle") from exc
 
 
-def _require_private_scopes(request: Request, kind: str, component_id: str) -> None:
-    """Broad grants, including the default run scopes, must stay within PublicSurface."""
-    if caller_is_admin(request):
-        return
-    actions = ["run"]
-    if request.method == "GET":
-        actions = ["read"] if kind == "workflows" else ["read", "run"]
-    if component_id == "*" or any(f"{kind}:{component_id}:{action}" not in request.state.scopes for action in actions):
-        raise Rejected(403, "access_denied")
-
-
 class PublicMiddleware:
     def __init__(
         self,
@@ -456,12 +445,21 @@ class PublicMiddleware:
                 workflow = component_kind == "workflows"
                 selected = component_id in self.selected[component_kind]
                 polling = method == "GET" and bool(run_id) and not cancellation
+                starting = method == "POST" and not run_id
+                if not selected and not (starting or polling):
+                    raise Rejected(404, "not_found")
                 if not selected or (polling and not workflow):
                     # Authenticate before looking up private IDs so invalid tokens get the same response.
                     if not await _verify_public_run_token(request):
                         raise Rejected(404, "not_found")
-                    if not selected:
-                        _require_private_scopes(request, component_kind, component_id)
+                    if not self.policy._allows_service_account(
+                        component_kind,
+                        component_id,
+                        request.state.scopes,
+                        is_admin=caller_is_admin(request),
+                        polling=polling,
+                    ):
+                        raise Rejected(403, "access_denied")
                     if component_id not in self.registered[component_kind]:
                         raise Rejected(404, "not_found")
                 if workflow:

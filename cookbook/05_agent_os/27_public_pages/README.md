@@ -78,9 +78,14 @@ read and run permissions.
 With `PublicSurface`, service accounts need scopes naming each private
 component or administrator access. Default grants such as `workflows:run`
 and wildcards such as `workflows:*:run` only cover selected workflows.
-Public input limits, run quotas, output limits and MCP restrictions still
-apply. AgentOS checks the database on each service account request so all
-replicas see revocations on the next request.
+This rule also applies when a service account starts, continues or reconnects
+to a workflow over `/workflows/ws`.
+
+On HTTP, service accounts can start and poll private runs. Private cancellation
+routes stay closed. HTTP run requests keep the public input, output and quota
+limits. WebSockets use the connection limits described above. AgentOS checks
+the database each time it authenticates a service account so replicas see
+revocations on the next authentication.
 
 Existing `PublicSurface(workflows=[...])` selections still require a verified
 credential. They can also be used with the OS security key.

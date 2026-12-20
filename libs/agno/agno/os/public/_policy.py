@@ -1,7 +1,7 @@
 """Route selection shared by public admission and optional JWT authentication."""
 
 import re
-from typing import Any
+from typing import Any, Collection, Optional
 
 from starlette.routing import Match
 
@@ -18,6 +18,19 @@ class PublicRoutePolicy:
         }
         self.mcp = surface.mcp
         self.oauth_paths = agent_os.mcp_auth_exempt_paths() if surface.mcp else []
+
+    def _allows_service_account(
+        self, kind: str, component_id: Optional[str], scopes: Collection[str], *, is_admin: bool, polling: bool = False
+    ) -> bool:
+        """Only named scopes or admin access extend beyond the selected components."""
+        if not isinstance(component_id, str) or not component_id:
+            return False
+        if is_admin or component_id in self.selected[kind]:
+            return True
+        actions = ["run"]
+        if polling:
+            actions = ["read"] if kind == "workflows" else ["read", "run"]
+        return component_id != "*" and all(f"{kind}:{component_id}:{action}" in scopes for action in actions)
 
     def is_mcp(self, path: str) -> bool:
         # Public MCP admits the protocol endpoint and its OAuth discovery routes, never the
