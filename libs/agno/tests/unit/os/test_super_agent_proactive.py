@@ -827,6 +827,22 @@ def test_a_check_raises_one_decision_and_says_the_one_reply_that_acts_on_it(syst
     assert system.db.get_task(task["id"])["status"] == "backlog"
 
 
+def test_proposal_keeps_related_pr_when_the_summary_omits_it(system):
+    task = system.propose()
+    link = "https://github.com/example/site/pull/42"
+    system.put(task["id"], brief=f"Check the earlier fix in {link} before starting.")
+    system.check(item=1, message="Should I investigate?")
+    assert f"Related · [PR #42]({link})" in system.slack.posts[0]["markdown_text"]
+
+
+def test_proposal_keeps_the_issue_when_the_summary_omits_it(system):
+    task = system.propose()
+    link = "https://github.com/example/site/issues/52"
+    system.put(task["id"], brief=f"Investigate {link}.")
+    system.check(item=1, message="Should I investigate?")
+    assert f"[Issue #52]({link})" in system.slack.posts[0]["markdown_text"]
+
+
 def test_the_settings_own_instructions_are_part_of_what_a_check_is_asked(system):
     system.os._manager.config.proactive = Proactive(instructions="Leave out Tasks in review.")
     system.propose()

@@ -53,6 +53,7 @@ from agno.os.interfaces.slack.helpers import (
 )
 from agno.os.interfaces.slack.message_links import with_linked_messages
 from agno.os.interfaces.slack.pause import finalize_pause, pause_labels, post_pause_card
+from agno.os.interfaces.slack.results import reply_links
 from agno.os.interfaces.slack.security import arecord_click, can_act
 from agno.os.interfaces.slack.state import StreamState
 from agno.os.interfaces.slack.stream import SlackStream, StreamStopped
@@ -575,6 +576,8 @@ async def _finish(
         if ctx.generated_views and ctx.markdown and not state.sent_text and not state.terminal_status
         else (None, "")
     )
+    if ctx.company and ctx.markdown and not view and not state.terminal_status:
+        remaining += await reply_links(ctx, event_context, client, state.streamed_content or remaining, streaming=True)
     await stream.stop(
         markdown_text=None if view else remaining or None,
         chunks=state.resolve_all_pending(state.card_status()) or None,
@@ -894,6 +897,8 @@ async def post_response(
         if after:
             await _reply(client, ctx, event_context, after, metadata)
     else:
+        if ctx.company and ctx.markdown and status == RunStatus.completed:
+            content += await reply_links(ctx, event_context, client, content, streaming=False)
         await _reply(client, ctx, event_context, content, metadata)
     ctx.runs.record_reply(metadata)
     if content.strip() and status == RunStatus.completed:
