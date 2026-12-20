@@ -11,6 +11,7 @@ from agno.db.sqlite import SqliteDb
 from agno.models.message import Message
 from agno.run.base import RunStatus
 from agno.team import Team
+from agno.utils import log
 from tests.unit.compaction.test_compaction import _RecordingModel
 
 MODES = ("run", "stream", "arun", "astream")
@@ -137,15 +138,17 @@ def test_one_resolution_across_model_retries(make, mode, value):
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_context_failure_stops_before_model(make, mode, tmp_path):
+@pytest.mark.parametrize("tracebacks", [False, True])
+def test_context_failure_stops_before_model(make, mode, tmp_path, caplog, monkeypatch, tracebacks):
+    monkeypatch.setattr(log, "log_tracebacks", tracebacks)
     calls = []
 
-    def broken():
+    def broken(api_key):
         calls.append(1)
-        raise RuntimeError("lookup failed with private-token")
+        raise TimeoutError("lookup failed with private-token")
 
     owner = make(
-        context=broken,
+        context=partial(broken, api_key="bound-token"),
         retries=1,
         delay_between_retries=0,
         db=SqliteDb(db_file=str(tmp_path / "error.db")),
@@ -157,17 +160,51 @@ def test_context_failure_stops_before_model(make, mode, tmp_path):
     else:
         assert result.status == RunStatus.error
     assert result.content == "Failed to resolve context."
-    assert "private-token" not in json.dumps(owner.get_session(session_id="s").to_dict(), default=str)
+    assert caplog.text.count("Failed to resolve context using broken (TimeoutError)") == 1
+    assert "private-token" not in caplog.text and "bound-token" not in caplog.text
+    assert "lookup failed" not in caplog.text
+    stored = json.dumps(owner.get_session(session_id="s").to_dict(), default=str)
+    assert "private-token" not in stored and "bound-token" not in stored
     assert calls == [1] and owner.model.requests == []
 
 
-def test_sync_run_rejects_async_context_without_exposing_bound_arguments(make, tmp_path):
+@pytest.mark.parametrize("mode", MODES)
+def test_context_diagnostic_in_team_tasks(mode, caplog, monkeypatch):
+    monkeypatch.setattr(log, "log_tracebacks", True)
+
+    def lookup():
+        raise ValueError("private-error")
+
+    team = Team(mode="tasks", members=[], model=_RecordingModel.build(), context=lookup)
+    result = run(team, "Question", mode)
+    assert result.content == "Failed to resolve context."
+    assert "Failed to resolve context using lookup (ValueError)" in caplog.text
+    assert "private-error" not in caplog.text
+
+
+def test_context_diagnostic_uses_callable_type_without_its_repr(make, caplog):
+    class Lookup:
+        def __repr__(self):
+            return "private-repr"
+
+        async def __call__(self):
+            raise ValueError("private-error")
+
+    result = run(make(context=Lookup()), "Question", "arun")
+    assert result.content == "Failed to resolve context."
+    assert "Failed to resolve context using Lookup (ValueError)" in caplog.text
+    assert "private-repr" not in caplog.text and "private-error" not in caplog.text
+
+
+def test_sync_run_rejects_async_context_without_exposing_bound_arguments(make, tmp_path, caplog):
     async def provide(api_key):
         return "secret"
 
     owner = make(context=partial(provide, api_key="private-token"), db=SqliteDb(db_file=str(tmp_path / "error.db")))
     result = owner.run("Question", session_id="s")
     assert result.status == RunStatus.error and "arun()" in result.content
+    assert "Failed to resolve context using provide (AsyncFactoryError)" in caplog.text
+    assert "private-token" not in caplog.text
     assert "private-token" not in json.dumps(result.to_dict(), default=str)
     assert "private-token" not in json.dumps(owner.get_session(session_id="s").to_dict(), default=str)
     assert owner.model.requests == []

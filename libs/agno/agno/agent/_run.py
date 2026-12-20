@@ -48,7 +48,7 @@ from agno.models.fallback import acall_model_with_fallback, call_model_with_fall
 from agno.models.message import Message
 from agno.models.response import ModelResponse, merge_tool_executions
 from agno.run import CancellationStage, RunContext, RunStatus
-from agno.run._context import ContextError, ContextResolution
+from agno.run._context import ContextError, ContextResolution, log_run_error
 from agno.run.agent import (
     RunCancelledEvent,
     RunCompletedEvent,
@@ -751,7 +751,7 @@ def _run(
                 if run_response.content is None:
                     run_response.content = str(e)
 
-                log_error(f"Error in Agent run: {str(e)}")
+                log_run_error("Agent run", e, agent.context)
 
                 # Cleanup and store the run response and session
                 if agent_session is not None:
@@ -1299,7 +1299,7 @@ def _run_stream(
                 if run_response.content is None:
                     run_response.content = str(e)
 
-                log_error(f"Error in Agent run: {str(e)}")
+                log_run_error("Agent run", e, agent.context)
 
                 # Cleanup and store the run response and session
                 if agent_session is not None:
@@ -1976,7 +1976,7 @@ async def _arun(
                 if run_response.content is None:
                     run_response.content = str(e)
 
-                log_error(f"Error in Agent run: {str(e)}")
+                log_run_error("Agent run", e, agent.context)
 
                 # Cleanup and store the run response and session
                 if agent_session is not None:
@@ -2732,7 +2732,7 @@ async def _arun_stream(
                 if run_response.content is None:
                     run_response.content = str(e)
 
-                log_error(f"Error in Agent run: {str(e)}")
+                log_run_error("Agent run", e, agent.context)
 
                 # Cleanup and store the run response and session
                 if agent_session is not None:
