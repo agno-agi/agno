@@ -15,6 +15,7 @@ from agno.db.sqlite import SqliteDb
 from agno.metrics import MessageMetrics
 from agno.models.message import Message
 from agno.models.response import ModelResponse
+from agno.run.messages import RunMessages
 from agno.run.team import TeamRunOutput
 from agno.session import AgentSession, TeamSession
 from agno.team import Team
@@ -736,12 +737,37 @@ def test_a_refused_request_is_not_folded_in_tasks_mode(mode):
     assert team.compaction.model.asked == []
 
 
+@pytest.mark.parametrize("kind", ["team", "agent"])
+@pytest.mark.parametrize("context", [None, NOTE])
+def test_overflow_does_not_move_a_few_shot_example_after_the_question(kind, context):
+    model = _leader(overflow_on=3)
+    options = dict(
+        model=model,
+        context=context,
+        additional_input=[
+            Message(role="user", content="Example question", add_to_agent_memory=False),
+            Message(role="assistant", content=f"Example answer {PAD}", add_to_agent_memory=False),
+        ],
+        compaction=Compaction(on_context_overflow=True, uncompacted_runs=1, model=_Summarizer()),
+    )
+    owner = (
+        _team(**options) if kind == "team" else Agent(db=_db(), session_id="s", add_history_to_context=True, **options)
+    )
+    _talk(owner, 2)
+    owner.run("Actual question")
+
+    refused, retried = model.requests[2:]
+    assert "Example question" in _texts(refused)
+    assert _summaries(retried)
+    assert "Example question" not in _texts(retried)
+    assert retried[-1].content == "Actual question"
+    if context:
+        assert NOTE in retried[-2].content
+        assert NOTE not in owner.compaction.model.asked[-1]
+
+
 def test_the_unstored_context_is_kept_out_of_an_overflow_fold_that_reaches_the_newest_turn():
     """With one run kept, the cut lands on the person's newest message, right behind the context."""
-
-    class _RunMessages:
-        def __init__(self, messages):
-            self.messages = messages
 
     messages = [Message(role="system", content="sys")]
     for i in range(6):
@@ -754,7 +780,7 @@ def test_the_unstored_context_is_kept_out_of_an_overflow_fold_that_reaches_the_n
         )
     )
     team.initialize_team()
-    run_messages = _RunMessages(messages)
+    run_messages = RunMessages(messages=messages, context_message_id=note.id)
 
     assert team_compaction.recompact_after_overflow(team, TeamSession(session_id="s", runs=[]), run_messages) is True
     assert run_messages.messages is messages

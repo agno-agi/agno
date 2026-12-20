@@ -76,6 +76,10 @@ def _factory_kwargs(factory: Callable, entity: Any, run_context: "RunContext", e
     return kwargs
 
 
+class AsyncFactoryError(RuntimeError):
+    """A synchronous run encountered an async factory or an awaitable result."""
+
+
 def invoke_callable_factory(
     factory: Callable,
     entity: Any,
@@ -92,8 +96,8 @@ def invoke_callable_factory(
     Raises RuntimeError if the factory is async (use ainvoke_callable_factory instead).
     """
     if asyncio.iscoroutinefunction(factory):
-        raise RuntimeError(
-            f"Async callable factory {factory!r} cannot be used in sync mode. Use arun() or aprint_response() instead."
+        raise AsyncFactoryError(
+            "An async callable factory cannot be used in sync mode. Use arun() or aprint_response() instead."
         )
 
     kwargs = _factory_kwargs(factory, entity, run_context, extra)
@@ -103,8 +107,8 @@ def invoke_callable_factory(
         # Cleanup the coroutine to prevent warnings
         if asyncio.iscoroutine(result):
             result.close()
-        raise RuntimeError(
-            f"Callable factory {factory!r} returned an awaitable in sync mode. Use arun() or aprint_response() instead."
+        raise AsyncFactoryError(
+            "A callable factory returned an awaitable in sync mode. Use arun() or aprint_response() instead."
         )
 
     return result

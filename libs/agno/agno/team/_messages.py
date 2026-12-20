@@ -1163,7 +1163,7 @@ def _get_run_messages(
 
     if team.context is not None:
         (context_resolution or ContextResolution()).insert(
-            run_messages.messages, input_start, team, run_context, run_response.input, session
+            run_messages, input_start, team, run_context, run_response.input, session
         )
 
     # Set messages on run_context so tool hooks can access the current message history
@@ -1319,7 +1319,7 @@ async def _aget_run_messages(
 
     if team.context is not None:
         await (context_resolution or ContextResolution()).ainsert(
-            run_messages.messages, input_start, team, run_context, run_response.input, session
+            run_messages, input_start, team, run_context, run_response.input, session
         )
 
     # Set messages on run_context so tool hooks can access the current message history

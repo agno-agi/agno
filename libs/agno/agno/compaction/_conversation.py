@@ -613,45 +613,30 @@ def add_usage_to_latest_run(
     return latest_run
 
 
-def _is_unstored_input(message: Message) -> bool:
-    """A message added to this run but not stored, such as the work a conversation started.
-
-    It is state for this turn only. Folded, it would be summarized and stored with the
-    conversation, and the model would lose the current copy.
-    """
-    return message.role == "user" and not message.add_to_agent_memory and not message.from_history
-
-
-def _take_out_unstored_input(messages: Optional[List[Message]]) -> List[Tuple[Message, Optional[str]]]:
-    """Remove the unstored input from the live list. Returns each with the id of the message after it."""
-    taken: List[Tuple[Message, Optional[str]]] = []
-    if not messages:
-        return taken
-    for index in range(len(messages) - 1, -1, -1):
-        if _is_unstored_input(messages[index]):
-            following = messages[index + 1].id if index + 1 < len(messages) else None
-            taken.append((messages.pop(index), following))
-    taken.reverse()
-    return taken
-
-
-def _put_back_unstored_input(messages: Optional[List[Message]], taken: List[Tuple[Message, Optional[str]]]) -> None:
-    """Put each message back in front of the one it came before. That one is in the newest exchange,
-    which a fold never removes."""
-    if messages is None:
-        return
-    for message, following in taken:
-        index = next((i for i, m in enumerate(messages) if following is not None and m.id == following), None)
-        messages.insert(len(messages) if index is None else index, message)
-
-
 @contextmanager
-def _without_unstored_input(messages: Optional[List[Message]]) -> Iterator[None]:
-    taken = _take_out_unstored_input(messages)
+def _without_turn_context(run_messages: "RunMessages") -> Iterator[None]:
+    """Keep only the injected context out of the fold. Unstored examples fold with their replies."""
+    context_id = getattr(run_messages, "context_message_id", None)
+    if context_id is None:
+        yield
+        return
+
+    messages = run_messages.messages
+    index = next((i for i, m in enumerate(messages) if m.id == context_id), None)
+    if index is None or index + 1 == len(messages):
+        yield
+        return
+
+    # Anchor to the question so tool calls and results stay after it on the retry.
+    question_id = messages[index + 1].id
+    context = messages.pop(index)
     try:
         yield
     finally:
-        _put_back_unstored_input(messages, taken)
+        for position, message in enumerate(messages):
+            if message.id == question_id:
+                messages.insert(position, context)
+                break
 
 
 def _plan_overflow_fold(
@@ -787,7 +772,7 @@ def recompact_after_overflow(
     ratio does not: the request has already failed, so a fold that merely helps beats the run
     dying.
     """
-    with _without_unstored_input(getattr(run_messages, "messages", None)):
+    with _without_turn_context(run_messages):
         plan = _plan_overflow_fold(owner, run_messages)
         if plan is None:
             return False
@@ -816,7 +801,7 @@ async def arecompact_after_overflow(
 ) -> bool:
     """Async variant of :func:`recompact_after_overflow`. The summarizer is awaited, so a recovery
     on the async path does not block the event loop for the length of a model call."""
-    with _without_unstored_input(getattr(run_messages, "messages", None)):
+    with _without_turn_context(run_messages):
         plan = _plan_overflow_fold(owner, run_messages)
         if plan is None:
             return False
