@@ -42,6 +42,11 @@ Use either `goals=` or `company=` in Python. To turn Goals off, remove any
 Goals or Company settings from YAML and pass `goals=False`. Saved work remains
 in the database. See the [manager upgrade notes](../29_manager/README.md).
 
+If you switch from explicit to automatic Goals, check `GET /company/routines`.
+A Routine that uses a registry-only executor reports `executor_unavailable_reason`
+and keeps its saved schedule. To make it runnable, serve the executor on AgentOS
+or change the Routine to use a served executor with `PATCH /company/routines/{id}`.
+
 The routes are `GET` and `POST /company/goals`, `GET`, `PATCH` and
 `DELETE /company/goals/{id}`, and `POST /company/goals/{id}/restore`.
 Lists return `{data, meta}` with `limit` and `page`; reads accept

@@ -492,7 +492,7 @@ async def test_manager_file_survives_restart_without_server_lifespan(manager_db,
 @pytest.mark.asyncio
 async def test_implicit_goals_preserve_existing_resources_across_sql_adapters(db):
     from agno.company.execution import _call
-    from agno.db.schemas.scheduler import Schedule
+    from agno.db.schemas.scheduler import PROACTIVE_SCHEDULE_ID, Schedule
 
     details = await _call(db, "initialize_company", "Acme", "Books")
     assert await _call(db, "initialize_company", update_existing=False) == details
@@ -507,7 +507,13 @@ async def test_implicit_goals_preserve_existing_resources_across_sql_adapters(db
     ordinary = Schedule(id="health", name="Health", cron="0 9 * * 1", endpoint="/health", next_run_at=2)
     await _call(db, "create_schedule", routine.to_dict())
     await _call(db, "create_schedule", ordinary.to_dict())
-    claimed = await _call(db, "claim_due_schedule", "disabled", exclude_managed_by="company")
+    proactive = Schedule(
+        id=PROACTIVE_SCHEDULE_ID, name="Proactive", cron="0 9 * * 1", endpoint="/teams/superagent/runs", next_run_at=1
+    )
+    await _call(db, "create_schedule", proactive.to_dict())
+    excluded = dict(exclude_managed_by="company", exclude_schedule_id=PROACTIVE_SCHEDULE_ID)
+    claimed = await _call(db, "claim_due_schedule", "disabled", **excluded)
     assert claimed["id"] == ordinary.id
-    assert await _call(db, "claim_due_schedule", "disabled", exclude_managed_by="company") is None
-    assert (await _call(db, "claim_due_schedule", "enabled"))["id"] == routine.id
+    assert await _call(db, "claim_due_schedule", "disabled", **excluded) is None
+    claimed_ids = {(await _call(db, "claim_due_schedule", "enabled"))["id"] for _ in range(2)}
+    assert claimed_ids == {routine.id, PROACTIVE_SCHEDULE_ID}

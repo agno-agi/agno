@@ -4328,7 +4328,12 @@ class MongoDb(BaseDb):
             raise
 
     def claim_due_schedule(
-        self, worker_id: str, lock_grace_seconds: int = 300, *, exclude_managed_by: Optional[str] = None
+        self,
+        worker_id: str,
+        lock_grace_seconds: int = 300,
+        *,
+        exclude_managed_by: Optional[str] = None,
+        exclude_schedule_id: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         try:
             collection = self._get_collection(table_type="schedules")
@@ -4342,6 +4347,7 @@ class MongoDb(BaseDb):
                 {
                     "enabled": True,
                     **({"managed_by": {"$ne": exclude_managed_by}} if exclude_managed_by is not None else {}),
+                    **({"id": {"$ne": exclude_schedule_id}} if exclude_schedule_id is not None else {}),
                     "next_run_at": {"$lte": now},
                     "$or": [
                         {"locked_by": None},

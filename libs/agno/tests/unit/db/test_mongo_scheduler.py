@@ -212,8 +212,10 @@ def test_mongo_claim_due_schedule_returns_claimed_schedule(monkeypatch: pytest.M
     }
     assert collection.find_one_and_update.call_count == 1
     assert "managed_by" not in collection.find_one_and_update.call_args.args[0]
-    db.claim_due_schedule("worker-1", exclude_managed_by="company")
+    assert "id" not in collection.find_one_and_update.call_args.args[0]
+    db.claim_due_schedule("worker-1", exclude_managed_by="company", exclude_schedule_id="proactive")
     assert collection.find_one_and_update.call_args.args[0]["managed_by"] == {"$ne": "company"}
+    assert collection.find_one_and_update.call_args.args[0]["id"] == {"$ne": "proactive"}
 
 
 def test_mongo_release_schedule_unlocks_and_returns_true(monkeypatch: pytest.MonkeyPatch):
@@ -540,8 +542,10 @@ async def test_async_mongo_claim_due_schedule_returns_claimed_schedule(monkeypat
     }
     collection.find_one_and_update.assert_called_once()
     assert "managed_by" not in collection.find_one_and_update.call_args.args[0]
-    await db.claim_due_schedule("worker-1", exclude_managed_by="company")
+    assert "id" not in collection.find_one_and_update.call_args.args[0]
+    await db.claim_due_schedule("worker-1", exclude_managed_by="company", exclude_schedule_id="proactive")
     assert collection.find_one_and_update.call_args.args[0]["managed_by"] == {"$ne": "company"}
+    assert collection.find_one_and_update.call_args.args[0]["id"] == {"$ne": "proactive"}
 
 
 @pytest.mark.asyncio

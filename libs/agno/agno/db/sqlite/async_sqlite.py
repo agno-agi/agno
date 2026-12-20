@@ -6009,15 +6009,22 @@ class AsyncSqliteDb(AsyncBaseDb):
             raise
 
     async def claim_due_schedule(
-        self, worker_id: str, lock_grace_seconds: int = 300, *, exclude_managed_by: Optional[str] = None
+        self,
+        worker_id: str,
+        lock_grace_seconds: int = 300,
+        *,
+        exclude_managed_by: Optional[str] = None,
+        exclude_schedule_id: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         try:
             table = await self._get_table(table_type="schedules")
             if table is None:
                 return None
-            owner_filter = (
-                () if exclude_managed_by is None else (table.c.managed_by.is_distinct_from(exclude_managed_by),)
-            )
+            claim_filters = []
+            if exclude_managed_by is not None:
+                claim_filters.append(table.c.managed_by.is_distinct_from(exclude_managed_by))
+            if exclude_schedule_id is not None:
+                claim_filters.append(table.c.id != exclude_schedule_id)
             now = int(time.time())
             stale_lock_threshold = now - lock_grace_seconds
             async with self.async_session_factory() as sess:
@@ -6027,7 +6034,7 @@ class AsyncSqliteDb(AsyncBaseDb):
                         .where(
                             table.c.enabled == True,  # noqa: E712
                             table.c.next_run_at <= now,
-                            *owner_filter,
+                            *claim_filters,
                             or_(
                                 table.c.locked_by.is_(None),
                                 table.c.locked_at <= stale_lock_threshold,
@@ -6052,7 +6059,7 @@ class AsyncSqliteDb(AsyncBaseDb):
                             table.c.id == schedule["id"],
                             table.c.enabled == True,  # noqa: E712
                             table.c.next_run_at <= now,
-                            *owner_filter,
+                            *claim_filters,
                             or_(
                                 table.c.locked_by.is_(None),
                                 table.c.locked_at <= stale_lock_threshold,
