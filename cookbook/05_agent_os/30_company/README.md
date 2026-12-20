@@ -710,10 +710,11 @@ move them as it starts.
   `company_files_left(db)` lists them, and
   `move_company_files(db, owners={namespace: id})` moves a namespace to the
   owner you name. Both are in `agno.db.migrations.versions.v3_3_0`.
-- The namespace `company` belongs to the Company file system. On an AgentOS
-  with Company, an agent whose own `FileSystem` uses the shared partition of
-  that namespace in the same database is refused when its run starts. Give that
-  filesystem another namespace, and move its files there.
+- Goals use the shared `company` file namespace. If the manager detects an
+  existing notebook there during automatic setup, it logs a warning and starts
+  with Goals off. When you explicitly enable Goals, an agent using that shared
+  namespace in the same database loses access to it. Move the notebook to
+  another namespace or give Goals a separate database first.
 
 **On the File System page.** With Company on, the Company file system is one entry
 of the page: namespace `company`, with `wiki/`, `goals/` and `tasks/` under

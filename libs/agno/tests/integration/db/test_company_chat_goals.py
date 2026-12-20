@@ -456,6 +456,40 @@ async def test_manager_creates_and_recalls_goal_after_restart(manager_db, use_as
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_manager_file_survives_restart_without_server_lifespan(manager_db, use_async):
+    from agno.company.files import CompanyFiles
+    from agno.os import OSManager
+    from tests.unit.os.test_mini_agent_tasks import ScriptedModel
+
+    model = ScriptedModel([("create_company_goal", {"name": "Docs"})])
+    manager = OSManager(model=model, access_docs=False)
+    first = AgentOS(db=manager_db, manager=manager, telemetry=False)
+
+    async def chat(message, session):
+        if use_async:
+            return await first.manager.arun(message, session_id=session, user_id="ana")
+        return await asyncio.to_thread(first.manager.run, message, session_id=session, user_id="ana")
+
+    await chat("Create a Goal", "create")
+    (goal,) = manager_db.get_goals()[0]
+    assert manager_db.get_company() is None
+    path = f"goals/{goal['id']}/status.md"
+    model.script = [("write_company_file", {"path": path, "content": "Reviewed", "expected_version": 0})]
+    await chat("Write the status", "write")
+    assert manager_db.get_company() is not None
+
+    # A new handle must recognize the files without relying on the original Python objects.
+    reopened = type(manager_db)(db_url=manager_db.db_engine.url.render_as_string(hide_password=False))
+    try:
+        restarted = AgentOS(db=reopened, manager=manager, telemetry=False)
+        assert restarted.goals is not None
+        assert CompanyFiles(reopened).read(path)["content"] == "Reviewed"
+    finally:
+        reopened.close()
+
+
+@pytest.mark.asyncio
 async def test_implicit_goals_preserve_existing_resources_across_sql_adapters(db):
     from agno.company.execution import _call
     from agno.db.schemas.scheduler import Schedule
