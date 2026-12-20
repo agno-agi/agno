@@ -54,8 +54,6 @@ from agno.utils.log import log_error, log_info
 _NOT_ALLOWED_MESSAGE = "Only the person who started this run or an approver can decide."
 _ALREADY_SUBMITTED_MESSAGE = "Already submitted."
 _REMOTE_MESSAGE = "This run is paused on a remote AgentOS. Approve it there."
-_RUN_ENDED_MESSAGE = "This approval is no longer active. Send a new message to continue."
-_RUN_NOT_READ_MESSAGE = "This approval could not be checked. Please try again."
 
 
 async def _mark_not_resumed(client: AsyncWebClient, channel: str, ts: str, blocks: List[Dict[str, Any]]) -> None:
@@ -142,8 +140,7 @@ async def _decider_context(
                     NO_LONGER_ACTIVE_MESSAGE,
                     _update_card_to_no_longer_active(card_blocks),
                 )
-            message = _RUN_ENDED_MESSAGE if read else _RUN_NOT_READ_MESSAGE
-            await post_ephemeral(client, channel, user, message, thread_ts)
+            await post_ephemeral(client, channel, user, NO_LONGER_ACTIVE_MESSAGE, thread_ts)
             return None
         event_context = await event_context_from_run(
             ctx, run_output, owner=owner, client=client, channel=channel, team_id=team_id
@@ -421,8 +418,7 @@ async def handle_submit(payload: Dict[str, Any], client: AsyncWebClient, ctx: Sl
                     NO_LONGER_ACTIVE_MESSAGE,
                     _update_card_to_no_longer_active(original_blocks),
                 )
-            message = _RUN_ENDED_MESSAGE if read else _RUN_NOT_READ_MESSAGE
-            await post_ephemeral(client, sctx.channel, sctx.user_id, message, sctx.thread_ts)
+            await post_ephemeral(client, sctx.channel, sctx.user_id, NO_LONGER_ACTIVE_MESSAGE, sctx.thread_ts)
             return
         requirements = list(run_output.active_requirements)
 
@@ -550,8 +546,7 @@ async def handle_check_status(payload: Dict[str, Any], client: AsyncWebClient, c
                     NO_LONGER_ACTIVE_MESSAGE,
                     _update_card_to_no_longer_active(blocks),
                 )
-            message = _RUN_ENDED_MESSAGE if read else _RUN_NOT_READ_MESSAGE
-            await post_ephemeral(client, channel, user, message, thread_ts)
+            await post_ephemeral(client, channel, user, NO_LONGER_ACTIVE_MESSAGE, thread_ts)
             return
         requirements = list(run_output.active_requirements)
         decided = next(

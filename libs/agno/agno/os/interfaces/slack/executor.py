@@ -40,6 +40,7 @@ from agno.os.interfaces.slack.helpers import (
     clear_status,
     delete_awaiting_indicator,
     download_event_files_async,
+    escape_slack_text,
     plain_text,
     post_ephemeral,
     run_error_reply,
@@ -398,7 +399,6 @@ async def _render(
     state: StreamState,
     stream: SlackStream,
     *,
-    set_thread_title: bool,
     on_start: Optional[Callable[[], Awaitable[None]]] = None,
 ) -> None:
     """Render a run's events into the stream until its terminal event, then drain the rest unrendered."""
@@ -459,16 +459,6 @@ async def _render(
             # The first model response can include text before skip_reply. Keep it buffered until
             # a regular tool starts or _finish knows the turn ended without a skip.
             if state.has_content() and not deciding:
-                # Titles exist only in direct messages
-                if set_thread_title and event_context.event.get("channel_type") == "im":
-                    set_thread_title = False
-                    # Only the first message of a thread names it, so a title the user changed is kept
-                    if event_context.message_ts == event_context.thread_ts or ctx.runs.take_thread_started(
-                        event_context.channel, event_context.thread_ts
-                    ):
-                        # The title is the message without the bot's mention, not with the bot's name in its place
-                        title = plain_text(strip_bot_mention(event_context.event.get("text", ""), ctx.bot_user_id))
-                        await set_title(client, event_context.channel, event_context.thread_ts, title)
                 # A view is a single final Block Kit message. Hold its prefix even across token boundaries.
                 if state.sent_text or not (ctx.generated_views and ctx.markdown and is_view_prefix(state.text_buffer)):
                     state.sent_text = True
@@ -704,6 +694,35 @@ async def _prepare(event_context: "EventContext", ctx: "SlackContext", client: A
     return message_text, run_kwargs
 
 
+async def _name_thread(event_context: "EventContext", client: Any, ctx: "SlackContext") -> None:
+    """Title a direct-message thread from its first message, whatever the run answers with."""
+    # Titles exist only in direct messages
+    if event_context.event.get("channel_type") != "im":
+        return
+    # Only the first message of a thread names it, so a title the user changed is kept
+    if event_context.message_ts == event_context.thread_ts or ctx.runs.take_thread_started(
+        event_context.channel, event_context.thread_ts
+    ):
+        # The title is the message without the bot's mention, not with the bot's name in its place
+        title = plain_text(strip_bot_mention(event_context.event.get("text") or "", ctx.bot_user_id))
+        files = event_context.event.get("files")
+        if not title.strip() and files:
+            # A message that is only a file is named by it
+            title = escape_slack_text(files[0].get("name") or "")
+        await set_title(client, event_context.channel, event_context.thread_ts, title)
+
+
+async def _show_started(event_context: "EventContext", client: Any, ctx: "SlackContext", retried: bool) -> None:
+    """Show the status, and name a new direct-message thread, before the run starts."""
+    calls = [
+        start_status(client, event_context.channel, event_context.thread_ts, ctx.loading_text, ctx.loading_messages)
+    ]
+    if not retried:
+        calls.append(_name_thread(event_context, client, ctx))
+    # Side by side, so the title adds no wait; both end before a stream starts, as Slack can drop a title set during it
+    await asyncio.gather(*calls)
+
+
 async def _run_streaming(
     event_context: "EventContext",
     client: Any,
@@ -714,11 +733,9 @@ async def _run_streaming(
 ) -> bool:
     state = StreamState(entity_type=ctx.entity_type, entity_name=ctx.entity_name)
     stream: Optional[SlackStream] = None
-    if event_context.thread_context is None:
-        await start_status(
-            client, event_context.channel, event_context.thread_ts, ctx.loading_text, ctx.loading_messages
-        )
     try:
+        if event_context.thread_context is None:
+            await _show_started(event_context, client, ctx, retried)
         message_text, run_kwargs = await _prepare(event_context, ctx, client)
         run_kwargs.update(stream=True, stream_events=True)
         if event_context.stopped:
@@ -728,7 +745,7 @@ async def _run_streaming(
         ctx.runs.set_stream(event_context.run_id, stream)
         ctx.runs.mark_started(event_context.run_id)
         events = _start_run(event_context, ctx, message_text, run_kwargs)
-        await _render(events, event_context, client, ctx, state, stream, set_thread_title=True, on_start=on_start)
+        await _render(events, event_context, client, ctx, state, stream, on_start=on_start)
         return await _finish(event_context, client, ctx, state, stream)
     except SessionBusyError as e:
         # A native approval that expired unanswered is cancelled, and the message runs once more
@@ -757,11 +774,9 @@ async def _run_non_streaming(
     on_start: Optional[Callable[[], Awaitable[None]]] = None,
 ) -> bool:
     status_cleared = event_context.thread_context is not None
-    if not status_cleared:
-        await start_status(
-            client, event_context.channel, event_context.thread_ts, ctx.loading_text, ctx.loading_messages
-        )
     try:
+        if not status_cleared:
+            await _show_started(event_context, client, ctx, retried)
         message_text, run_kwargs = await _prepare(event_context, ctx, client)
         if event_context.stopped:
             return False
@@ -1070,7 +1085,7 @@ async def continue_run(
                         stream_events=True,
                     )
                 await _post_denial_cards(stream, state, decisions, requirements)
-                await _render(events, event_context, client, ctx, state, stream, set_thread_title=False)
+                await _render(events, event_context, client, ctx, state, stream)
                 parked = await _finish(event_context, client, ctx, state, stream)
             except asyncio.CancelledError:
                 await _close_at_shutdown(event_context, client, state, stream)
