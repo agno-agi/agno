@@ -2106,8 +2106,10 @@ class BaseDb(ABC):
         """Read the singleton company in this database scope."""
         raise NotImplementedError("Company details not supported by the configured database")
 
-    def initialize_company(self, name: str = "Company", description: Optional[str] = None) -> Dict[str, Any]:
-        """Seed or refresh unedited company details, retaining human edits."""
+    def initialize_company(
+        self, name: str = "Company", description: Optional[str] = None, *, update_existing: bool = True
+    ) -> Dict[str, Any]:
+        """Seed company details. Only refresh unedited rows when update_existing is set."""
         raise NotImplementedError("Company details not supported by the configured database")
 
     def update_company(self, expected_updated_at: int, **fields: Any) -> Optional[Dict[str, Any]]:
@@ -2478,8 +2480,10 @@ class BaseDb(ABC):
         """
         raise NotImplementedError
 
-    def claim_due_schedule(self, worker_id: str, lock_grace_seconds: int = 300) -> Optional[Dict[str, Any]]:
-        """Atomically claim a due schedule for execution."""
+    def claim_due_schedule(
+        self, worker_id: str, lock_grace_seconds: int = 300, *, exclude_managed_by: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
+        """Atomically claim a due schedule, skipping rows owned by exclude_managed_by when set."""
         raise NotImplementedError
 
     def release_schedule(
@@ -4422,8 +4426,10 @@ class AsyncBaseDb(ABC):
         """Read the singleton company in this database scope."""
         raise NotImplementedError("Company details not supported by the configured database")
 
-    async def initialize_company(self, name: str = "Company", description: Optional[str] = None) -> Dict[str, Any]:
-        """Seed or refresh unedited company details, retaining human edits."""
+    async def initialize_company(
+        self, name: str = "Company", description: Optional[str] = None, *, update_existing: bool = True
+    ) -> Dict[str, Any]:
+        """Seed company details. Only refresh unedited rows when update_existing is set."""
         raise NotImplementedError("Company details not supported by the configured database")
 
     async def update_company(self, expected_updated_at: int, **fields: Any) -> Optional[Dict[str, Any]]:
@@ -4781,8 +4787,10 @@ class AsyncBaseDb(ABC):
         """Async variant of BaseDb.stamp_schedule_provenance."""
         raise NotImplementedError
 
-    async def claim_due_schedule(self, worker_id: str, lock_grace_seconds: int = 300) -> Optional[Dict[str, Any]]:
-        """Atomically claim a due schedule for execution."""
+    async def claim_due_schedule(
+        self, worker_id: str, lock_grace_seconds: int = 300, *, exclude_managed_by: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
+        """Atomically claim a due schedule, skipping rows owned by exclude_managed_by when set."""
         raise NotImplementedError
 
     async def release_schedule(

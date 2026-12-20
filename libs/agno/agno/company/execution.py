@@ -75,7 +75,7 @@ def _executor(registry: Any, executor_type: Optional[str], executor_id: Optional
         # Among framework IDs only Mini Agent executes Tasks. It is served for Company runs, outside the registry lists.
         component = getattr(registry, "_mini_agent", None)
         if component is None:
-            raise ValueError("Mini Agent is unavailable: configure CompanyConfig(model=...) or name another executor")
+            raise ValueError("Mini Agent is unavailable: configure Goals(model=...) or name another executor")
         return component
     if executor_type not in {"agent", "team", "workflow"} or executor_id in RESERVED_MANAGER_IDS:
         raise ValueError("Select a registered agent, team or workflow executor")

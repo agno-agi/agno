@@ -189,6 +189,34 @@ def company_filesystem(db: Any) -> FileSystem:
         raise NotImplementedError("Company files require a supported FileSystem database") from exc
 
 
+def _has_unclaimed_company_files(db: Any, store: FileSystem) -> bool:
+    """Check the shared partition without creating a file table or reading its contents.
+
+    Only a synchronous manager database can implicitly enable Goals. An existing Company
+    row identifies this store as already configured. Otherwise a shared namespace of the
+    same name may be an application's notebook.
+    """
+    from sqlalchemy import inspect, select
+
+    from agno.fs.db import DbFileSystem
+
+    backend = store.backend
+    if not isinstance(backend, DbFileSystem):
+        return False
+    with backend.db_engine.connect() as conn:
+        inspector = inspect(conn)
+        if not inspector.has_table(backend.table_name, schema=backend.db_schema):
+            return False
+        table = backend.table
+        query = select(table.c.namespace).where(table.c.namespace == COMPANY_NAMESPACE).limit(1)
+        # A table from before user partitions stored only shared files.
+        if any(c["name"] == "user_id" for c in inspector.get_columns(backend.table_name, schema=backend.db_schema)):
+            query = query.where(table.c.user_id == "")
+        if conn.execute(query).first() is None:
+            return False
+    return db.get_company() is None
+
+
 def reserve_company_namespace(db: Any) -> None:
     """Keep the Company namespace of this database from the filesystems agents hold."""
     try:

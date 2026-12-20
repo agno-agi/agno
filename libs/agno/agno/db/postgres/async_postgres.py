@@ -5888,11 +5888,16 @@ class AsyncPostgresDb(AsyncBaseDb):
             log_error(f"Error stamping schedule provenance: {e}")
             raise
 
-    async def claim_due_schedule(self, worker_id: str, lock_grace_seconds: int = 300) -> Optional[Dict[str, Any]]:
+    async def claim_due_schedule(
+        self, worker_id: str, lock_grace_seconds: int = 300, *, exclude_managed_by: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
         try:
             table = await self._get_table(table_type="schedules")
             if table is None:
                 return None
+            owner_filter = (
+                () if exclude_managed_by is None else (table.c.managed_by.is_distinct_from(exclude_managed_by),)
+            )
             now = int(time.time())
             stale_lock_threshold = now - lock_grace_seconds
 
@@ -5903,6 +5908,7 @@ class AsyncPostgresDb(AsyncBaseDb):
                         .where(
                             table.c.enabled == True,  # noqa: E712
                             table.c.next_run_at <= now,
+                            *owner_filter,
                             or_(
                                 table.c.locked_by.is_(None),
                                 table.c.locked_at <= stale_lock_threshold,
@@ -7961,14 +7967,18 @@ class AsyncPostgresDb(AsyncBaseDb):
             row = (await sess.execute(select(table).where(table.c.id == "company"))).first()
             return dict(row._mapping) if row is not None else None
 
-    async def initialize_company(self, name: str = "Company", description: Optional[str] = None) -> Dict[str, Any]:
+    async def initialize_company(
+        self, name: str = "Company", description: Optional[str] = None, *, update_existing: bool = True
+    ) -> Dict[str, Any]:
         from agno.db.sql.company import initialize_company_details
 
         table = await self._get_table(table_type="company", create_table_if_not_found=True)
         if table is None:
             raise RuntimeError("Company details table is unavailable after provisioning")
         async with self.async_session_factory() as sess, sess.begin():
-            return await sess.run_sync(lambda sync: initialize_company_details(sync, table, name, description))
+            return await sess.run_sync(
+                lambda sync: initialize_company_details(sync, table, name, description, update_existing=update_existing)
+            )
 
     async def update_company(self, expected_updated_at: int, **fields: Any) -> Optional[Dict[str, Any]]:
         from agno.db.sql.company import update_company_details

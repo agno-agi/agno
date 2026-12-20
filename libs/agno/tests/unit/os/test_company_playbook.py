@@ -84,7 +84,7 @@ def test_no_model_manual_api_and_disabled_company(tmp_path, caplog):
     db = SqliteDb(db_file=str(tmp_path / "no-model.db"))
     os = AgentOS(db=db, company=CompanyConfig(), telemetry=False)
     assert not any("Super Agent cannot run Routines" in record.message for record in caplog.records)
-    assert os._mini_agent is None and "CompanyConfig(model=" in os._mini_agent_unavailable_reason
+    assert os._mini_agent is None and "Goals(model=" in os._mini_agent_unavailable_reason
     assert any(c.name == "company" and c.status == "WARN" for c in os.run_diagnostics().checks)
     assert TestClient(os.get_app()).post("/company/decisions", json={"decision": "manual"}).status_code == 201
     disabled = AgentOS(db=db, telemetry=False)

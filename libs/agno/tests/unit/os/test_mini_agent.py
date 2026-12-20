@@ -126,12 +126,12 @@ def test_no_other_framework_id_can_execute_a_routine(tmp_path, executor_id):
 
 def test_mini_agent_needs_company_and_a_model(tmp_path):
     db = SqliteDb(db_file=str(tmp_path / "os.db"))
-    os = AgentOS(db=db, manager=OSManager(model=CountingModel()), telemetry=False)
-    with pytest.raises(ValueError, match="configure CompanyConfig"):
+    os = AgentOS(db=db, manager=OSManager(model=CountingModel()), goals=False, telemetry=False)
+    with pytest.raises(ValueError, match="configure Goals"):
         _routine_executor_endpoint("agent", MINI_AGENT_ID, os.registry, agent_os=os)
     os = AgentOS(db=db, company=CompanyConfig(), telemetry=False)
     assert os._mini_agent is None
-    with pytest.raises(ValueError, match="Mini Agent unavailable: configure CompanyConfig\\(model="):
+    with pytest.raises(ValueError, match="Mini Agent unavailable: configure Goals\\(model="):
         _routine_executor_endpoint("agent", MINI_AGENT_ID, os.registry, agent_os=os)
 
 
