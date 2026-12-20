@@ -577,7 +577,7 @@ async def _finish(
         else (None, "")
     )
     if ctx.company and ctx.markdown and not view and not state.terminal_status:
-        remaining += await reply_links(ctx, event_context, client, state.streamed_content or remaining, streaming=True)
+        remaining += reply_links(event_context, state.streamed_content, streaming=True)
     await stream.stop(
         markdown_text=None if view else remaining or None,
         chunks=state.resolve_all_pending(state.card_status()) or None,
@@ -898,7 +898,7 @@ async def post_response(
             await _reply(client, ctx, event_context, after, metadata)
     else:
         if ctx.company and ctx.markdown and status == RunStatus.completed:
-            content += await reply_links(ctx, event_context, client, content, streaming=False)
+            content += reply_links(event_context, content, streaming=False)
         await _reply(client, ctx, event_context, content, metadata)
     ctx.runs.record_reply(metadata)
     if content.strip() and status == RunStatus.completed:

@@ -429,31 +429,18 @@ def test_local_result_links_related_pr_from_brief_and_evidence_once(company):
     assert "[Issue #5](https://github.com/example/site/issues/5)" in body
 
 
-def test_review_links_both_numbers_after_the_brief_was_rewritten(company):
+def test_task_never_builds_links_from_numbers_and_an_unrelated_repository(company):
     db, agent_os, task = company
+    link = "https://github.com/upstream/library/issues/6000"
     _set_task(
         db,
         task,
-        title="Review #52 and PR #84 in a sandbox",
-        brief="Test current main and the PR head in example/site using offline tests.",
-        result={"run_id": task_run_id(task["id"], 1), "status": "COMPLETED", "content": "PR #84 needs more work."},
+        title="Fix #52",
+        brief=f"Compare with {link}.",
+        result={"run_id": task_run_id(task["id"], 1), "status": "COMPLETED", "content": "Opened PR #84."},
     )
     body = _result_text(db, agent_os, task)
-    assert body.count("[Issue #52](https://github.com/example/site/issues/52)") == 1
-    assert body.count("[PR #84](https://github.com/example/site/pull/84)") == 1
-
-
-def test_explicit_pr_in_result_disambiguates_a_bare_title_number(company):
-    db, agent_os, task = company
-    _set_task(
-        db,
-        task,
-        title="Check #84",
-        brief="Review the repository example/site.",
-        result={"run_id": task_run_id(task["id"], 1), "status": "COMPLETED", "content": "PR #84 passed."},
-    )
-    body = _result_text(db, agent_os, task)
-    assert "[PR #84](https://github.com/example/site/pull/84)" in body and "/issues/84" not in body
+    assert link in body and body.count("github.com") == 1
 
 
 def test_task_links_do_not_guess_a_repository_or_duplicate_existing_links(company):

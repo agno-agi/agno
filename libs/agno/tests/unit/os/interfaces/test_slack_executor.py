@@ -299,10 +299,10 @@ async def test_unmarked_text_is_an_answer_even_when_it_says_skip_reply():
 async def test_super_followup_recovers_only_referenced_links_from_the_thread():
     issue = "https://github.com/example/site/issues/52"
     pr = "https://github.com/example/site/pull/84"
-    entity = make_streaming_entity([content("Review #52 and PR #"), content("84 in a sandbox?")])
+    entity = make_streaming_entity([content("Review issue #52 and PR #"), content("84 in a sandbox?")])
     ctx, client = make_ctx(agent=entity, streaming=True), make_client()
     ctx.company = SimpleNamespace(report_background_runs=False, agent_os=None)
-    event = make_message_event_context(ctx)
+    event = make_message_event_context(ctx, text="Review Example/Site.")
     event.thread_context = [
         {"speaker": "assistant", "text": f"<{issue}|Issue #52> and <{pr}|PR #84>"},
         {"speaker": "assistant", "text": "See https://github.com/example/site/pull/912"},
@@ -335,27 +335,31 @@ async def test_super_followup_avoids_ambiguous_links_and_keeps_visible_links_onc
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("unavailable", [False, True])
-async def test_direct_super_mention_recovers_only_the_bots_prior_links(unavailable):
-    reply = "Review #52 and PR #84 in a sandbox?"
-    entity = make_streaming_entity([content(reply)])
-    ctx, client = make_ctx(agent=entity, streaming=True), make_client()
+@pytest.mark.parametrize("reply", ["Issue #52 in example/other is closed.", "Option #52 is cheaper.", "PR #52 passed."])
+async def test_super_followup_skips_unrelated_references(reply):
+    ctx, client = make_ctx(agent=make_streaming_entity([content(reply)])), make_client()
+    ctx.company = SimpleNamespace(report_background_runs=False, agent_os=None)
+    event = make_message_event_context(ctx)
+    event.thread_context = [{"speaker": "assistant", "text": "https://github.com/example/site/issues/52"}]
+    await run_event(event, client, ctx)
+    assert stream_text(client) == reply
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("partial", [False, True])
+async def test_super_checks_the_whole_reply_including_run_completed(partial):
+    link = "https://github.com/example/site/pull/84"
+    reply = "PR #84 needs more work on issue #52."
+    events: List[Any] = [content(reply)] if partial else []
+    events.append(RunCompletedEvent(run_id="run-1", content=f"{reply} {link}" if partial else reply))
+    ctx, client = make_ctx(agent=make_streaming_entity(events)), make_client()
     ctx.company = SimpleNamespace(report_background_runs=False, agent_os=None)
     ctx.bot_user_id = BOT_USER_ID
-    event = make_message_event_context(ctx, text="Please review", type="app_mention", thread_ts="99.0")
-    issue = "https://github.com/example/site/issues/52"
-    pr = "https://github.com/example/site/pull/84"
-    client.conversations_replies = AsyncMock(
-        side_effect=RuntimeError("No thread access") if unavailable else None,
-        return_value={
-            "messages": [
-                {"user": BOT_USER_ID, "text": f"<{issue}|Issue #52>"},
-                {"user": "U_OTHER", "text": f"<{pr}|PR #84>"},
-            ]
-        },
-    )
+    event = make_message_event_context(ctx, text=f"Review {link} and issue #52", type="app_mention", thread_ts="99.0")
+    event.queued = partial
     await run_event(event, client, ctx)
-    assert stream_text(client) == (reply if unavailable else f"{reply}\n\n[Issue #52]({issue})")
+    assert stream_text(client) == (f"{reply} {link}" if partial else f"{reply}\n\n[PR #84]({link})")
+    client.conversations_replies.assert_not_called()
 
 
 # -- Status per terminal path --
