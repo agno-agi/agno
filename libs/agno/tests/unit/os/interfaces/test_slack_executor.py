@@ -939,6 +939,27 @@ class TestRendering:
         assert title == "Compare the quarterly revenue figures across all…"
 
     @pytest.mark.asyncio
+    async def test_title_keeps_mentions_and_shows_no_other_markup_or_code_fence(self):
+        entity = make_streaming_entity([content("ok")])
+        ctx = make_ctx(agent=entity, streaming=True)
+        client = make_client()
+        text = "ask <@U2> <!subteam^S3> in <#C9|ops> on <https://agno.com|docs>: ```a &lt; b```"
+        await run_event(make_message_event_context(ctx, text=text, ts="300.1", channel="D1"), client, ctx)
+        title = client.assistant_threads_setTitle.call_args.kwargs["title"]
+        # Slack shows the names for <@U2> and <!subteam^S3>, and a typed < only when it stays escaped
+        assert title == "ask <@U2> <!subteam^S3> in ops on docs: a &lt; b"
+        # Japanese has no spaces, so the cut can fall inside a mention or an escaped character
+        for before, cut in (
+            (40, "<@U0123456789>"),
+            (48, "<@U0123456789>"),
+            (30, "<!subteam^S0123456789>"),
+            (46, "&lt;"),
+        ):
+            text, ts = "東" * before + cut + "さん", f"300.{before}{len(cut)}"
+            await run_event(make_message_event_context(ctx, text=text, ts=ts, channel="D1"), client, ctx)
+            assert client.assistant_threads_setTitle.call_args.kwargs["title"] == "東" * before + "…"
+
+    @pytest.mark.asyncio
     async def test_user_token_post_with_a_bot_id_in_channel_streams(self):
         entity = make_streaming_entity([content("ok " * 60)])
         ctx = make_ctx(agent=entity, streaming=True, respond_to_other_apps=True)

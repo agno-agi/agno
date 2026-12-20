@@ -461,7 +461,7 @@ through `/slack/interactions`. The `hitl_*.py` files cover confirmation, user
 input, external execution, and a compound incident flow. A second click on a
 card that is already being submitted gets "Already submitted"; a card whose run
 is no longer paused reads "This approval is no longer active", and only the
-clicker is told to send a new message to start again.
+clicker is told to send a new message to continue.
 
 Team-level approval lives in
 [`05_human_in_the_loop/team_approval.py`](../05_human_in_the_loop/team_approval.py);
@@ -527,7 +527,7 @@ export ANTHROPIC_API_KEY="sk-ant-..."
 
 - A request expires after the agent's `hitl_timeout` (900 seconds by default).
   A click after that answers "This approval is no longer active. Send a new
-  message to start again."
+  message to continue."
 - A restart while a request is waiting ends that run, and its card reads
   "Stopped".
 - Every external agent sees the Slack channel context as a block after the
@@ -616,9 +616,9 @@ list replaces the defaults, so keep `/health` and `/docs` in it.
 - **An approval decided outside Slack does not post into the thread.** When a
   Claude Code or Codex approval is decided through the AgentOS API or UI, the run
   finishes, but nothing is posted into the Slack thread; the next click on the
-  card answers "This approval is no longer active. Send a new message to start
-  again." A later message in the thread sees the result. Pressing Stop on the
-  card while that run is still running does not stop it.
+  card answers "This approval is no longer active. Send a new message to
+  continue." A later message in the thread sees the result. Pressing Stop on
+  the card while that run is still running does not stop it.
 - **A paused Workflow step is resolved in AgentOS.** Slack shows "Run paused —
   please resolve it in AgentOS. The result shows there, not in this thread."
   Continuing the run in AgentOS completes it, but nothing is posted into the

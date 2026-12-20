@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import html
 import inspect
 import math
 import time
@@ -41,6 +40,7 @@ from agno.os.interfaces.slack.helpers import (
     clear_status,
     delete_awaiting_indicator,
     download_event_files_async,
+    plain_text,
     post_ephemeral,
     run_error_reply,
     send_slack_message_async,
@@ -467,7 +467,7 @@ async def _render(
                         event_context.channel, event_context.thread_ts
                     ):
                         # The title is the message without the bot's mention, not with the bot's name in its place
-                        title = html.unescape(strip_bot_mention(event_context.event.get("text", ""), ctx.bot_user_id))
+                        title = plain_text(strip_bot_mention(event_context.event.get("text", ""), ctx.bot_user_id))
                         await set_title(client, event_context.channel, event_context.thread_ts, title)
                 # A view is a single final Block Kit message. Hold its prefix even across token boundaries.
                 if state.sent_text or not (ctx.generated_views and ctx.markdown and is_view_prefix(state.text_buffer)):

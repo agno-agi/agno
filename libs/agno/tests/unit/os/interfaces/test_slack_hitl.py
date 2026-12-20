@@ -397,16 +397,25 @@ class TestSubmit:
         assert ctx.runs.claim_run("run-1") is True
 
     @pytest.mark.asyncio
-    async def test_failed_run_read_does_not_say_to_start_again(self):
+    @pytest.mark.parametrize("failing", ["owner check", "submit", "check status"])
+    async def test_failed_run_read_asks_to_try_again(self, failing):
+        requirement = _make_requirement()
+        if failing == "check status":
+            requirement = _make_requirement(approval_type="required", approval_id="appr-1")
         entity = _make_entity()
-        entity.aget_run_output = AsyncMock(side_effect=RuntimeError("db down"))
+        entity.db = Mock(get_approval=Mock(return_value={"id": "appr-1", "status": "approved"}))
+        reads = [] if failing == "owner check" else [_paused_run([requirement])]
+        entity.aget_run_output = AsyncMock(side_effect=[*reads, RuntimeError("db down")])
         client = make_async_client_mock()
 
-        await hitl.handle_submit(_submit_payload(_approved_blocks()), client, make_ctx(agent=entity))
+        if failing == "check status":
+            await hitl.handle_check_status(_check_status_payload(), client, make_ctx(agent=entity))
+        else:
+            await hitl.handle_submit(_submit_payload(_approved_blocks()), client, make_ctx(agent=entity))
 
         # The run may still wait, so its card stays live
         client.chat_update.assert_not_awaited()
-        assert _ephemerals(client) == [hitl.NO_LONGER_ACTIVE_MESSAGE]
+        assert _ephemerals(client) == [hitl._RUN_NOT_READ_MESSAGE]
 
     @pytest.mark.asyncio
     async def test_continue_failure_marks_card_could_not_resume(self):
