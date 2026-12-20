@@ -55,7 +55,13 @@ from agno.knowledge.remote_content.remote_content import (
 from agno.knowledge.remote_knowledge import RemoteKnowledge
 from agno.knowledge.reranker.base import Reranker
 from agno.knowledge.types import ContentType
-from agno.knowledge.utils import get_agno_metadata, merge_user_metadata, set_agno_metadata, strip_agno_metadata
+from agno.knowledge.utils import (
+    _is_managed_page,
+    get_agno_metadata,
+    merge_user_metadata,
+    set_agno_metadata,
+    strip_agno_metadata,
+)
 from agno.utils.http import async_fetch_with_retry
 from agno.utils.knowledge import strict_user_id_kwarg
 from agno.utils.log import log_debug, log_error, log_info, log_warning
@@ -1344,6 +1350,9 @@ class Knowledge(RemoteKnowledge):
     def _catalog_filters(self, *, listing: bool = False) -> Dict[str, Any]:
         return {"linked_to": self.name} if listing else {}
 
+    async def _acatalog_filters(self, *, listing: bool = False) -> Dict[str, Any]:
+        return self._catalog_filters(listing=listing)
+
     def get_content(
         self,
         limit: Optional[int] = None,
@@ -1380,13 +1389,14 @@ class Knowledge(RemoteKnowledge):
         if self.contents_db is None:
             raise ValueError("No contents db provided")
 
+        filters = await self._acatalog_filters(listing=True)
         if isinstance(self.contents_db, AsyncBaseDb):
             contents, count = await self.contents_db.get_knowledge_contents(
                 limit=limit,
                 page=page,
                 sort_by=sort_by,
                 sort_order=sort_order,
-                **self._catalog_filters(listing=True),
+                **filters,
                 user_id=user_id,
             )
         else:
@@ -1395,7 +1405,7 @@ class Knowledge(RemoteKnowledge):
                 page=page,
                 sort_by=sort_by,
                 sort_order=sort_order,
-                **self._catalog_filters(listing=True),
+                **filters,
                 user_id=user_id,
             )
         return [self._content_row_to_content(row) for row in contents], count
@@ -1418,12 +1428,11 @@ class Knowledge(RemoteKnowledge):
         if self.contents_db is None:
             raise ValueError("No contents db provided")
 
+        filters = await self._acatalog_filters()
         if isinstance(self.contents_db, AsyncBaseDb):
-            content_row = await self.contents_db.get_knowledge_content(
-                content_id, user_id=user_id, **self._catalog_filters()
-            )
+            content_row = await self.contents_db.get_knowledge_content(content_id, user_id=user_id, **filters)
         else:
-            content_row = self.contents_db.get_knowledge_content(content_id, user_id=user_id, **self._catalog_filters())
+            content_row = self.contents_db.get_knowledge_content(content_id, user_id=user_id, **filters)
 
         if content_row is None:
             return None
@@ -1452,12 +1461,11 @@ class Knowledge(RemoteKnowledge):
         if self.contents_db is None:
             raise ValueError("No contents db provided")
 
+        filters = await self._acatalog_filters()
         if isinstance(self.contents_db, AsyncBaseDb):
-            content_row = await self.contents_db.get_knowledge_content(
-                content_id, user_id=user_id, **self._catalog_filters()
-            )
+            content_row = await self.contents_db.get_knowledge_content(content_id, user_id=user_id, **filters)
         else:
-            content_row = self.contents_db.get_knowledge_content(content_id, user_id=user_id, **self._catalog_filters())
+            content_row = self.contents_db.get_knowledge_content(content_id, user_id=user_id, **filters)
 
         if content_row is None:
             return None, "Content not found"
@@ -1503,6 +1511,8 @@ class Knowledge(RemoteKnowledge):
 
         if content is None and self.contents_db is not None:
             content = self.get_content_by_id(content_id, user_id=user_id)
+        if content is not None and _is_managed_page(content.file_type, content.metadata):
+            return False
 
         # A site row owns its page rows: deleting it deletes them and their vectors.
         # ``_seen`` guards against a metadata cycle and marks the cascade for the
@@ -1602,6 +1612,8 @@ class Knowledge(RemoteKnowledge):
 
         if content is None and self.contents_db is not None:
             content = await self.aget_content_by_id(content_id, user_id=user_id)
+        if content is not None and _is_managed_page(content.file_type, content.metadata):
+            return False
 
         # See the matching cascade in ``remove_content_by_id``.
         seen = _seen if _seen is not None else set()
@@ -1657,6 +1669,8 @@ class Knowledge(RemoteKnowledge):
         contents, _ = self.get_content(user_id=user_id)
         all_removed = True
         for content in contents:
+            if _is_managed_page(content.file_type, content.metadata):
+                continue
             if content.id is not None and not self._content_is_shared(content, user_id):
                 if self.get_content_by_id(content.id, user_id=user_id) is None:
                     continue  # already removed by an earlier row's cascade
@@ -1671,6 +1685,8 @@ class Knowledge(RemoteKnowledge):
         contents, _ = await self.aget_content(user_id=user_id)
         all_removed = True
         for content in contents:
+            if _is_managed_page(content.file_type, content.metadata):
+                continue
             if content.id is not None and not self._content_is_shared(content, user_id):
                 if await self.aget_content_by_id(content.id, user_id=user_id) is None:
                     continue  # already removed by an earlier row's cascade
@@ -4841,6 +4857,8 @@ class Knowledge(RemoteKnowledge):
             if content_row is None:
                 log_warning(f"Content row not found for id: {content.id}, cannot update status")
                 return None
+            if _is_managed_page(content_row.type, content_row.metadata):
+                return None
             if user_id is not None and content_row.user_id is None:
                 # Shared content is readable by a scoped caller but not theirs to change
                 log_debug(f"Skipping update of content {content.id}: shared content is not owned by {user_id}")
@@ -4895,6 +4913,8 @@ class Knowledge(RemoteKnowledge):
                 content_row = self.contents_db.get_knowledge_content(content.id, user_id=user_id)
             if content_row is None:
                 log_warning(f"Content row not found for id: {content.id}, cannot update status")
+                return None
+            if _is_managed_page(content_row.type, content_row.metadata):
                 return None
             if user_id is not None and content_row.user_id is None:
                 # See the matching guard in ``_update_content``.

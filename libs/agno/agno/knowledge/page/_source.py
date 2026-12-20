@@ -74,6 +74,12 @@ def _origin(parts: SplitResult) -> str:
     return parts.scheme + "://" + authority
 
 
+def same_source(first: str, second: str) -> bool:
+    """Allow an explicit default port without changing the stored binding."""
+    a, b = urlsplit(first), urlsplit(second)
+    return _origin(a) == _origin(b) and a.path == b.path
+
+
 def site_url(url: str, allow_local: bool, *, resolve_index: bool = False) -> str:
     """Resolve a site root independently of the exact URL used by legacy sync bindings."""
     if not isinstance(url, str) or "?" in url or "#" in url:
@@ -82,6 +88,8 @@ def site_url(url: str, allow_local: bool, *, resolve_index: bool = False) -> str
     parts = urlsplit(url)
     path = parts.path.rstrip("/")
     if resolve_index:
+        if path.lower().endswith(".txt") and not path.endswith("/llms.txt"):
+            raise ValueError("Pass a documentation site root or its llms.txt index URL")
         path = path.removesuffix("/llms.txt")
     return _origin(parts) + path
 
@@ -300,7 +308,7 @@ class PageSource:
             _, entries = self.reader.parse_llms_txt("## Pages\n" + content, index)
             # The reader ignores malformed links. A truncated index can still
             # yield valid entries, but must never authorize deletion.
-            listed = sum(1 for _ in re.finditer(r"^[ \t]*[-*+][ \t]+\[", content, re.M))
+            listed = sum(1 for _ in re.finditer(r"^[ \t]*[-*+][ \t]*\[", content, re.M))
             if not entries or len(entries) < listed:
                 self.complete = False
             for entry in entries:

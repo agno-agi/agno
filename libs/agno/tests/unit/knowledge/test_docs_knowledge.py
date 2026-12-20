@@ -47,6 +47,12 @@ def test_configuration_and_identity(db):
     assert risky._pages().lock_key != docs._pages().lock_key
 
 
+@pytest.mark.parametrize("filename", ["llms-full.txt", "other.txt"])
+def test_reject_unsupported_index(db, filename):
+    with pytest.raises(ValueError, match="llms.txt"):
+        DocsKnowledge(db=db, url=SITE + "/" + filename)
+
+
 def test_overrides(db):
     embedder = OpenAIEmbedder(id="text-embedding-3-large", dimensions=1024)
     docs = DocsKnowledge(db=db, url=SITE, embedder=embedder)

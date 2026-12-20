@@ -18,7 +18,6 @@ docs = DocsKnowledge(db=db, url=environ["DOCS_URL"])
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    docs.setup()
     result = docs.search_pages("Agent")
     if result.results:
         hit = result.results[0]

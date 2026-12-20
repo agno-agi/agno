@@ -3212,8 +3212,83 @@ def test_docs_knowledge_namespace_and_catalog_isolation(docs_site):
     moved = DocsKnowledge(
         db=first.content_db, id=other.id, url="https://elsewhere.example.org", embedder=RecordingEmbedder()
     )
-    with pytest.raises(ValueError, match="bound to another documentation source"):
-        moved.refresh()
+    for operation in (moved.setup, moved.list_pages, moved.get_content, moved.refresh):
+        with pytest.raises(ValueError, match="bound to another documentation source"):
+            operation()
+
+
+@pytest.mark.asyncio
+async def test_docs_knowledge_first_read_prepares_storage_without_fetching(docs_site, monkeypatch):
+    from agno.knowledge import DocsKnowledge
+
+    docs, _ = docs_site
+    docs.refresh()
+    monkeypatch.setattr(PageSource, "fetch", lambda *args: pytest.fail("serving fetched the site"))
+
+    def replica():
+        return DocsKnowledge(db=docs.content_db, url=docs.url, embedder=RecordingEmbedder())
+
+    assert "Use Agent" in replica().read_full_page("/agent")
+    assert (await replica().asearch("Agent"))[0].meta_data["path"] == "/agent.md"
+    assert "Use Agent" in await replica().filesystem.arun_command("cat /agent")
+    assert (await replica().aget_content())[1] == 3
+
+
+@pytest.mark.asyncio
+async def test_docs_knowledge_shared_catalog_mutations(docs_site):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from agno.db.schemas.knowledge import KnowledgeRow
+    from agno.knowledge.content import Content
+    from agno.os.routers.knowledge import get_knowledge_router
+
+    docs, _ = docs_site
+    docs.refresh()
+    before = docs.list_pages()
+    rows, count = docs.get_content()
+    assert count == 3
+    ordinary = Knowledge(content_db=docs.content_db)
+    app = FastAPI()
+    app.include_router(get_knowledge_router([ordinary]))
+
+    with TestClient(app) as client:
+        for row in rows:
+            path = "/knowledge/content/" + row.id
+            assert client.delete(path).status_code == 400
+            assert client.patch(path, data={"name": "changed"}).status_code == 400
+            assert client.post(path + "/refresh").status_code == 400
+            assert not ordinary.remove_content_by_id(row.id)
+            assert not await ordinary.aremove_content_by_id(row.id)
+            assert ordinary.patch_content(Content(id=row.id, name="changed")) is None
+            assert await ordinary.apatch_content(Content(id=row.id, name="changed")) is None
+
+        plain = KnowledgeRow(name="Ordinary", description="Uploaded file", type="text")
+        docs.content_db.upsert_knowledge_content(plain)
+        assert client.delete("/knowledge/content").status_code == 200
+        assert ordinary.get_content_by_id(plain.id) is None
+        docs.content_db.upsert_knowledge_content(plain)
+        assert ordinary.remove_all_content()
+        assert ordinary.get_content_by_id(plain.id) is None
+
+    assert docs.get_content()[1] == 3 and docs.list_pages() == before
+    assert all(docs.get_content_by_id(row.id).name == row.name for row in rows)
+    assert docs.search_pages("Agent").results[0].path == "/agent.md"
+
+
+def test_docs_knowledge_recovers_metadata_on_repeated_failure(docs_site):
+    docs, site = docs_site
+    del site[docs.url + "/tools.md"]
+    assert docs.refresh().failed == 1
+    failed = next(row for row in docs.get_content()[0] if row.name == "Tools")
+    db = docs.content_db
+    row = db.get_knowledge_content(failed.id)
+    del row.metadata["_agno"]["namespace"]
+    db.upsert_knowledge_content(row)
+    assert docs.get_content_by_id(failed.id) is None
+    assert docs.refresh().failed == 1
+    assert docs.get_content()[1] == 3
+    assert docs.get_content_status(failed.id)[1] == "page_sync_failed"
 
 
 @pytest.mark.parametrize("profile", ["markdown", "fumadocs", "mintlify"])
@@ -3259,8 +3334,9 @@ async def test_docs_knowledge_adopts_legacy_index_without_embedding(engine, monk
     client.with_options.return_value.embeddings.create.side_effect = embed
     monkeypatch.setattr(OpenAIEmbedder, "client", property(lambda self: client))
     base = "https://docs.example.org"
+    source = base + ":443"
     raw = 'export const value = "keep"\n\n# Agent\n\nAgent &amp; tools.\n'
-    site = {base + "/llms.txt": "- [Agent](/agent.md)", base + "/agent.md": raw}
+    site = {source + "/llms.txt": "- [Agent](/agent.md)", source + "/agent.md": raw}
     monkeypatch.setattr(PageSource, "fetch", lambda self, url, max_bytes: site[url])
 
     def storage():
@@ -3291,13 +3367,14 @@ async def test_docs_knowledge_adopts_legacy_index_without_embedding(engine, monk
     legacy = Knowledge(name="Docs Knowledge", content_db=db, **storage())
     legacy.setup()
     assert (
-        legacy.sync_pages(url=base + "/llms.txt", public_url=base, transform=transform, index_version="1").updated == 1
+        legacy.sync_pages(url=source + "/llms.txt", public_url=base, transform=transform, index_version="1").updated
+        == 1
     )
     client.with_options.return_value.embeddings.create.assert_called_once()
     client.reset_mock()
     before, binding = legacy.list_pages(), legacy.inspect_page_source()
     docs = DocsKnowledge(
-        id="agno-docs", name="Agno Docs", db=db, url=base, transform=transform, index_version="1", **storage()
+        id="agno-docs", name="Agno Docs", db=db, url=source, transform=transform, index_version="1", **storage()
     )
     assert docs._pages().lock_key == legacy._pages().lock_key
     assert (await docs.arefresh()).status == "unchanged"
@@ -3343,11 +3420,13 @@ def test_docs_knowledge_agentos(docs_site):
     from fastapi.testclient import TestClient
 
     from agno.agent import Agent
+    from agno.knowledge import DocsKnowledge
     from agno.os import AgentOS
     from agno.registry import Registry
 
-    docs, _ = docs_site
-    docs.refresh()
+    writer, _ = docs_site
+    writer.refresh()
+    docs = DocsKnowledge(db=writer.content_db, url=writer.url, embedder=RecordingEmbedder())
     agent = Agent(name="Reader", search_knowledge=False, telemetry=False)
     os = AgentOS(
         db=docs.content_db, agents=[agent], knowledge=[docs], registry=Registry(knowledge=[docs]), telemetry=False
@@ -3406,11 +3485,12 @@ def test_docs_knowledge_dimension_mismatch_fails_before_embedding(docs_site):
     assert not replacement.calls
 
 
-def test_docs_knowledge_malformed_discovery_preserves_published_pages(docs_site):
+@pytest.mark.parametrize("line", ["-  [Tools](tools.md", "-[Tools](tools.md)", "- [Tools](   )", "- [Tools]()"])
+def test_docs_knowledge_malformed_discovery_preserves_published_pages(docs_site, line):
     docs, site = docs_site
     assert docs.refresh().updated == 2
     before = docs.list_pages()
-    site[docs.index_url] = "- [Agent](agent.md)\n-  [Tools](tools.md"
+    site[docs.index_url] = "- [Agent](agent.md)\n" + line
     report = docs.refresh()
     assert report.status == "partial" and "incomplete_discovery" in report.errors
     assert report.deleted == 0 and docs.list_pages() == before

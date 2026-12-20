@@ -20,11 +20,11 @@ agent = Agent(
     search_knowledge=True,
 )
 agent_os = AgentOS(db=db, agents=[agent], knowledge=[docs])
+app = agent_os.get_app()
 
 # ---------------------------------------------------------------------------
 # Run example
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    docs.setup()
-    agent_os.serve(app=agent_os.get_app())
+    agent_os.serve(app=app)

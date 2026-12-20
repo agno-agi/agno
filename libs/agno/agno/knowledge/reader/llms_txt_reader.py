@@ -176,6 +176,8 @@ class LLMsTxtReader(Reader):
                 link_match = _LINK_PATTERN.match(line.strip())
                 if link_match:
                     url = link_match.group(2).strip()
+                    if not url:
+                        continue
                     if not url.startswith(("http://", "https://")):
                         url = urljoin(base_url, url)
                     entries.append(

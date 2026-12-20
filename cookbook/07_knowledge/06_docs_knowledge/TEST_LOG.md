@@ -3,7 +3,7 @@
 Ran the scripts in this directory against disposable PostgreSQL with pgvector.
 The harness supplied deterministic OpenAI embedding responses and a one-page
 site. It exercised the chat examples' search and filesystem tools in place of
-live model calls and used TestClient in place of a listening AgentOS server.
+live model calls. AgentOS checks used both TestClient and a local Uvicorn server.
 The local example fetched over HTTP. These checks measure functionality only.
 
 ### 01_index.py
@@ -32,7 +32,9 @@ The local example fetched over HTTP. These checks measure functionality only.
 
 **Description:** Serve with AgentOS.
 
-**Result:** The in-process API listed the published page and source.
+**Result:** TestClient and Uvicorn both listed the published page and source.
+Uvicorn imported `03_agent_os:app` and served the first catalog request without
+an explicit setup call.
 
 ---
 
@@ -93,5 +95,15 @@ The local example fetched over HTTP. These checks measure functionality only.
 **Description:** Develop locally.
 
 **Result:** A loopback HTTP server served the index and its relative Markdown link.
+
+---
+
+### README.md / Adopt an existing index
+
+**Status:** PASS
+
+**Description:** Run the adoption example against a site indexed by `Knowledge.sync_pages()`.
+
+**Result:** The first refresh returned `unchanged`, preserved the page revision and made no embedding calls.
 
 ---
