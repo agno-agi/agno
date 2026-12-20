@@ -2485,9 +2485,14 @@ class BaseDb(ABC):
         raise NotImplementedError
 
     def claim_due_schedule(
-        self, worker_id: str, lock_grace_seconds: int = 300, *, exclude_managed_by: Optional[str] = None
+        self,
+        worker_id: str,
+        lock_grace_seconds: int = 300,
+        *,
+        exclude_managed_by: Optional[str] = None,
+        exclude_schedule_id: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
-        """Atomically claim a due schedule, skipping rows owned by exclude_managed_by when set."""
+        """Atomically claim a due schedule, skipping the specified owner and schedule ID when set."""
         raise NotImplementedError
 
     def release_schedule(
@@ -4796,9 +4801,14 @@ class AsyncBaseDb(ABC):
         raise NotImplementedError
 
     async def claim_due_schedule(
-        self, worker_id: str, lock_grace_seconds: int = 300, *, exclude_managed_by: Optional[str] = None
+        self,
+        worker_id: str,
+        lock_grace_seconds: int = 300,
+        *,
+        exclude_managed_by: Optional[str] = None,
+        exclude_schedule_id: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
-        """Atomically claim a due schedule, skipping rows owned by exclude_managed_by when set."""
+        """Atomically claim a due schedule, skipping the specified owner and schedule ID when set."""
         raise NotImplementedError
 
     async def release_schedule(

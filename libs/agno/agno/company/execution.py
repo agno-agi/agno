@@ -71,7 +71,31 @@ def _registered_component(registry: Any, executor_type: str, executor_id: Option
         raise ValueError(str(exc)) from exc
 
 
-def _executor(registry: Any, executor_type: Optional[str], executor_id: Optional[str], accepting: bool = False) -> Any:
+def _unserved_executor_reason(agent_os: Any, kind: Optional[str], executor_id: Optional[str]) -> Optional[str]:
+    """Only implicit Goals leave code-defined registry entries off the run routes.
+
+    Check the owning OS, since several deployments can share a registry. Published
+    Studio components are loaded by the run routes separately from code entries.
+    """
+    if not getattr(agent_os, "_implicit_goals", False) or not executor_id or kind not in ("agent", "team", "workflow"):
+        return None
+    component = getattr(agent_os.registry, "get_" + kind)(executor_id)
+    if component is None or any(component is served for served in getattr(agent_os, kind + "s") or []):
+        return None
+    return (
+        f"The {kind} '{executor_id}' is registered but not served by this AgentOS. "
+        f"Include it in AgentOS({kind}s=[...]) or select a served executor."
+    )
+
+
+def _executor(
+    registry: Any,
+    executor_type: Optional[str],
+    executor_id: Optional[str],
+    accepting: bool = False,
+    *,
+    agent_os: Any = None,
+) -> Any:
     if (executor_type, executor_id) == ("agent", MINI_AGENT_ID):
         # Among framework IDs only Mini Agent executes Tasks. It is served for Company runs, outside the registry lists.
         component = getattr(registry, "_mini_agent", None)
@@ -83,6 +107,9 @@ def _executor(registry: Any, executor_type: Optional[str], executor_id: Optional
     component = _registered_component(registry, executor_type, executor_id)
     if component is None:
         raise ValueError("Task executor is missing from the registry")
+    reason = _unserved_executor_reason(agent_os, executor_type, executor_id)
+    if reason:
+        raise ValueError(reason)
     if not accepting:
         from agno.agent import RemoteAgent
         from agno.team import RemoteTeam
