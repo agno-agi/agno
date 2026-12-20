@@ -2783,6 +2783,12 @@ def get_workflow_router(
             media_type="text/event-stream",
         )
 
+    async def require_poll_access(request: Request) -> None:
+        # A verified service account can poll its own runs after losing permission
+        # to start new ones. Keep the existing execution gate for other callers.
+        action = "read" if getattr(request.state, "_agno_verified_pat_app", None) is request.app else "run"
+        await require_resource_access("workflows", action, "workflow_id")(request)
+
     @router.get(
         "/workflows/{workflow_id}/runs/{run_id}",
         tags=["Workflows"],
@@ -2796,7 +2802,7 @@ def get_workflow_router(
             200: {"description": "Run output retrieved successfully"},
             404: {"description": "Workflow or run not found", "model": NotFoundResponse},
         },
-        dependencies=[Depends(require_resource_access("workflows", "run", "workflow_id"))],
+        dependencies=[Depends(require_poll_access)],
     )
     async def get_workflow_run(
         request: Request,

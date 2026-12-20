@@ -74,7 +74,6 @@ async def require_verified_public_workflow(request: Request, settings: AgnoAPISe
         action = "read" if request.method == "GET" else "run"
         if not await acheck_resource_access(request, workflow_id, "workflows", action):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
-    request.state._agno_public_workflow = True
 
 
 @lru_cache(maxsize=1)
@@ -1078,18 +1077,7 @@ def require_resource_access(resource_type: str, action: str, resource_id_param: 
 
         # Get the resource_id from path parameters
         resource_id = request.path_params.get(resource_id_param)
-        # A verified public workflow GET is authorized as a read, even where the route's
-        # nominal action is stricter (main's public-workflow path).
-        effective_action = (
-            "read"
-            if (
-                getattr(request.state, "_agno_public_workflow", False)
-                and resource_type == "workflows"
-                and request.method == "GET"
-            )
-            else action
-        )
-        if resource_id and not await acheck_resource_access(request, resource_id, resource_type, effective_action):
+        if resource_id and not await acheck_resource_access(request, resource_id, resource_type, action):
             # Record the per-resource DENY. The route gate already logged an allow for
             # this request (with the concrete resource in the path), so a per-resource
             # ALLOW would only duplicate it -- but a per-resource DENY is otherwise
@@ -1103,7 +1091,7 @@ def require_resource_access(resource_type: str, action: str, resource_id_param: 
                 allowed=False,
                 target=f"{request.method} /{resource_type}/{resource_id}",
                 principal=getattr(request.state, "user_id", None),
-                required_scopes=[f"{resource_type}:{resource_id}:{effective_action}"],
+                required_scopes=[f"{resource_type}:{resource_id}:{action}"],
                 scopes=list(getattr(request.state, "scopes", None) or []),
                 claims=getattr(request.state, "claims", None),
                 reason="resource_access_denied",
