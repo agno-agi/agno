@@ -45,7 +45,7 @@ from agno.utils.log import (
     set_log_level_to_debug,
     set_log_level_to_info,
 )
-from agno.utils.message import get_conversation_text
+from agno.utils.message import escape_stored_content, get_conversation_text
 
 if TYPE_CHECKING:
     from agno.metrics import RunMetrics
@@ -208,7 +208,7 @@ class UserProfileStore(LearningStore):
         for field_name in updateable_fields:
             value = getattr(data, field_name, None)
             if value:
-                profile_parts.append(f"{field_name.replace('_', ' ').title()}: {value}")
+                profile_parts.append(f"{field_name.replace('_', ' ').title()}: {escape_stored_content(str(value))}")
 
         if not profile_parts:
             return empty_block if self._should_expose_tools else ""

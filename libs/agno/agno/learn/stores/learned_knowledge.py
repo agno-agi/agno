@@ -41,7 +41,7 @@ from agno.utils.log import (
     set_log_level_to_debug,
     set_log_level_to_info,
 )
-from agno.utils.message import get_conversation_text
+from agno.utils.message import escape_stored_content, get_conversation_text
 
 if TYPE_CHECKING:
     from agno.metrics import RunMetrics
@@ -1451,20 +1451,20 @@ These insights are already in the knowledge base. Do not save variations of thes
         parts = []
 
         if hasattr(learning, "title") and learning.title:
-            parts.append(f"**{learning.title}**")
+            parts.append(f"**{escape_stored_content(str(learning.title))}**")
 
         if hasattr(learning, "learning") and learning.learning:
-            parts.append(learning.learning)
+            parts.append(escape_stored_content(str(learning.learning)))
 
         if hasattr(learning, "context") and learning.context:
-            parts.append(f"_Context: {learning.context}_")
+            parts.append(f"_Context: {escape_stored_content(str(learning.context))}_")
 
         if hasattr(learning, "tags") and learning.tags:
-            tags_str = ", ".join(learning.tags)
-            parts.append(f"_Tags: {tags_str}_")
+            tags_str = ", ".join(str(tag) for tag in learning.tags)
+            parts.append(f"_Tags: {escape_stored_content(tags_str)}_")
 
         if hasattr(learning, "namespace") and learning.namespace and learning.namespace != "global":
-            parts.append(f"_Namespace: {learning.namespace}_")
+            parts.append(f"_Namespace: {escape_stored_content(str(learning.namespace))}_")
 
         return "\n   ".join(parts)
 
