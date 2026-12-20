@@ -3485,7 +3485,152 @@ def test_docs_knowledge_dimension_mismatch_fails_before_embedding(docs_site):
     assert not replacement.calls
 
 
-@pytest.mark.parametrize("line", ["-  [Tools](tools.md", "-[Tools](tools.md)", "- [Tools](   )", "- [Tools]()"])
+@pytest.mark.asyncio
+async def test_docs_knowledge_concurrent_first_reads_share_setup(docs_site, monkeypatch):
+    import asyncio
+    import threading
+
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from agno.knowledge import DocsKnowledge
+    from agno.knowledge.page._coordinator import PageCoordinator
+    from agno.os.routers.knowledge import get_knowledge_router
+
+    writer, _ = docs_site
+    writer.refresh()
+    docs = DocsKnowledge(db=writer.content_db, url=writer.url, embedder=RecordingEmbedder())
+    app = FastAPI()
+    app.include_router(get_knowledge_router([docs]))
+    started, release = threading.Event(), threading.Event()
+    calls = []
+    setup = PageCoordinator.setup
+
+    def delayed(self, *, budget=None):
+        calls.append(self.namespace)
+        started.set()
+        assert release.wait(10)
+        setup(self, budget=budget)
+
+    monkeypatch.setattr(PageCoordinator, "setup", delayed)
+    async with AsyncClient(
+        transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test"
+    ) as client:
+        first = asyncio.create_task(docs.alist_pages())
+        try:
+            assert await asyncio.to_thread(started.wait, 5)
+            requests = [asyncio.create_task(client.get("/knowledge/content")) for _ in range(3)]
+            sync = asyncio.create_task(asyncio.to_thread(docs.list_pages))
+            cancelled = asyncio.create_task(docs.aread_page("/agent"))
+            await asyncio.sleep(0)
+            cancelled.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await cancelled
+        finally:
+            release.set()
+        responses = await asyncio.gather(*requests)
+        assert [r.status_code for r in responses] == [200, 200, 200]
+        assert all(r.json()["meta"]["total_count"] == 3 for r in responses)
+        assert await first == await sync
+        assert calls == [docs.page_store.namespace]
+
+
+@pytest.mark.asyncio
+async def test_docs_knowledge_setup_retry_and_read_deadline(docs_site, monkeypatch):
+    import asyncio
+    import time
+
+    from agno.knowledge.page._coordinator import PageCoordinator
+
+    docs, _ = docs_site
+    setup = PageCoordinator.setup
+    attempts = []
+
+    def slow_setup(self, *, budget=None):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise ValueError("transient setup failure")
+        time.sleep(2.1)
+        setup(self, budget=budget)
+
+    monkeypatch.setattr(PageCoordinator, "setup", slow_setup)
+    with pytest.raises(ValueError, match="transient setup failure"):
+        await docs.alist_pages()
+    results = await asyncio.gather(*(docs.alist_pages() for _ in range(8)))
+    assert all(not result.pages for result in results)
+    assert len(attempts) == 2
+
+
+@pytest.mark.parametrize("initially_empty", [True, False])
+def test_docs_knowledge_running_reader_rechecks_binding(docs_site, initially_empty):
+    from agno.knowledge import DocsKnowledge
+    from agno.knowledge.page import SearchUnavailable
+
+    reader, site = docs_site
+    if initially_empty:
+        assert not reader.list_pages().pages
+    else:
+        reader.refresh()
+        assert "Use Agent" in reader.read_full_page("/agent")
+    other = DocsKnowledge(
+        db=reader.content_db, url="https://new.example.org/guide", id=reader.id, embedder=RecordingEmbedder()
+    )
+    if not initially_empty:
+        reader.migrate_page_source(expected_source=reader.index_url, target_source=other.index_url, dry_run=False)
+    site[other.index_url] = "- [Agent](agent.md)"
+    site[other.url + "/agent.md"] = "# New site\n\nDifferent agent.\n"
+    other.refresh()
+    ident = other.list_pages().pages[0].content_id
+    assert "Different agent" in other.read_full_page("/agent")
+    with pytest.raises((ValueError, SearchUnavailable)):
+        reader.search_pages("Agent")
+    for read in (
+        reader.list_pages,
+        lambda: reader.read_page("/agent"),
+        reader.get_content,
+        lambda: reader.get_content_by_id(ident),
+        lambda: reader.get_content_status(ident),
+        reader.setup,
+        lambda: reader.read_full_page("/agent"),
+    ):
+        with pytest.raises(ValueError, match="another documentation source"):
+            read()
+    assert not reader._page_ready
+
+
+def test_docs_knowledge_prunes_obsolete_unpublished_failures_only_after_complete_refresh(docs_site):
+    from agno.knowledge import DocsKnowledge
+
+    docs, site = docs_site
+    other = DocsKnowledge(db=docs.content_db, id="other", url=docs.url, embedder=RecordingEmbedder())
+    healthy = site[docs.index_url]
+    site[docs.index_url] += "\n- [Missing](missing.md)"
+    assert docs.refresh().failed == other.refresh().failed == 1
+    missing = next(row for row in docs.get_content()[0] if row.name == "Missing")
+    site[docs.index_url] = healthy + "\n- [Broken](#)"
+    assert docs.refresh().status == "partial"
+    assert docs.get_content_by_id(missing.id) is not None
+    site[docs.index_url] = healthy
+    assert not docs.refresh().errors
+    assert docs.get_content_by_id(missing.id) is None
+    assert docs.get_content()[1] == 3 and other.get_content()[1] == 4
+    assert len(docs.list_pages().pages) == 2
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "-  [Tools](tools.md",
+        "-[Tools](tools.md)",
+        "- [Tools](   )",
+        "- [Tools]()",
+        "- [Tools](#)",
+        "- Tools](tools.md)",
+        "- ",
+        "1. [Tools](tools.md)",
+        "[Tools](tools.md)",
+    ],
+)
 def test_docs_knowledge_malformed_discovery_preserves_published_pages(docs_site, line):
     docs, site = docs_site
     assert docs.refresh().updated == 2

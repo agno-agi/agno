@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 from collections.abc import AsyncGenerator, Callable, Iterator
+from concurrent.futures import Future
 from functools import cached_property
+from threading import Lock
 from typing import TYPE_CHECKING, Any, Literal, Optional, Union, cast
 from urllib.parse import urlsplit
 
@@ -22,6 +25,7 @@ if TYPE_CHECKING:
 _Format = Literal["markdown", "fumadocs", "mintlify"]
 _Validation = Callable[[int, int], None]
 _Event = Union[PageSyncProgress, SyncReport]
+_SETUP_TIMEOUT = 60
 
 
 class DocsKnowledge(Knowledge):
@@ -73,6 +77,9 @@ class DocsKnowledge(Knowledge):
         if type(allow_local) is not bool:
             raise ValueError("allow_local must be a boolean")
         self.url = site_url(url, allow_local, resolve_index=True)
+        self._setup_lock = Lock()
+        self._pending_setup: Optional[Future[None]] = None
+        self._page_ready = False
         self._page_index_url = source_url(self.url + "/llms.txt", allow_local=allow_local)
         self._local_origin = "http://" + urlsplit(self.url).netloc if self.url.startswith("http://") else None
         self.public_url = self.url if public_url is None else site_url(public_url, self._local_origin is not None)
@@ -128,17 +135,43 @@ class DocsKnowledge(Knowledge):
         """The normalized llms.txt URL used for discovery and storage identity."""
         return self._page_index_url
 
-    def _catalog_filters(self, *, listing: bool = False) -> dict[str, Any]:
-        if not getattr(self, "_page_ready", False):
-            self.setup()
-        # A display name can change independently of the published catalog.
-        assert self.page_store is not None
-        return {"page_namespace": self.page_store.namespace}
+    def _start_setup(self, *, force: bool) -> Optional[Future[None]]:
+        from agno.knowledge.page._coordinator import SYNC_WORKERS
+        from agno.utils.bounded import WorkBudget
 
-    async def _acatalog_filters(self, *, listing: bool = False) -> dict[str, Any]:
-        if not getattr(self, "_page_ready", False):
-            await self.asetup()
-        return self._catalog_filters(listing=listing)
+        # Sync callers and callers on different event loops share one worker.
+        with self._setup_lock:
+            if self._pending_setup is not None and not self._pending_setup.done():
+                return self._pending_setup
+            if self._page_ready and not force:
+                return None
+            self._page_ready = False
+            self._pending_setup = SYNC_WORKERS._submit(self._pages().setup, budget=WorkBudget(_SETUP_TIMEOUT))
+            return self._pending_setup
+
+    def _ensure_page_setup(self, *, force: bool = False) -> None:
+        pending = self._start_setup(force=force)
+        if pending is not None:
+            pending.result(timeout=_SETUP_TIMEOUT)
+
+    async def _aensure_page_setup(self, *, force: bool = False) -> None:
+        pending = self._start_setup(force=force)
+        if pending is not None:
+            # Cancelling one request must not cancel setup for the others.
+            wrapped = asyncio.wrap_future(pending)
+            wrapped.add_done_callback(lambda done: None if done.cancelled() else done.exception())
+            await asyncio.wait_for(asyncio.shield(wrapped), timeout=_SETUP_TIMEOUT)
+
+    def setup(self) -> None:
+        """Prepare storage or revalidate a running instance."""
+        self._ensure_page_setup(force=True)
+
+    async def asetup(self) -> None:
+        """Prepare or revalidate storage on a bounded worker."""
+        await self._aensure_page_setup(force=True)
+
+    def _catalog_filters(self, *, listing: bool = False) -> dict[str, Any]:
+        return {"page_scope": self._pages()._catalog_scope}
 
     @cached_property
     def filesystem(self) -> PageFileSystem:
@@ -163,8 +196,6 @@ class DocsKnowledge(Knowledge):
         on_progress: Optional[Callable[[PageSyncProgress], None]] = None,
     ) -> SyncReport:
         """Reconcile the site. Validation runs under the namespace lock before publication."""
-        if not getattr(self, "_page_ready", False):
-            self.setup()
         return self.sync_pages(**self._refresh_args(reindex, validate_discovery), on_progress=on_progress)
 
     async def arefresh(
@@ -175,24 +206,18 @@ class DocsKnowledge(Knowledge):
         on_progress: Optional[Callable[[PageSyncProgress], None]] = None,
     ) -> SyncReport:
         """Refresh on bounded workers. Both callbacks are synchronous."""
-        if not getattr(self, "_page_ready", False):
-            await self.asetup()
         return await self.async_sync_pages(**self._refresh_args(reindex, validate_discovery), on_progress=on_progress)
 
     def stream_refresh(
         self, *, reindex: bool = False, validate_discovery: Optional[_Validation] = None
     ) -> Iterator[_Event]:
         """Yield progress snapshots and a final SyncReport."""
-        if not getattr(self, "_page_ready", False):
-            self.setup()
         yield from self.stream_sync_pages(**self._refresh_args(reindex, validate_discovery))
 
     async def astream_refresh(
         self, *, reindex: bool = False, validate_discovery: Optional[_Validation] = None
     ) -> AsyncGenerator[_Event, None]:
         """Stream refresh progress. Close the iterator to cancel early."""
-        if not getattr(self, "_page_ready", False):
-            await self.asetup()
         events = cast(
             AsyncGenerator[_Event, None], self.astream_sync_pages(**self._refresh_args(reindex, validate_discovery))
         )

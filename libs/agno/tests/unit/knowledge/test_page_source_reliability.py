@@ -68,6 +68,29 @@ def test_unsafe_or_cancelled_fetch_does_not_retry(monkeypatch, mode):
     assert len(seen) == 1
 
 
+@pytest.mark.parametrize(
+    "entry", ["- [Tools](#)", "- Tools](tools.md)", "- ", "1. [Tools](tools.md)", "[Tools](tools.md)"]
+)
+def test_unresolved_links_in_a_nested_index_prevent_pruning(monkeypatch, entry):
+    root = "https://docs.example.com"
+    site = {
+        root + "/llms.txt": "- [Reference](/_llms/reference.md)",
+        root + "/_llms/reference.md": "- [Agent](/agent.md)\n" + entry,
+    }
+    monkeypatch.setattr(PageSource, "fetch", lambda self, url, max_bytes: site[url])
+    source = PageSource(root + "/llms.txt", None, WorkBudget(5))
+    assert set(source.discover()) == {"/agent.md"}
+    assert not source.complete
+
+
+def test_discovery_allows_descriptive_prose_and_plain_lists(monkeypatch):
+    index = "# Docs\n\n- Unlinked note\n1. Prerequisite\n\n## Guides\n- [Agent](/agent.md): A guide"
+    monkeypatch.setattr(PageSource, "fetch", lambda *args: index)
+    source = PageSource("https://docs.example.com/llms.txt", None, WorkBudget(5))
+    assert set(source.discover()) == {"/agent.md"}
+    assert source.complete
+
+
 def test_duplicate_navigation_keeps_first_title(monkeypatch):
     index = "- [First](https://docs.example.com/a)\n- [Second](https://docs.example.com/a.md)\n- [Other](https://docs.example.com/b.md)"
     monkeypatch.setattr(PageSource, "fetch", lambda *a: index)

@@ -305,11 +305,8 @@ class PageSource:
                 return
             # The reader's parser accepts sectioned indexes. A leading section also
             # exposes flat indexes without dropping their links as overview text.
-            _, entries = self.reader.parse_llms_txt("## Pages\n" + content, index)
-            # The reader ignores malformed links. A truncated index can still
-            # yield valid entries, but must never authorize deletion.
-            listed = sum(1 for _ in re.finditer(r"^[ \t]*[-*+][ \t]*\[", content, re.M))
-            if not entries or len(entries) < listed:
+            _, entries, complete = self.reader._parse_index("## Pages\n" + content, index)
+            if not complete or not entries:
                 self.complete = False
             for entry in entries:
                 if is_non_page_file(entry.url):
