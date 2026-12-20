@@ -701,7 +701,13 @@ async def stop_streams(async_client: Any, channel: str, messages: List[Dict[str,
 
 
 async def set_title(async_client: Any, channel: str, thread_ts: str, text: str) -> None:
-    title = text[:50].strip() or "New conversation"
+    # The message, on one line, names the thread; a longer one ends at its last whole word
+    title = " ".join(text.split())
+    if len(title) > 50:
+        # The ellipsis counts toward the 50; a first word break too early would leave almost nothing
+        whole = title[:50].rpartition(" ")[0]
+        title = (whole if len(whole) >= 25 else title[:49]).rstrip() + "…"
+    title = title or "New conversation"
     try:
         await async_client.assistant_threads_setTitle(channel_id=channel, thread_ts=thread_ts, title=title)
     except Exception:

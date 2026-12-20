@@ -925,6 +925,20 @@ class TestRendering:
         assert client.assistant_threads_setTitle.call_args.kwargs["title"] == "plan the launch"
 
     @pytest.mark.asyncio
+    async def test_title_is_the_message_on_one_line_cut_at_a_word(self):
+        entity = make_streaming_entity([content("ok")])
+        ctx = make_ctx(agent=entity, streaming=True)
+        client = make_client()
+        text = "Hi\nCan you summarize\tthe open questions"
+        await run_event(make_message_event_context(ctx, text=text, ts="300.1", channel="D1"), client, ctx)
+        title = client.assistant_threads_setTitle.call_args.kwargs["title"]
+        assert title == "Hi Can you summarize the open questions"
+        text = "Compare the quarterly revenue figures across all regions and flag outliers"
+        await run_event(make_message_event_context(ctx, text=text, ts="300.2", channel="D1"), client, ctx)
+        title = client.assistant_threads_setTitle.call_args.kwargs["title"]
+        assert title == "Compare the quarterly revenue figures across all…"
+
+    @pytest.mark.asyncio
     async def test_user_token_post_with_a_bot_id_in_channel_streams(self):
         entity = make_streaming_entity([content("ok " * 60)])
         ctx = make_ctx(agent=entity, streaming=True, respond_to_other_apps=True)

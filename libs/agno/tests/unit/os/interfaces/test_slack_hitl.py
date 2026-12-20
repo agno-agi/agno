@@ -393,7 +393,7 @@ class TestSubmit:
             await hitl.handle_submit(_submit_payload(_approved_blocks()), client, ctx)
 
         assert fake.calls == []
-        assert _ephemerals(client) == [hitl.NO_LONGER_ACTIVE_MESSAGE]
+        assert _ephemerals(client) == [hitl._RUN_ENDED_MESSAGE]
         assert ctx.runs.claim_run("run-1") is True
 
     @pytest.mark.asyncio
@@ -1323,7 +1323,8 @@ class TestSandboxNativeApprovals:
         ):
             await hitl.handle_submit(_submit_payload(_input_blocks()), client, make_ctx(agent=entity))
 
-        assert _ephemerals(client) == [hitl.NO_LONGER_ACTIVE_MESSAGE]
+        # The private note says what to do next; the card keeps the short label
+        assert _ephemerals(client) == [hitl._RUN_ENDED_MESSAGE]
         gate.assert_not_awaited()
         deliver.assert_not_awaited()
         entity.acontinue_run.assert_not_called()
@@ -1347,7 +1348,7 @@ class TestSandboxNativeApprovals:
 
         cancel.assert_awaited_once_with(entity, "run-1")
         deliver.assert_not_awaited()
-        assert _ephemerals(client) == [hitl.NO_LONGER_ACTIVE_MESSAGE]
+        assert _ephemerals(client) == [hitl._RUN_ENDED_MESSAGE]
         assert client.chat_update.call_args.kwargs["text"] == "This approval is no longer active."
 
     @pytest.mark.asyncio
