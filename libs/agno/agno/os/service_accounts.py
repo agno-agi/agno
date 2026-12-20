@@ -525,16 +525,20 @@ async def authenticate_service_account_request(
             list(account.scopes), scope_mappings, request.method, path, admin_scope=admin_scope
         )
 
-    await arecord_decision(
-        request,
-        allowed=scope_check.allowed,
-        target=f"{request.method} {path}",
-        principal=account.principal,
-        required_scopes=scope_check.required_scopes,
-        scopes=request.state.scopes,
-        token=token,
-        reason=scope_check.reason,
-    )
+    # PublicMiddleware records the final decision for private components. A broad
+    # grant can pass this gate and still fail the named-grant check there.
+    public_policy = getattr(getattr(request.scope.get("app"), "state", None), "public_route_policy", None)
+    if not scope_check.allowed or public_policy is None or not public_policy._is_private_run(request.method, path):
+        await arecord_decision(
+            request,
+            allowed=scope_check.allowed,
+            target=f"{request.method} {path}",
+            principal=account.principal,
+            required_scopes=scope_check.required_scopes,
+            scopes=request.state.scopes,
+            token=token,
+            reason=scope_check.reason,
+        )
     if scope_check.reason == "provider_error":
         return 503, "Authorization is temporarily unavailable", None
     request.state.required_scopes = scope_check.required_scopes

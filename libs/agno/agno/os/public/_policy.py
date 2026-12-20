@@ -20,6 +20,16 @@ class PublicRoutePolicy:
         self.mcp = surface.mcp
         self.oauth_paths = agent_os.mcp_auth_exempt_paths() if surface.mcp else []
 
+    def _is_private_run(self, method: str, path: str) -> bool:
+        """Private starts and polls have a final named-grant check in PublicMiddleware."""
+        match = RUN_ROUTE.fullmatch(path)
+        if not match:
+            return False
+        kind, component_id, run_id, cancellation = match.groups()
+        return component_id not in self.selected[kind] and (
+            (method == "POST" and not run_id) or (method == "GET" and bool(run_id) and not cancellation)
+        )
+
     async def _allows_service_account(
         self,
         kind: str,

@@ -389,6 +389,7 @@ def test_private_background_workflow_and_revocation_across_replicas(engine, mana
             authorization=Authorization(
                 roles=[Role("member", scopes=["agents:docs:run"]), role],
                 service_accounts=[hook] if managed else [],
+                audit=True,
                 verification_keys=[key],
                 algorithm="HS256",
             ),
@@ -455,8 +456,14 @@ def test_private_background_workflow_and_revocation_across_replicas(engine, mana
                 store.set_role_scopes(role.id, ["workflows:run", "workflows:*:read"])
                 ws.send_json(action)
                 assert ws.receive_json()["error"] == "Insufficient permissions to run this workflow"
-            assert second.post(route, headers=headers, data=fields).status_code == 403
+            refused = second.post(route, headers=headers, data=fields)
+            assert refused.status_code == 403 and refused.json()["error"]["code"] == "access_denied"
             assert second.get(poll, headers=headers, params=params).status_code == 403
+            decisions = [d for d in store.decisions() if d["actor"] == "sa:docs-sync-worker"]
+            starts = [d for d in decisions if d["target"] == "POST " + route]
+            assert sorted(d["action"] for d in starts) == ["access.allowed", "access.denied"]
+            assert starts[0]["metadata"]["token"] and starts[0]["metadata"]["token"] == starts[1]["metadata"]["token"]
+            assert any(d["action"] == "access.denied" and d["target"] == "GET " + poll for d in decisions)
             store.set_role_scopes(role.id, ["workflows:sync-docs:read"])
             assert second.post(route, headers=headers, data=fields).status_code == 403
             assert second.get(poll, headers=headers, params=params).status_code == 200

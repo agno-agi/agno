@@ -231,8 +231,7 @@ async def test_live_role_and_revocation_survive_restart(tmp_path, goals, user_is
         routines = system.client.get("/company/routines", headers=admin).json()["data"]
         assert next(r for r in routines if r["id"] == row["id"])["service_account_status"] == "disabled"
         assert system.client.get(scope, headers=admin).json()["service_account_status"] == "disabled"
-        assert system.client.patch(account_path, json={"disabled": False}, headers=admin).status_code == 204
-        assert system.client.delete(f"/service-accounts/{account['id']}", headers=admin).status_code == 204
+        assert system.client.delete(account_path, headers=admin).status_code == 204
         assert system.client.get(scope, headers=admin).json()["service_account_status"] == "revoked"
     restarted = authorized_system(tmp_path)
     restarted.os.company.goals = goals

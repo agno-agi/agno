@@ -49,6 +49,7 @@ def server(
     name="docs-sync-worker",
     deployment_id="docs",
     extra_accounts=(),
+    enable_scheduler=False,
 ):
     role = Role(role_id, SCOPES)
     account = ServiceAccount(name, role)
@@ -71,6 +72,7 @@ def server(
         user_isolation=True,
         telemetry=False,
         auto_provision_dbs=auto_provision,
+        scheduler=enable_scheduler,
     )
     return os.get_app(), auth, "/service-accounts/" + account._id
 
@@ -320,8 +322,26 @@ def test_first_id_preserves_retirement_and_revocation(tmp_path, revoked):
         assert client.post(ROUTE, data=FIELDS, headers=active).status_code == 200
     with TestClient(server(db, extra_accounts=[other])[0]) as client:
         assert client.post(ROUTE, data=FIELDS, headers=old).status_code == 401
-        if not revoked:
+        history = client.get(other_path + "/tokens", headers=ADMIN).json()["data"]
+        assert [entry["status"] for entry in history] == ["revoked"]
+        if revoked:
+            assert client.delete(other_path, headers=ADMIN).status_code == 204
+        else:
             issue(client, other_path, "replacement")
+
+
+def test_first_id_after_disabling_scheduler(tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "scheduler.db"))
+    app, _, path = server(db, deployment_id=None, enable_scheduler=True)
+    with TestClient(app) as client:
+        headers = bearer(issue(client, path)["token"])
+    with TestClient(server(db, deployment_id=None)[0]):
+        pass
+    with TestClient(server(db)[0]) as client:
+        assert client.post(ROUTE, data=FIELDS, headers=headers).status_code == 200
+    # Re-enabling the scheduler must find its original reservation under the new ID.
+    with TestClient(server(db, enable_scheduler=True)[0]) as client:
+        assert client.post(ROUTE, data=FIELDS, headers=headers).status_code == 200
 
 
 def test_shared_account_table_refuses_unnamed_adoption(tmp_path):

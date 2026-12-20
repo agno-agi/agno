@@ -197,14 +197,15 @@ class CredentialStore:
                 and all(
                     expected.get(key) == (row.managed_by, row.role_id)
                     for key, row in bindings.items()
-                    if row.managed_by != "retired"
+                    if row.managed_by != "retired" and not (row.managed_by == "scheduler" and key not in expected)
                 )
             )
             if adopt:
-                # Carry over retirement history without restoring any credentials.
+                # Move revoked history and inactive reservations without changing their status.
+                # The loop below binds the remaining declared accounts.
                 conn.execute(
                     a.update()
-                    .where(a.c.deployment_id == "", a.c.managed_by == "retired", a.c.id.not_in(list(expected)))
+                    .where(a.c.deployment_id == "", a.c.revoked_at.is_not(None) | a.c.id.not_in(list(expected)))
                     .values(deployment_id=self.deployment_id)
                 )
             for account in declared.values():
