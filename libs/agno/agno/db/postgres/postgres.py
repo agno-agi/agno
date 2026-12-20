@@ -4381,11 +4381,23 @@ class PostgresDb(BaseDb):
             log_error(f"Exception deleting knowledge content: {str(e)}")
             raise e
 
-    def get_knowledge_content(self, id: str, user_id: Optional[str] = None) -> Optional[KnowledgeRow]:
+    @staticmethod
+    def _page_namespace_filter(table: Table, namespace: str):
+        # Published pages predate the top-level namespace on failed attempts.
+        metadata = table.c.metadata["_agno"]
+        return and_(
+            table.c.type.in_(("source", "page")),
+            func.coalesce(metadata["page"]["namespace"].as_string(), metadata["namespace"].as_string()) == namespace,
+        )
+
+    def get_knowledge_content(
+        self, id: str, user_id: Optional[str] = None, *, page_namespace: Optional[str] = None
+    ) -> Optional[KnowledgeRow]:
         """Get a knowledge row from the database.
 
         Args:
             id (str): The ID of the knowledge row to get.
+            page_namespace: Restrict results to the coordinated pages and source in this namespace.
             user_id (Optional[str]): When set, only return the row if owned by this user or shared
                 (``user_id IS NULL``).
 
@@ -4399,6 +4411,8 @@ class PostgresDb(BaseDb):
 
             with self.Session() as sess, sess.begin():
                 stmt = select(table).where(table.c.id == id)
+                if page_namespace is not None:
+                    stmt = stmt.where(self._page_namespace_filter(table, page_namespace))
                 if user_id is not None:
                     stmt = stmt.where(or_(table.c.user_id == user_id, table.c.user_id.is_(None)))
                 result = sess.execute(stmt).fetchone()
@@ -4419,6 +4433,8 @@ class PostgresDb(BaseDb):
         sort_order: Optional[str] = None,
         linked_to: Optional[str] = None,
         user_id: Optional[str] = None,
+        *,
+        page_namespace: Optional[str] = None,
     ) -> Tuple[List[KnowledgeRow], int]:
         """Get all knowledge contents from the database.
 
@@ -4428,6 +4444,7 @@ class PostgresDb(BaseDb):
             sort_by (Optional[str]): The column to sort by.
             sort_order (Optional[str]): The order to sort by.
             linked_to (Optional[str]): Filter by linked_to value (knowledge instance name).
+            page_namespace: Restrict results to the coordinated pages and source in this namespace.
             user_id (Optional[str]): When set, return rows owned by this user plus shared
                 (``user_id IS NULL``) rows.
 
@@ -4449,6 +4466,9 @@ class PostgresDb(BaseDb):
                 # Apply linked_to filter if provided
                 if linked_to is not None:
                     stmt = stmt.where(table.c.linked_to == linked_to)
+
+                if page_namespace is not None:
+                    stmt = stmt.where(self._page_namespace_filter(table, page_namespace))
 
                 # Apply owner scoping if provided
                 if user_id is not None:

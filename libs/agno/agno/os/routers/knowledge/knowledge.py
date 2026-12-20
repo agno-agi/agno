@@ -85,6 +85,12 @@ def get_knowledge_router(
     return attach_routes(router=router, knowledge_instances=knowledge_instances)
 
 
+def _require_mutable_content(knowledge: Union[Knowledge, RemoteKnowledge]) -> None:
+    # Upload jobs call loaders directly, bypassing Knowledge.insert's page guard.
+    if isinstance(knowledge, Knowledge) and knowledge.page_store is not None:
+        raise HTTPException(status_code=400, detail="Managed pages can only be changed through page synchronization.")
+
+
 def attach_routes(router: APIRouter, knowledge_instances: List[Union[Knowledge, RemoteKnowledge]]) -> APIRouter:
     @router.post(
         "/knowledge/content",
@@ -137,6 +143,7 @@ def attach_routes(router: APIRouter, knowledge_instances: List[Union[Knowledge, 
         knowledge_id: Optional[str] = Query(default=None, description="Knowledge base ID to upload to"),
     ):
         knowledge = get_knowledge_instance(knowledge_instances, db_id, knowledge_id)
+        _require_mutable_content(knowledge)
 
         parsed_metadata = None
         if metadata:
@@ -302,6 +309,7 @@ def attach_routes(router: APIRouter, knowledge_instances: List[Union[Knowledge, 
         knowledge_id: Optional[str] = Query(default=None, description="Knowledge base ID to upload to"),
     ):
         knowledge = get_knowledge_instance(knowledge_instances, db_id, knowledge_id)
+        _require_mutable_content(knowledge)
 
         if isinstance(knowledge, RemoteKnowledge):
             # TODO: Forward to remote knowledge instance
@@ -461,6 +469,7 @@ def attach_routes(router: APIRouter, knowledge_instances: List[Union[Knowledge, 
         knowledge_id: Optional[str] = Query(default=None, description="Knowledge base ID to use"),
     ) -> Optional[ContentResponseSchema]:
         knowledge = get_knowledge_instance(knowledge_instances, db_id, knowledge_id)
+        _require_mutable_content(knowledge)
 
         # Parse metadata JSON string if provided
         parsed_metadata = None
@@ -729,6 +738,7 @@ def attach_routes(router: APIRouter, knowledge_instances: List[Union[Knowledge, 
         knowledge_id: Optional[str] = Query(default=None, description="Knowledge base ID to use"),
     ) -> ContentResponseSchema:
         knowledge = get_knowledge_instance(knowledge_instances, db_id, knowledge_id)
+        _require_mutable_content(knowledge)
         scoped_user_id = get_scoped_user_id(request)
         if isinstance(knowledge, RemoteKnowledge):
             auth_token = get_auth_token_from_request(request)
@@ -772,6 +782,7 @@ def attach_routes(router: APIRouter, knowledge_instances: List[Union[Knowledge, 
         knowledge_id: Optional[str] = Query(default=None, description="Knowledge base ID to use"),
     ):
         knowledge = get_knowledge_instance(knowledge_instances, db_id, knowledge_id)
+        _require_mutable_content(knowledge)
         if isinstance(knowledge, RemoteKnowledge):
             auth_token = get_auth_token_from_request(request)
             headers = {"Authorization": f"Bearer {auth_token}"} if auth_token else None
@@ -808,6 +819,7 @@ def attach_routes(router: APIRouter, knowledge_instances: List[Union[Knowledge, 
         knowledge_id: Optional[str] = Query(default=None, description="Knowledge base ID to use"),
     ) -> ContentResponseSchema:
         knowledge = get_knowledge_instance(knowledge_instances, db_id, knowledge_id)
+        _require_mutable_content(knowledge)
         if isinstance(knowledge, RemoteKnowledge):
             raise HTTPException(status_code=501, detail="Refresh is not supported for remote knowledge")
 
