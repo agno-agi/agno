@@ -134,6 +134,7 @@ def get_fallback_models(fallback_config: Optional[FallbackConfig], error: Except
     if isinstance(error, ContextWindowExceededError) and fallback_config.on_context_overflow:
         return fallback_config.on_context_overflow  # type: ignore[return-value]
     # For any ModelProviderError that wasn't already classified, try to classify it
+    classified: Exception = error
     if isinstance(error, ModelProviderError):
         classified = ModelProviderError.classify(error)
         if isinstance(classified, ModelRateLimitError) and fallback_config.on_rate_limit:
@@ -146,11 +147,11 @@ def get_fallback_models(fallback_config: Optional[FallbackConfig], error: Except
     # are legitimate fallback scenarios even when their specific lists are empty.
     _retryable_status_codes = {429, 529}
     if (
-        isinstance(error, ModelProviderError)
-        and not isinstance(error, (ModelRateLimitError, ContextWindowExceededError))
-        and error.status_code
-        and 400 <= error.status_code < 500
-        and error.status_code not in _retryable_status_codes
+        isinstance(classified, ModelProviderError)
+        and not isinstance(classified, (ModelRateLimitError, ContextWindowExceededError))
+        and classified.status_code
+        and 400 <= classified.status_code < 500
+        and classified.status_code not in _retryable_status_codes
     ):
         return None
     return fallback_config.on_error or None  # type: ignore[return-value]
