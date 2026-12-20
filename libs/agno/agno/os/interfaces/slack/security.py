@@ -1,3 +1,4 @@
+import asyncio
 from dataclasses import replace
 from os import getenv
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
@@ -32,6 +33,9 @@ _SERVICE_ACCOUNTS_UNAVAILABLE_MESSAGE = "Service accounts could not be read. Ple
 _PERMISSIONS_UNAVAILABLE_MESSAGE = "Your permissions could not be checked. Please try again later."
 # To someone other than the run's owner, e.g. an approver, refused because the check of the owner's access raised
 _OWNER_PERMISSIONS_UNAVAILABLE_MESSAGE = "Permissions for this run could not be checked. Please try again later."
+
+# Slack's app places an ephemeral that arrives before it has confirmed the sender's typed message above that message
+_REFUSAL_NOTE_SECONDS = 1.0
 
 
 class UserDisabledError(PermissionError):
@@ -258,12 +262,13 @@ async def _sender_row(
     )
 
 
-async def authorize_sender(ctx: "SlackContext", event_context: "EventContext", client: Any) -> bool:
+async def authorize_sender(
+    ctx: "SlackContext", event_context: "EventContext", client: Any, thread_ts: Optional[str] = None
+) -> bool:
     """Run a message as its sender's own user in the user directory; a sender who is not run is told why."""
     from agno.os.middleware.jwt import is_reserved_principal
 
     user = event_context.event.get("user") or ""
-    thread_ts = event_context.thread_ts
     member = await ctx.lookup_cache.member(client, user) if user else None
     # Another app is not a person in the directory; one that should run is mapped in users=
     if not user or (member is not None and member.get("is_bot")):
@@ -271,7 +276,7 @@ async def authorize_sender(ctx: "SlackContext", event_context: "EventContext", c
         return False
     if member is None:
         # Without Slack's record a guest cannot be told from a member, so nothing is run
-        await post_ephemeral(client, event_context.channel, user, _SLACK_UNAVAILABLE_MESSAGE, thread_ts)
+        await post_refusal(ctx, event_context, client, user, _SLACK_UNAVAILABLE_MESSAGE, thread_ts, retry=True)
         await arecord_slack_decision(ctx, user, allowed=False, reason="provider_error")
         return False
     # The user id of a first sign-in on the web: the confirmed email, so one person is one user
@@ -291,13 +296,13 @@ async def authorize_sender(ctx: "SlackContext", event_context: "EventContext", c
             f"user directory check failed for {principal!r}: {e} (failing {'closed' if fail_closed else 'open'})"
         )
         if fail_closed or outsider:
-            await post_ephemeral(client, event_context.channel, user, _DIRECTORY_UNAVAILABLE_MESSAGE, thread_ts)
+            await post_refusal(ctx, event_context, client, user, _DIRECTORY_UNAVAILABLE_MESSAGE, thread_ts, retry=True)
             await arecord_slack_decision(ctx, principal, allowed=False, reason="provider_error")
             return False
         row = None
     # A guest, or a member of another organization, is run only as an enabled user of the directory
     if outsider and (row is None or row.get("disabled")):
-        await post_ephemeral(client, event_context.channel, user, _OUTSIDER_MESSAGE, thread_ts)
+        await post_refusal(ctx, event_context, client, user, _OUTSIDER_MESSAGE, thread_ts)
         await arecord_slack_decision(ctx, principal, allowed=False, reason="outsider_not_enabled")
         return False
     return await authorize_sender_again(ctx, event_context, client, user, thread_ts)
@@ -323,7 +328,9 @@ async def authorize_sender_again(
     )
 
 
-async def authorize_app(ctx: "SlackContext", event_context: "EventContext", client: Any) -> Optional[bool]:
+async def authorize_app(
+    ctx: "SlackContext", event_context: "EventContext", client: Any, thread_ts: Optional[str] = None
+) -> Optional[bool]:
     """Run another app's message as the service account allowed_apps names for it; None when a person sent it."""
     from agno.os.service_accounts import get_principal
 
@@ -337,9 +344,7 @@ async def authorize_app(ctx: "SlackContext", event_context: "EventContext", clie
         member = await ctx.lookup_cache.member(client, user)
         if member is None:
             # Without Slack's record a person cannot be told from an app, so nothing is run
-            await post_ephemeral(
-                client, event_context.channel, user, _SLACK_UNAVAILABLE_MESSAGE, event_context.thread_ts
-            )
+            await post_refusal(ctx, event_context, client, user, _SLACK_UNAVAILABLE_MESSAGE, thread_ts, retry=True)
             await arecord_slack_decision(ctx, user, allowed=False, reason="provider_error")
             return False
         if not member.get("is_bot"):
@@ -365,7 +370,7 @@ async def authorize_app(ctx: "SlackContext", event_context: "EventContext", clie
         return False
     # The run is the app's service account's from here on, as a token's run is
     event_context.user_id = get_principal(name)
-    return await authorize_service_account(ctx, event_context, client, None, event_context.thread_ts)
+    return await authorize_service_account(ctx, event_context, client, None, thread_ts)
 
 
 async def authorize_service_account(
@@ -515,7 +520,11 @@ async def _refuse(
     """Tell a person privately why nothing ran and record the refusal; another app cannot see a private reply."""
     from agno.os.authz.audit import resolve_audit_sink
 
-    if user:
+    # A run is refused for a message; any other action is a click, told at once every time
+    if user and action == "run":
+        # A check that could not be made asks the sender to try again
+        await post_refusal(ctx, event_context, client, user, text, thread_ts, retry=reason == "provider_error")
+    elif user:
         await post_ephemeral(client, event_context.channel, user, text, thread_ts)
     else:
         log_debug(f"Slack event skipped: another app was not run: {text}")
@@ -605,9 +614,14 @@ async def _arefuse(
 
     if not isinstance(error, PermissionError):
         log_warning(f"{source} raised while checking {principal!r} for a Slack {action}; denying: {error}")
-    await post_ephemeral(
-        client, event_context.channel, user, _refusal(ctx, error, user == event_context.owner), thread_ts
-    )
+    text = _refusal(ctx, error, user == event_context.owner)
+    # A run is refused for a message; any other action is a click, told at once every time
+    if action == "run":
+        # A check that could not be made asks the sender to try again
+        retry = _refusal_reason(error) == "provider_error"
+        await post_refusal(ctx, event_context, client, user, text, thread_ts, retry=retry)
+    else:
+        await post_ephemeral(client, event_context.channel, user, text, thread_ts)
     # Without an audit sink nothing is written, so the clicker is not looked up in Slack
     if resolve_audit_sink(ctx.app) is None:
         return False
@@ -621,6 +635,44 @@ async def _arefuse(
         reason=_refusal_reason(error),
     )
     return False
+
+
+def _refusal_key(channel: str, thread_ts: Optional[str], user: str, retry: bool = False) -> str:
+    # A "try again" note keeps its own marker, so it never hides the refusal that follows it
+    return f"{'retry' if retry else 'refusal'}_shown:{channel}:{thread_ts or ''}:{user}"
+
+
+async def post_refusal(
+    ctx: "SlackContext",
+    event_context: "EventContext",
+    client: Any,
+    user: str,
+    text: str,
+    thread_ts: Optional[str],
+    retry: bool = False,
+) -> None:
+    """Tell a sender why their message is not run; a click is told at once, a message the bot is not named in once."""
+    shown = None
+    # A view's choice is a click, and so is a PR approval checked as its sender: only a typed message has a ts
+    if event_context.choice is None and event_context.event.get("ts"):
+        event = event_context.event
+        # A channel or group-DM message that does not name the bot, incl. an untagged thread reply, is told once per
+        # member and conversation (top level or one thread) while the lookup cache keeps the entry
+        if (
+            event.get("channel_type") != "im"
+            and event.get("type") != "app_mention"
+            and f"<@{event_context.bot_user_id}>" not in (event.get("text") or "")
+        ):
+            key = _refusal_key(event_context.channel, thread_ts, user, retry=retry)
+            if ctx.lookup_cache.get(key):
+                return
+            # Taken before the wait, so a message sent during it is not told again
+            shown = key
+            ctx.lookup_cache.set(shown, True)
+        await asyncio.sleep(_REFUSAL_NOTE_SECONDS)
+    # A note Slack did not take leaves the window to the next message
+    if not await post_ephemeral(client, event_context.channel, user, text, thread_ts) and shown:
+        ctx.lookup_cache.set(shown, False)
 
 
 def _refusal_reason(error: Exception) -> str:

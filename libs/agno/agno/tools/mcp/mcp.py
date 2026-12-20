@@ -194,8 +194,7 @@ def _takes_run_context(handler: Callable[..., Any]) -> bool:
         return False
     if parameter.kind is inspect.Parameter.POSITIONAL_ONLY:
         raise ValueError(
-            "elicitation_handler's run_context parameter must accept a keyword argument: "
-            "it cannot be positional-only."
+            "elicitation_handler's run_context parameter must accept a keyword argument: it cannot be positional-only."
         )
     # *run_context or **run_context only collects arguments: it is not a request for the context either
     return parameter.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
@@ -436,12 +435,13 @@ class MCPTools(Toolkit):
                 ends early or the Agno run is cancelled. Uses ``protocol_mode="auto"`` (set for you
                 when left unset) and needs ``pip install 'agno[mcp-tasks]'``. Not supported with ``session``.
             task_timeout_seconds: How long to wait for a task to finish when ``enable_tasks`` is True.
-            pause_on_elicitation: If True, a tool that asks the user for input pauses the agent's run
+            pause_on_elicitation: If True, a tool that asks the user for input pauses the run
                 instead of failing: the questions arrive as a user input requirement, and
                 ``acontinue_run`` sends the answers back to the server, which may ask again.
                 The server must ask through InputRequiredResult, so this uses
                 ``protocol_mode="auto"`` (set for you when left unset); answers reach it only while its request state is
-                valid. Works for an agent's own run, not yet for teams or workflows. Not
+                valid. Works for an agent's run and a team's, the team's own tool or a member's (the member's
+                question is lifted to the team run); not for a workflow step. Not
                 supported with ``elicitation_handler``, ``enable_tasks`` or ``session``.
         """
         # Extract these before super().__init__() to bypass early validation

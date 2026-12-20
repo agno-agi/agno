@@ -22,6 +22,7 @@ hands each event to the interface. The demo environment installs both.
 |---|---|
 | `basic.py` | One persistent Agent; DMs versus channel mention filtering |
 | `thread_followups.py` | Choose which untagged replies to answer after a mention |
+| `thread_followups_decision_model.py` | Super Agent asks a decision model which untagged replies need an answer before it runs |
 | `streaming_ux.py` | Loading messages, suggested prompts, task cards, long replies, and Stop |
 | `slack_tools.py` | Channel history, threads, workspace search, and file transfer |
 | `user_memory.py` | Cross-thread user memory with resolved Slack identity |
@@ -201,6 +202,20 @@ The interface holds the first response until a regular tool starts or the
 turn ends, in case the model sends text before calling `skip_reply`.
 If Slack cannot refresh a thread the bot has already joined, the agent can
 still answer or skip using the message and any available session history.
+
+Super Agent can ask a decision model first. With
+`OSManager(decision_model=OpenAIDecisions())`, that model reads each
+untagged follow-up before Super Agent runs: the quoted thread, the new message,
+and whether Super Agent posted last or waits on an approval. When the
+probability that no reply is needed reaches 0.9, Super Agent does not run: no run is stored and Slack shows nothing.
+Any other answer runs it as above, with `skip_reply` still on offer. So does an
+error, a timeout after ten seconds or a refusal from the decision model, each
+logged as a warning. The decision model judges plain short text
+only. A follow-up always goes to Super Agent when it has a file, a forwarded
+message or any other attachment, a link to a Slack message, or more than 800
+characters, when it is under a proactive post, or when Slack could not return
+its thread. Agents and teams other than Super
+Agent are not asked this way.
 
 Direct mentions and DMs do not offer `skip_reply`. Workflows, remote components
 and external coding agents keep their existing behavior of answering each

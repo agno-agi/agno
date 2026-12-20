@@ -5,8 +5,8 @@ import re
 from collections import Counter
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional, Tuple, Union
-from uuid import uuid4
 from urllib.parse import urlparse
+from uuid import uuid4
 
 from mcp.types import ElicitRequestFormParams, ElicitRequestURLParams, ElicitResult, InputRequiredResult
 
@@ -28,18 +28,26 @@ _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 def can_pause(run_context: Any, agent: Any, team: Any) -> bool:
-    """True for an agent's own run: only its continue_run can resume a call paused mid-way."""
-    if team is not None or agent is None or getattr(agent, "team_id", None):
+    """True for an agent's or a team's run, a team member's included: their acontinue_run resumes the call.
+
+    A workflow step cannot pause mid-call: a workflow's continue does not resume it. A member's run
+    does not carry the workflow in its context, but the step marks the team and its members.
+    """
+    if agent is None and team is None:
         return False
-    return getattr(run_context, "workflow_id", None) is None
+    return all(getattr(owner, "workflow_id", None) is None for owner in (run_context, agent, team))
 
 
 def input_required(
     tool_name: str, arguments: Dict[str, Any], result: InputRequiredResult
 ) -> Union[ToolInputRequired, str]:
     """The pause for a server's questions, or why they cannot be asked."""
-    requests = {request_id: getattr(request, "params", None) for request_id, request in (result.input_requests or {}).items()}
-    links = {request_id: params for request_id, params in requests.items() if isinstance(params, ElicitRequestURLParams)}
+    requests = {
+        request_id: getattr(request, "params", None) for request_id, request in (result.input_requests or {}).items()
+    }
+    links = {
+        request_id: params for request_id, params in requests.items() if isinstance(params, ElicitRequestURLParams)
+    }
     if links:
         if len(links) != len(requests):
             return "asked for a link and other input in the same step, which is not supported yet"
@@ -242,9 +250,7 @@ def _coerce(value: Any, json_type: str) -> Any:
     raise ValueError(f"{value!r} is not a valid {json_type}")
 
 
-def resume_call(
-    tool_name: str, resume: ToolResume
-) -> Tuple[Dict[str, Any], Dict[str, ElicitResult], Optional[str]]:
+def resume_call(tool_name: str, resume: ToolResume) -> Tuple[Dict[str, Any], Dict[str, ElicitResult], Optional[str]]:
     """The original arguments, the answers keyed by request id, and the server's request state.
 
     Raises ToolInputRequired, asking the same questions again, when an answer is missing or invalid:

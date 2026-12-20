@@ -771,6 +771,26 @@ async def test_bot_whose_service_account_cannot_run_the_agent_refuses(tmp_path, 
 
 
 @pytest.mark.asyncio
+async def test_bot_service_account_refusal_shows_under_the_message_once(tmp_path):
+    system = _System(
+        tmp_path,
+        roles=[member_role()],
+        user_directory=UserDirectory(default_role="member"),
+        reply_to_mentions_only=False,
+        service_account="slack-bot",
+    )
+    client = make_async_client_mock()
+    client.users_info = system.users_info
+    for i, thread_ts in enumerate([None, None, "1.0"]):
+        body = make_event_body(
+            user="U_ALICE", channel_type="channel", ts=f"1700000000.00010{i}", thread_ts=thread_ts, event_id=f"Ev{i}"
+        )
+        await handle_message(body, client, system.ctx)
+    # A plain channel message is told once, under it and not in the thread it would start; a thread is told apart
+    assert [call.kwargs["thread_ts"] for call in client.chat_postEphemeral.call_args_list] == [None, "1.0"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("account", ["created", "missing", "unknown-app"])
 async def test_bot_service_account_true_uses_the_account_named_after_its_app(tmp_path, account):
     system = _System(
