@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from agno.agent import Agent
-from agno.os import AgentOS, AgentOSSettings
+from agno.os import AgentOS, AgentOSSettings, Authorization, create_dev_token
 from agno.os.app import AgnoAPISettings as AppSettings
 from agno.os.settings import AgentOSSettings as ModuleSettings
 from agno.os.settings import AgnoAPISettings
@@ -72,33 +72,41 @@ def test_docs_override_preserves_shared_settings_and_auth(monkeypatch):
     assert server.settings.model_dump() == {**original, "docs_enabled": False}
     assert server.settings.metrics_calculation_interval_seconds == 123
     assert settings.model_dump() == original
-    assert client.get("/openapi.json").status_code == 404
+    assert client.get("/openapi.json").status_code == 401
+    assert client.get("/openapi.json", headers={"Authorization": "Bearer test-key"}).status_code == 404
     assert client.get("/config").status_code == 401
     assert client.get("/config", headers={"Authorization": "Bearer test-key"}).status_code == 200
 
 
-def test_settings_updated_before_get_app():
+@pytest.mark.parametrize(
+    "options, late_docs_value, expected_status",
+    [({}, False, 404), ({"docs_enabled": False}, True, 404), ({"docs_enabled": True}, False, 200)],
+)
+def test_settings_updated_before_get_app(options, late_docs_value, expected_status):
     settings = AgnoAPISettings()
-    server = _os(settings=settings)
+    server = _os(settings=settings, **options)
     settings.os_security_key = "test-key"
-    settings.docs_enabled = False
+    settings.docs_enabled = late_docs_value
 
     client = TestClient(server.get_app())
     assert client.get("/config").status_code == 401
-    assert client.get("/config", headers={"Authorization": "Bearer test-key"}).status_code == 200
+    headers = {"Authorization": "Bearer test-key"}
+    assert client.get("/config", headers=headers).status_code == 200
     for path in ("/docs", "/redoc", "/openapi.json"):
-        assert client.get(path).status_code == 404
+        assert client.get(path, headers=headers).status_code == expected_status
 
 
-def test_frozen_settings_support_docs_and_authorization_overrides(monkeypatch):
+def test_frozen_settings_support_docs_and_authorization_overrides():
     class FrozenSettings(AgentOSSettings, frozen=True):
         pass
 
-    monkeypatch.setenv("JWT_VERIFICATION_KEY", "test-signing-key")
+    secret = "local-test-signing-key-for-agentos-docs"
+    auth = Authorization(verification_keys=[secret], algorithm="HS256")
     settings = FrozenSettings()
-    server = _os(settings=settings, docs_enabled=False, authorization=True)
+    server = _os(settings=settings, docs_enabled=False, authorization=auth)
     client = TestClient(server.get_app())
-    assert client.get("/docs").status_code == 404
+    token = create_dev_token("operator", secret=secret, scopes=["agent_os:admin"])
+    assert client.get("/docs", headers={"Authorization": f"Bearer {token}"}).status_code == 404
     assert server.settings.authorization_enabled is True
     assert settings.docs_enabled is True
     assert settings.authorization_enabled is False
@@ -132,3 +140,37 @@ def test_disabled_docs_on_existing_fastapi_app():
         assert client.get(path).status_code == 404
     assert client.get("/docs").json() == "User guide"
     assert client.get("/agents").status_code == 200
+
+
+def test_disabled_docs_paths_require_the_same_key_as_other_routes():
+    base_app = FastAPI()
+
+    @base_app.get("/docs")
+    @base_app.get("/redoc")
+    @base_app.get("/openapi.json")
+    @base_app.get("/docs/oauth2-redirect")
+    async def private_route():
+        return "Private"
+
+    settings = AgentOSSettings(os_security_key="test-key")
+    client = TestClient(_os(base_app=base_app, docs_enabled=False, settings=settings).get_app())
+    for path in ("/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"):
+        assert client.get(path).status_code == 401
+        assert client.get(path, headers={"Authorization": "Bearer test-key"}).json() == "Private"
+
+
+def test_disabled_docs_respect_explicit_auth_exclusions():
+    base_app = FastAPI()
+
+    @base_app.get("/docs")
+    @base_app.get("/redoc")
+    async def guide():
+        return "Guide"
+
+    secret = "local-test-signing-key-for-agentos-docs"
+    auth = Authorization(verification_keys=[secret], algorithm="HS256", excluded_route_paths=["/docs"])
+    client = TestClient(_os(base_app=base_app, docs_enabled=False, authorization=auth).get_app())
+    assert client.get("/docs").json() == "Guide"
+    assert client.get("/redoc").status_code == 401
+    token = create_dev_token("operator", secret=secret, scopes=["agent_os:admin"])
+    assert client.get("/redoc", headers={"Authorization": f"Bearer {token}"}).json() == "Guide"

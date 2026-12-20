@@ -615,15 +615,11 @@ class AgentOS:
         self.a2a_interface = a2a_interface
         self.knowledge = knowledge
         self.filesystems: List["FileSystem"] = self._normalize_filesystems(filesystem)
-        # Callers can finish configuring settings before get_app(). Copy only for overrides.
         self.settings = settings if settings is not None else AgentOSSettings()
-        if docs_enabled is not None:
-            self.settings = self.settings.model_copy(update={"docs_enabled": docs_enabled})
+        self._docs_enabled = docs_enabled
         self.auto_provision_dbs = auto_provision_dbs
         self._app_set = False
 
-        # Existing base apps own their docs unless the caller explicitly opts out.
-        self._disable_base_app_docs = docs_enabled is False
         if base_app:
             self.base_app: Optional[FastAPI] = base_app
             self._app_set = True
@@ -2182,9 +2178,14 @@ class AgentOS:
         setup_tracing_for_os(db=db)
 
     def get_app(self) -> FastAPI:
-        # Routers capture the settings instance when they register authentication dependencies.
+        # Pick up caller changes before routers capture settings for authentication.
+        overrides = {}
+        if self._docs_enabled is not None:
+            overrides["docs_enabled"] = self._docs_enabled
         if self.authorization and not self.settings.authorization_enabled:
-            self.settings = self.settings.model_copy(update={"authorization_enabled": True})
+            overrides["authorization_enabled"] = True
+        if overrides:
+            self.settings = self.settings.model_copy(update=overrides)
 
         if self.public is not None:
             from agno.os.public import PublicSurface
@@ -2206,7 +2207,7 @@ class AgentOS:
             if self._base_app_prepared:
                 return fastapi_app
 
-            if self._disable_base_app_docs:
+            if self._docs_enabled is False:
                 # FastAPI already registered its docs on the base app. Keep user-defined API routes.
                 docs_routes = {
                     "openapi": fastapi_app.openapi_url,
@@ -2883,7 +2884,10 @@ class AgentOS:
         # (e.g. A2A) stay behind AuthMiddleware, so enabling authentication protects them
         # too. Passing excluded_route_paths replaces the middleware defaults, so custom,
         # interface, and MCP exclusions are merged with the defaults here.
-        excluded_route_paths: Optional[List[str]] = None
+        # A base app can serve its own protected handlers at these paths when docs are off.
+        public_paths = ["/", "/health", "/info"]
+        if self.settings.docs_enabled:
+            public_paths.extend(["/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"])
         interface_prefixes: List[str] = []
         if self.interfaces:
             interface_prefixes = [
@@ -2920,24 +2924,9 @@ class AgentOS:
 
             server_card_paths = [MCP_SERVER_CARD_PATH]
         excluded_routes = (self.authorization_config.excluded_route_paths or []) if self.authorization_config else []
-        if excluded_routes or interface_prefixes or mcp_auth_paths or server_card_paths:
-            excluded_route_paths = (
-                [
-                    "/",
-                    "/health",
-                    "/info",
-                    "/docs",
-                    "/redoc",
-                    "/openapi.json",
-                    "/docs/oauth2-redirect",
-                ]
-                + excluded_routes
-                + interface_prefixes
-                + mcp_auth_paths
-                + server_card_paths
-            )
-
-        middleware_kwargs["excluded_route_paths"] = excluded_route_paths
+        middleware_kwargs["excluded_route_paths"] = (
+            public_paths + excluded_routes + interface_prefixes + mcp_auth_paths + server_card_paths
+        )
 
         class _AppAuthMiddleware(AuthMiddleware):
             @staticmethod
