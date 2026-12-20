@@ -61,9 +61,10 @@ Passing `True` or `False` directly overrides that value for this instance
 and leaves the supplied settings unchanged. Existing imports of
 `AgnoAPISettings` from `agno.os.settings` still work.
 
-Disabling docs leaves runtime routes, authentication, `PublicSurface`, and
-MCP unchanged. If you supply a FastAPI `base_app`, it keeps its own docs
-routes unless you pass `docs_enabled=False` directly to `AgentOS`.
+If you supply a FastAPI `base_app`, it keeps its own docs routes unless you
+pass `docs_enabled=False` directly to `AgentOS`. With docs disabled, your
+own handlers at those paths follow the same authentication rules as other
+routes. Explicit authentication exclusions still apply.
 
 ## Run the servers
 
