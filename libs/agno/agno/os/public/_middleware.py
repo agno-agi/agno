@@ -43,14 +43,21 @@ def _uuid(value: str) -> None:
         raise Rejected(400, "invalid_handle") from exc
 
 
-def _require_private_scopes(request: Request, kind: str, component_id: str) -> None:
+async def _require_private_scopes(request: Request, kind: str, component_id: str) -> None:
     """Broad grants, including the default run scopes, must stay within PublicSurface."""
     if caller_is_admin(request):
         return
     actions = ["run"]
     if request.method == "GET":
         actions = ["read"] if kind == "workflows" else ["read", "run"]
-    if component_id == "*" or any(f"{kind}:{component_id}:{action}" not in request.state.scopes for action in actions):
+    scopes = request.state.scopes
+    role = getattr(request.state, "_agno_service_role", None)
+    if role is not None:
+        # Declared credentials carry a verified role, not a snapshot of its grants.
+        # Require an explicit allow in addition to the provider's route and resource checks.
+        entries = await request.app.state.role_store._aget_role_scope_entries(role)
+        scopes = {entry["scope"] for entry in entries if entry["effect"] == "allow"}
+    if component_id == "*" or any(f"{kind}:{component_id}:{action}" not in scopes for action in actions):
         raise Rejected(403, "access_denied")
 
 
@@ -461,7 +468,7 @@ class PublicMiddleware:
                     if not await _verify_public_run_token(request):
                         raise Rejected(404, "not_found")
                     if not selected:
-                        _require_private_scopes(request, component_kind, component_id)
+                        await _require_private_scopes(request, component_kind, component_id)
                     if component_id not in self.registered[component_kind]:
                         raise Rejected(404, "not_found")
                 if workflow:

@@ -435,6 +435,10 @@ def test_private_background_workflow_and_revocation_across_replicas(engine, mana
             time.sleep(0.05)
         assert status.json()["user_id"] == ("sa:docs-sync-worker" if managed else "sa:deployment")
         if managed:
+            # Broad permissions still pass the route check, but cannot admit a private component.
+            first.app.state.role_store.set_role_scopes(role.id, ["workflows:run", "workflows:read"])
+            assert second.post(route, headers=headers, data=fields).status_code == 403
+            assert second.get(poll, headers=headers, params=params).status_code == 403
             first.app.state.role_store.set_role_scopes(role.id, ["workflows:sync-docs:read"])
             assert second.post(route, headers=headers, data=fields).status_code == 403
             assert second.get(poll, headers=headers, params=params).status_code == 200
