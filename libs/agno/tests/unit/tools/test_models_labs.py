@@ -5,6 +5,7 @@ from unittest.mock import patch
 import pytest
 from requests.exceptions import RequestException
 
+from agno.models.response import FileType
 from agno.tools.models_labs import ModelsLabTools
 
 
@@ -50,3 +51,19 @@ def test_wait_for_media_stops_at_max_wait_time(mock_requests_post):
 
     assert success is False
     mock_requests_post.assert_called_once()
+
+
+def test_generate_media_ignores_null_error_field(mock_requests_post):
+    """Test that a successful response with error: null still returns media artifacts."""
+    mock_requests_post.return_value.json.return_value = {
+        "status": "success",
+        "eta": 10,
+        "output": ["https://example.com/video.mp4"],
+        "error": None,
+    }
+    tools = ModelsLabTools(api_key="test-key", file_type=FileType.MP4, wait_for_completion=False)
+    result = tools.generate_media("a sunset over the ocean")
+
+    assert result.videos is not None
+    assert len(result.videos) == 1
+    assert result.videos[0].url == "https://example.com/video.mp4"

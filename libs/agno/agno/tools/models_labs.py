@@ -187,7 +187,7 @@ class ModelsLabTools(Toolkit):
                 log_error(f"Error in response: {result.get('message')}")
                 return ToolResult(content=f"Error: {result.get('message')}")
 
-            if "error" in result:
+            if result.get("error"):
                 error_msg = f"Failed to generate {self.file_type.value}: {result['error']}"
                 log_error(error_msg)
                 return ToolResult(content=f"Error: {result['error']}")
