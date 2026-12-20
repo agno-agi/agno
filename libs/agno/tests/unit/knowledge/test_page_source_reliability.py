@@ -73,6 +73,7 @@ def test_unsafe_or_cancelled_fetch_does_not_retry(monkeypatch, mode):
     [
         "- [Tools](#)",
         "- Tools](tools.md)",
+        "- Tools](tools.md): See also [Agent](agent.md).",
         "- ",
         "1. [Tools](tools.md)",
         "[Tools](tools.md)",
@@ -96,6 +97,7 @@ def test_unresolved_links_in_a_nested_index_prevent_pruning(monkeypatch, entry):
 def test_discovery_allows_descriptive_prose_and_plain_lists(monkeypatch):
     index = (
         "# Docs\n\n- Unlinked note\n1. Prerequisite\n"
+        "## Root URL\nConsole (requires login)\n\nhttps://console.example.com\n\n"
         "- For tutorials, use [Docker Learn](https://docs.docker.com/learn/).\n"
         "- See [one](/one) and [two](/two).\n"
         "1. Read [the guide](/guide) before you start.\n\n## Guides\n- [Agent](/agent.md): A guide"

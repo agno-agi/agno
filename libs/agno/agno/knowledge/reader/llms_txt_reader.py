@@ -36,14 +36,13 @@ _SECTION_PATTERN = re.compile(r"^##\s+(.+)$", re.MULTILINE)
 def _unresolved_link(line: str) -> bool:
     """Recognize unsupported entries without treating prose containing links as navigation."""
     marker = _LIST_MARKER.match(line)
-    item = line[marker.end() :].strip() if marker else line
-    if _URL_ONLY.fullmatch(item):
-        return True
     if not marker:
-        return item.startswith("[") and "](" in item
-    if not item or item.lstrip("*_~").startswith("["):
+        return line.startswith("[") and "](" in line
+    item = line[marker.end() :].strip()
+    if not item or item.lstrip("*_~").startswith("[") or _URL_ONLY.fullmatch(item):
         return True
-    return "](" in item and not _INLINE_LINK.search(item)
+    # A valid link in the description must not hide a broken entry before it.
+    return "](" in _INLINE_LINK.sub(" ", item)
 
 
 @dataclass

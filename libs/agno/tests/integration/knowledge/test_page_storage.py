@@ -3676,6 +3676,7 @@ def test_docs_knowledge_prunes_obsolete_unpublished_failures_only_after_complete
         "- [Tools]()",
         "- [Tools](#)",
         "- Tools](tools.md)",
+        "- Tools](tools.md): See also [Agent](agent.md).",
         "- ",
         "1. [Tools](tools.md)",
         "[Tools](tools.md)",
@@ -3693,10 +3694,17 @@ def test_docs_knowledge_malformed_discovery_preserves_published_pages(docs_site,
     assert report.deleted == 0 and docs.list_pages() == before
 
 
-def test_docs_knowledge_prose_links_do_not_prevent_pruning(docs_site):
+@pytest.mark.parametrize(
+    "prose",
+    [
+        "- For tutorials, use [Docker Learn](https://docs.docker.com/learn/).",
+        "## Root URL\nConsole (requires login)\n\nhttps://console.example.com",
+    ],
+)
+def test_docs_knowledge_prose_links_do_not_prevent_pruning(docs_site, prose):
     docs, site = docs_site
     assert docs.refresh().updated == 2
-    site[docs.index_url] = "- For tutorials, use [Docker Learn](https://docs.docker.com/learn/).\n- [Agent](agent.md)"
+    site[docs.index_url] = prose + "\n\n## Guides\n- [Agent](agent.md)"
     report = docs.refresh()
     assert report.status == "completed" and report.deleted == 1
     assert [page.path for page in docs.list_pages().pages] == ["/agent.md"]
