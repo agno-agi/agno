@@ -2,7 +2,52 @@
 
 Examples for instructions, system messages, introduction messages, and context shaping.
 
+## Give an agent context for the current turn
+
+Use `context` when the application already knows something relevant to the question. For example, it can look up the current user's preferred language before the model answers.
+
+```python
+def user_profile(run_context):
+    return profiles.get(run_context.user_id)
+
+
+agent = Agent(
+    instructions="Answer in the user's preferred language when available.",
+    context=user_profile,
+)
+```
+
+Pass a string or a function that returns a string. A function can request `run_input`, `run_context`, `session`, `session_state` and `agent` by name. Read the question from `run_input.input_content` and resolved dependencies from `run_context.dependencies`. Use `arun()` or `aprint_response()` for an async function.
+
+Agno resolves context once after loading the session and running pre-hooks. It sends the result inside a `<context>` block immediately before the current user message, after history. When you supply a list of messages, Agno looks for the last user message after the last assistant reply. It skips the lookup if there's no such message. Retries and tool calls reuse this turn's context. A new turn gets a fresh lookup. A continuation uses the stored conversation without rerunning the lookup.
+
+Return `None` or blank text to skip the message. A lookup error stops the run. If retrieval is optional, handle the expected error in your function.
+
+| Parameter | Use it for |
+| --- | --- |
+| `instructions` | How the model should behave across turns |
+| `context` | Facts the model needs for this turn, such as a profile or a few retrieved documents |
+| `dependencies` | Runtime values for tools and functions, such as an API client |
+| `additional_context` | Text added to the system prompt |
+| `additional_input` | Explicit messages such as examples before history |
+| `add_knowledge_to_context` | Automatic retrieval from the configured Knowledge integration |
+
+Use a callable when you want control over the query, filtering or formatting. Avoid enabling automatic retrieval for the same documents. Return only data the user may see. Agno labels the block as application data and leaves template variables literal. The model can still quote the content or pass it to tools.
+
+### History and provider storage
+
+Agno keeps the original user input and excludes the context message from stored conversation history, memory, learning and compaction. The system prompt stays unchanged when only `context` changes. Other settings, such as `add_datetime_to_context`, can still change it.
+
+OpenAI Chat and Responses receive separate user messages. Claude and Gemini's generateContent formatter combine adjacent user messages into ordered content blocks. Check how custom endpoints handle consecutive user messages.
+
+Provider-managed history can retain earlier context. With OpenAI Responses, a request that uses `previous_response_id` can refer to the earlier context even though Agno didn't save the message. To replay only Agno's history, use `OpenAIResponses(store=False)` for foreground runs or set `use_previous_response_id=False` to disable automatic chaining independently of storage. Background mode requires storage.
+
+Other providers may also carry opaque state between turns, such as Gemini thought signatures. Treat anything sent to the model as visible to that provider. Model request traces and assistant replies may also contain the data.
+
 ## Files
+- [static_context.py](static_context.py) - Describe the environment with a string.
+- [user_profile.py](user_profile.py) - Look up each user's preferred language.
+- [prefetch_knowledge.py](prefetch_knowledge.py) - Search Knowledge asynchronously before the first model call.
 - `compaction/compaction.py` - Keep a long session in the context window with `compaction=True`.
 - `compaction/compaction_thresholds.py` - Tune when compaction fires and how much it keeps.
 - `compaction/compaction_manual.py` - Fold now with `agent.compact()`, and read the status when it declines.

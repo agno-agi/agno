@@ -1,6 +1,19 @@
 # context management
 
-Examples for team workflows in context_management.
+Give the team leader fresh information with `context`. In [turn_context.py](turn_context.py), the leader reads the blocker count from the current session and includes it in the task it gives the writer.
+
+```python
+def project_status(session_state):
+    return f"Atlas has {session_state['blockers']} open release blockers."
+
+
+team = Team(members=[writer], context=project_status)
+team.print_response("Write a release update.", session_state={"blockers": 3})
+```
+
+The context message belongs to the leader's run. Members can have their own context. Include relevant details in a delegated task when a member needs them.
+
+Use a string, a synchronous function, or an async function with `arun()`. A function can request `team`, `run_input`, `run_context`, `session` and `session_state` by name. Agno sends the context after history and before the current user message. See [Agent context](../../02_agents/03_context_management/README.md) for parameter choices, error handling and provider-managed history.
 
 ## Prerequisites
 
@@ -9,6 +22,8 @@ Examples for team workflows in context_management.
 - Some examples require additional services (for example PostgreSQL, LanceDB, or Infinity server) as noted in file docstrings.
 
 ## Files
+
+- [turn_context.py](turn_context.py) - Give the leader the current project status.
 
 - few_shot_learning.py - Demonstrates few shot learning.
 - filter_tool_calls_from_history.py - Demonstrates filter tool calls from history.

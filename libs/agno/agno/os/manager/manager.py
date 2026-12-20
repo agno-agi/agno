@@ -806,7 +806,7 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
     # Who the person is, what needs attention, a message of theirs that
     # a restart cut, then that work, in one message right before theirs. The role store is the
     # Authorization object when it manages roles; agent_os.authorization itself is only a switch.
-    team._message_context = TurnContext(
+    team.context = TurnContext(
         Person(
             lambda: getattr(agent_os, "user_directory", None),
             lambda: getattr(agent_os, "_authz_role_store", None),

@@ -298,6 +298,9 @@ class Agent:
     add_learnings_to_context: bool = True
 
     # --- Extra Messages ---
+    # Application data sent before the current user message, excluded from conversation history.
+    # A callable may request run_input, run_context, session, session_state and the agent or team.
+    context: Optional[Union[str, Callable]] = None
     # A list of extra messages added after the system message and before the user message.
     # Use these for few-shot learning or to provide additional context to the Model.
     # Note: these are not retained in memory, they are added directly to the messages sent to the model.
@@ -497,6 +500,7 @@ class Agent:
         resolve_in_context: bool = True,
         learning: Optional[Union[bool, LearningMachine]] = None,
         add_learnings_to_context: bool = True,
+        context: Optional[Union[str, Callable]] = None,
         additional_input: Optional[List[Union[str, Dict, BaseModel, Message]]] = None,
         user_message_role: str = "user",
         build_user_context: bool = True,
@@ -679,6 +683,7 @@ class Agent:
         self.resolve_in_context = resolve_in_context
         self.learning = learning
         self.add_learnings_to_context = add_learnings_to_context
+        self.context = context
         self.additional_input = additional_input
         self.user_message_role = user_message_role
         self.build_user_context = build_user_context
