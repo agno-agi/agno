@@ -32,6 +32,27 @@ except (ImportError, ModuleNotFoundError):
     raise ImportError("`openai` not installed. Please install using `pip install openai`")
 
 
+def _extract_openai_error(response: Any) -> tuple[str, Any]:
+    """Extract (message, code) from nested {'error': {...}} or flat {'message': ...} OpenAI error responses."""
+    try:
+        payload = response.json()
+    except Exception:
+        return response.text, None
+
+    if not isinstance(payload, dict):
+        return str(payload), None
+
+    error_body = payload.get("error")
+    if isinstance(error_body, dict):
+        message = error_body.get("message") or payload.get("message") or "Unknown model error"
+        code = error_body.get("code") if error_body.get("code") is not None else payload.get("code")
+        return message, code
+    if isinstance(error_body, str) and error_body:
+        return error_body, payload.get("code")
+
+    return payload.get("message", "Unknown model error"), payload.get("code")
+
+
 @dataclass
 class OpenAIChat(Model):
     """
@@ -449,15 +470,7 @@ class OpenAIChat(Model):
 
         except RateLimitError as e:
             log_error(f"Rate limit error from OpenAI API: {str(e)}")
-            try:
-                error_message = e.response.json().get("error", {})
-            except Exception:
-                error_message = e.response.text
-            error_message = (
-                error_message.get("message", "Unknown model error")
-                if isinstance(error_message, dict)
-                else error_message
-            )
+            error_message, _ = _extract_openai_error(e.response)
             raise ModelProviderError(
                 message=error_message,
                 status_code=e.response.status_code,
@@ -469,14 +482,7 @@ class OpenAIChat(Model):
             raise ModelProviderError(message=str(e), model_name=self.name, model_id=self.id) from e
         except APIStatusError as e:
             log_error(f"API status error from OpenAI API: {str(e)}")
-            try:
-                error_body = e.response.json().get("error", {})
-            except Exception:
-                error_body = e.response.text
-            error_code = error_body.get("code") if isinstance(error_body, dict) else None
-            error_message = (
-                error_body.get("message", "Unknown model error") if isinstance(error_body, dict) else error_body
-            )
+            error_message, error_code = _extract_openai_error(e.response)
             if error_code == "context_length_exceeded":
                 raise ContextWindowExceededError(
                     message=error_message,
@@ -539,15 +545,7 @@ class OpenAIChat(Model):
 
         except RateLimitError as e:
             log_error(f"Rate limit error from OpenAI API: {str(e)}")
-            try:
-                error_message = e.response.json().get("error", {})
-            except Exception:
-                error_message = e.response.text
-            error_message = (
-                error_message.get("message", "Unknown model error")
-                if isinstance(error_message, dict)
-                else error_message
-            )
+            error_message, _ = _extract_openai_error(e.response)
             raise ModelProviderError(
                 message=error_message,
                 status_code=e.response.status_code,
@@ -559,14 +557,7 @@ class OpenAIChat(Model):
             raise ModelProviderError(message=str(e), model_name=self.name, model_id=self.id) from e
         except APIStatusError as e:
             log_error(f"API status error from OpenAI API: {str(e)}")
-            try:
-                error_body = e.response.json().get("error", {})
-            except Exception:
-                error_body = e.response.text
-            error_code = error_body.get("code") if isinstance(error_body, dict) else None
-            error_message = (
-                error_body.get("message", "Unknown model error") if isinstance(error_body, dict) else error_body
-            )
+            error_message, error_code = _extract_openai_error(e.response)
             if error_code == "context_length_exceeded":
                 raise ContextWindowExceededError(
                     message=error_message,
@@ -626,15 +617,7 @@ class OpenAIChat(Model):
 
         except RateLimitError as e:
             log_error(f"Rate limit error from OpenAI API: {str(e)}")
-            try:
-                error_message = e.response.json().get("error", {})
-            except Exception:
-                error_message = e.response.text
-            error_message = (
-                error_message.get("message", "Unknown model error")
-                if isinstance(error_message, dict)
-                else error_message
-            )
+            error_message, _ = _extract_openai_error(e.response)
             raise ModelProviderError(
                 message=error_message,
                 status_code=e.response.status_code,
@@ -646,14 +629,7 @@ class OpenAIChat(Model):
             raise ModelProviderError(message=str(e), model_name=self.name, model_id=self.id) from e
         except APIStatusError as e:
             log_error(f"API status error from OpenAI API: {str(e)}")
-            try:
-                error_body = e.response.json().get("error", {})
-            except Exception:
-                error_body = e.response.text
-            error_code = error_body.get("code") if isinstance(error_body, dict) else None
-            error_message = (
-                error_body.get("message", "Unknown model error") if isinstance(error_body, dict) else error_body
-            )
+            error_message, error_code = _extract_openai_error(e.response)
             if error_code == "context_length_exceeded":
                 raise ContextWindowExceededError(
                     message=error_message,
@@ -715,15 +691,7 @@ class OpenAIChat(Model):
 
         except RateLimitError as e:
             log_error(f"Rate limit error from OpenAI API: {str(e)}")
-            try:
-                error_message = e.response.json().get("error", {})
-            except Exception:
-                error_message = e.response.text
-            error_message = (
-                error_message.get("message", "Unknown model error")
-                if isinstance(error_message, dict)
-                else error_message
-            )
+            error_message, _ = _extract_openai_error(e.response)
             raise ModelProviderError(
                 message=error_message,
                 status_code=e.response.status_code,
@@ -735,14 +703,7 @@ class OpenAIChat(Model):
             raise ModelProviderError(message=str(e), model_name=self.name, model_id=self.id) from e
         except APIStatusError as e:
             log_error(f"API status error from OpenAI API: {str(e)}")
-            try:
-                error_body = e.response.json().get("error", {})
-            except Exception:
-                error_body = e.response.text
-            error_code = error_body.get("code") if isinstance(error_body, dict) else None
-            error_message = (
-                error_body.get("message", "Unknown model error") if isinstance(error_body, dict) else error_body
-            )
+            error_message, error_code = _extract_openai_error(e.response)
             if error_code == "context_length_exceeded":
                 raise ContextWindowExceededError(
                     message=error_message,

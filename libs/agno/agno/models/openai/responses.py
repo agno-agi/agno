@@ -12,6 +12,7 @@ from agno.media import File
 from agno.metrics import MessageMetrics
 from agno.models.base import Model
 from agno.models.message import Citations, Message, UrlCitation
+from agno.models.openai.chat import _extract_openai_error
 from agno.models.openai.types import ReasoningEffort, ReasoningSummary, ServiceTier, Verbosity
 from agno.models.response import ModelResponse
 from agno.run.agent import RunOutput
@@ -953,15 +954,7 @@ class OpenAIResponses(Model):
 
         except RateLimitError as exc:
             log_error(f"Rate limit error from OpenAI API: {exc}")
-            try:
-                error_message = exc.response.json().get("error", {})
-            except Exception:
-                error_message = exc.response.text
-            error_message = (
-                error_message.get("message", "Unknown model error")
-                if isinstance(error_message, dict)
-                else error_message
-            )
+            error_message, _ = _extract_openai_error(exc.response)
             raise ModelProviderError(
                 message=error_message,
                 status_code=exc.response.status_code,
@@ -973,14 +966,7 @@ class OpenAIResponses(Model):
             raise ModelProviderError(message=str(exc), model_name=self.name, model_id=self.id) from exc
         except APIStatusError as exc:
             log_error(f"API status error from OpenAI API: {exc}")
-            try:
-                error_body = exc.response.json().get("error", {})
-            except Exception:
-                error_body = exc.response.text
-            error_code = error_body.get("code") if isinstance(error_body, dict) else None
-            error_message = (
-                error_body.get("message", "Unknown model error") if isinstance(error_body, dict) else error_body
-            )
+            error_message, error_code = _extract_openai_error(exc.response)
             if error_code == "context_length_exceeded":
                 raise ContextWindowExceededError(
                     message=error_message,
@@ -1074,15 +1060,7 @@ class OpenAIResponses(Model):
 
         except RateLimitError as exc:
             log_error(f"Rate limit error from OpenAI API: {exc}")
-            try:
-                error_message = exc.response.json().get("error", {})
-            except Exception:
-                error_message = exc.response.text
-            error_message = (
-                error_message.get("message", "Unknown model error")
-                if isinstance(error_message, dict)
-                else error_message
-            )
+            error_message, _ = _extract_openai_error(exc.response)
             raise ModelProviderError(
                 message=error_message,
                 status_code=exc.response.status_code,
@@ -1094,14 +1072,7 @@ class OpenAIResponses(Model):
             raise ModelProviderError(message=str(exc), model_name=self.name, model_id=self.id) from exc
         except APIStatusError as exc:
             log_error(f"API status error from OpenAI API: {exc}")
-            try:
-                error_body = exc.response.json().get("error", {})
-            except Exception:
-                error_body = exc.response.text
-            error_code = error_body.get("code") if isinstance(error_body, dict) else None
-            error_message = (
-                error_body.get("message", "Unknown model error") if isinstance(error_body, dict) else error_body
-            )
+            error_message, error_code = _extract_openai_error(exc.response)
             if error_code == "context_length_exceeded":
                 raise ContextWindowExceededError(
                     message=error_message,
@@ -1183,15 +1154,7 @@ class OpenAIResponses(Model):
 
         except RateLimitError as exc:
             log_error(f"Rate limit error from OpenAI API: {exc}")
-            try:
-                error_message = exc.response.json().get("error", {})
-            except Exception:
-                error_message = exc.response.text
-            error_message = (
-                error_message.get("message", "Unknown model error")
-                if isinstance(error_message, dict)
-                else error_message
-            )
+            error_message, _ = _extract_openai_error(exc.response)
             raise ModelProviderError(
                 message=error_message,
                 status_code=exc.response.status_code,
@@ -1203,14 +1166,7 @@ class OpenAIResponses(Model):
             raise ModelProviderError(message=str(exc), model_name=self.name, model_id=self.id) from exc
         except APIStatusError as exc:
             log_error(f"API status error from OpenAI API: {exc}")
-            try:
-                error_body = exc.response.json().get("error", {})
-            except Exception:
-                error_body = exc.response.text
-            error_code = error_body.get("code") if isinstance(error_body, dict) else None
-            error_message = (
-                error_body.get("message", "Unknown model error") if isinstance(error_body, dict) else error_body
-            )
+            error_message, error_code = _extract_openai_error(exc.response)
             if error_code == "context_length_exceeded":
                 raise ContextWindowExceededError(
                     message=error_message,
@@ -1287,15 +1243,7 @@ class OpenAIResponses(Model):
 
         except RateLimitError as exc:
             log_error(f"Rate limit error from OpenAI API: {exc}")
-            try:
-                error_message = exc.response.json().get("error", {})
-            except Exception:
-                error_message = exc.response.text
-            error_message = (
-                error_message.get("message", "Unknown model error")
-                if isinstance(error_message, dict)
-                else error_message
-            )
+            error_message, _ = _extract_openai_error(exc.response)
             raise ModelProviderError(
                 message=error_message,
                 status_code=exc.response.status_code,
@@ -1307,14 +1255,7 @@ class OpenAIResponses(Model):
             raise ModelProviderError(message=str(exc), model_name=self.name, model_id=self.id) from exc
         except APIStatusError as exc:
             log_error(f"API status error from OpenAI API: {exc}")
-            try:
-                error_body = exc.response.json().get("error", {})
-            except Exception:
-                error_body = exc.response.text
-            error_code = error_body.get("code") if isinstance(error_body, dict) else None
-            error_message = (
-                error_body.get("message", "Unknown model error") if isinstance(error_body, dict) else error_body
-            )
+            error_message, error_code = _extract_openai_error(exc.response)
             if error_code == "context_length_exceeded":
                 raise ContextWindowExceededError(
                     message=error_message,
