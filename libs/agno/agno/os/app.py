@@ -23,6 +23,7 @@ from agno.agent.protocol import AgentProtocol
 from agno.agents.base import BaseExternalAgent
 from agno.db.base import AsyncBaseDb, BaseDb
 from agno.db.utils import database_error_message
+from agno.eval.suite import EvalSuite
 from agno.exceptions import AgentBusyError, AgnoError, MigrationRequiredError, SessionBusyError
 from agno.job_queue import QueueConfig
 from agno.knowledge.knowledge import Knowledge
@@ -571,6 +572,7 @@ class AgentOS:
         docs_enabled: Optional[bool] = None,
         *,
         goals: Optional[Union["Goals", List["Goal"], Literal[False]]] = None,
+        evals: Optional[List[EvalSuite]] = None,
     ):
         """Initialize AgentOS.
 
@@ -674,6 +676,7 @@ class AgentOS:
             filesystem: A FileSystem, or a list of them, to include in the OS. Each one is listed in
                 /config and browsable through the /filesystem routes whether or not an agent holds
                 it. An agent gets file tools on one only by holding it.
+            evals: Eval suites to register for local agents and teams.
         """
         from agno.os.manager import OSManager
 
@@ -707,6 +710,8 @@ class AgentOS:
         self.workflows: Optional[List[Union[Workflow, RemoteWorkflow, WorkflowFactory]]] = workflows
         self.a2a_interface = a2a_interface
         self.knowledge = knowledge
+        self.evals = evals
+        self._eval_suites: Optional[List[EvalSuite]] = None
         self.filesystems: List["FileSystem"] = self._normalize_filesystems(filesystem)
         self.settings = settings if settings is not None else AgentOSSettings()
         self._docs_enabled = docs_enabled
@@ -1046,6 +1051,7 @@ class AgentOS:
 
         # Check for duplicate IDs
         self._raise_if_duplicate_ids()
+        self._drop_invalid_eval_suites()
 
         if self.tracing:
             self._setup_tracing()
@@ -1190,6 +1196,8 @@ class AgentOS:
 
         # Check for duplicate IDs
         self._raise_if_duplicate_ids()
+        self._drop_invalid_eval_suites()
+        app.state.eval_suites = self._eval_suites
         self._auto_discover_databases()
         self._auto_discover_media_storage()
         self._auto_discover_knowledge_instances()
@@ -1276,6 +1284,8 @@ class AgentOS:
                 dbs=self.dbs,
                 agents=self._agents or None,  # type: ignore[arg-type]
                 teams=self._teams or None,  # type: ignore[arg-type]
+                settings=self.settings,
+                eval_suites=self._eval_suites,
             ),
             get_metrics_router(
                 dbs=self.dbs,
@@ -1289,6 +1299,7 @@ class AgentOS:
             get_filesystem_router(self, settings=self.settings),
         ]
         if self.company is not None:
+            from agno.company.execution import _task_run_database
             from agno.os.routers.company.details import get_company_details_router
             from agno.os.routers.company.files import get_company_files_router
             from agno.os.routers.company.goals import get_goals_router
@@ -1296,7 +1307,6 @@ class AgentOS:
             from agno.os.routers.company.playbook import get_playbook_router
             from agno.os.routers.company.projects import get_projects_router
             from agno.os.routers.company.runs import get_company_runs_router
-            from agno.company.execution import _task_run_database
             from agno.os.routers.company.tasks import get_tasks_router
 
             updated_routers.append(get_company_details_router(self))
@@ -1503,6 +1513,47 @@ class AgentOS:
 
         if duplicate_ids:
             raise ValueError(f"Duplicate IDs found in AgentOS: {', '.join(repr(id_) for id_ in duplicate_ids)}")
+
+    def _drop_invalid_eval_suites(self) -> None:
+        """Keep only the eval suites this OS can serve: a unique id, at least one case, and every case
+        running the same local agent or team registered on this OS.
+
+        Any other suite is dropped with a warning instead of raising: an eval suite is optional, so a
+        misconfigured one must never stop the OS.
+        """
+        agents = self._agents
+        teams = self._teams
+        registered: List[EvalSuite] = []
+        seen_ids: set[str] = set()
+        for eval_suite in self.evals or []:
+            if not eval_suite.id or not eval_suite.cases:
+                log_warning(f"Eval suite '{eval_suite.id}' is not served: it needs an id and at least one case.")
+                continue
+            if eval_suite.id in seen_ids:
+                log_warning(f"Eval suite '{eval_suite.id}' is not served: another eval suite already uses this id.")
+                continue
+            unregistered = [
+                case
+                for case in eval_suite.cases
+                if (case.agent is not None and not any(case.agent is agent for agent in agents))
+                or (case.team is not None and not any(case.team is team for team in teams))
+            ]
+            if unregistered:
+                log_warning(
+                    f"Eval suite '{eval_suite.id}' is not served: case '{unregistered[0].name}' runs an agent or "
+                    "team that is not registered on this AgentOS. Pass the same object in agents= or teams=."
+                )
+                continue
+            # One target per suite, as every eval stamps exactly one agent or team.
+            if len({id(case.agent if case.agent is not None else case.team) for case in eval_suite.cases}) > 1:
+                log_warning(
+                    f"Eval suite '{eval_suite.id}' is not served: its cases run more than one agent or team. "
+                    "Split it into one suite per agent or team."
+                )
+                continue
+            seen_ids.add(eval_suite.id)
+            registered.append(eval_suite)
+        self._eval_suites = registered or None
 
     @property
     def _agents(self) -> List[Agent]:
@@ -2525,6 +2576,8 @@ class AgentOS:
                 dbs=self.dbs,
                 agents=self._agents or None,  # type: ignore[arg-type]
                 teams=self._teams or None,  # type: ignore[arg-type]
+                settings=self.settings,
+                eval_suites=self._eval_suites,
             ),
             get_metrics_router(
                 dbs=self.dbs,
@@ -2538,6 +2591,7 @@ class AgentOS:
             get_filesystem_router(self, settings=self.settings),
         ]
         if self.company is not None:
+            from agno.company.execution import _task_run_database
             from agno.os.routers.company.details import get_company_details_router
             from agno.os.routers.company.files import get_company_files_router
             from agno.os.routers.company.goals import get_goals_router
@@ -2545,7 +2599,6 @@ class AgentOS:
             from agno.os.routers.company.playbook import get_playbook_router
             from agno.os.routers.company.projects import get_projects_router
             from agno.os.routers.company.runs import get_company_runs_router
-            from agno.company.execution import _task_run_database
             from agno.os.routers.company.tasks import get_tasks_router
 
             routers.append(get_company_details_router(self))
@@ -2715,6 +2768,8 @@ class AgentOS:
         # An unnamed AgentOS has a random runtime ID. Its account database is the stable namespace.
         fastapi_app.state.service_account_deployment_id = self.id if self._public_explicit_id or self.name else ""
         fastapi_app.state.cors_allowed_origins = self.cors_allowed_origins
+        # The schedule permission check resolves a suite run endpoint to the suite's agent or team
+        fastapi_app.state.eval_suites = self._eval_suites
 
         # Store internal service token for scheduler auth bypass
         if self._internal_service_token:
