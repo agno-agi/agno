@@ -136,9 +136,14 @@ class CredentialStore:
         def change(conn):
             _lock_sqlite_writer(conn)
 
-            def record(actor, action, account_id, **details):
+            def record(actor, action, account_id, *, before=None, **details):
                 event = AuditEvent(
-                    "service_account." + action, actor, account_id, after=[details], timestamp=int(time.time())
+                    "service_account." + action,
+                    actor,
+                    account_id,
+                    before=before,
+                    after=[details],
+                    timestamp=int(time.time()),
                 )
                 conn.execute(
                     self.audit.insert().values(
@@ -147,6 +152,7 @@ class CredentialStore:
                         actor=actor,
                         action=event.action,
                         target=account_id,
+                        before=json.dumps(event.before) if event.before is not None else None,
                         after=json.dumps(event.after),
                     )
                 )
@@ -164,36 +170,71 @@ class CredentialStore:
                     log_warning("Could not forward service account audit event to the configured sink")
         return result
 
-    async def _bind(self, declared: Dict[str, Any], scheduler: Any) -> None:
+    async def _bind(self, declared: Dict[str, Any], scheduler: Any, *, explicit_id: bool) -> None:
         """Apply this deployment's declarations once at startup. Requests never rewrite them."""
         a = self.accounts
 
         def bind(conn, record):
             if conn.dialect.name == "postgresql":
                 conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:name))"), {"name": a.fullname})
+            # A first explicit ID can take over an unnamed installation only when the
+            # entire active configuration matches and no named deployment shares the table.
+            bindings = {
+                row.id: row
+                for row in conn.execute(
+                    select(a.c.id, a.c.deployment_id, a.c.managed_by, a.c.role_id).where(
+                        a.c.deployment_id.is_not(None), a.c.revoked_at.is_(None)
+                    )
+                )
+            }
+            expected = {
+                account._id: ("scheduler" if account == scheduler else "deployment", account.role.id)
+                for account in declared.values()
+            }
+            adopt = (
+                explicit_id
+                and all(row.deployment_id == "" for row in bindings.values())
+                and {key: (row.managed_by, row.role_id) for key, row in bindings.items() if row.managed_by != "retired"}
+                == expected
+            )
             for account in declared.values():
-                is_scheduler = account == scheduler
-                owner = "scheduler" if is_scheduler else "deployment"
+                owner, role_id = expected[account._id]
+                previous = bindings.get(account._id)
+                if previous and previous.deployment_id == self.deployment_id:
+                    if (previous.managed_by, previous.role_id) == (owner, role_id):
+                        continue
+                elif previous and not adopt:
+                    raise ValueError(
+                        f"Service account {account.name!r} belongs to AgentOS {previous.deployment_id or '(unnamed)'!r}. "
+                        "Restore the original AgentOS ID or use a separate service account table. "
+                        "To give an unnamed deployment its first ID, keep its accounts and roles unchanged."
+                    )
                 target = a.update().where(
                     a.c.id == account._id,
                     a.c.name == account.name,
                     a.c.token_hash == "internal:" + account._id,
-                    a.c.deployment_id.is_(None) | (a.c.deployment_id == self.deployment_id),
                     a.c.revoked_at.is_(None),
-                    a.c.managed_by.is_distinct_from(owner) | a.c.role_id.is_distinct_from(account.role.id),
+                    a.c.deployment_id == (previous.deployment_id if previous else None),
                 )
                 # Scheduler identities remain reserved even after a rename or rollback.
-                if not is_scheduler:
+                if owner != "scheduler":
                     target = target.where(a.c.created_by == "deployment", a.c.managed_by.is_distinct_from("scheduler"))
                 changed = conn.execute(
-                    target.values(managed_by=owner, role_id=account.role.id, deployment_id=self.deployment_id)
+                    target.values(managed_by=owner, role_id=role_id, deployment_id=self.deployment_id)
                 )
-                if is_scheduler and changed.rowcount:
+                if not changed.rowcount:
+                    continue
+                if previous and previous.role_id != role_id:
+                    record("deployment", "role_changed", account._id, before=[{"role": previous.role_id}], role=role_id)
+                if owner == "scheduler":
                     self._revoke_all(conn, record, account._id, "deployment")
-            ids = [x._id for x in declared.values()]
             missing = (
                 a.update()
-                .where(a.c.managed_by == "deployment", a.c.deployment_id == self.deployment_id, a.c.id.not_in(ids))
+                .where(
+                    a.c.managed_by == "deployment",
+                    a.c.deployment_id == self.deployment_id,
+                    a.c.id.not_in(list(expected)),
+                )
                 .values(managed_by="retired")
                 .returning(a.c.id)
             )

@@ -281,13 +281,22 @@ for integrations that must be isolated from one another.
 | `PATCH /service-accounts/{id}` | Send `{"disabled":true}` to suspend internal and external use. Set it to false to resume unexpired, unrevoked credentials. |
 | `DELETE /service-accounts/{id}` | Permanently revoke the identity and its credentials. Restarting does not restore them. |
 
-For an overlapping rollout, issue a second name, switch the integration,
-then revoke the old token. Revoke expired entries before reusing their names.
+A worker checks the original credential when it has capacity to start a job.
+If you rotate or revoke that token, or it expires while the job is queued,
+the job fails. For an uninterrupted switch, issue a second token with a new
+name, update the integration, and let jobs submitted with the old token
+finish before revoking it. Revoke expired entries before reusing their names.
+Schedules created with a declared account's token also check it when they fire.
+For recurring work that should outlive a token, use a Routine bound to the
+declared account.
+
 Credential changes and their local audit records commit together. The audit
 contains actor and credential IDs, with no secret. With auditing enabled,
-use `GET /authz/audit` to inspect database events. AgentOS forwards committed
-events to a separate authorization database or custom audit sink on a
-best-effort basis. If forwarding fails, the local record remains available.
+use `GET /authz/audit` to inspect credential changes and role reassignments.
+Use `GET /authz/decisions` to see which requests were allowed or denied.
+AgentOS forwards committed changes to a separate authorization database
+or custom audit sink on a best-effort basis. If forwarding fails, the local
+record remains available.
 
 The hook sends the saved bearer with a form POST to
 `/workflows/sync-docs/runs`, then reads
@@ -299,6 +308,12 @@ request validation, ownership checks and the public deployment's limits.
 ### Migration and rolling deployments
 
 Use a stable AgentOS ID and share the account database across replicas.
+If you started without an ID or name, you can set your first explicit
+`id` while keeping the same accounts and roles, provided no named deployment
+shares the account table. Existing credentials keep working. Once set, keep
+the ID stable. If you rely on a name-derived ID, set `id` to its current
+value before renaming the app. A conflicting ID stops startup.
+
 With automatic provisioning enabled, the first startup with declared accounts
 adds nullable columns to the account table and creates the credential and
 audit tables on PostgreSQL or SQLite. Existing API-created tokens and
@@ -328,16 +343,20 @@ the current credential and live role.
 - Assign a different role to the same account to keep its credentials under
   the new role. Running replicas with a different binding reject those tokens.
 - Removing a declaration permanently revokes its credentials when the updated
-  deployment starts, even if it removes the last account. Reusing the name
-  cannot restore old credentials. A renamed account needs fresh credentials.
+  deployment starts with managed roles, even if it removes the last account.
+  Reusing the name cannot restore old credentials. A renamed account needs
+  fresh credentials.
 
 If the account database is unreachable when you remove the last declaration,
 a JWT-only deployment can still start with managed credentials unavailable.
 Restart it after recovery to record the removal before reusing that name.
 
-The last successful startup for a deployment ID determines its bindings. Drain older
-versions and prevent them from restarting with stale declarations during a
-rollout. Restarting an older configuration can restore its role assignments.
-For an immediate cutoff, revoke the credential before rollout. When reverting
-to a framework version without credential support, revoke new credentials
-first and leave the additive schema in place.
+The last successful startup for a deployment ID determines its bindings.
+When adding an account, wait until older replicas have drained and can no
+longer restart before issuing its first token. An older version that starts
+without the new declaration will permanently revoke that token. It can also
+restore old role assignments.
+
+Revoke credentials before switching away from managed roles to a custom
+authorization provider or reverting to a version without credential support.
+Those configurations skip account retirement. Leave the additive schema in place.

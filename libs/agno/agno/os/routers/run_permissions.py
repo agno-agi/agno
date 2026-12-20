@@ -89,18 +89,11 @@ async def _require_endpoint_permission(
     # only question under a managed-roles/ReBAC/custom plane, which ignores the token's scopes.
     # Where token scopes count beside another plane, it is asked after them: a caller whose
     # token does not carry the scope can still hold the target through a stored role.
-    from agno.os.auth import _provider_for
-    from agno.os.authz.provider import AuthorizationContext
+    from agno.os.auth import _authorization_context, _provider_for
 
-    ctx = AuthorizationContext(
-        principal_id=getattr(request.state, "user_id", None),
-        scopes=scopes_left_for_the_provider(request, caller_scopes),
-        claims=getattr(request.state, "claims", None) or {},
-        roles=getattr(request.state, "roles", None),
-        resource_type=resource_type,
-        resource_id=resource_id,
-        action="run",
-        admin_scope=admin_scope,
-    )
+    ctx = _authorization_context(request, resource_type=resource_type, resource_id=resource_id, action="run")
+    ctx.scopes = scopes_left_for_the_provider(request, caller_scopes)
+    ctx.roles = ctx.roles or getattr(request.state, "roles", None)
+    ctx.admin_scope = admin_scope
     if not await _provider_for(request).acheck(ctx):
         raise HTTPException(status_code=403, detail=build_insufficient_permissions_detail([required_scope]))

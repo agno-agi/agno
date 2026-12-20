@@ -99,6 +99,17 @@ def restore_authorization(
     return authority
 
 
+async def _credential_is_current(app: Any, context: AuthorizationContext) -> bool:
+    """Check a previously authenticated credential against the live account and role binding."""
+    checked = await app.state.service_account_verifier._verify_managed(token_id=context._credential_id)
+    return (
+        checked.ok
+        and checked.account is not None
+        and checked.account.principal == context.principal_id
+        and context.roles == [checked.role_id]
+    )
+
+
 async def _check_job_credential(app: Any, authority: Optional[RunAuthorization], job: Dict[str, Any]) -> None:
     """Recheck the original credential and current role at execution time, including delegated jobs."""
     from dataclasses import replace
@@ -108,16 +119,8 @@ async def _check_job_credential(app: Any, authority: Optional[RunAuthorization],
     if authority is None or not authority.context._credential_id:
         return
     context = authority.context
-    verifier = app.state.service_account_verifier
-    checked = await verifier._verify_managed(token_id=context._credential_id)
-    if (
-        not checked.ok
-        or checked.account is None
-        or checked.account.principal != context.principal_id
-        or context.roles != [checked.role_id]
-        or not await authority.provider.acheck(
-            replace(context, resource_type=job["component_type"] + "s", resource_id=job["component_id"], action="run")
-        )
+    if not await _credential_is_current(app, context) or not await authority.provider.acheck(
+        replace(context, resource_type=job["component_type"] + "s", resource_id=job["component_id"], action="run")
     ):
         raise InputCheckError("Service account no longer authorized to execute this job")
 
