@@ -141,7 +141,8 @@ async def _decider_context(
                     NO_LONGER_ACTIVE_MESSAGE,
                     _update_card_to_no_longer_active(card_blocks),
                 )
-            await post_ephemeral(client, channel, user, _RUN_ENDED_MESSAGE, thread_ts)
+            message = _RUN_ENDED_MESSAGE if read else NO_LONGER_ACTIVE_MESSAGE
+            await post_ephemeral(client, channel, user, message, thread_ts)
             return None
         event_context = await event_context_from_run(
             ctx, run_output, owner=owner, client=client, channel=channel, team_id=team_id
@@ -419,7 +420,8 @@ async def handle_submit(payload: Dict[str, Any], client: AsyncWebClient, ctx: Sl
                     NO_LONGER_ACTIVE_MESSAGE,
                     _update_card_to_no_longer_active(original_blocks),
                 )
-            await post_ephemeral(client, sctx.channel, sctx.user_id, _RUN_ENDED_MESSAGE, sctx.thread_ts)
+            message = _RUN_ENDED_MESSAGE if read else NO_LONGER_ACTIVE_MESSAGE
+            await post_ephemeral(client, sctx.channel, sctx.user_id, message, sctx.thread_ts)
             return
         requirements = list(run_output.active_requirements)
 
@@ -547,7 +549,8 @@ async def handle_check_status(payload: Dict[str, Any], client: AsyncWebClient, c
                     NO_LONGER_ACTIVE_MESSAGE,
                     _update_card_to_no_longer_active(blocks),
                 )
-            await post_ephemeral(client, channel, user, _RUN_ENDED_MESSAGE, thread_ts)
+            message = _RUN_ENDED_MESSAGE if read else NO_LONGER_ACTIVE_MESSAGE
+            await post_ephemeral(client, channel, user, message, thread_ts)
             return
         requirements = list(run_output.active_requirements)
         decided = next(

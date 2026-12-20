@@ -397,6 +397,18 @@ class TestSubmit:
         assert ctx.runs.claim_run("run-1") is True
 
     @pytest.mark.asyncio
+    async def test_failed_run_read_does_not_say_to_start_again(self):
+        entity = _make_entity()
+        entity.aget_run_output = AsyncMock(side_effect=RuntimeError("db down"))
+        client = make_async_client_mock()
+
+        await hitl.handle_submit(_submit_payload(_approved_blocks()), client, make_ctx(agent=entity))
+
+        # The run may still wait, so its card stays live
+        client.chat_update.assert_not_awaited()
+        assert _ephemerals(client) == [hitl.NO_LONGER_ACTIVE_MESSAGE]
+
+    @pytest.mark.asyncio
     async def test_continue_failure_marks_card_could_not_resume(self):
         entity = _make_entity(_paused_run([_make_requirement()]))
         ctx = make_ctx(agent=entity)
