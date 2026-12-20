@@ -776,6 +776,8 @@ class OpenAIResponses(Model):
                 if message.files and not self._has_file_search_tool(tools):
                     if not isinstance(message_dict.get("content"), list):
                         message_dict["content"] = [{"type": "input_text", "text": message_dict.get("content") or ""}]
+                    else:
+                        message_dict["content"] = list(message_dict["content"])
                     for file in message.files:
                         file_block = self._format_file_for_input(file)
                         if file_block:
