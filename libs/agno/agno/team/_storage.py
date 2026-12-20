@@ -579,6 +579,8 @@ def to_dict(team: "Team") -> Dict[str, Any]:
         config["instructions"] = team.instructions
     if team.expected_output is not None:
         config["expected_output"] = team.expected_output
+    if isinstance(team.context, str):
+        config["context"] = team.context
     if team.additional_context is not None:
         config["additional_context"] = team.additional_context
 
@@ -1339,6 +1341,7 @@ def from_dict(
             introduction=config.get("introduction"),
             instructions=config.get("instructions"),
             expected_output=config.get("expected_output"),
+            context=config.get("context") if isinstance(config.get("context"), str) else None,
             additional_context=config.get("additional_context"),
             markdown=config.get("markdown", False),
             add_datetime_to_context=config.get("add_datetime_to_context", False),

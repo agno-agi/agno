@@ -182,3 +182,33 @@ markdown instead of into the database.
 **Result:** At 1,200 every run folded from run 3 (846-1,010 tokens left after each fold) and compaction warned on each fold that the threshold leaves too little room after the system prompt, tools and summary. At 3,000 the first fold came on run 6 (979 tokens left), with no warning. Completed in 55s.
 
 ---
+
+### static_context.py
+
+**Status:** PASS
+
+**Description:** Asked which database a schema change would affect with a static environment description.
+
+**Result:** OpenAI Responses reported the local disposable SQLite database.
+
+---
+
+### user_profile.py
+
+**Status:** PASS
+
+**Description:** Used one agent for two users with different language preferences.
+
+**Result:** OpenAI Responses greeted Ana in Spanish and Sam in English.
+
+---
+
+### prefetch_knowledge.py
+
+**Status:** PASS
+
+**Description:** Indexed two articles in Chroma and searched for export expiration before the first model call.
+
+**Result:** OpenAI Responses returned the 36-hour export limit and did not confuse it with the seven-day invitation limit.
+
+---

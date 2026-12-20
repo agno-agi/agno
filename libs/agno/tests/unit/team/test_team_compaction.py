@@ -682,38 +682,37 @@ def test_the_archive_reads_its_message_ids_each_time_when_given_a_function():
 # ----------------------------------------------------------------- overflow
 
 
-class _Note:
-    """Stands in for the context a Team adds to a run and does not store."""
-
-    TEXT = "Work this conversation started: nothing is running."
-
-    def read(self, run_context, session):
-        return self.TEXT
-
-    async def aread(self, run_context, session):
-        return self.TEXT
+NOTE = "Work this conversation started: nothing is running."
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_a_request_refused_as_too_long_is_folded_and_sent_again(mode):
+@pytest.mark.parametrize("kind", ["team", "agent"])
+def test_a_request_refused_as_too_long_is_folded_and_sent_again(mode, kind):
     # Six turns, then the seventh turn's request is refused once.
     model = _leader(overflow_on=7)
-    team = _team(model=model, compaction=Compaction(on_context_overflow=True, model=_Summarizer()), num_history_runs=6)
-    team._message_context = _Note()
-    _talk(team, 7, mode)
+    options = dict(
+        model=model,
+        compaction=Compaction(on_context_overflow=True, model=_Summarizer()),
+        num_history_runs=6,
+        context=NOTE,
+    )
+    owner = (
+        _team(**options) if kind == "team" else Agent(db=_db(), session_id="s", add_history_to_context=True, **options)
+    )
+    _talk(owner, 7, mode)
 
     refused, retried = model.requests[6], model.requests[7]
     assert len(model.requests) == 8
     assert len(_summaries(retried)) == 1 and len(retried) < len(refused) + 1
     assert "question 0 " not in "\n".join(_texts(retried))
-    (row,) = _rows(team)
+    (row,) = _rows(owner)
     assert row["run_id"] and "question 0 " in row["archived_messages"]
     # The unstored context stays with the person's message, and is not folded or stored.
-    assert [m.content for m in retried[-2:]] == [_Note.TEXT, f"question 6 {PAD}"]
-    assert _Note.TEXT not in row["archived_messages"]
-    assert _Note.TEXT not in team.compaction.model.asked[-1]
+    assert NOTE in retried[-2].content and retried[-1].content == f"question 6 {PAD}"
+    assert NOTE not in row["archived_messages"]
+    assert NOTE not in owner.compaction.model.asked[-1]
     # The turn that was refused is stored like any other.
-    stored = team.get_session(session_id="s").get_messages()
+    stored = owner.get_session(session_id="s").get_messages()
     assert [m.content for m in stored if m.role == "user"][-1] == f"question 6 {PAD}"
 
 
@@ -747,7 +746,7 @@ def test_the_unstored_context_is_kept_out_of_an_overflow_fold_that_reaches_the_n
     messages = [Message(role="system", content="sys")]
     for i in range(6):
         messages += [Message(role="user", content=f"q{i} {PAD}"), Message(role="assistant", content=f"a{i} {PAD}")]
-    note = Message(role="user", content=_Note.TEXT, add_to_agent_memory=False)
+    note = Message(role="user", content=NOTE, add_to_agent_memory=False)
     messages += [note, Message(role="user", content="the newest question")]
     team = _team(
         compaction=Compaction(
@@ -759,8 +758,8 @@ def test_the_unstored_context_is_kept_out_of_an_overflow_fold_that_reaches_the_n
 
     assert team_compaction.recompact_after_overflow(team, TeamSession(session_id="s", runs=[]), run_messages) is True
     assert run_messages.messages is messages
-    assert [m.content for m in messages[-2:]] == [_Note.TEXT, "the newest question"] and messages[-2] is note
-    assert _Note.TEXT not in team.compaction.model.asked[-1]
+    assert [m.content for m in messages[-2:]] == [NOTE, "the newest question"] and messages[-2] is note
+    assert NOTE not in team.compaction.model.asked[-1]
 
 
 @pytest.mark.parametrize("use_async", [False, True])

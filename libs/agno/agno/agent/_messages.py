@@ -35,6 +35,7 @@ from agno.metrics import RunMetrics
 from agno.models.message import Message, MessageReferences
 from agno.models.response import ModelResponse
 from agno.run import RunContext
+from agno.run._context import ContextResolution
 from agno.run.agent import RunOutput
 from agno.run.messages import RunMessages
 from agno.session import AgentSession, TeamSession
@@ -1369,6 +1370,7 @@ def get_run_messages(
     add_dependencies_to_context: Optional[bool] = None,
     add_session_state_to_context: Optional[bool] = None,
     tools: Optional[List[Union[Function, dict]]] = None,
+    context_resolution: Optional[ContextResolution] = None,
     **kwargs: Any,
 ) -> RunMessages:
     """This function returns a RunMessages object with the following attributes:
@@ -1475,6 +1477,7 @@ def get_run_messages(
             run_messages.messages += history_copy
 
     # 4. Add user message to run_messages
+    input_start = len(run_messages.messages)
     user_message: Optional[Message] = None
 
     # 4.1 Build user message if input is None, str or list and not a list of Message/dict objects
@@ -1562,6 +1565,11 @@ def get_run_messages(
 
         refresh_messages_media(run_messages.messages, media_storage)
 
+    if agent.context is not None:
+        (context_resolution or ContextResolution()).insert(
+            run_messages.messages, input_start, agent, run_context, run_response.input, session
+        )
+
     # Set messages on run_context so tool hooks can access the current message history
     run_context.messages = run_messages.messages
 
@@ -1584,6 +1592,7 @@ async def aget_run_messages(
     add_dependencies_to_context: Optional[bool] = None,
     add_session_state_to_context: Optional[bool] = None,
     tools: Optional[List[Union[Function, dict]]] = None,
+    context_resolution: Optional[ContextResolution] = None,
     **kwargs: Any,
 ) -> RunMessages:
     """This function returns a RunMessages object with the following attributes:
@@ -1690,6 +1699,7 @@ async def aget_run_messages(
             run_messages.messages += history_copy
 
     # 4. Add user message to run_messages
+    input_start = len(run_messages.messages)
     user_message: Optional[Message] = None
 
     # 4.1 Build user message if input is None, str or list and not a list of Message/dict objects
@@ -1776,6 +1786,11 @@ async def aget_run_messages(
         from agno.utils.media_offload import arefresh_messages_media
 
         await arefresh_messages_media(run_messages.messages, media_storage)
+
+    if agent.context is not None:
+        await (context_resolution or ContextResolution()).ainsert(
+            run_messages.messages, input_start, agent, run_context, run_response.input, session
+        )
 
     # Set messages on run_context so tool hooks can access the current message history
     run_context.messages = run_messages.messages

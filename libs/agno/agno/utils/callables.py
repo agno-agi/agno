@@ -57,10 +57,30 @@ def is_callable_factory(value: Any, excluded_types: Tuple[type, ...] = ()) -> bo
     return True
 
 
+def _factory_kwargs(factory: Callable, entity: Any, run_context: "RunContext", extra: Dict[str, Any]) -> Dict[str, Any]:
+    sig = inspect.signature(factory)
+    kwargs: Dict[str, Any] = {}
+
+    if "agent" in sig.parameters:
+        kwargs["agent"] = entity
+    if "team" in sig.parameters:
+        kwargs["team"] = entity
+    if "run_context" in sig.parameters:
+        kwargs["run_context"] = run_context
+    if "session_state" in sig.parameters:
+        kwargs["session_state"] = run_context.session_state if run_context.session_state is not None else {}
+
+    for key, value in extra.items():
+        if key in sig.parameters:
+            kwargs[key] = value
+    return kwargs
+
+
 def invoke_callable_factory(
     factory: Callable,
     entity: Any,
     run_context: "RunContext",
+    **extra: Any,
 ) -> Any:
     """Invoke a callable factory with signature-based parameter injection (sync).
 
@@ -76,21 +96,10 @@ def invoke_callable_factory(
             f"Async callable factory {factory!r} cannot be used in sync mode. Use arun() or aprint_response() instead."
         )
 
-    sig = inspect.signature(factory)
-    kwargs: Dict[str, Any] = {}
-
-    if "agent" in sig.parameters:
-        kwargs["agent"] = entity
-    if "team" in sig.parameters:
-        kwargs["team"] = entity
-    if "run_context" in sig.parameters:
-        kwargs["run_context"] = run_context
-    if "session_state" in sig.parameters:
-        kwargs["session_state"] = run_context.session_state if run_context.session_state is not None else {}
-
+    kwargs = _factory_kwargs(factory, entity, run_context, extra)
     result = factory(**kwargs)
 
-    if asyncio.isfuture(result) or asyncio.iscoroutine(result):
+    if inspect.isawaitable(result):
         # Cleanup the coroutine to prevent warnings
         if asyncio.iscoroutine(result):
             result.close()
@@ -105,26 +114,16 @@ async def ainvoke_callable_factory(
     factory: Callable,
     entity: Any,
     run_context: "RunContext",
+    **extra: Any,
 ) -> Any:
     """Invoke a callable factory with signature-based parameter injection (async).
 
     Supports both sync and async factories. Async results are awaited automatically.
     """
-    sig = inspect.signature(factory)
-    kwargs: Dict[str, Any] = {}
-
-    if "agent" in sig.parameters:
-        kwargs["agent"] = entity
-    if "team" in sig.parameters:
-        kwargs["team"] = entity
-    if "run_context" in sig.parameters:
-        kwargs["run_context"] = run_context
-    if "session_state" in sig.parameters:
-        kwargs["session_state"] = run_context.session_state if run_context.session_state is not None else {}
-
+    kwargs = _factory_kwargs(factory, entity, run_context, extra)
     result = factory(**kwargs)
 
-    if asyncio.iscoroutine(result):
+    if inspect.isawaitable(result):
         result = await result
 
     return result

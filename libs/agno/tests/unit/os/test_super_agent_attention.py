@@ -243,7 +243,7 @@ def test_a_read_that_fails_says_nothing_and_does_not_stop_the_turn(db, mode, mon
     attention = Attention(CompanyTools(db))
     assert read(attention, mode) is None
     turn = TurnContext(Person(), None, attention=attention)
-    note = turn.read(context()) if mode == "sync" else asyncio.run(turn.aread(context()))
+    note = turn(context()) if mode == "sync" else asyncio.run(turn.__acall__(context()))
     assert note.startswith("Who you are talking to") and "Needs attention" not in note
 
 
@@ -260,14 +260,14 @@ def test_the_line_comes_after_who_the_person_is_and_before_the_linked_work(db, m
     # The company's rules are in the instructions, so the message before the person's holds none.
     CompanyManager(db).write_wiki(goal_id=None, path="rules.md", content="- Ask Dana first.\n", expected_version=0)
     turn = TurnContext(Person(), Work(), attention=Attention(CompanyTools(db)))
-    note = turn.read(context()) if mode == "sync" else asyncio.run(turn.aread(context()))
+    note = turn(context()) if mode == "sync" else asyncio.run(turn.__acall__(context()))
     person, attention, blank, work = note.split("\n")
     assert person.startswith("Who you are talking to")
     assert attention == NOTHING
     assert (blank, work) == ("", "Work started from this conversation ...")
     # A model that is not sent the message is sent nothing, and nothing is counted for it.
     unsent = TurnContext(Person(), Work(), delivers=lambda: False, attention=Attention(CompanyTools(db)))
-    assert (unsent.read(context()) if mode == "sync" else asyncio.run(unsent.aread(context()))) is None
+    assert (unsent(context()) if mode == "sync" else asyncio.run(unsent.__acall__(context()))) is None
 
 
 def test_super_agent_is_told_to_answer_from_the_line_and_not_to_bring_it_up():
@@ -363,12 +363,12 @@ def test_the_line_changes_between_turns_and_the_instructions_and_tools_do_not(tm
 
     manager = build(OpenAIResponses(id="x"), company=True)
     assert told(manager)
-    assert NOTHING in manager._message_context.read(context(), None).split("\n")
+    assert NOTHING in manager.context(context(), None).split("\n")
     instructions = list(manager.instructions(context()))
     tools = [sorted(tool.functions) for tool in manager.tools if hasattr(tool, "functions")]
 
     CompanyManager(db).create_task(title="Upgrade to Agno 3.4")
-    lines = manager._message_context.read(context(), None).split("\n")
+    lines = manager.context(context(), None).split("\n")
     assert any(line.startswith(HEADER + '1 proposed Task ("Upgrade to Agno 3.4")') for line in lines)
     # What the provider caches is the same text on both turns: only the unstored message changed.
     assert list(manager.instructions(context())) == instructions
@@ -377,9 +377,9 @@ def test_the_line_changes_between_turns_and_the_instructions_and_tools_do_not(tm
 
     # Without Company nothing is counted and nothing is said about it.
     without_company = build(OpenAIResponses(id="x"), company=False)
-    assert "Needs attention" not in without_company._message_context.read(context(), None)
+    assert "Needs attention" not in without_company.context(context(), None)
     assert not told(without_company)
     # A model that is not sent the message gets neither the line nor the sentence about it.
     unsent = build(Unlisted(id="x", base_url="https://example.test/v1"), company=True)
-    assert unsent._message_context.read(context(), None) is None
+    assert unsent.context(context(), None) is None
     assert not told(unsent)

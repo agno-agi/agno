@@ -304,7 +304,7 @@ def test_the_rules_are_in_the_instructions_of_every_model_and_in_no_message_besi
         assert block in parts and told(manager, RULES_INSTRUCTIONS)
         # The rules come after the fixed text and the company's details, and before the components.
         assert parts.index(block) > max(index for index, part in enumerate(parts) if part is RULES_INSTRUCTIONS)
-        note = manager._message_context.read(context(), None)
+        note = manager.context(context(), None)
         assert note is None or ("Company rules" not in note and "wiki/" not in note)
     # Without Company there is no wiki: nothing is read and nothing is said about rules.
     without_company = build(OpenAIResponses(id="x"), company=False)

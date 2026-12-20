@@ -8,9 +8,10 @@ messages (``fetch``) and which of the session's messages are its own (``own_mess
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import contextmanager
 from copy import copy as shallow_copy
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple, Union
 
 from agno.compaction._cut import leading_system_count
 from agno.compaction._tokens import acount_request, count_request, estimate_tokens
@@ -612,6 +613,47 @@ def add_usage_to_latest_run(
     return latest_run
 
 
+def _is_unstored_input(message: Message) -> bool:
+    """A message added to this run but not stored, such as the work a conversation started.
+
+    It is state for this turn only. Folded, it would be summarized and stored with the
+    conversation, and the model would lose the current copy.
+    """
+    return message.role == "user" and not message.add_to_agent_memory and not message.from_history
+
+
+def _take_out_unstored_input(messages: Optional[List[Message]]) -> List[Tuple[Message, Optional[str]]]:
+    """Remove the unstored input from the live list. Returns each with the id of the message after it."""
+    taken: List[Tuple[Message, Optional[str]]] = []
+    if not messages:
+        return taken
+    for index in range(len(messages) - 1, -1, -1):
+        if _is_unstored_input(messages[index]):
+            following = messages[index + 1].id if index + 1 < len(messages) else None
+            taken.append((messages.pop(index), following))
+    taken.reverse()
+    return taken
+
+
+def _put_back_unstored_input(messages: Optional[List[Message]], taken: List[Tuple[Message, Optional[str]]]) -> None:
+    """Put each message back in front of the one it came before. That one is in the newest exchange,
+    which a fold never removes."""
+    if messages is None:
+        return
+    for message, following in taken:
+        index = next((i for i, m in enumerate(messages) if following is not None and m.id == following), None)
+        messages.insert(len(messages) if index is None else index, message)
+
+
+@contextmanager
+def _without_unstored_input(messages: Optional[List[Message]]) -> Iterator[None]:
+    taken = _take_out_unstored_input(messages)
+    try:
+        yield
+    finally:
+        _put_back_unstored_input(messages, taken)
+
+
 def _plan_overflow_fold(
     owner: "CompactionOwner", run_messages: "RunMessages"
 ) -> Optional[Tuple[Compaction, Compaction, List[Message]]]:
@@ -745,21 +787,22 @@ def recompact_after_overflow(
     ratio does not: the request has already failed, so a fold that merely helps beats the run
     dying.
     """
-    plan = _plan_overflow_fold(owner, run_messages)
-    if plan is None:
-        return False
-    compaction, folder, messages = plan
-    before = _request_tokens(owner, messages, tools)
-    # min_fold_ratio is the run-start question - is this fold worth paying for. Here the request
-    # has already been rejected, so any fold that shrinks it is worth making.
-    record = replace(folder, min_fold_ratio=0, stats=compaction.stats).compact(
-        messages, **_overflow_fold_kwargs(owner, session, run_response, before, messages, own_message_ids)
-    )
-    if record is None:
-        return False
-    compacted = compaction.apply_record(messages, record)
-    after = _request_tokens(owner, compacted, tools)
-    return _finish_overflow_fold(messages, record, compacted, before, after, run_response)
+    with _without_unstored_input(getattr(run_messages, "messages", None)):
+        plan = _plan_overflow_fold(owner, run_messages)
+        if plan is None:
+            return False
+        compaction, folder, messages = plan
+        before = _request_tokens(owner, messages, tools)
+        # min_fold_ratio is the run-start question - is this fold worth paying for. Here the request
+        # has already been rejected, so any fold that shrinks it is worth making.
+        record = replace(folder, min_fold_ratio=0, stats=compaction.stats).compact(
+            messages, **_overflow_fold_kwargs(owner, session, run_response, before, messages, own_message_ids)
+        )
+        if record is None:
+            return False
+        compacted = compaction.apply_record(messages, record)
+        after = _request_tokens(owner, compacted, tools)
+        return _finish_overflow_fold(messages, record, compacted, before, after, run_response)
 
 
 async def arecompact_after_overflow(
@@ -773,19 +816,20 @@ async def arecompact_after_overflow(
 ) -> bool:
     """Async variant of :func:`recompact_after_overflow`. The summarizer is awaited, so a recovery
     on the async path does not block the event loop for the length of a model call."""
-    plan = _plan_overflow_fold(owner, run_messages)
-    if plan is None:
-        return False
-    compaction, folder, messages = plan
-    before = await _arequest_tokens(owner, messages, tools)
-    record = await replace(folder, min_fold_ratio=0, stats=compaction.stats).acompact(
-        messages, **_overflow_fold_kwargs(owner, session, run_response, before, messages, own_message_ids)
-    )
-    if record is None:
-        return False
-    compacted = compaction.apply_record(messages, record)
-    after = await _arequest_tokens(owner, compacted, tools)
-    return _finish_overflow_fold(messages, record, compacted, before, after, run_response)
+    with _without_unstored_input(getattr(run_messages, "messages", None)):
+        plan = _plan_overflow_fold(owner, run_messages)
+        if plan is None:
+            return False
+        compaction, folder, messages = plan
+        before = await _arequest_tokens(owner, messages, tools)
+        record = await replace(folder, min_fold_ratio=0, stats=compaction.stats).acompact(
+            messages, **_overflow_fold_kwargs(owner, session, run_response, before, messages, own_message_ids)
+        )
+        if record is None:
+            return False
+        compacted = compaction.apply_record(messages, record)
+        after = await _arequest_tokens(owner, compacted, tools)
+        return _finish_overflow_fold(messages, record, compacted, before, after, run_response)
 
 
 def apply_compaction(

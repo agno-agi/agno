@@ -48,6 +48,7 @@ from agno.models.fallback import acall_model_with_fallback, call_model_with_fall
 from agno.models.message import Message
 from agno.models.response import ModelResponse, merge_tool_executions
 from agno.run import CancellationStage, RunContext, RunStatus
+from agno.run._context import ContextError, ContextResolution
 from agno.run.agent import (
     RunCancelledEvent,
     RunCompletedEvent,
@@ -429,6 +430,7 @@ def _run(
     try:
         # Set up retry logic
         num_attempts = agent.retries + 1
+        context_resolution = ContextResolution() if agent.context is not None else None
         for attempt in range(num_attempts):
             if attempt > 0:
                 log_debug(f"Retrying Agent run {run_response.run_id}. Attempt {attempt + 1} of {num_attempts}...")
@@ -507,6 +509,7 @@ def _run(
                 # 6. Prepare run messages
                 run_messages = get_run_messages(
                     agent,
+                    context_resolution=context_resolution,
                     run_response=run_response,
                     run_context=run_context,
                     input=run_input.input_content,
@@ -730,7 +733,7 @@ def _run(
                 return run_response
 
             except Exception as e:
-                if attempt < num_attempts - 1:
+                if attempt < num_attempts - 1 and not isinstance(e, ContextError):
                     # Calculate delay with exponential backoff if enabled
                     if agent.exponential_backoff:
                         delay = agent.delay_between_retries * (2**attempt)
@@ -837,6 +840,7 @@ def _run_stream(
     try:
         # Set up retry logic
         num_attempts = agent.retries + 1
+        context_resolution = ContextResolution() if agent.context is not None else None
         for attempt in range(num_attempts):
             if attempt > 0:
                 log_debug(f"Retrying Agent run {run_response.run_id}. Attempt {attempt + 1} of {num_attempts}...")
@@ -916,6 +920,7 @@ def _run_stream(
                 # 6. Prepare run messages
                 run_messages = get_run_messages(
                     agent,
+                    context_resolution=context_resolution,
                     run_response=run_response,
                     input=run_input.input_content,
                     session=agent_session,
@@ -1273,7 +1278,7 @@ def _run_stream(
                     yield run_response
                 break
             except Exception as e:
-                if attempt < num_attempts - 1:
+                if attempt < num_attempts - 1 and not isinstance(e, ContextError):
                     # Calculate delay with exponential backoff if enabled
                     if agent.exponential_backoff:
                         delay = agent.delay_between_retries * (2**attempt)
@@ -1307,6 +1312,7 @@ def _run_stream(
                     )
 
                 yield run_error
+                break
     finally:
         # Cancel background futures on error (wait_for_thread_tasks_stream handles waiting on success)
         for future in (memory_future, learning_future):
@@ -1624,6 +1630,7 @@ async def _arun(
     num_attempts = agent.retries + 1
 
     try:
+        context_resolution = ContextResolution() if agent.context is not None else None
         for attempt in range(num_attempts):
             if attempt > 0:
                 log_debug(f"Retrying Agent run {run_response.run_id}. Attempt {attempt + 1} of {num_attempts}...")
@@ -1706,6 +1713,7 @@ async def _arun(
                 # 6. Prepare run messages
                 run_messages = await aget_run_messages(
                     agent,
+                    context_resolution=context_resolution,
                     run_response=run_response,
                     run_context=run_context,
                     input=run_input.input_content,
@@ -1950,7 +1958,7 @@ async def _arun(
                 return run_response
             except Exception as e:
                 # Check if this is the last attempt
-                if attempt < num_attempts - 1:
+                if attempt < num_attempts - 1 and not isinstance(e, ContextError):
                     # Calculate delay with exponential backoff if enabled
                     if agent.exponential_backoff:
                         delay = agent.delay_between_retries * (2**attempt)
@@ -2231,6 +2239,7 @@ async def _arun_stream(
     # Set up retry logic
     num_attempts = agent.retries + 1
     try:
+        context_resolution = ContextResolution() if agent.context is not None else None
         for attempt in range(num_attempts):
             if attempt > 0:
                 log_debug(f"Retrying Agent run {run_response.run_id}. Attempt {attempt + 1} of {num_attempts}...")
@@ -2323,6 +2332,7 @@ async def _arun_stream(
                 # 6. Prepare run messages
                 run_messages = await aget_run_messages(
                     agent,
+                    context_resolution=context_resolution,
                     run_response=run_response,
                     run_context=run_context,
                     input=run_input.input_content,
@@ -2700,7 +2710,7 @@ async def _arun_stream(
                 break
             except Exception as e:
                 # Check if this is the last attempt
-                if attempt < num_attempts - 1:
+                if attempt < num_attempts - 1 and not isinstance(e, ContextError):
                     # Calculate delay with exponential backoff if enabled
                     if agent.exponential_backoff:
                         delay = agent.delay_between_retries * (2**attempt)
@@ -2736,6 +2746,7 @@ async def _arun_stream(
 
                 # Yield the error event
                 yield run_error
+                break
     finally:
         # Always disconnect connectable tools
         disconnect_connectable_tools(agent)

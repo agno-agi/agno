@@ -99,8 +99,8 @@ _DELIVERED_TO = frozenset(
         # xAI documents that messages may come in any role order.
         ("agno.models.xai.xai", "xAI"),
         ("agno.models.xai.responses", "xAIResponses"),
-        # AwsBedrock (the Converse API) refuses two user messages in a row and its formatter does not
-        # merge them, so it is not listed.
+        # Keep the existing delivery set for Super Agent. The Converse formatter can join text
+        # turns, but a tool result still has to stay separate on some models.
     }
 )
 
@@ -651,8 +651,8 @@ class LinkedWork:
         read pairs each entry with what was found: a Task, a run's stored row, None for one that is
         gone, or _UNREAD for one this run could not read, which stays as it is.
 
-        A change is marked with the run it was first shown in. A retry builds the block again under
-        the same run id and gets the same mark. A continued run uses the stored messages.
+        A change is marked with the run it was first shown in. A retry reuses the same block
+        and mark. A continued run uses the stored messages.
         If a run failed, was cancelled or paused for a confirmation, the person may still need to
         hear the change, so its marks pass to the next run.
         """
