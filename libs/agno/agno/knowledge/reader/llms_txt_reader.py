@@ -28,7 +28,22 @@ from agno.utils.log import log_debug, log_error, log_warning
 
 _LINK_PATTERN = re.compile(r"-\s+\[([^\]]+)\]\(([^)]+)\)(?::\s*(.+))?")
 _LIST_MARKER = re.compile(r"^(?:[-*+]|\d+[.)])(?=\s|\[|$)")
+_URL_ONLY = re.compile(r"<?https?://[^\s<>]+>?", re.IGNORECASE)
+_INLINE_LINK = re.compile(r"\[[^\[\]]+\]\([^\s)]+\)")
 _SECTION_PATTERN = re.compile(r"^##\s+(.+)$", re.MULTILINE)
+
+
+def _unresolved_link(line: str) -> bool:
+    """Recognize unsupported entries without treating prose containing links as navigation."""
+    marker = _LIST_MARKER.match(line)
+    item = line[marker.end() :].strip() if marker else line
+    if _URL_ONLY.fullmatch(item):
+        return True
+    if not marker:
+        return item.startswith("[") and "](" in item
+    if not item or item.lstrip("*_~").startswith("["):
+        return True
+    return "](" in item and not _INLINE_LINK.search(item)
 
 
 @dataclass
@@ -183,12 +198,7 @@ class LLMsTxtReader(Reader):
                 line = line.strip()
                 link_match = _LINK_PATTERN.match(line)
                 if not link_match:
-                    marker = _LIST_MARKER.match(line)
-                    if marker:
-                        item = line[marker.end() :].strip()
-                        if not item or item.startswith("[") or "](" in item:
-                            complete = False
-                    elif line.startswith("[") and "](" in line:
+                    if _unresolved_link(line):
                         complete = False
                     continue
                 url = link_match.group(2).strip()

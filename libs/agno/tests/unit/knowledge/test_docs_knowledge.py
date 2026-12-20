@@ -232,3 +232,52 @@ def test_agentos_rejects_manual_mutations_before_scheduling(db, monkeypatch):
             response = client.request(method, "/knowledge/" + path, data=data)
             assert response.status_code == 400 and "synchronization" in response.json()["detail"]
     process.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_setup_waits_for_a_worker_across_collections(db, monkeypatch):
+    import asyncio
+    import threading
+
+    from agno.knowledge.page._coordinator import PageCoordinator
+
+    started = threading.Barrier(3)
+    release = threading.Event()
+    calls = []
+
+    def setup(self, *, budget):
+        calls.append(self.knowledge.id)
+        if self.knowledge.id != "third":
+            started.wait(timeout=5)
+            assert release.wait(10)
+        self.knowledge._page_ready = True
+
+    monkeypatch.setattr(PageCoordinator, "setup", setup)
+    first, second, third = [DocsKnowledge(db=db, id=name, url=SITE) for name in ("first", "second", "third")]
+    running = [asyncio.create_task(first.asetup()), asyncio.create_task(second.asetup())]
+    try:
+        await asyncio.to_thread(started.wait, 5)
+        queued = asyncio.create_task(third.asetup())
+        await asyncio.sleep(0)
+        assert not queued.done() and "third" not in calls
+    finally:
+        release.set()
+        await asyncio.gather(*running)
+    await queued
+    assert third._page_ready and calls.count("third") == 1
+
+
+def test_rejected_setup_submission_preserves_ready_instance(db, monkeypatch):
+    from agno.knowledge.docs import _SETUP_EXECUTOR
+
+    docs = DocsKnowledge(db=db, url=SITE)
+    docs._page_ready = True
+
+    def reject(*args, **kwargs):
+        raise RuntimeError("submission rejected")
+
+    monkeypatch.setattr(_SETUP_EXECUTOR, "submit", reject)
+    with pytest.raises(RuntimeError, match="submission rejected"):
+        docs.setup()
+    assert docs._page_ready
+    docs._ensure_page_setup()

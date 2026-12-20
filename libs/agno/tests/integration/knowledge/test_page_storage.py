@@ -3486,6 +3486,56 @@ def test_docs_knowledge_dimension_mismatch_fails_before_embedding(docs_site):
 
 
 @pytest.mark.asyncio
+async def test_docs_knowledge_first_catalog_reads_during_refreshes(docs_site):
+    import asyncio
+    import threading
+
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from agno.knowledge import DocsKnowledge
+    from agno.os.routers.knowledge import get_knowledge_router
+    from agno.os.utils import _generate_knowledge_id
+
+    docs, _ = docs_site
+    db = docs.content_db
+
+    def collection(name):
+        return DocsKnowledge(db=db, url=docs.url, id=name, embedder=RecordingEmbedder())
+
+    writers = [collection(name) for name in ("one", "two", "three")]
+    for writer in writers:
+        assert writer.refresh().updated == 2
+    readers = [collection(writer.id) for writer in writers]
+    app = FastAPI()
+    app.include_router(get_knowledge_router(readers))
+    started = threading.Barrier(3)
+    release = threading.Event()
+
+    def pause_refresh(discovered, published):
+        started.wait(timeout=10)
+        assert release.wait(15)
+
+    refreshes = [asyncio.create_task(writer.arefresh(validate_discovery=pause_refresh)) for writer in writers[:2]]
+    try:
+        await asyncio.to_thread(started.wait, 10)
+        async with AsyncClient(
+            transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test"
+        ) as client:
+            ids = [_generate_knowledge_id(reader.name, db.id, db.knowledge_table_name) for reader in readers]
+            responses = await asyncio.gather(
+                *(client.get("/knowledge/content", params={"knowledge_id": key}) for key in ids)
+            )
+            assert [r.status_code for r in responses] == [200, 200, 200]
+            assert all(r.json()["meta"]["total_count"] == 3 for r in responses)
+        await writers[2].asetup()
+        assert len((await writers[2].alist_pages()).pages) == 2
+    finally:
+        release.set()
+        await asyncio.gather(*refreshes)
+
+
+@pytest.mark.asyncio
 async def test_docs_knowledge_concurrent_first_reads_share_setup(docs_site, monkeypatch):
     import asyncio
     import threading
@@ -3629,6 +3679,8 @@ def test_docs_knowledge_prunes_obsolete_unpublished_failures_only_after_complete
         "- ",
         "1. [Tools](tools.md)",
         "[Tools](tools.md)",
+        "- https://example.org/guide/tools.md",
+        "- <https://example.org/guide/tools.md>",
     ],
 )
 def test_docs_knowledge_malformed_discovery_preserves_published_pages(docs_site, line):
@@ -3639,6 +3691,15 @@ def test_docs_knowledge_malformed_discovery_preserves_published_pages(docs_site,
     report = docs.refresh()
     assert report.status == "partial" and "incomplete_discovery" in report.errors
     assert report.deleted == 0 and docs.list_pages() == before
+
+
+def test_docs_knowledge_prose_links_do_not_prevent_pruning(docs_site):
+    docs, site = docs_site
+    assert docs.refresh().updated == 2
+    site[docs.index_url] = "- For tutorials, use [Docker Learn](https://docs.docker.com/learn/).\n- [Agent](agent.md)"
+    report = docs.refresh()
+    assert report.status == "completed" and report.deleted == 1
+    assert [page.path for page in docs.list_pages().pages] == ["/agent.md"]
 
 
 def test_docs_knowledge_incomplete_filesystem_schema_fails_on_setup(docs_site):

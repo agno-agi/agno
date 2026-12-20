@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from collections.abc import AsyncGenerator, Callable, Iterator
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextvars import copy_context
 from functools import cached_property
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Literal, Optional, Union, cast
@@ -26,6 +27,8 @@ _Format = Literal["markdown", "fumadocs", "mintlify"]
 _Validation = Callable[[int, int], None]
 _Event = Union[PageSyncProgress, SyncReport]
 _SETUP_TIMEOUT = 60
+# Queue one setup per collection independently of long-running refresh jobs.
+_SETUP_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="knowledge-setup")
 
 
 class DocsKnowledge(Knowledge):
@@ -136,7 +139,6 @@ class DocsKnowledge(Knowledge):
         return self._page_index_url
 
     def _start_setup(self, *, force: bool) -> Optional[Future[None]]:
-        from agno.knowledge.page._coordinator import SYNC_WORKERS
         from agno.utils.bounded import WorkBudget
 
         # Sync callers and callers on different event loops share one worker.
@@ -145,8 +147,15 @@ class DocsKnowledge(Knowledge):
                 return self._pending_setup
             if self._page_ready and not force:
                 return None
-            self._page_ready = False
-            self._pending_setup = SYNC_WORKERS._submit(self._pages().setup, budget=WorkBudget(_SETUP_TIMEOUT))
+            budget = WorkBudget(_SETUP_TIMEOUT)
+
+            def prepare() -> None:
+                # A rejected or expired submission hasn't revalidated anything.
+                budget.remaining()
+                self._page_ready = False
+                self._pages().setup(budget=budget)
+
+            self._pending_setup = _SETUP_EXECUTOR.submit(copy_context().run, prepare)
             return self._pending_setup
 
     def _ensure_page_setup(self, *, force: bool = False) -> None:
