@@ -77,6 +77,33 @@ def test_docs_override_preserves_shared_settings_and_auth(monkeypatch):
     assert client.get("/config", headers={"Authorization": "Bearer test-key"}).status_code == 200
 
 
+def test_settings_updated_before_get_app():
+    settings = AgnoAPISettings()
+    server = _os(settings=settings)
+    settings.os_security_key = "test-key"
+    settings.docs_enabled = False
+
+    client = TestClient(server.get_app())
+    assert client.get("/config").status_code == 401
+    assert client.get("/config", headers={"Authorization": "Bearer test-key"}).status_code == 200
+    for path in ("/docs", "/redoc", "/openapi.json"):
+        assert client.get(path).status_code == 404
+
+
+def test_frozen_settings_support_docs_and_authorization_overrides(monkeypatch):
+    class FrozenSettings(AgentOSSettings, frozen=True):
+        pass
+
+    monkeypatch.setenv("JWT_VERIFICATION_KEY", "test-signing-key")
+    settings = FrozenSettings()
+    server = _os(settings=settings, docs_enabled=False, authorization=True)
+    client = TestClient(server.get_app())
+    assert client.get("/docs").status_code == 404
+    assert server.settings.authorization_enabled is True
+    assert settings.docs_enabled is True
+    assert settings.authorization_enabled is False
+
+
 def test_authorization_does_not_mutate_caller_settings(monkeypatch):
     monkeypatch.setenv("JWT_VERIFICATION_KEY", "test-signing-key")
     settings = AgnoAPISettings()

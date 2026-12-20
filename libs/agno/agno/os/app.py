@@ -2,7 +2,6 @@ import asyncio
 import contextlib
 import inspect
 from contextlib import asynccontextmanager
-from copy import copy
 from functools import partial
 from os import getenv
 from typing import TYPE_CHECKING, Any, Dict, FrozenSet, Iterator, List, Literal, Optional, Sequence, Set, Tuple, Union
@@ -616,10 +615,10 @@ class AgentOS:
         self.a2a_interface = a2a_interface
         self.knowledge = knowledge
         self.filesystems: List["FileSystem"] = self._normalize_filesystems(filesystem)
-        # App setup also sets authorization_enabled. Keep both changes local to this instance.
-        self.settings = copy(settings) if settings is not None else AgentOSSettings()
+        # Callers can finish configuring settings before get_app(). Copy only for overrides.
+        self.settings = settings if settings is not None else AgentOSSettings()
         if docs_enabled is not None:
-            self.settings.docs_enabled = docs_enabled
+            self.settings = self.settings.model_copy(update={"docs_enabled": docs_enabled})
         self.auto_provision_dbs = auto_provision_dbs
         self._app_set = False
 
@@ -1612,6 +1611,8 @@ class AgentOS:
         The value is set on a copy, so the declared FileSystem is not changed and one declared on
         two AgentOS instances follows each. One that set ``user_scoped``, True or False, keeps it.
         """
+        from copy import copy
+
         user_isolation = self._user_isolation_enabled()
         served: List["FileSystem"] = []
         for filesystem in self.filesystems:
@@ -2181,6 +2182,10 @@ class AgentOS:
         setup_tracing_for_os(db=db)
 
     def get_app(self) -> FastAPI:
+        # Routers capture the settings instance when they register authentication dependencies.
+        if self.authorization and not self.settings.authorization_enabled:
+            self.settings = self.settings.model_copy(update={"authorization_enabled": True})
+
         if self.public is not None:
             from agno.os.public import PublicSurface
 
@@ -2584,15 +2589,12 @@ class AgentOS:
                 "development. To enforce it, set AgentOS(authorization=True) and configure JWT_VERIFICATION_KEY "
                 "or JWT_JWKS_FILE."
             )
-        if self.authorization:
-            # Set authorization_enabled flag on settings so security key validation is skipped
-            self.settings.authorization_enabled = True
-            if jwt_env_configured and bool(security_key):
-                log_warning(
-                    "Both JWT configuration (JWT_VERIFICATION_KEY or JWT_JWKS_FILE) and OS_SECURITY_KEY are set. "
-                    "With authorization=True, only JWT authorization will be used. "
-                    "Consider removing OS_SECURITY_KEY from your environment."
-                )
+        if self.authorization and jwt_env_configured and security_key:
+            log_warning(
+                "Both JWT configuration (JWT_VERIFICATION_KEY or JWT_JWKS_FILE) and OS_SECURITY_KEY are set. "
+                "With authorization=True, only JWT authorization will be used. "
+                "Consider removing OS_SECURITY_KEY from your environment."
+            )
 
         # The verifier is the *capability* to check ``agno_pat_`` tokens and exists
         # whenever there is a db to verify against. It must be on app.state even when
