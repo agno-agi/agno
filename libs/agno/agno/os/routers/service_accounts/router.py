@@ -267,6 +267,17 @@ def get_service_accounts_router(os_db: Any, settings: Any) -> APIRouter:
         metadata = ServiceAccountResponse.from_dict(account.to_dict())
         return ServiceAccountCreateResponse(**metadata.model_dump(), token=plaintext_token)
 
+    def _metadata(request: Request, row: dict) -> ServiceAccountResponse:
+        item = ServiceAccountResponse.from_dict(row)
+        store = getattr(request.app.state, "role_store", None)
+        if store is None or row.get("managed_by"):
+            return item
+        account = store.service_accounts.get(item.name)
+        if account and account._id == item.id:
+            item.managed_by = "scheduler" if account == store.scheduler_service_account else "deployment"
+            item.role = account.role.id
+        return item
+
     @router.get("/service-accounts", response_model=PaginatedResponse[ServiceAccountResponse])
     async def list_service_accounts(
         request: Request,
@@ -287,14 +298,7 @@ def get_service_accounts_router(os_db: Any, settings: Any) -> APIRouter:
             sort_order=sort_order,
             user_id=get_scoped_user_id(request),
         )
-        declared = getattr(getattr(request.app.state, "role_store", None), "service_accounts", {})
-        items = []
-        for row in accounts:
-            item = ServiceAccountResponse.from_dict(row)
-            account = declared.get(item.name)
-            if account and account._id == item.id and not item.role:
-                item.role = account.role.id
-            items.append(item)
+        items = [_metadata(request, row) for row in accounts]
         total_pages = (total_count + limit - 1) // limit if total_count > 0 else 0
         return PaginatedResponse(
             data=items,
@@ -363,6 +367,6 @@ def get_service_accounts_router(os_db: Any, settings: Any) -> APIRouter:
         row = await _db_call("get_service_account", service_account_id, user_id=get_scoped_user_id(request))
         if not row:
             raise HTTPException(404, "Service account not found")
-        return ServiceAccountResponse.from_dict(row)
+        return _metadata(request, row)
 
     return router

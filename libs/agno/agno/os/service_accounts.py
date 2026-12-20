@@ -395,7 +395,7 @@ async def _prepare_credentials(app: Any, *, auto_provision: bool, explicit_id: b
     if engine is None or engine.dialect.name not in ("postgresql", "sqlite"):
         return
 
-    from sqlalchemy.exc import OperationalError
+    from sqlalchemy.exc import OperationalError, ProgrammingError
 
     from agno.db.sql.service_account_tokens import CredentialStore
     from agno.os.authz.audit import DbAuditSink
@@ -421,6 +421,17 @@ async def _prepare_credentials(app: Any, *, auto_provision: bool, explicit_id: b
             migrate=auto_provision and store._has_declared_accounts,
             sink=sink,
         )
+    except ProgrammingError as exc:
+        # PostgreSQL can grant workers access to existing accounts without ALTER or CREATE.
+        sqlstate = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
+        if not (auto_provision and store._has_declared_accounts and sqlstate == "42501"):
+            raise
+        log_warning(
+            "Cannot migrate service account credentials with this database user. "
+            "Run python -m agno.db.migrations.service_account_tokens as the schema owner and restart. "
+            "Credential management is unavailable until then."
+        )
+        credentials = None
     except (ConnectionError, OperationalError):
         # A JWT-only deployment can serve token scopes while its optional role database is down.
         if store._has_declared_accounts:

@@ -13,20 +13,35 @@ RUN_ROUTE = re.compile(r"^/(agents|teams|workflows)/([^/]+)/runs(?:/([^/]+)(/can
 class PublicRoutePolicy:
     def __init__(self, surface: Any, agent_os: Any):
         self.authenticated_api = bool(getattr(agent_os, "authorization", False))
+        self._role_store = getattr(agent_os, "_authz_role_store", None)
         self.selected = {
             kind: {component.id for component in getattr(surface, kind)} for kind in ("agents", "teams", "workflows")
         }
         self.mcp = surface.mcp
         self.oauth_paths = agent_os.mcp_auth_exempt_paths() if surface.mcp else []
 
-    def _allows_service_account(
-        self, kind: str, component_id: Optional[str], scopes: Collection[str], *, is_admin: bool, polling: bool = False
+    async def _allows_service_account(
+        self,
+        kind: str,
+        component_id: Optional[str],
+        scopes: Collection[str],
+        *,
+        is_admin: bool,
+        polling: bool = False,
+        role_id: Optional[str] = None,
     ) -> bool:
         """Only named scopes or admin access extend beyond the selected components."""
         if not isinstance(component_id, str) or not component_id:
             return False
         if is_admin or component_id in self.selected[kind]:
             return True
+        if role_id is not None:
+            if self._role_store is None:
+                return False
+            # The provider already checked access, including denies. Private components
+            # also require a grant naming the component, even for a managed role.
+            entries = await self._role_store._aget_role_scope_entries(role_id)
+            scopes = {entry["scope"] for entry in entries if entry["effect"] == "allow"}
         actions = ["run"]
         if polling:
             actions = ["read"] if kind == "workflows" else ["read", "run"]

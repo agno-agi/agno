@@ -452,12 +452,13 @@ class PublicMiddleware:
                     # Authenticate before looking up private IDs so invalid tokens get the same response.
                     if not await _verify_public_run_token(request):
                         raise Rejected(404, "not_found")
-                    if not self.policy._allows_service_account(
+                    if not await self.policy._allows_service_account(
                         component_kind,
                         component_id,
                         request.state.scopes,
                         is_admin=caller_is_admin(request),
                         polling=polling,
+                        role_id=getattr(request.state, "_agno_service_role", None),
                     ):
                         raise Rejected(403, "access_denied")
                     if component_id not in self.registered[component_kind]:

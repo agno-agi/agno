@@ -177,8 +177,8 @@ class CredentialStore:
         def bind(conn, record):
             if conn.dialect.name == "postgresql":
                 conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:name))"), {"name": a.fullname})
-            # A first explicit ID can take over an unnamed installation only when the
-            # entire active configuration matches and no named deployment shares the table.
+            # A first ID must match every live binding in the unnamed installation.
+            # Revoked and unprovisioned declarations have no live binding to match.
             bindings = {
                 row.id: row
                 for row in conn.execute(
@@ -194,9 +194,19 @@ class CredentialStore:
             adopt = (
                 explicit_id
                 and all(row.deployment_id == "" for row in bindings.values())
-                and {key: (row.managed_by, row.role_id) for key, row in bindings.items() if row.managed_by != "retired"}
-                == expected
+                and all(
+                    expected.get(key) == (row.managed_by, row.role_id)
+                    for key, row in bindings.items()
+                    if row.managed_by != "retired"
+                )
             )
+            if adopt:
+                # Carry over retirement history without restoring any credentials.
+                conn.execute(
+                    a.update()
+                    .where(a.c.deployment_id == "", a.c.managed_by == "retired", a.c.id.not_in(list(expected)))
+                    .values(deployment_id=self.deployment_id)
+                )
             for account in declared.values():
                 owner, role_id = expected[account._id]
                 previous = bindings.get(account._id)

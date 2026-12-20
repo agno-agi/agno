@@ -147,7 +147,7 @@ class RoutineResponse(ScheduleResponse):
     last_run: Optional[RoutineLastRun] = None
     service_account: Optional[str] = None
     service_account_source: Optional[Literal["deployment", "api"]] = None
-    service_account_status: Optional[Literal["active", "revoked", "expired", "unavailable"]] = None
+    service_account_status: Optional[Literal["active", "disabled", "revoked", "expired", "unavailable"]] = None
     service_account_needs_adoption: bool = False
     deleted_at: Optional[int] = None
     auto_accept_note: Optional[str] = Field(

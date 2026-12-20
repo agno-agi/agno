@@ -241,8 +241,10 @@ authorization = Authorization(roles=[docs_sync], service_accounts=[worker])
 
 Pass this authorization to AgentOS with your JWT verification settings and
 register `sync_docs` in `AgentOS(workflows=[sync_docs], ...)`. Leave it out
-of `PublicSurface`. The account starts with no credentials. A Routine can
-continue to use the identity without a token.
+of `PublicSurface`. Name the private workflow in the role's grants as shown
+above. A broad grant like `workflows:run` does not give the account access to
+private workflows. The account starts with no credentials. A Routine can use
+the identity without a token.
 
 ### Issue and manage credentials
 
@@ -287,6 +289,8 @@ the job fails. For an uninterrupted switch, issue a second token with a new
 name, update the integration, and let jobs submitted with the old token
 finish before revoking it. Revoke expired entries before reusing their names.
 Schedules created with a declared account's token also check it when they fire.
+If you reassign the account to another role, queued jobs and schedules use
+the new role. They can still run if it grants access to the target.
 For recurring work that should outlive a token, use a Routine bound to the
 declared account.
 
@@ -307,12 +311,18 @@ request validation, ownership checks and the public deployment's limits.
 
 ### Migration and rolling deployments
 
-Use a stable AgentOS ID and share the account database across replicas.
+Give each deployment a stable AgentOS `id`. Its replicas should share the
+same ID and account table. Use separate schemas or service account tables
+for independent deployments, even if they declare different accounts.
+Two schedulers can both register `scheduler-worker`, and an ownership
+conflict stops startup. Two unnamed apps sharing a table can revoke each
+other's credentials when they start.
+
 If you started without an ID or name, you can set your first explicit
-`id` while keeping the same accounts and roles, provided no named deployment
-shares the account table. Existing credentials keep working. Once set, keep
-the ID stable. If you rely on a name-derived ID, set `id` to its current
-value before renaming the app. A conflicting ID stops startup.
+`id` while keeping the same active accounts and roles, provided no named
+deployment shares the account table. Active credentials keep working.
+Revoked accounts and retired credentials stay revoked. If you rely on a
+name-derived ID, set `id` to its current value before renaming the app.
 
 With automatic provisioning enabled, the first startup with declared accounts
 adds nullable columns to the account table and creates the credential and
@@ -321,7 +331,9 @@ tokenless accounts keep working. Only a digest and display prefix are stored
 for new secrets.
 
 For workers without schema permissions, set `auto_provision_dbs=False`.
-An existing tokenless deployment can start before migration. Credential
+An existing tokenless deployment can start before migration. If PostgreSQL
+denies permission to change the schema during automatic provisioning,
+AgentOS logs a warning and continues serving existing accounts. Credential
 management returns 503 until the tables are ready and workers restart.
 To upgrade, set `AGNO_DB_URL` in the schema owner's environment to a synchronous
 SQLAlchemy URL and run the following command once.

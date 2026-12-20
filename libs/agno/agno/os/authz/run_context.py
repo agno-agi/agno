@@ -99,15 +99,18 @@ def restore_authorization(
     return authority
 
 
-async def _credential_is_current(app: Any, context: AuthorizationContext) -> bool:
-    """Check a previously authenticated credential against the live account and role binding."""
+async def _refresh_credential_role(app: Any, context: AuthorizationContext) -> bool:
+    """Keep the original credential and principal, but use the account's live role."""
     checked = await app.state.service_account_verifier._verify_managed(token_id=context._credential_id)
-    return (
-        checked.ok
-        and checked.account is not None
-        and checked.account.principal == context.principal_id
-        and context.roles == [checked.role_id]
-    )
+    if (
+        not checked.ok
+        or not checked.account
+        or not checked.role_id
+        or checked.account.principal != context.principal_id
+    ):
+        return False
+    context.roles = [checked.role_id]
+    return True
 
 
 async def _check_job_credential(app: Any, authority: Optional[RunAuthorization], job: Dict[str, Any]) -> None:
@@ -119,7 +122,7 @@ async def _check_job_credential(app: Any, authority: Optional[RunAuthorization],
     if authority is None or not authority.context._credential_id:
         return
     context = authority.context
-    if not await _credential_is_current(app, context) or not await authority.provider.acheck(
+    if not await _refresh_credential_role(app, context) or not await authority.provider.acheck(
         replace(context, resource_type=job["component_type"] + "s", resource_id=job["component_id"], action="run")
     ):
         raise InputCheckError("Service account no longer authorized to execute this job")
@@ -129,6 +132,10 @@ def request_authorization(request: Any) -> Optional[RunAuthorization]:
     from agno.os.auth import _authorization_context, _provider_for
 
     if getattr(request.state, "is_internal_service", False):
+        # Nested tools must use the same role the scheduler gate just verified.
+        verified = getattr(request.state, "_agno_schedule_authority", None)
+        if verified is not None:
+            return verified
         raw = request.headers.get(AUTHORIZATION_HEADER)
         # Only the authenticated executor may supply a persisted authority snapshot.
         if raw:
