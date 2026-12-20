@@ -209,6 +209,13 @@ def get_approval_router(os_db: Any, settings: Any) -> APIRouter:
                 detail=f"Approval is already '{existing.get('status')}' and cannot be resolved",
             )
 
+        from agno.company.execution import continue_decided_task_run
+
+        await continue_decided_task_run(
+            getattr(request.app.state, "queue_worker", None),
+            result.get("run_id"),
+            task_id=(result.get("context") or {}).get("company_task_id"),
+        )
         return result
 
     @router.delete("/approvals/{approval_id}", status_code=204)

@@ -552,6 +552,71 @@ async def _check_task(worker: Any, job: Dict[str, Any]) -> None:
         raise _TaskRunRefused(str(exc)) from exc
 
 
+async def continue_decided_task_run(worker: Any, run_id: Optional[str], task_id: Optional[str] = None) -> bool:
+    """Put a Task's paused run back on its ticket once every approval it waits on is decided.
+
+    A Task run is unattended: nobody is in a chat to continue it after the decision. This is called when
+    an approval is resolved and again when the ticket parks, so a decision that came first is not lost.
+    The run continues as it was started and applies each decision itself, approved or rejected. False
+    when the run is left as it is: not a Task's run, an approval still pending, or a tool that waits on
+    a person's own answer. A workflow's run is left as it is too: its steps hold their own requirements,
+    and it is continued with them through the workflow's continue route.
+
+    task_id is the Task an approval names. Its current run is the one continued: an approval a team's
+    member raised carries the member's run, and the ticket is the team's.
+    """
+    if worker is None or not (run_id or task_id):
+        return False
+    from agno.os.job_queue import acontinue_via_queue
+    from agno.run.approval import apply_approval_record
+    from agno.run.base import RunStatus
+    from agno.utils.log import log_warning
+
+    try:
+        if task_id and getattr(worker, "_company_db", None) is not None:
+            task = await _call(worker._company_db, "get_task", task_id)
+            run_id = (task or {}).get("job_id") or run_id
+        job = await worker.store.get_job(run_id) if run_id else None
+        if job is None or not (job.get("payload") or {}).get("company_task_id"):
+            return False
+        run_id = job["id"]
+        component, run = await worker._aread_job_run(job)
+        status = getattr(run, "status", None)
+        if run is None or str(getattr(status, "value", status)).upper() != RunStatus.paused.value:
+            return False
+        decided = False
+        # The stored run is read, not the approval record: the record leaves out the audit tools of its pause.
+        for requirement in getattr(run, "requirements", None) or []:
+            if requirement.is_resolved():
+                continue
+            tool = requirement.tool_execution
+            approval_id = getattr(tool, "approval_id", None)
+            if getattr(tool, "approval_type", None) != "required" or approval_id is None:
+                return False
+            record = await _call(component.db, "get_approval", approval_id)
+            if record is None or record.get("status") == "pending":
+                return False
+            # An approval can be given without the input or the result its tool waits on.
+            apply_approval_record(run, tool, record)
+            if not requirement.is_resolved():
+                return False
+            decided = True
+        if not decided:
+            return False
+        accepted = await acontinue_via_queue(
+            worker,
+            run_id,
+            {"continue_from": "end", "kwargs": {}},
+            component_type=job["component_type"],
+            component_id=job["component_id"],
+            as_submitted=True,
+        )
+    except Exception as exc:
+        log_warning(f"Could not continue Task run {run_id} after its approvals were decided: {exc}")
+        return False
+    return (accepted or {}).get("outcome") in ("queued", "attach")
+
+
 async def _project_run(worker: Any, job: Dict[str, Any], status: str, error: Optional[str] = None) -> None:
     task_id = (job.get("payload") or {}).get("company_task_id")
     if not task_id or status not in {"completed", "failed", "cancelled"}:

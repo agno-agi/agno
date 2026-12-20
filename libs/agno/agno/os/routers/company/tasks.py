@@ -1,7 +1,7 @@
 """Collaborative Company task reads, edits and lifecycle transitions."""
 
 import asyncio
-from typing import Any, Dict, List, Literal, Optional, Union, get_args
+from typing import Any, Callable, Dict, List, Literal, Optional, Union, get_args
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
@@ -26,9 +26,16 @@ from agno.registry._reserved import MINI_AGENT_ID
 
 
 def get_tasks_router(
-    db: Optional[Union[BaseDb, AsyncBaseDb]], settings: AgnoAPISettings, registry: Any = None
+    db: Optional[Union[BaseDb, AsyncBaseDb]],
+    settings: AgnoAPISettings,
+    registry: Any = None,
+    run_database: Optional[Callable[[Dict[str, Any]], Any]] = None,
 ) -> APIRouter:
-    """Build Task routes using native async storage or off-thread sync calls."""
+    """Build Task routes using native async storage or off-thread sync calls.
+
+    run_database gives the database a Task's runs and their approvals are stored in. It can be another
+    one than the Company database.
+    """
     router = APIRouter(
         prefix="/company",
         responses=MIGRATION_REQUIRED_RESPONSE,
@@ -138,6 +145,35 @@ def get_tasks_router(
             "error": result.get("content") if status != "COMPLETED" else None,
         }
 
+    async def _pending_approvals(task: Dict[str, Any], run_id: str) -> List[Dict[str, Any]]:
+        """The approvals a paused run waits on, read from the run: a team's run waits on its members' approvals."""
+        from agno.company.execution import _call as read
+        from agno.utils.log import log_warning
+
+        try:
+            store = run_database(task) if run_database is not None else db
+            run = await read(store, "get_run", run_id, deserialize=False)
+            waiting: Dict[str, Dict[str, Any]] = {}
+            for requirement in ((run or {}).get("run_data") or {}).get("requirements") or []:
+                tool = requirement.get("tool_execution") or {}
+                approval_id = tool.get("approval_id")
+                if tool.get("approval_type") != "required" or not approval_id or approval_id in waiting:
+                    continue
+                approval = await read(store, "get_approval", approval_id)
+                if approval is not None and approval.get("status") == "pending":
+                    waiting[approval_id] = {
+                        "id": approval_id,
+                        "tool_names": (approval.get("context") or {}).get("tool_names") or [],
+                        "pause_type": approval.get("pause_type"),
+                        "created_at": approval.get("created_at"),
+                    }
+            return list(waiting.values())
+        except NotImplementedError:
+            return []
+        except Exception as exc:
+            log_warning(f"Could not read the approvals Task {task.get('id')} waits on: {exc}")
+            return []
+
     async def task_responses(request: Request, tasks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         from agno.company.execution import _pending_task_attempt
         from agno.db.schemas.tasks import TASK_TRANSITIONS, task_transition_blocker
@@ -222,10 +258,13 @@ def get_tasks_router(
                         "starts_run": target == "in_progress",
                     }
                 )
+            last_run = _last_run(task, previous_ticket if previous_holding else ticket)
+            paused = last_run["run_id"] if last_run is not None and last_run["status"] == "PAUSED" else None
             rows.append(
                 {
                     **task,
-                    "last_run": _last_run(task, previous_ticket if previous_holding else ticket),
+                    "last_run": last_run,
+                    "pending_approvals": await _pending_approvals(task, paused) if paused else [],
                     "allowed_transitions": options,
                 }
             )
