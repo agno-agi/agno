@@ -13,11 +13,27 @@ from agno.db.postgres import PostgresDb
 from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS, MCPConfig
 from agno.os.public import PublicSurface
+from agno.workflow import Step, StepInput, StepOutput, Workflow
+from pydantic import BaseModel
 
 
 def service_description() -> str:
     """Describe the support service."""
     return "Ask the support agent for help with Agno."
+
+
+class Deployment(BaseModel):
+    pages: list[dict[str, str]]
+
+
+def check_docs(step_input: StepInput) -> StepOutput:
+    """Check that every page in a deployment has a title."""
+    pages = step_input.input.pages
+    return StepOutput(
+        content={
+            "missing_titles": [page["path"] for page in pages if not page.get("title")]
+        }
+    )
 
 
 db = PostgresDb(
@@ -28,9 +44,18 @@ db = PostgresDb(
 agent = Agent(
     id="support", name="Support", model=OpenAIResponses(id="gpt-5.6-luna"), db=db
 )
+# Only callers with workflow permissions can run this deployment check.
+check = Workflow(
+    id="check-docs",
+    name="Check docs",
+    input_schema=Deployment,
+    db=db,
+    steps=[Step(name="check", executor=check_docs)],
+)
 agent_os = AgentOS(
     id="public-support",
     agents=[agent],
+    workflows=[check],
     db=db,
     authorization=True,
     public=PublicSurface(agents=[agent], mcp=True),

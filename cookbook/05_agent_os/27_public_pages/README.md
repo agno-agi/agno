@@ -29,15 +29,44 @@ awaiting authentication. Clients must authenticate within 10 seconds; five faile
 authentication attempts close the connection. Authentication releases pending
 capacity, and ordinary authenticated connections have no authentication deadline.
 MCP always keeps its explicit tool catalog and public admission limits, even for
-admin JWTs. Use `mcp_auth` if MCP itself requires OAuth authentication. Internal
-scheduler and service-account requests retain their existing public contracts.
-With a public surface, service-account tokens can use selected public routes and
-permitted protected workflows, but cannot reach management REST routes; use a JWT
-for management access.
+admin JWTs. Use `mcp_auth` if MCP itself requires OAuth authentication. Use a verified administrator JWT for management routes.
 Mounted runtimes apply JWT and service-account permissions to the route within
 AgentOS, independent of the mount prefix, including without a public surface.
 Without `authorization=True`, the public surface continues to close management
 routes and WebSockets.
+
+## Run a private workflow from a deployment hook
+
+In `public_control_plane.py`, visitors can chat with Support. A deployment hook
+can run `check-docs` even though the workflow is absent from `PublicSurface`.
+Give its service account `workflows:check-docs:run` to start the check and
+`workflows:check-docs:read` to poll it. The same read permission lets a service
+account poll its own runs on an AgentOS without PublicSurface. Save the token
+in your secret store.
+
+```sh
+curl -fsS http://localhost:7777/workflows/check-docs/runs \
+  -H "Authorization: Bearer $CHECK_DOCS_TOKEN" \
+  -F 'message={"pages":[{"path":"/start","title":"Start"},{"path":"/api"}]}' \
+  -F stream=false
+```
+
+The result lists `/api` as missing a title. To poll a background run, also send
+`-F background=true` and use the returned IDs with the same credential at
+`GET /workflows/check-docs/runs/{run_id}?session_id={session_id}`.
+
+**Upgrade note.** Review existing tokens before upgrading. Broad grants such
+as `agents:run`, `teams:run` and `workflows:run` now cover registered private
+components too. Prefer scopes that name the component. Built-in components
+still require explicit permission. Agent and team polling retains the native
+read and run checks. A service account keeps its own session identity and
+cannot supply a scheduler owner or override request parameters. Run quotas,
+body and output limits, and MCP restrictions still apply. AgentOS verifies
+tokens against the database on public deployments so replicas see revocations
+on the next request.
+
+Existing `PublicSurface(workflows=[...])` selections still require a verified
+credential. They can also be used with the OS security key.
 
 ## Page storage and retrieval
 
@@ -135,7 +164,7 @@ configuration accepts no arbitrary SQL or deadline overrides.
 
 `PAGE_DEMO_SERVER_URL` sets the MCP client's destination, defaulting to `http://localhost:7777`. `PAGE_DEMO_MCP_URL` optionally sets the existing explicit MCP card URL; otherwise native request-derived discovery applies. For a proxy prefix, configure the mount or ASGI root path consistently. Add the deployed host to MCP allowed hosts and the browser origin to CORS.
 
-Only the selected Agent, native MCP and protected sync Workflow are exposed. Sessions, configuration and unselected components are closed. Workflow trigger/status require verified bearer credentials even while chat is anonymous. Scoped service accounts require the workflow run/read permissions and cannot use internal-service exemptions. `PAGE_DEMO_SYNC_TOKEN` configures the existing internal-service principal for a trusted deployment hook; keep it out of browsers and MCP clients.
+Visitors can use the selected Agent and native MCP. Sessions and configuration stay private. Workflow trigger/status require verified bearer credentials even while chat is anonymous. Scoped service accounts require the workflow run/read permissions and cannot use internal-service exemptions. `PAGE_DEMO_SYNC_TOKEN` configures the existing internal-service principal for a trusted deployment hook; keep it out of browsers and MCP clients.
 
 For custom functions such as this example's MCP tools, use `MCPConfig(tools=[...], stateless=True)`. Both default and lifecycle tools are disabled by default, including when exposing agents, teams or workflows. Keep these defaults: the public surface does not allow the built-in `continue_run` and `cancel_run` tools.
 
