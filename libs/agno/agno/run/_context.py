@@ -3,16 +3,35 @@
 from __future__ import annotations
 
 import re
+from functools import partial
+from inspect import isroutine
 from typing import Any, List, Optional
 
 from agno.models.message import Message
 from agno.run.base import RunContext
 from agno.run.messages import RunMessages
 from agno.utils.callables import AsyncFactoryError, ainvoke_callable_factory, invoke_callable_factory
+from agno.utils.log import log_error
 
 
 class ContextError(ValueError):
     """Non-retryable. Only include safe text here, since the run stores the error in the session."""
+
+
+def log_run_error(source: str, error: Exception, context: Any) -> None:
+    """Log a lookup failure once, without exposing arguments or the chained exception's text."""
+    if not isinstance(error, ContextError) or error.__cause__ is None:
+        log_error(f"Error in {source}: {str(error)}")
+        return
+
+    lookup = context.func if isinstance(context, partial) else context
+    name = getattr(lookup, "__name__", None) if isroutine(lookup) else None
+    if not isinstance(name, str) or not name.isidentifier():
+        name = type(lookup).__name__
+    # AGNO_LOG_TRACEBACKS would otherwise include the original exception and its message.
+    log_error(
+        f"Error in {source}: Failed to resolve context using {name} ({type(error.__cause__).__name__})", exc_info=False
+    )
 
 
 def _input_index(messages: List[Message], input_start: int) -> Optional[int]:
