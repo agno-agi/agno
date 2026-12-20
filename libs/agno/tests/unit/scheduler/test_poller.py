@@ -106,6 +106,18 @@ class TestPollerPollOnce:
         assert len(poller._in_flight) == 0
 
     @pytest.mark.asyncio
+    async def test_refreshes_unserved_endpoints_between_polls(self, mock_db, mock_executor):
+        endpoints = MagicMock(side_effect=[["/agents/writer/runs"], []])
+        poller = SchedulePoller(db=mock_db, executor=mock_executor, exclude_company_endpoints=endpoints)
+        poller._running = True
+        await poller._poll_once()
+        mock_db.claim_due_schedule.assert_called_once_with(
+            poller.worker_id, exclude_company_endpoints=["/agents/writer/runs"]
+        )
+        await poller._poll_once()
+        mock_db.claim_due_schedule.assert_called_with(poller.worker_id)
+
+    @pytest.mark.asyncio
     async def test_claims_and_dispatches(self, mock_db, mock_executor):
         schedule = _make_schedule_dict()
         call_count = 0

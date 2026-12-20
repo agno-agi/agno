@@ -301,6 +301,86 @@ def test_manager_run_permission_does_not_grant_goals_access(db):
         assert [goal["name"] for goal in client.get("/company/goals", headers=admin).json()["data"]] == ["Private docs"]
 
 
+@pytest.mark.parametrize("kind", ["agent", "team", "workflow"])
+def test_unserved_worker_leaves_due_routine_for_serving_worker(tmp_path, monkeypatch, kind):
+    import asyncio
+
+    from agno.agent import Agent
+    from agno.db.schemas.scheduler import Schedule
+    from agno.registry import Registry
+    from agno.scheduler import ScheduleExecutor, SchedulePoller
+    from agno.team import Team
+    from agno.workflow import Workflow
+
+    def worker(*, served=False, legacy=False):
+        db = SqliteDb(db_file=str(tmp_path / "shared.db"))
+        writer = Agent(id="writer", db=db, model=ScriptedModel(), telemetry=False)
+        team = Team(id="editors", members=[writer], db=db, model=ScriptedModel(), telemetry=False)
+        flow = Workflow(id="publish", name="Publish", steps=[writer], db=db, telemetry=False)
+        registry = Registry(agents=[writer], teams=[team], workflows=[flow])
+        options = {kind + "s": getattr(registry, kind + "s")} if served else {}
+        if legacy:
+            options["company"] = CompanyConfig()
+        return AgentOS(
+            db=db,
+            manager=OSManager(model=ScriptedModel(), access_docs=False),
+            registry=registry,
+            scheduler=not legacy,
+            telemetry=False,
+            **options,
+        )
+
+    executor_id = {"agent": "writer", "team": "editors", "workflow": "publish"}[kind]
+    original = worker(legacy=True)
+    with TestClient(original.get_app()) as client:
+        goal = client.post("/company/goals", json={"name": "Docs"}).json()
+        response = client.post(
+            "/company/routines",
+            json={
+                "name": "review",
+                "goal_id": goal["id"],
+                "instructions": "Review",
+                "cron": "0 9 * * 1",
+                "executor_type": kind,
+                "executor_id": executor_id,
+            },
+        )
+        assert response.status_code == 201, response.text
+        routine_id = response.json()["id"]
+
+    private = worker()
+    serving = worker(served=True)
+    db = serving.db
+    db.update_schedule(routine_id, next_run_at=1)
+    due = db.get_schedule(routine_id)
+    db.create_schedule(
+        Schedule(id="regular", name="Regular", cron="0 9 * * 1", endpoint="/health", next_run_at=2).to_dict()
+    )
+
+    # Run one full poll on each worker in order. Stub only the final HTTP dispatch.
+    async def poll_once(poller):
+        poller._running = True
+        await poller._poll_once()
+        await asyncio.gather(*poller._in_flight)
+
+    dispatched = []
+
+    async def capture(self, schedule):
+        dispatched.append(schedule.id)
+        return {"status": "success", "status_code": 200, "output": {}}
+
+    monkeypatch.setattr(SchedulePoller, "start", poll_once)
+    monkeypatch.setattr(ScheduleExecutor, "_call_endpoint", capture)
+    with TestClient(private.get_app()):
+        assert dispatched == ["regular"]
+        assert db.get_schedule(routine_id) == due
+        assert db.get_schedule_runs(routine_id)[1] == 0
+    with TestClient(serving.get_app()):
+        assert dispatched == ["regular", routine_id]
+        assert db.get_schedule_runs(routine_id)[0][0]["status"] == "success"
+        assert db.get_schedule(routine_id)["next_run_at"] > due["next_run_at"]
+
+
 def test_upgrade_preserves_manual_edits_and_paused_work(db, monkeypatch):
     from unittest.mock import AsyncMock
 

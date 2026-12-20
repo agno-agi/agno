@@ -308,6 +308,7 @@ async def scheduler_lifespan(app: FastAPI, agent_os: "AgentOS"):
     if internal_token is None:
         raise ValueError("internal_service_token must be set when scheduler is enabled")
 
+    from agno.company.execution import _unserved_routine_endpoints
     from agno.company.routines import _AUTOMATION_CRON, _ensure_automation_schedule
     from agno.db.schemas.scheduler import PROACTIVE_SCHEDULE_ID
     from agno.os.manager.proactive import _ensure_proactive_schedule
@@ -342,6 +343,7 @@ async def scheduler_lifespan(app: FastAPI, agent_os: "AgentOS"):
         poll_interval=agent_os._scheduler_poll_interval,
         exclude_managed_by="company" if agent_os._goals_disabled else None,
         exclude_schedule_id=PROACTIVE_SCHEDULE_ID if agent_os._goals_disabled else None,
+        exclude_company_endpoints=partial(_unserved_routine_endpoints, agent_os) if agent_os._implicit_goals else None,
     )
 
     app.state.scheduler_executor = executor

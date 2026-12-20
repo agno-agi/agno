@@ -70,6 +70,23 @@ def _registered_component(registry: Any, executor_type: str, executor_id: Option
         raise ValueError(str(exc)) from exc
 
 
+def _unserved_routine_endpoints(agent_os: Any) -> List[str]:
+    """Recheck the registry on each poll so resync can make a Routine runnable."""
+    from agno.db.schemas.scheduler import build_run_endpoint
+
+    endpoints: List[str] = []
+    for kind in ("agent", "team", "workflow"):
+        # As in _unserved_executor_reason, a distinct object with the same ID isn't the registered executor.
+        served = {id(component) for component in getattr(agent_os, kind + "s") or []}
+        for component in getattr(agent_os.registry, kind + "s"):
+            executor_id = getattr(component, "id", None)
+            if executor_id and id(component) not in served:
+                endpoint = build_run_endpoint(kind, executor_id)
+                # The schedule parser accepts either spelling.
+                endpoints.extend((endpoint, endpoint + "/"))
+    return endpoints
+
+
 def _unserved_executor_reason(agent_os: Any, kind: Optional[str], executor_id: Optional[str]) -> Optional[str]:
     """Only implicit Goals leave code-defined registry entries off the run routes.
 

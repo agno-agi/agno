@@ -8626,16 +8626,17 @@ class PostgresDb(BaseDb):
         *,
         exclude_managed_by: Optional[str] = None,
         exclude_schedule_id: Optional[str] = None,
+        exclude_company_endpoints: Optional[List[str]] = None,
     ) -> Optional[Dict[str, Any]]:
         try:
             table = self._get_table(table_type="schedules")
             if table is None:
                 return None
-            claim_filters = []
-            if exclude_managed_by is not None:
-                claim_filters.append(table.c.managed_by.is_distinct_from(exclude_managed_by))
-            if exclude_schedule_id is not None:
-                claim_filters.append(table.c.id != exclude_schedule_id)
+            from agno.db.sql.scheduler import schedule_claim_filters
+
+            claim_filters = schedule_claim_filters(
+                table, exclude_managed_by, exclude_schedule_id, exclude_company_endpoints
+            )
             now = int(time.time())
             stale_lock_threshold = now - lock_grace_seconds
 
