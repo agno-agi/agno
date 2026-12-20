@@ -3,8 +3,10 @@
 import asyncio
 import json
 from functools import partial
+from uuid import uuid4
 
 import pytest
+from sqlalchemy import create_engine, text
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
@@ -166,6 +168,50 @@ def test_context_failure_stops_before_model(make, mode, tmp_path, caplog, monkey
     stored = json.dumps(owner.get_session(session_id="s").to_dict(), default=str)
     assert "private-token" not in stored and "bound-token" not in stored
     assert calls == [1] and owner.model.requests == []
+
+
+@pytest.mark.parametrize("kind", ["agent", "team", "tasks"])
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("tracebacks", [False, True])
+def test_storage_error_does_not_log_lookup_parameters(kind, mode, tracebacks, tmp_path, capfd, caplog, monkeypatch):
+    """A shared write lock fails both the lookup and the attempt to store the failed run."""
+    monkeypatch.setattr(log, "log_tracebacks", tracebacks)
+    token = uuid4().hex
+    engine = create_engine(f"sqlite:///{tmp_path / 'app.db'}", connect_args={"timeout": 0.02})
+    db = SqliteDb(db_engine=engine)
+    options = dict(model=_RecordingModel.build(), db=db, session_id="s")
+    if kind == "agent":
+        owner = Agent(**options)
+    else:
+        owner = Team(members=[], mode="tasks" if kind == "tasks" else None, **options)
+
+    def prefetch_profile():
+        with engine.begin() as conn:
+            return conn.execute(
+                text("UPDATE profiles SET last_accessed=CURRENT_TIMESTAMP WHERE token=:token RETURNING name"),
+                {"token": token},
+            ).scalar()
+
+    try:
+        # Initialize Agno's tables before another connection takes the write lock.
+        assert owner.run("Hello").status == RunStatus.completed
+        with engine.begin() as conn:
+            conn.execute(text("CREATE TABLE profiles (token TEXT, name TEXT, last_accessed TEXT)"))
+            conn.execute(text("INSERT INTO profiles (token, name) VALUES (:token, 'Ana')"), {"token": token})
+        owner.context = prefetch_profile
+        with engine.connect() as writer:
+            writer.exec_driver_sql("BEGIN IMMEDIATE")
+            result = run(owner, "Check my profile", mode)
+        assert result.content == "Failed to resolve context."
+        out, err = capfd.readouterr()
+        captured = caplog.text + out + err
+        assert "Failed to resolve context using prefetch_profile (OperationalError)" in captured
+        assert "Error upserting session" in captured
+        assert "database is locked" in captured
+        assert token not in captured
+        assert token not in json.dumps(result.to_dict(), default=str)
+    finally:
+        engine.dispose()
 
 
 @pytest.mark.parametrize("mode", MODES)
