@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Dict, Optional
-from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
+from urllib.parse import SplitResult, quote, unquote, urljoin, urlsplit, urlunsplit
 
 import httpx
 
@@ -43,23 +43,47 @@ def page_prefix(prefix: str) -> str:
     return canonical + ("/" if trailing else "")
 
 
-def source_url(url: str) -> str:
+def source_url(url: str, *, allow_local: bool = False) -> str:
     if not isinstance(url, str) or len(url.encode("utf-8")) > 2048 or any(ord(c) < 33 for c in url):
         raise ValueError("invalid_source_url")
     parts = urlsplit(url)
-    if (
-        parts.scheme != "https"
-        or not parts.hostname
-        or parts.username
-        or parts.password
-        or parts.query
-        or parts.fragment
-    ):
+    if allow_local and parts.scheme == "http":
+        # Match the entire authority, including the port. Never allow arbitrary
+        # private addresses, userinfo, alternate IP spellings or proxy targets.
+        if not re.fullmatch(
+            r"(?:localhost|127\.0\.0\.1|\[::1\]|host\.docker\.internal)(?::[1-9][0-9]{0,4})?", parts.netloc.lower()
+        ):
+            raise ValueError("invalid_local_origin")
+        if parts.query or parts.fragment or parts.port == 0:
+            raise ValueError("invalid_source_url")
+        page_path(parts.path or "/")
+        return urlunsplit(("http", parts.netloc.lower(), parts.path or "/", "", ""))
+    if parts.scheme != "https" or not parts.hostname or "@" in parts.netloc or parts.query or parts.fragment:
         raise ValueError("invalid_source_url")
     if parts.port not in (None, 443):
         raise ValueError("invalid_source_port")
     page_path(parts.path or "/")
     return urlunsplit(("https", parts.netloc.lower(), parts.path or "/", "", ""))
+
+
+def _origin(parts: SplitResult) -> str:
+    """Compare HTTP(S) origins consistently even with explicit default ports."""
+    authority = parts.netloc.lower()
+    if (parts.scheme, parts.port) in (("https", 443), ("http", 80)):
+        authority = authority.rsplit(":", 1)[0]
+    return parts.scheme + "://" + authority
+
+
+def site_url(url: str, allow_local: bool, *, resolve_index: bool = False) -> str:
+    """Resolve a site root independently of the exact URL used by legacy sync bindings."""
+    if not isinstance(url, str) or "?" in url or "#" in url:
+        raise ValueError("invalid_source_url")
+    url = source_url(url.rstrip("/"), allow_local=allow_local)
+    parts = urlsplit(url)
+    path = parts.path.rstrip("/")
+    if resolve_index:
+        path = path.removesuffix("/llms.txt")
+    return _origin(parts) + path
 
 
 # Files an index may link to that can never be a documentation page: API specs,
@@ -119,18 +143,56 @@ class PageSource:
     connect_timeout_seconds = 5.0
     attempt_timeout_seconds = 10.0
 
-    def __init__(self, url: str, public_url: Optional[str], budget: WorkBudget):
-        self.url = source_url(url)
+    def __init__(self, url: str, public_url: Optional[str], budget: WorkBudget, *, local_origin: Optional[str] = None):
+        self.local_origin = local_origin
+        # Keep the index spelling used by existing source bindings.
+        self.url = source_url(url, allow_local=local_origin is not None)
+        parts = urlsplit(self.url)
+        self._origin = _origin(parts)
+        if local_origin is not None and (parts.scheme != "http" or self._origin != local_origin):
+            raise ValueError("invalid_local_origin")
         self.base = self.url.rsplit("/", 1)[0]
-        self.public = source_url(public_url or self.base).rstrip("/")
-        self.origin = urlsplit(self.url).netloc
+        self.public = source_url(public_url or self.base, allow_local=local_origin is not None).rstrip("/")
+        self.origin = parts.netloc
         self.budget = budget
         self.complete = True
         self.reader = LLMsTxtReader(skip_optional=False)
 
+    def _target(self, url: str) -> str:
+        target = source_url(url, allow_local=self.local_origin is not None)
+        parts = urlsplit(target)
+        if _origin(parts) != self._origin:
+            raise ValueError("invalid_source_destination")
+        return urlunsplit(parts._replace(netloc=self.origin))
+
+    def _request_url(self, url: str, parts: SplitResult) -> str:
+        if self.local_origin is not None:
+            # Only Docker's host alias needs the system resolver. Pin localhost
+            # directly and keep the configured Host header for virtual hosts.
+            if parts.hostname == "localhost":
+                return url.replace("http://localhost", "http://127.0.0.1", 1)
+            return url
+
+        from dns.resolver import NoAnswer, Resolver
+
+        resolver = Resolver()
+        addresses: list[str] = []
+        assert parts.hostname is not None
+        for family in ("A", "AAAA"):
+            try:
+                answers = resolver.resolve(parts.hostname, family, lifetime=min(3, self.budget.remaining()))
+                addresses.extend(str(answer) for answer in answers)
+            except NoAnswer:
+                continue
+        if not addresses or any(not ipaddress.ip_address(address).is_global for address in addresses):
+            raise SyncFailed()
+        address = addresses[0]
+        authority = "[" + address + "]" if ":" in address else address
+        return urlunsplit(("https", authority, parts.path, "", ""))
+
     def fetch(self, url: str, max_bytes: int) -> str:
         """Pin validated DNS answers to the connection while retaining TLS hostname checks."""
-        url = source_url(url)
+        url = self._target(url)
         deadline = time.monotonic() + min(30, self.budget.remaining())
         for attempt in range(self.fetch_attempts):
             current = url
@@ -138,24 +200,7 @@ class PageSource:
                 for redirect in range(4):
                     self.budget.remaining()
                     parts = urlsplit(current)
-                    if parts.netloc != self.origin:
-                        raise SyncFailed()
-                    from dns.resolver import NoAnswer, Resolver
-
-                    resolver = Resolver()
-                    addresses: list[str] = []
-                    assert parts.hostname is not None
-                    for family in ("A", "AAAA"):
-                        try:
-                            answers = resolver.resolve(parts.hostname, family, lifetime=min(3, self.budget.remaining()))
-                            addresses.extend(str(answer) for answer in answers)
-                        except NoAnswer:
-                            continue
-                    if not addresses or any(not ipaddress.ip_address(address).is_global for address in addresses):
-                        raise SyncFailed()
-                    address = addresses[0]
-                    authority = "[" + address + "]" if ":" in address else address
-                    pinned = urlunsplit(("https", authority, parts.path, "", ""))
+                    pinned = self._request_url(current, parts)
                     remaining = min(deadline - time.monotonic(), self.budget.remaining())
                     if remaining <= 0:
                         raise TimeoutError()
@@ -169,6 +214,8 @@ class PageSource:
                             extensions={"sni_hostname": parts.hostname},
                         ) as response:
                             if response.is_redirect:
+                                if self.local_origin is not None:
+                                    raise SyncFailed()
                                 location = urljoin(current, response.headers["location"])
                                 if url.endswith(".md"):
                                     # A listed Markdown page that now redirects to another host, to a
@@ -176,15 +223,22 @@ class PageSource:
                                     # HTML) is an alias, not a page of this source. A move to another
                                     # Markdown URL on the same host is followed.
                                     target = urlsplit(location)
-                                    if target.netloc.lower() != self.origin or not target.path.endswith(".md"):
+                                    if target.scheme != "https":
+                                        raise SyncFailed()
+                                    if _origin(target) != self._origin or not target.path.endswith(".md"):
                                         raise PageMoved(location)
                                     location = urlunsplit(target._replace(fragment=""))
                                 if redirect == 3:
                                     raise SyncFailed()
-                                current = source_url(location)
+                                try:
+                                    current = self._target(location)
+                                except ValueError as exc:
+                                    raise SyncFailed() from exc
                                 continue
                             response.raise_for_status()
                             content_type = response.headers.get("content-type", "").lower()
+                            if self.local_origin is not None and content_type.startswith("text/html"):
+                                raise SyncFailed()
                             if url.endswith(".md") and content_type.startswith("text/html"):
                                 raise PageNotMarkdown()
                             body = bytearray()
@@ -244,14 +298,19 @@ class PageSource:
             # The reader's parser accepts sectioned indexes. A leading section also
             # exposes flat indexes without dropping their links as overview text.
             _, entries = self.reader.parse_llms_txt("## Pages\n" + content, index)
-            if not entries:
+            # The reader ignores malformed links. A truncated index can still
+            # yield valid entries, but must never authorize deletion.
+            listed = sum(1 for _ in re.finditer(r"^[ \t]*[-*+][ \t]+\[", content, re.M))
+            if not entries or len(entries) < listed:
                 self.complete = False
             for entry in entries:
                 if is_non_page_file(entry.url):
                     continue
                 try:
-                    target = source_url(entry.url)
-                    if urlsplit(target).netloc != self.origin or not target.startswith(self.base + "/"):
+                    target = self._target(entry.url)
+                    if target == self.base:
+                        target += "/"
+                    if not target.startswith(self.base + "/"):
                         raise ValueError("invalid_source_destination")
                     relative = target[len(self.base) :]
                     if relative.endswith("/llms.txt") or relative.startswith("/_llms/"):
@@ -271,7 +330,7 @@ class PageSource:
                     if len(entry.title) > 512:
                         raise ValueError("title_too_long")
                     citation = self.public + ("/" if path == "/index.md" else quote(path[:-3], safe="/"))
-                    source_url(citation)
+                    source_url(citation, allow_local=self.local_origin is not None)
                     fetch_url = (
                         self.base + "/index.md"
                         if relative == "/"

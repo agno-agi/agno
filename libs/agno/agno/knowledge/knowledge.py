@@ -1341,6 +1341,9 @@ class Knowledge(RemoteKnowledge):
     # PUBLIC API - CONTENT MANAGEMENT METHODS
     # ==========================================
 
+    def _catalog_filters(self, *, listing: bool = False) -> Dict[str, Any]:
+        return {"linked_to": self.name} if listing else {}
+
     def get_content(
         self,
         limit: Optional[int] = None,
@@ -1361,7 +1364,7 @@ class Knowledge(RemoteKnowledge):
             page=page,
             sort_by=sort_by,
             sort_order=sort_order,
-            linked_to=self.name,
+            **self._catalog_filters(listing=True),
             user_id=user_id,
         )
         return [self._content_row_to_content(row) for row in contents], count
@@ -1383,7 +1386,7 @@ class Knowledge(RemoteKnowledge):
                 page=page,
                 sort_by=sort_by,
                 sort_order=sort_order,
-                linked_to=self.name,
+                **self._catalog_filters(listing=True),
                 user_id=user_id,
             )
         else:
@@ -1392,7 +1395,7 @@ class Knowledge(RemoteKnowledge):
                 page=page,
                 sort_by=sort_by,
                 sort_order=sort_order,
-                linked_to=self.name,
+                **self._catalog_filters(listing=True),
                 user_id=user_id,
             )
         return [self._content_row_to_content(row) for row in contents], count
@@ -1406,7 +1409,7 @@ class Knowledge(RemoteKnowledge):
                 "get_content_by_id() is not supported for async databases. Please use aget_content_by_id() instead."
             )
 
-        content_row = self.contents_db.get_knowledge_content(content_id, user_id=user_id)
+        content_row = self.contents_db.get_knowledge_content(content_id, user_id=user_id, **self._catalog_filters())
         if content_row is None:
             return None
         return self._content_row_to_content(content_row)
@@ -1416,9 +1419,11 @@ class Knowledge(RemoteKnowledge):
             raise ValueError("No contents db provided")
 
         if isinstance(self.contents_db, AsyncBaseDb):
-            content_row = await self.contents_db.get_knowledge_content(content_id, user_id=user_id)
+            content_row = await self.contents_db.get_knowledge_content(
+                content_id, user_id=user_id, **self._catalog_filters()
+            )
         else:
-            content_row = self.contents_db.get_knowledge_content(content_id, user_id=user_id)
+            content_row = self.contents_db.get_knowledge_content(content_id, user_id=user_id, **self._catalog_filters())
 
         if content_row is None:
             return None
@@ -1435,7 +1440,7 @@ class Knowledge(RemoteKnowledge):
                 "get_content_status() is not supported for async databases. Please use aget_content_status() instead."
             )
 
-        content_row = self.contents_db.get_knowledge_content(content_id, user_id=user_id)
+        content_row = self.contents_db.get_knowledge_content(content_id, user_id=user_id, **self._catalog_filters())
         if content_row is None:
             return None, "Content not found"
 
@@ -1448,9 +1453,11 @@ class Knowledge(RemoteKnowledge):
             raise ValueError("No contents db provided")
 
         if isinstance(self.contents_db, AsyncBaseDb):
-            content_row = await self.contents_db.get_knowledge_content(content_id, user_id=user_id)
+            content_row = await self.contents_db.get_knowledge_content(
+                content_id, user_id=user_id, **self._catalog_filters()
+            )
         else:
-            content_row = self.contents_db.get_knowledge_content(content_id, user_id=user_id)
+            content_row = self.contents_db.get_knowledge_content(content_id, user_id=user_id, **self._catalog_filters())
 
         if content_row is None:
             return None, "Content not found"

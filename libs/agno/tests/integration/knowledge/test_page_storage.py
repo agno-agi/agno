@@ -3119,3 +3119,310 @@ def test_failed_progress_observer_does_not_fail_publication(corpus, asynchronous
     report = asyncio.run(knowledge.async_sync_pages(**kwargs)) if asynchronous else knowledge.sync_pages(**kwargs)
     assert report.updated == 1 and report.status == "completed"
     assert len(seen) == 1
+
+
+@pytest.fixture
+def docs_site(engine, monkeypatch):
+    """A fresh schema and deterministic subpath site, with no network or paid embeddings."""
+    from agno.knowledge import DocsKnowledge
+
+    db = PostgresDb(db_engine=engine, db_schema="docs_" + uuid4().hex[:10])
+    base = "https://example.org/guide"
+    site = {
+        base + "/llms.txt": "- [Agent](agent.md)\n- [Tools](tools.md)",
+        base + "/agent.md": "# Agent\n\nUse Agent with tools.\n",
+        base + "/tools.md": "# Tools\n\nCall a function.\n",
+    }
+    monkeypatch.setattr(PageSource, "fetch", lambda self, url, max_bytes: site[url])
+    docs = DocsKnowledge(
+        db=db, name="Manual", url=base, public_url="https://public.example.org/docs/", embedder=RecordingEmbedder()
+    )
+    return docs, site
+
+
+@pytest.mark.asyncio
+async def test_docs_knowledge_refresh_and_revision_reads(docs_site):
+    from agno.knowledge.page import SyncReport
+
+    docs, site = docs_site
+    events, counts = [], []
+    report = await docs.arefresh(on_progress=events.append, validate_discovery=lambda n, old: counts.append((n, old)))
+    assert report.updated == 2 and counts == [(2, 0)]
+    assert any(event.stage == "publishing" and event.processed == 2 for event in events)
+    embedder = docs.vector_db.embedder
+    assert len(embedder.calls) == 2
+    assert docs.refresh().status == "unchanged" and len(embedder.calls) == 2
+    assert list(docs.stream_refresh(reindex=True))[-1].updated == 2 and len(embedder.calls) == 4
+    terminal = [event async for event in docs.astream_refresh()][-1]
+    assert isinstance(terminal, SyncReport) and terminal.status == "unchanged"
+    assert len(embedder.calls) == 4
+
+    hit = (await docs.asearch_pages("Agent")).results[0]
+    assert hit.path == "/agent.md" and hit.url == "https://public.example.org/docs/agent"
+    assert docs.search("Agent")[0].meta_data["revision"] == hit.revision
+    assert (await docs.asearch("Agent"))[0].meta_data["url"] == hit.url
+    assert docs.read_page(hit.path).url == hit.url
+    assert (await docs.aread_page(hit.path, max_chars=3)).truncated
+    assert await docs.aread_full_page(hit.path, revision=hit.revision, max_chars=3) is None
+    assert docs.read_full_page(hit.path, revision=hit.revision) == site[docs.url + hit.path]
+    assert (await docs.alist_pages()).pages[0].url == hit.url
+    assert docs.grep_pages("Agent") == await docs.agrep_pages("Agent")
+    assert "Use Agent" in docs.filesystem.run_command("cat /agent")
+    assert (await docs.filesystem.arun_command_result("rm /agent")).is_error
+    assert docs.get_tools(page_results=True, transport="mcp")[0].entrypoint(query="Agent").results[0] == hit
+    assert (
+        "Use Agent"
+        in docs.filesystem.tools(transport="mcp").functions["query_pages"].entrypoint(command="cat /agent").text
+    )
+
+    site[docs.url + hit.path] = "# Agent\n\nChanged content.\n"
+    site[docs.index_url] = "- [Agent](agent.md)\n- [Bad](https://other.example.org/bad.md)"
+    partial = docs.refresh()
+    assert partial.status == "partial" and partial.updated == 1 and partial.deleted == 0
+    assert len(docs.list_pages().pages) == 2
+    assert "Changed content" in await docs.filesystem.arun_command("cat /agent")
+    with pytest.raises(PageChanged):
+        await docs.aread_full_page(hit.path, revision=hit.revision)
+    site[docs.index_url] = "- [Agent](agent.md)"
+    assert (await docs.arefresh()).deleted == 1
+
+
+def test_docs_knowledge_namespace_and_catalog_isolation(docs_site):
+    from agno.knowledge import DocsKnowledge
+
+    first, site = docs_site
+    first.refresh()
+    other = DocsKnowledge(db=first.content_db, id="other", name=first.name, url=first.url, embedder=RecordingEmbedder())
+    site[first.index_url] = "- [Other](other.md)"
+    site[first.url + "/other.md"] = "# Other\n\nAnother page.\n"
+    assert other.refresh().updated == 1
+    assert {hit.path for hit in other.search_pages("Agent").results} == {"/other.md"}
+    assert {page.path for page in first.list_pages().pages} == {"/agent.md", "/tools.md"}
+    assert first.get_content(limit=1)[1] == 3 and other.get_content()[1] == 2
+    foreign_id = first.list_pages().pages[0].content_id
+    assert other.get_content_by_id(foreign_id) is None
+    assert other.get_content_status(foreign_id)[0] is None
+    # User-partitioned files with the same path are outside the shared publication.
+    first.page_store.backend.write(first.page_store.namespace, "agent.md", "Private", user_id="alice")
+    assert "Private" not in first.read_full_page("/agent")
+    assert len(first.list_pages().pages) == 2
+    assert len(first.search_pages("Agent").results) == 2
+    other.name = "New display name"
+    assert other.get_content()[1] == 2
+    moved = DocsKnowledge(
+        db=first.content_db, id=other.id, url="https://elsewhere.example.org", embedder=RecordingEmbedder()
+    )
+    with pytest.raises(ValueError, match="bound to another documentation source"):
+        moved.refresh()
+
+
+@pytest.mark.parametrize("profile", ["markdown", "fumadocs", "mintlify"])
+def test_docs_knowledge_normalization_and_index_changes(docs_site, profile):
+    from agno.knowledge import DocsKnowledge
+    from agno.knowledge.page import DocumentationMarkdown
+
+    docs, site = docs_site
+    site[docs.index_url] = "- [Agent](agent.md)"
+    raw = 'import Example from "./example"\n\n# Agent\n\nAgent &amp; tools.\n'
+    site[docs.url + "/agent.md"] = raw
+    embedder = docs.vector_db.embedder
+    opts = dict(db=docs.content_db, url=docs.url, embedder=embedder)
+    selected = DocsKnowledge(**opts, format=profile)
+    assert selected.refresh().updated == 1
+    assert selected.read_full_page("/agent") == DocumentationMarkdown(profile=profile)(raw, path="/agent.md")
+    previous = list(embedder.calls)
+    assert DocsKnowledge(**opts, format=profile).refresh().status == "unchanged"
+    assert embedder.calls == previous
+    changed = "markdown" if profile != "markdown" else "fumadocs"
+    assert DocsKnowledge(**opts, format=changed).refresh().updated == 1
+    assert len(embedder.calls) > len(previous)
+
+
+@pytest.mark.asyncio
+async def test_docs_knowledge_adopts_legacy_index_without_embedding(engine, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from agno.fs.db import DbFileSystem
+    from agno.knowledge import DocsKnowledge
+    from agno.knowledge.embedder.openai import OpenAIEmbedder
+    from agno.knowledge.page import DocumentationMarkdown, PageSearchConfig
+    from agno.vectordb.pgvector import HNSW, SearchType
+
+    db = PostgresDb(db_engine=engine)
+
+    def embed(input, dimensions, **kwargs):
+        assert dimensions == 1536
+        return SimpleNamespace(data=[SimpleNamespace(index=i, embedding=[0.5] * dimensions) for i in range(len(input))])
+
+    client = Mock()
+    client.with_options.return_value.embeddings.create.side_effect = embed
+    monkeypatch.setattr(OpenAIEmbedder, "client", property(lambda self: client))
+    base = "https://docs.example.org"
+    raw = 'export const value = "keep"\n\n# Agent\n\nAgent &amp; tools.\n'
+    site = {base + "/llms.txt": "- [Agent](/agent.md)", base + "/agent.md": raw}
+    monkeypatch.setattr(PageSource, "fetch", lambda self, url, max_bytes: site[url])
+
+    def storage():
+        return dict(
+            page_store=FileSystem(
+                DbFileSystem(db=db, table_name="docs_files", db_schema="ai"),
+                namespace="agno-docs",
+                max_file_bytes=4 * 1024**2,
+                max_namespace_bytes=256 * 1024**2,
+            ),
+            vector_db=PgVector(
+                db=db,
+                table_name="docs_knowledge",
+                search_type=SearchType.hybrid,
+                vector_index=HNSW(ef_search=200),
+                embedder=OpenAIEmbedder(id="text-embedding-3-small", dimensions=1536),
+            ),
+            page_search=PageSearchConfig(
+                enable_seqscan=False,
+                parallel_setup_cost=0,
+                parallel_tuple_cost=0,
+                max_parallel_workers_per_gather=4,
+                min_parallel_table_scan_size=0,
+            ),
+        )
+
+    transform = DocumentationMarkdown(profile="fumadocs", strip_esm=False)
+    legacy = Knowledge(name="Docs Knowledge", content_db=db, **storage())
+    legacy.setup()
+    assert (
+        legacy.sync_pages(url=base + "/llms.txt", public_url=base, transform=transform, index_version="1").updated == 1
+    )
+    client.with_options.return_value.embeddings.create.assert_called_once()
+    client.reset_mock()
+    before, binding = legacy.list_pages(), legacy.inspect_page_source()
+    docs = DocsKnowledge(
+        id="agno-docs", name="Agno Docs", db=db, url=base, transform=transform, index_version="1", **storage()
+    )
+    assert docs._pages().lock_key == legacy._pages().lock_key
+    assert (await docs.arefresh()).status == "unchanged"
+    client.with_options.assert_not_called()
+    assert await docs.ainspect_page_source() == binding
+    assert await docs.alist_pages() == before and (await docs.aget_content())[1] == 2
+    assert "export const" in docs.read_full_page("/agent", revision=before.pages[0].revision)
+    assert docs.search_pages("Agent").results[0].revision == before.pages[0].revision
+
+
+@pytest.mark.asyncio
+async def test_docs_knowledge_detects_legacy_filesystem_on_setup(docs_site):
+    from agno.fs.errors import SchemaOutdatedError
+
+    docs, _ = docs_site
+    docs.refresh()
+    table = docs.page_store.backend.table.fullname
+    with docs.content_db.db_engine.begin() as conn:
+        conn.execute(text(f"ALTER TABLE {table} DROP COLUMN user_id"))
+        conn.execute(text(f"ALTER TABLE {table} ADD PRIMARY KEY (namespace, path)"))
+    with pytest.raises(SchemaOutdatedError, match="upgrade_schema"):
+        await docs.asetup()
+    with pytest.raises(SchemaOutdatedError, match="upgrade_schema"):
+        docs.setup()
+
+
+def test_docs_knowledge_concurrent_first_refresh(docs_site):
+    from concurrent.futures import ThreadPoolExecutor
+
+    docs, _ = docs_site
+    counts = []
+
+    def run():
+        return docs.refresh(validate_discovery=lambda n, old: counts.append((n, old)))
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        futures = [workers.submit(run) for _ in range(2)]
+        assert sorted(f.result().updated for f in futures) == [0, 2]
+    assert counts == [(2, 0), (2, 2)] and len(docs.vector_db.embedder.calls) == 2
+
+
+def test_docs_knowledge_agentos(docs_site):
+    from fastapi.testclient import TestClient
+
+    from agno.agent import Agent
+    from agno.os import AgentOS
+    from agno.registry import Registry
+
+    docs, _ = docs_site
+    docs.refresh()
+    agent = Agent(name="Reader", search_knowledge=False, telemetry=False)
+    os = AgentOS(
+        db=docs.content_db, agents=[agent], knowledge=[docs], registry=Registry(knowledge=[docs]), telemetry=False
+    )
+    client = TestClient(os.get_app())
+    assert agent.knowledge is None and not agent.search_knowledge
+    assert client.get("/knowledge/config").status_code == 200
+    assert client.get("/knowledge/content").json()["meta"]["total_count"] == 3
+    result = client.post("/knowledge/search", json={"query": "Agent"})
+    assert result.status_code == 200
+    assert result.json()["data"][0]["meta_data"]["url"] == "https://public.example.org/docs/agent"
+
+
+def test_docs_knowledge_loopback_site(engine):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    from agno.knowledge import DocsKnowledge
+
+    class Site(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = {"/docs/llms.txt": b"- [Agent](agent.md)", "/docs/agent.md": b"# Agent\n\nA local agent."}[self.path]
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(body)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Site) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            docs = DocsKnowledge(
+                db=PostgresDb(db_engine=engine),
+                url=f"http://localhost:{server.server_port}/docs",
+                public_url="http://localhost:3000/docs",
+                allow_local=True,
+                embedder=RecordingEmbedder(),
+            )
+            assert docs.refresh().updated == 1
+            assert docs.search_pages("agent").results[0].url == "http://localhost:3000/docs/agent"
+            assert docs.read_page("/agent").url == "http://localhost:3000/docs/agent"
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def test_docs_knowledge_dimension_mismatch_fails_before_embedding(docs_site):
+    from agno.knowledge import DocsKnowledge
+
+    docs, _ = docs_site
+    docs.refresh()
+    replacement = RecordingEmbedder()
+    replacement.dimensions = 5
+    other = DocsKnowledge(db=docs.content_db, url=docs.url, embedder=replacement)
+    with pytest.raises(ValueError, match="Restore the original embedder"):
+        other.refresh()
+    assert not replacement.calls
+
+
+def test_docs_knowledge_malformed_discovery_preserves_published_pages(docs_site):
+    docs, site = docs_site
+    assert docs.refresh().updated == 2
+    before = docs.list_pages()
+    site[docs.index_url] = "- [Agent](agent.md)\n-  [Tools](tools.md"
+    report = docs.refresh()
+    assert report.status == "partial" and "incomplete_discovery" in report.errors
+    assert report.deleted == 0 and docs.list_pages() == before
+
+
+def test_docs_knowledge_incomplete_filesystem_schema_fails_on_setup(docs_site):
+    from agno.fs.errors import SchemaOutdatedError
+
+    docs, _ = docs_site
+    docs.setup()
+    table = docs.page_store.backend.table.fullname
+    with docs.content_db.db_engine.begin() as conn:
+        conn.execute(text(f"ALTER TABLE {table} DROP COLUMN size_bytes"))
+    with pytest.raises(SchemaOutdatedError, match="missing columns.*size_bytes"):
+        docs.setup()

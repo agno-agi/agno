@@ -1,0 +1,228 @@
+"""Offline configuration and transport contracts for documentation knowledge."""
+
+import re
+
+import httpx
+import pytest
+from sqlalchemy import event
+
+from agno.db.postgres import PostgresDb
+from agno.knowledge import DocsKnowledge, Knowledge
+from agno.knowledge.embedder.openai import OpenAIEmbedder
+from agno.knowledge.page import DocumentationMarkdown, PageSearchConfig, SyncFailed
+from agno.knowledge.page._source import PageSource
+from agno.utils.bounded import WorkBudget
+from agno.vectordb.pgvector import HNSW, PgVector, SearchType
+
+SITE = "https://docs.example.org/guide"
+LOCAL = "http://host.docker.internal:3000"
+
+
+@pytest.fixture
+def db():
+    database = PostgresDb(db_url="postgresql+psycopg://localhost/offline", db_schema="manuals")
+    event.listen(database.db_engine, "do_connect", lambda *args: pytest.fail("constructor opened a connection"))
+    return database
+
+
+def test_configuration_and_identity(db):
+    docs = DocsKnowledge(db=db, url=SITE)
+    assert isinstance(docs, Knowledge) and docs.content_db is db
+    assert docs.index_url == SITE + "/llms.txt" and docs.public_url == SITE
+    vector, store = docs.vector_db, docs.page_store
+    assert store.backend.db_engine is vector.db_engine is db.db_engine
+    assert store.backend.db_schema == vector.schema == "manuals"
+    assert store.max_file_bytes == 4 * 1024**2 and store.max_namespace_bytes == 256 * 1024**2
+    assert vector.search_type == SearchType.hybrid and vector.vector_index.ef_search == 200
+    assert vector.embedder.id == "text-embedding-3-small" and vector.dimensions == 1536
+    assert docs.filesystem is docs.filesystem
+    for url in (SITE + "/", SITE + "/llms.txt", "HTTPS://DOCS.example.org:443/guide/llms.txt/"):
+        other = DocsKnowledge(db=db, url=url, name="Renamed")
+        assert other.id == docs.id and other.vector_db.table_name == vector.table_name
+        assert other.page_store.namespace == store.namespace and other.index_url == docs.index_url
+    assert DocsKnowledge(db=db, url=SITE + "2").id != docs.id
+    risky = DocsKnowledge(db=db, url=SITE, id="Mixed / '; DROP TABLE docs; --" * 50)
+    assert re.fullmatch("[a-z_][a-z0-9_]{0,62}", risky.vector_db.table_name)
+    assert risky.page_store.namespace != store.namespace
+    assert risky._pages().lock_key != docs._pages().lock_key
+
+
+def test_overrides(db):
+    embedder = OpenAIEmbedder(id="text-embedding-3-large", dimensions=1024)
+    docs = DocsKnowledge(db=db, url=SITE, embedder=embedder)
+    assert docs.vector_db.embedder is embedder
+    vector = PgVector(db=db, table_name="existing", vector_index=HNSW(ef_search=80), embedder=embedder)
+    config = PageSearchConfig(enable_seqscan=False)
+    explicit = DocsKnowledge(db=db, url=SITE, vector_db=vector, page_search=config)
+    assert explicit.vector_db is vector and vector.vector_index.ef_search == 80
+    assert explicit._pages().search_config is config
+    with pytest.raises(ValueError, match="embedder on the supplied vector_db"):
+        DocsKnowledge(db=db, url=SITE, vector_db=vector, embedder=embedder)
+    with pytest.raises(ValueError, match="PgVector"):
+        DocsKnowledge(db=db, url=SITE, vector_db=object())
+    with pytest.raises(ValueError, match="logical database"):
+        DocsKnowledge(
+            db=db, url=SITE, vector_db=PgVector(db_url="postgresql+psycopg://localhost/other", table_name="other")
+        )
+
+
+def test_effective_normalization_version(db, monkeypatch):
+    from agno.knowledge.reader.utils import mdx
+
+    def version(**kwargs):
+        docs = DocsKnowledge(db=db, url=SITE, transform=DocumentationMarkdown(**kwargs))
+        return docs._pages()._fingerprint(docs.index_version)
+
+    initial = version(profile="fumadocs")
+    markdown = version()
+    monkeypatch.setitem(mdx._PROFILE_REVISIONS, "fumadocs", 2)
+    assert initial != version(profile="fumadocs")
+    assert markdown == version() == version(strip_esm=False)
+    assert len({version(profile=p) for p in ("markdown", "fumadocs", "mintlify")}) == 3
+    assert version(profile="fumadocs") == version(profile="fumadocs", unescape_serializer=True)
+    assert version(profile="fumadocs") != version(profile="fumadocs", strip_esm=False)
+    assert version(profile="mintlify") != version(profile="mintlify", strip_index_preamble=False)
+    assert version(profile="mintlify", component_aliases={"B": "Note", "A": "Tip"}) == version(
+        profile="mintlify", component_aliases={"A": "Tip", "B": "Note"}
+    )
+    for transform in (
+        lambda text, *, path: text,
+        DocumentationMarkdown(profile="fumadocs", component_renderers={"A": str}),
+    ):
+        with pytest.raises(ValueError, match="index_version"):
+            DocsKnowledge(db=db, url=SITE, transform=transform)
+        assert DocsKnowledge(db=db, url=SITE, transform=transform, index_version="custom").index_version == "custom"
+    with pytest.raises(ValueError, match="profile"):
+        DocsKnowledge(db=db, url=SITE, format="html")
+
+
+@pytest.mark.parametrize("url", [LOCAL, "http://localhost:3000", "http://127.0.0.1:8000", "http://[::1]:3000"])
+def test_local_is_explicit_and_instance_scoped(db, url):
+    docs = DocsKnowledge(db=db, url=url, allow_local=True)
+    assert docs.public_url == url
+    with pytest.raises(ValueError):
+        DocsKnowledge(db=db, url=url)
+    with pytest.raises(ValueError):
+        PageSource(docs.index_url, None, WorkBudget(3))
+    with pytest.raises(ValueError):
+        DocsKnowledge(db=db, url=SITE, public_url=url)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://localhost.example.org",
+        "http://localhost@evil",
+        "http://10.0.0.1",
+        "http://169.254.169.254",
+        "http://localhost:100000",
+        "http://localhost?x",
+        "https://docs.example.org:81",
+        "https://user@docs.example.org",
+    ],
+)
+def test_reject_untrusted_origins(db, url):
+    with pytest.raises(ValueError):
+        DocsKnowledge(db=db, url=url, allow_local=True)
+
+
+def test_local_transport_reuses_fetch_bounds_and_never_follows_redirects(monkeypatch):
+    requests = []
+
+    def handle(request):
+        requests.append(str(request.url))
+        if request.url.path == "/llms.txt":
+            return httpx.Response(
+                200,
+                text="- [One](/one.md)\n- [Other](http://localhost:3000/two.md)\n- [Bad](http://host.docker.internal:3001/three.md)",
+            )
+        if request.url.path == "/one.md":
+            return httpx.Response(302, headers={"Location": LOCAL + "/two.md"})
+        return httpx.Response(200, content=b"12345")
+
+    client = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: client(transport=httpx.MockTransport(handle), **kwargs))
+    source = PageSource(LOCAL + "/llms.txt", "http://localhost:3000", WorkBudget(5), local_origin=LOCAL)
+    pages = source.discover()
+    assert list(pages) == ["/one.md"] and not source.complete
+    assert pages["/one.md"].citation_url == "http://localhost:3000/one"
+    for target in (LOCAL + "/one.md", LOCAL + "/two.md"):
+        with pytest.raises(SyncFailed):
+            source.fetch(target, 4)
+    with pytest.raises(ValueError):
+        source.fetch("http://localhost:3000/two.md", 10)
+    assert requests == [source.url, LOCAL + "/one.md", LOCAL + "/two.md"]
+
+
+def test_registry_agent_team_and_tools(db):
+    from agno.agent import Agent
+    from agno.registry import Registry
+    from agno.team import Team
+
+    docs = DocsKnowledge(db=db, url=SITE, name="Manual")
+    agent = Agent(id="reader", name="Reader", knowledge=docs, search_knowledge=True)
+    registry = Registry(knowledge=[docs], agents=[agent])
+    team = Team(name="Readers", members=[agent], knowledge=docs, search_knowledge=True)
+    assert registry.get_knowledge("Manual") is docs
+    assert Agent.from_dict(agent.to_dict(), registry=registry).knowledge is docs
+    restored = Team.from_dict(team.to_dict(), registry=registry, strict=True)
+    assert restored.knowledge is docs and restored.members[0].knowledge is docs
+    assert docs.get_tools(page_results=True, transport="mcp")[0].annotations["readOnlyHint"]
+    assert docs.filesystem.tools(transport="mcp").functions["query_pages"].annotations["readOnlyHint"]
+
+
+def test_reject_user_partitions_and_binding_table_collisions(db):
+    from agno.fs import FileSystem
+    from agno.fs.db import DbFileSystem
+
+    files = FileSystem(
+        DbFileSystem(db=db, table_name="pages", db_schema=db.db_schema), namespace="manual", user_scoped=True
+    )
+    for store in (files, files.partition("alice")):
+        with pytest.raises(ValueError, match="shared"):
+            DocsKnowledge(db=db, url=SITE, page_store=store)
+    with pytest.raises(ValueError, match="distinct"):
+        DocsKnowledge(
+            db=db,
+            url=SITE,
+            page_store=files.partition(None),
+            vector_db=PgVector(db=db, table_name="pages_knowledge", schema=db.db_schema),
+        )
+
+
+def test_subpath_root_and_same_origin_default_port(db, monkeypatch):
+    docs = DocsKnowledge(db=db, url="https://docs.example.org:443/guide/")
+    index = "- [Home](https://docs.example.org/guide)\n- [Agent](https://docs.example.org:443/guide/agent.md)"
+    monkeypatch.setattr(PageSource, "fetch", lambda *args: index)
+    source = PageSource(docs.index_url, docs.public_url, WorkBudget(3))
+    pages = source.discover()
+    assert source.complete and pages["/agent.md"].url == SITE + "/agent.md"
+    assert pages["/index.md"].url == SITE + "/index.md"
+    assert pages["/index.md"].citation_url == SITE + "/"
+
+
+def test_agentos_rejects_manual_mutations_before_scheduling(db, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from agno.os.routers.knowledge import knowledge as routes
+
+    docs = DocsKnowledge(db=db, url=SITE)
+    process = AsyncMock()
+    monkeypatch.setattr(routes, "process_content", process)
+    app = FastAPI()
+    app.include_router(routes.get_knowledge_router([docs]))
+    with TestClient(app) as client:
+        for method, path, data in [
+            ("POST", "content", {"text_content": "manual upload"}),
+            ("POST", "remote-content", {"config_id": "github", "path": "README.md"}),
+            ("PATCH", "content/page-id", {"name": "manual edit"}),
+            ("POST", "content/page-id/refresh", {}),
+            ("DELETE", "content/page-id", {}),
+            ("DELETE", "content", {}),
+        ]:
+            response = client.request(method, "/knowledge/" + path, data=data)
+            assert response.status_code == 400 and "synchronization" in response.json()["detail"]
+    process.assert_not_called()

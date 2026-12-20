@@ -217,9 +217,9 @@ class DbFileSystem(BaseFS):
         name = name or self.table_name
         return f'"{self.db_schema}"."{name}"' if self.db_schema else f'"{name}"'
 
-    def _schema_state(self) -> Tuple[Dict[str, Any], Tuple[str, ...]]:
+    def _schema_state(self, bind: Any = None) -> Tuple[Dict[str, Any], Tuple[str, ...]]:
         """The table's columns and key as they are in the database."""
-        inspector = sa_inspect(self._bind)
+        inspector = sa_inspect(self._bind if bind is None else bind)
         columns = {column["name"]: column for column in inspector.get_columns(self.table_name, schema=self.db_schema)}
         key = tuple(
             inspector.get_pk_constraint(self.table_name, schema=self.db_schema).get("constrained_columns") or ()
@@ -229,15 +229,21 @@ class DbFileSystem(BaseFS):
     def _is_current(self, columns: Dict[str, Any], key: Tuple[str, ...]) -> bool:
         return "user_id" in columns and not columns["user_id"]["nullable"] and set(key) == set(self._KEY_COLUMNS)
 
-    def _require_current_schema(self) -> None:
+    def _require_current_schema(self, bind: Any = None) -> None:
         """Refuse a table that predates the user partition.
 
         The upgrade changes the table's key, so it is an operator's decision and
         never runs on its own: an old table is reported, with the way to upgrade
         it, before any statement can run against it.
         """
-        columns, key = self._schema_state()
+        columns, key = self._schema_state(bind)
         if self._is_current(columns, key):
+            missing = set(self.table.c.keys()).difference(columns)
+            if missing:
+                raise SchemaOutdatedError(
+                    f"Filesystem table {self.table.fullname} is missing columns {sorted(missing)}. "
+                    "Check the configured table and restore its schema from a backup before starting."
+                )
             return
         raise SchemaOutdatedError(
             f"filesystem table {self.table.fullname} predates the user partition (key {list(key)}, "
