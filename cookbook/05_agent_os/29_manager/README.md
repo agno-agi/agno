@@ -27,13 +27,16 @@ API can use these routes.
 When the manager enables Goals automatically, agents, teams and workflows
 listed only in the registry stay off the HTTP API. Explicit `goals=` declarations
 or `company=CompanyConfig(...)` can expose eligible registry executors through
-their normal routes.
+their normal routes. To use a registry agent for a Routine or an accepted
+Task with automatic Goals, include it in `AgentOS(agents=[...])`. Use `teams=`
+or `workflows=` for the other executor types.
 
 The manager preserves existing company details and the automation schedule.
 With `scheduler=True`, automation resumes if AgentOS paused it when Company
 was removed. A pause you made stays in effect. Enabled Routines can run.
-Pass `goals=False` to keep Goals off on this instance. Other workers can still
-run saved schedules. Proactive Slack posts need separate configuration.
+Pass `goals=False` to keep Goals off on this instance. This worker leaves
+Company schedules and proactive Slack checks for other workers sharing the
+database. Proactive Slack posts need separate configuration.
 
 If your application already uses the `company` file namespace on the same
 database, the manager starts with Goals off and logs a warning. To enable

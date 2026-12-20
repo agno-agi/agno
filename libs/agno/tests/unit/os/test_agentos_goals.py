@@ -163,6 +163,117 @@ def test_only_explicit_goals_mount_registry_executors(db, setting):
         assert registry.get_agent("internal") is internal
 
 
+@pytest.mark.parametrize("kind", ["agent", "team", "workflow"])
+def test_registry_only_executor_is_rejected_before_saving_work(db, kind):
+    from agno.agent import Agent
+    from agno.registry import Registry
+    from agno.team import Team
+    from agno.workflow import Workflow
+
+    writer = Agent(id="writer", db=db, model=ScriptedModel(), telemetry=False)
+    team = Team(id="internal-team", members=[writer], db=db, model=ScriptedModel(), telemetry=False)
+    flow = Workflow(id="internal-flow", name="Internal", steps=[writer], db=db, telemetry=False)
+    executor = {"executor_type": kind, "executor_id": {"agent": writer, "team": team, "workflow": flow}[kind].id}
+    os = AgentOS(
+        db=db,
+        manager=OSManager(model=ScriptedModel(), access_docs=False),
+        registry=Registry(agents=[writer], teams=[team], workflows=[flow]),
+        telemetry=False,
+    )
+    with TestClient(os.get_app()) as client:
+        goal = client.post("/company/goals", json={"name": "Docs"}).json()
+        routine = {"name": "review", "goal_id": goal["id"], "instructions": "Review", "cron": "0 9 * * 1"}
+        result = client.post("/company/routines", json={**routine, **executor})
+        assert result.status_code == 422 and f"AgentOS({kind}s=" in result.text
+        assert client.get("/company/routines").json()["data"] == []
+        saved = client.post("/company/routines", json=routine).json()
+        url = "/company/routines/" + saved["id"]
+        result = client.patch(url, json=executor)
+        assert result.status_code == 422 and "not served" in result.text
+        assert client.get(url).json()["endpoint"] == "/agents/miniagent/runs"
+
+        task = {"title": "Review docs", "brief": "Check the examples.", "goal_id": goal["id"]}
+        result = client.post("/company/tasks", json={**task, **executor, "status": "ready"})
+        assert result.status_code == 422 and "not served" in result.text
+        assert db.get_tasks()[1] == 0
+        backlog = client.post("/company/tasks", json={**task, **executor}).json()
+        url = f"/company/tasks/{backlog['id']}"
+        result = client.post(url + "/transitions", json={"target": "ready", "reason": "Approved"})
+        assert result.status_code == 409 and "not served" in result.text
+        assert db.get_task(backlog["id"])["status"] == "backlog"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_chat_rejects_private_routines_and_async_task_acceptance(db, use_async):
+    import asyncio
+
+    from agno.agent import Agent
+    from agno.registry import Registry
+
+    executor = {"executor_type": "agent", "executor_id": "writer"}
+    routine = {"name": "review", "instructions": "Review docs", "cron": "0 9 * * 1", **executor}
+    model = ScriptedModel(
+        [
+            ("create_company_goal", {"name": "Docs", "routines": [routine]}),
+            ("add_company_task", {"title": "Draft", "brief": "Write the notes", "start": False, **executor}),
+        ]
+    )
+    writer = Agent(id="writer", db=db, model=ScriptedModel(), telemetry=False)
+    os = AgentOS(
+        db=db, registry=Registry(agents=[writer]), manager=OSManager(model=model, access_docs=False), telemetry=False
+    )
+    with TestClient(os.get_app()):
+        if use_async:
+            result = await os.manager.arun("Set up the work", user_id="ana")
+        else:
+            result = await asyncio.to_thread(os.manager.run, "Set up the work", user_id="ana")
+            assert "Adding accepted work needs an asynchronous run" in result.content
+        assert result.content.count("not served") == (2 if use_async else 1), result.content
+        assert db.get_goals()[1] == db.get_tasks()[1] == db.get_schedules()[1] == 0
+        assert writer.model.turns == 0
+
+
+def test_saved_routine_reports_private_executor_and_can_be_repaired(db):
+    from agno.agent import Agent
+    from agno.registry import Registry
+
+    writer = Agent(id="writer", db=db, model=ScriptedModel(), telemetry=False)
+    manager = OSManager(model=ScriptedModel(), access_docs=False)
+    registry = Registry(agents=[writer])
+    original = AgentOS(db=db, manager=manager, registry=registry, company=CompanyConfig(), telemetry=False)
+    with TestClient(original.get_app()) as client:
+        goal = client.post("/company/goals", json={"name": "Docs"}).json()
+        routine = client.post(
+            "/company/routines",
+            json={
+                "name": "review",
+                "goal_id": goal["id"],
+                "instructions": "Review",
+                "cron": "0 9 * * 1",
+                "executor_type": "agent",
+                "executor_id": "writer",
+            },
+        ).json()
+        saved = db.get_schedule(routine["id"])
+    url = f"/company/routines/{routine['id']}"
+    implicit = AgentOS(db=db, manager=manager, registry=registry, telemetry=False)
+    with TestClient(implicit.get_app()) as client:
+        assert client.get("/agents/writer").status_code == 404
+        row = client.get(url).json()
+        assert row["enabled"] and "writer" in row["executor_unavailable_reason"]
+        assert client.get("/company/routines").json()["data"][0]["executor_unavailable_reason"]
+        assert client.post(url + "/trigger").status_code == 409
+        assert db.get_schedule(routine["id"]) == saved
+        assert db.get_schedule_runs(routine["id"])[1] == 0
+        assert client.post(url + "/pause").status_code == 200
+        assert client.post(url + "/resume").status_code == 409
+        repaired = client.patch(url, json={"executor_id": "miniagent"})
+        assert repaired.status_code == 200, repaired.text
+        assert not repaired.json().get("executor_unavailable_reason")
+        assert client.post(url + "/resume").status_code == 200
+
+
 def test_manager_run_permission_does_not_grant_goals_access(db):
     from agno.os import Authorization
     from tests.unit.os.test_mini_agent_tasks import SECRET, headers
@@ -223,12 +334,16 @@ def test_upgrade_preserves_manual_edits_and_paused_work(db, monkeypatch):
 
 @pytest.mark.parametrize("conflict", [False, True], ids=["goals-off", "notebook-conflict"])
 def test_disabled_goals_skip_due_routines_without_blocking_ordinary_work(db, monkeypatch, conflict):
+    import asyncio
     import threading
 
     from agno.agent import Agent
-    from agno.db.schemas.scheduler import Schedule
+    from agno.db.schemas.scheduler import PROACTIVE_SCHEDULE_ID, Schedule
     from agno.fs import FileSystem
+    from agno.os import Proactive
+    from agno.os.manager.proactive import _ensure_proactive_schedule
     from agno.scheduler import ScheduleExecutor
+    from tests.unit.os.test_super_agent_proactive import FakeSlack
 
     manager = OSManager(model=ScriptedModel(), access_docs=False)
     reader = Agent(id="reader", model=ScriptedModel(), telemetry=False)
@@ -245,6 +360,18 @@ def test_disabled_goals_skip_due_routines_without_blocking_ordinary_work(db, mon
             Schedule(id="regular", name="Regular", cron="0 9 * * 1", endpoint="/health", next_run_at=2).to_dict()
         )
 
+    # Another scheduler worker owns the proactive Slack check on the same database.
+    slack = AgentOS(
+        db=db,
+        manager=OSManager(model=ScriptedModel(), access_docs=False, proactive=Proactive(channel="#agentos")),
+        scheduler=True,
+        telemetry=False,
+    )
+    slack.interfaces.append(FakeSlack(slack.manager))
+    asyncio.run(_ensure_proactive_schedule(slack))
+    db.update_schedule(PROACTIVE_SCHEDULE_ID, next_run_at=1)
+    proactive = db.get_schedule(PROACTIVE_SCHEDULE_ID)
+    assert proactive["enabled"] and proactive["managed_by"] is None
     executed = []
     ready = threading.Event()
 
@@ -260,10 +387,13 @@ def test_disabled_goals_skip_due_routines_without_blocking_ordinary_work(db, mon
         assert ready.wait(5)
         assert client.get("/company/goals").status_code == 404
         assert client.post(f"/schedules/{saved['id']}/trigger").status_code == 409
+        assert client.post(f"/schedules/{PROACTIVE_SCHEDULE_ID}/trigger").status_code == 409
         assert executed == ["regular"]
         assert db.get_schedule(saved["id"]) == before
         assert db.get_schedule_runs(saved["id"])[1] == 0
-    assert db.claim_due_schedule("enabled-worker")["id"] == saved["id"]
+    assert db.get_schedule(PROACTIVE_SCHEDULE_ID) == proactive
+    assert db.get_schedule_runs(PROACTIVE_SCHEDULE_ID)[1] == 0
+    assert {db.claim_due_schedule("enabled-worker")["id"] for _ in range(2)} == {saved["id"], PROACTIVE_SCHEDULE_ID}
 
 
 def test_implicit_manager_startup_keeps_explicit_settings(db, monkeypatch):

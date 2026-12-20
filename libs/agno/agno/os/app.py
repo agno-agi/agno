@@ -309,8 +309,10 @@ async def scheduler_lifespan(app: FastAPI, agent_os: "AgentOS"):
         raise ValueError("internal_service_token must be set when scheduler is enabled")
 
     from agno.company.routines import _AUTOMATION_CRON, _ensure_automation_schedule
+    from agno.db.schemas.scheduler import PROACTIVE_SCHEDULE_ID
+    from agno.os.manager.proactive import _ensure_proactive_schedule
 
-    # A worker with Goals disabled must leave shared schedules intact.
+    # Proactive Slack checks also depend on Goals but predate the Company owner tag.
     if not agent_os._goals_disabled:
         await _ensure_automation_schedule(
             agent_os.db,
@@ -318,9 +320,8 @@ async def scheduler_lifespan(app: FastAPI, agent_os: "AgentOS"):
             cron_expr=agent_os.company.cron if agent_os.company is not None else _AUTOMATION_CRON,
             preserve_cron=agent_os._implicit_goals,
         )
-    from agno.os.manager.proactive import _ensure_proactive_schedule
+        await _ensure_proactive_schedule(agent_os)
 
-    await _ensure_proactive_schedule(agent_os)
     executor: ScheduleExecutor
     if agent_os.company is not None:
         from agno.company.routines import _CompanyScheduleExecutor
@@ -340,6 +341,7 @@ async def scheduler_lifespan(app: FastAPI, agent_os: "AgentOS"):
         executor=executor,
         poll_interval=agent_os._scheduler_poll_interval,
         exclude_managed_by="company" if agent_os._goals_disabled else None,
+        exclude_schedule_id=PROACTIVE_SCHEDULE_ID if agent_os._goals_disabled else None,
     )
 
     app.state.scheduler_executor = executor
@@ -1278,7 +1280,7 @@ class AgentOS:
             updated_routers.append(get_heartbeat_router(self))
             updated_routers.append(get_projects_router(db=self._company_db, settings=self.settings))
             updated_routers.append(
-                get_tasks_router(db=self._company_db, settings=self.settings, registry=self.registry)
+                get_tasks_router(db=self._company_db, settings=self.settings, registry=self.registry, agent_os=self)
             )
             updated_routers.append(get_playbook_router(db=self._company_db, settings=self.settings))
             updated_routers.append(get_company_runs_router(self))
@@ -2506,7 +2508,9 @@ class AgentOS:
             routers.append(get_goals_router(db=self._company_db, settings=self.settings, schedule_db=self.db))
             routers.append(get_heartbeat_router(self))
             routers.append(get_projects_router(db=self._company_db, settings=self.settings))
-            routers.append(get_tasks_router(db=self._company_db, settings=self.settings, registry=self.registry))
+            routers.append(
+                get_tasks_router(db=self._company_db, settings=self.settings, registry=self.registry, agent_os=self)
+            )
             routers.append(get_playbook_router(db=self._company_db, settings=self.settings))
             routers.append(get_company_runs_router(self))
             routers.append(get_company_files_router(self))

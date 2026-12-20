@@ -28,6 +28,7 @@ class SchedulePoller:
         max_concurrent: int = 10,
         stop_timeout: int = _DEFAULT_STOP_TIMEOUT,
         exclude_managed_by: Optional[str] = None,
+        exclude_schedule_id: Optional[str] = None,
     ) -> None:
         self.db = db
         self.executor = executor
@@ -36,6 +37,7 @@ class SchedulePoller:
         self.max_concurrent = max_concurrent
         self.stop_timeout = stop_timeout
         self.exclude_managed_by = exclude_managed_by
+        self.exclude_schedule_id = exclude_schedule_id
         self._task: Optional[asyncio.Task] = None  # type: ignore[type-arg]
         self._running = False
         self._in_flight: Set[asyncio.Task] = set()  # type: ignore[type-arg]
@@ -95,7 +97,11 @@ class SchedulePoller:
     async def _poll_once(self) -> None:
         """Claim all due schedules in a tight loop and fire them off."""
         # Filter in the claim so an overdue excluded schedule cannot starve the next one.
-        claim_options = {"exclude_managed_by": self.exclude_managed_by} if self.exclude_managed_by is not None else {}
+        claim_options = {}
+        if self.exclude_managed_by is not None:
+            claim_options["exclude_managed_by"] = self.exclude_managed_by
+        if self.exclude_schedule_id is not None:
+            claim_options["exclude_schedule_id"] = self.exclude_schedule_id
         while self._running:
             # Enforce concurrency limit
             self._in_flight -= {t for t in self._in_flight if t.done()}
@@ -143,7 +149,9 @@ class SchedulePoller:
 
             sched = Schedule.from_dict(schedule) if isinstance(schedule, dict) else schedule
 
-            if self.exclude_managed_by is not None and sched.managed_by == self.exclude_managed_by:
+            if sched.id == self.exclude_schedule_id or (
+                self.exclude_managed_by is not None and sched.managed_by == self.exclude_managed_by
+            ):
                 log_warning(f"Schedule {schedule_id} belongs to a disabled feature, skipping trigger")
                 return
             if not sched.enabled:

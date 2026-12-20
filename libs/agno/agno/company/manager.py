@@ -274,7 +274,10 @@ class CompanyManager:
         schedule_db: Any = None,
         automation_history_retention_days: int = 30,
         slack: Any = None,
+        *,
+        _agent_os: Any = None,
     ):
+        self._agent_os = _agent_os
         self.automation_history_retention_days = automation_history_retention_days
         self.db = db
         self.registry = registry
@@ -906,7 +909,7 @@ class CompanyManager:
         """Check that the executor can accept this Task before it enters Ready."""
         from agno.company.execution import _check_run_database, _executor
 
-        component = _executor(self.registry, executor_type, executor_id, accepting=True)
+        component = _executor(self.registry, executor_type, executor_id, accepting=True, agent_os=self._agent_os)
         _check_run_database(task, executor_type, executor_id, component)
 
     def transition_task(
@@ -1521,7 +1524,10 @@ class AsyncCompanyManager:
         schedule_db: Any = None,
         automation_history_retention_days: int = 30,
         slack: Any = None,
+        *,
+        _agent_os: Any = None,
     ):
+        self._agent_os = _agent_os
         self.automation_history_retention_days = automation_history_retention_days
         self.db = db
         self.registry = registry
@@ -2159,7 +2165,7 @@ class AsyncCompanyManager:
         """Check that the executor can accept this Task before it enters Ready."""
         from agno.company.execution import _check_run_database, _executor
 
-        component = _executor(self.registry, executor_type, executor_id, accepting=True)
+        component = _executor(self.registry, executor_type, executor_id, accepting=True, agent_os=self._agent_os)
         _check_run_database(task, executor_type, executor_id, component)
 
     async def transition_task(

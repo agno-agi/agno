@@ -222,6 +222,14 @@ class TestPollerTrigger:
         mock_executor.execute.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_trigger_skips_excluded_id(self, mock_db, mock_executor):
+        mock_db.get_schedule.return_value = _make_schedule_dict()
+        poller = SchedulePoller(db=mock_db, executor=mock_executor, exclude_schedule_id="s1")
+        await poller.trigger("s1")
+        await asyncio.sleep(0)
+        mock_executor.execute.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_trigger_skips_excluded_owner(self, mock_db, mock_executor):
         mock_db.get_schedule.return_value = _make_schedule_dict(managed_by="company")
         poller = SchedulePoller(db=mock_db, executor=mock_executor, exclude_managed_by="company")
