@@ -40,7 +40,9 @@ routes and WebSockets.
 In `public_control_plane.py`, visitors can chat with Support. A deployment hook
 can run `check-docs` even though the workflow is absent from `PublicSurface`.
 Give its service account `workflows:check-docs:run` to start the check and
-`workflows:check-docs:read` to poll it. Save the token in your secret store.
+`workflows:check-docs:read` to poll it. The same read permission lets a service
+account poll its own runs on an AgentOS without PublicSurface. Save the token
+in your secret store.
 
 ```sh
 curl -fsS http://localhost:7777/workflows/check-docs/runs \

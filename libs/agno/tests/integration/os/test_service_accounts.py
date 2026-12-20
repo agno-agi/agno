@@ -643,3 +643,38 @@ class TestServiceAccountsOverWebSocket:
             frame = _ws_authenticate(ws, minted["token"])
         assert frame["event"] == "auth_error"
         assert frame["error"] == UNIFORM_401_DETAIL
+
+
+def test_workflow_poll_requires_read_for_owner_without_public_surface(sqlite_db):
+    from agno.os.service_accounts import ServiceAccountVerifier, hash_token
+    from agno.workflow import Step, StepInput, StepOutput, Workflow
+
+    def sync_docs(step_input: StepInput) -> StepOutput:
+        return StepOutput(content="done")
+
+    workflow = Workflow(id="sync-docs", name="Sync docs", db=sqlite_db, steps=[Step(name="sync", executor=sync_docs)])
+    os = AgentOS(id="docs", workflows=[workflow], db=sqlite_db, user_isolation=True, telemetry=False)
+    os._service_account_verifier = ServiceAccountVerifier(sqlite_db, cache_ttl_seconds=0)
+    app = os.get_app()
+    app.add_middleware(JWTMiddleware, verification_keys=[JWT_SECRET], algorithm="HS256", authorization=True)
+    with TestClient(app) as client:
+        admin = _make_jwt(["agent_os:admin"])
+        read = "workflows:sync-docs:read"
+        run = "workflows:sync-docs:run"
+        owner = _mint(client, admin, name="owner", scopes=[run]).json()
+        other = _mint(client, admin, name="other", scopes=[read]).json()
+        headers = {"Authorization": "Bearer " + owner["token"]}
+        route = "/workflows/sync-docs/runs"
+        response = client.post(route, headers=headers, data={"message": "hello", "stream": "false"})
+        assert response.status_code == 200, response.text
+        result = response.json()
+        poll = route + "/" + result["run_id"]
+        params = {"session_id": result["session_id"]}
+        assert client.get(poll, params=params, headers=headers).status_code == 403
+        # Simulate an ACL change for this principal without changing ownership of the run.
+        table = sqlite_db._get_table("service_accounts")
+        with sqlite_db.db_engine.begin() as conn:
+            conn.execute(table.update().where(table.c.token_hash == hash_token(owner["token"])).values(scopes=[read]))
+        assert client.get(poll, params=params, headers=headers).status_code == 200
+        assert client.post(route, headers=headers, data={"message": "hello"}).status_code == 403
+        assert client.get(poll, params=params, headers={"Authorization": "Bearer " + other["token"]}).status_code == 404
