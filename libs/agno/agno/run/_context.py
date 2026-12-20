@@ -20,7 +20,9 @@ class ContextError(ValueError):
 
 def log_run_error(source: str, error: Exception, context: Any) -> None:
     """Log a lookup failure once, without exposing arguments or the chained exception's text."""
-    if not isinstance(error, ContextError) or error.__cause__ is None:
+    # Raise lookup failures "from None" so a second failure during session storage cannot
+    # print the lookup's arguments. Python keeps the original exception in __context__.
+    if not isinstance(error, ContextError) or error.__context__ is None:
         log_error(f"Error in {source}: {str(error)}")
         return
 
@@ -28,9 +30,9 @@ def log_run_error(source: str, error: Exception, context: Any) -> None:
     name = getattr(lookup, "__name__", None) if isroutine(lookup) else None
     if not isinstance(name, str) or not name.isidentifier():
         name = type(lookup).__name__
-    # AGNO_LOG_TRACEBACKS would otherwise include the original exception and its message.
     log_error(
-        f"Error in {source}: Failed to resolve context using {name} ({type(error.__cause__).__name__})", exc_info=False
+        f"Error in {source}: Failed to resolve context using {name} ({type(error.__context__).__name__})",
+        exc_info=False,
     )
 
 
@@ -90,10 +92,10 @@ class ContextResolution:
             if callable(value):
                 try:
                     value = invoke_callable_factory(value, owner, run_context, run_input=run_input, session=session)
-                except AsyncFactoryError as exc:
-                    raise ContextError("Use arun() or aprint_response() for async context.") from exc
-                except Exception as exc:
-                    raise ContextError("Failed to resolve context.") from exc
+                except AsyncFactoryError:
+                    raise ContextError("Use arun() or aprint_response() for async context.") from None
+                except Exception:
+                    raise ContextError("Failed to resolve context.") from None
             self.text = _format_context(value)
             self.resolved = True
         self._insert(run_messages, index)
@@ -117,8 +119,8 @@ class ContextResolution:
                     value = await ainvoke_callable_factory(
                         getattr(value, "__acall__", value), owner, run_context, run_input=run_input, session=session
                     )
-                except Exception as exc:
-                    raise ContextError("Failed to resolve context.") from exc
+                except Exception:
+                    raise ContextError("Failed to resolve context.") from None
             self.text = _format_context(value)
             self.resolved = True
         self._insert(run_messages, index)
