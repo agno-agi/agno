@@ -515,6 +515,8 @@ async def arun_queued_eval_suite(
     job: Dict[str, Any],
     holds_lease: Callable[[], Awaitable[bool]],
     cancellation_poll_interval: float = 0.5,
+    *,
+    authorization_app: Any = None,
 ) -> Optional[bool]:
     """Run a background suite run claimed from the durable queue and replace its running row with the result.
 
@@ -620,6 +622,25 @@ async def arun_queued_eval_suite(
         raise EvalError(e.detail) from e
     except ValueError as e:
         raise EvalError(str(e)) from e
+    # A registered suite can be retargeted while the ticket waits. Check the
+    # submitting credential against the rebuilt target before executing any case.
+    from agno.run.authorization import current_authorization
+
+    authority = current_authorization()
+    if authority is not None and authority.context._credential_id:
+        from agno.exceptions import InputCheckError
+        from agno.os.authz.run_context import _check_job_credential
+
+        target = eval_suite.cases[0]
+        await _check_job_credential(
+            authorization_app,
+            authority,
+            {"component_type": "agent" if target.agent is not None else "team", "component_id": _component_id(target)},
+        )
+        ctx = replace(authority.context, resource_type=None, resource_id=None, action="write")
+        if not await authority.provider.aauthorize_route(ctx, ["evals:write"]):
+            raise InputCheckError("Service account no longer authorized to run evals")
+
     selected = eval_suite.select(tag=payload.get("tag"), name=payload.get("case_name"))
     if not selected:
         raise EvalError("No cases match the given tag or name")

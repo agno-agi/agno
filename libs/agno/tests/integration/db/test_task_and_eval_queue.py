@@ -90,3 +90,63 @@ async def test_paused_task_and_eval_suite_share_queue(executor, postgres_url):
             assert calls == [1]
     finally:
         db.close()
+
+
+@pytest.mark.asyncio
+async def test_declared_eval_credential_is_checked_again_at_dispatch(postgres_url):
+    from agno.os.authz import Authorization, Role, ServiceAccount
+    from tests.integration.os.test_declared_credentials import KEY, admin_headers, bearer
+
+    db = PostgresDb(db_url=postgres_url)
+    grants = ["evals:write", "agents:reader:run", "schedules:write"]
+    role = Role("evaluator", grants)
+    account = ServiceAccount("quality-worker", role)
+    auth = Authorization(roles=[role], service_accounts=[account], verification_keys=[KEY], algorithm="HS256")
+    reader = Agent(id="reader", db=db, model=ScriptedModel(), telemetry=False)
+    suite = EvalSuite(id="quality", cases=(Case(name="read", agent=reader, input="Read", scorer=StubScorer()),))
+    server = AgentOS(
+        id="docs",
+        db=db,
+        agents=[reader],
+        evals=[suite],
+        authorization=auth,
+        scheduler=True,
+        scheduler_base_url="http://test",
+        telemetry=False,
+    )
+    app = server.get_app()
+    config = QueueConfig(durable=True, db=db)
+    worker = QueueWorker(resolve_queue_store(config, db), lambda *args: reader, config, authorization_app=app)
+    worker._resolve_eval_suite_handles = lambda: (server.dbs, server._agents, server._teams, server._eval_suites)
+    route = "/eval-suites/quality/runs"
+    try:
+        async with (
+            app.router.lifespan_context(app),
+            AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
+        ):
+            app.state.queue_worker = worker
+            path = f"/service-accounts/{account._id}/tokens"
+            issued = await client.post(path, headers=admin_headers(), json={"name": "ci"})
+            assert issued.status_code == 201, issued.text
+            headers = bearer(issued.json()["token"])
+            schedule = await client.post(
+                "/schedules", headers=headers, json={"name": "quality", "endpoint": route, "payload": {}}
+            )
+            assert schedule.status_code == 201, schedule.text
+            for change in ("none", "target", "evals", "revoke"):
+                submitted = await client.post(route + "?background=true", headers=headers, json={})
+                assert submitted.status_code == 202, submitted.text
+                if change == "target":
+                    await auth.aset_role_scopes(role.id, ["evals:write"])
+                elif change == "evals":
+                    await auth.aset_role_scopes(role.id, ["agents:reader:run"])
+                elif change == "revoke":
+                    revoked = await client.delete(path + "/" + issued.json()["id"], headers=admin_headers())
+                    assert revoked.status_code == 204
+                job = await execute(worker)
+                assert job["id"] == submitted.json()["id"]
+                assert job["status"] == ("completed" if change == "none" else "failed"), job.get("error")
+                if change in ("target", "evals"):
+                    await auth.aset_role_scopes(role.id, grants)
+    finally:
+        db.close()
