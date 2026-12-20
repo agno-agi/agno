@@ -969,7 +969,7 @@ def _check_automation_deadline():
         raise TimeoutError("Company automation tick exhausted its claim budget")
 
 
-async def _ensure_automation_schedule(db, *, enabled=True, cron_expr=_AUTOMATION_CRON, preserve_existing=False):
+async def _ensure_automation_schedule(db, *, enabled=True, cron_expr=_AUTOMATION_CRON, preserve_cron=False):
     """Reconcile the runtime-owned schedule with the deployment configuration."""
     import time
 
@@ -1006,9 +1006,9 @@ async def _ensure_automation_schedule(db, *, enabled=True, cron_expr=_AUTOMATION
         or existing["method"] != "GET"
     ):
         raise ValueError("Company automation schedule identity is already in use")
-    if preserve_existing:
-        return existing
-    if existing["cron_expr"] != cron_expr:
+    # Keep the configured cadence across implicit startup and temporary removal.
+    # Only a framework pause carries company_off. An operator pause stays in effect.
+    if enabled and not preserve_cron and existing["cron_expr"] != cron_expr:
         next_run_at = next_run_for(cron_expr, existing.get("timezone") or "UTC")
         existing = await _call(
             db, "update_schedule", _AUTOMATION_SCHEDULE_ID, cron_expr=cron_expr, next_run_at=next_run_at

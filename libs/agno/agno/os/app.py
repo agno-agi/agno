@@ -315,13 +315,13 @@ async def scheduler_lifespan(app: FastAPI, agent_os: "AgentOS"):
 
     from agno.company.routines import _AUTOMATION_CRON, _ensure_automation_schedule
 
-    # An explicit opt-out is local to this worker. Leave shared schedules intact.
+    # A worker with Goals disabled must leave shared schedules intact.
     if not agent_os._goals_disabled:
         await _ensure_automation_schedule(
             agent_os.db,
             enabled=agent_os.company is not None,
             cron_expr=agent_os.company.cron if agent_os.company is not None else _AUTOMATION_CRON,
-            preserve_existing=agent_os._implicit_goals,
+            preserve_cron=agent_os._implicit_goals,
         )
     from agno.os.manager.proactive import _ensure_proactive_schedule
 
@@ -674,18 +674,6 @@ class AgentOS:
 
         self.config = load_yaml_config(config) if isinstance(config, str) else config
         company = _resolve_goals(goals, company, self.config, db)
-        self._goals_disabled = goals is False
-        self._implicit_goals = False
-        if manager and company is None and not self._goals_disabled:
-            from agno.goals import Goals
-
-            if db is not None and _supports_goals(db):
-                company = Goals()
-                self._implicit_goals = True
-            else:
-                log_warning(
-                    "Goals disabled: the manager database does not support Goals. Pass goals=Goals(db=...) to use a separate database."
-                )
         if (
             not agents
             and not workflows
@@ -730,10 +718,6 @@ class AgentOS:
         self.version = version
         self.description = description
         self.db = db
-        self.company = company
-        self._company_db = (company.db if company.db is not None else db) if company is not None else None
-        # Whether Company still has to start, because a database was not migrated yet.
-        self._company_start_pending = False
         self.checkpoint = checkpoint
 
         self.telemetry = telemetry
@@ -830,13 +814,37 @@ class AgentOS:
         # auth it is advisory -- the user_id is self-asserted, so it scopes a run's own writes but
         # is not a boundary. Kept as a peer of the directory: both key off identity, not roles.
         self.user_isolation = user_isolation
+
+        self._goals_disabled = goals is False
+        self._implicit_goals = False
+        if manager and company is None and not self._goals_disabled:
+            from agno.goals import Goals
+
+            if db is None or not _supports_goals(db):
+                log_warning(
+                    "Goals disabled: the manager database does not support Goals. Pass goals=Goals(db=...) to use a separate database."
+                )
+            elif self._goals_namespace_in_use(db, manager if isinstance(manager, OSManager) else None):
+                # Skip Company schedules on this worker just as for an explicit opt-out.
+                self._goals_disabled = True
+                log_warning(
+                    "Goals disabled: the 'company' file namespace is already in use. "
+                    "Move the notebook to another namespace or pass goals=Goals(db=...) with a separate database."
+                )
+            else:
+                company = Goals()
+                self._implicit_goals = True
+
+        self.company = company
+        self._company_db = (company.db if company.db is not None else db) if company is not None else None
+        # Whether Company still has to start, because a database was not migrated yet.
+        self._company_start_pending = False
         if company is not None and self._company_db is not None:
             from agno.company.filesystem import reserve_company_namespace, set_company_filesystem_bytes
 
-            if self._implicit_goals:
-                self._check_goals_namespace(manager if isinstance(manager, OSManager) else None)
-            reserve_company_namespace(self._company_db)
+            reserve_company_namespace(self._company_db, name=company.name, description=company.description)
             set_company_filesystem_bytes(self._company_db, company.max_filesystem_bytes)
+
         # One audit switch, on the Authorization object, for BOTH trails: the CHANGE log (who
         # edited roles/users -> authz_audit) and the DECISION log (every allow/deny ->
         # authz_decisions). It is an authorization concern because a trail is only accountability
@@ -953,10 +961,13 @@ class AgentOS:
         self._schedule_api_enable: Any = None
         self._schedule_api_delete: Any = None
         if self.company is not None:
-            from agno.company.execution import _mount_executors
             from agno.company.mini_agent import _build_mini_agent
 
-            _mount_executors(self)
+            # Only explicit configuration opts registry-only components into HTTP routes.
+            if not self._implicit_goals:
+                from agno.company.execution import _mount_executors
+
+                _mount_executors(self)
 
             # The Goals model, else Super Agent's when it is on, else the registry's first model.
             company_model = self.company.model
@@ -1665,16 +1676,17 @@ class AgentOS:
             )
         )
 
-    def _check_goals_namespace(self, manager: Optional["OSManager"]) -> None:
+    def _goals_namespace_in_use(self, db: Union[BaseDb, AsyncBaseDb], manager: Optional["OSManager"]) -> bool:
         """Do not take over an application store when enabling Goals by default."""
-        from agno.company.filesystem import COMPANY_NAMESPACE, _has_unclaimed_company_files
+        from agno.company.filesystem import COMPANY_NAMESPACE, _has_unclaimed_company_files, company_filesystem
         from agno.fs import FileSystem
         from agno.fs.toolkit import FileSystemTools
         from agno.os.routers.filesystem.utils import _filesystem_key
 
-        store = self._company_filesystem()
-        if store is None:
-            return
+        try:
+            store = company_filesystem(db)
+        except NotImplementedError:
+            return False
 
         def application_stores() -> Iterator[FileSystem]:
             # File browsing groups stores by backend and namespace, even for a
@@ -1688,24 +1700,24 @@ class AgentOS:
                 tools = getattr(owner, "tools", None)
                 if isinstance(tools, list):
                     stores.extend(tool.fs for tool in tools if isinstance(tool, FileSystemTools))
+                # Agent initialization assigns this same ID later, after namespace reservation.
+                agent_id = None
+                if isinstance(owner, Agent):
+                    agent_id = owner.id
+                    if agent_id is None and owner.name:
+                        agent_id = generate_id_from_name(owner.name)
                 for fs in stores:
-                    if isinstance(owner, Agent) and owner.id == COMPANY_NAMESPACE:
-                        if fs is True:
-                            yield FileSystem(owner.db or self.db, namespace=owner.id)
-                        elif isinstance(fs, FileSystem) and fs.namespace == "{agent_id}":
-                            yield fs.resolve(agent_id=owner.id)
-                    if isinstance(fs, FileSystem):
+                    if fs is True and agent_id == COMPANY_NAMESPACE:
+                        yield FileSystem(owner.db or db, namespace=agent_id)
+                    elif isinstance(fs, FileSystem):
+                        if agent_id == COMPANY_NAMESPACE and fs.namespace == "{agent_id}":
+                            fs = fs.resolve(agent_id=agent_id)
                         yield fs
 
         key = _filesystem_key(store)
-        if any(
+        return any(
             fs.namespace == COMPANY_NAMESPACE and _filesystem_key(fs) == key for fs in application_stores()
-        ) or _has_unclaimed_company_files(self._company_db, store):
-            raise ValueError(
-                "Cannot enable Goals automatically: the 'company' file namespace is already in use. "
-                "Pass goals=False to keep the existing files, move the notebook to another namespace, "
-                "or pass goals=Goals(db=...) with a separate database."
-            )
+        ) or _has_unclaimed_company_files(db, store)
 
     def _company_filesystem(self) -> Optional["FileSystem"]:
         """The Company filesystem, when Company is on and its database can hold files."""

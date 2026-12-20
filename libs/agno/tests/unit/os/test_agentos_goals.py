@@ -127,6 +127,42 @@ def test_manager_defaults_and_opt_out(db, mounted, enabled):
         assert db.get_schedule(_AUTOMATION_SCHEDULE_ID) is None
 
 
+@pytest.mark.parametrize("setting", ["default", "goals", "company"])
+def test_only_explicit_goals_mount_registry_executors(db, setting):
+    from agno.agent import Agent
+    from agno.registry import Registry
+    from agno.team import Team
+    from agno.workflow import Workflow
+
+    model = ScriptedModel()
+    internal = Agent(id="internal", model=model, telemetry=False)
+    team = Team(id="internal-team", members=[internal], model=ScriptedModel(), telemetry=False)
+    workflow = Workflow(id="internal-flow", name="Internal", steps=[internal], telemetry=False)
+    registry = Registry(agents=[internal], teams=[team], workflows=[workflow])
+    options = {} if setting == "default" else {setting: Goals()}
+    agent_os = AgentOS(
+        db=db,
+        agents=[Agent(id="public", model=ScriptedModel(), telemetry=False)],
+        registry=registry,
+        manager=OSManager(model=ScriptedModel(), access_docs=False),
+        telemetry=False,
+        **options,
+    )
+    app = agent_os.get_app()
+    with TestClient(app) as client:
+        expected = 404 if setting == "default" else 200
+        assert client.get("/company/goals").status_code == 200
+        assert client.get("/agents/public").status_code == 200
+        assert (
+            client.post("/agents/internal/runs", data={"message": "Hello", "stream": "false"}).status_code == expected
+        )
+        assert model.turns == (0 if setting == "default" else 1)
+        agent_os.resync(app)
+        for path in ("/agents/internal", "/teams/internal-team", "/workflows/internal-flow"):
+            assert client.get(path).status_code == expected
+        assert registry.get_agent("internal") is internal
+
+
 def test_manager_run_permission_does_not_grant_goals_access(db):
     from agno.os import Authorization
     from tests.unit.os.test_mini_agent_tasks import SECRET, headers
@@ -185,11 +221,13 @@ def test_upgrade_preserves_manual_edits_and_paused_work(db, monkeypatch):
         assert not db.get_schedule(schedule["id"])["enabled"]
 
 
-def test_opt_out_skips_due_routines_without_blocking_ordinary_work(db, monkeypatch):
+@pytest.mark.parametrize("conflict", [False, True], ids=["goals-off", "notebook-conflict"])
+def test_disabled_goals_skip_due_routines_without_blocking_ordinary_work(db, monkeypatch, conflict):
     import threading
 
     from agno.agent import Agent
     from agno.db.schemas.scheduler import Schedule
+    from agno.fs import FileSystem
     from agno.scheduler import ScheduleExecutor
 
     manager = OSManager(model=ScriptedModel(), access_docs=False)
@@ -216,7 +254,8 @@ def test_opt_out_skips_due_routines_without_blocking_ordinary_work(db, monkeypat
         return {"status": "success", "status_code": 200, "output": {}}
 
     monkeypatch.setattr(ScheduleExecutor, "_call_endpoint", capture)
-    disabled = AgentOS(db=db, manager=manager, agents=[reader], scheduler=True, goals=False, telemetry=False)
+    options = {"filesystem": FileSystem(db, namespace="company")} if conflict else {"goals": False}
+    disabled = AgentOS(db=db, manager=manager, agents=[reader], scheduler=True, telemetry=False, **options)
     with TestClient(disabled.get_app()) as client:
         assert ready.wait(5)
         assert client.get("/company/goals").status_code == 404
@@ -238,19 +277,32 @@ def test_implicit_manager_startup_keeps_explicit_settings(db, monkeypatch):
     config = CompanyConfig(name="Acme", description="Books", cron="0 9 * * 1")
     with TestClient(AgentOS(company=config, **options).get_app()):
         initial = db.get_company()
-        db.update_schedule(_AUTOMATION_SCHEDULE_ID, enabled=False, disabled_reason="company_off")
-        automation = db.get_schedule(_AUTOMATION_SCHEDULE_ID)
-    with TestClient(AgentOS(**options).get_app()):
+    # Removing Company pauses the automation schedule without replacing its cadence.
+    with TestClient(AgentOS(db=db, scheduler=True, telemetry=False).get_app()):
+        disabled = db.get_schedule(_AUTOMATION_SCHEDULE_ID)
+        assert not disabled["enabled"] and disabled["disabled_reason"] == "company_off"
+        assert disabled["cron_expr"] == config.cron
+    with TestClient(AgentOS(**options).get_app()) as client:
         assert db.get_company() == initial
-        assert db.get_schedule(_AUTOMATION_SCHEDULE_ID) == automation
+        resumed = db.get_schedule(_AUTOMATION_SCHEDULE_ID)
+        assert resumed["enabled"] and resumed["disabled_reason"] is None
+        assert resumed["cron_expr"] == config.cron
+        assert client.post(f"/schedules/{_AUTOMATION_SCHEDULE_ID}/disable").status_code == 200
+        paused = db.get_schedule(_AUTOMATION_SCHEDULE_ID)
+        assert not paused["enabled"] and paused["disabled_reason"] is None
+    with TestClient(AgentOS(**options).get_app()):
+        assert db.get_schedule(_AUTOMATION_SCHEDULE_ID) == paused
     with TestClient(AgentOS(goals=Goals(name="Updated"), **options).get_app()):
         assert db.get_company()["name"] == "Updated"
-        assert db.get_schedule(_AUTOMATION_SCHEDULE_ID)["enabled"]
+        assert not db.get_schedule(_AUTOMATION_SCHEDULE_ID)["enabled"]
         assert db.get_schedule(_AUTOMATION_SCHEDULE_ID)["cron_expr"] == "0 * * * *"
 
 
-@pytest.mark.parametrize("owner", ["notes", "declared", "agent", "tool", "stored", "shorthand", "template"])
-def test_implicit_goals_never_take_over_a_shared_application_namespace(db, owner):
+@pytest.mark.parametrize(
+    "owner",
+    ["notes", "declared", "agent", "tool", "stored", "shorthand", "template", "generated", "generated-template"],
+)
+def test_implicit_goals_never_take_over_a_shared_application_namespace(db, owner, caplog):
     from agno.agent import Agent
     from agno.fs import FileSystem
 
@@ -267,18 +319,27 @@ def test_implicit_goals_never_take_over_a_shared_application_namespace(db, owner
         options["agents"] = [Agent(id="company", filesystem=True)]
     elif owner == "template":
         options["agents"] = [Agent(id="company", filesystem=FileSystem(db, namespace="{agent_id}"))]
+    elif owner in ("generated", "generated-template"):
+        store = True if owner == "generated" else FileSystem(db, namespace="{agent_id}")
+        options["agents"] = [Agent(name="Company", filesystem=store)]
     elif owner == "tool":
         options["agents"] = [Agent(tools=[files.tools()])]
     else:
         files.write("wiki/brief.md", "Private notes")
 
-    with pytest.raises(ValueError, match="goals=False"):
-        AgentOS(db=db, manager=manager, telemetry=False, **options)
-    assert db.get_company() is None
+    os = AgentOS(db=db, manager=manager, telemetry=False, **options)
+    assert os.goals is None and os.manager is not None
+    assert caplog.text.count("Goals disabled: the 'company' file namespace") == 1
     assert files._resolve_from_context(agent=Agent(id="reader")).namespace == "company"
-    disabled = AgentOS(db=db, manager=manager, goals=False, telemetry=False, **options)
-    with TestClient(disabled.get_app()) as client:
+    with TestClient(os.get_app()) as client:
         assert client.get("/company/wiki/brief.md").status_code == 404
+        assert db.get_company() is None
+        if owner.startswith("generated"):
+            agent = options["agents"][0]
+            assert agent.id == "company"
+            notebook = agent.filesystem_instance._resolve_from_context(agent=agent, user_id="alice")
+            notebook.write("note.md", "Private")
+            assert notebook.read("note.md") == "Private"
         if owner == "stored":
             assert files.read("wiki/brief.md") == "Private notes"
 
@@ -299,9 +360,9 @@ def test_implicit_goals_do_not_hide_a_user_scoped_store_in_the_file_browser(db):
         user_isolation=True,
         telemetry=False,
     )
-    with pytest.raises(ValueError, match="goals=False"):
-        AgentOS(**options)
-    with TestClient(AgentOS(**options, goals=False).get_app()) as client:
+    os = AgentOS(**options)
+    assert os.goals is None
+    with TestClient(os.get_app()) as client:
 
         def files(user):
             return client.get("/filesystem/files", headers=_headers(user)).json()["entries"]

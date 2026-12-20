@@ -96,6 +96,10 @@ def folder_name(record_id: str) -> str:
     return "%2e" + name[1:] if name in (".", "..") else name
 
 
+# Direct Python runs have no application lifespan to initialize Company details.
+# Keep only the seed values until this database's first Company file write.
+_pending_details: "WeakKeyDictionary[Any, Tuple[str, Optional[str]]]" = WeakKeyDictionary()
+
 # Databases whose file table holds no Company file that waits to be moved. Files do not move back.
 _moved: "WeakSet[Any]" = WeakSet()
 # The folders whose files were left where a version before 3.3.0 kept them, with the namespace, by database.
@@ -164,6 +168,25 @@ def _store_backend(base: Any) -> Any:
             super()._ensure_table()
             _require_files_moved(self)
 
+        def _claim_namespace(self) -> None:
+            seed = _pending_details.get(self.db)
+            if seed is not None:
+                if self.db.get_company() is None:
+                    self.db.initialize_company(*seed, update_existing=False)
+                _pending_details.pop(self.db, None)
+
+        def write(
+            self, namespace: str, path: str, content: str, *, expected_version: Optional[int] = None, user_id: str = ""
+        ) -> FileMeta:
+            self._claim_namespace()
+            return super().write(namespace, path, content, expected_version=expected_version, user_id=user_id)
+
+        def append(
+            self, namespace: str, path: str, content: str, *, max_file_bytes: Optional[int] = None, user_id: str = ""
+        ) -> FileMeta:
+            self._claim_namespace()
+            return super().append(namespace, path, content, max_file_bytes=max_file_bytes, user_id=user_id)
+
     return CompanyStore
 
 
@@ -217,10 +240,16 @@ def _has_unclaimed_company_files(db: Any, store: FileSystem) -> bool:
     return db.get_company() is None
 
 
-def reserve_company_namespace(db: Any) -> None:
+def reserve_company_namespace(db: Any, *, name: str = "Company", description: Optional[str] = None) -> None:
     """Keep the Company namespace of this database from the filesystems agents hold."""
+    from agno.db.base import BaseDb
+
     try:
         reserve_namespace(company_filesystem(db).backend, COMPANY_NAMESPACE)
+        # Implicit Goals require a sync database. Its async file operations delegate
+        # to the same write and append methods in a worker thread.
+        if isinstance(db, BaseDb) and type(db).initialize_company is not BaseDb.initialize_company:
+            _pending_details[db] = (name, description)
     except NotImplementedError:
         # This database holds no files.
         return

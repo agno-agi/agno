@@ -24,16 +24,21 @@ use the AgentOS database by default. You can also [declare Goals in code](../30_
 Check access before deploying. Without authorization, anyone who can reach the
 API can use these routes.
 
-Starting the manager without explicit Goals settings preserves existing company
-details, automation cadence and pause state. If you already run the scheduler,
-enabled Routines can run. Pass `goals=False` to keep Goals off on this instance.
-Other workers can still run saved schedules. Scheduling and proactive Slack
-posts still need separate configuration.
+When the manager enables Goals automatically, agents, teams and workflows
+listed only in the registry stay off the HTTP API. Explicit `goals=` declarations
+or `company=CompanyConfig(...)` can expose eligible registry executors through
+their normal routes.
 
-If your application serves a `company` notebook or already has shared files in
-that namespace on the same database, automatic setup stops before taking it over. Pass `goals=False`,
-move your files to another namespace, or use `goals=Goals(db=goals_db)` with a
-separate database.
+The manager preserves existing company details and the automation schedule.
+With `scheduler=True`, automation resumes if AgentOS paused it when Company
+was removed. A pause you made stays in effect. Enabled Routines can run.
+Pass `goals=False` to keep Goals off on this instance. Other workers can still
+run saved schedules. Proactive Slack posts need separate configuration.
+
+If your application already uses the `company` file namespace on the same
+database, the manager starts with Goals off and logs a warning. To enable
+Goals, move the notebook to another namespace or use `goals=Goals(db=goals_db)`
+with a separate database.
 
 ## Try the examples
 
