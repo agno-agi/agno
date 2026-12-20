@@ -24,5 +24,4 @@ agent = Agent(
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    docs.setup()
     agent.print_response("How do I build an agent? Cite the page URL.")

@@ -19,6 +19,7 @@ from agno.knowledge.reader.base import Reader
 from agno.knowledge.reader.utils.urls import is_sitemap_url
 from agno.knowledge.remote_content.s3 import S3Config
 from agno.knowledge.utils import (
+    _is_managed_page,
     get_agno_metadata,
     get_all_chunkers_info,
     get_content_types_to_readers_mapping,
@@ -85,9 +86,11 @@ def get_knowledge_router(
     return attach_routes(router=router, knowledge_instances=knowledge_instances)
 
 
-def _require_mutable_content(knowledge: Union[Knowledge, RemoteKnowledge]) -> None:
+def _require_mutable_content(knowledge: Union[Knowledge, RemoteKnowledge], content: Optional[Content] = None) -> None:
     # Upload jobs call loaders directly, bypassing Knowledge.insert's page guard.
-    if isinstance(knowledge, Knowledge) and knowledge.page_store is not None:
+    if (isinstance(knowledge, Knowledge) and knowledge.page_store is not None) or (
+        content is not None and _is_managed_page(content.file_type, content.metadata)
+    ):
         raise HTTPException(status_code=400, detail="Managed pages can only be changed through page synchronization.")
 
 
@@ -504,6 +507,7 @@ def attach_routes(router: APIRouter, knowledge_instances: List[Union[Knowledge, 
         existing = await knowledge.aget_content_by_id(content_id=content_id, user_id=scoped_user_id)
         if existing is None:
             raise HTTPException(status_code=404, detail=f"Content not found: {content_id}")
+        _require_mutable_content(knowledge, existing)
         # Non-admins can read shared (unowned) content but not modify it.
         if scoped_user_id is not None and existing.user_id is None:
             raise HTTPException(status_code=403, detail="Cannot modify shared content")
@@ -749,6 +753,7 @@ def attach_routes(router: APIRouter, knowledge_instances: List[Union[Knowledge, 
             existing = await knowledge.aget_content_by_id(content_id=content_id, user_id=scoped_user_id)
             if existing is None:
                 raise HTTPException(status_code=404, detail=f"Content not found: {content_id}")
+            _require_mutable_content(knowledge, existing)
             # Non-admins can read shared (unowned) content but not delete it.
             if scoped_user_id is not None and existing.user_id is None:
                 raise HTTPException(status_code=403, detail="Cannot delete shared content")
@@ -827,6 +832,7 @@ def attach_routes(router: APIRouter, knowledge_instances: List[Union[Knowledge, 
         existing = await knowledge.aget_content_by_id(content_id, user_id=scoped_user_id)
         if existing is None:
             raise HTTPException(status_code=404, detail=f"Content not found: {content_id}")
+        _require_mutable_content(knowledge, existing)
         if scoped_user_id is not None and existing.user_id is None:
             raise HTTPException(status_code=403, detail="Cannot refresh shared content")
 

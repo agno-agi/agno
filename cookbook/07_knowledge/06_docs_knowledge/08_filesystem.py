@@ -22,6 +22,5 @@ agent = Agent(
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    docs.setup()
     print(docs.filesystem.run_command("tree / -L 2"))
     agent.print_response("Find the pages that mention Agent and read the first one.")

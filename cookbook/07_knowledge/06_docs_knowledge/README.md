@@ -40,20 +40,22 @@ Set `OPENAI_API_KEY` before running. **The first refresh embeds the entire site.
 
 ## Configure the site
 
-`DocsKnowledge(db=..., url=...)` accepts a site root or an explicit index. For example, `https://example.org/guide/` and `https://example.org/guide/llms.txt` identify the same collection. Links must stay on that origin under the index directory. A link to `agent.md` appears as `/agent.md` in the filesystem and `https://example.org/guide/agent` in search and page reads. Set `public_url` to replace the citation base, including its path. This never authorizes a second fetch origin.
+`DocsKnowledge(db=..., url=...)` accepts a site root or an explicit `llms.txt` URL. A concatenated `llms-full.txt` file cannot serve as a page index. For example, `https://example.org/guide/` and `https://example.org/guide/llms.txt` identify the same collection. Links must stay on that origin under the index directory. A link to `agent.md` appears as `/agent.md` in the filesystem and `https://example.org/guide/agent` in search and page reads. Set `public_url` to replace the citation base, including its path. This never authorizes a second fetch origin.
 
 The default transport requires public HTTPS on port 443. For local HTTP, set `allow_local=True` on that instance only. Use `localhost`, `127.0.0.1`, `[::1]` or `host.docker.internal` in `url`. Local requests stay on the configured origin, reject redirects and retain the page fetch limits. The Docker example assumes the site listens on port 3000 and serves links relative to the index or on the Docker host origin. To run outside Docker, set `LOCAL_DOCS_URL=http://localhost:3000`. Use a separate collection for development.
 
 - `id` determines the generated storage names. It defaults to a digest of the normalized index URL. Give a collection an explicit ID if the source may move. Use unique IDs and distinct Registry names for separate collections.
 - `name` and `description` describe the collection. The name defaults to the ID. Renaming leaves storage intact. Agent and Team configurations refer to knowledge by name, so update saved references on rename. AgentOS also generates its own management ID from the name, database ID and table.
 - `db` supplies the content catalog, schema and engine. The defaults use a shared `agno_docs_files` table with a distinct namespace per ID and a separate hashed PgVector table per ID. The coordinator uses its bounded pool with the database's connection configuration. All adapters must point to the same PostgreSQL database.
-- `page_store` overrides the PostgreSQL-backed FileSystem. Supply a resolved shared namespace. User-scoped and user-bound stores are rejected. Defaults are 4 MiB per file and 256 MiB per namespace. The coordinator also caps a sync at 20,000 pages and 256 MiB. Reserve each explicit namespace for one collection within the catalog. Use `docs.filesystem` for read-only access. Writing directly to the backing store bypasses coordinated publication.
+- `page_store` overrides the PostgreSQL-backed FileSystem. Supply a resolved shared namespace. Both `DocsKnowledge` and `Knowledge(page_store=...)` now reject user-scoped and user-bound stores because the page coordinator writes to the shared partition. Defaults are 4 MiB per file and 256 MiB per namespace. The coordinator also caps a sync at 20,000 pages and 256 MiB. Reserve each explicit namespace for one collection within the catalog. Use `docs.filesystem` for read-only access. Writing directly to the backing store bypasses coordinated publication.
 - `embedder` overrides PgVector's OpenAI default (`text-embedding-3-small`, 1,536 dimensions). Other embedders must accept a `timeout` keyword. HNSW supports 1 to 2,000 dimensions here. With `vector_db=PgVector(...)`, configure the embedder on PgVector alone. A dimension change needs a compatible new table and collection.
 - `max_results` defaults to 10. `query_transformer` and `reranker` apply to `search` and `asearch`. For direct ranked results, use `search_pages` or `asearch_pages` with up to three alternative phrasings and a limit of 1 to 20. The page coordinator always uses hybrid search.
 
 ## Refresh and serve
 
-Construction validates configuration without opening a connection. `refresh()` and `await arefresh()` initialize storage on first use. Run refresh from a job or deployment hook. On serving replicas call `setup()` or `await asetup()` at startup to prepare and validate storage without fetching the site.
+Construction validates configuration without opening a connection. Run `refresh()` or `await arefresh()` from a job or deployment hook to publish the site. Serving processes prepare storage on the first read without fetching or indexing the site. You can call `setup()` or `await asetup()` at startup to catch a mismatched source or schema before accepting traffic.
+
+After running `01_index.py`, start the AgentOS example with Python or run `uvicorn 03_agent_os:app` from this directory.
 
 ```python
 def check_index(discovered: int, published: int) -> None:
@@ -93,9 +95,12 @@ For a custom callable accepting `(text, *, path)` or custom component renderers,
 
 ## Adopt an existing index
 
-Use the original content database and catalog, filesystem table and namespace, vector table, embedder, source, transform and version. Generated names are for new collections. The following configuration preserves the Agno Docs Agent's existing storage and search settings.
+Use the original content database and catalog, filesystem table and namespace, vector table, embedder, source, transform and version. Generated names are for new collections. This example adopts a Fumadocs site. Set `DB_URL` and `DOCS_URL` to the existing database and source. Set `DOCS_PUBLIC_URL` if the site uses a different citation URL. Replace the example names and search settings with the values from your existing configuration. If you customized the catalog, pass its original `knowledge_table` to `PostgresDb`.
 
 ```python
+from os import environ
+
+from agno.db.postgres import PostgresDb
 from agno.fs import FileSystem
 from agno.fs.db import DbFileSystem
 from agno.knowledge import DocsKnowledge
@@ -103,17 +108,13 @@ from agno.knowledge.embedder.openai import OpenAIEmbedder
 from agno.knowledge.page import DocumentationMarkdown, PageSearchConfig
 from agno.vectordb.pgvector import HNSW, PgVector, SearchType
 
-from app.settings import DOCS_BASE_URL, DOCS_PUBLIC_URL, RUNTIME_ENV
-from db import get_postgres_db
-
-db = get_postgres_db()
+db = PostgresDb(db_url=environ["DB_URL"], db_schema="ai")
 docs = DocsKnowledge(
     id="agno-docs",
     name="Docs Knowledge",
     db=db,
-    url=DOCS_BASE_URL,
-    public_url=DOCS_PUBLIC_URL,
-    allow_local=RUNTIME_ENV == "dev",
+    url=environ["DOCS_URL"],
+    public_url=environ.get("DOCS_PUBLIC_URL"),
     transform=DocumentationMarkdown(profile="fumadocs", strip_esm=False),
     index_version="1",
     page_store=FileSystem(
@@ -138,9 +139,11 @@ docs = DocsKnowledge(
         min_parallel_table_scan_size=0,
     ),
 )
+docs.setup()
+print(docs.inspect_page_source())
 ```
 
-Keep the original name for saved references. Run setup and compare `inspect_page_source()` and a few page revisions with the old instance before refreshing. An unchanged site with valid vectors should report `unchanged`. **Removing the explicit version switches fingerprints and rebuilds the index on the next refresh.** Schedule this deliberately if you want to switch to automatic versioning.
+Keep the original name for saved references. Compare the printed binding and a few page revisions with the old instance before refreshing. An unchanged site with valid vectors should report `unchanged`. **Removing the explicit version switches fingerprints and rebuilds the index on the next refresh.** Schedule this deliberately if you want to switch to automatic versioning.
 
 If setup raises `SchemaOutdatedError`, stop writers and back up the database. Verify the exact schema and table. For a legacy filesystem keyed by `(namespace, path)`, review [the PostgreSQL migration](../../../libs/agno/migrations/migrate_filesystem_postgres.py) and run `DbFileSystem(db=db, table_name="docs_files", db_schema="ai").upgrade_schema()` once on the matching database. This adds the shared user partition. Run setup again before serving traffic. Setup never performs this migration. If setup reports missing data columns, verify the table name and restore the correct schema from backup before starting.
 

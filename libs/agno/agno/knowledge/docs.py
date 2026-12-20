@@ -27,9 +27,9 @@ _Event = Union[PageSyncProgress, SyncReport]
 class DocsKnowledge(Knowledge):
     """Index an llms.txt documentation site and serve its published Markdown.
 
-    Pass a synchronous PostgresDb and the site root or index URL. Refresh
-    initializes storage on first use. Serving processes should call setup()
-    or asetup() at startup. Access read-only commands through filesystem.
+    Pass a synchronous PostgresDb and the site root or llms.txt URL.
+    The first read or refresh prepares storage. Call setup() or asetup()
+    to validate it at startup. Reads never fetch the site.
 
     An explicit id keeps storage stable across renames. Supply both page_store
     and vector_db to adopt existing tables. An explicit transform replaces
@@ -73,7 +73,7 @@ class DocsKnowledge(Knowledge):
         if type(allow_local) is not bool:
             raise ValueError("allow_local must be a boolean")
         self.url = site_url(url, allow_local, resolve_index=True)
-        self.index_url = source_url(self.url + "/llms.txt", allow_local=allow_local)
+        self._page_index_url = source_url(self.url + "/llms.txt", allow_local=allow_local)
         self._local_origin = "http://" + urlsplit(self.url).netloc if self.url.startswith("http://") else None
         self.public_url = self.url if public_url is None else site_url(public_url, self._local_origin is not None)
 
@@ -123,10 +123,22 @@ class DocsKnowledge(Knowledge):
             page_search=page_search,
         )
 
+    @property
+    def index_url(self) -> str:
+        """The normalized llms.txt URL used for discovery and storage identity."""
+        return self._page_index_url
+
     def _catalog_filters(self, *, listing: bool = False) -> dict[str, Any]:
+        if not getattr(self, "_page_ready", False):
+            self.setup()
         # A display name can change independently of the published catalog.
         assert self.page_store is not None
         return {"page_namespace": self.page_store.namespace}
+
+    async def _acatalog_filters(self, *, listing: bool = False) -> dict[str, Any]:
+        if not getattr(self, "_page_ready", False):
+            await self.asetup()
+        return self._catalog_filters(listing=listing)
 
     @cached_property
     def filesystem(self) -> PageFileSystem:

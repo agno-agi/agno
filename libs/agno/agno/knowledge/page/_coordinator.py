@@ -44,7 +44,7 @@ from agno.fs.db import DbFileSystem
 from agno.fs.errors import QuotaExceededError
 from agno.knowledge.chunking.page import PageMarkdownChunking
 from agno.knowledge.document import Document
-from agno.knowledge.page._source import PageSource, SourcePage, page_path, page_prefix, source_url
+from agno.knowledge.page._source import PageSource, SourcePage, page_path, page_prefix, same_source, source_url
 from agno.knowledge.page.types import (
     GrepMatch,
     GrepResult,
@@ -121,6 +121,7 @@ def _is_openai_embedder(embedder: Any) -> TypeGuard[OpenAIEmbedder]:
 class PageCoordinator:
     def __init__(self, knowledge: Any):
         self.knowledge = knowledge
+        self.index_url = getattr(knowledge, "_page_index_url", None)
         self.db = knowledge.contents_db
         self.fs = knowledge.page_store
         self.vector = knowledge.vector_db
@@ -280,7 +281,12 @@ class PageCoordinator:
             return False
         if binding["catalog"] != self.catalog.fullname or binding["vectors"] != self.vector.table.fullname:
             raise ValueError("filesystem namespace is bound to another knowledge catalog or vector table")
+        self._check_source(binding["source"])
         return True
+
+    def _check_source(self, bound: Optional[str]) -> None:
+        if self.index_url is not None and bound is not None and not same_source(self.index_url, bound):
+            raise ValueError("filesystem namespace is bound to another documentation source")
 
     @staticmethod
     def _normalized_definition(value: str) -> str:
@@ -400,9 +406,12 @@ class PageCoordinator:
     def _vector_name(self) -> str:
         return _identifier(self.vector.schema) + "." + _identifier(self.vector.table_name)
 
-    def _ready(self) -> None:
-        if not getattr(self.knowledge, "_page_ready", False) or self.catalog is None:
+    def _ready(self, budget: Optional[WorkBudget] = None) -> None:
+        if getattr(self.knowledge, "_page_ready", False) and self.catalog is not None:
+            return
+        if self.index_url is None:
             raise ValueError("call Knowledge.setup() before serving or synchronizing pages")
+        self.setup(budget=budget)
 
     def _settings(self, conn: Any, budget: WorkBudget) -> None:
         timeout = max(1, int(min(budget.remaining(), 30) * 1000))
@@ -415,7 +424,7 @@ class PageCoordinator:
     def _snapshot(self, budget: Optional[WorkBudget] = None, *, snapshot: Optional[str] = None):
         from agno.db.postgres._bounded import optional_connection, primary_connection
 
-        self._ready()
+        self._ready(budget)
         with (
             optional_connection(budget or WorkBudget(2))
             if snapshot is not None
@@ -464,7 +473,7 @@ class PageCoordinator:
             raise ValueError("source relocation must preserve the discovery path")
         if type(dry_run) is not bool:
             raise ValueError("dry_run must be a boolean")
-        self._ready()
+        self._ready(budget)
         with primary_connection(budget), self.engine.begin() as conn:
             self._settings(conn, budget)
             if not conn.execute(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": self.lock_key}).scalar_one():
@@ -665,10 +674,12 @@ class PageCoordinator:
                 description="Documentation page",
                 type="page",
                 linked_to=self.knowledge.name,
-                metadata={"_agno": {"source_url": source.url, "namespace": self.namespace}},
                 created_at=int(time.time()),
             )
         )
+        metadata = row.metadata or {}
+        metadata["_agno"] = {**metadata.get("_agno", {}), "namespace": self.namespace, "source_url": source.url}
+        row.metadata = metadata
         row.status = status
         row.status_message = "page_sync_failed" if status == "failed" else None
         row.updated_at = int(time.time())
@@ -1189,6 +1200,7 @@ class PageCoordinator:
             raise ValueError("invalid_search_alternatives")
         if type(max_output_bytes) is not int or not MAX_JSON_BYTES <= max_output_bytes <= MAX_SEARCH_JSON_BYTES:
             raise ValueError("invalid_search_output_budget")
+        self._ready(budget)
         budget = budget or WorkBudget(2)
         queries = [query.strip()]
         for alternative in alternatives or []:
@@ -1475,14 +1487,9 @@ class PageCoordinator:
 
         if validate_discovery is not None and not callable(validate_discovery):
             raise ValueError("validate_discovery must be a synchronous callable")
-        self._ready()
+        self._ready(budget)
         budget = budget or WorkBudget(3900)
-        local_origin = getattr(self.knowledge, "_local_origin", None)
-        source = (
-            PageSource(url, public_url, budget, local_origin=local_origin)
-            if local_origin
-            else PageSource(url, public_url, budget)
-        )
+        source: Optional[PageSource] = None
         updated = deleted = failed = unknown = processed = discovered = 0
         log_debug(f"Starting page sync: namespace={self.namespace}; waiting for the sync lock")
         progress("waiting")
@@ -1510,8 +1517,17 @@ class PageCoordinator:
                         .mappings()
                         .one()
                     )
-                    if binding["source"] not in (None, source.url):
+                    bound = binding["source"]
+                    # Keep the bound URL verbatim when adopting an index with an explicit default port.
+                    if bound is not None and url == self.index_url:
+                        url = bound
+                    candidate = PageSource(
+                        url, public_url, budget, local_origin=getattr(self.knowledge, "_local_origin", None)
+                    )
+                    self._check_source(candidate.url)
+                    if bound not in (None, candidate.url):
                         raise ValueError("filesystem namespace is bound to another documentation source")
+                    source = candidate
                     self._source_attempt(conn, source, "processing")
                 log_debug(f"Discovering documentation pages: namespace={self.namespace}")
                 pages = source.discover()
@@ -1653,7 +1669,7 @@ class PageCoordinator:
                 )
                 return report
             except Exception as exc:
-                if acquired and not conn.invalidated and not conn.closed:
+                if source is not None and not conn.invalidated and not conn.closed:
                     try:
                         conn.rollback()
                         with conn.begin():
