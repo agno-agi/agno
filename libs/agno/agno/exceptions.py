@@ -116,6 +116,23 @@ class AgnoError(Exception):
         return str(self.message)
 
 
+class SandboxDeletionRefused(AgnoError):
+    """A session deletion was rolled back because an unconfirmed sandbox create could not be preserved.
+
+    Retrying the deletion is safe. The message names no provider reference, scope or credential.
+    """
+
+    def __init__(self, session_ids: List[str], reason: str):
+        super().__init__(
+            "Session deletion refused: the sandbox allocation it may own cannot be preserved. Nothing was deleted.",
+            status_code=409,
+        )
+        self.type = "sandbox_deletion_refused"
+        self.error_id = "sandbox_deletion_refused"
+        self.session_ids = list(session_ids)
+        self.reason = reason
+
+
 class ModelAuthenticationError(AgnoError):
     """Raised when model authentication fails."""
 

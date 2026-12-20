@@ -348,6 +348,7 @@ async def test_queue_terminal_bypasses_an_unusable_bindings_table(sandbox, monke
     db.update_run_in_session.return_value = RunPersistOutcome.MISSING
     agent = ClaudeAgent(id="coder", db=db, sandbox=sandbox)
     fake = MagicMock()
+    fake.provider = sandbox
 
     async def refuse():
         raise SandboxError("Sandbox table ai.bindings does not reference run table ai.runs; drop or rename")
@@ -381,6 +382,7 @@ async def test_queue_terminal_passes_on_the_cause_and_the_reply_of_a_lost_worker
     db.update_run_in_session.return_value = RunPersistOutcome.UPDATED
     agent = ClaudeAgent(id="coder", db=db, sandbox=sandbox)
     fake = MagicMock()
+    fake.provider = sandbox
     fake.store._ensure_tables = AsyncMock(side_effect=None if usable else SandboxError("unusable bindings table"))
     fake._aterminate = AsyncMock(return_value=RunPersistOutcome.UPDATED)
     monkeypatch.setattr(_harness, "coordinator", lambda agent: fake)

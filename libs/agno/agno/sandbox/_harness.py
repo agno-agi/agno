@@ -540,6 +540,8 @@ async def apersist_queue_terminal(
     try:
         await runner.store._ensure_tables()
     except SandboxError as schema_error:
+        if runner.provider.track_unconfirmed_create:
+            raise
         # No turn can have run through an unusable bindings table, so there is no compute to retire:
         # stamp the run row directly so the ticket can still settle instead of staying claimed forever.
         from agno.run.status_persist import apersist_run_status
