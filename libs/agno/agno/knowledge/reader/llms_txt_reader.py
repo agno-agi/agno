@@ -27,6 +27,7 @@ from agno.utils.http import async_fetch_with_retry, fetch_with_retry
 from agno.utils.log import log_debug, log_error, log_warning
 
 _LINK_PATTERN = re.compile(r"-\s+\[([^\]]+)\]\(([^)]+)\)(?::\s*(.+))?")
+_LIST_MARKER = re.compile(r"^(?:[-*+]|\d+[.)])(?=\s|\[|$)")
 _SECTION_PATTERN = re.compile(r"^##\s+(.+)$", re.MULTILINE)
 
 
@@ -160,7 +161,13 @@ class LLMsTxtReader(Reader):
     # Public methods
 
     def parse_llms_txt(self, content: str, base_url: str) -> Tuple[str, List[LLMsTxtEntry]]:
+        overview, entries, _ = self._parse_index(content, base_url)
+        return overview, entries
+
+    def _parse_index(self, content: str, base_url: str) -> Tuple[str, List[LLMsTxtEntry], bool]:
+        """Report incomplete entries before URL resolution can disguise a placeholder as the index."""
         entries: List[LLMsTxtEntry] = []
+        complete = True
         current_section = ""
         overview_lines: List[str] = []
 
@@ -173,24 +180,34 @@ class LLMsTxtReader(Reader):
             elif self.skip_optional and current_section.lower() == "optional":
                 pass
             else:
-                link_match = _LINK_PATTERN.match(line.strip())
-                if link_match:
-                    url = link_match.group(2).strip()
-                    if not url:
-                        continue
-                    if not url.startswith(("http://", "https://")):
-                        url = urljoin(base_url, url)
-                    entries.append(
-                        LLMsTxtEntry(
-                            title=link_match.group(1).strip(),
-                            url=url,
-                            description=(link_match.group(3) or "").strip(),
-                            section=current_section,
-                        )
+                line = line.strip()
+                link_match = _LINK_PATTERN.match(line)
+                if not link_match:
+                    marker = _LIST_MARKER.match(line)
+                    if marker:
+                        item = line[marker.end() :].strip()
+                        if not item or item.startswith("[") or "](" in item:
+                            complete = False
+                    elif line.startswith("[") and "](" in line:
+                        complete = False
+                    continue
+                url = link_match.group(2).strip()
+                if not url or url.startswith("#"):
+                    complete = False
+                    continue
+                if not url.startswith(("http://", "https://")):
+                    url = urljoin(base_url, url)
+                entries.append(
+                    LLMsTxtEntry(
+                        title=link_match.group(1).strip(),
+                        url=url,
+                        description=(link_match.group(3) or "").strip(),
+                        section=current_section,
                     )
+                )
 
         overview = "\n".join(overview_lines).strip()
-        return overview, entries
+        return overview, entries, complete
 
     def fetch_url(self, url: str) -> Optional[str]:
         if not is_host_allowed(url, self.allowed_hosts):

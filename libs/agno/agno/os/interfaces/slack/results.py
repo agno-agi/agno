@@ -11,7 +11,11 @@ _REPOSITORY = r"[a-z0-9-]{1,39}/(?=[\w.-]*[\w-])[\w.-]{1,100}"
 _GITHUB_LINK = re.compile(
     rf"(?<![\w/=?&])https://github\.com/{_REPOSITORY}/(?:pull|issues)/[1-9][0-9]*\b", re.I | re.ASCII
 )
-_REPO_MENTION = re.compile(rf"(?<![\w./-])(?:(?:https?://)?github\.com/)?({_REPOSITORY})", re.I | re.ASCII)
+_REPO_MENTION = re.compile(
+    rf"(?:\bgithub\.com/|\brepo(?:sitory)?\s+|#\d+\s+in\s+)({_REPOSITORY})"
+    rf"|(?<![\w./-])({_REPOSITORY})#\d+\b",
+    re.I | re.ASCII,
+)
 _REFERENCE = re.compile(r"\b(PR|pull request|issue)\s+#([1-9][0-9]*)\b", re.I)
 
 
@@ -49,10 +53,16 @@ def reply_links(event: EventContext, reply: str, *, streaming: bool) -> str:
     references = _REFERENCE.findall(reply)
     if not references:
         return ""
-    messages = [m.get("text") for m in event.thread_context or [] if m.get("speaker") == "assistant"]
+    thread = event.thread_context or []
+    messages = [m.get("text") for m in thread if m.get("speaker") == "assistant"]
     links = github_links([event.text, (event.proactive_thread or {}).get("original post"), *messages, reply])
-    # A repository name can rule out a link, but never supplies a missing URL.
-    repos = {m[1].rstrip(".").lower() for text in (event.text, reply) for m in _REPO_MENTION.finditer(text)}
+    # Other participants can rule out a stale link, but cannot supply a link for Super to post.
+    participants = [m.get("text", "") for m in thread if m.get("speaker") != "assistant"]
+    repos = {
+        (m[1] or m[2]).rstrip(".").lower()
+        for text in (event.text, reply, *participants)
+        for m in _REPO_MENTION.finditer(text)
+    }
     # Only a single matching destination is safe. The number alone is not unique across repositories.
     by_number: Dict[str, Dict[str, str]] = {}
     for link in links:

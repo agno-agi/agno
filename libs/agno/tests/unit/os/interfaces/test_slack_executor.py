@@ -346,6 +346,41 @@ async def test_super_followup_skips_unrelated_references(reply):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "detail",
+    [
+        "fixes a bug in src/main.py",
+        "changes libs/agno/agno/os/app.py",
+        "passed CI/CD",
+        "is on branch ab/slack-github-references",
+    ],
+)
+async def test_super_followup_keeps_links_in_coding_replies(detail):
+    link = "https://github.com/example/site/pull/84"
+    reply = f"PR #84 {detail}."
+    ctx, client = make_ctx(agent=make_streaming_entity([content(reply)])), make_client()
+    ctx.company = SimpleNamespace(report_background_runs=False, agent_os=None)
+    event = make_message_event_context(ctx, text=f"Review {link}.")
+    await run_event(event, client, ctx)
+    assert stream_text(client) == f"{reply}\n\n[PR #84]({link})"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("other", ["another/site#84", "https://github.com/another/site/pull/84"])
+async def test_super_followup_skips_links_after_a_participant_switches_repositories(other):
+    reply = "PR #84 passed."
+    ctx, client = make_ctx(agent=make_streaming_entity([content(reply)])), make_client()
+    ctx.company = SimpleNamespace(report_background_runs=False, agent_os=None)
+    event = make_message_event_context(ctx, text="Did it pass?")
+    event.thread_context = [
+        {"speaker": "assistant", "text": "https://github.com/example/site/pull/84"},
+        {"speaker": "U123", "text": f"Now check {other}."},
+    ]
+    await run_event(event, client, ctx)
+    assert stream_text(client) == reply
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("partial", [False, True])
 async def test_super_checks_the_whole_reply_including_run_completed(partial):
     link = "https://github.com/example/site/pull/84"

@@ -53,7 +53,7 @@ The default transport requires public HTTPS on port 443. For local HTTP, set `al
 
 ## Refresh and serve
 
-Construction validates configuration without opening a connection. Run `refresh()` or `await arefresh()` from a job or deployment hook to publish the site. Serving processes prepare storage on the first read without fetching or indexing the site. You can call `setup()` or `await asetup()` at startup to catch a mismatched source or schema before accepting traffic.
+Construction validates configuration without opening a connection. Run `refresh()` or `await arefresh()` from a job or deployment hook to publish the site. Serving processes prepare storage on the first read without fetching or indexing the site. Concurrent callers on the same instance share setup. The read timeout starts after setup finishes. If setup fails, the next request can retry. You can call `setup()` or `await asetup()` at startup to catch a mismatched source or schema before accepting traffic.
 
 After running `01_index.py`, start the AgentOS example with Python or run `uvicorn 03_agent_os:app` from this directory.
 
@@ -70,7 +70,7 @@ if report.status == "partial":
 
 Both callbacks are synchronous. Discovery validation runs under the namespace lock before page downloads and may abort by raising. The threshold above is an example application policy. A progress callback receives `PageSyncProgress` in the calling thread for `refresh()` or on the worker for `arefresh()`. Use `stream_refresh()` or `astream_refresh()` for snapshots followed by a `SyncReport`. Close streams early with `close()` or `await aclose()` if you stop consuming them.
 
-Refresh fetches pages again and checks normalized content and existing vectors. Each page publishes its catalog row, body and sections in a single transaction. Incomplete discovery and failed pages prevent pruning. A partial run can include successful updates. Retry after resolving errors. A change of source on a bound namespace fails. Inspect `inspect_page_source()` and use the dry run of `migrate_page_source()` before an intentional HTTPS relocation with the same index path.
+Refresh fetches pages again and checks normalized content and existing vectors. Each page publishes its catalog row, body and sections in a single transaction. Incomplete discovery and failed pages prevent pruning. If an index contains a broken link, a placeholder such as `[Tools](#)` or an unsupported link format, check the report for `incomplete_discovery`. A complete, successful refresh also removes obsolete failed attempts for pages that were never published. A partial run can include successful updates. Retry after resolving errors. Each read checks the source binding in the same database snapshot as the results. After moving a source, update the URL on all serving replicas. Replicas still configured with the previous URL will reject reads. Inspect `inspect_page_source()` and use the dry run of `migrate_page_source()` before an intentional HTTPS relocation with the same index path.
 
 Pass `knowledge=docs, search_knowledge=True` to an Agent or Team. For custom prefetch, register `AgentOS(db=db, agents=[agent], knowledge=[docs])` and leave knowledge off that agent. Use `Registry(knowledge=[docs])` for saved configurations. The management API can list catalog rows and search. Page updates and deletes go through refresh. AgentOS rejects generic uploads, per-row refreshes, edits and deletes on managed pages with HTTP 400. Page search does not support metadata filters.
 
