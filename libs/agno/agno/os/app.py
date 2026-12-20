@@ -16,6 +16,7 @@ from httpx import HTTPStatusError
 from rich import box
 from rich.panel import Panel
 from starlette.requests import Request
+from starlette.routing import Route
 
 from agno.agent import Agent, AgentFactory, RemoteAgent
 from agno.agent.protocol import AgentProtocol
@@ -77,7 +78,8 @@ from agno.os.routers.session import get_session_router
 from agno.os.routers.teams import get_team_router
 from agno.os.routers.traces import get_traces_router
 from agno.os.routers.workflows import get_workflow_router
-from agno.os.settings import AgnoAPISettings
+from agno.os.settings import AgentOSSettings
+from agno.os.settings import AgnoAPISettings as AgnoAPISettings
 from agno.os.utils import (
     _generate_knowledge_id,
     _is_cors_middleware,
@@ -526,7 +528,7 @@ class AgentOS:
         cors: Optional[CORSConfig] = None,
         media_storage: Optional[Union[MediaStorage, AsyncMediaStorage]] = None,
         config: Optional[Union[str, AgentOSConfig]] = None,
-        settings: Optional[AgnoAPISettings] = None,
+        settings: Optional[AgentOSSettings] = None,
         lifespan: Optional[Any] = None,
         mcp: Optional[Union[bool, MCPConfig]] = None,
         mcp_server: Optional[Union[bool, MCPConfig]] = None,
@@ -548,6 +550,7 @@ class AgentOS:
         manager: Optional[Union[bool, "OSManager"]] = None,
         company: Optional["Goals"] = None,
         filesystem: Optional[Union["FileSystem", List["FileSystem"]]] = None,
+        docs_enabled: Optional[bool] = None,
         *,
         goals: Optional[Union["Goals", List["Goal"], Literal[False]]] = None,
     ):
@@ -574,7 +577,10 @@ class AgentOS:
             company: Earlier name for the Goals configuration. Use either company or goals.
             a2a_interface: Whether to expose the OS agents and teams in an A2A server
             config: Configuration file path or AgentOSConfig instance
-            settings: API settings for the OS
+            settings: AgentOSSettings for this instance. By default, AgentOS reads settings from the environment.
+            docs_enabled: Serve Swagger UI at ``/docs``, ReDoc at ``/redoc`` and the schema at ``/openapi.json``.
+                Overrides ``settings.docs_enabled``, which defaults to ``DOCS_ENABLED`` or ``True`` if unset.
+                Passing ``False`` also disables FastAPI's built-in docs on a supplied ``base_app``.
             lifespan: Optional lifespan context manager for the FastAPI app
             mcp: Serve the OS over MCP (Model Context Protocol) at ``/mcp``. Pass
                 ``True`` for the default surface (all default tools), or an
@@ -696,10 +702,15 @@ class AgentOS:
         self.a2a_interface = a2a_interface
         self.knowledge = knowledge
         self.filesystems: List["FileSystem"] = self._normalize_filesystems(filesystem)
-        self.settings: AgnoAPISettings = settings or AgnoAPISettings()
+        # Callers can finish configuring settings before get_app(). Copy only for overrides.
+        self.settings = settings if settings is not None else AgentOSSettings()
+        if docs_enabled is not None:
+            self.settings = self.settings.model_copy(update={"docs_enabled": docs_enabled})
         self.auto_provision_dbs = auto_provision_dbs
         self._app_set = False
 
+        # Existing base apps own their docs unless the caller explicitly opts out.
+        self._disable_base_app_docs = docs_enabled is False
         if base_app:
             self.base_app: Optional[FastAPI] = base_app
             self._app_set = True
@@ -2286,6 +2297,10 @@ class AgentOS:
         setup_tracing_for_os(db=db)
 
     def get_app(self) -> FastAPI:
+        # Routers capture the settings instance when they register authentication dependencies.
+        if self.authorization and not self.settings.authorization_enabled:
+            self.settings = self.settings.model_copy(update={"authorization_enabled": True})
+
         if self.public is not None:
             from agno.os.public import PublicSurface
 
@@ -2305,6 +2320,20 @@ class AgentOS:
             # a second copy of every route.
             if self._base_app_prepared:
                 return fastapi_app
+
+            if self._disable_base_app_docs:
+                # FastAPI already registered its docs on the base app. Keep user-defined API routes.
+                docs_routes = {
+                    "openapi": fastapi_app.openapi_url,
+                    "swagger_ui_html": fastapi_app.docs_url,
+                    "swagger_ui_redirect": fastapi_app.swagger_ui_oauth2_redirect_url,
+                    "redoc_html": fastapi_app.redoc_url,
+                }
+                fastapi_app.router.routes = [
+                    route
+                    for route in fastapi_app.routes
+                    if not (type(route) is Route and docs_routes.get(route.name) == route.path)
+                ]
 
             # Initialize MCP server if enabled
             if self.mcp and self._mcp_app is None:
@@ -2675,15 +2704,12 @@ class AgentOS:
                 "development. To enforce it, set AgentOS(authorization=True) and configure JWT_VERIFICATION_KEY "
                 "or JWT_JWKS_FILE."
             )
-        if self.authorization:
-            # Set authorization_enabled flag on settings so security key validation is skipped
-            self.settings.authorization_enabled = True
-            if jwt_env_configured and bool(security_key):
-                log_warning(
-                    "Both JWT configuration (JWT_VERIFICATION_KEY or JWT_JWKS_FILE) and OS_SECURITY_KEY are set. "
-                    "With authorization=True, only JWT authorization will be used. "
-                    "Consider removing OS_SECURITY_KEY from your environment."
-                )
+        if self.authorization and jwt_env_configured and security_key:
+            log_warning(
+                "Both JWT configuration (JWT_VERIFICATION_KEY or JWT_JWKS_FILE) and OS_SECURITY_KEY are set. "
+                "With authorization=True, only JWT authorization will be used. "
+                "Consider removing OS_SECURITY_KEY from your environment."
+            )
 
         # The verifier is the *capability* to check ``agno_pat_`` tokens and exists
         # whenever there is a db to verify against. It must be on app.state even when
