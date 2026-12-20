@@ -481,21 +481,22 @@ async def authenticate_service_account_request(
     # authorization gates (require_resource_access etc.) must be active too.
     request.state.authorization_enabled = True
     request.state.service_account_name = account.name
-    if admin_scope:
-        request.state.admin_scope = admin_scope
+    # A mounted child may use the default admin scope even if its parent overrides it.
+    request.state.admin_scope = admin_scope or AgentOSScope.ADMIN.value
     if user_isolation is not None:
         request.state.user_isolation_enabled = user_isolation
 
     from agno.os.authz.audit import arecord_decision
 
     path = get_route_path(request.scope)
+    # A mounted app shares request state but verifies the credential against its own store.
+    request.state._agno_service_role = result.role_id
+    request.state._agno_credential_id = result.credential_id
     if result.role_id is not None:
         from agno.os.auth import _authorization_context, _provider_for
         from agno.os.middleware.jwt import _route_action
         from agno.os.scopes import RouteScopeCheck, get_required_scopes_for_route, get_resource_context_from_path
 
-        request.state._agno_service_role = result.role_id
-        request.state._agno_credential_id = result.credential_id
         required = get_required_scopes_for_route(scope_mappings, request.method, path)
         kind, ident = get_resource_context_from_path(path)
 
