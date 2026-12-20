@@ -172,9 +172,10 @@ def test_upgrade_preserves_manual_edits_and_paused_work(db, monkeypatch):
         task = CompanyManager(db).create_task(goal_id="docs", title="Review examples", brief="Check the examples.")
         schedule = db.get_schedule_by_name("docs.review")
         assert not schedule["enabled"]
+    automation = db.get_schedule(_AUTOMATION_SCHEDULE_ID)
     disabled = AgentOS(db=db, manager=manager, goals=False, scheduler=True, telemetry=False)
     with TestClient(disabled.get_app()):
-        assert db.get_schedule(_AUTOMATION_SCHEDULE_ID)["disabled_reason"] == "company_off"
+        assert db.get_schedule(_AUTOMATION_SCHEDULE_ID) == automation
     upgraded = AgentOS(db=db, manager=manager, scheduler=True, telemetry=False)
     with TestClient(upgraded.get_app()) as client:
         assert db.get_schedule(_AUTOMATION_SCHEDULE_ID)["enabled"]
@@ -182,3 +183,141 @@ def test_upgrade_preserves_manual_edits_and_paused_work(db, monkeypatch):
         assert client.get(f"/company/tasks/{task['id']}").json()["title"] == "Review examples"
         assert len(client.get("/company/routines").json()["data"]) == 1
         assert not db.get_schedule(schedule["id"])["enabled"]
+
+
+def test_opt_out_skips_due_routines_without_blocking_ordinary_work(db, monkeypatch):
+    import threading
+
+    from agno.agent import Agent
+    from agno.db.schemas.scheduler import Schedule
+    from agno.scheduler import ScheduleExecutor
+
+    manager = OSManager(model=ScriptedModel(), access_docs=False)
+    reader = Agent(id="reader", model=ScriptedModel(), telemetry=False)
+    routine = Routine(
+        name="review", instructions="Review docs", cron="0 9 * * 1", executor_type="agent", executor_id="reader"
+    )
+    docs = Goal(id="docs", name="Docs", routines=[routine])
+    original = AgentOS(db=db, manager=manager, agents=[reader], goals=[docs], telemetry=False)
+    with TestClient(original.get_app()):
+        saved = db.get_schedule_by_name("docs.review")
+        db.update_schedule(saved["id"], next_run_at=1)
+        before = db.get_schedule(saved["id"])
+        db.create_schedule(
+            Schedule(id="regular", name="Regular", cron="0 9 * * 1", endpoint="/health", next_run_at=2).to_dict()
+        )
+
+    executed = []
+    ready = threading.Event()
+
+    async def capture(self, schedule):
+        executed.append(schedule.id)
+        ready.set()
+        return {"status": "success", "status_code": 200, "output": {}}
+
+    monkeypatch.setattr(ScheduleExecutor, "_call_endpoint", capture)
+    disabled = AgentOS(db=db, manager=manager, agents=[reader], scheduler=True, goals=False, telemetry=False)
+    with TestClient(disabled.get_app()) as client:
+        assert ready.wait(5)
+        assert client.get("/company/goals").status_code == 404
+        assert client.post(f"/schedules/{saved['id']}/trigger").status_code == 409
+        assert executed == ["regular"]
+        assert db.get_schedule(saved["id"]) == before
+        assert db.get_schedule_runs(saved["id"])[1] == 0
+    assert db.claim_due_schedule("enabled-worker")["id"] == saved["id"]
+
+
+def test_implicit_manager_startup_keeps_explicit_settings(db, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from agno.scheduler import SchedulePoller
+
+    monkeypatch.setattr(SchedulePoller, "start", AsyncMock())
+    manager = OSManager(model=ScriptedModel(), access_docs=False)
+    options = dict(db=db, manager=manager, scheduler=True, telemetry=False)
+    config = CompanyConfig(name="Acme", description="Books", cron="0 9 * * 1")
+    with TestClient(AgentOS(company=config, **options).get_app()):
+        initial = db.get_company()
+        db.update_schedule(_AUTOMATION_SCHEDULE_ID, enabled=False, disabled_reason="company_off")
+        automation = db.get_schedule(_AUTOMATION_SCHEDULE_ID)
+    with TestClient(AgentOS(**options).get_app()):
+        assert db.get_company() == initial
+        assert db.get_schedule(_AUTOMATION_SCHEDULE_ID) == automation
+    with TestClient(AgentOS(goals=Goals(name="Updated"), **options).get_app()):
+        assert db.get_company()["name"] == "Updated"
+        assert db.get_schedule(_AUTOMATION_SCHEDULE_ID)["enabled"]
+        assert db.get_schedule(_AUTOMATION_SCHEDULE_ID)["cron_expr"] == "0 * * * *"
+
+
+@pytest.mark.parametrize("owner", ["notes", "declared", "agent", "tool", "stored", "shorthand", "template"])
+def test_implicit_goals_never_take_over_a_shared_application_namespace(db, owner):
+    from agno.agent import Agent
+    from agno.fs import FileSystem
+
+    files = FileSystem(db, namespace="company", user_scoped=False)
+    manager = OSManager(model=ScriptedModel(), access_docs=False)
+    options = {}
+    if owner == "notes":
+        manager.notes = files
+    elif owner == "declared":
+        options["filesystem"] = files
+    elif owner == "agent":
+        options["agents"] = [Agent(filesystem=files)]
+    elif owner == "shorthand":
+        options["agents"] = [Agent(id="company", filesystem=True)]
+    elif owner == "template":
+        options["agents"] = [Agent(id="company", filesystem=FileSystem(db, namespace="{agent_id}"))]
+    elif owner == "tool":
+        options["agents"] = [Agent(tools=[files.tools()])]
+    else:
+        files.write("wiki/brief.md", "Private notes")
+
+    with pytest.raises(ValueError, match="goals=False"):
+        AgentOS(db=db, manager=manager, telemetry=False, **options)
+    assert db.get_company() is None
+    assert files._resolve_from_context(agent=Agent(id="reader")).namespace == "company"
+    disabled = AgentOS(db=db, manager=manager, goals=False, telemetry=False, **options)
+    with TestClient(disabled.get_app()) as client:
+        assert client.get("/company/wiki/brief.md").status_code == 404
+        if owner == "stored":
+            assert files.read("wiki/brief.md") == "Private notes"
+
+
+def test_implicit_goals_do_not_hide_a_user_scoped_store_in_the_file_browser(db):
+    from agno.fs import FileSystem
+    from agno.os import Authorization
+    from tests.unit.os.routers.test_filesystem_router import JWT_SECRET, OS_ID, _headers
+
+    private = FileSystem(db, namespace="company", user_scoped=True)
+    private.resolve(user_id="alice").write("note.md", "Private")
+    options = dict(
+        db=db,
+        id=OS_ID,
+        manager=OSManager(model=ScriptedModel(), access_docs=False),
+        authorization=Authorization(verification_keys=[JWT_SECRET], algorithm="HS256"),
+        filesystem=private,
+        user_isolation=True,
+        telemetry=False,
+    )
+    with pytest.raises(ValueError, match="goals=False"):
+        AgentOS(**options)
+    with TestClient(AgentOS(**options, goals=False).get_app()) as client:
+
+        def files(user):
+            return client.get("/filesystem/files", headers=_headers(user)).json()["entries"]
+
+        assert [entry["path"] for entry in files("alice")] == ["note.md"]
+        assert files("bob") == []
+
+
+def test_separate_notebook_and_unserved_private_files_do_not_collide(db, tmp_path):
+    from agno.fs import FileSystem
+
+    other = SqliteDb(db_file=str(tmp_path / "notes.db"))
+    notes = FileSystem(other, namespace="company", user_scoped=False)
+    private = FileSystem(db, namespace="company", user_scoped=True)
+    manager = OSManager(model=ScriptedModel(), notes=notes, access_docs=False)
+    private.resolve(user_id="alice").write("note.md", "Private")
+    agent_os = AgentOS(db=db, manager=manager, telemetry=False)
+    assert private.resolve(user_id="alice").read("note.md") == "Private"
+    assert agent_os.goals is not None

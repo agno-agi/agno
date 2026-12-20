@@ -4327,7 +4327,9 @@ class MongoDb(BaseDb):
             log_error(f"Error stamping schedule provenance: {e}")
             raise
 
-    def claim_due_schedule(self, worker_id: str, lock_grace_seconds: int = 300) -> Optional[Dict[str, Any]]:
+    def claim_due_schedule(
+        self, worker_id: str, lock_grace_seconds: int = 300, *, exclude_managed_by: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
         try:
             collection = self._get_collection(table_type="schedules")
             if collection is None:
@@ -4339,6 +4341,7 @@ class MongoDb(BaseDb):
             result = collection.find_one_and_update(
                 {
                     "enabled": True,
+                    **({"managed_by": {"$ne": exclude_managed_by}} if exclude_managed_by is not None else {}),
                     "next_run_at": {"$lte": now},
                     "$or": [
                         {"locked_by": None},

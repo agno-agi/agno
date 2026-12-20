@@ -27,6 +27,7 @@ class SchedulePoller:
         worker_id: Optional[str] = None,
         max_concurrent: int = 10,
         stop_timeout: int = _DEFAULT_STOP_TIMEOUT,
+        exclude_managed_by: Optional[str] = None,
     ) -> None:
         self.db = db
         self.executor = executor
@@ -34,6 +35,7 @@ class SchedulePoller:
         self.worker_id = worker_id or f"worker-{uuid4().hex[:8]}"
         self.max_concurrent = max_concurrent
         self.stop_timeout = stop_timeout
+        self.exclude_managed_by = exclude_managed_by
         self._task: Optional[asyncio.Task] = None  # type: ignore[type-arg]
         self._running = False
         self._in_flight: Set[asyncio.Task] = set()  # type: ignore[type-arg]
@@ -92,6 +94,8 @@ class SchedulePoller:
 
     async def _poll_once(self) -> None:
         """Claim all due schedules in a tight loop and fire them off."""
+        # Filter in the claim so an overdue excluded schedule cannot starve the next one.
+        claim_options = {"exclude_managed_by": self.exclude_managed_by} if self.exclude_managed_by is not None else {}
         while self._running:
             # Enforce concurrency limit
             self._in_flight -= {t for t in self._in_flight if t.done()}
@@ -101,9 +105,9 @@ class SchedulePoller:
 
             try:
                 if asyncio.iscoroutinefunction(getattr(self.db, "claim_due_schedule", None)):
-                    schedule = await self.db.claim_due_schedule(self.worker_id)
+                    schedule = await self.db.claim_due_schedule(self.worker_id, **claim_options)
                 else:
-                    schedule = self.db.claim_due_schedule(self.worker_id)
+                    schedule = self.db.claim_due_schedule(self.worker_id, **claim_options)
 
                 if schedule is None:
                     break
@@ -139,6 +143,9 @@ class SchedulePoller:
 
             sched = Schedule.from_dict(schedule) if isinstance(schedule, dict) else schedule
 
+            if self.exclude_managed_by is not None and sched.managed_by == self.exclude_managed_by:
+                log_warning(f"Schedule {schedule_id} belongs to a disabled feature, skipping trigger")
+                return
             if not sched.enabled:
                 log_warning(f"Schedule {schedule_id} is disabled, skipping trigger")
                 return

@@ -22,9 +22,18 @@ use the AgentOS database by default. You can also [declare Goals in code](../30_
 **Upgrading an existing manager?** By default, your deployment now serves
 `/company` routes and gives Super Agent tools for Goals, Tasks and shared files.
 Check access before deploying. Without authorization, anyone who can reach the
-API can use these routes. If you already run the scheduler, it can start or
-resume Company automation. Pass `goals=False` to `AgentOS` to keep Goals off.
-Scheduling and proactive Slack posts still need separate configuration.
+API can use these routes.
+
+Starting the manager without explicit Goals settings preserves existing company
+details, automation cadence and pause state. If you already run the scheduler,
+enabled Routines can run. Pass `goals=False` to keep Goals off on this instance.
+Other workers can still run saved schedules. Scheduling and proactive Slack
+posts still need separate configuration.
+
+If your application serves a `company` notebook or already has shared files in
+that namespace on the same database, automatic setup stops before taking it over. Pass `goals=False`,
+move your files to another namespace, or use `goals=Goals(db=goals_db)` with a
+separate database.
 
 ## Try the examples
 

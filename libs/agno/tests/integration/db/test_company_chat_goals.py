@@ -18,6 +18,7 @@ from agno.run import RunContext
 from agno.run.authorization import AUTHORIZATION_KEY, RunAuthorization
 from agno.tools.company import CompanyTools
 from tests.integration.db.test_company_playbook_parity import db as company_db
+from tests.unit.os.test_company_one_filesystem import postgres_url as postgres_url
 
 db = company_db
 
@@ -409,10 +410,24 @@ async def test_automatic_dispatch_context_overrides_human_grants(db, use_async):
         _automatic_task.reset(token)
 
 
+@pytest.fixture(params=["sqlite", "postgres"])
+def manager_db(request, tmp_path):
+    # The shared file table lives in fs, outside the per-test schema of the other fixtures.
+    if request.param == "postgres":
+        from agno.db.postgres import PostgresDb
+
+        database = PostgresDb(db_url=request.getfixturevalue("postgres_url"))
+    else:
+        from agno.db.sqlite import SqliteDb
+
+        database = SqliteDb(db_file=str(tmp_path / "manager.db"))
+    yield database
+    database.close()
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("db", ["sqlite", "postgres"], indirect=True)
 @pytest.mark.parametrize("use_async", [False, True])
-async def test_manager_creates_and_recalls_goal_after_restart(db, use_async):
+async def test_manager_creates_and_recalls_goal_after_restart(manager_db, use_async):
     from fastapi.testclient import TestClient
 
     from agno.os import OSManager
@@ -420,7 +435,7 @@ async def test_manager_creates_and_recalls_goal_after_restart(db, use_async):
 
     def build(tool, arguments):
         model = ScriptedModel([(tool, arguments)])
-        return AgentOS(db=db, manager=OSManager(model=model, access_docs=False), telemetry=False)
+        return AgentOS(db=manager_db, manager=OSManager(model=model, access_docs=False), telemetry=False)
 
     async def chat(agent_os, message, session):
         if use_async:
@@ -438,3 +453,27 @@ async def test_manager_creates_and_recalls_goal_after_restart(db, use_async):
         recalled = await chat(restarted, "List my Goals", "recall")
         assert goal["id"] in recalled.content
         assert [row["id"] for row in client.get("/company/goals").json()["data"]] == [goal["id"]]
+
+
+@pytest.mark.asyncio
+async def test_implicit_goals_preserve_existing_resources_across_sql_adapters(db):
+    from agno.company.execution import _call
+    from agno.db.schemas.scheduler import Schedule
+
+    details = await _call(db, "initialize_company", "Acme", "Books")
+    assert await _call(db, "initialize_company", update_existing=False) == details
+    routine = Schedule(
+        id="review",
+        name="Review",
+        managed_by="company",
+        cron="0 9 * * 1",
+        endpoint="/agents/reader/runs",
+        next_run_at=1,
+    )
+    ordinary = Schedule(id="health", name="Health", cron="0 9 * * 1", endpoint="/health", next_run_at=2)
+    await _call(db, "create_schedule", routine.to_dict())
+    await _call(db, "create_schedule", ordinary.to_dict())
+    claimed = await _call(db, "claim_due_schedule", "disabled", exclude_managed_by="company")
+    assert claimed["id"] == ordinary.id
+    assert await _call(db, "claim_due_schedule", "disabled", exclude_managed_by="company") is None
+    assert (await _call(db, "claim_due_schedule", "enabled"))["id"] == routine.id

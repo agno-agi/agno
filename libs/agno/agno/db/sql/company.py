@@ -848,7 +848,9 @@ def update_goal_row(
     return dict(result._mapping) if result else None
 
 
-def initialize_company_details(sess: Any, table: Any, name: str, description: Optional[str]) -> Dict[str, Any]:
+def initialize_company_details(
+    sess: Any, table: Any, name: str, description: Optional[str], *, update_existing: bool = True
+) -> Dict[str, Any]:
     """Keep one row: configuration fills or updates it until a human edits it, then never overwrites.
 
     An edit always moves updated_at past created_at, so equal timestamps mean never edited.
@@ -865,6 +867,9 @@ def initialize_company_details(sess: Any, table: Any, name: str, description: Op
         .on_conflict_do_nothing(index_elements=[table.c.id])
     )
     current = sess.execute(select(table).where(table.c.id == "company")).one()._mapping
+    # A manager without explicit settings may create the row, but never replace another deployment's settings.
+    if not update_existing:
+        return dict(current)
     if current["created_at"] != current["updated_at"] or (current["name"], current["description"]) == (
         name,
         description,
