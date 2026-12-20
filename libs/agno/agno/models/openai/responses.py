@@ -130,6 +130,13 @@ class OpenAIResponses(Model):
         """
         return self.use_previous_response_id and self._effective_store() is not False
 
+    def _chained_instructions(self, messages: List[Message]) -> Optional[str]:
+        """Use the same system text for generation and the token count that triggers compaction."""
+        if not (self._using_reasoning_model() and self._chains_responses()):
+            return None
+        system_content = [message.get_content_string() for message in messages if message.role == "system"]
+        return "\n\n".join(system_content) if system_content else None
+
     def _chain_rejected(self, request_params: Dict[str, Any], exc: "APIStatusError") -> bool:
         """Whether the request failed only because the response Agno chained from no longer exists.
 
@@ -459,9 +466,9 @@ class OpenAIResponses(Model):
             else:
                 # A chained response keeps the earlier input items but not the earlier instructions,
                 # so the system message goes as instructions to reach the model as rebuilt for this run.
-                system_content = [message.get_content_string() for message in messages if message.role == "system"]
-                if system_content:
-                    request_params["instructions"] = "\n\n".join(system_content)
+                instructions = self._chained_instructions(messages)
+                if instructions is not None:
+                    request_params["instructions"] = instructions
 
                 # Check if the last assistant message has a previous_response_id to continue from
                 previous_response_id = None
@@ -861,7 +868,9 @@ class OpenAIResponses(Model):
             response = self.get_client().responses.input_tokens.count(
                 model=self.id,
                 input=formatted_input,  # type: ignore
-                instructions=self.instructions,  # type: ignore
+                instructions=(self.request_params or {}).get(
+                    "instructions", self._chained_instructions(messages) or self.instructions
+                ),
                 tools=formatted_tools,  # type: ignore
             )
             return response.input_tokens + count_schema_tokens(output_schema, self.id)
@@ -887,7 +896,9 @@ class OpenAIResponses(Model):
             response = await self.get_async_client().responses.input_tokens.count(
                 model=self.id,
                 input=formatted_input,  # type: ignore
-                instructions=self.instructions,  # type: ignore
+                instructions=(self.request_params or {}).get(
+                    "instructions", self._chained_instructions(messages) or self.instructions
+                ),
                 tools=formatted_tools,  # type: ignore
             )
             return response.input_tokens + count_schema_tokens(output_schema, self.id)

@@ -341,6 +341,7 @@ async def test_count_tokens_counts_the_whole_history_despite_stored_response_ids
 
     transport = httpx.MockTransport(handle)
     messages = [
+        Message(role="system", content="Count the current instructions"),
         Message(role="user", content="first question"),
         Message(role="assistant", content="first answer", provider_data={"response_id": "resp_1"}),
         Message(role="user", content="second question"),
@@ -356,5 +357,40 @@ async def test_count_tokens_counts_the_whole_history_despite_stored_response_ids
     assert counted == 123
     path, payload = requests[0]
     assert path.endswith("/responses/input_tokens")
+    assert payload["instructions"] == "Count the current instructions"
     assert "previous_response_id" not in payload
     assert [item["content"] for item in payload["input"]] == ["first question", "first answer", "second question"]
+
+
+@pytest.mark.parametrize("mode", ["sync", "async", "sync_stream", "async_stream"])
+async def test_compaction_breaks_chain_but_keeps_phase_instructions_and_turn_context(response_client, mode):
+    from agno.compaction import Compaction, CompactionRecord
+
+    history = [
+        Message(role="user", content="Old question"),
+        Message(role="assistant", content="Old answer"),
+        Message(role="user", content="Kept question"),
+        Message(role="assistant", content="Kept answer", provider_data={"response_id": "resp_old", "phase": "final_answer"}),
+    ]
+    record = CompactionRecord(messages_compacted=2, summary="Earlier summary", first_kept_message_id=history[2].id)
+    messages = [
+        Message(role="system", content="Current instructions"),
+        *Compaction().apply_record(history, record),
+        Message(role="user", content="Current context", add_to_agent_memory=False),
+        Message(role="user", content="Current question"),
+    ]
+    requests, transport = response_client
+    with OpenAI(api_key="test", http_client=httpx.Client(transport=transport)) as client:
+        async with AsyncOpenAI(api_key="test", http_client=httpx.AsyncClient(transport=transport)) as async_client:
+            model = OpenAIResponses(id="gpt-5.6-luna", client=client, async_client=async_client)
+            await _invoke(model, mode, messages)
+
+    (body,) = requests
+    assert "previous_response_id" not in body
+    assert body["instructions"] == "Current instructions"
+    summary, question, answer, context, current = body["input"]
+    assert "Earlier summary" in summary["content"]
+    assert question["content"] == "Kept question"
+    assert answer == {"role": "assistant", "content": "Kept answer", "phase": "final_answer"}
+    assert [context["content"], current["content"]] == ["Current context", "Current question"]
+    assert history[-1].provider_data["response_id"] == "resp_old"
