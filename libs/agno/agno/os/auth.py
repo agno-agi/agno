@@ -74,6 +74,7 @@ async def require_verified_public_workflow(request: Request, settings: AgnoAPISe
         action = "read" if request.method == "GET" else "run"
         if not await acheck_resource_access(request, workflow_id, "workflows", action):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
+    request.state._agno_public_workflow_app = request.app
 
 
 @lru_cache(maxsize=1)

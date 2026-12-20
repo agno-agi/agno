@@ -2784,9 +2784,10 @@ def get_workflow_router(
         )
 
     async def require_poll_access(request: Request) -> None:
-        # A verified service account can poll its own runs after losing permission
-        # to start new ones. Keep the existing execution gate for other callers.
-        action = "read" if getattr(request.state, "_agno_verified_pat_app", None) is request.app else "run"
+        # Bounded workflow requests and verified service accounts poll with read permission.
+        public_workflow = getattr(request.state, "_agno_public_workflow_app", None) is request.app
+        service_account = getattr(request.state, "_agno_verified_pat_app", None) is request.app
+        action = "read" if public_workflow or service_account else "run"
         await require_resource_access("workflows", action, "workflow_id")(request)
 
     @router.get(

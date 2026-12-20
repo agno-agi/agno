@@ -22,17 +22,20 @@ def service_description() -> str:
     return "Ask the support agent for help with Agno."
 
 
+class Page(BaseModel):
+    path: str
+    title: str | None = None
+
+
 class Deployment(BaseModel):
-    pages: list[dict[str, str]]
+    pages: list[Page]
 
 
 def check_docs(step_input: StepInput) -> StepOutput:
     """Check that every page in a deployment has a title."""
     pages = step_input.input.pages
     return StepOutput(
-        content={
-            "missing_titles": [page["path"] for page in pages if not page.get("title")]
-        }
+        content={"missing_titles": [page.path for page in pages if not page.title]}
     )
 
 
