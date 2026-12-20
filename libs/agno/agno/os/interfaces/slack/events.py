@@ -249,7 +249,6 @@ async def _on_run_content(chunk: BaseRunOutputEvent, state: StreamState, stream:
     content = getattr(chunk, "content", None)
     if content is not None:
         state.content_streamed = True
-        state.streamed_content += str(content)
         # The final answer replaces the draft an output model was given
         state.intermediate_buffer = ""
         state.append_content(content)

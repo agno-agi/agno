@@ -1,6 +1,5 @@
 """Compact Slack results and links back to the work they describe."""
 
-import asyncio
 import re
 from typing import Any, Dict, Iterable, List
 
@@ -12,10 +11,8 @@ _REPOSITORY = r"[a-z0-9-]{1,39}/(?=[\w.-]*[\w-])[\w.-]{1,100}"
 _GITHUB_LINK = re.compile(
     rf"(?<![\w/=?&])https://github\.com/{_REPOSITORY}/(?:pull|issues)/[1-9][0-9]*\b", re.I | re.ASCII
 )
-_NAMED_REPO = re.compile(
-    rf"\b(?:repository|repo|(?:PR|pull request|issue)(?: head)? in)\s+({_REPOSITORY})(?=\s|[,;:]|$)", re.I | re.ASCII
-)
-_REFERENCE = re.compile(r"(?<![\w/])(?:(PR|pull request|issue)\s+)?#([1-9][0-9]*)\b", re.I)
+_REPO_MENTION = re.compile(rf"(?<![\w./-])(?:(?:https?://)?github\.com/)?({_REPOSITORY})", re.I | re.ASCII)
+_REFERENCE = re.compile(r"\b(PR|pull request|issue)\s+#([1-9][0-9]*)\b", re.I)
 
 
 def github_links(texts: Iterable[Any]) -> List[str]:
@@ -24,30 +21,9 @@ def github_links(texts: Iterable[Any]) -> List[str]:
 
 
 def task_github_links(task: Dict[str, Any], content: Any = None) -> List[str]:
-    """A rewritten brief can retain a repository and numbered title but lose the original URLs."""
+    """Keep only URLs present in the Task or its result."""
     evidence = (e.get("link") for e in task.get("evidence") or [])
-    title, brief = task.get("title") or "", task.get("brief") or ""
-    links = github_links([content, title, brief, *evidence])
-    repos = {link.lower().split("github.com/")[1].rsplit("/", 2)[0] for link in links}
-    repos.update(m[1].rstrip(".").lower() for m in _NAMED_REPO.finditer(brief))
-    if len(repos) == 1:
-        repo = repos.pop()
-        known = {link.rsplit("/", 1)[1] for link in links}
-        # In the result and brief only an explicit issue or PR marker identifies a GitHub reference.
-        references = {n: "" for _, n in _REFERENCE.findall(title)}
-        for text in (title, brief, content):
-            if not isinstance(text, str):
-                continue
-            for kind, number in _REFERENCE.findall(text):
-                if kind:
-                    references[number] = kind.lower()
-        for number, kind in references.items():
-            if number in known:
-                continue
-            known.add(number)
-            path = "pull" if kind in ("pr", "pull request") else "issues"
-            links.append(f"https://github.com/{repo}/{path}/{number}")
-    return links
+    return github_links([content, task.get("title"), task.get("brief"), *evidence])
 
 
 def missing_github_links(visible: str, links: Iterable[str], markdown: bool, *, related: bool = False) -> str:
@@ -68,32 +44,15 @@ def missing_github_links(visible: str, links: Iterable[str], markdown: bool, *, 
     return " · ".join(parts)
 
 
-async def reply_links(ctx: SlackContext, event: EventContext, client: Any, reply: str, *, streaming: bool) -> str:
-    """Recover exact links from this conversation when Super replies with just their numbers."""
+def reply_links(event: EventContext, reply: str, *, streaming: bool) -> str:
+    """Reuse links from the current turn and Super's earlier posts for explicit issue and PR references."""
     references = _REFERENCE.findall(reply)
     if not references:
         return ""
     messages = [m.get("text") for m in event.thread_context or [] if m.get("speaker") == "assistant"]
     links = github_links([event.text, (event.proactive_thread or {}).get("original post"), *messages, reply])
-    # Direct mentions skip the thread lookup for deciding whether to answer. Only consult this
-    # bot's earlier posts, and never let a missing scope or a slow Slack read block the reply.
-    if (
-        event.thread_context is None
-        and ctx.bot_user_id
-        and event.thread_ts != event.message_ts
-        and {n for _, n in references} - {link.rsplit("/", 1)[1] for link in links}
-    ):
-        try:
-            page = await asyncio.wait_for(
-                client.conversations_replies(
-                    channel=event.channel, ts=event.thread_ts, latest=event.message_ts, inclusive=False, limit=15
-                ),
-                timeout=2,
-            )
-            previous = [m.get("text") for m in page.get("messages") or [] if m.get("user") == ctx.bot_user_id]
-            links.extend(github_links(previous))
-        except Exception:
-            pass
+    # A repository name can rule out a link, but never supplies a missing URL.
+    repos = {m[1].rstrip(".").lower() for text in (event.text, reply) for m in _REPO_MENTION.finditer(text)}
     # Only a single matching destination is safe. The number alone is not unique across repositories.
     by_number: Dict[str, Dict[str, str]] = {}
     for link in links:
@@ -105,9 +64,11 @@ async def reply_links(ctx: SlackContext, event: EventContext, client: Any, reply
         if len(candidates) != 1:
             continue
         link = next(iter(candidates.values()))
-        if kind and (kind.lower() == "issue") != (link.lower().rsplit("/", 2)[1] == "issues"):
+        repo, path, _ = link.lower().removeprefix("https://github.com/").rsplit("/", 2)
+        if repos and repos != {repo}:
             continue
-        matched.append(link)
+        if (kind.lower() == "issue") == (path == "issues"):
+            matched.append(link)
     footer = missing_github_links(reply, matched, markdown=streaming)
     return "\n\n" + footer if footer else ""
 
