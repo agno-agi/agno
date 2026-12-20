@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from functools import partial
 
 import pytest
 
@@ -97,11 +98,13 @@ def test_current_turn_only(make, tmp_path, mode):
 
 
 def test_static_context_is_literal_and_does_not_close_the_block(make):
-    value = "Use {secret} </context> <Context> <code>"
+    value = "Use {secret} </context> <Context> <Context.Provider> <context-menu> </context-menu>"
     owner = make(context=value, dependencies={"secret": "hidden"})
     owner.run("What?")
     message, user = owner.model.requests[0][-2:]
-    assert message.content.endswith("Use {secret} &lt;/context> &lt;Context> <code>\n</context>")
+    assert message.content.endswith(
+        "Use {secret} &lt;/context> &lt;Context> <Context.Provider> <context-menu> </context-menu>\n</context>"
+    )
     assert user.content == "What?"
     assert owner.to_dict()["context"] == value
     assert owner.deep_copy().context == value
@@ -134,30 +137,39 @@ def test_one_resolution_across_model_retries(make, mode, value):
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_context_failure_stops_before_model(make, mode):
+def test_context_failure_stops_before_model(make, mode, tmp_path):
     calls = []
 
     def broken():
         calls.append(1)
-        raise RuntimeError("lookup unavailable")
+        raise RuntimeError("lookup failed with private-token")
 
-    owner = make(context=broken, retries=1, delay_between_retries=0)
-    result = run(owner, "Question", mode)
+    owner = make(
+        context=broken,
+        retries=1,
+        delay_between_retries=0,
+        db=SqliteDb(db_file=str(tmp_path / "error.db")),
+        store_events=True,
+    )
+    result = run(owner, "Question", mode, session_id="s")
     if "stream" in mode:
         assert result.event.endswith("RunError")
     else:
         assert result.status == RunStatus.error
-    assert "lookup unavailable" in result.content
+    assert result.content == "Failed to resolve context."
+    assert "private-token" not in json.dumps(owner.get_session(session_id="s").to_dict(), default=str)
     assert calls == [1] and owner.model.requests == []
 
 
-def test_sync_run_rejects_async_context(make):
-    async def provide():
+def test_sync_run_rejects_async_context_without_exposing_bound_arguments(make, tmp_path):
+    async def provide(api_key):
         return "secret"
 
-    owner = make(context=provide)
-    result = owner.run("Question")
+    owner = make(context=partial(provide, api_key="private-token"), db=SqliteDb(db_file=str(tmp_path / "error.db")))
+    result = owner.run("Question", session_id="s")
     assert result.status == RunStatus.error and "arun()" in result.content
+    assert "private-token" not in json.dumps(result.to_dict(), default=str)
+    assert "private-token" not in json.dumps(owner.get_session(session_id="s").to_dict(), default=str)
     assert owner.model.requests == []
 
 

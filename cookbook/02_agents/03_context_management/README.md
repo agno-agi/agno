@@ -19,7 +19,9 @@ agent = Agent(
 
 Pass a string or a function that returns a string. A function can request `run_input`, `run_context`, `session`, `session_state` and `agent` by name. Read the question from `run_input.input_content` and resolved dependencies from `run_context.dependencies`. Use `arun()` or `aprint_response()` for an async function.
 
-Agno resolves context once after loading the session and running pre-hooks. It sends the result inside a `<context>` block immediately before the current user message, after history. When you supply a list of messages, Agno looks for the last user message after the last assistant reply. It skips the lookup if there's no such message. Retries and tool calls reuse this turn's context. A new turn gets a fresh lookup. A continuation uses the stored conversation without rerunning the lookup.
+Agno resolves context once after loading the session and running pre-hooks. It sends the result inside a `<context>` block immediately before the current user message, after history. When you supply a list of messages, Agno looks for the last user message after the last assistant reply. It skips the lookup if there's no such message. Retries and tool calls reuse this turn's context. A new turn gets a fresh lookup.
+
+If a tool pauses for confirmation, Agno leaves the context message out of the saved run. When you call `continue_run()` or `acontinue_run()`, Agno neither resends that message nor repeats the lookup. A provider that manages conversation history may still have the earlier context.
 
 Return `None` or blank text to skip the message. A lookup error stops the run. If retrieval is optional, handle the expected error in your function.
 

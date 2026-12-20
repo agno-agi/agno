@@ -15,6 +15,8 @@ The context message belongs to the leader's run. Members can have their own cont
 
 Use a string, a synchronous function, or an async function with `arun()`. A function can request `team`, `run_input`, `run_context`, `session` and `session_state` by name. Agno sends the context after history and before the current user message. See [Agent context](../../02_agents/03_context_management/README.md) for parameter choices, error handling and provider-managed history.
 
+If a tool pauses for confirmation, Agno leaves the context message out of the saved run. When you call `continue_run()` or `acontinue_run()`, Agno neither resends that message nor repeats the lookup. A provider that manages conversation history may still have the earlier context.
+
 ## Prerequisites
 
 - Load environment variables (for example, OPENAI_API_KEY) via direnv allow.
