@@ -406,12 +406,15 @@ class PageCoordinator:
     def _vector_name(self) -> str:
         return _identifier(self.vector.schema) + "." + _identifier(self.vector.table_name)
 
-    def _ready(self, budget: Optional[WorkBudget] = None) -> None:
-        if getattr(self.knowledge, "_page_ready", False) and self.catalog is not None:
-            return
-        if self.index_url is None:
+    def _ready(self) -> None:
+        if not getattr(self.knowledge, "_page_ready", False) or self.catalog is None:
             raise ValueError("call Knowledge.setup() before serving or synchronizing pages")
-        self.setup(budget=budget)
+
+    def _catalog_scope(self, conn: Any) -> str:
+        """Check the binding in the same snapshot that will return the rows."""
+        if not self._check_binding(conn):
+            raise ValueError("page namespace is not initialized")
+        return self.namespace
 
     def _settings(self, conn: Any, budget: WorkBudget) -> None:
         timeout = max(1, int(min(budget.remaining(), 30) * 1000))
@@ -424,7 +427,7 @@ class PageCoordinator:
     def _snapshot(self, budget: Optional[WorkBudget] = None, *, snapshot: Optional[str] = None):
         from agno.db.postgres._bounded import optional_connection, primary_connection
 
-        self._ready(budget)
+        self._ready()
         with (
             optional_connection(budget or WorkBudget(2))
             if snapshot is not None
@@ -439,6 +442,8 @@ class PageCoordinator:
                 quoted = literal(snapshot).compile(dialect=self.engine.dialect, compile_kwargs={"literal_binds": True})
                 conn.execute(text("SET TRANSACTION SNAPSHOT " + str(quoted)))
             self._settings(conn, budget or WorkBudget(2))
+            if self.index_url is not None and snapshot is None:
+                self._catalog_scope(conn)
             yield conn
 
     def _source_binding(self, conn: Any, *, lock: bool = False) -> PageSourceBinding:
@@ -473,7 +478,7 @@ class PageCoordinator:
             raise ValueError("source relocation must preserve the discovery path")
         if type(dry_run) is not bool:
             raise ValueError("dry_run must be a boolean")
-        self._ready(budget)
+        self._ready()
         with primary_connection(budget), self.engine.begin() as conn:
             self._settings(conn, budget)
             if not conn.execute(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": self.lock_key}).scalar_one():
@@ -585,6 +590,19 @@ class PageCoordinator:
         if not rows or rows[0].metadata["_agno"]["page"]["path"] != path:
             raise PageNotFound()
         return self._checked(rows[0])
+
+    def _prune_failed_attempts(self, conn: Any) -> None:
+        # After a complete, successful sync, every live page has a publication.
+        catalog = self.catalog
+        metadata = catalog.c.metadata["_agno"]
+        conn.execute(
+            delete(catalog).where(
+                catalog.c.type == "page",
+                catalog.c.status == "failed",
+                metadata["namespace"].as_string() == self.namespace,
+                metadata["page"].is_(None),
+            )
+        )
 
     def _page_id(self, path: str) -> str:
         return _digest(self.backend.table.fullname + ":" + self.namespace + ":" + path)
@@ -1200,7 +1218,7 @@ class PageCoordinator:
             raise ValueError("invalid_search_alternatives")
         if type(max_output_bytes) is not int or not MAX_JSON_BYTES <= max_output_bytes <= MAX_SEARCH_JSON_BYTES:
             raise ValueError("invalid_search_output_budget")
-        self._ready(budget)
+        self._ready()
         budget = budget or WorkBudget(2)
         queries = [query.strip()]
         for alternative in alternatives or []:
@@ -1487,7 +1505,7 @@ class PageCoordinator:
 
         if validate_discovery is not None and not callable(validate_discovery):
             raise ValueError("validate_discovery must be a synchronous callable")
-        self._ready(budget)
+        self._ready()
         budget = budget or WorkBudget(3900)
         source: Optional[PageSource] = None
         updated = deleted = failed = unknown = processed = discovered = 0
@@ -1662,6 +1680,8 @@ class PageCoordinator:
                 if not conn.invalidated and not conn.closed:
                     with conn.begin():
                         self._settings(conn, budget)
+                        if source.complete and not errors and not failed and not unknown:
+                            self._prune_failed_attempts(conn)
                         self._source_attempt(conn, source, "partial" if errors else "completed", report)
                 log_debug(
                     f"Page sync {report.status}: namespace={self.namespace}; "

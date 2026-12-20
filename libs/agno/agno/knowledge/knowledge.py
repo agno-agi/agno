@@ -205,6 +205,12 @@ class Knowledge(RemoteKnowledge):
 
         self.construct_readers()
 
+    def _ensure_page_setup(self) -> None:
+        """Hook for collections that support automatic setup before a page operation."""
+
+    async def _aensure_page_setup(self) -> None:
+        """Async setup hook, called before reserving a read worker."""
+
     def _pages(self):
         from agno.knowledge.page._coordinator import PageCoordinator
 
@@ -372,6 +378,7 @@ class Knowledge(RemoteKnowledge):
         on_progress is a short synchronous observer; failures disable observation
         without failing publication. Use stream_sync_pages for bounded iteration.
         """
+        self._ensure_page_setup()
         return self._pages().sync(
             url=url,
             public_url=public_url,
@@ -400,6 +407,7 @@ class Knowledge(RemoteKnowledge):
         """
         from agno.knowledge.page._coordinator import SYNC_WORKERS
 
+        await self._aensure_page_setup()
         return await SYNC_WORKERS.run(
             self._pages().sync,
             url=url,
@@ -424,6 +432,7 @@ class Knowledge(RemoteKnowledge):
 
         if "on_progress" in kwargs:
             raise ValueError("stream_sync_pages manages its own progress observer")
+        self._ensure_page_setup()
         yield from SYNC_WORKERS.stream(self._pages().sync, seconds=3900, **kwargs)
 
     async def astream_sync_pages(self, **kwargs: Any) -> AsyncIterator[Union[PageSyncProgress, SyncReport]]:
@@ -433,6 +442,7 @@ class Knowledge(RemoteKnowledge):
 
         if "on_progress" in kwargs:
             raise ValueError("astream_sync_pages manages its own progress observer")
+        await self._aensure_page_setup()
         events = SYNC_WORKERS.astream(self._pages().sync, seconds=3900, **kwargs)
         # try/finally rather than contextlib.aclosing, which does not exist on Python 3.9.
         try:
@@ -445,12 +455,14 @@ class Knowledge(RemoteKnowledge):
         """Inspect the namespace's current storage/source binding without mutations."""
         from agno.knowledge.page._coordinator import READ_WORKERS
 
+        self._ensure_page_setup()
         return READ_WORKERS.run_sync(self._pages().inspect_source, seconds=5)
 
     async def ainspect_page_source(self) -> PageSourceBinding:
         """Async inspect_page_source on bounded workers."""
         from agno.knowledge.page._coordinator import READ_WORKERS
 
+        await self._aensure_page_setup()
         return await READ_WORKERS.run(self._pages().inspect_source, seconds=5)
 
     def migrate_page_source(
@@ -470,6 +482,7 @@ class Knowledge(RemoteKnowledge):
         """
         from agno.knowledge.page._coordinator import READ_WORKERS
 
+        self._ensure_page_setup()
         return READ_WORKERS.run_sync(
             self._pages().migrate_source,
             expected_source=expected_source,
@@ -484,6 +497,7 @@ class Knowledge(RemoteKnowledge):
         """Async migrate_page_source; cancellation retains capacity until transaction cleanup."""
         from agno.knowledge.page._coordinator import READ_WORKERS
 
+        await self._aensure_page_setup()
         return await READ_WORKERS.run(
             self._pages().migrate_source,
             expected_source=expected_source,
@@ -505,6 +519,7 @@ class Knowledge(RemoteKnowledge):
         max_output_bytes bounds the UTF-8 serialized SearchResult, including metadata,
         from 24,000 through 32,000 bytes. It controls output clipping, not ranking.
         """
+        self._ensure_page_setup()
         return self._pages().search(query, alternatives=alternatives, limit=limit, max_output_bytes=max_output_bytes)
 
     async def asearch_pages(
@@ -524,6 +539,7 @@ class Knowledge(RemoteKnowledge):
         from agno.knowledge.page._coordinator import READ_WORKERS
 
         try:
+            await self._aensure_page_setup()
             return await READ_WORKERS.run(
                 self._pages().search,
                 query,
@@ -545,6 +561,7 @@ class Knowledge(RemoteKnowledge):
         from agno.knowledge.page import PageError
 
         try:
+            self._ensure_page_setup()
             return self._pages().read(path, revision=revision, offset=offset, max_chars=max_chars)
         except (TimeoutError, asyncio.TimeoutError, PoolTimeout, DBAPIError) as exc:
             raise PageError() from exc
@@ -560,6 +577,7 @@ class Knowledge(RemoteKnowledge):
         from agno.knowledge.page._coordinator import READ_WORKERS
 
         try:
+            await self._aensure_page_setup()
             return await READ_WORKERS.run(
                 self._pages().read, path, revision=revision, offset=offset, max_chars=max_chars, seconds=2
             )
@@ -592,6 +610,7 @@ class Knowledge(RemoteKnowledge):
         if max_chars == 0:
             return None
         try:
+            self._ensure_page_setup()
             return READ_WORKERS.run_sync(
                 self._pages().read_full, path, revision=revision, max_chars=max_chars, seconds=timeout
             )
@@ -616,6 +635,7 @@ class Knowledge(RemoteKnowledge):
         if max_chars == 0:
             return None
         try:
+            await self._aensure_page_setup()
             return await READ_WORKERS.run(
                 self._pages().read_full, path, revision=revision, max_chars=max_chars, seconds=timeout
             )
@@ -630,6 +650,7 @@ class Knowledge(RemoteKnowledge):
         from agno.knowledge.page import PageError
 
         try:
+            self._ensure_page_setup()
             return self._pages().grep(query, prefix=prefix, ignore_case=ignore_case, limit=limit)
         except (TimeoutError, asyncio.TimeoutError, PoolTimeout, DBAPIError) as exc:
             raise PageError() from exc
@@ -645,6 +666,7 @@ class Knowledge(RemoteKnowledge):
         from agno.knowledge.page._coordinator import READ_WORKERS
 
         try:
+            await self._aensure_page_setup()
             return await READ_WORKERS.run(
                 self._pages().grep, query, prefix=prefix, ignore_case=ignore_case, limit=limit, seconds=2
             )
@@ -659,6 +681,7 @@ class Knowledge(RemoteKnowledge):
         from agno.knowledge.page import PageError
 
         try:
+            self._ensure_page_setup()
             return self._pages().list(prefix=prefix, cursor=cursor, limit=limit)
         except (TimeoutError, asyncio.TimeoutError, PoolTimeout, DBAPIError) as exc:
             raise PageError() from exc
@@ -672,6 +695,7 @@ class Knowledge(RemoteKnowledge):
         from agno.knowledge.page._coordinator import READ_WORKERS
 
         try:
+            await self._aensure_page_setup()
             return await READ_WORKERS.run(self._pages().list, prefix=prefix, cursor=cursor, limit=limit, seconds=2)
         except (TimeoutError, asyncio.TimeoutError, PoolTimeout, DBAPIError) as exc:
             raise PageError() from exc
@@ -1350,9 +1374,6 @@ class Knowledge(RemoteKnowledge):
     def _catalog_filters(self, *, listing: bool = False) -> Dict[str, Any]:
         return {"linked_to": self.name} if listing else {}
 
-    async def _acatalog_filters(self, *, listing: bool = False) -> Dict[str, Any]:
-        return self._catalog_filters(listing=listing)
-
     def get_content(
         self,
         limit: Optional[int] = None,
@@ -1367,6 +1388,7 @@ class Knowledge(RemoteKnowledge):
         if isinstance(self.contents_db, AsyncBaseDb):
             raise ValueError("get_content() is not supported for async databases. Please use aget_content() instead.")
 
+        self._ensure_page_setup()
         # A scoped read returns the caller's rows plus shared ones (user_id IS NULL)
         contents, count = self.contents_db.get_knowledge_contents(
             limit=limit,
@@ -1389,7 +1411,8 @@ class Knowledge(RemoteKnowledge):
         if self.contents_db is None:
             raise ValueError("No contents db provided")
 
-        filters = await self._acatalog_filters(listing=True)
+        await self._aensure_page_setup()
+        filters = self._catalog_filters(listing=True)
         if isinstance(self.contents_db, AsyncBaseDb):
             contents, count = await self.contents_db.get_knowledge_contents(
                 limit=limit,
@@ -1419,6 +1442,7 @@ class Knowledge(RemoteKnowledge):
                 "get_content_by_id() is not supported for async databases. Please use aget_content_by_id() instead."
             )
 
+        self._ensure_page_setup()
         content_row = self.contents_db.get_knowledge_content(content_id, user_id=user_id, **self._catalog_filters())
         if content_row is None:
             return None
@@ -1428,7 +1452,8 @@ class Knowledge(RemoteKnowledge):
         if self.contents_db is None:
             raise ValueError("No contents db provided")
 
-        filters = await self._acatalog_filters()
+        await self._aensure_page_setup()
+        filters = self._catalog_filters()
         if isinstance(self.contents_db, AsyncBaseDb):
             content_row = await self.contents_db.get_knowledge_content(content_id, user_id=user_id, **filters)
         else:
@@ -1449,6 +1474,7 @@ class Knowledge(RemoteKnowledge):
                 "get_content_status() is not supported for async databases. Please use aget_content_status() instead."
             )
 
+        self._ensure_page_setup()
         content_row = self.contents_db.get_knowledge_content(content_id, user_id=user_id, **self._catalog_filters())
         if content_row is None:
             return None, "Content not found"
@@ -1461,7 +1487,8 @@ class Knowledge(RemoteKnowledge):
         if self.contents_db is None:
             raise ValueError("No contents db provided")
 
-        filters = await self._acatalog_filters()
+        await self._aensure_page_setup()
+        filters = self._catalog_filters()
         if isinstance(self.contents_db, AsyncBaseDb):
             content_row = await self.contents_db.get_knowledge_content(content_id, user_id=user_id, **filters)
         else:
