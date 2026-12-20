@@ -105,6 +105,7 @@ python emem.py
 python peer_cash.py
 python magic_hour.py
 python getyoutubetranscript.py
+python battle_training.py
 ```
 
 ## How It Works
