@@ -282,10 +282,9 @@ async def db_lifespan(app: FastAPI, agent_os: "AgentOS"):
             await agent_os._authz_role_store._aapply_pending_setup()
             await agent_os._authz_role_store._aprovision_service_accounts(agent_os._service_account_db)
             await agent_os._authz_role_store._araise_if_former_manager_policies()
-            if agent_os._authz_role_store._has_declared_accounts:
-                from agno.os.service_accounts import _prepare_credentials
+            from agno.os.service_accounts import _prepare_credentials
 
-                await _prepare_credentials(app)
+            await _prepare_credentials(app, auto_provision=agent_os.auto_provision_dbs)
 
         yield
     finally:

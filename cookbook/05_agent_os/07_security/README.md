@@ -283,9 +283,11 @@ for integrations that must be isolated from one another.
 
 For an overlapping rollout, issue a second name, switch the integration,
 then revoke the old token. Revoke expired entries before reusing their names.
-Credential changes and their audit records commit together. The audit contains
-actor and credential IDs, with no secret. Use the authorization audit API
-with auditing enabled to inspect these events.
+Credential changes and their local audit records commit together. The audit
+contains actor and credential IDs, with no secret. With auditing enabled,
+use `GET /authz/audit` to inspect database events. AgentOS forwards committed
+events to a separate authorization database or custom audit sink on a
+best-effort basis. If forwarding fails, the local record remains available.
 
 The hook sends the saved bearer with a form POST to
 `/workflows/sync-docs/runs`, then reads
@@ -296,23 +298,46 @@ request validation, ownership checks and the public deployment's limits.
 
 ### Migration and rolling deployments
 
-Use a stable AgentOS ID and a shared database for all replicas. PostgreSQL and
-SQLite automatically add nullable management columns to the service account
-table and a separate credential table (by default `agno_service_account_tokens`).
-The first startup with declared accounts needs schema change permissions.
-Existing API-created accounts retain their original tokens and scopes.
-Only a digest and display prefix are stored for new secrets. Each authentication
-checks the database and live role. Edit existing role grants through the roles
-API. A Python role declaration seeds a new role, and later restarts preserve
-stored permissions, including an intentionally empty machine role.
+Use a stable AgentOS ID and share the account database across replicas.
+With automatic provisioning enabled, the first startup with declared accounts
+adds nullable columns to the account table and creates the credential and
+audit tables on PostgreSQL or SQLite. Existing API-created tokens and
+tokenless accounts keep working. Only a digest and display prefix are stored
+for new secrets.
 
-Removing or renaming a declaration blocks the old token on upgraded replicas.
-A different role ID also fails closed until reconciliation. **After all replicas
-agree on the new declarations**, an administrator must call
-`POST /service-accounts/reconcile` to apply reassignments and permanently
-revoke credentials for removed names. Reconcile before reusing a removed name.
-During a rolling update an old replica can still serve the previous declaration.
-For an immediate cutoff, revoke credentials before deploying. A renamed account
-has a new identity and needs fresh credentials. Reconciliation never transfers
-tokens to a different name. When rolling back to an older framework version,
-leave the additive schema in place and revoke new credentials before rollback.
+For workers without schema permissions, set `auto_provision_dbs=False`.
+An existing tokenless deployment can start before migration. Credential
+management returns 503 until the tables are ready and workers restart.
+To upgrade, set `AGNO_DB_URL` in the schema owner's environment to a synchronous
+SQLAlchemy URL and run the following command once.
+
+```sh
+python -m agno.db.migrations.service_account_tokens
+```
+
+For a custom PostgreSQL schema add `--schema my_schema`. For a custom account
+table add `--table my_service_accounts`. Grant workers access to read and write
+the tables, including `agno_service_account_tokens` and `agno_authz_audit`
+by default. Restart the workers. Running the migration again is safe.
+
+AgentOS applies declarations automatically at startup. Each request checks
+the current credential and live role.
+
+- Edit grants through the roles API. Python seeds a new role, and later
+  restarts preserve stored permissions, including an empty machine role.
+- Assign a different role to the same account to keep its credentials under
+  the new role. Running replicas with a different binding reject those tokens.
+- Removing a declaration permanently revokes its credentials when the updated
+  deployment starts, even if it removes the last account. Reusing the name
+  cannot restore old credentials. A renamed account needs fresh credentials.
+
+If the account database is unreachable when you remove the last declaration,
+a JWT-only deployment can still start with managed credentials unavailable.
+Restart it after recovery to record the removal before reusing that name.
+
+The last successful startup for a deployment ID determines its bindings. Drain older
+versions and prevent them from restarting with stale declarations during a
+rollout. Restarting an older configuration can restore its role assignments.
+For an immediate cutoff, revoke the credential before rollout. When reverting
+to a framework version without credential support, revoke new credentials
+first and leave the additive schema in place.

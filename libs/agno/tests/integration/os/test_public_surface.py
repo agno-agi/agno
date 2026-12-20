@@ -427,3 +427,42 @@ def test_private_background_workflow_and_revocation_across_replicas(engine, mana
         assert first.delete(path + "/" + issued.json()["id"], headers=admin).status_code == 204
         assert second.get(poll, headers=headers, params=params).status_code == 401
         assert second.post(route, headers=headers, data=fields).status_code == 401
+
+
+def test_replicas_upgrade_tokenless_accounts_together(engine):
+    """Each replica has an independent pool and table cache, as on a rolling upgrade."""
+    import asyncio
+    from threading import Barrier
+
+    from sqlalchemy import inspect
+
+    from agno.os.authz import Authorization, Role, ServiceAccount
+
+    schema = "upgrade_" + uuid4().hex[:8]
+    role = Role("docs-sync", ["workflows:sync-docs:run", "workflows:sync-docs:read"])
+    worker = ServiceAccount("docs-sync-worker", role)
+    db = PostgresDb(db_engine=engine, db_schema=schema)
+    db._create_all_tables()
+    asyncio.run(worker._provision(db))
+    assert not inspect(engine).has_table(db.authz_audit_table_name, schema=schema)
+    replicas = []
+    for _ in range(5):
+        adapter = PostgresDb(db_engine=create_engine(engine.url), db_schema=schema)
+        auth = Authorization(
+            roles=[role],
+            service_accounts=[worker],
+            verification_keys=["test-only-issuer-key-for-upgrade-32"],
+            algorithm="HS256",
+        )
+        replicas.append(AgentOS(id="upgrade", db=adapter, authorization=auth, telemetry=False).get_app())
+    barrier = Barrier(len(replicas))
+
+    def start(app):
+        barrier.wait(timeout=30)
+        with TestClient(app):
+            assert app.state.service_account_verifier._credentials is not None
+
+    with ThreadPoolExecutor(len(replicas)) as pool:
+        list(pool.map(start, replicas))
+    assert inspect(engine).has_table(db.authz_audit_table_name, schema=schema)
+    assert inspect(engine).has_table("agno_service_account_tokens", schema=schema)

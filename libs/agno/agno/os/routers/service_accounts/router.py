@@ -330,7 +330,7 @@ def get_service_accounts_router(os_db: Any, settings: Any) -> APIRouter:
             if existing.get("managed_by"):
                 from agno.os.routers.service_accounts.tokens import _store
 
-                credentials = await _store(request)
+                credentials = _store(request)
                 try:
                     await credentials._revoke_account(service_account_id, actor)
                 except LookupError:

@@ -18,7 +18,6 @@ from agno.os.service_accounts import (
     _MANAGED_PREFIX,
     _external_role_allowed,
     _generate_token,
-    _prepare_credentials,
 )
 
 
@@ -32,10 +31,11 @@ async def _administrator(request: Request) -> str:
     return await _make_require_admin(store)(request)
 
 
-async def _store(request: Request) -> Any:
-    credentials = await _prepare_credentials(request.app)
+def _store(request: Request) -> Any:
+    verifier = getattr(request.app.state, "service_account_verifier", None)
+    credentials = getattr(verifier, "_credentials", None)
     if credentials is None:
-        raise HTTPException(503, "Credential storage unavailable")
+        raise HTTPException(503, "Credential storage unavailable. Run the service account token migration and restart.")
     return credentials
 
 
@@ -46,7 +46,7 @@ async def _issue(
 
     from agno.db.sql.service_account_tokens import CredentialConflict
 
-    credentials = await _store(request)
+    credentials = _store(request)
     store = request.app.state.role_store
     account = next((a for a in store.service_accounts.values() if a._id == service_account_id), None)
     if account is None:
@@ -62,7 +62,7 @@ async def _issue(
     if isinstance(body, TokenCreate):
         values["name"] = body.name
     try:
-        row = await credentials._write(
+        row = await credentials._issue(
             service_account_id, actor, role_id=account.role.id, token_id=token_id or None, data=values
         )
     except (IntegrityError, CredentialConflict):
@@ -74,13 +74,6 @@ async def _issue(
 def _credential_router() -> APIRouter:
     router = APIRouter(prefix="/service-accounts")
 
-    @router.post("/reconcile", status_code=204)
-    async def reconcile_service_accounts(request: Request, actor: str = Depends(_administrator)) -> None:
-        """Apply role reassignments and retire removed declarations after the deployment has converged."""
-        credentials = await _store(request)
-        store = request.app.state.role_store
-        await credentials._bind(store.service_accounts, store.scheduler_service_account, reconcile_by=actor)
-
     @router.patch("/{service_account_id}", status_code=204)
     async def update_service_account_status(
         service_account_id: str, body: AccountStatusUpdate, request: Request, actor: str = Depends(_administrator)
@@ -88,7 +81,7 @@ def _credential_router() -> APIRouter:
         """Suspend or resume both external and internal use of an account."""
         from agno.db.sql.service_account_tokens import CredentialConflict
 
-        credentials = await _store(request)
+        credentials = _store(request)
         try:
             await credentials._set_disabled(service_account_id, actor, body.disabled)
         except CredentialConflict:
@@ -126,7 +119,7 @@ def _credential_router() -> APIRouter:
         limit: int = Query(20, ge=1, le=100),
     ) -> PaginatedResponse[TokenMetadata]:
         """List credential metadata, including expired and revoked credentials."""
-        credentials = await _store(request)
+        credentials = _store(request)
         rows, total = await credentials._list(service_account_id, page, limit)
         now = int(time.time())
         items = [
@@ -150,9 +143,9 @@ def _credential_router() -> APIRouter:
         service_account_id: str, token_id: str, request: Request, actor: str = Depends(_administrator)
     ) -> None:
         """Revoke one credential. Routines and other credentials keep their identity."""
-        credentials = await _store(request)
+        credentials = _store(request)
         try:
-            await credentials._write(service_account_id, actor, token_id=token_id)
+            await credentials._revoke_token(service_account_id, actor, token_id)
         except LookupError:
             raise HTTPException(404, "Credential not found") from None
 

@@ -662,7 +662,7 @@ def get_websocket_router(
                 principal_id=websocket_user_context["user_id"], roles=[websocket_user_context["role_id"]]
             )
             authority = RunAuthorization(ws_authorization_provider, context, service_account=True, enforce_tools=False)
-            authority._credential_id = credential
+            authority.context._credential_id = credential
             return authorization_scope(lambda: authority)
 
         def scope_enforcement_active() -> bool:

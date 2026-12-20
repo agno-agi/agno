@@ -384,26 +384,53 @@ class ServiceAccountVerifier:
             log_warning(f"Could not update last_used_at for service account '{account.name}': {e}")
 
 
-async def _prepare_credentials(app: Any) -> Any:
-    """Bind the SQL account store only when managed credentials are supported."""
+async def _prepare_credentials(app: Any, *, auto_provision: bool) -> None:
+    """Apply the deployment's current bindings, including removal of its last declaration."""
     verifier = getattr(app.state, "service_account_verifier", None)
     store = getattr(app.state, "role_store", None)
     if not isinstance(verifier, ServiceAccountVerifier) or not store:
-        return None
-    if verifier._credentials is None:
-        db = verifier.db
-        if getattr(getattr(getattr(db, "db_engine", None), "dialect", None), "name", None) not in (
-            "postgresql",
-            "sqlite",
-        ):
-            return None
-        from agno.db.sql.service_account_tokens import CredentialStore
+        return
+    db = verifier.db
+    engine = getattr(db, "db_engine", None)
+    if engine is None or engine.dialect.name not in ("postgresql", "sqlite"):
+        return
 
-        credentials = await CredentialStore._prepare(db, app.state.service_account_deployment_id)
+    from sqlalchemy.exc import OperationalError
+
+    from agno.db.sql.service_account_tokens import CredentialStore
+    from agno.os.authz.audit import DbAuditSink
+
+    # The local audit record already feeds a co-located database sink.
+    sink = store._audit_sink
+    if isinstance(sink, DbAuditSink):
+        audit_db = sink._db
+        other = getattr(audit_db, "db_engine", None)
+        same_database = engine is other or (
+            engine.url.database not in (None, "", ":memory:") and engine.url == getattr(other, "url", None)
+        )
+        if (
+            same_database
+            and getattr(db, "db_schema", None) == getattr(audit_db, "db_schema", None)
+            and db.authz_audit_table_name == audit_db.authz_audit_table_name
+        ):
+            sink = None
+    try:
+        credentials = await CredentialStore._prepare(
+            db,
+            app.state.service_account_deployment_id,
+            migrate=auto_provision and store._has_declared_accounts,
+            sink=sink,
+        )
+    except (ConnectionError, OperationalError):
+        # A JWT-only deployment can serve token scopes while its optional role database is down.
+        if store._has_declared_accounts:
+            raise
+        log_warning("Account database unavailable. Restart when it recovers to retire removed service accounts.")
+        credentials = None
+    if credentials is not None:
         await credentials._bind(store.service_accounts, store.scheduler_service_account)
-        verifier._credentials = credentials
-        verifier._authorization = store
-    return verifier._credentials
+    verifier._credentials = credentials
+    verifier._authorization = store
 
 
 async def _external_role_allowed(store: Any, account: Any) -> bool:

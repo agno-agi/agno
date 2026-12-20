@@ -231,6 +231,6 @@ reported `1 passed`.
 
 **Description:** Ran `cookbook/05_agent_os/07_security/declared_service_accounts.py` with temporary SQLite and PostgreSQL 18. The first PostgreSQL run rejected an unstructured message. Updated the example to send a typed release payload and reran both variants.
 
-**Result:** Both variants issued an expiring credential, ran and read the private workflow as `sa:docs-sync-worker`, revoked the credential and verified a 401 on reuse. PostgreSQL also served with anonymous Docs chat configured.
+**Result:** Both variants issued an expiring credential, ran and read the private workflow as `sa:docs-sync-worker`, revoked the credential and verified a 401 on reuse. PostgreSQL also served with anonymous Docs chat configured. Reran both variants after switching to automatic startup binding. Both passed without a separate administrator synchronization step.
 
 ---
