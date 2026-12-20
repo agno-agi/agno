@@ -18,7 +18,7 @@ from starlette.datastructures import UploadFile
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from agno.os.auth import _verify_public_run_token, require_verified_public_workflow, verify_internal_service_request
+from agno.os.auth import _service_role, _verify_public_run_token, require_verified_public_workflow, verify_internal_service_request
 from agno.os.middleware.cors import OriginPolicy
 from agno.os.middleware.user_scope import caller_is_admin
 from agno.os.public import _client_id
@@ -51,7 +51,7 @@ async def _require_private_scopes(request: Request, kind: str, component_id: str
     if request.method == "GET":
         actions = ["read"] if kind == "workflows" else ["read", "run"]
     scopes = request.state.scopes
-    role = getattr(request.state, "_agno_service_role", None)
+    role = _service_role(request)
     if role is not None:
         # Declared credentials carry a verified role, not a snapshot of its grants.
         # Require an explicit allow in addition to the provider's route and resource checks.

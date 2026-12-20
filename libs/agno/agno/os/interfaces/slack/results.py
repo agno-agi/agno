@@ -13,7 +13,7 @@ _GITHUB_LINK = re.compile(
 )
 _REPO_MENTION = re.compile(
     rf"(?:\bgithub\.com/|\brepo(?:sitory)?\s+|#\d+\s+in\s+)({_REPOSITORY})"
-    rf"|(?<![\w./-])({_REPOSITORY})#\d+\b",
+    rf"|(?<![\w./-])({_REPOSITORY})(?:\s+(?:PR|pull request|issue)\s+)?#\d+\b",
     re.I | re.ASCII,
 )
 _REFERENCE = re.compile(r"\b(PR|pull request|issue)\s+#([1-9][0-9]*)\b", re.I)

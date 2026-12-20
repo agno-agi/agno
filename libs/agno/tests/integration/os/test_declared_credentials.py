@@ -49,6 +49,7 @@ def server(
     auth_db=None,
     audit=True,
     name="docs-sync-worker",
+    deployment_id="docs",
 ):
     role = Role(role_id, SCOPES)
     account = ServiceAccount(name, role)
@@ -57,13 +58,14 @@ def server(
         service_accounts=[account] if declared else [],
         scheduler_service_account=account if scheduler else None,
         verification_keys=[KEY],
+        audience="docs",
         algorithm="HS256",
         audit=audit,
         db=auth_db,
     )
     workflow = Workflow(id="sync-docs", name="Sync docs", steps=[Step(name="sync", executor=sync_docs)], db=db)
     os = AgentOS(
-        id="docs",
+        id=deployment_id,
         db=db,
         authorization=auth,
         workflows=[workflow],
@@ -105,6 +107,14 @@ def test_declared_credentials(tmp_path, adapter, caplog):
         assert response.status_code == 200, response.text
         run = response.json()
         assert run["user_id"] == "sa:docs-sync-worker"
+        decisions = [d for d in client.portal.call(auth.adecisions) if d["actor"] == run["user_id"]]
+        assert sorted((d["action"], d["target"]) for d in decisions) == [
+            ("access.allowed", "POST " + ROUTE),
+            ("access.denied", "POST " + path + "/tokens"),
+        ]
+        assert first["token"] not in str(decisions)
+        assert decisions[0]["metadata"]["token"]
+        assert decisions[0]["metadata"]["token"] == decisions[1]["metadata"]["token"]
         poll = ROUTE + "/" + run["run_id"]
         params = {"session_id": run["session_id"]}
         assert client.get(poll, params=params, headers=bearer(second["token"])).status_code == 200
@@ -202,6 +212,7 @@ def test_migrate_legacy_and_expire_one_credential(tmp_path):
     app, auth, path = server(db)
     with TestClient(app) as client:
         assert client.post(ROUTE, data=FIELDS, headers=bearer(secret)).status_code == 200
+        assert any(d["actor"] == "sa:legacy" and d["target"] == "POST " + ROUTE for d in auth.decisions())
         assert (
             client.post(
                 "/service-accounts/" + legacy.id + "/tokens", headers=admin_headers(), json={"name": "ci"}
@@ -241,8 +252,13 @@ def test_role_reassignment_and_socket_revocation(tmp_path):
     with TestClient(old) as first:
         issued = issue(first, path)
         headers = bearer(issued["token"])
-        changed, _, _ = server(db, role_id="new-sync")
+        changed, new_auth, _ = server(db, role_id="new-sync")
         with TestClient(changed) as client:
+            changes = [e for e in new_auth.audit_sink.read() if e["action"] == "service_account.role_changed"]
+            assert len(changes) == 1
+            assert changes[0]["target"] == issued["service_account_id"]
+            assert changes[0]["before"] == [{"role": "sync"}]
+            assert changes[0]["after"] == [{"role": "new-sync"}]
             account = old_auth.service_accounts["docs-sync-worker"]
             assert first.portal.call(account._status, db) == "unavailable"
             assert first.post("/service-accounts/reconcile", headers=admin_headers()).status_code in (404, 405)
@@ -271,6 +287,89 @@ def test_role_reassignment_and_socket_revocation(tmp_path):
                 assert client.delete(path + "/tokens/" + issued["id"], headers=admin_headers()).status_code == 204
                 ws.send_json(action)
                 assert ws.receive_json()["error"] == "Insufficient permissions to run this workflow"
+                decisions = [d for d in new_auth.decisions() if d["target"] == "WS " + ROUTE]
+                assert sorted(d["action"] for d in decisions) == ["access.allowed", "access.denied"]
+
+
+def test_first_explicit_id_preserves_credentials_and_rejects_conflicts(tmp_path):
+    def replica(deployment_id, **kwargs):
+        return server(SqliteDb(db_file=str(tmp_path / "accounts.db")), deployment_id=deployment_id, **kwargs)
+
+    app, _, path = replica(None)
+    with TestClient(app) as client:
+        headers = bearer(issue(client, path)["token"])
+
+    # Changing the binding at the same time makes ownership ambiguous.
+    with pytest.raises(ValueError, match="unnamed"), TestClient(replica("docs", role_id="other")[0]):
+        pass
+    with TestClient(replica("docs")[0]) as client:
+        assert client.post(ROUTE, data=FIELDS, headers=headers).status_code == 200
+        issue(client, path, "another")
+    with pytest.raises(ValueError, match="belongs to AgentOS 'docs'"), TestClient(replica("other")[0]):
+        pass
+    app, auth, _ = replica("docs")
+    with TestClient(app) as client:
+        assert client.post(ROUTE, data=FIELDS, headers=headers).status_code == 200
+        assert not any(e["action"] == "service_account.role_changed" for e in auth.audit_sink.read())
+        assert client.delete(path, headers=admin_headers()).status_code == 204
+
+
+def test_shared_account_table_refuses_unnamed_adoption(tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "shared.db"))
+    with TestClient(server(db, deployment_id="other", name="other-worker")[0]):
+        pass
+    app, _, path = server(db, deployment_id=None)
+    with TestClient(app) as client:
+        headers = bearer(issue(client, path)["token"])
+        with pytest.raises(ValueError, match="unnamed"), TestClient(server(db)[0]):
+            pass
+        assert client.post(ROUTE, data=FIELDS, headers=headers).status_code == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trust_scopes", [True, False])
+async def test_declared_role_can_schedule_and_dispatch_its_workflow(tmp_path, trust_scopes):
+    from httpx import ASGITransport, AsyncClient
+
+    db = SqliteDb(db_file=str(tmp_path / "schedule.db"))
+    role = Role("sync", [*SCOPES, "schedules:write"])
+    worker = ServiceAccount("docs-sync-worker", role)
+    auth = Authorization(
+        roles=[role, Role("admin", ["agent_os:admin"])],
+        service_accounts=[worker],
+        verification_keys=[KEY],
+        algorithm="HS256",
+        trust_token_scopes=trust_scopes,
+    ).seed(admin="operator")
+    workflow = Workflow(id="sync-docs", name="Sync docs", steps=[Step(name="sync", executor=sync_docs)], db=db)
+    app = AgentOS(
+        id="docs",
+        db=db,
+        workflows=[workflow],
+        authorization=auth,
+        telemetry=False,
+        scheduler=True,
+        scheduler_base_url="http://test",
+    ).get_app()
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
+    ):
+        path = f"/service-accounts/{worker._id}/tokens"
+        issued = (await client.post(path, headers=admin_headers(), json={"name": "ci"})).json()
+        headers = bearer(issued["token"])
+        body = {"name": "sync", "endpoint": ROUTE, "payload": {"message": "tick"}}
+        denied = await client.post("/schedules", headers=headers, json=dict(body, endpoint="/workflows/other/runs"))
+        assert denied.status_code == 403
+        created = await client.post("/schedules", headers=headers, json=body)
+        assert created.status_code == 201, created.text
+        row = db.get_schedule(created.json()["id"])
+        executor = app.state.scheduler_executor
+        executor._client = client
+        executor.poll_interval = 0.01
+        assert (await executor.execute(row, db, release_schedule=False))["status"] == "success"
+        assert (await client.delete(path + "/" + issued["id"], headers=admin_headers())).status_code == 204
+        assert (await executor.execute(row, db, release_schedule=False))["status_code"] == 403
 
 
 def test_tokenless_upgrade_and_explicit_migration(tmp_path, monkeypatch):
@@ -334,14 +433,16 @@ def test_delegated_authority_keeps_credential(tmp_path):
 
     from agno.company.execution import _ExecutorAuthorization
     from agno.exceptions import InputCheckError
+    from agno.os.auth import _acaller_is_approval_admin
     from agno.os.authz.run_context import _check_job_credential, request_authorization, restore_authorization
     from agno.os.routers.company.runs import _StartCaller
+    from agno.os.routers.run_permissions import _require_endpoint_permission
     from agno.os.scopes import get_default_scope_mappings
     from agno.os.service_accounts import authenticate_service_account_request
     from agno.registry._reserved import RESERVED_MANAGER_IDS
     from agno.run.authorization import _tool_authorization, authorization_scope
 
-    app, _, path = server(SqliteDb(db_file=str(tmp_path / "delegate.db")))
+    app, auth, path = server(SqliteDb(db_file=str(tmp_path / "delegate.db")))
     with TestClient(app) as client:
         token = issue(client, path)
         verifier = app.state.service_account_verifier
@@ -356,6 +457,10 @@ def test_delegated_authority_keeps_credential(tmp_path):
                 admin_scope=None,
             )
             assert error is None
+            await _require_endpoint_permission(request, ROUTE, "POST", action="accept")
+            assert not await _acaller_is_approval_admin(request, request.state.scopes)
+            await auth.aset_role_scopes("sync", [*SCOPES, "approvals:write"])
+            assert await _acaller_is_approval_admin(request, request.state.scopes)
             return request_authorization(request)
 
         authority = client.portal.call(authorize)

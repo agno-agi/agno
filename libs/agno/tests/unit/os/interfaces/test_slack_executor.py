@@ -302,7 +302,7 @@ async def test_super_followup_recovers_only_referenced_links_from_the_thread():
     entity = make_streaming_entity([content("Review issue #52 and PR #"), content("84 in a sandbox?")])
     ctx, client = make_ctx(agent=entity, streaming=True), make_client()
     ctx.company = SimpleNamespace(report_background_runs=False, agent_os=None)
-    event = make_message_event_context(ctx, text="Review Example/Site.")
+    event = make_message_event_context(ctx, text="Review Example/Site PR #84.")
     event.thread_context = [
         {"speaker": "assistant", "text": f"<{issue}|Issue #52> and <{pr}|PR #84>"},
         {"speaker": "assistant", "text": "See https://github.com/example/site/pull/912"},
@@ -363,6 +363,18 @@ async def test_super_followup_keeps_links_in_coding_replies(detail):
     event = make_message_event_context(ctx, text=f"Review {link}.")
     await run_event(event, client, ctx)
     assert stream_text(client) == f"{reply}\n\n[PR #84]({link})"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind, path", [("PR", "pull"), ("pull request", "pull"), ("issue", "issues")])
+async def test_super_followup_respects_the_repository_before_a_reference(kind, path):
+    reply = f"{kind} #84 is closed."
+    ctx, client = make_ctx(agent=make_streaming_entity([content(reply)])), make_client()
+    ctx.company = SimpleNamespace(report_background_runs=False, agent_os=None)
+    event = make_message_event_context(ctx, text=f"Review another/site {kind} #84.")
+    event.thread_context = [{"speaker": "assistant", "text": f"https://github.com/example/site/{path}/84"}]
+    await run_event(event, client, ctx)
+    assert stream_text(client) == reply
 
 
 @pytest.mark.asyncio

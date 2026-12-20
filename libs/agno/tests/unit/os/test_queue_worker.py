@@ -180,6 +180,34 @@ class TestExecution:
             await worker.stop()
 
     @pytest.mark.asyncio
+    async def test_credential_revoked_while_waiting_for_capacity(self, monkeypatch):
+        from contextlib import asynccontextmanager
+
+        from agno.exceptions import InputCheckError
+
+        revoked = False
+
+        @asynccontextmanager
+        async def slot(run_id):
+            nonlocal revoked
+            revoked = True
+            yield
+
+        async def check_credential(app, authority, job):
+            if revoked:
+                raise InputCheckError("credential revoked")
+
+        monkeypatch.setattr("agno.run.concurrency.background_run_slot", slot)
+        monkeypatch.setattr("agno.os.authz.run_context._check_job_credential", check_credential)
+        store, agent = InMemoryQueueStore(), FakeAgent()
+        worker = make_worker(store, agent, make_config())
+        await store.enqueue_job(make_job())
+        await worker._execute_claimed(await store.claim_job(worker.worker_id))
+        job = await store.get_job("r1")
+        assert job["status"] == "failed" and "credential revoked" in job["error"]
+        assert not agent.calls
+
+    @pytest.mark.asyncio
     async def test_error_result_fails_job_with_default_budget(self):
         store = InMemoryQueueStore()
         agent = FakeAgent(status=RunStatus.error)

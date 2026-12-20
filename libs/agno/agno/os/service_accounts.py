@@ -384,7 +384,7 @@ class ServiceAccountVerifier:
             log_warning(f"Could not update last_used_at for service account '{account.name}': {e}")
 
 
-async def _prepare_credentials(app: Any, *, auto_provision: bool) -> None:
+async def _prepare_credentials(app: Any, *, auto_provision: bool, explicit_id: bool) -> None:
     """Apply the deployment's current bindings, including removal of its last declaration."""
     verifier = getattr(app.state, "service_account_verifier", None)
     store = getattr(app.state, "role_store", None)
@@ -428,7 +428,7 @@ async def _prepare_credentials(app: Any, *, auto_provision: bool) -> None:
         log_warning("Account database unavailable. Restart when it recovers to retire removed service accounts.")
         credentials = None
     if credentials is not None:
-        await credentials._bind(store.service_accounts, store.scheduler_service_account)
+        await credentials._bind(store.service_accounts, store.scheduler_service_account, explicit_id=explicit_id)
     verifier._credentials = credentials
     verifier._authorization = store
 
@@ -486,38 +486,46 @@ async def authenticate_service_account_request(
     if user_isolation is not None:
         request.state.user_isolation_enabled = user_isolation
 
+    from agno.os.authz.audit import arecord_decision
+
+    path = get_route_path(request.scope)
     if result.role_id is not None:
         from agno.os.auth import _authorization_context, _provider_for
         from agno.os.middleware.jwt import _route_action
-        from agno.os.scopes import get_required_scopes_for_route, get_resource_context_from_path
+        from agno.os.scopes import RouteScopeCheck, get_required_scopes_for_route, get_resource_context_from_path
 
         request.state._agno_service_role = result.role_id
         request.state._agno_credential_id = result.credential_id
-        path = get_route_path(request.scope)
         required = get_required_scopes_for_route(scope_mappings, request.method, path)
-        request.state.required_scopes = required
         kind, ident = get_resource_context_from_path(path)
 
         ctx = _authorization_context(request, resource_type=kind, resource_id=ident, action=_route_action(required))
         try:
             provider = _provider_for(request)
-            if required and not await provider.aauthorize_route(ctx, required):
-                if request.method != "GET" or not kind or ident or required != [f"{kind}:read"]:
-                    return 403, "Insufficient permissions", required
+            allowed = not required or await provider.aauthorize_route(ctx, required)
+            scope_check = RouteScopeCheck(allowed, required)
+            if not allowed and request.method == "GET" and kind and not ident and required == [f"{kind}:read"]:
                 ctx.action = "read"
-                request.state.accessible_resource_ids = await provider.aaccessible_resource_ids(ctx)
+                scope_check = RouteScopeCheck(True, required, await provider.aaccessible_resource_ids(ctx))
         except Exception:
-            return 503, "Authorization is temporarily unavailable", None
-        request.state._agno_verified_pat_app = request.app
-        return None
+            scope_check = RouteScopeCheck(False, required, reason="provider_error")
+    else:
+        scope_check = check_route_scopes(
+            list(account.scopes), scope_mappings, request.method, path, admin_scope=admin_scope
+        )
 
-    scope_check = check_route_scopes(
-        list(account.scopes),
-        scope_mappings,
-        request.method,
-        get_route_path(request.scope),
-        admin_scope=admin_scope,
+    await arecord_decision(
+        request,
+        allowed=scope_check.allowed,
+        target=f"{request.method} {path}",
+        principal=account.principal,
+        required_scopes=scope_check.required_scopes,
+        scopes=request.state.scopes,
+        token=token,
+        reason=scope_check.reason,
     )
+    if scope_check.reason == "provider_error":
+        return 503, "Authorization is temporarily unavailable", None
     request.state.required_scopes = scope_check.required_scopes
     if scope_check.accessible_resource_ids is not None:
         request.state.accessible_resource_ids = scope_check.accessible_resource_ids
