@@ -7,7 +7,8 @@ from fastapi import UploadFile
 from httpx import ConnectError, ConnectTimeout, Headers, Response, TimeoutException
 from pydantic import BaseModel
 
-from agno.client._polling import poll, poll_sync, validate_wait
+from agno.client._http import follow_redirects, request_sync
+from agno.client._polling import Wait, poll, poll_sync
 from agno.db.base import SessionType
 from agno.db.schemas.evals import EvalFilterType, EvalType
 from agno.exceptions import RemoteServerUnavailableError, RunWaitTimeout
@@ -160,41 +161,43 @@ def _segment(value: str, name: str) -> str:
     return quote(_identifier(value, name), safe="")
 
 
-def _run_ids(data: Any) -> tuple[str, str]:
+def _run_result(data: Any, parse: Callable[[Dict[str, Any]], _Run], expected: Optional[tuple[str, str]] = None) -> _Run:
     if not isinstance(data, dict):
         raise ValueError("Expected an AgentOS run object")
-    _identifier(data.get("run_id"), "run_id")
-    _identifier(data.get("session_id"), "session_id")
+    ids = (_identifier(data.get("run_id"), "run_id"), _identifier(data.get("session_id"), "session_id"))
+    if expected is not None and ids != expected:
+        raise ValueError("AgentOS returned a different run_id or session_id")
+    # Historical deserializers default missing statuses and may unwrap a nested run.
+    # Check both the wire fields and the object the caller will actually receive.
     try:
-        RunStatus(data.get("status"))
+        status = RunStatus(data.get("status"))
     except ValueError as exc:
         raise ValueError(f"Missing or unknown run status: {data.get('status')!r}") from exc
-    return data["run_id"], data["session_id"]
+    if "run" in data:
+        raise ValueError("Unexpected nested run in AgentOS response")
+    run = parse(data)
+    if (run.run_id, run.session_id) != ids or run.status is not status:
+        raise ValueError("Deserialized run does not match the AgentOS response")
+    return run
 
 
-def _run_result(
-    data: Dict[str, Any], run_id: str, session_id: str, wait: bool, parse: Callable[[Dict[str, Any]], _Run]
-) -> Optional[_Run]:
-    if _run_ids(data) != (run_id, session_id):
-        raise ValueError("AgentOS returned a different run_id or session_id")
-    if wait and data["status"] in (RunStatus.pending, RunStatus.running):
-        return None
-    return parse(data)
+def _stopped(run: Union[RunOutput, TeamRunOutput, WorkflowRunOutput]) -> bool:
+    return run.status not in (RunStatus.pending, RunStatus.running)
 
 
-def _ready(response: Response) -> Optional[bool]:
+def _ready(response: Response) -> bool:
     response.raise_for_status()
     if response.status_code == 204:
         return True
     if response.status_code != 200:
-        return None
+        return False
     if "json" in response.headers.get("content-type", ""):
         body = response.json()
         if isinstance(body, dict):
             if "ready" in body:
-                return True if body["ready"] is True else None
-            return True if str(body.get("status")).lower() in ("ok", "healthy", "ready") else None
-    return True if response.text.strip().lower() in ("", "ok", "ready", "healthy") else None
+                return body["ready"] is True
+            return str(body.get("status")).lower() in ("ok", "healthy", "ready")
+    return response.text.strip().lower() in ("", "ok", "ready", "healthy")
 
 
 class AgentOSClient:
@@ -222,12 +225,11 @@ class AgentOSClient:
         self.timeout = timeout
         self._headers = Headers(headers)
 
-    def _http_options(self, headers: Optional[Dict[str, str]]) -> Dict[str, Any]:
+    def _request_headers(self, headers: Optional[Dict[str, str]]) -> Headers:
         merged = self._headers.copy()
         if headers:
             merged.update(headers)
-        # HTTPX forwards custom headers across redirects, including API keys.
-        return {"headers": merged, "follow_redirects": False} if merged else {"headers": {}}
+        return merged
 
     def _request(
         self,
@@ -237,7 +239,7 @@ class AgentOSClient:
         params: Optional[Dict[str, Any]] = None,
         headers: Optional[Dict[str, str]] = None,
         as_form: bool = False,
-        remaining: Optional[float] = None,
+        deadline: Optional[float] = None,
     ) -> Any:
         """Execute synchronous HTTP request.
 
@@ -258,7 +260,7 @@ class AgentOSClient:
         """
         url = f"{self.base_url}{endpoint}"
 
-        kwargs = self._http_options(headers)
+        kwargs: Dict[str, Any] = {"headers": self._request_headers(headers)}
         if data is not None:
             if as_form:
                 kwargs["data"] = data
@@ -270,8 +272,7 @@ class AgentOSClient:
         sync_client = get_default_sync_client()
 
         try:
-            timeout = self.timeout if remaining is None else min(self.timeout, remaining)
-            response = sync_client.request(method, url, timeout=timeout, **kwargs)
+            response = request_sync(sync_client, method, url, self.timeout, deadline=deadline, **kwargs)
             response.raise_for_status()
 
             # Return None for empty responses (204 No Content, etc.)
@@ -319,7 +320,7 @@ class AgentOSClient:
         """
         url = f"{self.base_url}{endpoint}"
 
-        kwargs = self._http_options(headers)
+        kwargs: Dict[str, Any] = {"headers": self._request_headers(headers)}
         if data is not None:
             if as_form:
                 kwargs["data"] = data
@@ -331,7 +332,10 @@ class AgentOSClient:
         async_client = get_default_async_client()
 
         try:
-            response = await async_client.request(method, url, timeout=self.timeout, **kwargs)
+            response = await async_client.request(method, url, timeout=self.timeout, follow_redirects=False, **kwargs)
+            # Never replay a background submission, even for a same-origin 307.
+            if not (as_form and data and data.get("background") is True):
+                response = await follow_redirects(async_client, response)
             response.raise_for_status()
 
             # Return None for empty responses (204 No Content, etc.)
@@ -485,11 +489,20 @@ class AgentOSClient:
 
         try:
             async with async_client.stream(
-                "POST", url, data=data, timeout=self.timeout, **self._http_options(headers)
+                "POST",
+                url,
+                data=data,
+                timeout=self.timeout,
+                headers=self._request_headers(headers),
+                follow_redirects=False,
             ) as response:
-                response.raise_for_status()
-                async for line in response.aiter_lines():
-                    yield line
+                stream = await follow_redirects(async_client, response, stream=True)
+                try:
+                    stream.raise_for_status()
+                    async for line in stream.aiter_lines():
+                        yield line
+                finally:
+                    await stream.aclose()
         except (ConnectError, ConnectTimeout) as e:
             raise RemoteServerUnavailableError(
                 message=f"Failed to connect to remote server at {self.base_url}",
@@ -569,13 +582,20 @@ class AgentOSClient:
         Raises TimeoutError if the endpoint stays unavailable.
         """
         url = self._health_url(path, timeout)
-        options = self._http_options(headers)
-        options["follow_redirects"] = False
 
-        async def check() -> Optional[bool]:
-            return _ready(await get_default_async_client().get(url, timeout=self.timeout, **options))
+        async def check() -> bool:
+            response = await get_default_async_client().get(
+                url, timeout=self.timeout, headers=self._request_headers(headers), follow_redirects=False
+            )
+            return _ready(response)
 
-        await poll(check, timeout, poll_interval, TimeoutError(f"Timed out waiting for {path} after {timeout}s"))
+        await poll(
+            check,
+            bool,
+            Wait(timeout, poll_interval),
+            TimeoutError(f"Timed out waiting for {path} after {timeout}s"),
+            max_retries=None,
+        )
 
     def wait_until_ready_sync(
         self,
@@ -586,14 +606,26 @@ class AgentOSClient:
     ) -> None:
         """Blocking equivalent of wait_until_ready."""
         url = self._health_url(path, timeout)
-        options = self._http_options(headers)
-        options["follow_redirects"] = False
 
-        def check(remaining: Optional[float]) -> Optional[bool]:
-            limit = self.timeout if remaining is None else min(self.timeout, remaining)
-            return _ready(get_default_sync_client().get(url, timeout=limit, **options))
+        def check(deadline: Optional[float]) -> bool:
+            response = request_sync(
+                get_default_sync_client(),
+                "GET",
+                url,
+                self.timeout,
+                deadline=deadline,
+                headers=self._request_headers(headers),
+                redirect=False,
+            )
+            return _ready(response)
 
-        poll_sync(check, timeout, poll_interval, TimeoutError(f"Timed out waiting for {path} after {timeout}s"))
+        poll_sync(
+            check,
+            bool,
+            Wait(timeout, poll_interval),
+            TimeoutError(f"Timed out waiting for {path} after {timeout}s"),
+            max_retries=None,
+        )
 
     async def _submit_run(
         self,
@@ -601,78 +633,85 @@ class AgentOSClient:
         data: Dict[str, Any],
         headers: Optional[Dict[str, str]],
         parse: Callable[[Dict[str, Any]], _Run],
-        background: bool,
-        wait: bool,
-        timeout: Optional[float],
-        poll_interval: float,
+        background: Union[bool, Wait],
     ) -> _Run:
-        validate_wait(timeout, poll_interval)
+        # Older clients also supplied form strings like "true" and "false" through **kwargs.
+        if background is not None and not isinstance(background, (bool, Wait)):
+            from pydantic import TypeAdapter
+
+            background = TypeAdapter(bool).validate_python(background)
         if background:
-            data["background"] = background
+            data["background"] = True
+        if isinstance(background, Wait):
+            data["stream"] = "false"
         response = await self._apost(endpoint, data, headers=headers, as_form=True)
-        # Older callers also pass form strings like "false" through **kwargs.
-        if not background or str(background).lower() in ("false", "0", "no", "off", "f", "n"):
+        if not background:
             return parse(response)
-        run_id, session_id = _run_ids(response)
-        # A duplicate idempotency key can return a terminal 202 ticket with no result.
-        if wait and (
-            response["status"] in (RunStatus.pending, RunStatus.running)
-            or response.keys() <= {"run_id", "session_id", "status"}
-        ):
-            return await self._read_run(
-                endpoint, run_id, session_id, headers, parse, wait=True, timeout=timeout, poll_interval=poll_interval
-            )
-        return parse(response)
+        ticket = _run_result(response, parse)
+        if not isinstance(background, Wait):
+            return ticket
+        # Even a terminal idempotency replay may only contain an acceptance ticket.
+        assert ticket.run_id and ticket.session_id
+        return await self._wait_for_run(endpoint, ticket.run_id, ticket.session_id, headers, parse, background)
 
-    async def _read_run(
+    async def _get_run(
         self,
         endpoint: str,
         run_id: str,
         session_id: str,
         headers: Optional[Dict[str, str]],
         parse: Callable[[Dict[str, Any]], _Run],
-        *,
-        wait: bool = False,
-        timeout: Optional[float] = None,
-        poll_interval: float = 2.0,
     ) -> _Run:
         url = f"{endpoint}/{_segment(run_id, 'run_id')}"
-        _identifier(session_id, "session_id")
+        data = await self._aget(url, params={"session_id": _identifier(session_id, "session_id")}, headers=headers)
+        return _run_result(data, parse, (run_id, session_id))
 
-        async def read() -> Optional[_Run]:
-            data = await self._aget(url, params={"session_id": session_id}, headers=headers)
-            return _run_result(data, run_id, session_id, wait, parse)
-
-        if wait:
-            return await poll(read, timeout, poll_interval, RunWaitTimeout(run_id, session_id, timeout))
-        result = await read()
-        assert result is not None
-        return result
-
-    def _read_run_sync(
+    def _get_run_sync(
         self,
         endpoint: str,
         run_id: str,
         session_id: str,
         headers: Optional[Dict[str, str]],
         parse: Callable[[Dict[str, Any]], _Run],
-        *,
-        wait: bool = False,
-        timeout: Optional[float] = None,
-        poll_interval: float = 2.0,
+        deadline: Optional[float] = None,
     ) -> _Run:
         url = f"{endpoint}/{_segment(run_id, 'run_id')}"
-        _identifier(session_id, "session_id")
+        data = self._request(
+            "GET", url, params={"session_id": _identifier(session_id, "session_id")}, headers=headers, deadline=deadline
+        )
+        return _run_result(data, parse, (run_id, session_id))
 
-        def read(remaining: Optional[float]) -> Optional[_Run]:
-            data = self._request("GET", url, params={"session_id": session_id}, headers=headers, remaining=remaining)
-            return _run_result(data, run_id, session_id, wait, parse)
+    async def _wait_for_run(
+        self,
+        endpoint: str,
+        run_id: str,
+        session_id: str,
+        headers: Optional[Dict[str, str]],
+        parse: Callable[[Dict[str, Any]], _Run],
+        wait: Wait,
+    ) -> _Run:
+        return await poll(
+            lambda: self._get_run(endpoint, run_id, session_id, headers, parse),
+            _stopped,
+            wait,
+            RunWaitTimeout(run_id, session_id, wait.timeout),
+        )
 
-        if wait:
-            return poll_sync(read, timeout, poll_interval, RunWaitTimeout(run_id, session_id, timeout))
-        result = read(None)
-        assert result is not None
-        return result
+    def _wait_for_run_sync(
+        self,
+        endpoint: str,
+        run_id: str,
+        session_id: str,
+        headers: Optional[Dict[str, str]],
+        parse: Callable[[Dict[str, Any]], _Run],
+        wait: Wait,
+    ) -> _Run:
+        return poll_sync(
+            lambda deadline: self._get_run_sync(endpoint, run_id, session_id, headers, parse, deadline),
+            _stopped,
+            wait,
+            RunWaitTimeout(run_id, session_id, wait.timeout),
+        )
 
     # Discovery & Configuration Operations
 
@@ -799,10 +838,7 @@ class AgentOSClient:
         files: Optional[Sequence[MediaFile]] = None,
         headers: Optional[Dict[str, str]] = None,
         *,
-        background: bool = False,
-        wait_for_completion: bool = False,
-        wait_timeout: Optional[float] = None,
-        wait_poll_interval: float = 2.0,
+        background: Union[bool, Wait] = False,
         **kwargs: Any,
     ) -> RunOutput:
         """Execute an agent run.
@@ -817,10 +853,9 @@ class AgentOSClient:
             videos: Optional list of Video objects
             files: Optional list of MediaFile objects
             headers: HTTP headers to include in the request (optional)
-            background: Submit a non-streaming background run and return its ticket.
-            wait_for_completion: Poll a background run until it stops or pauses.
-            wait_timeout: Overall polling timeout in seconds. None waits indefinitely.
-            wait_poll_interval: Seconds between polls. Waiting never resubmits or cancels the run.
+            background: True returns the accepted run immediately. Wait(timeout=300) submits
+                once and polls for up to 300 seconds until the run stops or pauses.
+                Timing out or cancelling the wait leaves the server run alone.
             **kwargs: Additional parameters passed to the agent run, such as:
                 - session_state: Dict for session state
                 - dependencies: Dict for dependencies
@@ -843,9 +878,6 @@ class AgentOSClient:
             headers,
             RunOutput.from_dict,
             background,
-            wait_for_completion,
-            wait_timeout,
-            wait_poll_interval,
         )
 
     async def get_agent_run(
@@ -856,7 +888,7 @@ class AgentOSClient:
         headers: Optional[Dict[str, str]] = None,
     ) -> RunOutput:
         """Fetch the run in session_id, including its current status. HTTP errors and invalid results propagate."""
-        return await self._read_run(
+        return await self._get_run(
             f"/agents/{_segment(agent_id, 'agent_id')}/runs", run_id, session_id, headers, RunOutput.from_dict
         )
 
@@ -874,15 +906,13 @@ class AgentOSClient:
 
         Raises RunWaitTimeout with both IDs on expiry. HTTP errors and invalid results propagate.
         """
-        return await self._read_run(
+        return await self._wait_for_run(
             f"/agents/{_segment(agent_id, 'agent_id')}/runs",
             run_id,
             session_id,
             headers,
             RunOutput.from_dict,
-            wait=True,
-            timeout=timeout,
-            poll_interval=poll_interval,
+            Wait(timeout, poll_interval),
         )
 
     def get_agent_run_sync(
@@ -893,7 +923,7 @@ class AgentOSClient:
         headers: Optional[Dict[str, str]] = None,
     ) -> RunOutput:
         """Blocking equivalent of get_agent_run."""
-        return self._read_run_sync(
+        return self._get_run_sync(
             f"/agents/{_segment(agent_id, 'agent_id')}/runs", run_id, session_id, headers, RunOutput.from_dict
         )
 
@@ -908,15 +938,13 @@ class AgentOSClient:
         headers: Optional[Dict[str, str]] = None,
     ) -> RunOutput:
         """Blocking equivalent of wait_for_agent_run."""
-        return self._read_run_sync(
+        return self._wait_for_run_sync(
             f"/agents/{_segment(agent_id, 'agent_id')}/runs",
             run_id,
             session_id,
             headers,
             RunOutput.from_dict,
-            wait=True,
-            timeout=timeout,
-            poll_interval=poll_interval,
+            Wait(timeout, poll_interval),
         )
 
     async def run_agent_stream(
@@ -1132,10 +1160,7 @@ class AgentOSClient:
         files: Optional[Sequence[MediaFile]] = None,
         headers: Optional[Dict[str, str]] = None,
         *,
-        background: bool = False,
-        wait_for_completion: bool = False,
-        wait_timeout: Optional[float] = None,
-        wait_poll_interval: float = 2.0,
+        background: Union[bool, Wait] = False,
         **kwargs: Any,
     ) -> TeamRunOutput:
         """Execute a team run.
@@ -1150,10 +1175,9 @@ class AgentOSClient:
             videos: Optional list of videos
             files: Optional list of files
             headers: HTTP headers to include in the request (optional)
-            background: Submit a non-streaming background run and return its ticket.
-            wait_for_completion: Poll a background run until it stops or pauses.
-            wait_timeout: Overall polling timeout in seconds. None waits indefinitely.
-            wait_poll_interval: Seconds between polls. Waiting never resubmits or cancels the run.
+            background: True returns the accepted run immediately. Wait(timeout=300) submits
+                once and polls for up to 300 seconds until the run stops or pauses.
+                Timing out or cancelling the wait leaves the server run alone.
             **kwargs: Additional parameters passed to the team run
 
         Returns:
@@ -1171,9 +1195,6 @@ class AgentOSClient:
             headers,
             TeamRunOutput.from_dict,
             background,
-            wait_for_completion,
-            wait_timeout,
-            wait_poll_interval,
         )
 
     async def get_team_run(
@@ -1184,7 +1205,7 @@ class AgentOSClient:
         headers: Optional[Dict[str, str]] = None,
     ) -> TeamRunOutput:
         """Fetch the run in session_id, including its current status. HTTP errors and invalid results propagate."""
-        return await self._read_run(
+        return await self._get_run(
             f"/teams/{_segment(team_id, 'team_id')}/runs", run_id, session_id, headers, TeamRunOutput.from_dict
         )
 
@@ -1202,15 +1223,13 @@ class AgentOSClient:
 
         Raises RunWaitTimeout with both IDs on expiry. HTTP errors and invalid results propagate.
         """
-        return await self._read_run(
+        return await self._wait_for_run(
             f"/teams/{_segment(team_id, 'team_id')}/runs",
             run_id,
             session_id,
             headers,
             TeamRunOutput.from_dict,
-            wait=True,
-            timeout=timeout,
-            poll_interval=poll_interval,
+            Wait(timeout, poll_interval),
         )
 
     def get_team_run_sync(
@@ -1221,7 +1240,7 @@ class AgentOSClient:
         headers: Optional[Dict[str, str]] = None,
     ) -> TeamRunOutput:
         """Blocking equivalent of get_team_run."""
-        return self._read_run_sync(
+        return self._get_run_sync(
             f"/teams/{_segment(team_id, 'team_id')}/runs", run_id, session_id, headers, TeamRunOutput.from_dict
         )
 
@@ -1236,15 +1255,13 @@ class AgentOSClient:
         headers: Optional[Dict[str, str]] = None,
     ) -> TeamRunOutput:
         """Blocking equivalent of wait_for_team_run."""
-        return self._read_run_sync(
+        return self._wait_for_run_sync(
             f"/teams/{_segment(team_id, 'team_id')}/runs",
             run_id,
             session_id,
             headers,
             TeamRunOutput.from_dict,
-            wait=True,
-            timeout=timeout,
-            poll_interval=poll_interval,
+            Wait(timeout, poll_interval),
         )
 
     async def run_team_stream(
@@ -1493,10 +1510,7 @@ class AgentOSClient:
         files: Optional[Sequence[MediaFile]] = None,
         headers: Optional[Dict[str, str]] = None,
         *,
-        background: bool = False,
-        wait_for_completion: bool = False,
-        wait_timeout: Optional[float] = None,
-        wait_poll_interval: float = 2.0,
+        background: Union[bool, Wait] = False,
         **kwargs: Any,
     ) -> WorkflowRunOutput:
         """Execute a workflow run.
@@ -1511,10 +1525,9 @@ class AgentOSClient:
             videos: Optional list of videos
             files: Optional list of files
             headers: HTTP headers to include in the request (optional)
-            background: Submit a non-streaming background run and return its ticket.
-            wait_for_completion: Poll a background run until it stops or pauses.
-            wait_timeout: Overall polling timeout in seconds. None waits indefinitely.
-            wait_poll_interval: Seconds between polls. Waiting never resubmits or cancels the run.
+            background: True returns the accepted run immediately. Wait(timeout=300) submits
+                once and polls for up to 300 seconds until the run stops or pauses.
+                Timing out or cancelling the wait leaves the server run alone.
             **kwargs: Additional parameters passed to the workflow run
         Returns:
             WorkflowRunOutput: The workflow run response
@@ -1531,9 +1544,6 @@ class AgentOSClient:
             headers,
             WorkflowRunOutput.from_dict,
             background,
-            wait_for_completion,
-            wait_timeout,
-            wait_poll_interval,
         )
 
     async def get_workflow_run(
@@ -1544,7 +1554,7 @@ class AgentOSClient:
         headers: Optional[Dict[str, str]] = None,
     ) -> WorkflowRunOutput:
         """Fetch the run in session_id, including its current status. HTTP errors and invalid results propagate."""
-        return await self._read_run(
+        return await self._get_run(
             f"/workflows/{_segment(workflow_id, 'workflow_id')}/runs",
             run_id,
             session_id,
@@ -1566,15 +1576,13 @@ class AgentOSClient:
 
         Raises RunWaitTimeout with both IDs on expiry. HTTP errors and invalid results propagate.
         """
-        return await self._read_run(
+        return await self._wait_for_run(
             f"/workflows/{_segment(workflow_id, 'workflow_id')}/runs",
             run_id,
             session_id,
             headers,
             WorkflowRunOutput.from_dict,
-            wait=True,
-            timeout=timeout,
-            poll_interval=poll_interval,
+            Wait(timeout, poll_interval),
         )
 
     def get_workflow_run_sync(
@@ -1585,7 +1593,7 @@ class AgentOSClient:
         headers: Optional[Dict[str, str]] = None,
     ) -> WorkflowRunOutput:
         """Blocking equivalent of get_workflow_run."""
-        return self._read_run_sync(
+        return self._get_run_sync(
             f"/workflows/{_segment(workflow_id, 'workflow_id')}/runs",
             run_id,
             session_id,
@@ -1604,15 +1612,13 @@ class AgentOSClient:
         headers: Optional[Dict[str, str]] = None,
     ) -> WorkflowRunOutput:
         """Blocking equivalent of wait_for_workflow_run."""
-        return self._read_run_sync(
+        return self._wait_for_run_sync(
             f"/workflows/{_segment(workflow_id, 'workflow_id')}/runs",
             run_id,
             session_id,
             headers,
             WorkflowRunOutput.from_dict,
-            wait=True,
-            timeout=timeout,
-            poll_interval=poll_interval,
+            Wait(timeout, poll_interval),
         )
 
     async def run_workflow_stream(
@@ -2968,14 +2974,16 @@ class AgentOSClient:
         async_client = get_default_async_client()
 
         try:
-            if files:
-                response = await async_client.post(
-                    url, data=form_data, files=files, params=params, timeout=self.timeout, **self._http_options(headers)
-                )
-            else:
-                response = await async_client.post(
-                    url, data=form_data, params=params, timeout=self.timeout, **self._http_options(headers)
-                )
+            response = await async_client.post(
+                url,
+                data=form_data,
+                files=files,
+                params=params,
+                timeout=self.timeout,
+                headers=self._request_headers(headers),
+                follow_redirects=False,
+            )
+            response = await follow_redirects(async_client, response)
             response.raise_for_status()
             return response.json()
         except (ConnectError, ConnectTimeout) as e:

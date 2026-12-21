@@ -69,8 +69,9 @@ export OS_SECURITY_KEY="replace-with-a-secret"
 ```
 
 Set `headers={"Authorization": f"Bearer {security_key}"}` on the client.
-Individual requests can override headers regardless of capitalization. Use
-the final service URL because requests with explicit headers reject redirects.
+Individual requests can override headers regardless of capitalization.
+The client only follows redirects within the same origin. Use the final
+URL for readiness checks and background submissions, which reject redirects.
 For JWT, RBAC, and service accounts, see [Security](../07_security/).
 
 ## Background runs
@@ -84,12 +85,29 @@ Start the server without a security key for examples 07 through 09.
 ```
 
 Use `background=True` to get a ticket immediately. Save its `run_id` and
-`session_id` to retrieve the run later with the same credentials. You can
-also pass `wait_for_completion=True` to submit once and poll until the run
-stops or pauses. Set `wait_timeout` and `wait_poll_interval` in seconds.
-The existing `wait`, `timeout` and `poll_interval` keywords still go to the
-server as run arguments. The client constructor's `timeout` applies to each
-HTTP request.
+`session_id` to retrieve the run later with the same credentials.
+
+Pass `background=Wait(...)` to submit once and poll until the run stops
+or pauses. The same option works for agents, teams and workflows.
+
+```python
+from agno.client import AgentOSClient, Wait
+
+client = AgentOSClient(base_url="http://localhost:7778")
+run = await client.run_workflow(
+    workflow_id="qa-workflow",
+    message="When should I use a workflow?",
+    background=Wait(timeout=2400, poll_interval=2),
+)
+run.raise_for_status()
+print(run.content)
+```
+
+The client constructor's `timeout` applies to each HTTP request.
+`Wait.timeout` limits the total time spent polling after submission.
+`Wait()` has no overall deadline and polls every two seconds.
+Extra keywords such as `timeout`, `wait` and `wait_timeout` on the run
+methods still go to the server.
 
 | Component | Read once | Resume waiting |
 |---|---|---|
@@ -100,12 +118,15 @@ HTTP request.
 These methods take the component ID, run ID and session ID. Wait methods
 accept `timeout` and `poll_interval`. A timeout or cancelled wait leaves
 the server run alone. Catch `agno.exceptions.RunWaitTimeout` to recover
-`run_id` and `session_id`. With no deadline, polling gives up after three
-consecutive retries on transport or transient HTTP errors. Append `_sync`
-for blocking reads and waits.
+`run_id` and `session_id`. Append `_sync` for blocking reads and waits.
+
+Run polling retries transient errors up to three times in a row and
+honors `Retry-After`. A successful read resets the retry count. If the
+retries fail, the client raises the last transport or HTTP error.
 
 `wait_until_ready()` checks `/health` by default. Use `path="/readyz"` if
-your deployment exposes that endpoint. HTTP errors such as 401 and 403
+your deployment exposes that endpoint. Startup checks retry temporary
+failures until the readiness deadline. HTTP errors such as 401 and 403
 propagate immediately.
 
 Call `run.raise_for_status()` when you require a completed run. Catch

@@ -833,7 +833,7 @@ class WorkflowRunOutput:
             before = len(failures)
             for child in step.steps or ():
                 visit(child)
-            if len(failures) == before and step.explicit_success is False and not step.is_paused:
+            if len(failures) == before and step.explicit_success is False and step.is_paused is not True:
                 failures.append(step)
 
         for result in self.step_results:
