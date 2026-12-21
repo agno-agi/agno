@@ -1194,13 +1194,16 @@ class TestStop:
     @pytest.mark.asyncio
     async def test_non_owner_stopping_that_message_gets_ephemeral(self):
         ctx = make_ctx(agent=make_streaming_entity(), streaming=True)
-        event_context = make_message_event_context(ctx, user="U_OWNER")
+        event_context = make_message_event_context(ctx, user="U0OWNER")
         ctx.runs.register(event_context)
         ctx.runs.attach_ts(event_context.run_id, "900.1")
         client = make_client()
         await stop_runs(ctx, client, "U_OTHER", "C123", "100.1", ["900.1"])
         assert not event_context.stopped
-        assert "Only <@U_OWNER> can stop this." in client.chat_postEphemeral.call_args.kwargs["text"]
+        assert "Only <@U0OWNER> can stop this." in client.chat_postEphemeral.call_args.kwargs["text"]
+        # The note shows the owner's name, not <@U0OWNER>
+        section = client.chat_postEphemeral.call_args.kwargs["blocks"][0]["elements"][0]
+        assert {"type": "user", "user_id": "U0OWNER"} in section["elements"]
 
     @pytest.mark.asyncio
     async def test_a_stop_on_a_run_is_recorded_as_its_cancel(self):

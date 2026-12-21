@@ -696,7 +696,7 @@ class ScheduleExecutor:
                     "status": "failed",
                     "retryable": False,
                     "status_code": resp.status_code,
-                    "error": resp.text,
+                    "error": _http_failure(resp),
                     "run_id": run_id,
                     "session_id": session_id,
                     "input": None,

@@ -12,6 +12,7 @@ from agno.os.interfaces.slack.context import (
     resolve_context,
     resolve_proactive_thread,
 )
+from agno.os.interfaces.slack.followups import REPLY_DECISION_MAX_CHARS, reply_not_needed
 from agno.os.interfaces.slack.helpers import (
     DEFAULT_SUGGESTED_PROMPTS,
     extract_event_context,
@@ -21,12 +22,14 @@ from agno.os.interfaces.slack.helpers import (
     slack_error_code,
     update_message,
 )
+from agno.os.interfaces.slack.message_links import links_message
 from agno.os.interfaces.slack.ids import parse_view_choice_action_id, parse_view_picked_block_id, view_picked_block_id
 from agno.os.interfaces.slack.security import (
     arecord_slack_decision,
     authorize_run,
     authorize_sender,
     authorize_unmapped,
+    post_refusal,
 )
 from agno.team import Team
 from agno.utils.log import log_debug, log_warning
@@ -85,23 +88,23 @@ async def _authorize_event(event_context: EventContext, client: Any, ctx: SlackC
     """Run the message under the sender's authority, mapped, default or none; a refused user gets an ephemeral."""
     from agno.os.auth import _authorization_enforced
 
+    # A refusal of a message in the channel is shown under it; in the thread it would start, the sender never sees it
+    thread_ts = None if event_context.event.get("ts") == event_context.thread_ts else event_context.thread_ts
     # Under authorize_senders a sender users= does not list runs as their own user in the user directory
     if ctx.authorize_senders and (ctx.users is None or ctx.users.get(event_context.owner) is None):
-        return await authorize_sender(ctx, event_context, client)
+        return await authorize_sender(ctx, event_context, client, thread_ts)
     # Without users=, the message runs and its permission checks use the default role, or no roles
     if ctx.users is None:
-        return await authorize_unmapped(ctx, event_context, client, event_context.owner, event_context.thread_ts)
+        return await authorize_unmapped(ctx, event_context, client, event_context.owner, thread_ts)
     principal = ctx.users.get(event_context.owner)
     # Under authorization, a member users= leaves out runs with the default role's access when one is set
     if principal is None and ctx.default_role is not None and _authorization_enforced(ctx.app):
-        return await authorize_unmapped(ctx, event_context, client, event_context.owner, event_context.thread_ts)
+        return await authorize_unmapped(ctx, event_context, client, event_context.owner, thread_ts)
     if principal is None:
-        await post_ephemeral(
-            client, event_context.channel, event_context.owner, _NOT_LINKED_MESSAGE, event_context.thread_ts
-        )
+        await post_refusal(ctx, event_context, client, event_context.owner, _NOT_LINKED_MESSAGE, thread_ts)
         await arecord_slack_decision(ctx, event_context.owner, allowed=False, reason="user_not_linked")
         return False
-    if not await authorize_run(ctx, event_context, principal, client, event_context.owner, event_context.thread_ts):
+    if not await authorize_run(ctx, event_context, principal, client, event_context.owner, thread_ts):
         return False
     event_context.user_id = principal
     return True
@@ -191,6 +194,33 @@ async def _thread_engages_bot(event_context: EventContext, client: Any, ctx: Sla
     return engaged
 
 
+def _is_plain_short_text(event_context: EventContext) -> bool:
+    # The decision model is shown the text and the quoted thread only, so it judges a reply that is nothing more
+    event, text = event_context.event, event_context.text
+    return bool(
+        event_context.thread_context
+        and not event_context.proactive_thread
+        and not event.get("files")
+        and not event.get("attachments")
+        and not links_message(text)
+        and len(text) <= REPLY_DECISION_MAX_CHARS
+    )
+
+
+async def _skips_followup(event_context: EventContext, ctx: SlackContext) -> bool:
+    """Ask the reply decision model about an untagged thread reply it can judge; False leaves it to the agent."""
+    model = getattr(ctx.company, "decision_model", None)
+    if model is None or not _is_plain_short_text(event_context):
+        return False
+    awaits_approval = any(
+        parked.channel == event_context.channel and parked.thread_ts == event_context.thread_ts
+        for parked in ctx.runs.parked()
+    )
+    return await reply_not_needed(
+        model, event_context.text, event_context.thread_context or [], event_context.owner, awaits_approval
+    )
+
+
 async def handle_message(
     payload: Dict[str, Any],
     client: Any,
@@ -217,6 +247,7 @@ async def handle_message(
         return
     # Register before the first await, so an early Stop finds the run
     ctx.runs.register(event_context)
+    skipped = False
     try:
         if not responds and (not await _thread_engages_bot(event_context, client, ctx) or event_context.stopped):
             ctx.runs.unregister(event_context.run_id)
@@ -225,10 +256,12 @@ async def handle_message(
         authorized = await _authorize_event(event_context, client, ctx)
         if authorized:
             await resolve_proactive_thread(event_context, ctx)
+            # Asked only for a sender allowed to run the agent, and before a run or a queue ticket exists
+            skipped = await _skips_followup(event_context, ctx)
     except BaseException:
         ctx.runs.unregister(event_context.run_id)
         raise
-    if not authorized:
+    if not authorized or skipped:
         ctx.runs.unregister(event_context.run_id)
         return
     await executor.run_event(event_context, client, ctx, on_start=on_start)
@@ -351,6 +384,27 @@ async def handle_view_choice(payload: Dict[str, Any], client: Any, ctx: SlackCon
         choice=choice,
         on_start=partial(_mark_choice, client, ctx, channel, message, message.get("text") or text, choice),
     )
+
+
+async def handle_dismiss(payload: Dict[str, Any], client: Any, ctx: SlackContext) -> None:
+    """Remove the ephemeral whose Dismiss was pressed; only its reader sees and can press it."""
+    from slack_sdk.webhook.async_client import AsyncWebhookClient
+
+    # A delete through a click on a channel message would remove it for everyone
+    if not (payload.get("container") or {}).get("is_ephemeral"):
+        return
+    # An ephemeral cannot be deleted by id, only through the response_url of a click on it
+    response_url = payload.get("response_url")
+    if not response_url:
+        return
+    try:
+        response = await AsyncWebhookClient(response_url, ssl=ctx.ssl).send_dict({"delete_original": True})
+    except Exception as exc:
+        log_warning(f"Slack dismiss failed: {type(exc).__name__}: {exc}")
+        return
+    # Slack answers a refused delete with a status, not an exception
+    if response.status_code != 200:
+        log_warning(f"Slack dismiss failed: {response.status_code} {response.body}")
 
 
 async def handle_app_home_opened(payload: Dict[str, Any], client: Any, ctx: SlackContext) -> None:
