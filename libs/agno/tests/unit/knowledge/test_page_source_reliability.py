@@ -80,6 +80,9 @@ def test_unsafe_or_cancelled_fetch_does_not_retry(monkeypatch, mode):
         "- **[Tools](tools.md)**",
         "- https://docs.example.com/tools.md",
         "- <https://docs.example.com/tools.md>",
+        "- https://docs.example.com/tools.md: Tools",
+        "- <https://docs.example.com/tools.md> Tools",
+        "- https://docs.example.com/tools.md - Tools",
     ],
 )
 def test_unresolved_links_in_a_nested_index_prevent_pruning(monkeypatch, entry):

@@ -28,7 +28,7 @@ from agno.utils.log import log_debug, log_error, log_warning
 
 _LINK_PATTERN = re.compile(r"-\s+\[([^\]]+)\]\(([^)]+)\)(?::\s*(.+))?")
 _LIST_MARKER = re.compile(r"^(?:[-*+]|\d+[.)])(?=\s|\[|$)")
-_URL_ONLY = re.compile(r"<?https?://[^\s<>]+>?", re.IGNORECASE)
+_LEADING_URL = re.compile(r"<?https?://[^\s<>]+>?", re.IGNORECASE)
 _INLINE_LINK = re.compile(r"\[[^\[\]]+\]\([^\s)]+\)")
 _SECTION_PATTERN = re.compile(r"^##\s+(.+)$", re.MULTILINE)
 
@@ -39,7 +39,8 @@ def _unresolved_link(line: str) -> bool:
     if not marker:
         return line.startswith("[") and "](" in line
     item = line[marker.end() :].strip()
-    if not item or item.lstrip("*_~").startswith("[") or _URL_ONLY.fullmatch(item):
+    # A list item led by a raw URL is an unsupported entry even with a trailing description.
+    if not item or item.lstrip("*_~").startswith("[") or _LEADING_URL.match(item):
         return True
     # A valid link in the description must not hide a broken entry before it.
     return "](" in _INLINE_LINK.sub(" ", item)
