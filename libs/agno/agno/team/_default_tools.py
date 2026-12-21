@@ -584,6 +584,13 @@ def _get_delegate_task_function(
             if history:
                 if isinstance(member_agent_task, str):
                     history.append(Message(role="user", content=member_agent_task))
+                elif isinstance(member_agent_task, list) and member_agent_task:
+                    if all(isinstance(item, Message) for item in member_agent_task):
+                        history.extend(member_agent_task)
+                    else:
+                        history.append(Message(role="user", content=member_agent_task))
+                elif isinstance(member_agent_task, Message):
+                    history.append(member_agent_task)
 
         return member_agent_task, history
 
