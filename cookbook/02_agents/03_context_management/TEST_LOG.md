@@ -212,3 +212,27 @@ markdown instead of into the database.
 **Result:** OpenAI Responses returned the 36-hour export limit and did not confuse it with the seven-day invitation limit.
 
 ---
+
+---
+
+### Prompt caching with `context`
+
+**Tested:** 2026-12-21
+
+**Status:** PASS, with one cost to know about
+
+**Description:** Not a cookbook file. One agent per model with `add_history_to_context=True`, a system prompt of about 7,000 tokens, four turns of about 900 tokens each in one session, run once without `context` and once with a context callable that returned different text every turn. Read `input_tokens` and `cache_read_tokens` from each run's metrics. A second check called the OpenAI SDK directly for five turns with the context message before the user message, after it, and kept in the replayed history.
+
+**Result:** Cached input tokens on the fourth turn, without and with `context`:
+
+- `OpenAIResponses(id="gpt-5.6-luna")`: 9,571 of 10,456 and 9,719 of 10,631. No loss.
+- `OpenAIResponses(id="gpt-5.6-luna", store=False)`: 9,573 of 10,448 and 6,966 of 10,527. Only the system prompt is cached, on every turn.
+- `OpenAIChat(id="gpt-5.6-luna")`: 9,568 of 10,443 and 6,967 of 10,482. Same.
+- `Claude(id="claude-haiku-4-5", cache_system_prompt=True)`: 8,619 and 8,616 read. No loss.
+- `Gemini(id="gemini-3.7-flash")`: 10,334 of 12,509 and 10,352 of 12,567. The second turn read 0 with `context` against 8,164 without, in two runs.
+
+OpenAI SDK directly, `gpt-5.6-luna`, cached tokens on the fifth turn: 10,442 of 11,317 with no context message, 6,966 with it before the user message, 6,966 with it after, 10,522 of 11,416 when it stayed in the replayed history. `gpt-4.1-mini`: 10,240 of 11,310 with no context message and 9,088 of 11,336 with it before the user message.
+
+Also checked without a network: Agno sends OpenAI the history, then the context message, then the current user message, and with `previous_response_id` only the last two.
+
+Not measured: Azure OpenAI, and caching on Bedrock, Cohere, Groq, xAI, Mistral, DeepSeek, Nvidia, Together and Cerebras.

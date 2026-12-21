@@ -46,6 +46,33 @@ Provider-managed history can retain earlier context. With OpenAI Responses, a re
 
 Other providers may also carry opaque state between turns, such as Gemini thought signatures. Treat anything sent to the model as visible to that provider. Model request traces and assistant replies may also contain the data.
 
+### Prompt caching
+
+Agno sends the context message every turn and never stores it, so the next turn's prompt doesn't begin with the previous one. What that costs depends on how the provider caches.
+
+| Model | Cached with `context` |
+| --- | --- |
+| `OpenAIResponses` (default) | Same as without. Agno sends only the new messages with `previous_response_id`, and OpenAI keeps each earlier context block. |
+| `OpenAIResponses(store=False)`, `OpenAIChat` | The system prompt only. History is never read from cache on the first request of a turn. |
+| `Claude` | Same as without. Agno caches the system prompt and tools, and the context message comes after both. |
+| `Gemini` | Same as without from the third turn. The second turn misses the cache. |
+
+Requests inside one turn are unaffected. Agno resolves context once per run, so every tool-loop request after the first starts with the request before it.
+
+Measured on 2026-12-21: one session, four turns, a system prompt of about 7,000 tokens, about 900 tokens added each turn and a context that changed every turn. Cached input tokens on the fourth turn:
+
+| Model | Without `context` | With `context` |
+| --- | --- | --- |
+| `OpenAIResponses(id="gpt-5.6-luna")` | 9,571 of 10,456 | 9,719 of 10,631 |
+| `OpenAIResponses(id="gpt-5.6-luna", store=False)` | 9,573 of 10,448 | 6,966 of 10,527 |
+| `OpenAIChat(id="gpt-5.6-luna")` | 9,568 of 10,443 | 6,967 of 10,482 |
+| `Claude(id="claude-haiku-4-5", cache_system_prompt=True)` | 8,619 | 8,616 |
+| `Gemini(id="gemini-3.7-flash")` | 10,334 of 12,509 | 10,352 of 12,567 |
+
+`gpt-5.6-luna` reads from cache only when an earlier prompt is a prefix of the new one. Sending the context after the user message gave the same 6,966. `gpt-4.1-mini` matches partial prefixes and runs one turn behind instead: 9,088 cached on the fifth turn against 10,240 without `context`.
+
+Azure OpenAI and caching on other providers were not measured.
+
 ## Files
 - [static_context.py](static_context.py) - Describe the environment with a string.
 - [user_profile.py](user_profile.py) - Look up each user's preferred language.
