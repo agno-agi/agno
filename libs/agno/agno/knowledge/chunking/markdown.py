@@ -112,6 +112,25 @@ class MarkdownChunking(ChunkingStrategy):
                 current_word_len = 0
 
                 for word in words:
+                    if available_size > 0 and len(word) > available_size:
+                        if current_words:
+                            chunk_text = (
+                                heading + "\n\n" + " ".join(current_words) if heading else " ".join(current_words)
+                            )
+                            chunks.append(chunk_text.strip())
+                            current_words = []
+                            current_word_len = 0
+
+                        for i in range(0, len(word), available_size):
+                            piece = word[i : i + available_size]
+                            if i + available_size < len(word):
+                                chunk_text = heading + "\n\n" + piece if heading else piece
+                                chunks.append(chunk_text.strip())
+                            else:
+                                current_words = [piece]
+                                current_word_len = len(piece) + 1
+                        continue
+
                     if current_word_len + len(word) + 1 > available_size and current_words:
                         chunk_text = heading + "\n\n" + " ".join(current_words) if heading else " ".join(current_words)
                         chunks.append(chunk_text.strip())
