@@ -42,6 +42,7 @@ from agno.metrics import MessageMetrics, ModelType, ToolCallMetrics
 from agno.models.message import Citations, Message
 from agno.models.response import ModelResponse, ModelResponseEvent, ToolExecution
 from agno.run.agent import RUN_OUTPUT_EVENT_TYPES, CustomEvent, RunContentEvent, RunOutput, RunOutputEvent
+from agno.run.messages import get_run_content
 from agno.run.requirement import RunRequirement
 from agno.run.team import TEAM_RUN_OUTPUT_EVENT_TYPES, TeamRunOutput, TeamRunOutputEvent
 from agno.run.team import RunContentEvent as TeamRunContentEvent
@@ -50,6 +51,7 @@ from agno.tools.function import (
     Function,
     FunctionCall,
     FunctionExecutionResult,
+    ToolResult,
     UserFeedbackOption,
     UserFeedbackQuestion,
     UserInputField,
@@ -621,6 +623,7 @@ class Model(ABC):
 
         _log_messages(messages)
         model_response = ModelResponse()
+        response_start = len(messages)
 
         function_call_count = 0
 
@@ -745,7 +748,7 @@ class Model(ABC):
                             ModelResponseEvent.tool_call_completed.value,
                         ]:
                             if function_call_response.content:
-                                model_response.content += function_call_response.content  # type: ignore
+                                model_response.content = (model_response.content or "") + function_call_response.content
 
                 # Add a function call for each successful execution
                 function_call_count += self._limit_charge_for(function_call_results, result_store)
@@ -809,6 +812,9 @@ class Model(ABC):
 
         log_debug(f"{self.get_provider()} Response End", center=True, symbol="-")
 
+        # The content is the answer of the whole loop, not the text of every model call
+        model_response.content = get_run_content(messages[response_start:])
+
         # Save to cache if enabled
         if self.cache_response:
             self._save_model_response_to_cache(cache_key, model_response, is_streaming=False)
@@ -851,6 +857,7 @@ class Model(ABC):
         log_debug(f"Model: {self.id}", center=True, symbol="-")
         _log_messages(messages)
         model_response = ModelResponse()
+        response_start = len(messages)
 
         _tool_dicts = self._format_tools(tools) if tools is not None else []
         _functions = {tool.name: tool for tool in tools if isinstance(tool, Function)} if tools is not None else {}
@@ -974,7 +981,7 @@ class Model(ABC):
                             ModelResponseEvent.tool_call_completed.value,
                         ]:
                             if function_call_response.content:
-                                model_response.content += function_call_response.content  # type: ignore
+                                model_response.content = (model_response.content or "") + function_call_response.content
 
                 # Add a function call for each successful execution
                 function_call_count += self._limit_charge_for(function_call_results, result_store)
@@ -1038,6 +1045,9 @@ class Model(ABC):
 
         log_debug(f"{self.get_provider()} Async Response End", center=True, symbol="-")
 
+        # The content is the answer of the whole loop, not the text of every model call
+        model_response.content = get_run_content(messages[response_start:])
+
         # Save to cache if enabled
         if self.cache_response:
             self._save_model_response_to_cache(cache_key, model_response, is_streaming=False)
@@ -1076,12 +1086,8 @@ class Model(ABC):
         # Populate the assistant message
         self._populate_assistant_message(assistant_message=assistant_message, provider_response=provider_response)
 
-        # Update model response with assistant message content and audio
-        if assistant_message.content is not None:
-            if model_response.content is None:
-                model_response.content = assistant_message.get_content_string()
-            else:
-                model_response.content += assistant_message.get_content_string()
+        # Content holds this model call's text only, earlier calls keep theirs in their own assistant message
+        model_response.content = assistant_message.get_content_string() if assistant_message.content else None
         if assistant_message.reasoning_content is not None:
             model_response.reasoning_content = assistant_message.reasoning_content
         if assistant_message.redacted_reasoning_content is not None:
@@ -1143,12 +1149,8 @@ class Model(ABC):
         # Populate the assistant message
         self._populate_assistant_message(assistant_message=assistant_message, provider_response=provider_response)
 
-        # Update model response with assistant message content and audio
-        if assistant_message.content is not None:
-            if model_response.content is None:
-                model_response.content = assistant_message.get_content_string()
-            else:
-                model_response.content += assistant_message.get_content_string()
+        # Content holds this model call's text only, earlier calls keep theirs in their own assistant message
+        model_response.content = assistant_message.get_content_string() if assistant_message.content else None
         if assistant_message.reasoning_content is not None:
             model_response.reasoning_content = assistant_message.reasoning_content
         if assistant_message.redacted_reasoning_content is not None:
@@ -2135,8 +2137,12 @@ class Model(ABC):
         output: Optional[Union[List[Any], str]] = None,
         timer: Optional[Timer] = None,
         function_execution_result: Optional[FunctionExecutionResult] = None,
+        shown_output: Optional[str] = None,
     ) -> Message:
-        """Create a function call result message."""
+        """Create a function call result message.
+
+        shown_output is what the tool call showed the user, None when it showed nothing.
+        """
         kwargs: Dict[str, Any] = {}
         # Tool messages don't get metrics - only assistant messages do
 
@@ -2153,20 +2159,43 @@ class Model(ABC):
             audios = function_execution_result.audios
             files = function_execution_result.files
 
+        content = output if success else function_call.error
         return Message(
             role=self.tool_message_role,
-            content=output if success else function_call.error,
+            content=content,
             tool_call_id=function_call.call_id,
             tool_name=function_call.function.name,
             tool_args=function_call.arguments,
             tool_call_error=not success,
             stop_after_tool_call=function_call.function.stop_after_tool_call,
+            show_result=shown_output is not None,
+            shown_content=shown_output if shown_output != content else None,
             images=images,
             videos=videos,
             audio=audios,
             files=files,
             **kwargs,  # type: ignore
         )
+
+    @staticmethod
+    def _shown_text(content: Any) -> str:
+        """The text of a piece of content a tool showed the user."""
+        if isinstance(content, BaseModel):
+            return content.model_dump_json()
+        return content if isinstance(content, str) else str(content)
+
+    @staticmethod
+    def _apply_tool_result(function_execution_result: FunctionExecutionResult, tool_result: ToolResult) -> str:
+        """Move a ToolResult's media onto the execution result and return its content."""
+        if tool_result.images:
+            function_execution_result.images = tool_result.images
+        if tool_result.videos:
+            function_execution_result.videos = tool_result.videos
+        if tool_result.audios:
+            function_execution_result.audios = tool_result.audios
+        if tool_result.files:
+            function_execution_result.files = tool_result.files
+        return tool_result.content
 
     @staticmethod
     def _limit_charge_for(function_call_results: List[Message], result_store: Optional["ResultStore"]) -> int:
@@ -2249,12 +2278,22 @@ class Model(ABC):
 
         # Process function call output
         function_call_output: str = ""
+        # What the call showed the user, recorded as it is shown
+        shown_output: Optional[str] = None
+        show_result = function_call.function.show_result
 
         if isinstance(function_execution_result.result, (GeneratorType, collections.abc.Iterator)):
             try:
                 for item in function_execution_result.result:
+                    # A yielded ToolResult is the tool's result, replacing what was streamed before it
+                    if isinstance(item, ToolResult):
+                        function_call_output = self._apply_tool_result(function_execution_result, item)
+                        if show_result:
+                            if not shown_output:
+                                yield ModelResponse(content=function_call_output)
+                            shown_output = function_call_output
                     # This function yields agent/team/workflow run events
-                    if isinstance(item, _ALL_RUN_OUTPUT_EVENT_TYPES):
+                    elif isinstance(item, _ALL_RUN_OUTPUT_EVENT_TYPES):
                         # We only capture content events for output accumulation
                         if isinstance(item, RunContentEvent) or isinstance(item, TeamRunContentEvent):
                             if item.content is not None and isinstance(item.content, BaseModel):
@@ -2263,7 +2302,8 @@ class Model(ABC):
                                 # Capture output
                                 function_call_output += item.content or ""
 
-                            if function_call.function.show_result and item.content is not None:
+                            if show_result and item.content is not None:
+                                shown_output = (shown_output or "") + self._shown_text(item.content)
                                 yield ModelResponse(content=item.content)
 
                         if isinstance(item, CustomEvent):
@@ -2287,7 +2327,8 @@ class Model(ABC):
 
                     else:
                         function_call_output += str(item)
-                        if function_call.function.show_result and item is not None:
+                        if show_result and item is not None:
+                            shown_output = (shown_output or "") + str(item)
                             yield ModelResponse(content=str(item))
             except RunCancelledException:
                 raise
@@ -2311,26 +2352,15 @@ class Model(ABC):
                 ):
                     function_execution_result.updated_session_state = function_call.function._run_context.session_state
         else:
-            from agno.tools.function import ToolResult
-
             if isinstance(function_execution_result.result, ToolResult):
-                # Extract content and media from ToolResult
-                tool_result = function_execution_result.result
-                function_call_output = tool_result.content
-
-                # Transfer media from ToolResult to FunctionExecutionResult
-                if tool_result.images:
-                    function_execution_result.images = tool_result.images
-                if tool_result.videos:
-                    function_execution_result.videos = tool_result.videos
-                if tool_result.audios:
-                    function_execution_result.audios = tool_result.audios
-                if tool_result.files:
-                    function_execution_result.files = tool_result.files
+                function_call_output = self._apply_tool_result(
+                    function_execution_result, function_execution_result.result
+                )
             else:
                 function_call_output = str(function_execution_result.result)
 
-            if function_call.function.show_result and function_call_output is not None:
+            if show_result and function_call_success:
+                shown_output = function_call_output
                 yield ModelResponse(content=function_call_output)
 
         tool_metrics = _tool_call_metrics(function_call_timer, clock_offset)
@@ -2349,6 +2379,7 @@ class Model(ABC):
             output=function_call_output,
             timer=function_call_timer,
             function_execution_result=function_execution_result,
+            shown_output=shown_output,
         )
         # Override stop_after_tool_call if set by exception
         if stop_after_tool_call_from_exception:
@@ -2856,6 +2887,8 @@ class Model(ABC):
 
         # Process async generators with real-time event streaming using asyncio.Queue
         async_generator_outputs: Dict[int, Tuple[Any, str, Optional[BaseException]]] = {}
+        # What each async generator call showed the user, recorded as it is shown
+        async_generator_shown: Dict[int, str] = {}
         event_queue: asyncio.Queue = asyncio.Queue()
         active_generators_count: int = len(async_generator_results)
 
@@ -2870,8 +2903,15 @@ class Model(ABC):
 
             try:
                 async for item in function_call.result:
+                    # A yielded ToolResult is the tool's result, replacing what was streamed before it
+                    if isinstance(item, ToolResult):
+                        function_call_output = self._apply_tool_result(function_execution_result, item)
+                        if function_call.function.show_result:
+                            if not async_generator_shown.get(id(function_call)):
+                                await event_queue.put(ModelResponse(content=function_call_output))
+                            async_generator_shown[id(function_call)] = function_call_output
                     # This function yields agent/team/workflow run events
-                    if isinstance(item, _ALL_RUN_OUTPUT_EVENT_TYPES):
+                    elif isinstance(item, _ALL_RUN_OUTPUT_EVENT_TYPES):
                         # We only capture content events
                         if isinstance(item, RunContentEvent) or isinstance(item, TeamRunContentEvent):
                             if item.content is not None and isinstance(item.content, BaseModel):
@@ -2881,6 +2921,8 @@ class Model(ABC):
                                 function_call_output += item.content or ""
 
                             if function_call.function.show_result and item.content is not None:
+                                shown = async_generator_shown.get(id(function_call), "")
+                                async_generator_shown[id(function_call)] = shown + self._shown_text(item.content)
                                 await event_queue.put(ModelResponse(content=item.content))
                                 continue
 
@@ -2905,6 +2947,8 @@ class Model(ABC):
                     else:
                         function_call_output += str(item)
                         if function_call.function.show_result and item is not None:
+                            shown = async_generator_shown.get(id(function_call), "")
+                            async_generator_shown[id(function_call)] = shown + str(item)
                             await event_queue.put(ModelResponse(content=str(item)))
 
                 # Store the final output for this generator
@@ -3021,6 +3065,9 @@ class Model(ABC):
 
             # Process function call output
             function_call_output: str = ""
+            # What the call showed the user, recorded as it is shown
+            shown_output: Optional[str] = async_generator_shown.get(id(function_call))
+            show_result = function_call.function.show_result
 
             # Check if this was an async generator that was already processed
             if async_function_call_output is not None:
@@ -3033,8 +3080,15 @@ class Model(ABC):
                 function_call_timer.start_time = function_call_timer.start() - elapsed_before_consumption
                 try:
                     for item in function_call.result:
+                        # A yielded ToolResult is the tool's result, replacing what was streamed before it
+                        if isinstance(item, ToolResult):
+                            function_call_output = self._apply_tool_result(function_execution_result, item)
+                            if show_result:
+                                if not shown_output:
+                                    yield ModelResponse(content=function_call_output)
+                                shown_output = function_call_output
                         # This function yields agent/team/workflow run events
-                        if isinstance(item, _ALL_RUN_OUTPUT_EVENT_TYPES):
+                        elif isinstance(item, _ALL_RUN_OUTPUT_EVENT_TYPES):
                             # We only capture content events
                             if isinstance(item, RunContentEvent) or isinstance(item, TeamRunContentEvent):
                                 if item.content is not None and isinstance(item.content, BaseModel):
@@ -3043,7 +3097,8 @@ class Model(ABC):
                                     # Capture output
                                     function_call_output += item.content or ""
 
-                                if function_call.function.show_result and item.content is not None:
+                                if show_result and item.content is not None:
+                                    shown_output = (shown_output or "") + self._shown_text(item.content)
                                     yield ModelResponse(content=item.content)
                                     continue
 
@@ -3055,7 +3110,8 @@ class Model(ABC):
                             yield item
                         else:
                             function_call_output += str(item)
-                            if function_call.function.show_result and item is not None:
+                            if show_result and item is not None:
+                                shown_output = (shown_output or "") + str(item)
                                 yield ModelResponse(content=str(item))
                 except RunCancelledException:
                     raise
@@ -3090,24 +3146,15 @@ class Model(ABC):
                     (GeneratorType, collections.abc.Iterator, AsyncGeneratorType, collections.abc.AsyncIterator),
                 )
             ):
-                from agno.tools.function import ToolResult
-
                 if isinstance(function_execution_result.result, ToolResult):
-                    tool_result = function_execution_result.result
-                    function_call_output = tool_result.content
-
-                    if tool_result.images:
-                        function_execution_result.images = tool_result.images
-                    if tool_result.videos:
-                        function_execution_result.videos = tool_result.videos
-                    if tool_result.audios:
-                        function_execution_result.audios = tool_result.audios
-                    if tool_result.files:
-                        function_execution_result.files = tool_result.files
+                    function_call_output = self._apply_tool_result(
+                        function_execution_result, function_execution_result.result
+                    )
                 else:
                     function_call_output = str(function_call.result)
 
-                if function_call.function.show_result and function_call_output is not None:
+                if show_result and function_call_success:
+                    shown_output = function_call_output
                     yield ModelResponse(content=function_call_output)
 
             tool_metrics = _tool_call_metrics(function_call_timer, clock_offset)
@@ -3126,6 +3173,7 @@ class Model(ABC):
                 output=function_call_output,
                 timer=function_call_timer,
                 function_execution_result=function_execution_result,
+                shown_output=shown_output,
             )
             # Override stop_after_tool_call if set by exception
             if stop_after_tool_call_from_exception:
