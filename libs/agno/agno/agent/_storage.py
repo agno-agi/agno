@@ -1078,6 +1078,8 @@ def to_dict(agent: Agent) -> Dict[str, Any]:
         # Skip if callable
     if agent.expected_output is not None:
         config["expected_output"] = agent.expected_output
+    if isinstance(agent.context, str):
+        config["context"] = agent.context
     if agent.additional_context is not None:
         config["additional_context"] = agent.additional_context
     if agent.markdown:
@@ -1512,6 +1514,7 @@ def from_dict(
         description=config.get("description"),
         instructions=config.get("instructions"),
         expected_output=config.get("expected_output"),
+        context=config.get("context") if isinstance(config.get("context"), str) else None,
         additional_context=config.get("additional_context"),
         markdown=config.get("markdown", False),
         add_name_to_context=config.get("add_name_to_context", False),

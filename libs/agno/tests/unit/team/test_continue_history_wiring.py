@@ -121,7 +121,15 @@ def _fake_get_continue_run_messages(captured: dict):
 
 
 def _fake_aget_continue_run_messages(captured: dict):
-    async def fake(team, input, session=None, add_history_to_context=None, run_context=None, run_response=None):
+    async def fake(
+        team,
+        input,
+        session=None,
+        add_history_to_context=None,
+        run_context=None,
+        run_response=None,
+        context_resolution=None,
+    ):
         captured["run_id"] = run_response.run_id if run_response is not None else None
         raise _StoppedAtMessageBuilder()
 
