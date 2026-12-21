@@ -14,7 +14,7 @@ The store is shared. The tree is not isolated by user, including when user isola
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence
 
-from agno.company.config import Goals
+from agno.company.config import GoalsConfig
 from agno.company.execution import _call
 from agno.company.filesystem import CompanyFilesUnsettledError, company_folder, folder_name
 from agno.db.base import AsyncBaseDb
@@ -155,10 +155,10 @@ class CompanyFiles:
     the caller's to check.
 
     The owning AgentOS passes its Goals configuration for writes before server startup.
-    Standalone writes without a configuration use "Company" if no details exist.
+    Standalone writes without a configuration never initialize Company details.
     """
 
-    def __init__(self, db: Any, *, config: Optional[Goals] = None):
+    def __init__(self, db: Any, *, config: Optional[GoalsConfig] = None):
         self.config = config
         self.db = db
 

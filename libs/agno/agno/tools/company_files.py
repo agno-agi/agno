@@ -7,7 +7,7 @@ search_content), which read a directory on disk.
 
 from typing import Any, List, Optional
 
-from agno.company.config import Goals
+from agno.company.config import GoalsConfig
 from agno.company.execution import _ExecutorAuthorization
 from agno.company.files import CompanyFiles, _locate, _Location
 from agno.company.routines import _RoutineAuthorization
@@ -77,7 +77,7 @@ class CompanyFileTools(Toolkit):
         self,
         db: Any,
         *,
-        config: Optional[Goals] = None,
+        config: Optional[GoalsConfig] = None,
         user_isolation: bool = False,
         include_tools: Optional[List[str]] = None,
     ):

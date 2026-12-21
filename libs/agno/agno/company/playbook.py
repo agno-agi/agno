@@ -2,14 +2,16 @@
 
 from typing import Any, Dict, Optional
 
-from agno.company.config import Goals
+from agno.company.config import GoalsConfig
 from agno.company.filesystem import company_folder, folder_name
 from agno.context.wiki.backend import DurableWikiBackend
 from agno.context.wiki.provider import WikiContextProvider
 from agno.fs._paths import normalize_path
 
 
-def _wiki(db: Any, goal: Optional[Dict[str, Any]] = None, *, config: Optional[Goals] = None) -> WikiContextProvider:
+def _wiki(
+    db: Any, goal: Optional[Dict[str, Any]] = None, *, config: Optional[GoalsConfig] = None
+) -> WikiContextProvider:
     filesystem = company_folder(db, "wiki" if goal is None else f"goals/{folder_name(goal['id'])}", config=config)
     return WikiContextProvider(
         id="company-wiki" if goal is None else f"goal-{goal['id']}-wiki",

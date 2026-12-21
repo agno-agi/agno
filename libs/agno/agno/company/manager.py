@@ -5,7 +5,7 @@ import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple, cast
 from uuid import uuid4
 
-from agno.company.config import Goals
+from agno.company.config import GoalsConfig
 from agno.company.summary import _serialized_summary
 from agno.db.base import _UNSET_UPDATED_AT, AsyncBaseDb, BaseDb
 from agno.db.schemas.goals import _UNSET_OBJECTIVE, same_text, validate_goal_fields
@@ -276,7 +276,7 @@ class CompanyManager:
         automation_history_retention_days: int = 30,
         slack: Any = None,
         *,
-        config: Optional[Goals] = None,
+        config: Optional[GoalsConfig] = None,
         _agent_os: Any = None,
     ):
         self._config = config if config is not None else getattr(_agent_os, "company", None)
@@ -1528,7 +1528,7 @@ class AsyncCompanyManager:
         automation_history_retention_days: int = 30,
         slack: Any = None,
         *,
-        config: Optional[Goals] = None,
+        config: Optional[GoalsConfig] = None,
         _agent_os: Any = None,
     ):
         self._config = config if config is not None else getattr(_agent_os, "company", None)

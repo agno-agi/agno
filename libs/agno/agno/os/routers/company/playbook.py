@@ -6,7 +6,7 @@ from typing import Any, Optional, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from agno.company.config import Goals
+from agno.company.config import GoalsConfig
 from agno.company.manager import AsyncCompanyManager, CompanyManager
 from agno.db.base import AsyncBaseDb, BaseDb
 from agno.fs.errors import InvalidPathError, QuotaExceededError, VersionConflictError
@@ -25,7 +25,7 @@ from agno.os.settings import AgnoAPISettings
 
 
 def get_playbook_router(
-    db: Optional[Union[BaseDb, AsyncBaseDb]], settings: AgnoAPISettings, *, config: Optional[Goals] = None
+    db: Optional[Union[BaseDb, AsyncBaseDb]], settings: AgnoAPISettings, *, config: Optional[GoalsConfig] = None
 ) -> APIRouter:
     """Mount the existing wiki and learning domains under Company."""
     router = APIRouter(

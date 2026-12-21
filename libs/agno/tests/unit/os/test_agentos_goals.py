@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from agno.company import CompanyConfig, Product
 from agno.company.routines import _AUTOMATION_SCHEDULE_ID
 from agno.db.sqlite import SqliteDb
-from agno.goals import Goal, Goals, Routine, Source
+from agno.goals import Goal, GoalsConfig, Routine, Source
 from agno.os import AgentOS, OSManager
 from agno.os.config import AgentOSConfig
 from tests.unit.os.test_mini_agent_tasks import ScriptedModel
@@ -22,7 +22,8 @@ def db(tmp_path):
 def test_old_and_new_names_share_the_same_objects(db):
     from agno import company, os
 
-    assert Goals is os.Goals is CompanyConfig is os.CompanyConfig
+    assert GoalsConfig is os.GoalsConfig is company.GoalsConfig is CompanyConfig is os.CompanyConfig
+    assert GoalsConfig.__name__ == "GoalsConfig"
     assert Goal is Product is company.Goal
     assert Routine is company.Routine and Source is company.Source
     config = CompanyConfig(db, None, [Goal(name="Docs")], cron_expr="0 1 * * *")
@@ -32,12 +33,24 @@ def test_old_and_new_names_share_the_same_objects(db):
     assert config.cron == "0 1 * * *" and config.goals[0].name == "Docs"
 
 
+def test_goals_variable_accepts_a_list_or_config(db):
+    goals = [Goal(id="docs", name="Docs")]
+    simple = AgentOS(db=db, goals=goals, telemetry=False)
+    assert isinstance(simple.goals, GoalsConfig)
+    assert simple.goals.goals == goals
+
+    configured = GoalsConfig(name="Acme", goals=goals)
+    advanced = AgentOS(db=db, goals=configured, telemetry=False)
+    assert advanced.goals is configured
+    assert advanced.goals.goals == simple.goals.goals
+
+
 def test_explicit_goals_without_a_manager(db, tmp_path):
     assert AgentOS(db=db, telemetry=False).goals is None
     assert AgentOS(db=db, goals=[], telemetry=False).goals.goals == []
     assert AgentOS(db=db, goals=False, telemetry=False).goals is None
     separate = SqliteDb(db_file=str(tmp_path / "goals.db"))
-    config = Goals(db=separate, goals=[Goal(id="docs", name="Docs")])
+    config = GoalsConfig(db=separate, goals=[Goal(id="docs", name="Docs")])
     agent_os = AgentOS(db=db, goals=config, telemetry=False)
     assert agent_os.goals is agent_os.company is config
     assert agent_os._company_db is separate
@@ -53,7 +66,7 @@ def test_yaml_declarations_use_python_resources(db, tmp_path, key):
     path.write_text(key + "\n    - name: Docs\n      id: docs\n")
     from_yaml = AgentOS(db=db, config=str(path), telemetry=False)
     assert from_yaml.goals.goals == [Goal(id="docs", name="Docs")]
-    config = Goals(name="Acme")
+    config = GoalsConfig(name="Acme")
     agent_os = AgentOS(db=db, config=str(path), goals=config, telemetry=False)
     assert agent_os.goals.name == "Acme" and not config.goals
     assert agent_os.goals.goals == [Goal(id="docs", name="Docs")]
@@ -81,7 +94,7 @@ def test_reject_conflicting_settings_before_startup(db):
 
 
 def test_manager_requires_its_own_database(db):
-    for options in ({}, {"goals": Goals(db=db)}, {"goals": False}):
+    for options in ({}, {"goals": GoalsConfig(db=db)}, {"goals": False}):
         with pytest.raises(ValueError, match="Set a database for the manager"):
             AgentOS(manager=OSManager(model=ScriptedModel()), **options)
 
@@ -97,8 +110,8 @@ def test_unsupported_storage_only_disables_implicit_goals(db, caplog):
     assert agent_os._goals_disabled
     assert AgentOS(db=storage, manager=manager, goals=[])._goals_disabled
     with pytest.raises(ValueError, match="supported database"):
-        AgentOS(db=storage, manager=manager, goals=Goals())
-    explicit = AgentOS(db=storage, manager=manager, goals=Goals(db=db), telemetry=False)
+        AgentOS(db=storage, manager=manager, goals=GoalsConfig())
+    explicit = AgentOS(db=storage, manager=manager, goals=GoalsConfig(db=db), telemetry=False)
     assert explicit._company_db is db
 
 
@@ -142,7 +155,7 @@ def test_only_explicit_goals_mount_registry_executors(db, setting):
     workflow = Workflow(id="internal-flow", name="Internal", steps=[internal], telemetry=False)
     registry = Registry(agents=[internal], teams=[team], workflows=[workflow])
     options = {"default": {}, "empty": {"goals": []}, "yaml-empty": {"config": AgentOSConfig(goals=[])}}.get(
-        setting, {setting: Goals()}
+        setting, {setting: GoalsConfig()}
     )
     implicit = setting in ("default", "empty", "yaml-empty")
     agent_os = AgentOS(
@@ -519,7 +532,7 @@ def test_implicit_manager_startup_keeps_explicit_settings(db, monkeypatch):
         assert not paused["enabled"] and paused["disabled_reason"] is None
     with TestClient(AgentOS(**options).get_app()):
         assert db.get_schedule(_AUTOMATION_SCHEDULE_ID) == paused
-    with TestClient(AgentOS(goals=Goals(name="Updated"), **options).get_app()):
+    with TestClient(AgentOS(goals=GoalsConfig(name="Updated"), **options).get_app()):
         assert db.get_company()["name"] == "Updated"
         assert not db.get_schedule(_AUTOMATION_SCHEDULE_ID)["enabled"]
         assert db.get_schedule(_AUTOMATION_SCHEDULE_ID)["cron_expr"] == "0 * * * *"
@@ -629,7 +642,7 @@ def test_rejected_first_write_preserves_startup_rules(db):
     from agno.fs.errors import VersionConflictError
 
     os = AgentOS(db=db, manager=OSManager(model=ScriptedModel(), access_docs=False), telemetry=False)
-    wiki = company_folder(db, "wiki")
+    wiki = company_folder(db, "wiki", config=os.company)
     with pytest.raises(VersionConflictError):
         wiki.write("x.md", "x", expected_version=42)
     assert db.get_company() is None
@@ -681,11 +694,14 @@ def test_direct_manager_files_use_the_writing_os_config(db):
     first = AgentOS(
         db=db,
         manager=OSManager(model=ScriptedModel(), access_docs=False),
-        goals=Goals(name="First", description="First owner"),
+        goals=GoalsConfig(name="First", description="First owner"),
         telemetry=False,
     )
     second = AgentOS(
-        db=db, manager=OSManager(model=ScriptedModel(), access_docs=False), goals=Goals(name="Second"), telemetry=False
+        db=db,
+        manager=OSManager(model=ScriptedModel(), access_docs=False),
+        goals=GoalsConfig(name="Second"),
+        telemetry=False,
     )
 
     def files(os):
@@ -701,9 +717,64 @@ def test_direct_manager_files_use_the_writing_os_config(db):
 def test_standalone_append_does_not_inherit_an_unrelated_os(db):
     from agno.company.filesystem import company_folder
 
-    AgentOS(db=db, goals=Goals(name="Unrelated"), telemetry=False)
-    company_folder(db, "wiki").append("standalone.md", "hello")
-    assert db.get_company()["name"] == "Company"
+    AgentOS(db=db, goals=GoalsConfig(name="Unrelated"), telemetry=False)
+    wiki = company_folder(db, "wiki")
+    wiki.append("standalone.md", "hello")
+    assert wiki.read("standalone.md") == "hello\n"
+    assert db.get_company() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_standalone_task_write_keeps_application_notebook_private_after_restart(tmp_path, use_async):
+    from agno.company import CompanyManager
+    from agno.company.files import CompanyFiles
+    from agno.db.sqlite import AsyncSqliteDb
+    from agno.fs import FileSystem
+
+    path = str(tmp_path / "notebook.db")
+    db = SqliteDb(db_file=path)
+    manager = OSManager(model=ScriptedModel(), access_docs=False)
+    try:
+        notebook = FileSystem(db, namespace="company", user_scoped=False)
+        notebook.write("wiki/app.md", "Application notes")
+        assert AgentOS(db=db, manager=manager, telemetry=False).goals is None
+        task = CompanyManager(db).create_task(title="Review", brief="Check the examples.")
+        output = f"tasks/{task['id']}/output.md"
+        if use_async:
+            async_db = AsyncSqliteDb(db_file=path)
+            try:
+                await CompanyFiles(async_db).awrite(output, "Done", expected_version=0)
+            finally:
+                await async_db.close()
+        else:
+            CompanyFiles(db).write(output, "Done", expected_version=0)
+    finally:
+        db.close()
+
+    reopened = SqliteDb(db_file=path)
+    try:
+        restarted = AgentOS(db=reopened, manager=manager, telemetry=False)
+        with TestClient(restarted.get_app()) as client:
+            assert client.get("/company/wiki/app.md").status_code == 404
+            assert restarted.goals is None
+            assert reopened.get_company() is None
+        assert FileSystem(reopened, namespace="company", user_scoped=False).read("wiki/app.md") == "Application notes"
+        assert CompanyFiles(reopened).read(output)["content"] == "Done"
+    finally:
+        reopened.close()
+
+
+def test_standalone_task_write_leaves_initialization_to_explicit_startup(db):
+    from agno.company import CompanyManager
+    from agno.company.files import CompanyFiles
+
+    task = CompanyManager(db).create_task(title="Review", brief="Check the examples.")
+    CompanyFiles(db).write(f"tasks/{task['id']}/output.md", "Done", expected_version=0)
+    assert db.get_company() is None
+    with TestClient(AgentOS(db=db, goals=GoalsConfig(name="Acme"), telemetry=False).get_app()) as client:
+        assert client.get("/company/wiki/rules.md").status_code == 200
+        assert db.get_company()["name"] == "Acme"
 
 
 @pytest.mark.asyncio
@@ -714,7 +785,7 @@ async def test_direct_async_files_claim_only_successful_writes(tmp_path):
 
     db = AsyncSqliteDb(db_file=str(tmp_path / "async.db"))
     try:
-        files = CompanyFiles(db, config=Goals(name="Async owner"))
+        files = CompanyFiles(db, config=GoalsConfig(name="Async owner"))
         with pytest.raises(VersionConflictError):
             await files.awrite("wiki/async.md", "x", expected_version=5)
         assert await db.get_company() is None
@@ -728,7 +799,7 @@ def test_company_insert_failure_rolls_back_first_file(db, monkeypatch):
     from agno.company.files import CompanyFiles
     from agno.company.filesystem import company_folder
 
-    files = CompanyFiles(db, config=Goals(name="Acme"))
+    files = CompanyFiles(db, config=GoalsConfig(name="Acme"))
 
     def fail(*args, **kwargs):
         raise RuntimeError("Company insert failed")
@@ -764,7 +835,9 @@ def test_concurrent_direct_writers_preserve_one_company(tmp_path, monkeypatch):
             return row
 
         monkeypatch.setattr(db, "get_company", concurrent_read)
-        CompanyFiles(db, config=Goals(name=name, description=name)).write(f"wiki/{name}.md", name, expected_version=0)
+        CompanyFiles(db, config=GoalsConfig(name=name, description=name)).write(
+            f"wiki/{name}.md", name, expected_version=0
+        )
 
     try:
         company_folder(handles[0], "wiki").list()
@@ -791,7 +864,7 @@ def test_mini_agent_task_files_use_the_owning_goals(db):
     from agno.company import CompanyManager
     from agno.tools.company_files import CompanyFileTools
 
-    owner = AgentOS(db=db, goals=Goals(name="Mini owner", model=ScriptedModel()), telemetry=False)
+    owner = AgentOS(db=db, goals=GoalsConfig(name="Mini owner", model=ScriptedModel()), telemetry=False)
     task = CompanyManager(db).create_task(title="Review", brief="Check the examples.")
     files = next(tool.files for tool in owner._mini_agent.tools if isinstance(tool, CompanyFileTools))
     assert db.get_company() is None
