@@ -1455,6 +1455,7 @@ class TestPausedStop:
             entity = Team(id="team-1", model=model, members=[Agent(model=FakeModel())], tools=[danger], db=db)
             ctx = make_ctx(agent=None, team=entity, streaming=True)
         client = make_client()
+        client.chat_postMessage.side_effect = [{"ts": "901.1"}, {"ts": "901.2"}]
         event_context = make_message_event_context(ctx)
         await run_event(event_context, client, ctx)
         assert ctx.runs.is_parked(event_context.run_id)
