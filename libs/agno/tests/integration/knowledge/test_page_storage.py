@@ -3725,3 +3725,116 @@ def test_docs_knowledge_incomplete_filesystem_schema_fails_on_setup(docs_site):
         conn.execute(text(f"ALTER TABLE {table} DROP COLUMN size_bytes"))
     with pytest.raises(SchemaOutdatedError, match="missing columns.*size_bytes"):
         docs.setup()
+
+
+def _pooler_engine(engine, mode):
+    from agno.db.postgres import create_postgres_engine
+
+    variable = "AGNO_PAGE_TEST_" + mode.upper() + "_URL"
+    if not os.getenv(variable):
+        pytest.skip(f"set {variable} to a local PgBouncer wildcard endpoint")
+    url = make_url(os.environ[variable])
+    assert url.host in ("localhost", "127.0.0.1", "::1")
+    return create_postgres_engine(url.set(database=engine.url.database), pool_mode=mode)
+
+
+def test_transaction_pool_for_application_and_direct_refresh(engine, docs_site):
+    from agno.knowledge import DocsKnowledge
+
+    docs, _ = docs_site
+    pooled = _pooler_engine(engine, "transaction")
+    try:
+        app_db = PostgresDb(db_engine=pooled)
+        with app_db.Session() as session:
+            assert session.scalar(text("SELECT current_database()")) == engine.url.database
+        with pytest.raises(ValueError, match="direct or session-pooled"):
+            DocsKnowledge(db=app_db, url=docs.url, embedder=RecordingEmbedder())
+        assert docs.refresh().updated == 2
+        with pooled.connect() as conn:
+            assert (
+                conn.execute(text(f'SELECT count(*) FROM "{docs.content_db.db_schema}".agno_docs_files')).scalar_one()
+                == 2
+            )
+    finally:
+        pooled.dispose()
+
+
+@pytest.mark.parametrize("session_pool", [False, True])
+async def test_refresh_cancellation_releases_namespace_across_engines(engine, docs_site, session_pool):
+    import asyncio
+    from threading import Event
+
+    from agno.db.postgres import create_postgres_engine
+    from agno.knowledge import DocsKnowledge
+    from agno.knowledge.page import PageSourceBusy
+
+    docs, _ = docs_site
+    assert docs.refresh().updated == 2
+    endpoint = _pooler_engine(engine, "session") if session_pool else create_postgres_engine(engine.url)
+    writer = DocsKnowledge(
+        db=PostgresDb(db_engine=endpoint, db_schema=docs.content_db.db_schema),
+        url=docs.url,
+        public_url=docs.public_url,
+        embedder=RecordingEmbedder(),
+    )
+    entered, release = Event(), Event()
+
+    def pause(discovered, published):
+        entered.set()
+        assert release.wait(10)
+
+    try:
+        await writer.asetup()
+        with writer._page_engine.connect() as conn:
+            assert conn.exec_driver_sql("SHOW statement_timeout").scalar_one() == "30s"
+        task = asyncio.create_task(writer.arefresh(validate_discovery=pause))
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            with pytest.raises(PageSourceBusy):
+                docs.migrate_page_source(
+                    expected_source=docs.index_url,
+                    target_source="https://new.example.org/guide/llms.txt",
+                    dry_run=False,
+                )
+            other = DocsKnowledge(db=docs.content_db, id="other", url=docs.url, embedder=RecordingEmbedder())
+            assert other.refresh().updated == 2
+        finally:
+            task.cancel()
+            try:
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            finally:
+                release.set()
+        for _ in range(100):
+            if not _advisory_locks(docs._pages()):
+                break
+            await asyncio.sleep(0.02)
+        assert _advisory_locks(docs._pages()) == 0
+        assert (await docs.arefresh()).status == "unchanged"
+        assert writer.refresh().status == "unchanged"
+    finally:
+        if hasattr(writer, "_page_engine"):
+            writer._page_engine.dispose()
+        endpoint.dispose()
+
+
+def test_lost_lock_reply_discards_locked_session(docs_site):
+    from sqlalchemy import event
+
+    from agno.knowledge.page import SyncFailed
+
+    docs, _ = docs_site
+    docs.setup()
+
+    def lose_reply(conn, cursor, statement, parameters, context, many):
+        if "pg_try_advisory_lock(" in statement:
+            raise RuntimeError("lost lock reply")
+
+    event.listen(docs._page_engine, "after_cursor_execute", lose_reply)
+    try:
+        with pytest.raises(SyncFailed):
+            docs.refresh()
+    finally:
+        event.remove(docs._page_engine, "after_cursor_execute", lose_reply)
+    assert _advisory_locks(docs._pages()) == 0
+    assert docs.refresh().updated == 2

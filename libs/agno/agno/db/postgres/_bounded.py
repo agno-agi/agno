@@ -1,6 +1,6 @@
 """Dedicated bounded pools retaining configured PostgreSQL connection behavior."""
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from threading import Lock
 from time import monotonic
@@ -14,7 +14,7 @@ from sqlalchemy.util.queue import Queue
 
 from agno.utils.bounded import WorkBudget
 
-_connecting: ContextVar[bool] = ContextVar("agno_bounded_connect", default=False)
+_connecting: ContextVar = ContextVar("agno_bounded_connect", default=None)
 _configured: WeakSet = WeakSet()
 _configuration_lock = Lock()
 _checkout_budget: ContextVar = ContextVar("agno_checkout_budget", default=None)
@@ -82,15 +82,18 @@ def bounded_engine(source: Engine, *, capacity: int) -> Engine:
     creator = source.pool._creator
     if getattr(creator, "__module__", None) != "sqlalchemy.engine.create":
         raise ValueError("Bounded PostgreSQL pools require connect_args or do_connect hooks, not custom creators")
+    mode = source.get_execution_options().get("agno_pool_mode", "direct")
     with _configuration_lock:
         if source not in _configured:
 
             def connect(dialect, connection_record, args, params):
-                if _connecting.get():
+                active_mode = _connecting.get()
+                if active_mode is not None:
                     bounded = dict(params)
-                    bounded["connect_timeout"] = 3
-                    options = bounded.get("options", "")
-                    bounded["options"] = options + " -c statement_timeout=30000 -c lock_timeout=30000"
+                    bounded.setdefault("connect_timeout", 3)
+                    if active_mode != "session":
+                        options = bounded.get("options", "")
+                        bounded["options"] = options + " -c statement_timeout=30000 -c lock_timeout=30000"
                     return dialect.connect(*args, **bounded)
                 return None
 
@@ -101,10 +104,24 @@ def bounded_engine(source: Engine, *, capacity: int) -> Engine:
     def create(connection_record):
         if _optional_checkout.get() is not None:
             raise ConnectionUnavailable("optional_connection_unavailable")
-        token = _connecting.set(True)
+        token = _connecting.set(mode)
         try:
             # The original creator includes connect_args and credential listeners.
-            return original_pool._invoke_creator(connection_record)
+            connection = original_pool._invoke_creator(connection_record)
+            if mode == "session":
+                # PgBouncer may reject or discard startup options. A session
+                # pool keeps these settings for this connection's lifetime.
+                try:
+                    with closing(connection.cursor()) as cursor:
+                        cursor.execute(
+                            "SELECT set_config('statement_timeout', '30000', false), "
+                            "set_config('lock_timeout', '30000', false)"
+                        )
+                    connection.commit()
+                except BaseException:
+                    connection.close()
+                    raise
+            return connection
         finally:
             _connecting.reset(token)
 
