@@ -126,6 +126,27 @@ def test_incomplete_discovery_reports_offending_lines_and_links(monkeypatch):
     ]
 
 
+def test_discovery_issues_redact_secrets_bound_length_and_count_all(monkeypatch):
+    long_path = "a" * 500
+    index = "\n".join(
+        [
+            "- [Agent](/agent.md)",
+            "- https://docs.example.com/t.md?token=LINESECRET: Tools",
+            "- [Signed](https://docs.example.com/x.md?sig=QUERYSECRET)",
+            "- [Creds](https://user:PASSSECRET@other.example/y.md)",
+            f"- [Long](https://other.example/{long_path}.md)",
+        ]
+        + [f"- [Off {n}](https://other.example/{n}.md)" for n in range(25)]
+    )
+    monkeypatch.setattr(PageSource, "fetch", lambda *args: index)
+    source = PageSource("https://docs.example.com/llms.txt", None, WorkBudget(5))
+    assert set(source.discover()) == {"/agent.md"}
+    logged = "; ".join(source.issues)
+    assert "SECRET" not in logged and "?<redacted>" in logged and "<redacted><redacted>" not in logged
+    assert long_path not in logged and all(len(issue) <= 1003 for issue in source.issues)
+    assert len(source.issues) == 20 and source.issue_count == 29
+
+
 def test_duplicate_navigation_keeps_first_title(monkeypatch):
     index = "- [First](https://docs.example.com/a)\n- [Second](https://docs.example.com/a.md)\n- [Other](https://docs.example.com/b.md)"
     monkeypatch.setattr(PageSource, "fetch", lambda *a: index)

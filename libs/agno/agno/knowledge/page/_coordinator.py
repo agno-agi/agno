@@ -1551,8 +1551,11 @@ class PageCoordinator:
                 pages = source.discover()
                 discovered = len(pages)
                 if not source.complete:
+                    shown = len(source.issues)
+                    count = f"showing {shown} of {source.issue_count}" if source.issue_count > shown else str(shown)
                     log_warning(
-                        "Discovery incomplete, so obsolete pages will not be pruned: " + "; ".join(source.issues)
+                        f"Discovery incomplete ({count} issues), so obsolete pages will not be pruned: "
+                        + "; ".join(source.issues)
                     )
                 log_debug(f"Discovered {discovered} pages; downloading, embedding, and publishing")
                 progress("discovered")

@@ -20,6 +20,15 @@ from agno.knowledge.page.types import PageMoved, PageNotMarkdown, SyncFailed
 from agno.knowledge.reader.llms_txt_reader import LLMsTxtReader
 from agno.utils.bounded import WorkBudget
 
+_URL_USERINFO = re.compile(r"(?i)(https?://)[^\s/@<>'\"]+@")
+_URL_QUERY = re.compile(r"(?i)(https?://[^\s?#<>'\"]*)[?#](?!<redacted>)[^\s<>'\"]*")
+
+
+def _loggable(text: object, limit: int = 200) -> str:
+    """Drop URL credentials, queries and fragments, which can carry tokens, and bound the length."""
+    text = _URL_QUERY.sub(r"\1?<redacted>", _URL_USERINFO.sub(r"\1", str(text)))
+    return text if len(text) <= limit else text[:limit] + "..."
+
 
 def page_path(path: str) -> str:
     if not isinstance(path, str) or not path.startswith("/") or "//" in path or "\\" in path:
@@ -165,13 +174,15 @@ class PageSource:
         self.budget = budget
         self.complete = True
         self.issues: List[str] = []
+        self.issue_count = 0
         self.reader = LLMsTxtReader(skip_optional=False)
 
     def _incomplete(self, issue: str) -> None:
         """Mark discovery incomplete and keep a bounded sample of reasons for the warning."""
         self.complete = False
+        self.issue_count += 1
         if len(self.issues) < 20:
-            self.issues.append(issue)
+            self.issues.append(_loggable(issue, limit=1000))
 
     def _target(self, url: str) -> str:
         target = source_url(url, allow_local=self.local_origin is not None)
@@ -308,7 +319,7 @@ class PageSource:
             try:
                 content = self.fetch(index, self.max_index_bytes)
             except Exception as exc:
-                self._incomplete(f"{index}: fetch failed ({type(exc).__name__}: {exc})")
+                self._incomplete(f"{index}: fetch failed ({type(exc).__name__}: {_loggable(exc)})")
                 return
             # The reader's parser accepts sectioned indexes. A leading section also
             # exposes flat indexes without dropping their links as overview text.
@@ -362,11 +373,11 @@ class PageSource:
                         del pages[path]
                         raise ValueError("page_path_collision")
                     if len(pages) >= self.max_pages and path not in pages:
-                        self._incomplete(f"page limit of {self.max_pages} reached at {entry.url}")
+                        self._incomplete(f"page limit of {self.max_pages} reached at {_loggable(entry.url)}")
                         continue
                     pages[path] = page
                 except Exception as exc:
-                    self._incomplete(f"{index}: {entry.url} rejected ({exc})")
+                    self._incomplete(f"{index}: {_loggable(entry.url)} rejected ({_loggable(exc)})")
 
         # Breadth-first, so each nested index is reached at its shallowest depth: a root
         # that lists every sub-index directly stays within max_depth however deep the
