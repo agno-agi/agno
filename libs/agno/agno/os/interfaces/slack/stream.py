@@ -129,12 +129,10 @@ class SlackStream:
         session_status: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
         blocks: Optional[Sequence[Mapping[str, Any]]] = None,
-        fewer_blocks: Sequence[List[Dict[str, Any]]] = (),
     ) -> None:
         """End the reply. Safe to call more than once and on a stream Slack already ended.
 
         ``metadata`` is Slack message metadata for the reply's last message, and ``blocks`` show under it.
-        ``fewer_blocks`` are tried in turn when a message with task cards has no room for ``blocks``.
         """
         async with self._lock:
             if self._closed:
@@ -168,7 +166,6 @@ class SlackStream:
                         session_status,
                         metadata,
                         [dict(b) for b in blocks] if blocks else None,
-                        fewer_blocks,
                     )
             except StreamStopped:
                 pass
@@ -359,14 +356,10 @@ class SlackStream:
         session_status: Optional[str],
         metadata: Optional[Dict[str, Any]] = None,
         blocks: Optional[List[Dict[str, Any]]] = None,
-        fewer_blocks: Sequence[List[Dict[str, Any]]] = (),
     ) -> bool:
         """Stop a message, falling back to no blocks, no session status, then a bare stop; True when it ended here."""
         attempts = [(chunks, session_status, metadata, blocks)]
         if blocks:
-            # An ended message takes no second plan, so beside task cards a shorter list goes in here
-            if self._cards:
-                attempts.extend((chunks, session_status, metadata, fewer) for fewer in fewer_blocks)
             attempts.append((chunks, session_status, metadata, None))
         if session_status:
             attempts.append((chunks, None, metadata, None))
@@ -376,9 +369,6 @@ class SlackStream:
             attempts.append((None, None, None, None))
         last_error: Optional[SlackApiError] = None
         for attempt_chunks, attempt_status, attempt_metadata, attempt_blocks in attempts:
-            # Fewer blocks help only against the size
-            if attempt_blocks and last_error and slack_error_code(last_error) != "msg_too_long":
-                continue
             try:
                 kwargs: Dict[str, Any] = {"session_status": attempt_status} if attempt_status else {}
                 if attempt_metadata:

@@ -8,7 +8,21 @@ import math
 import time
 from functools import partial
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Set, Tuple, Union
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    Union,
+)
 
 from fastapi import HTTPException
 from slack_sdk.errors import SlackApiError
@@ -607,19 +621,43 @@ async def _attach_stopped(event_context: "EventContext", client: Any, stream: Op
     await attach_sources(client, event_context.channel, event_context.thread_ts, sources, message)
 
 
+async def _stop_early(
+    event_context: "EventContext",
+    stream: SlackStream,
+    markdown_text: Optional[str] = None,
+    chunks: Optional[Sequence[Mapping[str, Any]]] = None,
+) -> None:
+    """Stop a reply a Stop or an error ends early, with the sources of its text as at a normal end."""
+    sources: Dict[str, "Source"] = {}
+    # A pause's earlier message holds the text they rest on, and a closed stream takes no blocks
+    if not event_context.paused_message and not stream.closed:
+        # This stop lists them, so a Stop pressed while it waits for Slack adds none
+        sources, event_context.sources = event_context.sources, {}
+    try:
+        await stream.stop(
+            markdown_text=markdown_text,
+            chunks=chunks,
+            blocks=sources_plans(sources) or None,
+        )
+    finally:
+        if sources and (stream.dropped_blocks or not stream.ended):
+            # Slack ended it first, or the stop kept the answer without its blocks: _attach_stopped adds them
+            event_context.sources = sources
+
+
 async def _finish(
     event_context: "EventContext", client: Any, ctx: "SlackContext", state: StreamState, stream: SlackStream
 ) -> bool:
     """End a streamed reply by how the run ended; returns True when the run paused on a card."""
-    # The reply's last message says which attempt of a queued turn it answers, for the sweep that posts missed ones
-    mark = await live_reply_mark(event_context)
     paused = state.paused_event
     requirements = list(getattr(paused, "active_requirements", None) or [])
     if event_context.stopped:
         # A Stop handled here already ended the stream and the status
         handled = stream.closed
         # Slack takes no appends after a Stop and renders its own notice; open cards close as complete, not failed
-        await stream.stop(
+        await _stop_early(
+            event_context,
+            stream,
             markdown_text=event_context.stop_notice,
             chunks=state.resolve_all_pending("complete", suffix="stopped") or None,
         )
@@ -632,6 +670,8 @@ async def _finish(
         await _attach_stopped(event_context, client, stream)
         return False
 
+    # The reply's last message says which attempt of a queued turn it answers, for the sweep that posts missed ones
+    mark = await live_reply_mark(event_context)
     if state.skipped and not state.terminal_status:
         ctx.runs.record_reply(mark)
         return False
@@ -684,7 +724,6 @@ async def _finish(
     wordless = event_context.paused_message and (state.terminal_status or not remaining)
     shown = not view and not wordless and (state.terminal_status != "error" or event_context.sources is state.sources)
     sources = sources_plans(state.sources) if shown else None
-    fewer = [sources_plans(state.sources, limit) for limit in (20, 10) if limit < len(state.sources)]
     if wordless:
         await _attach_stopped(event_context, client)
     # This stop lists them, so a Stop pressed while it waits for Slack adds none
@@ -694,7 +733,6 @@ async def _finish(
         chunks=state.resolve_all_pending(state.card_status()) or None,
         metadata=None if view else mark,
         blocks=sources or None,
-        fewer_blocks=fewer,
     )
     if stream.dropped_blocks or (sources and stream.user_stopped):
         # The stop kept the answer without its blocks, or a Stop pressed just before ended it
@@ -731,7 +769,7 @@ async def _fail(
     )
     if stream is not None:
         try:
-            await stream.stop(chunks=state.resolve_all_pending("error") or None)
+            await _stop_early(event_context, stream, chunks=state.resolve_all_pending("error") or None)
         except Exception:
             pass
         await _attach_stopped(event_context, client, stream)
@@ -755,10 +793,14 @@ async def _close_at_shutdown(
                 # The ticket outlives this process, and its outcome is posted when it ends
                 await stream.stop(chunks=state.resolve_all_pending("complete", suffix="continued below") or None)
             else:
-                await stream.stop(
+                await _stop_early(
+                    event_context,
+                    stream,
                     markdown_text=f"\n{STOPPED_TEXT}",
                     chunks=state.resolve_all_pending("complete", suffix="stopped") or None,
                 )
+        if not event_context.queued:
+            await _attach_stopped(event_context, client, stream)
     if stream is None or not stream.ended:
         await clear_status(client, event_context.channel, event_context.thread_ts)
 
@@ -1394,7 +1436,7 @@ async def _stop_live(event_context: "EventContext", client: Any, ctx: "SlackCont
     if stream is not None:
         handled = stream.closed
         try:
-            await stream.stop(markdown_text=event_context.stop_notice)
+            await _stop_early(event_context, stream, markdown_text=event_context.stop_notice)
         except Exception as e:
             # The message is ended either way; the other runs of a thread-wide Stop still stop
             log_error(f"Failed to stop Slack stream for run {event_context.run_id}: {str(e)}")

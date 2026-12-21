@@ -272,7 +272,9 @@ e.g. "20 sources". Click it and the message shows every page once, linked by its
 title, and the knowledge the agent was given, a file by its name and a web page
 by its address, each marked "knowledge". `sources.py` shows it. The line stands
 under the answer, in the same message, streamed or not, and under a generated
-view. It shows 30 sources at most, fewer under a long answer that also used tools.
+view. It shows 30 sources at most. When the end of a long streamed answer has no
+room for them, they are added a moment later, and the tool calls above such an
+answer become one line of text.
 A Team also lists what its members cited, and a Workflow what its steps cited.
 A streamed Team or Super Agent that searches the web itself lists only the last
 page it cited. A stopped answer lists the sources so far, and a Task or

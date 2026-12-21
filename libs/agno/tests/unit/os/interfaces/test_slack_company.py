@@ -415,6 +415,31 @@ async def test_result_lists_the_sources_of_its_run_unless_it_failed(company, sta
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["COMPLETED", "ERROR"])
+async def test_result_under_a_proposal_lists_the_sources_of_its_run_unless_it_failed(company, status):
+    from agno.os.interfaces.slack.helpers import Source, sources_plans
+
+    db, agent_os, task = company
+    slack = FakeSlack()
+    cited = {"urls": [{"url": "https://a.example", "title": "A"}]}
+    run = {"run_data": {"citations": cited}}
+    job_id = db.get_task(task["id"])["job_id"]
+    # Started outside Slack, so the result goes under Super Agent's post proposing the Task
+    transitions = [{**entry, "requested_from": None} for entry in db.get_task(task["id"])["transitions"]]
+    _set_task(db, task, transitions=transitions, result={"run_id": job_id, "status": status, "content": "The result."})
+    database = SimpleNamespace(get_run=lambda run_id, deserialize: run if run_id == job_id else None)
+    with (
+        patch("agno.os.routers.company.runs._TaskStarter.run_database", return_value=database),
+        patch.object(CompanyBridge, "_proposal_thread", AsyncMock(return_value=("C_PROPOSALS", THREAD))),
+    ):
+        await _delivery(agent_os, db, slack).sweep()
+    (post,) = slack.posted()
+    assert post["channel"] == "C_PROPOSALS"
+    shown = [call.kwargs["blocks"] for call in slack.chat_update.await_args_list]
+    assert shown == ([sources_plans({"https://a.example": Source("A")})] if status == "COMPLETED" else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["COMPLETED", "ERROR"])
 async def test_an_answer_about_a_task_lists_the_sources_of_its_run_unless_it_failed(company, status):
     from agno.os.interfaces.slack.helpers import Source, add_tool_sources
     from agno.os.manager.company_tasks import CompanyTaskTools

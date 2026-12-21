@@ -35,7 +35,7 @@ UPDATE_TEXT_LIMIT = 4_000
 _SHORT_TEXT = 500
 # Slack's streaming_state of a message whose stream is still open
 _STREAMING = "in_progress"
-# A longer list is cut; a short answer takes this many in its stop, also beside its tool calls
+# A longer list is cut; a stop with no room for this many leaves them to an update, which takes them
 _MAX_SOURCES = 30
 # The line that stands for the tool calls above an answer with sources
 _MAX_STEPS_LINE = 150
@@ -715,9 +715,12 @@ async def add_tool_sources(ctx: Any, tools: List[ToolExecution], sources: Dict[s
 
 def _source_row(address: str, source: Source) -> List[Dict[str, Any]]:
     # Slack shows these texts as written, so a title or name cannot form a mention, a link or formatting. A title
-    # taken from the page's text can hold its Markdown, "# Annual report" or "**Latest version: 3.15**"
+    # taken from the page's text can hold its Markdown, "# Annual report", "**Latest version: 3.15**" or "*Summary*"
     title = re.sub("^#+ ", "", " ".join(source.title.split()))
-    title = re.sub(r"(?<!\w)\*\*([^\s*].*?)\*\*(?!\w)", r"\1", title)
+    # A mark opens on text that is not a dot or a slash and closes after text, not a space, so a glob such as
+    # "*.pyc and *.pyo", "**/*.py" or "src/**/*.py and lib/**/*.md" keeps its stars
+    title = re.sub(r"(?<!\w)\*\*([^\s*./](?:.*?[^\s*])??)\*\*(?!\w)", r"\1", title)
+    title = re.sub(r"(?<![\w*])\*([^\s*./](?:[^*]*[^\s*])?)\*(?![\w*])", r"\1", title)
     label = truncate(title or address, _MAX_SOURCE_LABEL)
     # Tells what the agent was given from what it found on the web
     origin = "  ·  knowledge" if source.knowledge else ""
@@ -731,18 +734,18 @@ def _source_row(address: str, source: Source) -> List[Dict[str, Any]]:
     return [{"type": "link", "url": address, "text": label}, {"type": "text", "text": f"  ·  {site}{origin}"}]
 
 
-def sources_plans(sources: Dict[str, Source], limit: int = _MAX_SOURCES) -> List[Dict[str, Any]]:
+def sources_plans(sources: Dict[str, Source]) -> List[Dict[str, Any]]:
     """A closed line, e.g. "20 sources", that opens to a row for every source of a reply; none without sources.
 
-    Each source is a task of its own without ``sources``, which Slack puts behind a second click. Past ``limit``
-    the rest is left out, e.g. "30 of 120 sources".
+    Each source is a task of its own without ``sources``, which Slack puts behind a second click. Past 30 the rest
+    is left out, e.g. "30 of 120 sources".
     """
     rows = [_source_row(address, source) for address, source in sources.items()]
     if not rows:
         return []
     title = "1 source" if len(rows) == 1 else f"{len(rows)} sources"
-    if len(rows) > limit:
-        title = f"{limit} of {title}"
+    if len(rows) > _MAX_SOURCES:
+        title = f"{_MAX_SOURCES} of {title}"
     tasks = [
         {
             "type": "task_card",
@@ -753,7 +756,7 @@ def sources_plans(sources: Dict[str, Source], limit: int = _MAX_SOURCES) -> List
             "status": "complete",
             "details": {"type": "rich_text", "elements": [{"type": "rich_text_section", "elements": row}]},
         }
-        for index, row in enumerate(rows[:limit])
+        for index, row in enumerate(rows[:_MAX_SOURCES])
     ]
     # The id tells this plan from the run's own and from the answer
     return [{"type": "plan", "block_id": SOURCES_BLOCK_ID, "title": title, "tasks": tasks}]

@@ -1145,26 +1145,27 @@ class TestRendering:
         )
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("code, title", [("msg_too_long", "20 of 60 sources"), ("ratelimited", None)])
-    async def test_answer_with_tool_cards_carries_the_sources_that_fit(self, code, title):
+    async def test_answer_with_tool_cards_lists_all_its_sources_when_its_stop_has_no_room(self):
         cited = Citations(urls=[UrlCitation(url=f"https://a.example/{n}", title=f"Page {n}") for n in range(60)])
         entity = make_streaming_entity(
             [tool_started(), RunContentEvent(run_id="run-1", content="the answer", citations=cited)]
         )
         ctx = make_ctx(agent=entity, streaming=True)
         client = make_client()
+        stored = {"ts": "900.1", "text": "the answer", "blocks": [{"type": "rich_text", "elements": []}]}
 
         async def stop(**kwargs):
+            # Room for 20 rows beside the tool calls, as Slack has under some answers
             if len(kwargs.get("blocks", [{"tasks": []}])[0]["tasks"]) > 20:
-                raise slack_error(code)
-            return {"message": {"blocks": []}}
+                raise slack_error("msg_too_long")
+            return {"message": stored}
 
+        client.chat_startStream.return_value = {"ts": "900.1"}
         client.chat_stopStream.side_effect = stop
         await run_event(make_message_event_context(ctx), client, ctx)
-        last = client.chat_stopStream.await_args.kwargs
-        assert (last["blocks"][0]["title"] if "blocks" in last else None) == title
-        # A list the stop did not carry is added to the ended message
-        assert client.chat_update.await_count == (0 if title else 1)
+        (update,) = client.chat_update.await_args_list
+        listed = update.kwargs["blocks"][-1]
+        assert (listed["title"], len(listed["tasks"])) == ("30 of 60 sources", 30)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("streaming", [True, False])
@@ -1627,8 +1628,39 @@ class TestStop:
         assert stream_text(client).endswith(f"working \n{STOPPED_TEXT}")
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("message", [[], ["900.1"]], ids=["thread", "pressed_on_the_message"])
-    async def test_stopped_answer_lists_the_sources_so_far(self, message):
+    async def test_stopped_answer_lists_the_sources_so_far_in_its_stop(self):
+        gate = asyncio.Event()
+        streaming = asyncio.Event()
+
+        async def slow(*args, **kwargs):
+            yield tool_started()
+            cited = Citations(urls=[UrlCitation(url="https://a.example", title="A")])
+            yield RunContentEvent(run_id="run-1", content="working " * 30, citations=cited)
+            streaming.set()
+            await gate.wait()
+
+        entity = make_streaming_entity()
+        entity.arun = Mock(side_effect=slow)
+        ctx = make_ctx(agent=entity, streaming=True)
+        client = make_client()
+        event_context = make_message_event_context(ctx)
+        ctx.runs.register(event_context)
+        task = asyncio.ensure_future(run_event(event_context, client, ctx))
+        await asyncio.wait_for(streaming.wait(), timeout=5)
+        with patch.object(executor, "cancel_component_run", AsyncMock()):
+            await stop_runs(ctx, client, "U123", "C123", "100.1", [])
+            # Not listed again by a second Stop or the end of the run
+            await stop_runs(ctx, client, "U123", "C123", "100.1", [])
+            gate.set()
+            await task
+        (stop,) = client.chat_stopStream.call_args_list
+        assert stop.kwargs["blocks"] == sources_plans({"https://a.example": Source("A")})
+        # The tool calls stay a card, which an update would make a line of text
+        assert final_cards(client) == [("search: stopped", "complete")]
+        client.chat_update.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_answer_slack_stopped_lists_the_sources_so_far(self):
         gate = asyncio.Event()
         streaming = asyncio.Event()
 
@@ -1646,17 +1678,16 @@ class TestStop:
         stored = {"ts": "900.1", "text": "working", "blocks": [{"type": "rich_text", "elements": []}]}
         client.conversations_replies.return_value = {"messages": [stored]}
         # Slack ends a message whose own Stop is pressed
-        client.chat_stopStream.side_effect = [slack_error("stopped_by_user")] if message else None
-        client.chat_stopStream.return_value = {"message": stored}
+        client.chat_stopStream.side_effect = slack_error("stopped_by_user")
         event_context = make_message_event_context(ctx)
         ctx.runs.register(event_context)
         task = asyncio.ensure_future(run_event(event_context, client, ctx))
         await asyncio.wait_for(streaming.wait(), timeout=5)
         with patch.object(executor, "cancel_component_run", AsyncMock()):
-            await stop_runs(ctx, client, "U123", "C123", "100.1", message)
+            await stop_runs(ctx, client, "U123", "C123", "100.1", ["900.1"])
             # Listed while the run still waits for its tool, and not again by a second Stop or the end of the run
             client.chat_update.assert_awaited_once()
-            await stop_runs(ctx, client, "U123", "C123", "100.1", message)
+            await stop_runs(ctx, client, "U123", "C123", "100.1", ["900.1"])
             gate.set()
             await task
         client.chat_update.assert_awaited_once()
