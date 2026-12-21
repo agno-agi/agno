@@ -162,9 +162,10 @@ def test_context_failure_stops_before_model(make, mode, tmp_path, caplog, monkey
     else:
         assert result.status == RunStatus.error
     assert result.content == "Failed to resolve context."
-    assert caplog.text.count("Failed to resolve context using broken (TimeoutError)") == 1
-    assert "private-token" not in caplog.text and "bound-token" not in caplog.text
-    assert "lookup failed" not in caplog.text
+    assert caplog.text.count("Failed to resolve context using broken (TimeoutError) at test_turn_context.py:") == 1
+    # The lookup's own message is printed only as a traceback, which is opt-in.
+    assert ("lookup failed with private-token" in caplog.text) is tracebacks
+    assert "bound-token" not in caplog.text
     stored = json.dumps(owner.get_session(session_id="s").to_dict(), default=str)
     assert "private-token" not in stored and "bound-token" not in stored
     assert calls == [1] and owner.model.requests == []
@@ -208,15 +209,17 @@ def test_storage_error_does_not_log_lookup_parameters(kind, mode, tracebacks, tm
         assert "Failed to resolve context using prefetch_profile (OperationalError)" in captured
         assert "Error upserting session" in captured
         assert "database is locked" in captured
-        assert token not in captured
+        # Without tracebacks nothing of the lookup's own error is printed, by either failure.
+        assert (token in captured) is tracebacks
         assert token not in json.dumps(result.to_dict(), default=str)
     finally:
         engine.dispose()
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_context_diagnostic_in_team_tasks(mode, caplog, monkeypatch):
-    monkeypatch.setattr(log, "log_tracebacks", True)
+@pytest.mark.parametrize("tracebacks", [False, True])
+def test_context_diagnostic_in_team_tasks(mode, tracebacks, caplog, monkeypatch):
+    monkeypatch.setattr(log, "log_tracebacks", tracebacks)
 
     def lookup():
         raise ValueError("private-error")
@@ -224,8 +227,8 @@ def test_context_diagnostic_in_team_tasks(mode, caplog, monkeypatch):
     team = Team(mode="tasks", members=[], model=_RecordingModel.build(), context=lookup)
     result = run(team, "Question", mode)
     assert result.content == "Failed to resolve context."
-    assert "Failed to resolve context using lookup (ValueError)" in caplog.text
-    assert "private-error" not in caplog.text
+    assert "Failed to resolve context using lookup (ValueError) at test_turn_context.py:" in caplog.text
+    assert ("private-error" in caplog.text) is tracebacks
 
 
 def test_context_diagnostic_uses_callable_type_without_its_repr(make, caplog):
@@ -365,3 +368,169 @@ def test_config_round_trip_keeps_only_static_context(make):
     owner.context = lambda: "runtime"
     assert "context" not in owner.to_dict()
     assert owner.deep_copy().context is owner.context
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_unsupported_parameter_is_named_before_the_lookup_runs(make, mode):
+    calls = []
+
+    def provide(user_id, run_context, limit=5, **extra):
+        calls.append(user_id)
+        return "profile"
+
+    owner = make(context=provide, retries=1, delay_between_retries=0)
+    result = run(owner, "Question", mode)
+    assert "provide requires parameter 'user_id'" in result.content
+    assert "run_input" in result.content and "session_state" in result.content
+    assert calls == [] and owner.model.requests == []
+
+    # Optional and catch-all parameters are left alone.
+    owner = make(context=lambda run_context, limit=5, **extra: "profile")
+    assert run(owner, "Question", mode).status == RunStatus.completed
+
+
+def _pausing_model():
+    """Asks for the refund tool on its first request, then answers."""
+    from agno.metrics import MessageMetrics
+    from agno.models.response import ModelResponse
+
+    model = _RecordingModel.build()
+
+    def reply():
+        if len(model.requests) == 1:
+            call = {"id": "call_1", "type": "function", "function": {"name": "refund", "arguments": '{"amount": 1}'}}
+            return ModelResponse(role="assistant", tool_calls=[call], response_usage=MessageMetrics())
+        return ModelResponse(content="done", role="assistant", response_usage=MessageMetrics())
+
+    model._reply = reply
+    return model
+
+
+def _refund_tool():
+    from agno.tools import tool
+
+    @tool(requires_confirmation=True)
+    def refund(amount: int) -> str:
+        """Refund the customer."""
+        return "refunded"
+
+    return refund
+
+
+def continue_run(owner, paused, mode):
+    paused.requirements[0].confirm()
+    if mode == "run":
+        return owner.continue_run(run_response=paused)
+    if mode == "arun":
+        return asyncio.run(owner.acontinue_run(run_response=paused))
+
+    async def stream():
+        return [e async for e in owner.acontinue_run(run_response=paused, stream=True, yield_run_output=True)]
+
+    events = (
+        asyncio.run(stream())
+        if mode == "astream"
+        else list(owner.continue_run(run_response=paused, stream=True, yield_run_output=True))
+    )
+    return events[-1]
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_continued_run_looks_the_context_up_again(make, tmp_path, mode):
+    calls = []
+
+    def provide(run_input):
+        calls.append(run_input.input_content)
+        return f"snapshot-{len(calls)}"
+
+    async def aprovide(run_input):
+        return provide(run_input)
+
+    owner = make(
+        model=_pausing_model(),
+        tools=[_refund_tool()],
+        context=aprovide if mode.startswith("a") else provide,
+        db=SqliteDb(db_file=str(tmp_path / "paused.db")),
+        retries=1,
+        delay_between_retries=0,
+    )
+    paused = owner.run("Refund order 7", session_id="s") if mode in ("run", "stream") else None
+    if paused is None:
+        paused = asyncio.run(owner.arun("Refund order 7", session_id="s"))
+    assert paused.is_paused and calls == ["Refund order 7"]
+    assert "snapshot-" not in json.dumps(paused.to_dict(), default=str)
+
+    result = continue_run(owner, paused, mode)
+    assert result.status == RunStatus.completed, result.content
+    assert calls == ["Refund order 7", "Refund order 7"]
+    before, after = owner.model.requests
+    assert "snapshot-1" in before[-2].content and before[-1].content == "Refund order 7"
+    # The fresh context sits right before the person's message, and the old one is not sent again.
+    note, question, call, receipt = after[-4:]
+    assert note.content.endswith("snapshot-2\n</context>") and not note.add_to_agent_memory
+    assert (question.content, call.role, receipt.role) == ("Refund order 7", "assistant", "tool")
+    assert sum("snapshot-" in str(m.content) for m in after) == 1
+    stored = owner.get_session(session_id="s")
+    assert "snapshot-" not in json.dumps(stored.to_dict(), default=str)
+
+
+@pytest.mark.parametrize("mode", ["run", "arun"])
+def test_a_continuation_whose_lookup_fails_leaves_the_run_paused(make, tmp_path, mode, caplog):
+    from agno.run._context import ContextError
+
+    calls = []
+
+    def provide():
+        calls.append(1)
+        if len(calls) > 1:
+            raise TimeoutError("profile service down")
+        return "profile"
+
+    owner = make(
+        model=_pausing_model(),
+        tools=[_refund_tool()],
+        context=provide,
+        db=SqliteDb(db_file=str(tmp_path / "paused.db")),
+        retries=1,
+        delay_between_retries=0,
+    )
+    paused = owner.run("Refund order 7", session_id="s")
+    with pytest.raises(ContextError, match="Failed to resolve context"):
+        continue_run(owner, paused, mode)
+    assert "Failed to resolve context using provide (TimeoutError) at test_turn_context.py:" in caplog.text
+    # Not retried, the tool has not run, and the stored run can still be continued.
+    assert len(calls) == 2 and len(owner.model.requests) == 1
+    (stored,) = owner.get_session(session_id="s").runs
+    assert stored.status == RunStatus.paused
+
+
+def test_continued_input_index():
+    from agno.run._context import continued_input_index
+
+    def find(*shape):
+        messages = []
+        for item in shape:
+            role, _, flag = item.partition(":")
+            messages.append(
+                Message(
+                    role=role,
+                    content=item,
+                    tool_calls=[{"id": "c"}] if flag == "call" else None,
+                    from_history=flag == "history",
+                )
+            )
+        return continued_input_index(messages)
+
+    # A paused tool call, with and without its result.
+    assert find("system", "user", "assistant:call") == 1
+    assert find("system", "user", "assistant:call", "tool", "assistant:call", "tool") == 1
+    # History and few-shot examples end in a finished reply, and the input follows it.
+    assert find("system", "user:history", "assistant:history", "user", "assistant:call") == 3
+    assert find("system", "user", "assistant", "user", "assistant:call", "tool") == 3
+    # A run stopped before its first reply, and a continuation that adds a new message.
+    assert find("system", "user:history", "user") == 2
+    assert find("user", "assistant:call", "tool", "assistant", "user") == 4
+    # Several input messages take the context before the last one. No input takes none.
+    assert find("user", "user", "assistant:call") == 1
+    assert find("system", "user:history", "assistant:call") is None
+    assert find("user", "assistant") is None

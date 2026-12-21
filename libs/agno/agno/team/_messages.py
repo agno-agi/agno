@@ -29,7 +29,7 @@ from agno.models.base import Model
 from agno.models.message import Message, MessageReferences
 from agno.models.response import ModelResponse
 from agno.run import RunContext
-from agno.run._context import ContextResolution
+from agno.run._context import ContextResolution, input_index
 from agno.run.messages import RunMessages
 from agno.run.team import (
     TeamRunOutput,
@@ -1163,7 +1163,12 @@ def _get_run_messages(
 
     if team.context is not None:
         (context_resolution or ContextResolution()).insert(
-            run_messages, input_start, team, run_context, run_response.input, session
+            run_messages,
+            input_index(run_messages.messages, input_start),
+            team,
+            run_context,
+            run_response.input,
+            session,
         )
 
     # Set messages on run_context so tool hooks can access the current message history
@@ -1319,7 +1324,12 @@ async def _aget_run_messages(
 
     if team.context is not None:
         await (context_resolution or ContextResolution()).ainsert(
-            run_messages, input_start, team, run_context, run_response.input, session
+            run_messages,
+            input_index(run_messages.messages, input_start),
+            team,
+            run_context,
+            run_response.input,
+            session,
         )
 
     # Set messages on run_context so tool hooks can access the current message history

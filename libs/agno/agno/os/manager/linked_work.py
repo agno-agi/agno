@@ -618,9 +618,10 @@ class LinkedWork:
     def _replied(session: Any, run_id: Any, *, tool_receipt: bool = False) -> bool:
         """Whether the run a change was shown in gave the person a reply written with the change in view.
 
-        A run that failed or was cancelled gave none. A run that paused for a confirmation is
-        continued from its stored messages, which hold no block, so its reply may not have it either:
-        the change is shown again. With no session to look in, the run is taken to have replied.
+        A run that failed or was cancelled gave none. A run that paused for a confirmation reads the
+        block again when it continues, but a provider that continues from its previous response is not
+        sent it, so its reply may not have it either: the change is shown again. With no session to
+        look in, the run is taken to have replied.
         """
         if session is None:
             return True
@@ -652,7 +653,7 @@ class LinkedWork:
         gone, or _UNREAD for one this run could not read, which stays as it is.
 
         A change is marked with the run it was first shown in. A retry reuses the same block
-        and mark. A continued run uses the stored messages.
+        and mark. A continued run reads the block again under the same run id and keeps the mark.
         If a run failed, was cancelled or paused for a confirmation, the person may still need to
         hear the change, so its marks pass to the next run.
         """
