@@ -35,6 +35,7 @@ from agno.filters import EQ, FilterExpr
 from agno.knowledge.content import Content, ContentAuth, ContentStatus, FileData
 from agno.knowledge.document import Document
 from agno.knowledge.page import (
+    CompactPageSearch,
     GrepResult,
     PageList,
     PageRead,
@@ -5447,6 +5448,7 @@ Make sure to pass the filters as [Dict[str: Any]] to the tool. FOLLOW THIS STRUC
         tool_description: Optional[str] = None,
         transport: Literal["chat", "mcp"] = "chat",
         max_output_bytes: int = 32000,
+        page_output: Optional[CompactPageSearch] = None,
         **kwargs,
     ) -> List[Any]:
         """Get tools to expose to the Agent or Team.
@@ -5464,7 +5466,8 @@ Make sure to pass the filters as [Dict[str: Any]] to the tool. FOLLOW THIS STRUC
             tool_name: Page search tool name when page_results is enabled.
             tool_description: Optional product description for the page search tool.
             transport: chat returns JSON text; mcp exposes SearchResult schema and execution errors.
-            max_output_bytes: Final page-search JSON bound (24000 through 32000 UTF-8 bytes).
+            max_output_bytes: Rich page-search JSON bound (24000 through 32000 UTF-8 bytes).
+            page_output: Opt into normalized queries and compact JSON with its own byte budget.
             **kwargs: Additional context.
 
         Returns:
@@ -5472,6 +5475,8 @@ Make sure to pass the filters as [Dict[str: Any]] to the tool. FOLLOW THIS STRUC
         """
         if self.page_store is not None and (knowledge_filters or enable_agentic_filters):
             raise ValueError("Page knowledge does not support filters")
+        if page_output is not None and (not page_results or max_output_bytes != 32000):
+            raise ValueError("Use page_results=True and set the compact byte budget on page_output")
         if page_results:
             if self.page_store is None:
                 raise ValueError("page_results requires a page_store")
@@ -5484,6 +5489,7 @@ Make sure to pass the filters as [Dict[str: Any]] to the tool. FOLLOW THIS STRUC
                     transport=transport,
                     tool_name=tool_name,
                     description=tool_description,
+                    page_output=page_output,
                     max_output_bytes=max_output_bytes,
                     run_response=run_response,
                 )

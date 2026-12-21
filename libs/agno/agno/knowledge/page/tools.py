@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Literal, Optional
+import json
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Optional
+
+from pydantic import Field
+
+from agno.knowledge.page.search import CompactPageSearch, CompactResult, ConfidenceResult
 
 from agno.knowledge.page.types import PageCommandResult, PageError, SearchResult, tool_error
 
@@ -49,6 +54,7 @@ def page_search_tool(
     tool_name: str,
     description: Optional[str],
     max_output_bytes: int,
+    page_output: Optional[CompactPageSearch] = None,
     run_response: Any = None,
 ) -> Function:
     from agno.tools.function import Function
@@ -62,7 +68,14 @@ def page_search_tool(
     if type(max_output_bytes) is not int or not MAX_JSON_BYTES <= max_output_bytes <= MAX_SEARCH_JSON_BYTES:
         raise ValueError(f"max_output_bytes must be an integer from {MAX_JSON_BYTES} through {MAX_SEARCH_JSON_BYTES}")
 
-    def record(result: SearchResult, query: str) -> SearchResult:
+    def present(result: SearchResult, query: str) -> Any:
+        if page_output is not None:
+            compact = page_output.format(result)
+            # References describe exactly the sections the model received.
+            result = result.model_copy(update={"results": result.results[: len(compact["results"])]})
+            value: Any = compact if transport == "mcp" else page_output.dumps(compact)
+        else:
+            value = result if transport == "mcp" else result.model_dump_json()
         if run_response is not None:
             from agno.models.message import MessageReferences
 
@@ -72,55 +85,56 @@ def page_search_tool(
             if run_response.references is None:
                 run_response.references = []
             run_response.references.append(references)
-        return result
+        return value
 
-    def failure(exc: Exception):
+    def failure(exc: Exception) -> str:
+        message = exc.code if isinstance(exc, PageError) else "invalid_request"
+        if page_output is not None and isinstance(exc, PageError):
+            message = page_output.unavailable_message
         if transport == "mcp":
             from fastmcp.exceptions import ToolError
 
-            raise ToolError(exc.code if isinstance(exc, PageError) else "invalid_request") from exc
+            raise ToolError(message) from exc
+        if page_output is not None:
+            return json.dumps({"error": message, "results": []})
         return tool_error(exc)
 
-    def search_pages(query: str, alternatives: Optional[list[str]] = None) -> str:
+    def search_pages(query: str, alternatives: Optional[list[str]] = None) -> Any:
         """Search indexed documentation by question or identifier, optionally with alternative phrasings."""
         try:
-            return record(
-                knowledge.search_pages(query, alternatives=alternatives, max_output_bytes=max_output_bytes), query
-            ).model_dump_json()
+            if page_output is not None:
+                result = page_output._search(knowledge, query, alternatives)
+            else:
+                result = knowledge.search_pages(query, alternatives=alternatives, max_output_bytes=max_output_bytes)
+            return present(result, query)
         except (PageError, ValueError) as exc:
             return failure(exc)
 
-    async def asearch_pages(query: str, alternatives: Optional[list[str]] = None) -> str:
+    async def asearch_pages(query: str, alternatives: Optional[list[str]] = None) -> Any:
         try:
-            return record(
-                await knowledge.asearch_pages(query, alternatives=alternatives, max_output_bytes=max_output_bytes),
-                query,
-            ).model_dump_json()
+            if page_output is not None:
+                result = await page_output._asearch(knowledge, query, alternatives)
+            else:
+                result = await knowledge.asearch_pages(
+                    query, alternatives=alternatives, max_output_bytes=max_output_bytes
+                )
+            return present(result, query)
         except (PageError, ValueError) as exc:
             return failure(exc)
 
-    def search_mcp(query: str, alternatives: Optional[list[str]] = None) -> SearchResult:
-        try:
-            return record(
-                knowledge.search_pages(query, alternatives=alternatives, max_output_bytes=max_output_bytes), query
-            )
-        except (PageError, ValueError) as exc:
-            return failure(exc)
-
-    async def asearch_mcp(query: str, alternatives: Optional[list[str]] = None) -> SearchResult:
-        try:
-            return record(
-                await knowledge.asearch_pages(query, alternatives=alternatives, max_output_bytes=max_output_bytes),
-                query,
-            )
-        except (PageError, ValueError) as exc:
-            return failure(exc)
-
-    entrypoint = (
-        (asearch_mcp if async_mode else search_mcp)
-        if transport == "mcp"
-        else (asearch_pages if async_mode else search_pages)
-    )
+    entrypoint = asearch_pages if async_mode else search_pages
+    # FastMCP derives the schema from this specific factory instance's annotations.
+    if transport == "mcp" and page_output is not None:
+        phrase = Annotated[str, Field(min_length=1, max_length=500)]
+        entrypoint.__annotations__.update(
+            query=phrase,
+            alternatives=Optional[Annotated[list[phrase], Field(max_length=3)]],
+        )
+        entrypoint.__annotations__["return"] = (
+            ConfidenceResult if page_output.score_field == "confidence" else CompactResult
+        )
+    else:
+        entrypoint.__annotations__["return"] = SearchResult if transport == "mcp" else str
     function = Function.from_callable(entrypoint, name=tool_name)
     function.description = description or search_pages.__doc__
     function.annotations = dict(READ_ONLY)

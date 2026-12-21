@@ -1,6 +1,15 @@
 """Public page types; storage and discovery are loaded only when needed."""
 
 from agno.knowledge.page.filesystem import PageFileSystem
+from agno.knowledge.page.search import (
+    CompactPageSearch,
+    CompactResult,
+    ConfidenceResult,
+    PageSearchResult,
+    prepare_page_query,
+    to_page_path,
+    to_site_path,
+)
 from agno.knowledge.page.types import (
     GrepMatch,
     GrepResult,
@@ -30,6 +39,13 @@ from agno.knowledge.page.types import (
 from agno.knowledge.reader.utils.mdx import DocumentationMarkdown, normalize_mdx
 
 __all__ = [
+    "CompactPageSearch",
+    "CompactResult",
+    "ConfidenceResult",
+    "PageSearchResult",
+    "prepare_page_query",
+    "to_page_path",
+    "to_site_path",
     "DocumentationMarkdown",
     "GrepMatch",
     "GrepResult",

@@ -1,0 +1,177 @@
+"""Compact, JSON-ready views over the existing ranked page search."""
+
+from __future__ import annotations
+
+import json
+from typing import TYPE_CHECKING, Annotated, Literal, Optional, Union
+
+from pydantic import BaseModel, ConfigDict, Field
+from typing_extensions import TypedDict
+
+from agno.knowledge.page.types import SearchResult, SearchUnavailable
+
+if TYPE_CHECKING:
+    from agno.knowledge.knowledge import Knowledge
+
+
+def to_page_path(site_path: str) -> str:
+    """Convert a site-relative path to storage. A public /foo.md names /foo.md.md."""
+    from urllib.parse import unquote
+
+    from agno.knowledge.page._source import page_path
+
+    if not isinstance(site_path, str) or not site_path.startswith("/") or "//" in site_path:
+        raise ValueError("invalid_page_path")
+    if site_path == "/":
+        return "/index.md"
+    path = site_path.removesuffix("/")
+    if unquote(path.rsplit("/", 1)[-1]) in (".", ".."):
+        raise ValueError("invalid_page_path")
+    return page_path(path + ".md")
+
+
+def to_site_path(storage_path: str) -> str:
+    """Return the decoded site path, removing exactly one Markdown suffix."""
+    from agno.knowledge.page._source import page_path
+
+    if not isinstance(storage_path, str) or not storage_path.endswith(".md"):
+        raise ValueError("invalid_page_path")
+    path = page_path(storage_path)
+    return "/" if path == "/index.md" else path[:-3]
+
+
+def _normalize(text: str) -> str:
+    return " ".join(text.split())[:500] if isinstance(text, str) else ""
+
+
+def prepare_page_query(query: str, alternatives: Optional[list[str]] = None) -> tuple[str, Optional[list[str]]]:
+    """Normalize free text before calling the strict page APIs."""
+    primary = _normalize(query)
+    if not primary:
+        raise ValueError("invalid_search_query")
+    if alternatives is not None and not isinstance(alternatives, list):
+        raise ValueError("invalid_search_alternatives")
+    seen = {primary.casefold()}
+    distinct = []
+    for phrase in alternatives or []:
+        text = _normalize(phrase)
+        if text and text.casefold() not in seen:
+            seen.add(text.casefold())
+            distinct.append(text)
+            if len(distinct) == 3:
+                break
+    return primary, distinct or None
+
+
+class _Section(TypedDict):
+    path: str
+    url: str
+    title: str
+    content: str
+    revision: str
+
+
+class CompactHit(_Section):
+    score: float
+
+
+class ConfidenceHit(_Section):
+    confidence: Annotated[float, Field(description="Retrieval relevance score, not an answer probability.")]
+
+
+class _Completeness(TypedDict, total=False):
+    partial: bool
+    truncated: bool
+    omitted_count: int
+    warnings: list[str]
+
+
+class CompactResult(_Completeness):
+    results: list[CompactHit]
+
+
+class ConfidenceResult(_Completeness):
+    results: list[ConfidenceHit]
+
+
+PageSearchResult = Union[CompactResult, ConfidenceResult]
+
+
+class CompactPageSearch(BaseModel):
+    """Normalize queries and bound the final JSON shared by tools and context.
+
+    Use run/arun for a new search or format for a SearchResult already in hand.
+    The default encoding matches json.dumps, including spaces and ASCII escaping.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+    score_field: Literal["score", "confidence"] = "score"
+    score_precision: Optional[int] = Field(default=None, ge=0, le=15)
+    max_output_bytes: int = Field(default=24_000, ge=128, le=32_000)
+    ensure_ascii: bool = True
+    strip_trailing_slash: bool = False
+    unavailable_message: str = "search_unavailable"
+
+    def dumps(self, result: PageSearchResult) -> str:
+        """Serialize using the exact encoding used to select the ranked prefix."""
+        return json.dumps(result, ensure_ascii=self.ensure_ascii)
+
+    def format(self, result: SearchResult) -> PageSearchResult:
+        """Preserve upstream omissions and drop only whole sections, lowest rank first."""
+        sections: list[_Section] = [
+            _Section(
+                path=to_site_path(hit.path),
+                url=hit.url.rstrip("/") if self.strip_trailing_slash else hit.url,
+                title=hit.title,
+                content=hit.content,
+                revision=hit.revision,
+            )
+            for hit in result.results
+        ]
+        scores = [
+            hit.score if self.score_precision is None else round(hit.score, self.score_precision)
+            for hit in result.results
+        ]
+        payload: PageSearchResult
+        if self.score_field == "confidence":
+            payload = ConfidenceResult(results=[ConfidenceHit(**s, confidence=v) for s, v in zip(sections, scores)])
+        else:
+            payload = CompactResult(results=[CompactHit(**s, score=v) for s, v in zip(sections, scores)])
+        if result.truncated or result.omitted_count:
+            payload["truncated"] = result.truncated
+            payload["omitted_count"] = result.omitted_count
+        if result.partial:
+            payload["partial"] = True
+        if result.warnings:
+            payload["warnings"] = list(result.warnings)
+        while len(self.dumps(payload).encode("utf-8")) > self.max_output_bytes:
+            if not payload["results"]:
+                raise ValueError("max_output_bytes cannot fit search metadata")
+            payload["results"].pop()
+            payload["truncated"] = True
+            payload["omitted_count"] = payload.get("omitted_count", 0) + 1
+        return payload
+
+    def run(self, knowledge: Knowledge, query: str, *, alternatives: Optional[list[str]] = None) -> PageSearchResult:
+        """Search once using the full rich-result allowance before compact serialization."""
+        return self.format(self._search(knowledge, query, alternatives))
+
+    def _search(self, knowledge: Knowledge, query: str, alternatives: Optional[list[str]]) -> SearchResult:
+        query, alternatives = prepare_page_query(query, alternatives)
+        try:
+            return knowledge.search_pages(query, alternatives=alternatives, max_output_bytes=32_000)
+        except Exception as exc:
+            raise SearchUnavailable() from exc
+
+    async def arun(
+        self, knowledge: Knowledge, query: str, *, alternatives: Optional[list[str]] = None
+    ) -> PageSearchResult:
+        """Search asynchronously on the existing bounded workers."""
+        return self.format(await self._asearch(knowledge, query, alternatives))
+
+    async def _asearch(self, knowledge: Knowledge, query: str, alternatives: Optional[list[str]]) -> SearchResult:
+        query, alternatives = prepare_page_query(query, alternatives)
+        try:
+            return await knowledge.asearch_pages(query, alternatives=alternatives, max_output_bytes=32_000)
+        except Exception as exc:
+            raise SearchUnavailable() from exc
