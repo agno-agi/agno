@@ -29,7 +29,7 @@ Give this prompt to your coding agent to set up your agent platform locally. We'
 ```text
 Help me set up my agent platform.
 
-Clone https://github.com/agno-agi/agentos-render into a folder called agent-platform, cd in, and run the setup-platform skill (in .agents/skills/).
+Clone https://github.com/agno-agi/agentos-render into a folder called agent-platform, cd into it, and follow .agents/skills/setup-platform/SKILL.md.
 ```
 
 Your coding agent will configure your local environment, start AgentOS and PostgreSQL, and check that Super Agent can answer a message. Add your model credentials to `.env` when prompted.
