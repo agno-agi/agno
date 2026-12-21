@@ -48,7 +48,7 @@ from agno.models.fallback import acall_model_with_fallback, call_model_with_fall
 from agno.models.message import Message
 from agno.models.response import ModelResponse, merge_tool_executions
 from agno.run import CancellationStage, RunContext, RunStatus
-from agno.run._context import ContextError, ContextResolution, log_run_error
+from agno.run._context import ContextError, ContextResolution
 from agno.run.agent import (
     RunCancelledEvent,
     RunCompletedEvent,
@@ -751,7 +751,7 @@ def _run(
                 if run_response.content is None:
                     run_response.content = str(e)
 
-                log_run_error("Agent run", e, agent.context)
+                log_error(f"Error in Agent run: {str(e)}")
 
                 # Cleanup and store the run response and session
                 if agent_session is not None:
@@ -1299,7 +1299,7 @@ def _run_stream(
                 if run_response.content is None:
                     run_response.content = str(e)
 
-                log_run_error("Agent run", e, agent.context)
+                log_error(f"Error in Agent run: {str(e)}")
 
                 # Cleanup and store the run response and session
                 if agent_session is not None:
@@ -1976,7 +1976,7 @@ async def _arun(
                 if run_response.content is None:
                     run_response.content = str(e)
 
-                log_run_error("Agent run", e, agent.context)
+                log_error(f"Error in Agent run: {str(e)}")
 
                 # Cleanup and store the run response and session
                 if agent_session is not None:
@@ -2732,7 +2732,7 @@ async def _arun_stream(
                 if run_response.content is None:
                     run_response.content = str(e)
 
-                log_run_error("Agent run", e, agent.context)
+                log_error(f"Error in Agent run: {str(e)}")
 
                 # Cleanup and store the run response and session
                 if agent_session is not None:
@@ -5037,6 +5037,7 @@ async def _acontinue_run(
     # Resolve retry parameters
     try:
         num_attempts = agent.retries + 1
+        context_resolution = ContextResolution() if agent.context is not None else None
         for attempt in range(num_attempts):
             try:
                 # Bind run_messages early — cancellation can fire before run_messages
@@ -5264,7 +5265,9 @@ async def _acontinue_run(
                     add_history_to_context=(
                         add_history_to_context if add_history_to_context is not None else agent.add_history_to_context
                     ),
+                    run_context=run_context,
                     run_response=run_response,
+                    context_resolution=context_resolution,
                 )
 
                 # Resume the run metrics timer: the run's duration runs from its start to its end, the wait included
@@ -5601,6 +5604,7 @@ async def _acontinue_run_stream(
     # Resolve retry parameters
     try:
         num_attempts = agent.retries + 1
+        context_resolution = ContextResolution() if agent.context is not None else None
         for attempt in range(num_attempts):
             try:
                 # Bind run_messages early — cancellation can fire before run_messages
@@ -5827,7 +5831,9 @@ async def _acontinue_run_stream(
                     add_history_to_context=(
                         add_history_to_context if add_history_to_context is not None else agent.add_history_to_context
                     ),
+                    run_context=run_context,
                     run_response=run_response,
+                    context_resolution=context_resolution,
                 )
 
                 # Resume the run metrics timer: the run's duration runs from its start to its end, the wait included

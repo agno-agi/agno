@@ -17,13 +17,13 @@ agent = Agent(
 )
 ```
 
-Pass a string or a function that returns a string. A function can request `run_input`, `run_context`, `session`, `session_state` and `agent` by name. Read the question from `run_input.input_content` and resolved dependencies from `run_context.dependencies`. Use `arun()` or `aprint_response()` for an async function.
+Pass a string or a function that returns a string. A function can request `run_input`, `run_context`, `session`, `session_state` and `agent` by name. Any other required parameter stops the run with an error that names it. Read the question from `run_input.input_content` and resolved dependencies from `run_context.dependencies`. Use `arun()` or `aprint_response()` for an async function.
 
 Agno resolves context once after loading the session and running pre-hooks. It sends the result inside a `<context>` block immediately before the current user message, after history. When you supply a list of messages, Agno looks for the last user message after the last assistant reply. It skips the lookup if there's no such message. Retries and tool calls reuse this turn's context. A new turn gets a fresh lookup.
 
-If a tool pauses for confirmation, Agno leaves the context message out of the saved run. When you call `continue_run()` or `acontinue_run()`, Agno neither resends that message nor repeats the lookup. A provider that manages conversation history may still have the earlier context.
+If a tool pauses for confirmation, Agno leaves the context message out of the saved run. When you resume it with `continue_run()` or `acontinue_run()`, Agno runs the lookup again and sends the result before the original message. If that lookup fails, the call raises and the run stays paused. Other continuations, such as a follow-up `input` on a finished run or a retry of a failed one, send no context message. A provider that manages conversation history is not sent the new message and may still have the earlier context.
 
-Return `None` or blank text to skip the message. A lookup error stops the run. If retrieval is optional, handle the expected error in your function.
+Return `None` or blank text to skip the message. A lookup error stops the run. The log names the function, the error type and the line that failed. Set `AGNO_LOG_TRACEBACKS=true` to log the full traceback. If retrieval is optional, handle the expected error in your function.
 
 | Parameter | Use it for |
 | --- | --- |
