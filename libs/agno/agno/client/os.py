@@ -5,7 +5,7 @@ from urllib.parse import quote
 
 from fastapi import UploadFile
 from httpx import ConnectError, ConnectTimeout, Headers, Response, TimeoutException
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 
 from agno.client._http import follow_redirects, request_sync
 from agno.client._polling import Wait, poll, poll_sync
@@ -121,8 +121,25 @@ def _encode_form_fields(kwargs: Dict[str, Any]) -> Dict[str, Any]:
     return fields
 
 
+_RunMessage = Union[str, Dict[str, Any], BaseModel]
+_message_dict: TypeAdapter[Dict[str, Any]] = TypeAdapter(Dict[str, Any])
+
+
+def _encode_message(message: _RunMessage) -> str:
+    if isinstance(message, str):
+        return message
+    try:
+        if isinstance(message, BaseModel):
+            return message.model_dump_json()
+        if isinstance(message, dict):
+            return _message_dict.dump_json(message).decode()
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Could not serialize message as JSON") from exc
+    raise TypeError("message must be a string, dictionary or Pydantic model")
+
+
 def _run_form(
-    message: str,
+    message: _RunMessage,
     session_id: Optional[str],
     user_id: Optional[str],
     images: Optional[Sequence[Image]],
@@ -130,8 +147,10 @@ def _run_form(
     videos: Optional[Sequence[Video]],
     files: Optional[Sequence[MediaFile]],
     kwargs: Dict[str, Any],
+    *,
+    stream: bool = False,
 ) -> Dict[str, Any]:
-    data: Dict[str, Any] = {"message": message, "stream": "false"}
+    data: Dict[str, Any] = {"message": _encode_message(message), "stream": "true" if stream else "false"}
     if session_id is not None:
         data["session_id"] = session_id
     if user_id is not None:
@@ -641,8 +660,6 @@ class AgentOSClient:
     ) -> _Run:
         # Older clients also supplied form strings like "true" and "false" through **kwargs.
         if background is not None and not isinstance(background, (bool, Wait)):
-            from pydantic import TypeAdapter
-
             background = TypeAdapter(bool).validate_python(background)
         if background:
             data["background"] = True
@@ -833,7 +850,7 @@ class AgentOSClient:
     async def run_agent(
         self,
         agent_id: str,
-        message: str,
+        message: _RunMessage,
         session_id: Optional[str] = None,
         user_id: Optional[str] = None,
         images: Optional[Sequence[Image]] = None,
@@ -849,7 +866,7 @@ class AgentOSClient:
 
         Args:
             agent_id: ID of the agent to run
-            message: The message/prompt for the agent
+            message: Text sent unchanged, or a dictionary or Pydantic model sent as JSON.
             session_id: Optional session ID for context
             user_id: Optional user ID
             images: Optional list of Image objects
@@ -873,7 +890,7 @@ class AgentOSClient:
         Raises:
             HTTPStatusError: On HTTP errors
             RunWaitTimeout: Polling expired. Resume with the run_id and session_id on the error.
-            ValueError: Invalid polling options or malformed background response.
+            ValueError: Unserializable message, invalid polling options or malformed background response.
         """
         endpoint = f"/agents/{_segment(agent_id, 'agent_id')}/runs"
         return await self._submit_run(
@@ -954,7 +971,7 @@ class AgentOSClient:
     async def run_agent_stream(
         self,
         agent_id: str,
-        message: str,
+        message: _RunMessage,
         session_id: Optional[str] = None,
         user_id: Optional[str] = None,
         images: Optional[Sequence[Image]] = None,
@@ -968,7 +985,7 @@ class AgentOSClient:
 
         Args:
             agent_id: ID of the agent to run
-            message: The message/prompt for the agent
+            message: Text sent unchanged, or a dictionary or Pydantic model sent as JSON.
             session_id: Optional session ID for context
             user_id: Optional user ID
             images: Optional list of Image objects
@@ -983,27 +1000,10 @@ class AgentOSClient:
 
         Raises:
             HTTPStatusError: On HTTP errors
+            ValueError: The message cannot be serialized as JSON.
         """
         endpoint = f"/agents/{agent_id}/runs"
-        data: Dict[str, Any] = {"message": message, "stream": "true"}
-        if session_id is not None:
-            data["session_id"] = session_id
-        if user_id is not None:
-            data["user_id"] = user_id
-        if images:
-            data["images"] = json.dumps([img.to_dict() for img in images])
-        if audio:
-            data["audio"] = json.dumps([a.to_dict() for a in audio])
-        if videos:
-            data["videos"] = json.dumps([v.to_dict() for v in videos])
-        if files:
-            # Sent as "input_files" because the run endpoints already use the "files"
-            # field for multipart uploads (List[UploadFile]).
-            data["input_files"] = json.dumps([f.to_dict() for f in files])
-
-        data.update(_encode_form_fields(kwargs))
-
-        data = {k: v for k, v in data.items() if v is not None}
+        data = _run_form(message, session_id, user_id, images, audio, videos, files, kwargs, stream=True)
 
         # Get raw SSE stream and parse into typed events
         raw_stream = self._astream_post_form_data(endpoint, data, headers=headers)
@@ -1155,7 +1155,7 @@ class AgentOSClient:
     async def run_team(
         self,
         team_id: str,
-        message: str,
+        message: _RunMessage,
         session_id: Optional[str] = None,
         user_id: Optional[str] = None,
         images: Optional[Sequence[Image]] = None,
@@ -1171,7 +1171,7 @@ class AgentOSClient:
 
         Args:
             team_id: ID of the team to run
-            message: The message/prompt for the team
+            message: Text sent unchanged, or a dictionary or Pydantic model sent as JSON.
             session_id: Optional session ID for context
             user_id: Optional user ID
             images: Optional list of images
@@ -1190,7 +1190,7 @@ class AgentOSClient:
         Raises:
             HTTPStatusError: On HTTP errors
             RunWaitTimeout: Polling expired. Resume with the run_id and session_id on the error.
-            ValueError: Invalid polling options or malformed background response.
+            ValueError: Unserializable message, invalid polling options or malformed background response.
         """
         endpoint = f"/teams/{_segment(team_id, 'team_id')}/runs"
         return await self._submit_run(
@@ -1271,7 +1271,7 @@ class AgentOSClient:
     async def run_team_stream(
         self,
         team_id: str,
-        message: str,
+        message: _RunMessage,
         session_id: Optional[str] = None,
         user_id: Optional[str] = None,
         images: Optional[Sequence[Image]] = None,
@@ -1285,7 +1285,7 @@ class AgentOSClient:
 
         Args:
             team_id: ID of the team to run
-            message: The message/prompt for the team
+            message: Text sent unchanged, or a dictionary or Pydantic model sent as JSON.
             session_id: Optional session ID for context
             user_id: Optional user ID
             images: Optional list of images
@@ -1300,27 +1300,10 @@ class AgentOSClient:
 
         Raises:
             HTTPStatusError: On HTTP errors
+            ValueError: The message cannot be serialized as JSON.
         """
         endpoint = f"/teams/{team_id}/runs"
-        data: Dict[str, Any] = {"message": message, "stream": "true"}
-        if session_id is not None:
-            data["session_id"] = session_id
-        if user_id is not None:
-            data["user_id"] = user_id
-        if images:
-            data["images"] = json.dumps([img.to_dict() for img in images])
-        if audio:
-            data["audio"] = json.dumps([a.to_dict() for a in audio])
-        if videos:
-            data["videos"] = json.dumps([v.to_dict() for v in videos])
-        if files:
-            # Sent as "input_files" because the run endpoints already use the "files"
-            # field for multipart uploads (List[UploadFile]).
-            data["input_files"] = json.dumps([f.to_dict() for f in files])
-
-        data.update(_encode_form_fields(kwargs))
-
-        data = {k: v for k, v in data.items() if v is not None}
+        data = _run_form(message, session_id, user_id, images, audio, videos, files, kwargs, stream=True)
 
         # Get raw SSE stream and parse into typed events
         raw_stream = self._astream_post_form_data(endpoint, data, headers=headers)
@@ -1505,7 +1488,7 @@ class AgentOSClient:
     async def run_workflow(
         self,
         workflow_id: str,
-        message: str,
+        message: _RunMessage,
         session_id: Optional[str] = None,
         user_id: Optional[str] = None,
         images: Optional[Sequence[Image]] = None,
@@ -1521,7 +1504,7 @@ class AgentOSClient:
 
         Args:
             workflow_id: ID of the workflow to run
-            message: The message/prompt for the workflow
+            message: Text sent unchanged, or a dictionary or Pydantic model sent as JSON.
             session_id: Optional session ID for context
             user_id: Optional user ID
             images: Optional list of images
@@ -1539,7 +1522,7 @@ class AgentOSClient:
         Raises:
             HTTPStatusError: On HTTP errors
             RunWaitTimeout: Polling expired. Resume with the run_id and session_id on the error.
-            ValueError: Invalid polling options or malformed background response.
+            ValueError: Unserializable message, invalid polling options or malformed background response.
         """
         endpoint = f"/workflows/{_segment(workflow_id, 'workflow_id')}/runs"
         return await self._submit_run(
@@ -1628,7 +1611,7 @@ class AgentOSClient:
     async def run_workflow_stream(
         self,
         workflow_id: str,
-        message: str,
+        message: _RunMessage,
         session_id: Optional[str] = None,
         user_id: Optional[str] = None,
         images: Optional[Sequence[Image]] = None,
@@ -1642,7 +1625,7 @@ class AgentOSClient:
 
         Args:
             workflow_id: ID of the workflow to run
-            message: The message/prompt for the workflow
+            message: Text sent unchanged, or a dictionary or Pydantic model sent as JSON.
             session_id: Optional session ID for context
             user_id: Optional user ID
             images: Optional list of images
@@ -1657,27 +1640,10 @@ class AgentOSClient:
 
         Raises:
             HTTPStatusError: On HTTP errors
+            ValueError: The message cannot be serialized as JSON.
         """
         endpoint = f"/workflows/{workflow_id}/runs"
-        data: Dict[str, Any] = {"message": message, "stream": "true"}
-        if session_id is not None:
-            data["session_id"] = session_id
-        if user_id is not None:
-            data["user_id"] = user_id
-        if images:
-            data["images"] = json.dumps([img.to_dict() for img in images])
-        if audio:
-            data["audio"] = json.dumps([a.to_dict() for a in audio])
-        if videos:
-            data["videos"] = json.dumps([v.to_dict() for v in videos])
-        if files:
-            # Sent as "input_files" because the run endpoints already use the "files"
-            # field for multipart uploads (List[UploadFile]).
-            data["input_files"] = json.dumps([f.to_dict() for f in files])
-
-        data.update(_encode_form_fields(kwargs))
-
-        data = {k: v for k, v in data.items() if v is not None}
+        data = _run_form(message, session_id, user_id, images, audio, videos, files, kwargs, stream=True)
 
         # Get raw SSE stream and parse into typed events
         raw_stream = self._astream_post_form_data(endpoint, data, headers=headers)

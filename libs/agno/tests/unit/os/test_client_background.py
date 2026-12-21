@@ -4,10 +4,14 @@ import asyncio
 import json
 import ssl
 import threading
+from datetime import date
+from enum import Enum
+from typing import Any, Optional
 from urllib.parse import parse_qs
 
 import httpx
 import pytest
+from pydantic import BaseModel, field_serializer
 
 from agno.client import AgentOSClient, Wait
 from agno.exceptions import RemoteServerUnavailableError, RunStatusError, RunWaitTimeout
@@ -486,3 +490,93 @@ def test_sync_deadline_does_not_wait_for_slow_body(monkeypatch):
             release.set()
         assert closed.wait(1)
         assert not advanced.is_set()
+
+
+class Visibility(Enum):
+    public = "public"
+
+
+class Article(BaseModel):
+    title: str
+    published: date
+    visibility: Visibility = Visibility.public
+    draft: bool = False
+    description: Optional[str] = None
+
+    @field_serializer("title")
+    def format_title(self, title):
+        return title.upper()
+
+
+class RequestBody(BaseModel):
+    article: Any
+
+
+ARTICLE = Article(title="Café + tea", published=date(2026, 12, 21))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind,cls", COMPONENTS)
+@pytest.mark.parametrize("mode", ["foreground", "background", "stream"])
+@pytest.mark.parametrize(
+    "message", ["Hello + &\n世界", '{"reason":"manual"}', "", {"article": ARTICLE}, RequestBody(article=ARTICLE)]
+)
+async def test_run_message_form(wire, kind, cls, mode, message):
+    requests, replies = wire
+    client = AgentOSClient(BASE)
+    streaming = mode == "stream"
+    submit = getattr(client, f"run_{kind}" + ("_stream" if streaming else ""))
+    image = Image(url="https://example.org/a.png")
+    options = dict(
+        images=[image],
+        headers={"X-Request": "example"},
+        metadata={"source": "test"},
+        timeout=12,
+    )
+    if streaming:
+        replies.append(httpx.Response(200, text=": heartbeat\n\n"))
+        assert [event async for event in submit("x", message, "s", "u", **options)] == []
+    else:
+        replies.append("PENDING" if mode == "background" else "COMPLETED")
+        run = await submit("x", message, "s", "u", background=mode == "background", **options)
+        assert isinstance(run, cls)
+
+    (request,) = requests
+    assert request.headers["X-Request"] == "example"
+    form = parse_qs(request.content.decode(), keep_blank_values=True)
+    (sent,) = form.pop("message")
+    if isinstance(message, str):
+        assert sent == message
+    else:
+        assert json.loads(sent) == {
+            "article": {
+                "title": "CAFÉ + TEA",
+                "published": "2026-12-21",
+                "visibility": "public",
+                "draft": False,
+                "description": None,
+            }
+        }
+    assert form == {
+        "stream": ["true" if streaming else "false"],
+        "session_id": ["s"],
+        "user_id": ["u"],
+        "images": [json.dumps([image.to_dict()])],
+        "metadata": ['{"source": "test"}'],
+        "timeout": ["12"],
+        **({"background": ["true"]} if mode == "background" else {}),
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind,cls", COMPONENTS)
+@pytest.mark.parametrize("message", [{"bad": object()}, RequestBody(article=object())])
+async def test_unserializable_message_never_posts(wire, kind, cls, message):
+    requests, _ = wire
+    client = AgentOSClient(BASE)
+    with pytest.raises(ValueError, match="serialize message"):
+        await getattr(client, f"run_{kind}")("x", message, background=Wait(timeout=1))
+    with pytest.raises(ValueError, match="serialize message"):
+        async for _ in getattr(client, f"run_{kind}_stream")("x", message):
+            pytest.fail("unexpected stream event")
+    assert not requests

@@ -118,3 +118,85 @@ def test_legacy_step_can_still_record_a_failure():
     assert step.success is True and step.explicit_success is None
     step.success = False
     assert StepOutput.from_dict(step.to_dict()).explicit_success is False
+
+
+def completed(*steps):
+    return WorkflowRunOutput.from_dict(
+        {"run_id": "run-42", "session_id": "session-1", "status": "COMPLETED", "step_results": list(steps)}
+    )
+
+
+def test_expected_steps_match_in_order_without_mutation():
+    run = completed(
+        {"step_name": "fetch", "success": True},
+        {"step_name": "publish", "success": True},
+    )
+    before = run.to_dict()
+    run.raise_for_status(expected_steps=("fetch", "publish"))
+    for expected in ([], ["fetch"], ["fetch", "process", "publish"], ["publish", "fetch"], ["other", "publish"]):
+        with pytest.raises(RunStatusError) as exc:
+            run.raise_for_status(expected_steps=expected)
+        assert exc.value.run_id == "run-42" and exc.value.status is RunStatus.completed
+        assert exc.value.failed_steps == []
+        assert repr(expected) in str(exc.value) and "['fetch', 'publish']" in str(exc.value)
+    assert run.to_dict() == before
+
+
+@pytest.mark.parametrize("fields", [{}, {"step_results": None}, {"step_results": []}])
+def test_empty_expected_steps_require_no_returned_steps(fields):
+    run = WorkflowRunOutput.from_dict({"status": "COMPLETED", **fields})
+    run.raise_for_status(expected_steps=[])
+    with pytest.raises(RunStatusError, match="publish"):
+        run.raise_for_status(expected_steps=["publish"])
+
+
+def test_expected_steps_reject_duplicate_and_grouped_results():
+    step = {"step_name": "publish", "success": True}
+    for run in (completed(step, step), completed([step])):
+        run.raise_for_status()
+        with pytest.raises(RunStatusError, match="publish"):
+            run.raise_for_status(expected_steps=["publish"], check_steps=False)
+
+
+@pytest.mark.parametrize("fields", [{}, {"success": False}, {"success": None}, {"success": "true"}, {"success": 1}])
+@pytest.mark.parametrize("check_steps", [True, False])
+def test_expected_steps_require_wire_success(fields, check_steps):
+    run = completed({"step_name": "publish", **fields})
+    with pytest.raises(RunStatusError, match="run-42.*explicit success.*publish") as exc:
+        run.raise_for_status(expected_steps=["publish"], check_steps=check_steps)
+    assert exc.value.failed_steps == (run.failed_steps if check_steps else [])
+    run.raise_for_status(expected_steps=None, check_steps=False)
+
+
+@pytest.mark.parametrize("kind", ["Parallel", "Condition", "Loop"])
+def test_expected_steps_only_name_the_top_level(kind):
+    run = completed(
+        {
+            "step_name": "group",
+            "step_type": kind,
+            "success": True,
+            "steps": [{"step_name": "inner", "success": False, "error": "failed inside"}],
+        }
+    )
+    with pytest.raises(RunStatusError, match="inner.*failed inside") as exc:
+        run.raise_for_status(expected_steps=["group"])
+    assert exc.value.failed_steps == run.failed_steps
+    run.raise_for_status(expected_steps=["group"], check_steps=False)
+    with pytest.raises(RunStatusError, match="inner.*group"):
+        run.raise_for_status(expected_steps=["inner"], check_steps=False)
+
+
+@pytest.mark.parametrize("status", list(RunStatus))
+def test_expected_steps_still_require_completed_run(status):
+    run = WorkflowRunOutput.from_dict({"status": status.value, "step_results": [{"step_name": "ok", "success": True}]})
+    if status is RunStatus.completed:
+        run.raise_for_status(expected_steps=["ok"])
+    else:
+        with pytest.raises(RunStatusError, match=status.value):
+            run.raise_for_status(expected_steps=["ok"], check_steps=False)
+
+
+@pytest.mark.parametrize("invalid", ["step", b"step", {"step"}, {"step": True}, 1, [None], ["step", 1]])
+def test_invalid_expected_steps(invalid):
+    with pytest.raises(TypeError, match="expected_steps"):
+        completed().raise_for_status(expected_steps=invalid)
