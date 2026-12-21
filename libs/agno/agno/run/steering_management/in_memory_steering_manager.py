@@ -1,7 +1,6 @@
 import asyncio
 import threading
 import time
-from dataclasses import replace
 from typing import Collection, Dict, Iterable, List, Optional, Tuple
 
 from agno.run.steering_management.base import BaseRunSteeringManager, RunSteer
@@ -48,24 +47,6 @@ class InMemoryRunSteeringManager(BaseRunSteeringManager):
             self._purge_expired()
             self._steers.setdefault(run_id, {})[steer.id] = steer
             waiters = list(self._waiters.get(run_id, ())) if steer.interrupt else []
-        self._wake(waiters)
-
-    async def ainterrupt_steer(self, run_id: str, steer_id: str) -> bool:
-        """Wake the run only if it still holds this steer."""
-        with self._lock:
-            self._purge_expired()
-            steer = self._steers.get(run_id, {}).get(steer_id)
-            if steer is None:
-                return False
-            if steer.interrupt:
-                return True
-            self._steers[run_id][steer_id] = replace(steer, interrupt=True)
-            waiters = list(self._waiters.get(run_id, ()))
-        self._wake(waiters)
-        return True
-
-    @staticmethod
-    def _wake(waiters: Iterable[Tuple[asyncio.AbstractEventLoop, asyncio.Event]]) -> None:
         # A steer can be added from any thread; each waiter is woken on its own loop.
         for loop, event in waiters:
             try:

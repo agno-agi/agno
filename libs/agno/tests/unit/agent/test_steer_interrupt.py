@@ -261,21 +261,6 @@ async def test_stream_reports_the_interrupted_call_and_the_steer(component_type:
 
 
 @pytest.mark.asyncio
-async def test_interrupt_a_pending_steer_stops_the_tool_and_delivers_once(manager: InMemoryRunSteeringManager):
-    signals = _Signals()
-    component = _component(signals, _Model(signals, tools=[("slow", {})]))
-    task = asyncio.create_task(component.arun("go", run_id=RUN_ID, session_id=SESSION_ID))
-    await asyncio.wait_for(signals.waiting.wait(), 5)
-
-    steer = await component.asteer_run(RUN_ID, STEER)
-    assert await manager.ainterrupt_steer(RUN_ID, steer.id)
-    run = await asyncio.wait_for(task, 5)
-
-    assert signals.cancelled == ["slow"]
-    assert [m.content for m in run.messages if m.id == steer.id] == [STEER]
-
-
-@pytest.mark.asyncio
 async def test_a_steer_without_interrupt_waits_for_the_batch(manager: InMemoryRunSteeringManager):
     signals = _Signals()
     model = _Model(signals, tools=[("slow", {})])

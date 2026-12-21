@@ -1,7 +1,6 @@
 """Redis-based run steering management."""
 
 import json
-from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple, Union
 
 from agno.run.steering_management.base import BaseRunSteeringManager, RunSteer
@@ -142,24 +141,6 @@ class RedisRunSteeringManager(BaseRunSteeringManager):
             pipe.expire(self._get_key(run_id), self.ttl_seconds)
         await pipe.execute()
 
-    async def ainterrupt_steer(self, run_id: str, steer_id: str) -> bool:
-        """Replace the exact pending entry, preserving order and expiry."""
-        client = self._ensure_async_client()
-        key = self._get_key(run_id)
-        for raw, steer in self._decode(await client.lrange(key, 0, -1)):  # type: ignore[misc]
-            if steer.id == steer_id:
-                if steer.interrupt:
-                    return True
-                # An acknowledgement may have removed this entry or shifted its index since LRANGE.
-                script = """
-                    local i = redis.call('LPOS', KEYS[1], ARGV[1])
-                    if i then redis.call('LSET', KEYS[1], i, ARGV[2]) end
-                    return i or redis.call('LPOS', KEYS[1], ARGV[2])
-                """
-                updated = self._encode(replace(steer, interrupt=True))
-                return await client.eval(script, 1, key, raw, updated) is not None  # type: ignore[misc]
-        return False
-
     # Reading, acknowledging and dropping fail open: they run inside a run, and a Redis fault
     # there must not raise into execution. An unread steer waits for the run's next read; an
     # unacknowledged one is skipped by its id next time; an undropped one expires.
@@ -210,9 +191,6 @@ class RedisRunSteeringManager(BaseRunSteeringManager):
         for raw, steer in self._decode(client.lrange(key, 0, -1)):  # type: ignore[arg-type]
             if steer.id in ids:
                 pipe.lrem(key, 1, raw)
-                if not steer.interrupt:
-                    # The pending entry may have changed since LRANGE.
-                    pipe.lrem(key, 1, self._encode(replace(steer, interrupt=True)))
         pipe.execute()
 
     async def awithdraw_steers(self, run_id: str, steer_ids: Iterable[str]) -> None:
@@ -226,9 +204,6 @@ class RedisRunSteeringManager(BaseRunSteeringManager):
         for raw, steer in self._decode(await client.lrange(key, 0, -1)):  # type: ignore[misc]
             if steer.id in ids:
                 pipe.lrem(key, 1, raw)
-                if not steer.interrupt:
-                    # The pending entry may have changed since LRANGE.
-                    pipe.lrem(key, 1, self._encode(replace(steer, interrupt=True)))
         await pipe.execute()
 
     def drop_steers(self, run_id: str) -> int:
