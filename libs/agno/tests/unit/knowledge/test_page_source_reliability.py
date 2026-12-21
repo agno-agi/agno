@@ -147,6 +147,28 @@ def test_discovery_issues_redact_secrets_bound_length_and_count_all(monkeypatch)
     assert len(source.issues) == 20 and source.issue_count == 29
 
 
+def test_discovery_issues_redact_relative_link_targets(monkeypatch):
+    index = "\n".join(
+        [
+            "- [Agent](/agent.md)",
+            "- Tools](tools.md?sig=SECRET1)",
+            "- [Tools](tools.md?sig=SECRET2",
+            "- **[Tools](/tools.md?token=SECRET3)**",
+            "1. [Ref](../ref.md#access_token=SECRET4)",
+            "- [Gone](#)",
+        ]
+    )
+    monkeypatch.setattr(PageSource, "fetch", lambda *args: index)
+    source = PageSource("https://docs.example.com/llms.txt", None, WorkBudget(5))
+    assert set(source.discover()) == {"/agent.md"}
+    logged = "; ".join(source.issues)
+    assert "SECRET" not in logged and source.issue_count == 5
+    assert "'- Tools](tools.md?<redacted>)'" in logged
+    assert "'- [Tools](tools.md?<redacted>'" in logged
+    assert "'1. [Ref](../ref.md?<redacted>)'" in logged
+    assert "'- [Gone](#)'" in logged
+
+
 def test_duplicate_navigation_keeps_first_title(monkeypatch):
     index = "- [First](https://docs.example.com/a)\n- [Second](https://docs.example.com/a.md)\n- [Other](https://docs.example.com/b.md)"
     monkeypatch.setattr(PageSource, "fetch", lambda *a: index)
