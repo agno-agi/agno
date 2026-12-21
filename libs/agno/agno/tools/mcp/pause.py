@@ -5,8 +5,8 @@ import re
 from collections import Counter
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional, Tuple, Union
-from uuid import uuid4
 from urllib.parse import urlparse
+from uuid import uuid4
 
 from mcp.types import ElicitRequestFormParams, ElicitRequestURLParams, ElicitResult, InputRequiredResult
 
@@ -44,8 +44,12 @@ def input_required(
     tool_name: str, arguments: Dict[str, Any], result: InputRequiredResult
 ) -> Union[ToolInputRequired, str]:
     """The pause for a server's questions, or why they cannot be asked."""
-    requests = {request_id: getattr(request, "params", None) for request_id, request in (result.input_requests or {}).items()}
-    links = {request_id: params for request_id, params in requests.items() if isinstance(params, ElicitRequestURLParams)}
+    requests = {
+        request_id: getattr(request, "params", None) for request_id, request in (result.input_requests or {}).items()
+    }
+    links = {
+        request_id: params for request_id, params in requests.items() if isinstance(params, ElicitRequestURLParams)
+    }
     if links:
         if len(links) != len(requests):
             return "asked for a link and other input in the same step, which is not supported yet"
@@ -248,9 +252,7 @@ def _coerce(value: Any, json_type: str) -> Any:
     raise ValueError(f"{value!r} is not a valid {json_type}")
 
 
-def resume_call(
-    tool_name: str, resume: ToolResume
-) -> Tuple[Dict[str, Any], Dict[str, ElicitResult], Optional[str]]:
+def resume_call(tool_name: str, resume: ToolResume) -> Tuple[Dict[str, Any], Dict[str, ElicitResult], Optional[str]]:
     """The original arguments, the answers keyed by request id, and the server's request state.
 
     Raises ToolInputRequired, asking the same questions again, when an answer is missing or invalid:

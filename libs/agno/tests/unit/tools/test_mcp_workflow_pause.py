@@ -196,7 +196,9 @@ async def test_a_steps_agent_inside_a_parallel_does_not_pause(server_command, tm
             await workflow.arun("plan my trip", session_id="s1")
         run = await workflow.aget_last_run_output(session_id="s1")
         assert run.status == RunStatus.completed
-        assert any("a Parallel step cannot pause for it" in result for result in _tool_results(run, "plan_trip"))
+        assert any(
+            "a Parallel workflow step cannot pause for it" in result for result in _tool_results(run, "plan_trip")
+        )
     finally:
         await tools.close()
 
@@ -537,3 +539,96 @@ async def test_cancelling_a_workflow_run_cancels_its_steps_task_on_the_server(ta
         await workflow.acancel_run(run_ids[0])
         await asyncio.wait_for(asyncio.gather(running, return_exceptions=True), 15)
         assert await _wait_for_mark(mark) == "cancelled"
+
+
+async def test_an_mcp_paused_result_for_a_workflow_never_carries_the_resume_record(server_command, tmp_path):
+    import json
+
+    from agno.os.mcp_results import build_run_tool_result
+    from agno.run.utils import serialized_paused_requirements
+
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    workflow, tools = _workflow_worker(server_command, db, "plan_trip", {"city": "Rome"})
+    try:
+        run = await workflow.arun("plan my trip", session_id="s1")
+        assert run.status == RunStatus.paused
+        # The stored question holds the resume record, inside the step's executor requirements
+        assert "resume_state" in json.dumps(run.to_dict(), default=str)
+
+        # What the AgentOS MCP server's run_workflow returns: the question, without the resume record
+        [paused] = serialized_paused_requirements(run)
+        [asked] = paused["executor_requirements"]
+        assert asked["tool_execution"]["tool_name"] == "plan_trip"
+        assert asked["tool_execution"]["pause_source"] == "mcp_elicitation"
+        assert "resume_state" not in json.dumps(paused, default=str)
+        result = build_run_tool_result(run, "trimmed")
+        assert "resume_state" not in json.dumps(result.structured_content, default=str)
+    finally:
+        await tools.close()
+
+
+def _fill_open_questions(step_requirement: dict, value: Any) -> None:
+    """Fill each open question's form, as a client does: field values only, nothing marked answered."""
+    for question in step_requirement["executor_requirements"]:
+        for schema in (question.get("user_input_schema"), question["tool_execution"].get("user_input_schema")):
+            for field in schema or []:
+                if field.get("value") is None:
+                    field["value"] = value
+
+
+@pytest.mark.parametrize("where", ["team", "member"])
+def test_a_team_steps_question_is_answered_over_rest_with_field_values_only(server_command, tmp_path, where):
+    import json
+
+    from fastapi.testclient import TestClient
+
+    from agno.os import AgentOS
+    from tests.unit.tools.test_mcp_pause import _team_worker
+
+    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
+    team, tools = _team_worker(server_command, db, where, "plan_trip", {"city": "Rome"})
+    team.db = None
+    workflow = Workflow(id="trip-flow", name="Trip flow", steps=[Step(name="plan", team=team)], db=db)
+    app = AgentOS(workflows=[workflow], telemetry=False).get_app()
+    with TestClient(app) as client:
+        created = client.post(
+            "/workflows/trip-flow/runs", data={"message": "plan", "session_id": "s1", "stream": "false"}
+        )
+        assert created.status_code == 200, created.text
+        body = created.json()
+        assert body["status"] == "PAUSED"
+        run_id = body["run_id"]
+
+        def open_step() -> dict:
+            listed = client.get(f"/workflows/trip-flow/runs/{run_id}?session_id=s1").json()
+            return listed["step_requirements"][-1]
+
+        def asked_fields(step: dict) -> list:
+            return [
+                field["name"]
+                for question in step["executor_requirements"]
+                for field in question["tool_execution"].get("user_input_schema") or []
+                if field.get("value") is None
+            ]
+
+        step = open_step()
+        assert asked_fields(step) == ["city"]
+        _fill_open_questions(step, "Paris")
+        continued = client.post(
+            f"/workflows/trip-flow/runs/{run_id}/continue",
+            data={"step_requirements": json.dumps([step]), "session_id": "s1", "stream": "false"},
+        )
+        assert continued.status_code == 200, continued.text
+        # The answered question is not asked again: the server's next one is
+        step = open_step()
+        assert asked_fields(step) == ["nights"]
+
+        _fill_open_questions(step, 3)
+        finished = client.post(
+            f"/workflows/trip-flow/runs/{run_id}/continue",
+            data={"step_requirements": json.dumps([step]), "session_id": "s1", "stream": "false"},
+        )
+        assert finished.status_code == 200, finished.text
+        assert finished.json()["status"] == "COMPLETED"
+    run = workflow.get_run_output(run_id, session_id="s1")
+    assert "trip to Rome from Paris for 3 nights" in str(run.to_dict())

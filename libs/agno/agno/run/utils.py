@@ -27,10 +27,18 @@ def public_tool(tool: Any) -> Any:
 
 
 def public_requirement(requirement: Any) -> Any:
-    """A serialized requirement whose tool call has no server-only fields."""
-    if not isinstance(requirement, dict) or not isinstance(requirement.get("tool_execution"), dict):
+    """A serialized requirement whose tool calls have no server-only fields.
+
+    A workflow step requirement's paused executor requirements are cleaned too: each holds a tool call.
+    """
+    if not isinstance(requirement, dict):
         return requirement
-    return {**requirement, "tool_execution": public_tool(requirement["tool_execution"])}
+    public = dict(requirement)
+    if isinstance(public.get("tool_execution"), dict):
+        public["tool_execution"] = public_tool(public["tool_execution"])
+    if isinstance(public.get("executor_requirements"), list):
+        public["executor_requirements"] = [public_requirement(inner) for inner in public["executor_requirements"]]
+    return public
 
 
 def public_run_payload(data: Any) -> Any:

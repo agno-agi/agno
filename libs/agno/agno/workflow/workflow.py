@@ -382,7 +382,7 @@ def _has_mid_call_pause(run_response: Any) -> bool:
     from agno.run.team import TeamRunOutput
 
     return isinstance(run_response, (RunOutput, TeamRunOutput)) and any(
-        tool.result is None and tool.is_paused and tool.pause_source for tool in run_response.tools or []
+        tool.is_paused_mid_call for tool in run_response.tools or []
     )
 
 
@@ -409,22 +409,27 @@ def _apply_requirements_to_run_response(run_response: Any, requirements: list) -
     if not requirements:
         return None
 
-    # A team's member requirements are routed on by the team; only its own reach its stored tools, and its
-    # open question stays on the run when a reply answers only a member
-    members = [req for req in requirements if getattr(req, "member_agent_id", None) is not None]
-    own = [req for req in requirements if getattr(req, "member_agent_id", None) is None]
+    from agno.run.team import TeamRunOutput
+
+    if isinstance(run_response, TeamRunOutput):
+        from agno.team._run import _apply_requirements_payload
+
+        # A team binds the reply to its stored requirements, its members' included, as its own continue does:
+        # a client may send only the field values, and the stored call then reads as answered
+        _apply_requirements_payload(run_response, requirements)
+        sent = {getattr(req, "id", None) for req in requirements}
+        return [req.to_dict() for req in run_response.requirements or [] if req.id in sent]
+
     if _has_mid_call_pause(run_response):
         from agno.agent._run import _apply_requirement_tools
 
-        # A call paused mid-call (an MCP tool asking its user) keeps its stored tool and takes only an
-        # answer to its current round, as the agent's own continue applies it
-        _apply_requirement_tools(run_response, own)
-        applied = [req for req in run_response.requirements or [] if all(req is not m for m in members)]
-        run_response.requirements = applied + members
-        # The step requirement records the run's own requirements, answered as applied: a client may
-        # send only the field values, and its copy would still read as open
+        # An agent's call paused mid-call (an MCP tool asking its user) keeps its stored tool and takes only
+        # an answer to its current round, as the agent's own continue applies it
+        _apply_requirement_tools(run_response, requirements)
+        # The step requirement records the run's requirements, answered as applied: a client may send only
+        # the field values, and its copy would still read as open
         sent = {getattr(req, "id", None) for req in requirements}
-        return [req.to_dict() for req in run_response.requirements if req.id in sent]
+        return [req.to_dict() for req in run_response.requirements or [] if req.id in sent]
 
     run_response.requirements = requirements
     updated_tools = [req.tool_execution for req in requirements if req.tool_execution is not None]

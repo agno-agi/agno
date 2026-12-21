@@ -84,6 +84,11 @@ class ToolExecution:
     url_requests: Optional[List[Dict[str, str]]] = None
 
     @property
+    def is_paused_mid_call(self) -> bool:
+        """Paused partway through by the tool itself, such as an MCP question: continuing resumes the same call."""
+        return self.result is None and self.is_paused and bool(self.pause_source)
+
+    @property
     def is_paused(self) -> bool:
         return bool(
             self.requires_confirmation
