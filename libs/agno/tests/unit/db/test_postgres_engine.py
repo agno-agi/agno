@@ -76,9 +76,7 @@ def test_url_object_preserves_credentials_and_tls(factory):
     engine.dispose()
 
 
-def test_connect_args_reach_driver_without_network(factory):
-    options = {"connect_timeout": 3, "prepare_threshold": None}
-    engine = sync_engine(factory("postgresql://user:password@localhost/db", connect_args=options))
+def driver_params(engine):
     captured = {}
 
     class StopBeforeNetwork(Exception):
@@ -91,6 +89,13 @@ def test_connect_args_reach_driver_without_network(factory):
 
     with pytest.raises(StopBeforeNetwork):
         engine.connect()
+    return captured
+
+
+def test_connect_args_reach_driver_without_network(factory):
+    options = {"connect_timeout": 3, "prepare_threshold": None}
+    engine = sync_engine(factory("postgresql://user:password@localhost/db", connect_args=options))
+    captured = driver_params(engine)
     assert captured["connect_timeout"] == 3
     assert captured["prepare_threshold"] is None
     assert options == {"connect_timeout": 3, "prepare_threshold": None}
@@ -111,6 +116,7 @@ def test_explicit_driver_preserved(factory_name, sqlalchemy_name, driver):
     with patch.object(module, sqlalchemy_name) as create:
         getattr(module, factory_name)(url)
     assert create.call_args.args[0] == make_url(url)
+    assert "connect_args" not in create.call_args.kwargs
 
 
 def test_other_database_rejected_without_echoing_credentials(factory):
@@ -142,3 +148,42 @@ def test_shared_engine_does_not_serialize_credentials():
     assert db.db_engine is engine
     assert db.to_dict()["db_url"] is None
     engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "query,overrides,expected",
+    [
+        ("sslrootcert=system", {}, {"sslrootcert": "system"}),
+        ("sslrootcert=system&sslmode=require", {}, {"sslrootcert": "system", "sslmode": "require"}),
+        (
+            "sslrootcert=system",
+            {"sslrootcert": "/private/organization.pem", "sslmode": "verify-full"},
+            {"sslrootcert": "/private/organization.pem", "sslmode": "verify-full"},
+        ),
+        (
+            "sslrootcert=%2Fcustom%20roots%2Fca.pem&sslmode=verify-full",
+            {},
+            {"sslrootcert": "/custom roots/ca.pem", "sslmode": "verify-full"},
+        ),
+    ],
+)
+def test_native_tls_and_connect_args_precedence(factory, query, overrides, expected, monkeypatch):
+    monkeypatch.setenv("SSL_CERT_FILE", "/deployment/ca.pem")
+    url = "postgres://user%40name:p%40ss%3A%2F%23%25@localhost:6432/db?application_name=test&" + query
+    options = {"prepare_threshold": None, **overrides}
+    execution = {"logging_token": "test"}
+    engine = sync_engine(factory(url, connect_args=options, execution_options=execution, pool_mode="session"))
+    captured = driver_params(engine)
+    assert captured["user"] == "user@name" and captured["password"] == "p@ss:/#%"
+    assert captured["application_name"] == "test" and captured["prepare_threshold"] is None
+    assert {k: v for k, v in captured.items() if k.startswith("ssl")} == expected
+    assert "pool_mode" not in captured and "agno_pool_mode" not in captured
+    assert options == {"prepare_threshold": None, **overrides}
+    assert engine.get_execution_options() == {"logging_token": "test", "agno_pool_mode": "session"}
+    assert execution == {"logging_token": "test"}
+    engine.dispose()
+
+
+def test_invalid_pool_mode_is_rejected_without_credentials(factory):
+    with pytest.raises(ValueError, match="^pool_mode must be direct, session, transaction or statement$"):
+        factory("postgresql://user:secret@localhost/db", pool_mode="transacton")

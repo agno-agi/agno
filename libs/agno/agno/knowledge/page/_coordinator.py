@@ -130,6 +130,13 @@ class PageCoordinator:
         self.search_config = knowledge.page_search or PageSearchConfig()
         if not isinstance(self.db, PostgresDb) or not isinstance(self.fs, FileSystem):
             raise ValueError("page_store requires FileSystem and synchronous PostgresDb contents_db")
+        # Setup can write before the first refresh. Validate the source of the
+        # bounded pool here, before any entry point can initialize storage.
+        if self.db.db_engine.get_execution_options().get("agno_pool_mode") in ("transaction", "statement"):
+            raise ValueError(
+                "Page sync requires a direct or session-pooled PostgreSQL connection for its advisory lock. "
+                "Pass a separate PostgresDb using a direct or session-pooled endpoint for page storage."
+            )
         if not isinstance(self.fs.backend, DbFileSystem) or self.fs.backend.dialect != "postgresql":
             raise ValueError("page_store requires PostgreSQL DbFileSystem")
         if not isinstance(self.vector, PgVector):
@@ -1521,9 +1528,15 @@ class PageCoordinator:
                 while not acquired:
                     with conn.begin():
                         self._settings(conn, budget)
-                        acquired = conn.execute(
-                            text("SELECT pg_try_advisory_lock(:key)"), {"key": self.lock_key}
-                        ).scalar_one()
+                        try:
+                            acquired = conn.execute(
+                                text("SELECT pg_try_advisory_lock(:key)"), {"key": self.lock_key}
+                            ).scalar_one()
+                        except BaseException:
+                            # The server may have granted the session lock even if
+                            # we lost the reply. A rollback alone cannot release it.
+                            conn.invalidate()
+                            raise
                     if not acquired:
                         if time.monotonic() >= lock_deadline:
                             raise SyncFailed()
