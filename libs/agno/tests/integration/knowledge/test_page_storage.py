@@ -3727,7 +3727,7 @@ def test_docs_knowledge_incomplete_filesystem_schema_fails_on_setup(docs_site):
         docs.setup()
 
 
-def _pooler_engine(engine, mode):
+def _pooler_engine(engine, mode, **kwargs):
     from agno.db.postgres import create_postgres_engine
 
     variable = "AGNO_PAGE_TEST_" + mode.upper() + "_URL"
@@ -3735,7 +3735,7 @@ def _pooler_engine(engine, mode):
         pytest.skip(f"set {variable} to a local PgBouncer wildcard endpoint")
     url = make_url(os.environ[variable])
     assert url.host in ("localhost", "127.0.0.1", "::1")
-    return create_postgres_engine(url.set(database=engine.url.database), pool_mode=mode)
+    return create_postgres_engine(url.set(database=engine.url.database), pool_mode=mode, **kwargs)
 
 
 def test_transaction_pool_for_application_and_direct_refresh(engine, docs_site):
@@ -3838,3 +3838,46 @@ def test_lost_lock_reply_discards_locked_session(docs_site):
         event.remove(docs._page_engine, "after_cursor_execute", lose_reply)
     assert _advisory_locks(docs._pages()) == 0
     assert docs.refresh().updated == 2
+
+
+@pytest.mark.parametrize("session_pool", [False, True])
+@pytest.mark.parametrize("options", [{"isolation_level": "AUTOCOMMIT"}, {"connect_args": {"autocommit": True}}])
+async def test_autocommit_application_keeps_page_publication_atomic(
+    engine, docs_site, monkeypatch, session_pool, options
+):
+    from agno.db.postgres import create_postgres_engine
+    from agno.knowledge import DocsKnowledge
+
+    reader, site = docs_site
+    assert reader.refresh().updated == 2
+    before = reader.read_page("/agent")
+    endpoint = (
+        _pooler_engine(engine, "session", **options) if session_pool else create_postgres_engine(engine.url, **options)
+    )
+    writer = DocsKnowledge(
+        db=PostgresDb(db_engine=endpoint, db_schema=reader.content_db.db_schema),
+        url=reader.url,
+        public_url=reader.public_url,
+        embedder=RecordingEmbedder(),
+    )
+    site[reader.url + "/agent.md"] += "\nChanged content.\n"
+    replace = writer.vector_db._replace_page_on
+
+    def fail_after_vectors(conn, content_id, records):
+        replace(conn, content_id, records)
+        raise RuntimeError("injected failure after writing vectors")
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(writer.vector_db, "_replace_page_on", fail_after_vectors)
+            report = await writer.arefresh()
+        assert report.failed_paths == ("/agent.md",)
+        assert reader.read_page("/agent") == before
+        assert writer.refresh().updated == 1
+        assert "Changed content." in reader.read_page("/agent").text
+        with endpoint.connect() as conn:
+            assert conn.connection.driver_connection.autocommit is True
+    finally:
+        if hasattr(writer, "_page_engine"):
+            writer._page_engine.dispose()
+        endpoint.dispose()

@@ -187,3 +187,37 @@ def test_native_tls_and_connect_args_precedence(factory, query, overrides, expec
 def test_invalid_pool_mode_is_rejected_without_credentials(factory):
     with pytest.raises(ValueError, match="^pool_mode must be direct, session, transaction or statement$"):
         factory("postgresql://user:secret@localhost/db", pool_mode="transacton")
+
+
+@pytest.mark.parametrize("mode", ["direct", "session", "transaction"])
+@pytest.mark.parametrize(
+    "timeout,expected", [(None, 3), ("0", 3), ("-1", 3), ("60", 3), ("2", 2), ("2.0", 2), (1, 1), (60, 3)]
+)
+def test_bounded_connect_parameters_leave_application_engine_unchanged(mode, timeout, expected):
+    from agno.db.postgres._bounded import bounded_engine
+
+    url = "postgresql://localhost/db?sslrootcert=system"
+    args = {"options": "-c search_path=app"}
+    if isinstance(timeout, str):
+        url += "&connect_timeout=" + timeout
+    elif timeout is not None:
+        args["connect_timeout"] = timeout
+    source = create_postgres_engine(url, pool_mode=mode, connect_args=args)
+    bounded = bounded_engine(source, capacity=1)
+    try:
+        with patch.object(source.dialect, "connect", side_effect=RuntimeError("stop before network")) as connect:
+            with pytest.raises(RuntimeError, match="stop before network"):
+                bounded.connect()
+            params = connect.call_args.kwargs
+            assert params["connect_timeout"] == expected
+            assert params["sslrootcert"] == "system"
+            assert params["options"].startswith("-c search_path=app")
+            if mode != "direct":
+                assert params["options"] == "-c search_path=app"
+            with pytest.raises(RuntimeError, match="stop before network"):
+                source.connect()
+            assert connect.call_args.kwargs.get("connect_timeout") == timeout
+            assert connect.call_args.kwargs["options"] == "-c search_path=app"
+    finally:
+        bounded.dispose()
+        source.dispose()

@@ -111,4 +111,15 @@ use a direct connection or a session pool. The optional `pool_mode` keyword
 on either factory declares the upstream pooling mode independently of the
 port and SQLAlchemy pool settings.
 
+Page storage and AgentOS public rate limits use dedicated pools. These
+connections use transactions even if you enable autocommit on the application
+engine. They cap PostgreSQL's connection timeout at three seconds per host
+and honor shorter positive settings subject to the driver minimum. The
+application engine keeps its own settings.
+
+If AgentOS uses a transaction pool for ordinary traffic, declare
+`pool_mode="transaction"` on its engine. The public rate limiter sets query
+and lock timeouts inside each transaction. Give page storage a separate
+direct or session-pooled connection.
+
 - [`shared_engine.py`](shared_engine.py) - Configure and share a pool without connecting
