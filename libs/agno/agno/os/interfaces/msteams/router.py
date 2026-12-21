@@ -1,7 +1,7 @@
 import asyncio
 from contextlib import nullcontext
 from dataclasses import replace
-from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Tuple, Union
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Literal, Optional, Tuple, Union
 
 from fastapi import APIRouter, BackgroundTasks, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -165,14 +165,14 @@ def _is_member_event(entity: Union[Agent, Team], event: Any) -> bool:
 
 
 async def _stream_run(
-    entity: Union[Agent, Team], message: str, run_kwargs: dict, stream: MSTeamsStream, typing: _Typing
+    entity: Union[Agent, Team], events: AsyncIterator[Any], stream: MSTeamsStream, typing: _Typing
 ) -> Union[RunOutput, TeamRunOutput, None]:
-    """Stream an agent's or team's reply into `stream`; None when the run failed before its output."""
+    """Stream a run's `events`, with its run output, into `stream`; None when the run failed before its output."""
     final: Optional[Union[RunOutput, TeamRunOutput]] = None
     run_error = None
     # Set once the reply has text: Teams then shows no tool status, so typing covers a running tool
     writing = False
-    async for event in entity.arun(message, stream=True, stream_events=True, yield_run_output=True, **run_kwargs):
+    async for event in events:
         if isinstance(event, (RunOutput, TeamRunOutput)):
             final = event
             continue
@@ -383,6 +383,20 @@ def attach_routes(
             return
         await _end_with_notice(reply, None, _SESSION_RESET_MESSAGE)
 
+    async def _take_turn(session_scope: str) -> Optional[asyncio.Lock]:
+        """Wait for the personal chat's turn; None when an earlier turn holds it past _TURN_WAIT_SECONDS."""
+        lock = turns.get(session_scope)
+        if lock is None:
+            lock = turns[session_scope] = asyncio.Lock()
+        try:
+            # Acquired in this task, so a wait that times out never leaves the lock held; asyncio.timeout
+            # needs Python 3.11, as the Teams extra does
+            async with asyncio.timeout(_TURN_WAIT_SECONDS):  # type: ignore[attr-defined]
+                await lock.acquire()
+        except TimeoutError:
+            return None
+        return lock
+
     async def _finish_reply(
         reply: _Reply, stream: Optional[MSTeamsStream], response: Any, mention_ids: Dict[str, str]
     ) -> None:
@@ -473,18 +487,8 @@ def attach_routes(
             if personal and answerable:
                 # In line before the first await, so replies keep the order the messages arrived in, even when a
                 # later message's sender check ends first; a message sent after /new then runs in the new session
-                lock = turns.get(session_scope)
-                if lock is None:
-                    lock = turns[session_scope] = asyncio.Lock()
-                try:
-                    # Acquired in this task, so a wait that times out never leaves the lock held; asyncio.timeout
-                    # needs Python 3.11, as the Teams extra does
-                    async with asyncio.timeout(_TURN_WAIT_SECONDS):  # type: ignore[attr-defined]
-                        await lock.acquire()
-                except TimeoutError:
-                    waited_too_long = True
-                else:
-                    turn = lock
+                turn = await _take_turn(session_scope)
+                waited_too_long = turn is None
 
             authority: Optional[RunAuthorization] = None
             if check_senders:
@@ -601,7 +605,10 @@ def attach_routes(
                     elif isinstance(streaming_entity, Workflow):
                         response = await _stream_workflow(streaming_entity, message, run_kwargs, stream, typing)
                     else:
-                        response = await _stream_run(streaming_entity, message, run_kwargs, stream, typing)
+                        events = streaming_entity.arun(
+                            message, stream=True, stream_events=True, yield_run_output=True, **run_kwargs
+                        )
+                        response = await _stream_run(streaming_entity, events, stream, typing)
             finally:
                 typing.stop()
             if response is None:
