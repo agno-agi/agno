@@ -1486,6 +1486,7 @@ async def test_mcp_tool_error_result_preserves_structured_content():
     entrypoint = get_entrypoint_for_tool(mock_tool, session)
     result = await entrypoint()
 
+    assert result.is_error
     assert "Error from MCP tool 'get_data'" in result.content
     assert result.metadata["structured_content"] == {"error_details": {"code": 42}}
 

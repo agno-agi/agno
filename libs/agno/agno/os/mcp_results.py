@@ -162,6 +162,8 @@ def build_custom_tool_result(result: Any) -> "Any":
     from fastmcp.tools import ToolResult
 
     text = getattr(result, "content", None) or ""
+    if result.is_error and result.mcp_error is not None:
+        text = result.mcp_error
     blocks: List[ContentBlock] = [TextContent(type="text", text=text)]
     for image in getattr(result, "images", None) or []:
         block = _image_block(image) or _link_block(image, "image")
@@ -181,6 +183,9 @@ def build_custom_tool_result(result: Any) -> "Any":
             file_block = _blob_block(file, "file", _DEFAULT_FILE_MIME) or _link_block(file, "file")
             if file_block is not None:
                 blocks.append(file_block)
+
+    if result.is_error:
+        return ToolResult(content=blocks, is_error=True)
 
     structured: Dict[str, Any] = {"content": text}
     metadata = getattr(result, "metadata", None)

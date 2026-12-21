@@ -4782,3 +4782,34 @@ def test_user_input_field_to_dict_with_pep604_union_type():
     restored = UserInputField.from_dict(field.to_dict())
     assert restored.name == "quantity"
     assert restored.field_type is int
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_tool_error_is_not_cached_or_retried(tmp_path, use_async):
+    calls = []
+
+    def save() -> ToolResult:
+        calls.append(1)
+        return ToolResult(content="try later", is_error=True) if len(calls) == 1 else ToolResult(content="ok")
+
+    function = Function(name="save", entrypoint=save, cache_results=True, cache_dir=str(tmp_path))
+    fc = FunctionCall(function=function, arguments={})
+    failed = await fc.aexecute() if use_async else fc.execute()
+    assert failed.status == "failure"
+    assert failed.error == fc.error == "try later"
+    assert len(calls) == 1
+    for _ in range(2):
+        fc = FunctionCall(function=function, arguments={})
+        success = await fc.aexecute() if use_async else fc.execute()
+        assert success.status == "success"
+        assert success.result.content == "ok"
+    assert len(calls) == 2
+    assert success.result.model_dump() == {
+        "content": "ok",
+        "metadata": None,
+        "images": None,
+        "audios": None,
+        "videos": None,
+        "files": None,
+    }

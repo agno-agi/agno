@@ -28,7 +28,7 @@ from typing import (
 
 from docstring_parser import parse
 from packaging.version import Version
-from pydantic import BaseModel, Field, field_validator, validate_call
+from pydantic import BaseModel, Field, field_validator, model_serializer, validate_call
 from pydantic.fields import FieldInfo
 
 from agno.exceptions import AgentRunException, RunCancelledException
@@ -2187,6 +2187,8 @@ class Function(BaseModel):
             except Exception as e:
                 raise _StaleCacheEntry(f"the payload is not a valid ToolResult: {e}")
 
+        if isinstance(value, ToolResult) and value.is_error:
+            raise _StaleCacheEntry("a cached result must not be an execution error")
         if _carries_media(value):
             # Media is never written to the cache, so an entry carrying it did
             # not come from here. Rebuilding it would hand the model media that
@@ -2224,6 +2226,8 @@ class Function(BaseModel):
                 log_debug(f"Skipping cache for {self.name}: a result carrying media is not cacheable")
                 return
             if isinstance(result, ToolResult):
+                if result.is_error:
+                    return
                 # Tag the entry so a cache hit restores a ToolResult instead of
                 # handing the model loop a plain dict.
                 cache_data["result"] = result.model_dump()
@@ -2696,6 +2700,17 @@ class FunctionCall(BaseModel):
             return False
         return self.function._get_cache_key(entrypoint_args, self.arguments) != cache_key
 
+    def _execution_result(self, updated_session_state: Optional[Dict[str, Any]]) -> FunctionExecutionResult:
+        """Record an expected failure before post hooks and the model see the call."""
+        if isinstance(self.result, ToolResult) and self.result.is_error:
+            self.error = self.result.content
+            return FunctionExecutionResult(
+                status="failure", result=self.result, error=self.error, updated_session_state=updated_session_state
+            )
+        return FunctionExecutionResult(
+            status="success", result=self.result, updated_session_state=updated_session_state
+        )
+
     def _save_entrypoint_result(
         self, cache_key: str, cache_file: str, entrypoint_args: Dict[str, Any], raw_results: List[Any]
     ) -> None:
@@ -2836,10 +2851,6 @@ class FunctionCall(BaseModel):
                 )
             else:
                 self.result = result
-                # Only cache non-generator results, and never re-save a result
-                # that was just served from cache
-                if cacheable and not from_cache:
-                    self._save_entrypoint_result(cache_key, cache_file, entrypoint_args, raw_results)
 
                 updated_session_state = None
                 run_context = entrypoint_args.get("run_context") or entrypoint_args.get("_agno_run_context")
@@ -2847,9 +2858,9 @@ class FunctionCall(BaseModel):
                     session_state = getattr(run_context, "session_state", None)
                     updated_session_state = session_state if isinstance(session_state, dict) else None
 
-                execution_result = FunctionExecutionResult(
-                    status="success", result=self.result, updated_session_state=updated_session_state
-                )
+                execution_result = self._execution_result(updated_session_state)
+                if cacheable and not from_cache and execution_result.status == "success":
+                    self._save_entrypoint_result(cache_key, cache_file, entrypoint_args, raw_results)
 
         except AgentRunException as e:
             log_debug(f"{e.__class__.__name__}: {e}")
@@ -3117,11 +3128,6 @@ class FunctionCall(BaseModel):
                 else:
                     self.result = result  # Sync function, result is already computed
 
-            # Only cache if not a generator, and never re-save a result that
-            # was just served from cache
-            if cacheable and not from_cache:
-                self._save_entrypoint_result(cache_key, cache_file, entrypoint_args, raw_results)
-
             # For generators, don't capture updated_session_state -
             # session_state is passed by reference, so mutations made during
             # generator iteration are already reflected in the original dict.
@@ -3135,9 +3141,9 @@ class FunctionCall(BaseModel):
                     session_state = getattr(run_context, "session_state", None)
                     updated_session_state = session_state if isinstance(session_state, dict) else None
 
-            execution_result = FunctionExecutionResult(
-                status="success", result=self.result, updated_session_state=updated_session_state
-            )
+            execution_result = self._execution_result(updated_session_state)
+            if cacheable and not from_cache and execution_result.status == "success":
+                self._save_entrypoint_result(cache_key, cache_file, entrypoint_args, raw_results)
 
         except AgentRunException as e:
             log_debug(f"{e.__class__.__name__}: {e}")
@@ -3165,7 +3171,13 @@ class FunctionCall(BaseModel):
 
 
 class ToolResult(BaseModel):
-    """Result from a tool that can include media artifacts."""
+    """A tool's readable answer and optional media.
+
+    Set ``is_error=True`` for an expected failure. Agents and teams receive
+    ``content`` and record a failed call, allowing the model to recover. MCP
+    clients receive the same text unless you supply a separate ``mcp_error``.
+    Only include information safe to share with the caller.
+    """
 
     content: str
     # Holds extra MCP tool data, stored as "meta" and "structured_content". Can be used for any other provider's extra data.
@@ -3174,3 +3186,16 @@ class ToolResult(BaseModel):
     videos: Optional[List[Video]] = None
     audios: Optional[List[Audio]] = None
     files: Optional[List[File]] = None
+
+    is_error: bool = False
+    mcp_error: Optional[str] = None
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: Any) -> Dict[str, Any]:
+        # Old cache entries must still match their restored model's dump exactly.
+        data = handler(self)
+        if not self.is_error:
+            data.pop("is_error", None)
+        if self.mcp_error is None:
+            data.pop("mcp_error", None)
+        return data

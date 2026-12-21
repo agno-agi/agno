@@ -1130,3 +1130,19 @@ async def test_a_stateful_method_gets_a_fresh_context_per_call():
     # The second call neither sees nor renumbers after the first.
     assert "alpha" not in second
     assert first.startswith("Step 1:") and second.startswith("Step 1:")
+
+
+@pytest.mark.parametrize("override", [None, "Please try later."])
+async def test_expected_failure_uses_native_mcp_status(override):
+    calls = []
+
+    def save() -> ToolResult:
+        calls.append(1)
+        return ToolResult(content="Unavailable", is_error=True, mcp_error=override)
+
+    async with Client(build_mcp_server(_os(save))) as client:
+        result = await client.call_tool("save", {}, raise_on_error=False)
+    assert calls == [1]
+    assert result.is_error
+    assert result.content[0].text == (override or "Unavailable")
+    assert result.structured_content is None
