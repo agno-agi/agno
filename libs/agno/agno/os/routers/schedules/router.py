@@ -232,6 +232,8 @@ def get_schedule_router(
                 raise HTTPException(
                     403, "Only an administrator can pause, resume or start Super Agent's proactive check"
                 )
+            if action == "trigger" and getattr(agent_os, "_goals_disabled", False):
+                raise HTTPException(409, "Goals are off on this AgentOS, so proactive checks cannot run here")
             return
         if managed_by == "company" or existing.get("managed_by") != "company":
             try:

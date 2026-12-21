@@ -289,7 +289,7 @@ def test_the_rules_are_in_the_instructions_of_every_model_and_in_no_message_besi
     def build(model, company):
         return AgentOS(
             db=db,
-            company=CompanyConfig(model=OpenAIResponses(id="x")) if company else None,
+            goals=CompanyConfig(model=OpenAIResponses(id="x")) if company else False,
             manager=OSManager(model=model, access_docs=False),
             telemetry=False,
         ).manager
