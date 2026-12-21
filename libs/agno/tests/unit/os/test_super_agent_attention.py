@@ -352,7 +352,7 @@ def test_the_line_changes_between_turns_and_the_instructions_and_tools_do_not(tm
     def build(model, company):
         return AgentOS(
             db=db,
-            company=CompanyConfig(model=OpenAIResponses(id="x")) if company else None,
+            goals=CompanyConfig(model=OpenAIResponses(id="x")) if company else False,
             manager=OSManager(model=model, access_docs=False),
             telemetry=False,
         ).manager
