@@ -38,9 +38,9 @@ def _unresolved_link(line: str) -> bool:
     marker = _LIST_MARKER.match(line)
     if not marker:
         return line.startswith("[") and "](" in line
-    item = line[marker.end() :].strip()
-    # A list item led by a raw URL is an unsupported entry even with a trailing description.
-    if not item or item.lstrip("*_~").startswith("[") or _LEADING_URL.match(item):
+    item = line[marker.end() :].strip().lstrip("*_~")
+    # A list item led by a raw or formatted URL is an unsupported entry even with a trailing description.
+    if not item or item.startswith("[") or _LEADING_URL.match(item.lstrip("`")):
         return True
     # A valid link in the description must not hide a broken entry before it.
     return "](" in _INLINE_LINK.sub(" ", item)

@@ -83,6 +83,8 @@ def test_unsafe_or_cancelled_fetch_does_not_retry(monkeypatch, mode):
         "- https://docs.example.com/tools.md: Tools",
         "- <https://docs.example.com/tools.md> Tools",
         "- https://docs.example.com/tools.md - Tools",
+        "- **https://docs.example.com/tools.md**: Tools",
+        "- `https://docs.example.com/tools.md`: Tools",
     ],
 )
 def test_unresolved_links_in_a_nested_index_prevent_pruning(monkeypatch, entry):
@@ -103,6 +105,7 @@ def test_discovery_allows_descriptive_prose_and_plain_lists(monkeypatch):
         "## Root URL\nConsole (requires login)\n\nhttps://console.example.com\n\n"
         "- For tutorials, use [Docker Learn](https://docs.docker.com/learn/).\n"
         "- See [one](/one) and [two](/two).\n"
+        "- **Note**: see https://docs.example.com/status for uptime.\n"
         "1. Read [the guide](/guide) before you start.\n\n## Guides\n- [Agent](/agent.md): A guide"
     )
     monkeypatch.setattr(PageSource, "fetch", lambda *args: index)
