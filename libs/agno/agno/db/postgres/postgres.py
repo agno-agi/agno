@@ -32,6 +32,7 @@ from agno.db.postgres.schemas import default_sandbox_table_name, get_table_schem
 from agno.db.postgres.utils import (
     METRICS_IN_LIST_LIMIT,
     METRICS_STALE_KEYS_LIMIT,
+    agent_session_metadata_on_conflict,
     apply_sorting,
     build_component_metrics_legacy_runs_table,
     build_component_metrics_run,
@@ -2330,9 +2331,14 @@ class PostgresDb(BaseDb):
                     updated_at=session_dict.get("created_at"),
                     **values,
                 )
+                set_ = dict(updated_at=int(time.time()), **update_values)
+                if isinstance(session, AgentSession):
+                    # Who the session is shared with changes only through set_session_members and
+                    # add_session_member: a save, often of an older copy, keeps the stored member list.
+                    set_["metadata"] = agent_session_metadata_on_conflict(table, stmt.excluded["metadata"])
                 stmt = stmt.on_conflict_do_update(  # type: ignore
                     index_elements=["session_id"],
-                    set_=dict(updated_at=int(time.time()), **update_values),
+                    set_=set_,
                     where=(table.c.user_id == session_dict.get("user_id")) | (table.c.user_id.is_(None)),
                 ).returning(table)
                 result = sess.execute(stmt)
@@ -8901,43 +8907,134 @@ class PostgresDb(BaseDb):
         ported to the denormalized runs table (v3.0); see that docstring."""
         from sqlalchemy.exc import IntegrityError
 
-        from agno.db.utils import build_single_run_row
-
         try:
             runs_table = self._get_table(table_type="runs", create_table_if_not_found=True)
             if runs_table is None:
                 return None
-            row = build_single_run_row(run=run_dict, session_id=session_id, user_id=user_id, run_index=None)
-            row["run_data"] = sanitize_postgres_strings(row["run_data"])
             try:
                 with self.Session() as sess, sess.begin():
-                    if row.get("run_index") is None:
-                        # Same-session backfill serialization - see upsert_run
-                        sess.execute(
-                            text("SELECT pg_advisory_xact_lock(hashtext('agno_run_index'), hashtext(:sid))"),
-                            {"sid": session_id},
-                        )
-                        current_max = sess.execute(
-                            select(func.max(runs_table.c.run_index)).where(runs_table.c.session_id == session_id)
-                        ).scalar()
-                        row["run_index"] = (current_max + 1) if current_max is not None else 0
-                    stmt = (
-                        postgresql.insert(runs_table)
-                        .values(**row)
-                        .on_conflict_do_nothing(index_elements=["run_id"])
-                        .returning(runs_table.c.created_at)
-                    )
-                    inserted = sess.execute(stmt).fetchone()
-                    if inserted is None:
-                        return False
-                    self._reopen_metrics_days(sess, [inserted.created_at])
-                    return True
+                    return self._insert_run_if_absent(sess, runs_table, session_id, run_dict, user_id)
             except IntegrityError:
                 # FK violation: no session row yet - caller creates it and retries
                 return None
         except Exception as e:
             log_warning(f"Error appending run to runs table (caller falls back): {e}")
             return None
+
+    def _insert_run_if_absent(
+        self, sess: Any, runs_table: Table, session_id: str, run_dict: Dict[str, Any], user_id: Optional[str]
+    ) -> bool:
+        """Insert a run unless its run_id is stored, inside the caller's transaction. Whether it was inserted."""
+        from agno.db.utils import build_single_run_row
+
+        row = build_single_run_row(run=run_dict, session_id=session_id, user_id=user_id, run_index=None)
+        row["run_data"] = sanitize_postgres_strings(row["run_data"])
+        if row.get("run_index") is None:
+            # Same-session backfill serialization - see upsert_run
+            sess.execute(
+                text("SELECT pg_advisory_xact_lock(hashtext('agno_run_index'), hashtext(:sid))"),
+                {"sid": session_id},
+            )
+            current_max = sess.execute(
+                select(func.max(runs_table.c.run_index)).where(runs_table.c.session_id == session_id)
+            ).scalar()
+            row["run_index"] = (current_max + 1) if current_max is not None else 0
+        stmt = (
+            postgresql.insert(runs_table)
+            .values(**row)
+            .on_conflict_do_nothing(index_elements=["run_id"])
+            .returning(runs_table.c.created_at)
+        )
+        inserted = sess.execute(stmt).fetchone()
+        if inserted is None:
+            return False
+        self._reopen_metrics_days(sess, [inserted.created_at])
+        return True
+
+    def _get_agent_session_access(
+        self, sess: Any, table: Table, session_id: str, shared_lock: bool = False
+    ) -> Optional[Dict[str, Any]]:
+        """The owner and metadata of an agent session, row-locked until the caller's transaction ends.
+
+        shared_lock takes FOR SHARE, which other holders of it do not wait for; otherwise FOR UPDATE.
+        """
+        row = sess.execute(
+            select(table.c.session_id, table.c.user_id, table.c.metadata)
+            .where(table.c.session_id == session_id, table.c.session_type == SessionType.AGENT.value)
+            .with_for_update(read=shared_lock)
+        ).fetchone()
+        return dict(row._mapping) if row is not None else None
+
+    def set_session_members(
+        self, session_id: str, members: List[str], *, user_id: Optional[str] = None, is_admin: bool = False
+    ) -> Optional[Session]:
+        """Set who an agent session is shared with, reading and writing the member list as one locked step.
+
+        Raises ValueError for a missing or unowned session and PermissionError for a caller who may not
+        share it. Returns the updated session.
+        """
+        from agno.session.sharing import shared_metadata
+
+        table = self._get_table(table_type="sessions")
+        if table is None:
+            raise ValueError(f"Session {session_id} not found")
+        with self.Session() as sess, sess.begin():
+            stored = self._get_agent_session_access(sess, table, session_id)
+            if stored is None:
+                raise ValueError(f"Session {session_id} not found")
+            metadata = shared_metadata(stored, members, user_id, is_admin)
+            sess.execute(
+                update(table)
+                .where(table.c.session_id == session_id)
+                .values(metadata=sanitize_postgres_strings(metadata), updated_at=int(time.time()))
+            )
+        return cast(Optional[Session], self.get_session(session_id=session_id, session_type=SessionType.AGENT))
+
+    def add_session_member(self, session_id: str, user_id: str) -> bool:
+        """Add user_id as a member of an owned agent session, reading and writing the member list as one locked step.
+
+        Returns False, writing nothing, for a missing or unowned session, or when user_id owns it or is a member.
+        """
+        from agno.session.sharing import joined_metadata
+
+        table = self._get_table(table_type="sessions")
+        if table is None:
+            return False
+        with self.Session() as sess, sess.begin():
+            metadata = joined_metadata(self._get_agent_session_access(sess, table, session_id), user_id)
+            if metadata is None:
+                return False
+            sess.execute(
+                update(table)
+                .where(table.c.session_id == session_id)
+                .values(metadata=sanitize_postgres_strings(metadata), updated_at=int(time.time()))
+            )
+            return True
+
+    def append_agent_run_if_absent(
+        self, session_id: str, run_dict: Dict[str, Any], user_id: Optional[str] = None
+    ) -> Optional[bool]:
+        """Append a run to an agent session the caller may run in, unless it is already stored, as one locked step.
+
+        Raises SessionAccessError for a caller who may not run in the session, even when the run is already
+        stored. Returns True (appended), False (already stored) or None (no session row, or an unowned one an
+        identified caller must claim first).
+        """
+        from agno.session.sharing import SessionAccessError, can_run_in_session
+
+        sessions_table = self._get_table(table_type="sessions")
+        runs_table = self._get_table(table_type="runs", create_table_if_not_found=True)
+        if sessions_table is None or runs_table is None:
+            return None
+        with self.Session() as sess, sess.begin():
+            # FOR SHARE: a member-list change waits for this admission, while two admissions do not wait
+            # for each other.
+            stored = self._get_agent_session_access(sess, sessions_table, session_id, shared_lock=True)
+            if stored is None or (stored["user_id"] is None and user_id is not None):
+                return None
+            if not can_run_in_session(stored, user_id):
+                raise SessionAccessError(f"Session {session_id} belongs to another user")
+            return self._insert_run_if_absent(sess, runs_table, session_id, run_dict, user_id)
 
     def insert_session_if_absent(self, session: Session) -> Optional[bool]:
         """Insert the session row only when no row with this session_id exists

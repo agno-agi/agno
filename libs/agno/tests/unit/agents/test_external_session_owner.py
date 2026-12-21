@@ -9,6 +9,7 @@ from agno.agents.base import BaseExternalAgent
 from agno.db.sqlite import SqliteDb
 from agno.db.sqlite.async_sqlite import AsyncSqliteDb
 from agno.run.agent import RunContentEvent
+from agno.session.sharing import SessionAccessError, aadd_session_member, ashare_session, session_members
 
 
 @dataclass
@@ -46,7 +47,15 @@ async def test_run_into_another_users_session_is_refused(agent, mode):
 
 
 @pytest.mark.asyncio
-async def test_background_prepare_checks_owner_before_atomic_append(agent, monkeypatch):
+async def test_background_prepare_checks_access_in_the_atomic_append(agent):
+    await agent.arun("mine", session_id="s", user_id="alice")
+    with pytest.raises(SessionAccessError, match="belongs to another user"):
+        await agent._aprepare_pending_run("r", "s", "bob", "intrude")
+    assert await _run_count(agent, "s") == 1
+
+
+@pytest.mark.asyncio
+async def test_background_prepare_checks_access_before_an_owner_blind_append(agent, monkeypatch):
     calls = []
 
     async def atomic_append(*args, **kwargs):
@@ -54,8 +63,10 @@ async def test_background_prepare_checks_owner_before_atomic_append(agent, monke
         return True
 
     await agent.arun("mine", session_id="s", user_id="alice")
+    # A database without the atomic admission only has an append that does not check access.
+    monkeypatch.setattr(agent.db, "append_agent_run_if_absent", None, raising=False)
     monkeypatch.setattr("agno.os.job_queue._atomic_append_run", atomic_append)
-    with pytest.raises(ValueError, match="belongs to another user"):
+    with pytest.raises(SessionAccessError, match="belongs to another user"):
         await agent._aprepare_pending_run("r", "s", "bob", "intrude")
     assert calls == []
 
@@ -133,9 +144,26 @@ async def test_lost_claim_is_refused_before_any_run_is_written(agent, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_saving_an_older_snapshot_keeps_the_stored_sharing(agent):
-    from agno.session.sharing import ashare_session, session_members
+async def test_a_refusal_is_a_session_access_error(agent):
+    await agent.arun("mine", session_id="s", user_id="alice")
+    with pytest.raises(SessionAccessError, match="belongs to another user"):
+        await agent.arun("intrude", session_id="s", user_id="bob")
 
+
+@pytest.mark.asyncio
+async def test_sharing_works_on_in_memory_sqlite():
+    # Every thread gets its own empty in-memory database, so nothing may move to a worker thread.
+    agent = EchoAgent(id="echo", db=SqliteDb(db_url="sqlite:///:memory:"))
+    await agent.arun("mine", session_id="team", user_id="alice")
+    await ashare_session(agent.db, "team", ["bob"], user_id="alice")
+    await aadd_session_member(agent.db, "team", "carol")
+    bob = await agent.arun("from bob", session_id="team", user_id="bob")
+    assert bob.content == "echo from bob"
+    assert session_members(await agent.aget_session("team", user_id="carol")) == ["bob", "carol"]
+
+
+@pytest.mark.asyncio
+async def test_saving_an_older_snapshot_keeps_the_stored_sharing(agent):
     await agent.arun("mine", session_id="s", user_id="alice")
     stale = await agent.aget_session("s")
     await ashare_session(agent.db, "s", ["bob"], user_id="alice")

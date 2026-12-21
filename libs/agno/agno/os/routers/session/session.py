@@ -4,7 +4,6 @@ from typing import Any, Dict, List, Optional, Set, Union, cast
 from uuid import uuid4
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request
-from starlette.concurrency import run_in_threadpool
 
 from agno.db.base import AsyncBaseDb, BaseDb, SessionType
 from agno.db.schemas.scheduler import strip_reserved_run_metadata
@@ -68,19 +67,20 @@ async def _member_read_scope(
     db: Any, session_id: str, session_type: Optional[SessionType], user_id: Optional[str]
 ) -> Optional[str]:
     """Read scope for one session: unscoped when the caller is a member of a shared agent session."""
+    from agno.agents._storage import _off_loop
     from agno.session.sharing import can_read_session
 
     if user_id is None or isinstance(db, RemoteDb) or session_type not in (None, SessionType.AGENT):
         return user_id
     # Only the owner and the member list are needed, so the runs stay unloaded; a sync database
-    # is read off the event loop.
+    # is read off the event loop, unless its connections belong to this thread (in-memory SQLite).
     if isinstance(db, AsyncBaseDb):
         row = await db.get_session(
             session_id=session_id, session_type=SessionType.AGENT, deserialize=False, runs_limit=1
         )
     else:
-        row = await run_in_threadpool(
-            db.get_session, session_id=session_id, session_type=SessionType.AGENT, deserialize=False, runs_limit=1
+        row = await _off_loop(
+            db, db.get_session, session_id=session_id, session_type=SessionType.AGENT, deserialize=False, runs_limit=1
         )
     if row and can_read_session(row, user_id):
         return None
@@ -1027,6 +1027,7 @@ def attach_routes(
         table: Optional[str] = Query(default=None, description="Table to query the session from"),
     ) -> List[CompactionSchema]:
         db, effective_user_id = await resolve_db_and_scope(request, dbs, db_id, table, fallback_user_id=user_id)
+        effective_user_id = await _member_read_scope(db, session_id, session_type, effective_user_id)
         # A remote AgentOS is not asked: it may predate this route
         if isinstance(db, RemoteDb):
             return []
@@ -1645,7 +1646,9 @@ def attach_routes(
         if isinstance(db, AsyncBaseDb):
             existing = await db.get_session(session_id=session_id, session_type=SessionType.AGENT)
         else:
-            existing = await run_in_threadpool(db.get_session, session_id=session_id, session_type=SessionType.AGENT)
+            from agno.agents._storage import _off_loop
+
+            existing = await _off_loop(db, db.get_session, session_id=session_id, session_type=SessionType.AGENT)
         if existing is None or not (is_admin or can_read_session(existing, actor)):
             raise HTTPException(status_code=404, detail=f"Session with id '{session_id}' not found")
         try:

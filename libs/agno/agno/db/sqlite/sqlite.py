@@ -60,6 +60,7 @@ from agno.db.sqlite.schemas import get_table_schema_definition
 from agno.db.sqlite.utils import (
     METRICS_IN_LIST_LIMIT,
     METRICS_STALE_KEYS_LIMIT,
+    agent_session_metadata_on_conflict,
     apply_sorting,
     build_component_metrics_legacy_runs_table,
     build_component_metrics_run,
@@ -69,6 +70,7 @@ from agno.db.sqlite.utils import (
     bulk_upsert_aggregate_metrics_rows,
     bulk_upsert_component_metrics,
     is_lock_not_available,
+    is_missing_json_functions,
     is_table_available,
     is_valid_table,
     reopen_metrics_day,
@@ -2242,9 +2244,14 @@ class SqliteDb(BaseDb):
                     updated_at=session_dict.get("created_at") or int(time.time()),
                     **values,
                 )
+                set_ = dict(updated_at=int(time.time()), **update_values)
+                if isinstance(session, AgentSession):
+                    # Who the session is shared with changes only through set_session_members and
+                    # add_session_member: a save, often of an older copy, keeps the stored member list.
+                    set_["metadata"] = agent_session_metadata_on_conflict(table, stmt.excluded["metadata"])
                 stmt = stmt.on_conflict_do_update(
                     index_elements=["session_id"],
-                    set_=dict(updated_at=int(time.time()), **update_values),
+                    set_=set_,
                     where=(table.c.user_id == session_dict.get("user_id")) | (table.c.user_id.is_(None)),
                 )
                 stmt = stmt.returning(*table.columns)  # type: ignore
@@ -2266,8 +2273,112 @@ class SqliteDb(BaseDb):
             return upserted_session
 
         except Exception as e:
+            if is_missing_json_functions(e):
+                raise RuntimeError(
+                    "Saving an agent session needs SQLite's JSON functions (JSON1), which this SQLite build lacks"
+                ) from e
             log_warning(f"Exception upserting into table: {str(e)}")
             raise e
+
+    def _get_agent_session_access(self, sess: Any, table: Table, session_id: str) -> Optional[Dict[str, Any]]:
+        """The owner and metadata of an agent session, read inside the caller's transaction."""
+        row = sess.execute(
+            select(table.c.session_id, table.c.user_id, table.c.metadata).where(
+                table.c.session_id == session_id, table.c.session_type == SessionType.AGENT.value
+            )
+        ).fetchone()
+        return dict(row._mapping) if row is not None else None
+
+    def set_session_members(
+        self, session_id: str, members: List[str], *, user_id: Optional[str] = None, is_admin: bool = False
+    ) -> Optional[Session]:
+        """Set who an agent session is shared with, reading and writing the member list as one locked step.
+
+        Raises ValueError for a missing or unowned session and PermissionError for a caller who may not
+        share it. Returns the updated session.
+        """
+        from agno.session.sharing import shared_metadata
+
+        table = self._get_table(table_type="sessions")
+        if table is None:
+            raise ValueError(f"Session {session_id} not found")
+        with self.Session() as sess, sess.begin():
+            # Take SQLite's write lock before reading: no other writer lands between the read and the write.
+            sess.execute(text("BEGIN IMMEDIATE"))
+            stored = self._get_agent_session_access(sess, table, session_id)
+            if stored is None:
+                raise ValueError(f"Session {session_id} not found")
+            metadata = shared_metadata(stored, members, user_id, is_admin)
+            sess.execute(
+                update(table)
+                .where(table.c.session_id == session_id)
+                .values(metadata=metadata, updated_at=int(time.time()))
+            )
+        return cast(Optional[Session], self.get_session(session_id=session_id, session_type=SessionType.AGENT))
+
+    def add_session_member(self, session_id: str, user_id: str) -> bool:
+        """Add user_id as a member of an owned agent session, reading and writing the member list as one locked step.
+
+        Returns False, writing nothing, for a missing or unowned session, or when user_id owns it or is a member.
+        """
+        from agno.session.sharing import joined_metadata
+
+        table = self._get_table(table_type="sessions")
+        if table is None:
+            return False
+        with self.Session() as sess, sess.begin():
+            sess.execute(text("BEGIN IMMEDIATE"))
+            metadata = joined_metadata(self._get_agent_session_access(sess, table, session_id), user_id)
+            if metadata is None:
+                return False
+            sess.execute(
+                update(table)
+                .where(table.c.session_id == session_id)
+                .values(metadata=metadata, updated_at=int(time.time()))
+            )
+            return True
+
+    def append_agent_run_if_absent(
+        self, session_id: str, run_dict: Dict[str, Any], user_id: Optional[str] = None
+    ) -> Optional[bool]:
+        """Append a run to an agent session the caller may run in, unless it is already stored, as one locked step.
+
+        Raises SessionAccessError for a caller who may not run in the session, even when the run is already
+        stored. Returns True (appended), False (already stored) or None (no session row, or an unowned one an
+        identified caller must claim first).
+        """
+        from agno.session.sharing import SessionAccessError, can_run_in_session
+
+        sessions_table = self._get_table(table_type="sessions")
+        runs_table = self._get_table(table_type="runs", create_table_if_not_found=True)
+        if sessions_table is None or runs_table is None:
+            return None
+        row = build_single_run_row(run=run_dict, session_id=session_id, user_id=user_id, run_index=None)
+        with self.Session() as sess, sess.begin():
+            sess.execute(text("BEGIN IMMEDIATE"))
+            stored = self._get_agent_session_access(sess, sessions_table, session_id)
+            if stored is None or (stored["user_id"] is None and user_id is not None):
+                return None
+            if not can_run_in_session(stored, user_id):
+                raise SessionAccessError(f"Session {session_id} belongs to another user")
+            # The run lands after the session's existing rows, as in upsert_run.
+            next_index = (
+                select(func.coalesce(func.max(runs_table.c.run_index) + 1, 0))
+                .where(runs_table.c.session_id == session_id)
+                .scalar_subquery()
+            )
+            provided_index = row.get("run_index")
+            row["run_index"] = next_index if provided_index is None else func.max(provided_index, next_index)
+            inserted = sess.execute(
+                sqlite.insert(runs_table)
+                .values(**row)
+                .on_conflict_do_nothing(index_elements=["run_id"])
+                .returning(runs_table.c.created_at)
+            ).fetchone()
+            if inserted is None:
+                return False
+            self._reopen_metrics_days(sess, [inserted.created_at])
+            return True
 
     def upsert_sessions(
         self,

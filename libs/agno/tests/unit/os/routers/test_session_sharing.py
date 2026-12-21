@@ -1,22 +1,27 @@
 """AgentOS routes for sharing an agent session with other users."""
 
+import asyncio
 import tempfile
 from pathlib import Path
-from typing import Optional
+from typing import Any, List, Optional
 
+import httpx
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from agno.db.base import SessionType
+from agno.db.base import AsyncBaseDb, SessionType
+from agno.db.in_memory import InMemoryDb
 from agno.db.sqlite import SqliteDb
+from agno.db.sqlite.async_sqlite import AsyncSqliteDb
 from agno.os.middleware.user_scope import assert_session_writable
 from agno.os.routers.session.session import get_session_router
 from agno.os.settings import AgnoAPISettings
 from agno.run.agent import RunOutput
 from agno.session import AgentSession
-from agno.session.sharing import SHARING_KEY, ajoin_shared_session, session_members
+from agno.session.sharing import SHARING_KEY, aadd_session_member, ajoin_shared_session, session_members, share_session
+from tests.unit.agent.test_session_sharing import gate
 
 
 @pytest.fixture
@@ -147,26 +152,116 @@ def test_sharing_an_unowned_session_is_refused_for_trusted_callers_too(db):
     assert db.get_session(session_id="anon", session_type=SessionType.AGENT).user_id is None
 
 
+@pytest.fixture(params=["sqlite", "async-sqlite", "memory"])
+def any_db(request, tmp_path):
+    """An owned session on each database whose member updates are atomic."""
+    if request.param == "memory":
+        return InMemoryDb()
+    cls = AsyncSqliteDb if request.param == "async-sqlite" else SqliteDb
+    return cls(db_file=str(tmp_path / "sessions.db"))
+
+
+async def _stored_members(db: Any) -> List[str]:
+    if isinstance(db, AsyncBaseDb):
+        return session_members(await db.get_session(session_id="team", session_type=SessionType.AGENT))
+    return session_members(db.get_session(session_id="team", session_type=SessionType.AGENT))
+
+
 @pytest.mark.asyncio
-async def test_concurrent_joins_keep_both_members(db, monkeypatch):
-    from agno.session.sharing import aadd_session_member
+async def test_two_joins_that_read_before_either_writes_both_stay(any_db, monkeypatch):
+    db = any_db
+    session = AgentSession(session_id="team", user_id="alice", agent_id="a1")
+    if isinstance(db, AsyncBaseDb):
+        await db.upsert_session(session)
 
-    real_upsert = db.upsert_session
-    rival_landed = []
+        async def carol_joins() -> None:
+            await aadd_session_member(db, "team", "carol")
+    else:
+        db.upsert_session(session)
 
-    def racing_upsert(session, *args, **kwargs):
-        stored = real_upsert(session, *args, **kwargs)
-        if not rival_landed:
-            # Another sender's join, made from the same stale read, lands right after ours.
-            rival_landed.append(True)
-            rival = db.get_session(session_id="team", session_type=SessionType.AGENT)
-            rival.metadata = {SHARING_KEY: {"members": ["bob"]}}
-            real_upsert(rival)
-        return stored
+        def carol_joins() -> None:  # type: ignore[misc]
+            # A sync database is read in a worker thread, which has no event loop of its own.
+            asyncio.run(aadd_session_member(db, "team", "carol"))
 
-    monkeypatch.setattr(db, "upsert_session", racing_upsert)
-    await aadd_session_member(db, "team", "carol")
-    assert session_members(db.get_session(session_id="team", session_type=SessionType.AGENT)) == ["bob", "carol"]
+    # Bob's join reads the member list, then Carol's whole join lands before Bob writes.
+    fired = gate(monkeypatch, db, "get_session", carol_joins, after=True)
+    await aadd_session_member(db, "team", "bob")
+    raced = bool(fired)
+    monkeypatch.undo()
+    if not raced:
+        # The join reads inside its own write: there is no earlier read to put Carol's join after.
+        await aadd_session_member(db, "team", "carol")
+    assert sorted(await _stored_members(db)) == ["bob", "carol"]
+
+
+def test_a_patch_overlapping_an_unshare_does_not_restore_the_member(db, monkeypatch):
+    share(db, "alice", ["bob"])
+    fired = gate(monkeypatch, db, "get_session", lambda: share_session(db, "team", [], user_id="alice"), after=True)
+    assert client(db, "alice").patch("/sessions/team?type=agent", json={"metadata": {"tag": "y"}}).status_code == 200
+    assert fired
+    stored = db.get_session(session_id="team", session_type=SessionType.AGENT)
+    assert stored.metadata["tag"] == "y"
+    assert session_members(stored) == []
+    assert client(db, "bob").get("/sessions/team?type=agent").status_code == 404
+
+
+def test_members_read_a_shared_sessions_compactions(db):
+    db.upsert_compaction(
+        {
+            "compaction_id": "fold",
+            "session_id": "team",
+            "run_id": "r1",
+            "user_id": "alice",
+            "first_kept_message_id": "m-2",
+            "summary": "summary",
+            "archived_messages": "transcript",
+            "messages_compacted": 2,
+            "tokens_before": 100,
+            "tokens_after": 10,
+            "created_at": 100,
+        }
+    )
+    share(db, "alice", ["bob"])
+    response = client(db, "bob").get("/sessions/team/compactions?type=agent")
+    assert response.status_code == 200, response.text
+    assert [compaction["id"] for compaction in response.json()] == ["fold"]
+    assert client(db, "carol").get("/sessions/team/compactions?type=agent").status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_members_read_a_shared_session_on_in_memory_sqlite():
+    # Every thread gets its own empty in-memory database: the routes must read on the event loop's thread.
+    db = SqliteDb(db_url="sqlite:///:memory:")
+    db.upsert_session(AgentSession(session_id="team", user_id="alice", agent_id="a1"))
+    db.upsert_run(
+        run=RunOutput(run_id="r1", session_id="team", user_id="alice", agent_id="a1", content="hi"),
+        session_id="team",
+        user_id="alice",
+        run_index=0,
+    )
+
+    async def call(user: str, method: str, path: str, **kwargs: Any) -> int:
+        app = FastAPI()
+        app.include_router(get_session_router({"default": [db]}, AgnoAPISettings()))
+
+        class ScopedJWT(BaseHTTPMiddleware):
+            async def dispatch(self, request, call_next):
+                request.state.user_id = user
+                request.state.user_isolation_enabled = True
+                request.state.scopes = []
+                return await call_next(request)
+
+        app.add_middleware(ScopedJWT)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+            return (await http.request(method, path, **kwargs)).status_code
+
+    assert await call("alice", "PUT", "/sessions/team/sharing", json={"members": ["bob"]}) == 200
+    assert await call("bob", "GET", "/sessions/team?type=agent") == 200
+    # The runs listing reads through the sessions service, which has its own thread hop; a member gets
+    # what the owner gets.
+    runs = "/sessions/team/runs?type=agent"
+    assert await call("bob", "GET", runs) == await call("alice", "GET", runs)
 
 
 @pytest.mark.asyncio
@@ -180,6 +275,6 @@ async def test_member_lookup_reads_a_sync_database_off_the_event_loop(db, monkey
         return func(*args, **kwargs)
 
     share(db, "alice", ["bob"])
-    monkeypatch.setattr(session_module, "run_in_threadpool", record)
+    monkeypatch.setattr(asyncio, "to_thread", record)
     assert await session_module._member_read_scope(db, "team", SessionType.AGENT, "bob") is None
     assert offloaded == [1], "one bounded row read, in the thread pool"

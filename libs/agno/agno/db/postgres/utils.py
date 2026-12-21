@@ -91,6 +91,29 @@ def is_lock_not_available(error: Exception) -> bool:
     return getattr(cause, "sqlstate", getattr(cause, "pgcode", None)) == "55P03"
 
 
+def agent_session_metadata_on_conflict(table: Table, incoming: Any) -> Any:
+    """Build the metadata an agent session save writes over its stored row: the incoming metadata, with the stored
+    member list in place of any the incoming one carries. The same rule as agno.session.sharing.keep_sharing.
+
+    Stored metadata is often JSON null, which || would turn into an array, so the member list is added to an
+    object built from the incoming metadata instead.
+    """
+    from agno.session.sharing import SHARING_KEY
+
+    key: Any = literal_column(f"'{SHARING_KEY}'")
+    stored = cast(table.c.metadata, postgresql.JSONB)
+    incoming = cast(incoming, postgresql.JSONB)
+    stored_sharing = stored.op("->")(key)
+    incoming_is_object = func.jsonb_typeof(incoming) == "object"
+    metadata = case(
+        (stored_sharing.is_(None), case((incoming_is_object, incoming.op("-")(key)), else_=incoming)),
+        else_=case((incoming_is_object, incoming.op("-")(key)), else_=func.jsonb_build_object()).op("||")(
+            func.jsonb_build_object(key, stored_sharing)
+        ),
+    )
+    return cast(metadata, table.c.metadata.type)
+
+
 def apply_sorting(stmt, table: Table, sort_by: Optional[str] = None, sort_order: Optional[str] = None):
     """Apply sorting to the given SQLAlchemy statement.
 

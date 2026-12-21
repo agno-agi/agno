@@ -63,6 +63,37 @@ def is_lock_not_available(error: Exception) -> bool:
     return "database is locked" in str(cause)
 
 
+def is_missing_json_functions(error: Exception) -> bool:
+    """Whether a database error comes from a SQLite build without its JSON functions (JSON1)."""
+    cause = getattr(error, "orig", error)
+    return "no such function: json" in str(cause)
+
+
+def agent_session_metadata_on_conflict(table: Table, incoming: Any) -> Any:
+    """Build the metadata an agent session save writes over its stored row: the incoming metadata, with the stored
+    member list in place of any the incoming one carries. The same rule as agno.session.sharing.keep_sharing.
+
+    Stored metadata is often the JSON text 'null', on which json_set changes nothing, so the member list is set on
+    an object built from the incoming metadata instead.
+    """
+    from agno.session.sharing import SHARING_KEY
+
+    path = f"$.{SHARING_KEY}"
+    incoming_is_object = func.json_type(incoming) == "object"
+    return case(
+        (
+            func.json_type(table.c.metadata, path).is_(None),
+            case((incoming_is_object, func.json_remove(incoming, path)), else_=incoming),
+        ),
+        else_=func.json_set(
+            case((incoming_is_object, func.json_remove(incoming, path)), else_=func.json_object()),
+            path,
+            # json() keeps the extracted member list an object; json_set would store raw text as a string.
+            func.json(func.json_extract(table.c.metadata, path)),
+        ),
+    )
+
+
 def apply_sorting(stmt, table: Table, sort_by: Optional[str] = None, sort_order: Optional[str] = None):
     """Apply sorting to the given SQLAlchemy statement.
 
