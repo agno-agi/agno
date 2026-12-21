@@ -62,9 +62,11 @@ and leaves the supplied settings unchanged. Existing imports of
 `AgnoAPISettings` from `agno.os.settings` still work.
 
 If you supply a FastAPI `base_app`, it keeps its own docs routes unless you
-pass `docs_enabled=False` directly to `AgentOS`. With docs disabled, your
-own handlers at those paths follow the same authentication rules as other
-routes. Explicit authentication exclusions still apply.
+pass `docs_enabled=False` directly to `AgentOS`. Passing it also puts
+`/docs`, `/redoc`, `/openapi.json` and `/docs/oauth2-redirect` behind the
+same authentication as other routes, so your own handlers at those paths
+need a token. Explicit authentication exclusions still apply. Without
+`docs_enabled=False`, those four paths stay public.
 
 ## Run the servers
 

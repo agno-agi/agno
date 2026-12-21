@@ -1,6 +1,6 @@
 """AgentOS settings compatibility and HTTP documentation routes."""
 
-from inspect import signature
+from inspect import Parameter, signature
 
 import pytest
 from fastapi import FastAPI
@@ -30,7 +30,7 @@ def test_settings_imports():
 def test_existing_positional_arguments_keep_their_positions():
     parameters = list(signature(AgentOS).parameters)
     assert parameters[20:23] == ["settings", "lifespan", "mcp"]
-    assert parameters.index("docs_enabled") > parameters.index("filesystem")
+    assert signature(AgentOS).parameters["docs_enabled"].kind is Parameter.KEYWORD_ONLY
 
 
 @pytest.mark.parametrize(
@@ -158,22 +158,40 @@ def test_disabled_docs_on_existing_fastapi_app():
     assert client.get("/agents").status_code == 200
 
 
-@pytest.mark.parametrize("base_options, os_options", [({}, {"docs_enabled": False}), ({"openapi_url": None}, {})])
-def test_disabled_docs_paths_require_the_same_key_as_other_routes(base_options, os_options):
-    base_app = FastAPI(**base_options)
+def _base_app_with_own_docs_handlers():
+    base_app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
     @base_app.get("/docs")
     @base_app.get("/redoc")
     @base_app.get("/openapi.json")
     @base_app.get("/docs/oauth2-redirect")
-    async def private_route():
-        return "Private"
+    async def own_handler():
+        return "Own handler"
 
+    return base_app
+
+
+def test_disabled_docs_paths_require_the_same_key_as_other_routes():
     settings = AgentOSSettings(os_security_key="test-key")
-    client = TestClient(_os(base_app=base_app, settings=settings, **os_options).get_app())
+    server = _os(base_app=_base_app_with_own_docs_handlers(), settings=settings, docs_enabled=False)
+    client = TestClient(server.get_app())
     for path in ("/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"):
         assert client.get(path).status_code == 401
-        assert client.get(path, headers={"Authorization": "Bearer test-key"}).json() == "Private"
+        assert client.get(path, headers={"Authorization": "Bearer test-key"}).json() == "Own handler"
+
+
+@pytest.mark.parametrize("use_jwt", [False, True])
+@pytest.mark.parametrize("settings_docs_enabled", [True, False])
+def test_own_docs_handlers_stay_public_without_direct_override(use_jwt, settings_docs_enabled):
+    settings = AgentOSSettings(docs_enabled=settings_docs_enabled, os_security_key=None if use_jwt else "test-key")
+    auth = Authorization(verification_keys=["local-test-signing-key-for-agentos-docs"], algorithm="HS256")
+    server = _os(
+        base_app=_base_app_with_own_docs_handlers(), settings=settings, authorization=auth if use_jwt else None
+    )
+    client = TestClient(server.get_app())
+    for path in ("/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"):
+        assert client.get(path).json() == "Own handler"
+    assert client.get("/config").status_code == 401
 
 
 def test_disabled_docs_respect_explicit_auth_exclusions():
