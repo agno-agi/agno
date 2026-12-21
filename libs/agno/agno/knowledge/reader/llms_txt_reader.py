@@ -179,14 +179,16 @@ class LLMsTxtReader(Reader):
         overview, entries, _ = self._parse_index(content, base_url)
         return overview, entries
 
-    def _parse_index(self, content: str, base_url: str) -> Tuple[str, List[LLMsTxtEntry], bool]:
-        """Report incomplete entries before URL resolution can disguise a placeholder as the index."""
+    def _parse_index(
+        self, content: str, base_url: str, *, line_offset: int = 0
+    ) -> Tuple[str, List[LLMsTxtEntry], List[str]]:
+        """Report unsupported entries, with line numbers, before URL resolution can disguise a placeholder."""
         entries: List[LLMsTxtEntry] = []
-        complete = True
+        issues: List[str] = []
         current_section = ""
         overview_lines: List[str] = []
 
-        for line in content.split("\n"):
+        for number, line in enumerate(content.split("\n"), start=1 + line_offset):
             section_match = _SECTION_PATTERN.match(line)
             if section_match:
                 current_section = section_match.group(1).strip()
@@ -199,11 +201,11 @@ class LLMsTxtReader(Reader):
                 link_match = _LINK_PATTERN.match(line)
                 if not link_match:
                     if _unresolved_link(line):
-                        complete = False
+                        issues.append(f"line {number}: unsupported entry {line[:200]!r}")
                     continue
                 url = link_match.group(2).strip()
                 if not url or url.startswith("#"):
-                    complete = False
+                    issues.append(f"line {number}: link without a page URL {line[:200]!r}")
                     continue
                 if not url.startswith(("http://", "https://")):
                     url = urljoin(base_url, url)
@@ -217,7 +219,7 @@ class LLMsTxtReader(Reader):
                 )
 
         overview = "\n".join(overview_lines).strip()
-        return overview, entries, complete
+        return overview, entries, issues
 
     def fetch_url(self, url: str) -> Optional[str]:
         if not is_host_allowed(url, self.allowed_hosts):

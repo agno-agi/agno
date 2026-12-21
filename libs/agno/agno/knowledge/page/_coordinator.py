@@ -1550,6 +1550,10 @@ class PageCoordinator:
                 log_debug(f"Discovering documentation pages: namespace={self.namespace}")
                 pages = source.discover()
                 discovered = len(pages)
+                if not source.complete:
+                    log_warning(
+                        "Discovery incomplete, so obsolete pages will not be pruned: " + "; ".join(source.issues)
+                    )
                 log_debug(f"Discovered {discovered} pages; downloading, embedding, and publishing")
                 progress("discovered")
                 if validate_discovery is not None:

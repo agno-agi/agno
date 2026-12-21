@@ -111,7 +111,19 @@ def test_discovery_allows_descriptive_prose_and_plain_lists(monkeypatch):
     monkeypatch.setattr(PageSource, "fetch", lambda *args: index)
     source = PageSource("https://docs.example.com/llms.txt", None, WorkBudget(5))
     assert set(source.discover()) == {"/agent.md"}
-    assert source.complete
+    assert source.complete and source.issues == []
+
+
+def test_incomplete_discovery_reports_offending_lines_and_links(monkeypatch):
+    index = "# Docs\n\n- [Agent](/agent.md)\n- https://docs.example.com/tools.md: Tools\n- [Off](https://other.example/x.md)"
+    monkeypatch.setattr(PageSource, "fetch", lambda *args: index)
+    source = PageSource("https://docs.example.com/llms.txt", None, WorkBudget(5))
+    assert set(source.discover()) == {"/agent.md"}
+    assert not source.complete
+    assert source.issues == [
+        "https://docs.example.com/llms.txt line 4: unsupported entry '- https://docs.example.com/tools.md: Tools'",
+        "https://docs.example.com/llms.txt: https://other.example/x.md rejected (invalid_source_destination)",
+    ]
 
 
 def test_duplicate_navigation_keeps_first_title(monkeypatch):
