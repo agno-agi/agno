@@ -75,6 +75,7 @@ from agno.db.schemas.service_accounts import (
     resolve_service_account_sort_column,
     validate_service_account_update,
 )
+from agno.db.schemas.sources import source_record
 from agno.db.sql import authz as authz_sql
 from agno.db.sql import mcp_oauth as mcp_oauth_sql
 from agno.db.utils import (
@@ -585,7 +586,7 @@ class PostgresDb(BaseDb):
 
             # Multi-column unique constraints
             for constraint in schema_unique_constraints:
-                constraint_name = f"{table_name}_{constraint['name']}"
+                constraint_name = bound_index_name(type(self).__name__, f"{table_name}_{constraint['name']}")
                 constraint_columns = constraint["columns"]
 
                 missing = [c for c in constraint_columns if c not in table.c]
@@ -598,8 +599,9 @@ class PostgresDb(BaseDb):
             for idx_col in indexes:
                 if idx_col not in table.c:
                     raise ValueError(f"Index references missing column in {table_name}: {idx_col}")
-                idx_name = f"idx_{table_name}_{idx_col}"
-                Index(idx_name, table.c[idx_col])  # Correct way; do NOT append as constraint
+                idx_name = bound_index_name(type(self).__name__, f"idx_{table_name}_{idx_col}")
+                where = table_schema[idx_col].get("index_where")
+                Index(idx_name, table.c[idx_col], postgresql_where=text(where) if where else None)
 
             # Composite indexes
             for idx_config in schema_composite_indexes:
@@ -617,7 +619,7 @@ class PostgresDb(BaseDb):
                 if missing:
                     raise ValueError(f"Partial unique index references missing columns in {table_name}: {missing}")
 
-                idx_name = f"{table_name}_{idx_config['name']}"
+                idx_name = bound_index_name(type(self).__name__, f"{table_name}_{idx_config['name']}")
                 Index(
                     idx_name,
                     *[table.c[c] for c in idx_columns],
@@ -856,6 +858,13 @@ class PostgresDb(BaseDb):
                 create_table_if_not_found=create_table_if_not_found,
             )
             return self.learnings_table
+
+        if table_type == "findings":
+            return self._get_or_create_table(
+                table_name=self.findings_table_name,
+                table_type="findings",
+                create_table_if_not_found=create_table_if_not_found,
+            )
 
         if table_type == "sources":
             return self._get_or_create_table(
@@ -9596,7 +9605,7 @@ class PostgresDb(BaseDb):
             log_error(f"Job queue store: requeue failed for job {job_id}: {e}")
             return False
 
-    def continue_job(self, job_id: str, continue_payload: Dict[str, Any]) -> Dict[str, Any]:
+    def continue_job(self, job_id: str, continue_payload: Dict[str, Any], from_failed: bool = False) -> Dict[str, Any]:
         """Continuation CAS: flip the EXISTING paused ticket back to queued,
         mirroring requeue_job's transition (row-locked read + conditional
         update in one transaction). No new rows, ever - id == run_id is
@@ -9604,6 +9613,10 @@ class PostgresDb(BaseDb):
         is REPLACED WHOLESALE with this continue's inputs (never accumulated
         across pause cycles). Budget grant: max_attempts = attempt + 1 -
         exactly one more execution, regardless of the configured retry budget.
+
+        With from_failed, a failed ticket is flipped the same way: the continue
+        of a run whose worker was lost. Like a requeue, it rejoins its session
+        behind every live turn.
 
         Returns {"outcome": "queued" | "attach" | "conflict", "job": row}:
         queued = CAS won; attach = ticket already queued/running (double-click
@@ -9617,18 +9630,28 @@ class PostgresDb(BaseDb):
         table = self._get_table(table_type="jobs")
         if table is None:
             raise RuntimeError("Job queue table not found")
+        from agno.job_queue.session import is_serialized, with_session_seq
+
         now = _db_epoch()
         with self.Session() as sess, sess.begin():
+            if from_failed:
+                # Same isolation as requeue_job, which sequences a ticket the same way.
+                sess.connection(execution_options={"isolation_level": "READ COMMITTED"})
             row = sess.execute(select(table).where(table.c.id == job_id).with_for_update()).fetchone()
             if row is None:
                 return {"outcome": "conflict", "job": None}
             job = dict(row._mapping)
-            if job["status"] in ("completed", "failed", "cancelled"):
+            flips_failed = from_failed and job["status"] == "failed"
+            if job["status"] in ("completed", "failed", "cancelled") and not flips_failed:
                 return {"outcome": "conflict", "job": job}
             if job["status"] in ("queued", "running"):
                 return {"outcome": "attach", "job": job}
             payload = dict(job.get("payload") or {})
-            payload["continue"] = dict(continue_payload)
+            if flips_failed and is_serialized(job):
+                payload = dict(with_session_seq(job, self._q_next_session_seq(sess, table, job))["payload"])
+            payload["continue"] = (
+                {**continue_payload, "leg_attempt": job["attempt"] + 1} if flips_failed else dict(continue_payload)
+            )
             values: Dict[str, Any] = {
                 "status": "queued",
                 "payload": payload,
@@ -10453,6 +10476,83 @@ class PostgresDb(BaseDb):
         with self.Session() as sess, sess.begin():
             sess.execute(stmt)
 
+    # --- Findings ---
+
+    def create_finding(self, data: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], bool]:
+        from agno.db.sql.findings import insert_finding
+
+        table = self._get_table_on_first_use("findings", self.findings_table_name)
+        sources = self._get_table("sources") if data.get("evidence") else None
+        goals = self._get_table("goals")
+        if table is None:
+            raise ValueError("Findings table unavailable")
+        with self.Session() as sess, sess.begin():
+            return insert_finding(sess, goals, table, sources, data)
+
+    def get_findings(
+        self,
+        *,
+        goal_id: Optional[str] = None,
+        company_only: bool = False,
+        routine_id: Optional[str] = None,
+        acknowledged: Optional[bool] = None,
+        pending_only: bool = False,
+        limit: Optional[int] = 20,
+        page: int = 1,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        from agno.db.sql.findings import list_findings
+
+        table = self._get_table("findings")
+        goals = self._get_table("goals")
+        if table is None:
+            return [], 0
+        with self.Session() as sess:
+            return list_findings(
+                sess, goals, table, goal_id, acknowledged, pending_only, limit, page, company_only, routine_id
+            )
+
+    def get_finding(self, finding_id: str) -> Optional[Dict[str, Any]]:
+        from agno.db.sql.findings import read_finding
+
+        table = self._get_table("findings")
+        goals = self._get_table("goals")
+        if table is None:
+            return None
+        with self.Session() as sess:
+            return read_finding(sess, goals, table, finding_id)
+
+    def acknowledge_finding(self, finding_id: str, user_id: Optional[str]) -> Optional[Dict[str, Any]]:
+        from agno.db.sql.findings import acknowledge_finding
+
+        table = self._get_table("findings")
+        goals = self._get_table("goals")
+        if table is None:
+            return None
+        with self.Session() as sess, sess.begin():
+            return acknowledge_finding(sess, goals, table, finding_id, user_id)
+
+    def acknowledge_goal_findings(
+        self, goal_id: Optional[str], user_id: Optional[str], *, finding_id: Optional[str] = None
+    ) -> int:
+        from agno.db.sql.findings import acknowledge_goal_findings
+
+        table = self._get_table("findings")
+        goals = self._get_table("goals")
+        if table is None:
+            return 0
+        with self.Session() as sess, sess.begin():
+            return acknowledge_goal_findings(sess, goals, table, goal_id, user_id, finding_id)
+
+    def record_finding_delivery(self, finding_id: str, delivery: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        from agno.db.sql.findings import record_finding_delivery
+
+        table = self._get_table("findings")
+        goals = self._get_table("goals")
+        if table is None:
+            return None
+        with self.Session() as sess, sess.begin():
+            return record_finding_delivery(sess, goals, table, finding_id, delivery)
+
     # --- Sources ---
 
     def create_source(self, source_data: Dict[str, Any], reuse: bool = False) -> Dict[str, Any]:
@@ -10478,7 +10578,7 @@ class PostgresDb(BaseDb):
             stmt = stmt.where(table.c.deleted_at.is_(None))
         with self.Session() as sess:
             result = sess.execute(stmt).fetchone()
-            return dict(result._mapping) if result else None
+            return source_record(result._mapping) if result else None
 
     def get_sources(
         self,
@@ -10507,7 +10607,17 @@ class PostgresDb(BaseDb):
             total = sess.execute(select(func.count()).select_from(stmt.subquery())).scalar() or 0
             stmt = stmt.order_by(table.c.created_at.desc(), table.c.id.desc()).limit(limit).offset((page - 1) * limit)
             rows = sess.execute(stmt).fetchall()
-            return [dict(row._mapping) for row in rows], total
+            return [source_record(row._mapping) for row in rows], total
+
+    def record_source_read(self, source: Dict[str, Any], read_at: int) -> None:
+        from agno.db.sql.company import record_source_read
+
+        goals = self._get_table(table_type="goals")
+        table = self._get_table(table_type="sources")
+        if table is None or goals is None:
+            return
+        with self.Session() as sess, sess.begin():
+            record_source_read(sess, goals, table, source, read_at)
 
     def edit_source(
         self, original: Dict[str, Any], reference: str, config: Optional[Dict[str, Any]], *, binding: bool = False
@@ -10523,7 +10633,7 @@ class PostgresDb(BaseDb):
             return edit_company_source(sess, goals, table, original, reference, config, binding)
 
     def update_source(self, source_id: str, user_id: Optional[str] = None, **fields: Any) -> Optional[Dict[str, Any]]:
-        from agno.db.schemas.sources import validate_source_fields
+        from agno.db.schemas.sources import source_update_fields
 
         table = self._get_table(table_type="sources")
         if table is None:
@@ -10537,15 +10647,9 @@ class PostgresDb(BaseDb):
             existing = (sess.execute(select(table).where(condition).with_for_update())).mappings().first()
             if existing is None:
                 return None
-            candidate = {**{key: existing[key] for key in ("type", "reference", "credential_ref", "config")}, **fields}
-            if "config" not in fields and isinstance(candidate.get("config"), dict):
-                candidate["config"] = {key: value for key, value in candidate["config"].items() if key != "metadata"}
-            # Unchanged legacy references need not satisfy a newly introduced URL rule.
-            if "reference" not in fields and candidate["type"] == existing["type"]:
-                candidate.pop("reference", None)
-            validate_source_fields(candidate)
+            fields = source_update_fields(existing, fields)
             result = sess.execute(stmt.values(**fields, updated_at=int(time.time())).returning(table)).fetchone()
-            return dict(result._mapping) if result else None
+            return source_record(result._mapping) if result else None
 
     def delete_source(self, source_id: str, user_id: Optional[str] = None) -> bool:
         table = self._get_table(table_type="sources")
@@ -10568,7 +10672,7 @@ class PostgresDb(BaseDb):
             stmt = stmt.where(table.c.user_id == user_id)
         with self.Session() as sess, sess.begin():
             result = sess.execute(stmt.values(deleted_at=None, updated_at=int(time.time())).returning(table)).fetchone()
-            return dict(result._mapping) if result else None
+            return source_record(result._mapping) if result else None
 
     # --- Company details ---
 
@@ -10719,13 +10823,15 @@ class PostgresDb(BaseDb):
         goals = self._get_table(table_type="goals", create_table_if_not_found=True)
         projects = self._get_table(table_type="projects", create_table_if_not_found=True)
         tasks = self._get_table(table_type="tasks", create_table_if_not_found=True)
-        # Counting never creates the table: with none there are no Sources.
+        # Counting never creates these tables: with none there are no Sources or Findings.
         sources = self._table_if_created("sources")
+        findings = self._table_if_created("findings")
         with self.Session() as sess:
-            return goal_counts(sess, goals, projects, tasks, sources, goal_ids)
+            return goal_counts(sess, goals, projects, tasks, sources, findings, goal_ids)
 
-    def delete_goal(self, goal_id: str, user_id: Optional[str] = None) -> bool:
+    def delete_goal(self, goal_id: str, user_id: Optional[str] = None, *, schedule_db: Any = None) -> bool:
         from agno.db.sql.company import archive_goal
+        from agno.db.sql.goal_routines import archive_external_goal_schedules, shares_goal_transaction
 
         table = self._get_table(table_type="goals")
         if table is None:
@@ -10733,8 +10839,15 @@ class PostgresDb(BaseDb):
         goals = table
         projects = self._get_table(table_type="projects", create_table_if_not_found=True)
         tasks = self._get_table(table_type="tasks", create_table_if_not_found=True)
+        scheduler = self if schedule_db is None else schedule_db
+        local = shares_goal_transaction(self, scheduler)
         with self.Session() as sess, sess.begin():
-            return archive_goal(sess, goals, projects, tasks, goal_id, user_id)
+            archived = archive_goal(sess, goals, projects, tasks, goal_id, user_id, scheduler if local else None)
+            if archived and not local:
+                from agno.agents.base import run_coroutine_sync
+
+                run_coroutine_sync(archive_external_goal_schedules(scheduler, goal_id))
+            return archived
 
     def restore_goal(self, goal_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         from agno.db.sql.company import restore_goal
@@ -11071,6 +11184,7 @@ class PostgresDb(BaseDb):
         sort_order: Optional[str] = None,
         has_goal: Optional[bool] = None,
         needs_input: Optional[bool] = None,
+        routine_id: Optional[str] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         from agno.db.schemas.goals import company_sort
         from agno.db.schemas.tasks import FAILED_RUN_TASK_STATUSES
@@ -11100,6 +11214,8 @@ class PostgresDb(BaseDb):
             stmt = stmt.where(needs_input_filter(table, needs_input))
         if session_id is not None:
             stmt = stmt.where(table.c.session_id == session_id)
+        if routine_id is not None:
+            stmt = stmt.where(table.c.routine_id == routine_id)
         if goal_id is not None:
             stmt = stmt.where(table.c.goal_id == goal_id)
         if has_goal is not None:
@@ -11358,10 +11474,12 @@ class PostgresDb(BaseDb):
         expected_job_id: Optional[str] = None,
         start_on_request: bool = False,
         expected_transitions: Optional[List[Dict[str, Any]]] = None,
+        expected_revision: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Apply a lifecycle transition only if the observed state still matches."""
         from agno.db.schemas.tasks import _acceptance_count, task_transition_fields
         from agno.db.sql.company import (
+            checked_task_transition,
             lock_adopted_goal,
             lock_child,
             lock_parent,
@@ -11445,4 +11563,4 @@ class PostgresDb(BaseDb):
             if user_id is not None:
                 update = update.where(table.c.user_id == user_id)
             result = sess.execute(update.values(**fields).returning(table)).fetchone()
-            return dict(result._mapping) if result else None
+            return checked_task_transition(result, expected_revision)

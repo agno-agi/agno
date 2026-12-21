@@ -260,6 +260,7 @@ async def test_slack_interfaces_sharing_a_bot_token_post_task_results_once_per_i
     os.get_app()
     assert isinstance(late.company, CompanyBridge) and not late.company.deliver
     assert [interface.company.deliver for interface in (first, second, other_bot)] == [True, False, True]
+    assert second.company._delivery_owner is late.company._delivery_owner is first.company
 
     # Interfaces sharing a token with different users= maps own different Tasks, so each posts its own
     mapped = Slack(
@@ -1395,8 +1396,10 @@ async def test_slack_super_agent_without_users_checks_tool_permissions(db, autho
 
 
 @pytest.mark.asyncio
-async def test_slack_default_role_without_the_run_grant_is_refused(db):
+async def test_slack_default_role_without_the_run_grant_is_refused(db, monkeypatch):
     pytest.importorskip("slack_bolt")
+    # The refusal note is posted without its wait
+    monkeypatch.setattr("agno.os.interfaces.slack.security._REFUSAL_NOTE_SECONDS", 0)
     os, ctx = _slack_super_agent(db, True, default_role="nobody")
     os.manager.model = ManagerAnswerModel("super agent answered")
     client = await _send_slack_message(ctx)
@@ -2644,7 +2647,8 @@ def test_super_agent_says_work_will_be_reported_only_where_reports_are_on(db, re
     assert "just say they can ask for the result here." in FINISHED_WORK_ON_ASKING_INSTRUCTIONS
     said = " ".join(MANAGER_INSTRUCTIONS.split())
     assert "Check what you can do before saying a request is out of reach." in said
-    assert "send an email or Slack message, or to message or remind them later, explain the limit" in said
+    assert "posting tool after the person confirms the destination and message" in said
+    assert "If you have no tool for the requested post, offer to draft it." in said
     # A Routine exists only with Company, so it is offered only there.
     assert "offer a Routine" not in said
     company = " ".join(COMPANY_INSTRUCTIONS.split())

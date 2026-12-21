@@ -1,3 +1,101 @@
+### 07_heartbeat.py — December 14, 2026
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/05_agent_os/30_company/07_heartbeat.py` against temporary SQLite with the AgentOS HTTP client and no model calls.
+
+**Result:** The Source started with a null `last_read_at`. After reading it, the API returned a timestamp and preserved `updated_at`. The repeat scan kept one Task.
+
+---
+
+### 25_slack_findings.py — December 14, 2026
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/05_agent_os/30_company/25_slack_findings.py` with mocked HTTP responses. Rechecked both input modes against the merged Goal, Source and Routine request models and Finding evidence serializer.
+
+**Result:** Reproduced two `None` lines for Markdown evidence before the fix. The example now prints both Source IDs when the API hides local file links and both original permalinks for Slack evidence.
+
+---
+
+### 07_heartbeat.py — Routine history filters, December 14, 2026
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/05_agent_os/30_company/07_heartbeat.py` against temporary SQLite and the local AgentOS HTTP client, without a model call.
+
+**Result:** After two scans, filtering by the Routine ID returned the original Task once and no Findings.
+
+---
+
+### Slack Findings — December 13, 2026
+
+**Status:** PASS
+
+**Description:** Ran an on-demand Routine with a live model and PostgreSQL. Sales and Engineering each posted one fictional update in separate Slack test channels. The proactive destination was a third channel. Sales was about to release a testing slot because production credentials were delayed. Engineering had confirmed sandbox support for both checks on the agenda.
+
+**Result:** The Routine saved one Finding with both Slack permalinks and identified sandbox access as unknown. The first proactive check posted it once. Both links in the actual Slack message opened the correct original posts. The delivery receipt cleared shared Attention without a human acknowledgement or Task. A repeat scan retained the same Finding ID and receipt. The second proactive check made zero model calls and sent zero posts.
+
+---
+
+### 25_slack_findings.py — local AgentOS with Slack delivery
+
+**Status:** PASS with two Markdown Sources and a live Slack destination. The initial same-channel Source setup returned HTTP 422 as designed.
+
+**Description:** The API refused to use the proactive destination as a Slack Source. Reused the demo Goal with the same two fictional updates in Markdown files. Ran the on-demand Routine against PostgreSQL and triggered the proactive check. Verified a follow-up question and an explicit request for a backlog Task in the Slack thread.
+
+**Result:** The Finding cited both files and identified sandbox access as unknown. One post cleared shared Attention without recording a human acknowledgement. The repeat scan kept one Finding and the next check made zero model calls and zero posts. Super Agent answered the untagged question without creating work. The later request created one unassigned, unstarted Task under the Goal with the Finding ID in its brief. Archived the test Task.
+
+---
+
+### 25_slack_findings.py
+
+**Status:** PASS (request contract)
+
+**Description:** Ran the two-channel example with an HTTP mock. Checked the Goal, Source and Routine requests against the AgentOS request models.
+
+**Result:** Both channels validated and the Routine used on-demand execution with auto-accept disabled. Rechecked after adding file input and verified the refusal message and Goal reuse with mocked responses. The example printed the Goal history URL, repeat trigger and evidence. This check used no Slack workspace.
+
+---
+
+# Agent Findings — December 14, 2026
+
+### 24_agent_findings.py
+
+**Status:** PASS
+
+**Description:** Ran `check_company` and `check_pilot` in `cookbook/05_agent_os/30_company/24_agent_findings.py` with scripted models and temporary SQLite databases. No OpenAI request was made.
+
+**Result:** The agent saved a company-wide observation about CSV exports before any Goal or Source existed. In a separate database it read the Markdown Source and reported a Goal Finding with its own agent and run IDs. Both Routine fields were empty. A second run acknowledged all Findings on the Goal as Sam, keeping the original Finding in history.
+
+---
+
+# Findings — December 12, 2026
+
+### 23_findings.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/05_agent_os/30_company/23_findings.py` on a local AgentOS with SQLite, OpenAI Responses and fictional Sales and Engineering updates in two Markdown files.
+
+**Result:** The Routine connected the credentials delay to sandbox testing and flagged the unknown access. It cited both files. After acknowledgement and another scan, the Goal retained one Finding, Attention was empty and no Task was created. I repeated the run after removing the pilot example from the skill. The model again connected the two updates, recommended checking whether the sandbox covers Acme and left one Finding after the second scan. No Slack workspace was used.
+
+---
+
+# Routine skills — December 10, 2026
+
+### 08_custom_routines.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/05_agent_os/30_company/08_custom_routines.py` against temporary SQLite.
+
+**Result:** The saved Routine selected both skills and included the Task proposal instructions.
+The Routine indexed its local release notes. Scheduling, repeated website discovery and
+archiving assertions passed.
+
+---
+
 # `cron` is the name of a cron expression — December 5, 2026
 
 Branch: `feat/cron-name`. `Routine(...)`, `CompanyConfig(...)` and the Routine routes take `cron`.

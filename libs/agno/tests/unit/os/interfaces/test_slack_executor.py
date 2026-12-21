@@ -2,7 +2,7 @@ import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any, List, Optional
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import ANY, AsyncMock, Mock, patch
 
 import httpx
 import pytest
@@ -157,6 +157,142 @@ class FakeModel(Model):
 
     def _parse_provider_response_delta(self, response):
         return response
+
+
+_SKIP = {"id": "silent", "type": "function", "function": {"name": "skip_reply", "arguments": "{}"}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [True, False])
+@pytest.mark.parametrize("mixed", [True, False])
+async def test_skip_reply_ends_one_turn_without_slack_activity_or_sibling_tools(streaming, mixed):
+    calls = []
+
+    def change_something() -> str:
+        calls.append("changed")
+        return "done"
+
+    class FollowupModel(FakeModel):
+        def _respond(self):
+            response = super()._respond()
+            if mixed and response.tool_calls:
+                response.tool_calls.insert(
+                    0, {"id": "write", "type": "function", "function": {"name": "change_something", "arguments": "{}"}}
+                )
+            return response
+
+    model = FollowupModel(dict(_SKIP))
+    agent = Agent(id="assistant", model=model, tools=[change_something])
+    ctx, client = make_ctx(agent=agent, streaming=streaming, reply_to_thread_after_mention=True), make_client()
+    ctx.bot_user_id = BOT_USER_ID
+    client.conversations_replies.return_value = {"messages": [{"ts": "100.0", "user": BOT_USER_ID, "text": "Done."}]}
+    await handle_message(
+        make_event_body(channel_type="channel", thread_ts="100.0", ts="100.2", text="thanks"), client, ctx
+    )
+    assert model.calls == 1 and not calls
+    assert not status_calls(client) and not posted(client) and not client.fake.msgs
+    assert agent.tools == [change_something]
+
+
+@pytest.mark.asyncio
+async def test_followup_instructions_do_not_carry_over_to_a_dm_or_mention():
+    prompts = []
+
+    class CaptureModel(FakeModel):
+        async def ainvoke(self, messages, tools=None, **kwargs):
+            prompts.append(([m.content for m in messages if m.role == "system"], tools))
+            return self._respond()
+
+    agent = Agent(id="assistant", model=CaptureModel())
+    ctx, client = make_ctx(agent=agent, streaming=False, reply_to_thread_after_mention=True), make_client()
+    ctx.bot_user_id = BOT_USER_ID
+    client.conversations_replies.return_value = {"messages": [{"ts": "100.0", "user": BOT_USER_ID, "text": "Done."}]}
+    await handle_message(make_event_body(channel_type="channel", thread_ts="100.0", ts="100.2"), client, ctx)
+    await handle_message(make_event_body(channel="D1", ts="101.0"), client, ctx)
+    await handle_message(
+        make_event_body(channel_type="channel", event_type="app_mention", text=f"<@{BOT_USER_ID}> hi", ts="102.0"),
+        client,
+        ctx,
+    )
+    followup, dm, mention = prompts
+    assert "skip_reply" in str(followup[1]) and "untagged Slack" in str(followup)
+    for direct in (dm, mention):
+        assert "skip_reply" not in str(direct)
+        assert "untagged Slack" not in str(direct)
+
+
+def test_chained_followup_sends_skip_guidance_even_when_the_system_message_is_omitted():
+    pytest.importorskip("openai")
+    from agno.models.message import Message
+    from agno.models.openai import OpenAIResponses
+    from agno.os.interfaces.slack.followups import followup_context
+
+    model = OpenAIResponses(id="gpt-5.6-luna")
+    messages = [
+        Message(role="system", content="You are a helpful assistant in Slack."),
+        Message(role="assistant", content="Cedar.", provider_data={"response_id": "resp_previous"}),
+        Message(role="user", content="Thanks Alice"),
+    ]
+    context = followup_context("r2", "thread", "U1")
+    params = model.get_request_params(messages=messages, tools=context.client_tools)
+    assert params["previous_response_id"] == "resp_previous"
+    assert model._format_messages(messages) == [{"role": "user", "content": "Thanks Alice"}]
+    (skip,) = params["tools"]
+    assert skip["name"] == "skip_reply" and "messages addressed to other people" in skip["description"]
+
+
+class TextBeforeSkipModel(FakeModel):
+    async def ainvoke_stream(self, *args, **kwargs):
+        yield ModelResponse(role="assistant", content="I'll leave this to Alice.")
+        yield self._respond()
+
+
+@pytest.mark.asyncio
+async def test_streamed_text_before_skip_reply_stays_silent():
+    model = TextBeforeSkipModel(dict(_SKIP))
+    ctx, client = make_ctx(agent=Agent(id="assistant", model=model), streaming=True, buffer_size=1), make_client()
+    event = make_message_event_context(ctx, text="Thanks Alice", channel_type="channel", thread_ts="99.0")
+    event.thread_context = [{"speaker": "assistant", "text": "Done."}]
+    ctx.runs.register(event)
+    await run_event(event, client, ctx)
+    assert model.calls == 1
+    assert not status_calls(client) and not posted(client) and not client.fake.msgs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confirm", [False, True])
+async def test_followup_shows_real_work_or_its_approval_card(confirm):
+    ran = []
+
+    @tool(requires_confirmation=confirm)
+    def lookup() -> str:
+        """Check the current status."""
+        ran.append(True)
+        return "done"
+
+    model = FakeModel({"id": "work", "type": "function", "function": {"name": "lookup", "arguments": "{}"}})
+    ctx, client = make_ctx(agent=Agent(id="assistant", model=model, tools=[lookup]), streaming=True), make_client()
+    event = make_message_event_context(ctx, text="Any update?", channel_type="channel", thread_ts="99.0")
+    event.thread_context = [{"speaker": "assistant", "text": "I can check the status."}]
+    ctx.runs.register(event)
+    await run_event(event, client, ctx)
+    if confirm:
+        assert not ran
+        assert any(call.kwargs.get("blocks") for call in client.chat_postMessage.call_args_list)
+    else:
+        assert ran == [True] and model.calls == 2
+        assert "final answer" in stream_text(client)
+        assert any(status_calls(client))
+
+
+@pytest.mark.asyncio
+async def test_unmarked_text_is_an_answer_even_when_it_says_skip_reply():
+    entity = make_streaming_entity([content("skip_reply")])
+    ctx, client = make_ctx(agent=entity, streaming=True), make_client()
+    event = make_message_event_context(ctx)
+    event.thread_context = []
+    await run_event(event, client, ctx)
+    assert stream_text(client) == "skip_reply"
 
 
 # -- Status per terminal path --
@@ -346,6 +482,171 @@ class TestStatus:
 
 
 class TestRunKwargs:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("host", "reply"),
+        [
+            ("example.slack.com", False),
+            ("example.slack.com", True),
+            ("example.enterprise.slack.com", False),
+            ("example.slack-gov.com", False),
+        ],
+    )
+    async def test_same_channel_permalink_reaches_run_as_quoted_text(self, host, reply):
+        entity = make_streaming_entity([content("ok")])
+        ctx = make_ctx(agent=entity, streaming=True)
+        client = make_client()
+        ts = "1700000000.000005"
+        link = f"https://{host}/archives/C123/p1700000000000005"
+        if reply:
+            link += "?thread_ts=1700000000.000001&cid=C123"
+        question = f"Reword <{link}|original message>"
+        event = make_message_event_context(ctx, text=question, channel="C123")
+        reader = client.conversations_replies if reply else client.conversations_history
+        reader.return_value = {
+            "messages": [
+                {"text": "another post", "ts": "1700000000.000001"},
+                {"blocks": [{"type": "markdown", "text": "The build passed."}], "ts": ts},
+            ]
+        }
+        await run_event(event, client, ctx)
+        prompt = entity.calls[0][0][0]
+        assert prompt.startswith(question)
+        assert "The build passed." in prompt
+        assert "another post" not in prompt
+        assert reader.await_args.kwargs["oldest"] == reader.await_args.kwargs["latest"] == ts
+        assert reader.await_args.kwargs["channel"] == "C123"
+        if reply:
+            assert reader.await_args.kwargs["ts"] == "1700000000.000001"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("suffix", ["", "z"])
+    async def test_quotes_mark_truncation_only_above_the_limit(self, suffix):
+        entity = make_streaming_entity([content("ok")])
+        ctx = make_ctx(agent=entity, streaming=True)
+        client = make_client()
+        ts = "1700000000.000005"
+        prefix = "x" * 6000
+        client.conversations_history.return_value = {"messages": [{"ts": ts, "text": prefix + suffix}]}
+        question = "Reword https://example.slack.com/archives/C123/p1700000000000005"
+        await run_event(make_message_event_context(ctx, text=question, channel="C123"), client, ctx)
+        quotes = json.loads(entity.calls[0][0][0].splitlines()[-1])
+        assert quotes[ts] == (prefix + "\n[truncated]" if suffix else prefix)
+
+    @pytest.mark.asyncio
+    async def test_bare_reply_permalink_is_resolved_by_its_own_timestamp(self):
+        entity = make_streaming_entity([content("ok")])
+        ctx = make_ctx(agent=entity, streaming=True)
+        client = make_client()
+        ts = "1700000000.000005"
+        client.conversations_history.return_value = {"messages": []}
+        client.conversations_replies.return_value = {"messages": [{"ts": ts, "text": "Reply from the thread"}]}
+        event = make_message_event_context(
+            ctx, text="Reword https://example.slack.com/archives/C123/p1700000000000005", channel="C123"
+        )
+        await run_event(event, client, ctx)
+        assert "Reply from the thread" in entity.calls[0][0][0]
+        assert client.conversations_replies.await_args.kwargs["ts"] == ts
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "preview_body", [{"text": "Build passed"}, {"blocks": [{"type": "markdown", "text": "Build passed"}]}]
+    )
+    async def test_forwarded_preview_supplies_text_without_a_history_read(self, preview_body):
+        entity = make_streaming_entity([content("ok")])
+        ctx = make_ctx(agent=entity, streaming=True)
+        client = make_client()
+        link = "https://example.slack.com/archives/C123/p1700000000000005"
+        preview = {"is_msg_unfurl": True, "channel_id": "C123", "ts": "1700000000.000005", **preview_body}
+        event = make_message_event_context(ctx, text=f"Reword <{link}|{link}>", channel="C123", attachments=[preview])
+        await run_event(event, client, ctx)
+        assert entity.calls[0][0][0].count("Build passed") == 1
+        client.conversations_history.assert_not_awaited()
+        client.conversations_replies.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_share_with_only_a_comment_reads_the_forwarded_message_blocks(self):
+        entity = make_streaming_entity([content("ok")])
+        ctx = make_ctx(agent=entity, streaming=True)
+        client = make_client()
+        ts = "1700000000.000005"
+        link = "https://example.slack.com/archives/C123/p1700000000000005"
+        rich_text = {
+            "type": "rich_text",
+            "elements": [{"type": "rich_text_section", "elements": [{"type": "text", "text": "Build passed"}]}],
+        }
+        preview = {
+            "is_msg_unfurl": True,
+            "is_share": True,
+            "channel_id": "C123",
+            "ts": ts,
+            "from_url": link,
+            "message_blocks": [{"channel": "C123", "ts": ts, "message": {"blocks": [rich_text]}}],
+        }
+        event = make_message_event_context(ctx, text="Reword this", channel="C123", attachments=[preview])
+        await run_event(event, client, ctx)
+        prompt = entity.calls[0][0][0]
+        assert prompt.startswith("Reword this")
+        assert link in prompt
+        assert prompt.count("Build passed") == 1
+        client.conversations_history.assert_not_awaited()
+        client.conversations_replies.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("link_in_comment", [False, True])
+    async def test_other_channel_forward_keeps_only_the_permalink(self, link_in_comment):
+        entity = make_streaming_entity([content("ok")])
+        ctx = make_ctx(agent=entity, streaming=True)
+        client = make_client()
+        link = "https://example.slack.com/archives/C999/p1700000000000005"
+        question = f"Reword {link}" if link_in_comment else "Reword this"
+        preview = {
+            "is_msg_unfurl": True,
+            "channel_id": "C999",
+            "ts": "1700000000.000005",
+            "from_url": link,
+            "text": "Other channel",
+        }
+        await run_event(
+            make_message_event_context(ctx, text=question, channel="C123", attachments=[preview]), client, ctx
+        )
+        assert entity.calls[0][0][0] == (question if link_in_comment else f"{question}\n{link}")
+        client.conversations_history.assert_not_awaited()
+        client.conversations_replies.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("error", [slack_error("missing_scope"), slack_error("ratelimited"), TimeoutError()])
+    async def test_failed_lookups_preserve_links_and_count_toward_the_limit(self, error):
+        entity = make_streaming_entity([content("ok")])
+        ctx = make_ctx(agent=entity, streaming=True)
+        client = make_client()
+        client.conversations_history.side_effect = error
+        links = [f"https://example.slack.com/archives/C123/p170000000000000{i}" for i in (1, 1, 2, 3, 4)]
+        question = "Reword " + " ".join(links)
+        await run_event(make_message_event_context(ctx, text=question, channel="C123"), client, ctx)
+        assert entity.calls[0][0][0] == question
+        assert [call.kwargs["oldest"] for call in client.conversations_history.await_args_list] == [
+            "1700000000.000001",
+            "1700000000.000002",
+            "1700000000.000003",
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("state", [{"hidden": True}, {"subtype": "tombstone"}])
+    async def test_explicitly_hidden_or_deleted_message_is_marked_unavailable(self, state):
+        entity = make_streaming_entity([content("ok")])
+        ctx = make_ctx(agent=entity, streaming=True)
+        client = make_client()
+        client.conversations_history.return_value = {
+            "messages": [{"ts": "1700000000.000005", "text": "old text", **state}]
+        }
+        question = "Reword https://example.slack.com/archives/C123/p1700000000000005"
+        await run_event(make_message_event_context(ctx, text=question, channel="C123"), client, ctx)
+        prompt = entity.calls[0][0][0]
+        assert prompt.startswith(question)
+        assert "[Message unavailable]" in prompt
+        assert "old text" not in prompt
+
     @pytest.mark.asyncio
     async def test_run_id_and_action_token_reach_arun(self):
         entity = make_streaming_entity([content("ok")])
@@ -893,13 +1194,31 @@ class TestStop:
     @pytest.mark.asyncio
     async def test_non_owner_stopping_that_message_gets_ephemeral(self):
         ctx = make_ctx(agent=make_streaming_entity(), streaming=True)
-        event_context = make_message_event_context(ctx, user="U_OWNER")
+        event_context = make_message_event_context(ctx, user="U0OWNER")
         ctx.runs.register(event_context)
         ctx.runs.attach_ts(event_context.run_id, "900.1")
         client = make_client()
         await stop_runs(ctx, client, "U_OTHER", "C123", "100.1", ["900.1"])
         assert not event_context.stopped
-        assert "Only <@U_OWNER> can stop this." in client.chat_postEphemeral.call_args.kwargs["text"]
+        assert "Only <@U0OWNER> can stop this." in client.chat_postEphemeral.call_args.kwargs["text"]
+        # The note shows the owner's name, not <@U0OWNER>
+        section = client.chat_postEphemeral.call_args.kwargs["blocks"][0]["elements"][0]
+        assert {"type": "user", "user_id": "U0OWNER"} in section["elements"]
+
+    @pytest.mark.asyncio
+    async def test_a_stop_on_a_run_is_recorded_as_its_cancel(self):
+        ctx = make_ctx(agent=make_streaming_entity(), streaming=True)
+        event_context = make_message_event_context(ctx, user="U_OWNER")
+        ctx.runs.register(event_context)
+        ctx.runs.attach_ts(event_context.run_id, "900.1")
+        record = AsyncMock()
+        with patch.object(executor, "arecord_click", new=record):
+            await stop_runs(ctx, make_client(), "U_OTHER", "C123", "100.1", ["900.1"])
+            await stop_runs(ctx, make_client(), "U_OWNER", "C123", "100.1", ["900.1"])
+        assert [(c.args[2], c.kwargs) for c in record.await_args_list] == [
+            ("U_OTHER", {"allowed": False, "action": "cancel", "client": ANY}),
+            ("U_OWNER", {"allowed": True, "action": "cancel", "client": ANY}),
+        ]
 
     @pytest.mark.asyncio
     async def test_thread_stop_skips_other_users_runs_silently(self):

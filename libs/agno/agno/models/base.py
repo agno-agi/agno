@@ -33,7 +33,6 @@ from pydantic import BaseModel, PydanticUserError
 
 from agno.exceptions import (
     AgentRunException,
-    ContextWindowExceededError,
     ModelProviderError,
     RetryableModelProviderError,
     RunCancelledException,
@@ -55,7 +54,9 @@ from agno.tools.function import (
     UserFeedbackQuestion,
     UserInputField,
 )
+from agno.tools.input_required import ToolInputRequired
 from agno.utils.log import log_debug, log_error, log_info, log_warning
+from agno.utils.model_retry import backoff_delay, next_retry_delay
 from agno.utils.timer import Timer
 from agno.utils.tools import get_function_call_for_tool_call, get_function_call_for_tool_execution
 
@@ -201,36 +202,20 @@ class Model(ABC):
 
     def _get_retry_delay(self, attempt: int) -> float:
         """Calculate the delay before the next retry attempt."""
-        if self.exponential_backoff:
-            return self.delay_between_retries * (2**attempt)
-        return self.delay_between_retries
+        return backoff_delay(attempt, self.delay_between_retries, self.exponential_backoff)
+
+    def _next_retry_delay(self, error: ModelProviderError, attempt: int) -> float:
+        return next_retry_delay(
+            error,
+            attempt,
+            retries=self.retries,
+            delay=self._get_retry_delay(attempt),
+            is_retryable=self._is_retryable_error,
+        )
 
     def _is_retryable_error(self, error: ModelProviderError) -> bool:
-        """Determine if an error is worth retrying.
-
-        Non-retryable errors include:
-        - ContextWindowExceededError (fast path after ModelProviderError.classify)
-        - Client errors (400, 401, 403, 404, 413, 422) that won't change on retry
-        - Context window/token limit patterns in error message (defense-in-depth)
-
-        Retryable errors include:
-        - Rate limit errors (429)
-        - Server errors (500, 502, 503, 504)
-        - Anything else not explicitly non-retryable
-        """
-        # Fast path: already classified by ModelProviderError.classify()
-        if isinstance(error, ContextWindowExceededError):
-            return False
-
-        if error.status_code in ModelProviderError.NON_RETRYABLE_STATUS_CODES:
-            return False
-
-        # Defense-in-depth: catch context window errors even if not pre-classified
-        error_msg = str(error.message).lower()
-        if any(pattern in error_msg for pattern in ModelProviderError.CONTEXT_WINDOW_PATTERNS):
-            return False
-
-        return True
+        """Determine if an error is worth retrying. See ModelProviderError.is_retryable."""
+        return ModelProviderError.is_retryable(error)
 
     def _invoke_with_retry(self, **kwargs) -> ModelResponse:
         """
@@ -239,28 +224,13 @@ class Model(ABC):
         This method wraps the invoke() call and retries on ModelProviderError
         with optional exponential backoff.
         """
-        last_exception: Optional[ModelProviderError] = None
         retries_with_guidance_count = kwargs.pop("retries_with_guidance_count", 0)
 
         for attempt in range(self.retries + 1):
             try:
                 return self.invoke(**kwargs)
             except ModelProviderError as e:
-                last_exception = ModelProviderError.classify(e)
-                # Check if error is non-retryable
-                if not self._is_retryable_error(last_exception):
-                    log_error(f"Non-retryable model provider error: {str(e)}")
-                    raise last_exception from e
-                if attempt < self.retries:
-                    delay = self._get_retry_delay(attempt)
-                    log_warning(
-                        f"Model provider error (attempt {attempt + 1}/{self.retries + 1}): {last_exception}. Retrying in {delay}s...: {e}",
-                    )
-
-                    sleep(delay)
-                else:
-                    if self.retries > 0:
-                        log_error(f"Model provider error after {self.retries + 1} attempts: {str(e)}")
+                sleep(self._next_retry_delay(e, attempt))
             except RetryableModelProviderError as e:
                 current_count = retries_with_guidance_count
                 if current_count >= self.retry_with_guidance_limit:
@@ -277,8 +247,7 @@ class Model(ABC):
 
                 return self._invoke_with_retry(**kwargs, retry_with_guidance=True)
 
-        # If we've exhausted all retries, raise the last exception
-        raise last_exception  # type: ignore
+        raise RuntimeError("Retry loop ended without a result")
 
     async def _ainvoke_with_retry(self, **kwargs) -> ModelResponse:
         """
@@ -287,28 +256,13 @@ class Model(ABC):
         This method wraps the ainvoke() call and retries on ModelProviderError
         with optional exponential backoff.
         """
-        last_exception: Optional[ModelProviderError] = None
         retries_with_guidance_count = kwargs.pop("retries_with_guidance_count", 0)
 
         for attempt in range(self.retries + 1):
             try:
                 return await self.ainvoke(**kwargs)
             except ModelProviderError as e:
-                last_exception = ModelProviderError.classify(e)
-                # Check if error is non-retryable
-                if not self._is_retryable_error(last_exception):
-                    log_error(f"Non-retryable model provider error: {str(e)}")
-                    raise last_exception from e
-                if attempt < self.retries:
-                    delay = self._get_retry_delay(attempt)
-                    log_warning(
-                        f"Model provider error (attempt {attempt + 1}/{self.retries + 1}): {last_exception}. Retrying in {delay}s...: {e}",
-                    )
-
-                    await asyncio.sleep(delay)
-                else:
-                    if self.retries > 0:
-                        log_error(f"Model provider error after {self.retries + 1} attempts: {str(e)}")
+                await asyncio.sleep(self._next_retry_delay(e, attempt))
             except RetryableModelProviderError as e:
                 current_count = retries_with_guidance_count
                 if current_count >= self.retry_with_guidance_limit:
@@ -326,8 +280,7 @@ class Model(ABC):
 
                 return await self._ainvoke_with_retry(**kwargs, retry_with_guidance=True)
 
-        # If we've exhausted all retries, raise the last exception
-        raise last_exception  # type: ignore
+        raise RuntimeError("Retry loop ended without a result")
 
     def _invoke_stream_with_retry(self, **kwargs) -> Iterator[ModelResponse]:
         """
@@ -336,7 +289,6 @@ class Model(ABC):
         This method wraps the invoke_stream() call and retries on ModelProviderError
         with optional exponential backoff. Note that retries restart the entire stream.
         """
-        last_exception: Optional[ModelProviderError] = None
         retries_with_guidance_count = kwargs.pop("retries_with_guidance_count", 0)
 
         for attempt in range(self.retries + 1):
@@ -344,22 +296,7 @@ class Model(ABC):
                 yield from self.invoke_stream(**kwargs)
                 return  # Success, exit the retry loop
             except ModelProviderError as e:
-                last_exception = ModelProviderError.classify(e)
-                # Check if error is non-retryable (e.g., context window exceeded, auth errors)
-                if not self._is_retryable_error(last_exception):
-                    log_error(f"Non-retryable model provider error: {str(e)}")
-                    raise last_exception from e
-                if attempt < self.retries:
-                    delay = self._get_retry_delay(attempt)
-                    log_warning(
-                        f"Model provider error during stream (attempt {attempt + 1}/{self.retries + 1}): {last_exception}. : {e}"
-                        f"Retrying in {delay}s...: {e}",
-                    )
-
-                    sleep(delay)
-                else:
-                    if self.retries > 0:
-                        log_error(f"Model provider error after {self.retries + 1} attempts: {str(e)}")
+                sleep(self._next_retry_delay(e, attempt))
             except RetryableModelProviderError as e:
                 current_count = retries_with_guidance_count
                 if current_count >= self.retry_with_guidance_limit:
@@ -378,9 +315,6 @@ class Model(ABC):
                 yield from self._invoke_stream_with_retry(**kwargs, retry_with_guidance=True)
                 return  # Success, exit after regeneration
 
-        # If we've exhausted all retries, raise the last exception
-        raise last_exception  # type: ignore
-
     async def _ainvoke_stream_with_retry(self, **kwargs) -> AsyncIterator[ModelResponse]:
         """
         Asynchronously invoke the model stream with retry logic for ModelProviderError.
@@ -388,7 +322,6 @@ class Model(ABC):
         This method wraps the ainvoke_stream() call and retries on ModelProviderError
         with optional exponential backoff. Note that retries restart the entire stream.
         """
-        last_exception: Optional[ModelProviderError] = None
         retries_with_guidance_count = kwargs.pop("retries_with_guidance_count", 0)
 
         for attempt in range(self.retries + 1):
@@ -397,22 +330,7 @@ class Model(ABC):
                     yield response
                 return  # Success, exit the retry loop
             except ModelProviderError as e:
-                last_exception = ModelProviderError.classify(e)
-                # Check if error is non-retryable
-                if not self._is_retryable_error(last_exception):
-                    log_error(f"Non-retryable model provider error: {str(e)}")
-                    raise last_exception from e
-                if attempt < self.retries:
-                    delay = self._get_retry_delay(attempt)
-                    log_warning(
-                        f"Model provider error during stream (attempt {attempt + 1}/{self.retries + 1}): {last_exception}. : {e}"
-                        f"Retrying in {delay}s...: {e}",
-                    )
-
-                    await asyncio.sleep(delay)
-                else:
-                    if self.retries > 0:
-                        log_error(f"Model provider error after {self.retries + 1} attempts: {str(e)}")
+                await asyncio.sleep(self._next_retry_delay(e, attempt))
             except RetryableModelProviderError as e:
                 current_count = retries_with_guidance_count
                 if current_count >= self.retry_with_guidance_limit:
@@ -431,9 +349,6 @@ class Model(ABC):
                 async for response in self._ainvoke_stream_with_retry(**kwargs, retry_with_guidance=True):
                     yield response
                 return  # Success, exit after regeneration
-
-        # If we've exhausted all retries, raise the last exception
-        raise last_exception  # type: ignore
 
     def to_dict(self) -> Dict[str, Any]:
         fields = {"name", "id", "provider"}
@@ -1819,6 +1734,7 @@ class Model(ABC):
                 function_call_results: List[Message] = []
 
                 # Execute function calls
+                tool_call_paused = False
                 async for function_call_response in self.arun_function_calls(
                     function_calls=function_calls_to_run,
                     function_call_results=function_call_results,
@@ -1828,6 +1744,11 @@ class Model(ABC):
                 ):
                     if self.cache_response and isinstance(function_call_response, ModelResponse):
                         streaming_responses.append(function_call_response)
+                    if (
+                        isinstance(function_call_response, ModelResponse)
+                        and function_call_response.event == ModelResponseEvent.tool_call_paused.value
+                    ):
+                        tool_call_paused = True
                     yield function_call_response
 
                 # Add a function call for each successful execution
@@ -1889,6 +1810,10 @@ class Model(ABC):
 
                 # If we have any tool calls that require user input, break the loop
                 if any(fc.function.requires_user_input for fc in function_calls_to_run):
+                    break
+
+                # A tool paused mid-call to ask the user
+                if tool_call_paused:
                     break
 
                 # Check if run_response has requirements (e.g., from member agent HITL)
@@ -2083,9 +2008,27 @@ class Model(ABC):
         """
         function_calls_to_run: List[FunctionCall] = []
         if assistant_message.tool_calls is not None:
+            # Decide before dispatch: asynchronous calls in one batch may run concurrently.
+            exclusive = None
+            if functions and len(assistant_message.tool_calls) > 1:
+                for call in assistant_message.tool_calls:
+                    fn = functions.get(call.get("function", {}).get("name", ""))
+                    if fn and fn.stop_after_tool_call and fn.skip_other_tool_calls:
+                        exclusive = call
+                        break
             for tool_call in assistant_message.tool_calls:
                 _tool_call_id = tool_call.get("id")
                 _tool_call_name = tool_call.get("function", {}).get("name")
+                if exclusive is not None and tool_call is not exclusive:
+                    messages.append(
+                        Message(
+                            role=self.tool_message_role,
+                            tool_call_id=_tool_call_id,
+                            tool_name=_tool_call_name,
+                            content="Not executed because the same response ended the turn.",
+                        )
+                    )
+                    continue
                 _function_call = get_function_call_for_tool_call(tool_call, functions)
                 if _function_call is None:
                     messages.append(
@@ -2280,6 +2223,12 @@ class Model(ABC):
         stop_after_tool_call_from_exception = False
         try:
             function_execution_result = function_call.execute()
+        except ToolInputRequired:
+            # A mid-call pause is resumed by acontinue_run only, so a sync run cannot take one
+            raise ValueError(
+                f"Tool {function_call.function.name} paused mid-call to ask the user, which only an async run "
+                "supports: use arun() and acontinue_run()"
+            )
         except AgentRunException as a_exc:
             # Update additional messages from function call
             _handle_agent_exception(a_exc, additional_input)
@@ -3033,6 +2982,28 @@ class Model(ABC):
                                         function_call_success = False
                                 break
                             async_gen_index += 1
+
+            # The tool paused mid-call to ask the user: the call stays open until the run is continued
+            if isinstance(function_call_success, ToolInputRequired):
+                yield ModelResponse(
+                    tool_executions=[
+                        ToolExecution(
+                            tool_call_id=function_call.call_id,
+                            tool_name=function_call.function.name,
+                            tool_args=function_call.arguments,
+                            toolkit=function_call.function.owning_toolkit,
+                            requires_user_input=function_call_success.url_requests is None,
+                            user_input_schema=function_call_success.user_input_schema,
+                            requires_url_action=True if function_call_success.url_requests is not None else None,
+                            url_requests=function_call_success.url_requests,
+                            resume_state=function_call_success.resume_state,
+                            pause_source=function_call_success.source,
+                            pause_id=function_call_success.pause_id,
+                        )
+                    ],
+                    event=ModelResponseEvent.tool_call_paused.value,
+                )
+                continue
 
             updated_session_state = function_execution_result.updated_session_state
 

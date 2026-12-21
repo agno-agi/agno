@@ -56,6 +56,16 @@ def terminal_run_status(data: Dict[str, Any], company_routine: bool) -> Optional
     return (result["status"], result["error"]) if result else None
 
 
+def _http_failure(resp: Any) -> str:
+    """Like the Source readers' "request failed with status", plus the JSON ``detail`` when the body has one."""
+    message = f"Executor request failed with status {resp.status_code}"
+    try:
+        detail = resp.json().get("detail")
+    except Exception:
+        detail = None
+    return f"{message}: {detail}" if isinstance(detail, str) and detail else message
+
+
 def terminal_run_result(data: Dict[str, Any], company_routine: bool) -> Optional[Dict[str, Any]]:
     """Fields persisted when polling or settling a finished run during cancellation."""
     run_status = data.get("status")
@@ -411,8 +421,19 @@ class ScheduleExecutor:
             )
             snapshot["company_routine_unscoped"] = unscoped
             snapshot["company_routine_id"] = schedule.id
-            snapshot["company_goal_id"] = (payload.get("metadata") or {}).get("goal_id")
+            metadata = payload.get("metadata") or {}
+            snapshot["company_goal_id"] = metadata.get("goal_id")
             snapshot["company_routine"] = True
+            # One allowance across every member and step of this Routine execution.
+            active = _active_schedule_run.get()
+            skills = metadata.get("skills") or []
+            snapshot.pop("company_finding_run_id", None)
+            snapshot.pop("company_findings_only", None)
+            if active and isinstance(skills, list) and "report-finding" in skills:
+                from agno.company.routines import _findings_only_config
+
+                snapshot["company_finding_run_id"] = active[1]
+                snapshot["company_findings_only"] = _findings_only_config(metadata)
             has_authority = True
         elif snapshot is not None:
             # The saved authority is the creator's, and nobody is present when the schedule fires.
@@ -525,7 +546,7 @@ class ScheduleExecutor:
         resp = await client.request(method, url, **kwargs)
 
         status = "success" if 200 <= resp.status_code < 300 else "failed"
-        error = resp.text if status == "failed" else None
+        error = _http_failure(resp) if status == "failed" else None
         return {
             "status": status,
             "status_code": resp.status_code,
@@ -558,7 +579,7 @@ class ScheduleExecutor:
             return {
                 "status": "failed",
                 "status_code": resp.status_code,
-                "error": resp.text,
+                "error": _http_failure(resp),
                 "run_id": None,
                 "session_id": None,
                 "input": None,
@@ -675,7 +696,7 @@ class ScheduleExecutor:
                     "status": "failed",
                     "retryable": False,
                     "status_code": resp.status_code,
-                    "error": resp.text,
+                    "error": _http_failure(resp),
                     "run_id": run_id,
                     "session_id": session_id,
                     "input": None,

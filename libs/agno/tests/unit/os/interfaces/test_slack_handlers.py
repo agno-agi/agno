@@ -1,28 +1,32 @@
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
 pytest.importorskip("slack_sdk", reason="slack_sdk not installed")
 
-from agno.os.interfaces.slack import Slack
+from agno.os.interfaces.slack import Slack, helpers
 from agno.os.interfaces.slack.context import event_context_from_run, new_event_context
 from agno.os.interfaces.slack.handlers import (
     _NOT_LINKED_MESSAGE,
     handle_app_home_opened,
     handle_assistant_thread_started,
+    handle_dismiss,
     handle_message,
     handle_session_stopped,
     should_process,
 )
-from agno.os.interfaces.slack.helpers import DEFAULT_SUGGESTED_PROMPTS, slack_run_id
+from agno.os.interfaces.slack.helpers import DEFAULT_SUGGESTED_PROMPTS, LookupCache, slack_run_id
+from agno.os.interfaces.slack.ids import ACTION_DISMISS
+from agno.os.interfaces.slack.security import _PERMISSIONS_UNAVAILABLE_MESSAGE
 
 from .conftest import (
     BOT_ID,
     BOT_USER_ID,
     SIGNING_SECRET,
     TOKEN,
+    make_action_body,
     make_agent_mock,
     make_async_client_mock,
     make_ctx,
@@ -89,6 +93,9 @@ def test_slack_run_id_is_one_id_per_message_and_instance():
     assert first != slack_run_id("T1", "agent-1", "C1", "2.0")
     assert first != slack_run_id("T1", "agent-1", "C2", "1.0")
     assert first != slack_run_id("T1", "agent-2", "C1", "1.0")
+    # Each choice on a view is its own run
+    assert first != slack_run_id("T1", "agent-1", "C1", "1.0", 0)
+    assert slack_run_id("T1", "agent-1", "C1", "1.0", 0) != slack_run_id("T1", "agent-1", "C1", "1.0", 1)
 
 
 def test_app_mention_and_message_for_one_message_share_a_run_id():
@@ -111,6 +118,44 @@ def _thread_reply(ts: str = "100.9", **event):
     return make_event_body(
         **{"channel_type": "channel", "thread_ts": "100.0", "ts": ts, "event_id": f"Ev{ts}", **event}
     )
+
+
+def test_thread_followups_require_a_boolean():
+    with pytest.raises(TypeError, match="reply_to_thread_after_mention"):
+        make_ctx(reply_to_thread_after_mention="yes")
+
+
+@pytest.mark.asyncio
+async def test_untagged_turn_gets_fresh_context_without_a_classifier():
+    from agno.agent import Agent
+
+    from .test_slack_executor import FakeModel
+
+    model = FakeModel()
+    ctx = _thread_ctx(agent=Agent(id="assistant", model=model))
+    client = make_async_client_mock()
+    messages = [
+        {"user": "U456", "text": "Can the cards fill the row?", "ts": "100.0"},
+        {"user": BOT_USER_ID, "text": "May I open the PR?", "ts": "100.1"},
+    ]
+    client.conversations_replies.return_value = {"messages": messages}
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
+        await handle_message(_thread_reply(ts="100.2", text="yes"), client, ctx)
+        followup = run.await_args.args[0]
+        assert followup.text == "yes"
+        assert followup.thread_context[-1] == {"speaker": "assistant", "text": "May I open the PR?"}
+        messages.extend({"user": "U123", "text": str(i)} for i in range(12))
+        await handle_message(_thread_reply(ts="100.3", text="thanks"), client, ctx)
+        recent = run.await_args.args[0].thread_context
+        assert len(recent) == 9 and recent[0]["text"] == messages[0]["text"] and recent[-1]["text"] == "11"
+        await handle_message(
+            _thread_reply(ts="101.1", event_type="app_mention", text=f"<@{BOT_USER_ID}> status?"), client, ctx
+        )
+        assert run.await_args.args[0].thread_context is None
+        await handle_message(make_event_body(text="hi"), client, ctx)
+        assert run.await_args.args[0].thread_context is None
+        assert run.await_count == 4 and model.calls == 0
+        assert client.conversations_replies.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -233,6 +278,27 @@ async def test_thread_found_closed_is_asked_again_once_that_answer_ends():
 
 
 @pytest.mark.asyncio
+async def test_known_thread_still_offers_skip_when_slack_cannot_refresh_it():
+    from agno.agent import Agent
+
+    ctx, client = _thread_ctx(agent=Agent(id="assistant")), make_async_client_mock()
+    client.conversations_replies.side_effect = [
+        slack_error("ratelimited"),
+        {"messages": [{"ts": "100.0", "user": "U1", "text": "Project Cedar"}]},
+    ]
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
+        await handle_message(
+            _thread_reply("100.1", event_type="app_mention", text=f"<@{BOT_USER_ID}> help"), client, ctx
+        )
+        await handle_message(_thread_reply("100.2", text="And Friday?"), client, ctx)
+        await handle_message(_thread_reply("100.3", text="And Monday?"), client, ctx)
+    mention, unavailable, refreshed = [call.args[0] for call in run.await_args_list]
+    assert mention.thread_context is None
+    assert unavailable.thread_context == []
+    assert refreshed.thread_context == [{"speaker": "U1", "text": "Project Cedar"}]
+
+
+@pytest.mark.asyncio
 async def test_failed_thread_lookup_is_asked_again():
     ctx, client = _thread_ctx(), make_async_client_mock()
     client.conversations_replies.side_effect = [
@@ -244,6 +310,20 @@ async def test_failed_thread_lookup_is_asked_again():
         await handle_message(_thread_reply("100.2"), client, ctx)
     run.assert_awaited_once()
     assert client.conversations_replies.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_failed_thread_lookup_warns_once_not_per_reply():
+    ctx, client = _thread_ctx(), make_async_client_mock()
+    client.conversations_replies.side_effect = slack_error("missing_scope")
+    with (
+        patch("agno.os.interfaces.slack.handlers.log_warning") as warning,
+        patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run,
+    ):
+        for ts in ("100.1", "100.2", "100.3"):
+            await handle_message(_thread_reply(ts), client, ctx)
+    run.assert_not_awaited()
+    assert warning.call_count == 1
 
 
 @pytest.mark.asyncio
@@ -441,6 +521,185 @@ async def test_handle_message_unmapped_user_gets_ephemeral_and_no_run():
 
 
 @pytest.mark.asyncio
+async def test_handle_message_refusal_shows_under_a_channel_message_and_in_a_thread():
+    ctx = make_ctx(users={"U_OTHER": "alice"})
+    client = make_async_client_mock()
+    channel_message = make_event_body(event_type="app_mention", channel_type="channel", event_id="Ev1")
+    thread_reply = make_event_body(
+        event_type="app_mention", channel_type="channel", ts="1700000000.000200", thread_ts="1.0", event_id="Ev2"
+    )
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock):
+        await handle_message(channel_message, client, ctx)
+        await handle_message(thread_reply, client, ctx)
+    assert [call.kwargs["thread_ts"] for call in client.chat_postEphemeral.call_args_list] == [None, "1.0"]
+    # Each refusal carries a Dismiss button its reader can press to close it
+    for call in client.chat_postEphemeral.call_args_list:
+        assert call.kwargs["blocks"][-1]["elements"][0]["action_id"] == ACTION_DISMISS
+
+
+@pytest.mark.asyncio
+async def test_handle_message_refusal_of_plain_channel_messages_is_shown_once():
+    ctx = make_ctx(users={"U_OTHER": "alice"}, reply_to_mentions_only=False)
+    ctx.bot_user_id = BOT_USER_ID
+    client = make_async_client_mock()
+    plain = [make_event_body(channel_type="channel", ts=f"1700000000.00010{i}", event_id=f"Ev{i}") for i in range(3)]
+    mention = make_event_body(
+        text=f"<@{BOT_USER_ID}> hello", channel_type="channel", ts="1700000000.000200", event_id="Ev3"
+    )
+    other_user = make_event_body(user="U456", channel_type="channel", ts="1700000000.000300", event_id="Ev4")
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock):
+        for body in [*plain, mention, other_user]:
+            await handle_message(body, client, ctx)
+    assert [call.kwargs["user"] for call in client.chat_postEphemeral.call_args_list] == ["U123", "U123", "U456"]
+
+
+@pytest.mark.asyncio
+async def test_handle_message_refusal_in_a_dm_is_shown_every_time():
+    ctx = make_ctx(users={"U_OTHER": "alice"})
+    client = make_async_client_mock()
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock):
+        for i in range(2):
+            await handle_message(make_event_body(channel="D123", ts=f"1.{i}", event_id=f"Ev{i}"), client, ctx)
+    assert client.chat_postEphemeral.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_refusal_note_waits_before_it_posts(monkeypatch):
+    monkeypatch.setattr("agno.os.interfaces.slack.security._REFUSAL_NOTE_SECONDS", 1.0)
+    ctx = make_ctx(users={"U_OTHER": "alice"})
+    client = make_async_client_mock()
+    sleep = AsyncMock()
+    with (
+        patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock),
+        patch("agno.os.interfaces.slack.security.asyncio", SimpleNamespace(sleep=sleep)),
+    ):
+        await handle_message(make_event_body(), client, ctx)
+        sleep.assert_awaited_once_with(1.0)
+        # A view's choice is a click: its refusal is posted at once
+        await handle_message(make_event_body(ts="2.0", thread_ts="1.0", event_id="Ev2"), client, ctx, choice=0)
+    assert sleep.await_count == 1
+    assert client.chat_postEphemeral.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_handle_message_refusal_of_plain_messages_is_shown_once_per_conversation():
+    ctx = make_ctx(users={"U_OTHER": "alice"}, reply_to_mentions_only=False)
+    client = make_async_client_mock()
+    bodies = [
+        make_event_body(channel_type="channel", ts="1.1", event_id="Ev1"),
+        make_event_body(channel_type="channel", channel="C999", ts="1.2", event_id="Ev2"),
+        # A thread is its own conversation, apart from the channel's top level and other threads
+        make_event_body(channel_type="channel", ts="1.3", thread_ts="1.0", event_id="Ev3"),
+        make_event_body(channel_type="channel", ts="1.4", thread_ts="1.0", event_id="Ev4"),
+        make_event_body(channel_type="channel", ts="1.5", thread_ts="2.0", event_id="Ev5"),
+        make_event_body(channel_type="mpim", channel="G123", ts="1.6", event_id="Ev6"),
+        make_event_body(channel_type="mpim", channel="G123", ts="1.7", event_id="Ev7"),
+    ]
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock):
+        for body in bodies:
+            await handle_message(body, client, ctx)
+    posted = [(call.kwargs["channel"], call.kwargs["thread_ts"]) for call in client.chat_postEphemeral.call_args_list]
+    assert posted == [("C123", None), ("C999", None), ("C123", "1.0"), ("C123", "2.0"), ("G123", None)]
+
+
+@pytest.mark.asyncio
+async def test_handle_message_refusal_of_plain_messages_is_shown_again_after_the_window():
+    ctx = make_ctx(users={"U_OTHER": "alice"}, reply_to_mentions_only=False)
+    client = make_async_client_mock()
+    fake_time = Mock()
+    times = [1000.0, 1000.0 + LookupCache.LOOKUP_TTL_SECONDS - 1, 1000.0 + LookupCache.LOOKUP_TTL_SECONDS + 1]
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock), patch.object(helpers, "time", fake_time):
+        for i, now in enumerate(times):
+            fake_time.monotonic.return_value = now
+            await handle_message(make_event_body(channel_type="channel", ts=f"1.{i}", event_id=f"Ev{i}"), client, ctx)
+    assert client.chat_postEphemeral.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_handle_message_refusal_of_a_mention_is_shown_while_the_bot_id_is_unknown():
+    # auth.test failed; the event's authorizations still name the bot
+    ctx = make_ctx(users={"U_OTHER": "alice"}, reply_to_mentions_only=False)
+    assert ctx.bot_user_id is None
+    client = make_async_client_mock()
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock):
+        for i in range(2):
+            body = make_event_body(
+                text=f"<@{BOT_USER_ID}> hello", channel_type="channel", ts=f"1.{i}", event_id=f"Ev{i}"
+            )
+            await handle_message(body, client, ctx)
+    assert client.chat_postEphemeral.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_handle_message_refusal_to_try_again_is_shown_once_and_does_not_hide_the_refusal():
+    ctx = make_ctx(users={"U123": "alice"}, reply_to_mentions_only=False)
+    client = make_async_client_mock()
+    # The role store is unreachable twice, then refuses
+    checks = AsyncMock(
+        side_effect=[RuntimeError("down"), RuntimeError("down"), PermissionError("no access"), PermissionError("no")]
+    )
+    with (
+        patch("agno.os.interfaces.slack.security.resolve_principal_authorization", checks),
+        patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock),
+    ):
+        for i in range(4):
+            await handle_message(make_event_body(channel_type="channel", ts=f"1.{i}", event_id=f"Ev{i}"), client, ctx)
+    texts = [call.kwargs["text"] for call in client.chat_postEphemeral.call_args_list]
+    assert texts == [_PERMISSIONS_UNAVAILABLE_MESSAGE, "Not run: no access"]
+
+
+@pytest.mark.asyncio
+async def test_handle_message_refusal_that_was_not_posted_does_not_start_the_window():
+    ctx = make_ctx(users={"U_OTHER": "alice"}, reply_to_mentions_only=False)
+    client = make_async_client_mock()
+    client.chat_postEphemeral.side_effect = [slack_error("ratelimited"), None, None]
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock):
+        for i in range(3):
+            await handle_message(make_event_body(channel_type="channel", ts=f"1.{i}", event_id=f"Ev{i}"), client, ctx)
+    assert client.chat_postEphemeral.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_dismiss_deletes_the_ephemeral_through_its_response_url():
+    ephemeral = {**make_action_body(ACTION_DISMISS), "container": {"type": "message", "is_ephemeral": True}}
+    response_url = "https://hooks.slack.com/actions/T1/1/abc"
+    sent = AsyncMock(return_value=SimpleNamespace(status_code=200, body="ok"))
+    with patch("slack_sdk.webhook.async_client.AsyncWebhookClient.send_dict", sent):
+        await handle_dismiss({**ephemeral, "response_url": response_url}, None, make_ctx())
+        await handle_dismiss(ephemeral, None, make_ctx())
+    sent.assert_awaited_once_with({"delete_original": True})
+
+
+@pytest.mark.asyncio
+async def test_dismiss_on_a_channel_message_deletes_nothing():
+    body = {
+        **make_action_body(ACTION_DISMISS),
+        "container": {"type": "message", "is_ephemeral": False},
+        "response_url": "https://hooks.slack.com/actions/T1/1/abc",
+    }
+    sent = AsyncMock(return_value=SimpleNamespace(status_code=200, body="ok"))
+    with patch("slack_sdk.webhook.async_client.AsyncWebhookClient.send_dict", sent):
+        await handle_dismiss(body, None, make_ctx())
+    sent.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_dismiss_that_slack_refuses_is_logged():
+    body = {
+        **make_action_body(ACTION_DISMISS),
+        "container": {"type": "message", "is_ephemeral": True},
+        "response_url": "https://hooks.slack.com/actions/T1/1/abc",
+    }
+    sent = AsyncMock(return_value=SimpleNamespace(status_code=404, body="expired_url"))
+    with (
+        patch("slack_sdk.webhook.async_client.AsyncWebhookClient.send_dict", sent),
+        patch("agno.os.interfaces.slack.handlers.log_warning") as warning,
+    ):
+        await handle_dismiss(body, None, make_ctx())
+    warning.assert_called_once_with("Slack dismiss failed: 404 expired_url")
+
+
+@pytest.mark.asyncio
 async def test_handle_message_unmapped_user_gets_one_ephemeral_for_the_mention_and_message_pair():
     ctx = make_ctx(users={"U_OTHER": "alice"})
     client = make_async_client_mock()
@@ -528,8 +787,8 @@ async def test_a_reply_under_a_proactive_post_is_given_its_proactive_thread_from
 
     ctx = _proactive_ctx(PROACTIVE_THREAD)
     event_context, client = await _reply(ctx)
-    ctx.company.proactive_thread.assert_awaited_once_with("C123", POST_TS)
-    assert _slack_dependencies(event_context)[PROACTIVE_THREAD_DEPENDENCY] == PROACTIVE_THREAD
+    ctx.company.proactive_thread.assert_awaited_once_with("C123", POST_TS, event_context.message_ts)
+    assert _slack_dependencies(event_context, ctx)[PROACTIVE_THREAD_DEPENDENCY] == PROACTIVE_THREAD
     # The thread keeps Slack's own conversation, and Slack's history is not read for it.
     assert event_context.session_id == f"agent-1:C123:{POST_TS}"
     assert not client.conversations_replies.called and not client.conversations_history.called
@@ -547,9 +806,9 @@ async def test_a_thread_with_no_proactive_post_yet_is_looked_up_again_at_the_nex
     ctx.company.proactive_thread = AsyncMock(side_effect=[None, PROACTIVE_THREAD])
     first, _ = await _reply(ctx)
     second, _ = await _reply(ctx, ts="1796492900.000200", event_id="Ev2")
-    assert first.proactive_thread is None and PROACTIVE_THREAD_DEPENDENCY not in _slack_dependencies(first)
+    assert first.proactive_thread is None and PROACTIVE_THREAD_DEPENDENCY not in _slack_dependencies(first, ctx)
     # No answer of "none" is kept: the second reply is given the post without waiting for anything to expire.
-    assert _slack_dependencies(second)[PROACTIVE_THREAD_DEPENDENCY] == PROACTIVE_THREAD
+    assert _slack_dependencies(second, ctx)[PROACTIVE_THREAD_DEPENDENCY] == PROACTIVE_THREAD
     assert ctx.company.proactive_thread.await_count == 2
 
 

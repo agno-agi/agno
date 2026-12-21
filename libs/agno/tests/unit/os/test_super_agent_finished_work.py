@@ -30,7 +30,7 @@ from agno.os.manager.finished_work import (
 )
 from agno.os.manager.linked_work import LINKED_WORK_KEY
 from agno.registry import Registry
-from agno.run import RunContext
+from agno.run import RunContext, concurrency
 from agno.run import background as run_background
 from agno.run.authorization import (
     FINISHED_WORK_REPORT_REFUSAL,
@@ -208,6 +208,14 @@ class System:
             await asyncio.sleep(0.005)
         raise AssertionError("the turn did not reach the chat gate")
 
+    async def report_going(self, count=1, timeout=10.0):
+        """Wait until this many finished-work reports are held at the report gate, their messages built."""
+        deadline = time.monotonic() + timeout
+        while self.chat.reports_held < count:
+            assert time.monotonic() < deadline, "a finished-work report did not reach the report gate"
+            await self.work()
+            await asyncio.sleep(0.01)
+
     async def start(self, kind="agent", component="writer", **turn):
         """The person asks for a background run. Returns its run id."""
         call = ("start_background_run", {"component_type": kind, "component_id": component, "message": "Go"})
@@ -244,6 +252,15 @@ class System:
             )
             quiet = quiet + 1 if not claimed and now == before else 0
             before = now
+
+    async def drain(self, timeout=10.0):
+        """Wait until every notice has ended, and with it any finished-work report it started."""
+        deadline = time.monotonic() + timeout
+        while run_background._requester_notices:
+            assert time.monotonic() < deadline, "a notice did not end"
+            await self.work()
+            await asyncio.sleep(0.01)
+        await self.settle()
 
     async def finish(self, *names):
         names = names or ("writer",)
@@ -292,6 +309,8 @@ def quick(monkeypatch):
     finished_work._latest_run.clear()
     monkeypatch.setattr(finished_work, "SETTLE_SECONDS", 0.02)
     monkeypatch.setattr(finished_work, "_TURN_POLL_SECONDS", 0.02)
+    # A test elsewhere may leave a small background-run cap set; gated runs here would hold every slot.
+    monkeypatch.setattr(concurrency, "_configured_limit", None)
     # The scripted test models stand in for a provider that is sent the linked-work block.
     monkeypatch.setattr(linked_work, "_delivers", lambda model: not getattr(model, "unlisted", False))
     yield
@@ -341,6 +360,315 @@ def sent(row):
 
 
 # ----------------------------------------------------------------- it fires
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        "success",
+        "slow_parent",
+        "post_failed",
+        "structured",
+        "error",
+        "revoked",
+        "wrong_sender",
+        "legacy",
+        "legacy_session",
+        "wrong_channel",
+    ],
+)
+def test_slack_background_run_returns_to_its_thread(system, monkeypatch, outcome):
+    pytest.importorskip("slack_bolt")
+    from unittest.mock import AsyncMock
+
+    from pydantic import BaseModel
+
+    from agno.models.response import ModelResponse
+    from agno.os.interfaces.slack.background import BackgroundDelivery
+    from agno.os.interfaces.slack.executor import _run_kwargs
+    from agno.os.interfaces.slack.helpers import resolve_session_id, slack_run_id
+    from tests.unit.os.interfaces.conftest import make_event_context
+    from tests.unit.os.interfaces.test_slack_company import SESSION_ID, THREAD, FakeSlack, _delivery
+
+    url = "https://github.com/example/site/pull/42"
+    slack = FakeSlack(root_user="U_OTHER" if outcome == "wrong_sender" else "U_ALICE")
+    ctx = _delivery(system.os, system.db, slack).ctx
+    delivery = BackgroundDelivery(ctx)
+    if outcome == "revoked":
+        ctx.company.authorize = AsyncMock(side_effect=PermissionError)
+    if outcome == "error":
+        SEEN["writer_fails"] = True
+    elif outcome == "structured":
+
+        class Report(BaseModel):
+            summary: str
+            pull_request: str
+
+        system.writer.output_schema = Report
+        report = Report(summary="The patch is ready.", pull_request=url)
+        monkeypatch.setattr(Gated, "invoke", lambda *a, **kw: ModelResponse(content=report.model_dump_json()))
+    else:
+        monkeypatch.setattr(Gated, "invoke", lambda *a, **kw: ModelResponse(content="Report " * 500 + url))
+
+    async def steps():
+        await delivery.start()
+        try:
+            session_id = SESSION_ID
+            metadata = {"slack_message_ts": THREAD, "slack_team_id": "T1"}
+            if outcome in ("legacy_session", "wrong_channel"):
+                # An upgraded interface continues the original session, which has no channel in its ID.
+                await system.os.manager.arun("Hello", user_id="U_ALICE", session_id=f"superagent:{THREAD}")
+                session_id = await resolve_session_id(ctx.entity, "superagent", "C123", THREAD)
+                assert session_id == f"superagent:{THREAD}"
+                event = make_event_context(channel="C123", thread_ts=THREAD, message_ts=THREAD, session_id=session_id)
+                metadata = _run_kwargs(event, ctx, ([], [], [], []))["metadata"]
+                if outcome == "wrong_channel":
+                    metadata["slack_channel_id"] = "C456"
+            elif outcome != "legacy":
+                metadata["slack_thread_ts"] = THREAD
+            system.chat.scripts.append(
+                [
+                    (
+                        "start_background_run",
+                        {"component_type": "agent", "component_id": "writer", "message": "Open the PR"},
+                    )
+                ]
+            )
+            run = await system.os.manager.arun(
+                "Yes, open it",
+                user_id="U_ALICE",
+                session_id=session_id,
+                run_id=slack_run_id("T1", "superagent", "C123", THREAD),
+                metadata=metadata,
+            )
+            receipt = json.loads(run.tools[0].result)
+            assert receipt.get("started"), receipt
+            assert not slack.posted()
+            assert ("reports the outcome" in system.chat.runs[-1]["system"]) == (outcome != "legacy")
+            await system.finish()
+            if outcome == "slow_parent":
+                # The child finished over five minutes ago. A sibling still holds the parent turn open.
+                from unittest.mock import patch
+
+                with (
+                    patch.object(ctx.entity, "aget_session", return_value=None),
+                    patch("agno.os.interfaces.slack.background._RECEIPT_WAIT_SECONDS", -1),
+                    patch("agno.run.cancel.aget_active_runs", return_value={} if system.queue else {run.run_id: False}),
+                ):
+                    if system.queue:
+                        with patch.object(system.queue.store, "get_job", return_value={"status": "running"}):
+                            await delivery.sweep()
+                    else:
+                        await delivery.sweep()
+                    assert (receipt["run_id"], 0) not in delivery._done
+                    assert not slack.posted()
+            if outcome == "post_failed":
+                slack.chat_postMessage.side_effect = RuntimeError("Slack unavailable")
+                monkeypatch.setattr("agno.os.interfaces.slack.delivery._RETRY_LIMIT", 0)
+                await delivery.sweep()
+                assert (receipt["run_id"], 0) in delivery._done
+                return receipt["run_id"]
+            if system.queue:
+                # Recover from the queue alone after the process that got the notification exits.
+                await delivery.stop()
+                recovered = BackgroundDelivery(ctx)
+                await recovered.sweep()
+                await BackgroundDelivery(ctx).sweep()
+            else:
+                await delivery.sweep()
+                await delivery.sweep()
+            return receipt["run_id"]
+        finally:
+            await delivery.stop()
+
+    run_id = scenario(steps)
+    if outcome in ("wrong_sender", "revoked", "legacy", "wrong_channel"):
+        assert slack.posted() == []
+        return
+    session_id = f"superagent:{THREAD}" if outcome == "legacy_session" else SESSION_ID
+    receipts = linked_work._SlackReceipts(system.db, session_id, THREAD)
+    recorded = json.loads(receipts.files.read(receipts.path) or "[]")
+    if outcome == "post_failed":
+        assert not recorded and not slack.thread
+        return
+    assert recorded == [run_id]
+    (post,) = slack.posted()
+    assert (post["channel"], post["thread_ts"]) == ("C123", THREAD)
+    assert post["metadata"]["event_payload"] == {"run_id": run_id}
+    if outcome == "error":
+        assert "failed" in post["markdown_text"]
+        assert "the writer broke" not in post["markdown_text"]
+    else:
+        assert url in post["markdown_text"]
+        if outcome == "structured":
+            assert "The patch is ready." in post["markdown_text"]
+
+
+@pytest.mark.parametrize("case", ["approval", "plain", "stream", "failed_reply", "stop_plain", "stop_stream"])
+def test_slack_background_notices_and_status_replies(system, monkeypatch, case):
+    pytest.importorskip("slack_bolt")
+    from agno.models.response import ModelResponse
+    from agno.os.interfaces.slack.background import BackgroundDelivery
+    from agno.os.interfaces.slack.executor import _finish, _render, post_response
+    from agno.os.interfaces.slack.helpers import slack_run_id
+    from agno.os.interfaces.slack.state import StreamState
+    from agno.os.interfaces.slack.stream import SlackStream
+    from agno.utils.events import create_team_run_completed_event
+    from tests.unit.os.interfaces.conftest import make_client, make_ctx, make_event_context
+    from tests.unit.os.interfaces.test_slack_company import SESSION_ID, THREAD, FakeSlack, _delivery
+
+    slack = FakeSlack()
+    ctx = make_ctx(agent=None, team=system.os.manager)
+    ctx.company = _delivery(system.os, system.db, slack).ctx.company
+    ctx.web = lambda: slack
+    delivery = BackgroundDelivery(ctx)
+    url = "https://github.com/example/site/pull/42"
+    if case == "approval":
+        system.writer.tools = confirmations()
+        system.writer.model.script = [("publish", {}), ("announce", {})]
+    else:
+        monkeypatch.setattr(Gated, "invoke", lambda *a, **kw: ModelResponse(content="Opened " + url))
+
+    async def turn(text, ts):
+        return await system.os.manager.arun(
+            text,
+            run_id=slack_run_id("T1", "superagent", "C123", ts),
+            user_id="U_ALICE",
+            session_id=SESSION_ID,
+            metadata={"slack_message_ts": ts, "slack_team_id": "T1", "slack_thread_ts": THREAD},
+        )
+
+    async def steps():
+        # Control the order of the Slack reply and the next sweep.
+        run_background._requester_listeners.append(delivery._notice)
+        try:
+            system.chat.scripts.append(
+                [("start_background_run", {"component_type": "agent", "component_id": "writer", "message": "Go"})]
+            )
+            parent = await turn("Start it", THREAD)
+            run_id = json.loads(parent.tools[0].result)["run_id"]
+            await system.finish()
+            if case == "approval":
+                for count in (1, 2):
+                    assert system.row(run_id)["status"] == "PAUSED"
+                    await delivery.sweep()
+                    await delivery.sweep()
+                    if system.queue:
+                        await BackgroundDelivery(ctx).sweep()
+                    assert len(slack.thread) == count
+                    assert "AgentOS" in slack.thread[-1]["text"]
+                    assert "published" not in slack.thread[-1]["text"]
+                    await approve(system, run_id)
+                    await system.settle()
+                await delivery.sweep()
+                assert len(slack.thread) == 3 and "finished" in slack.thread[-1]["text"]
+                return
+
+            # A stop that lost the race with completion reports the status but never reads the result.
+            stopping = case in ("stop_plain", "stop_stream")
+            tool = "stop_background_run" if stopping else "check_background_run"
+            system.chat.scripts.append([(tool, {"run_id": run_id})])
+            ts = "1708123456.000200"
+            reply = await turn("Stop that run" if stopping else "Any update? Send me the PR link", ts)
+            if stopping:
+                outcome = json.loads(reply.tools[0].result)
+                assert outcome["stopped"] is False and outcome["status"] == "COMPLETED"
+                assert url not in reply.content
+            else:
+                assert url in reply.content
+            event = make_event_context(
+                run_id=reply.run_id,
+                session_id=SESSION_ID,
+                channel="C123",
+                thread_ts=THREAD,
+                message_ts=ts,
+                user_id="U_ALICE",
+                owner="U_ALICE",
+                entity_id="superagent",
+            )
+            if case in ("stream", "stop_stream"):
+                # A worker on another replica may send only the stored completion.
+                async def events():
+                    yield create_team_run_completed_event(reply)
+
+                client = make_client()
+                stream = SlackStream(client, event, ctx)
+                state = StreamState(entity_type="team")
+                await _render(events(), event, client, ctx, state, stream, set_thread_title=False)
+                await _finish(event, client, ctx, state, stream)
+                assert stream.ended
+            elif case == "failed_reply":
+                with monkeypatch.context() as patch:
+                    patch.setattr(slack.chat_postMessage, "side_effect", RuntimeError("Slack unavailable"))
+                    with pytest.raises(RuntimeError):
+                        await post_response(event, slack, ctx, reply)
+            else:
+                await post_response(event, slack, ctx, reply)
+            await delivery.sweep()
+            if system.queue:
+                await BackgroundDelivery(ctx).sweep()
+            assert sum(url in message["text"] for message in slack.thread) == (0 if case == "stream" else 1)
+            if stopping or case == "failed_reply":
+                assert slack.thread[-1]["metadata"]["event_type"] == "agno_background_result"
+                assert url in slack.thread[-1]["text"]
+        finally:
+            await delivery.stop()
+
+    scenario(steps)
+
+
+def test_skipped_slack_turn_preserves_an_undelivered_background_result(system, monkeypatch):
+    pytest.importorskip("slack_bolt")
+    from agno.os.interfaces.slack.background import BackgroundDelivery
+    from agno.os.interfaces.slack.followups import followup_context, skipped_reply
+    from agno.os.interfaces.slack.helpers import slack_run_id
+    from tests.unit.os.interfaces.test_slack_company import SESSION_ID, THREAD, FakeSlack, _delivery
+
+    slack = FakeSlack(root_user="U_ALICE")
+    slack.chat_postMessage.side_effect = RuntimeError("Slack unavailable")
+    monkeypatch.setattr("agno.os.interfaces.slack.delivery._RETRY_LIMIT", 0)
+    delivery = BackgroundDelivery(_delivery(system.os, system.db, slack).ctx)
+
+    async def turn(message, ts, followup=False):
+        run_id = slack_run_id("T1", "superagent", "C123", ts)
+        return await system.os.manager.arun(
+            message,
+            run_id=run_id,
+            user_id="U_ALICE",
+            session_id=SESSION_ID,
+            metadata={"slack_message_ts": ts, "slack_team_id": "T1", "slack_thread_ts": THREAD},
+            run_context=followup_context(run_id, SESSION_ID, "U_ALICE") if followup else None,
+        )
+
+    async def steps():
+        await delivery.start()
+        try:
+            system.chat.scripts.append(
+                [("start_background_run", {"component_type": "agent", "component_id": "writer", "message": "Go"})]
+            )
+            parent = await turn("Start it", THREAD)
+            run_id = json.loads(parent.tools[0].result)["run_id"]
+            await system.finish()
+            await delivery.sweep()
+            assert (run_id, 0) in delivery._done and not slack.thread
+        finally:
+            await delivery.stop()
+
+        def shown():
+            return any(
+                f"run {run_id}): finished" in message and "Changed since your last turn." in message
+                for message in system.chat.runs[-1]["sent"]
+            )
+
+        system.chat.scripts.append([("skip_reply", {})])
+        skipped = await turn("Thanks Alice", "1708123456.000200", followup=True)
+        assert skipped_reply(skipped) and shown()
+        await turn("What else is on my list?", "1708123456.000300")
+        assert shown()
+        await turn("Anything else?", "1708123456.000400")
+        assert not shown()
+
+    scenario(steps)
 
 
 def test_a_finished_background_run_gives_the_conversation_a_finished_work_report(system):
@@ -870,6 +1198,8 @@ REFUSED = {
     "add_goal_source",
     "read_goal_source",
     "intake_goal_source",
+    "report_finding",
+    "acknowledge_goal_findings",
     "create_company_goal",
     "update_goal_objective",
     "create_goal_routine",
@@ -1311,10 +1641,15 @@ def test_the_lifespan_registers_the_listener_and_takes_it_away(tmp_path):
 class HeldReports(Chat):
     """Super Agent's model, which holds a finished-work report at GATES["report"] and lets every other run through."""
 
+    def __init__(self):
+        super().__init__()
+        self.reports_held = 0
+
     async def ainvoke(self, messages, tools=None, **kwargs):
         fresh = [m for m in messages if not m.from_history and m.role == "user"]
         if any(str(m.content).startswith(FINISHED_WORK_LABEL) for m in fresh):
             if GATES.get("report") is not None:
+                self.reports_held += 1
                 await GATES["report"].wait()
         elif GATES.get("chat") is not None:
             self.held += 1
@@ -1344,6 +1679,7 @@ def test_a_message_sent_while_a_finished_work_report_is_going_keeps_the_work_it_
         GATES["report"] = asyncio.Event()
         await held.start()
         await held.finish("writer")
+        await held.report_going()
         going = [row["status"] for row in held.reports_stored()]
         # The person cannot see that a finished-work report is going, and asks for more work.
         second = await held.start("workflow", "investigator")
@@ -1440,6 +1776,7 @@ def test_a_finished_work_report_that_does_not_finish_keeps_the_work_a_turn_start
         SEEN["report_fails"] = ending == "fails"
         await held.start()
         await held.finish("writer")
+        await held.report_going()
         second = await held.start("workflow", "investigator")
         if ending == "is cancelled":
             report = held.reports_stored()[0]["run_id"]
@@ -1469,14 +1806,13 @@ def test_a_finish_the_person_was_told_in_their_own_turn_is_not_reported_again(he
         await held.start()
         await held.start("workflow", "investigator")
         await held.finish("writer")
+        await held.report_going()
         # The second run ends while the finished-work report for the first is going, and the person asks.
         await held.finish("investigator")
         await held.say("Status?")
         told = held.chat.runs[-1]["sent"][0].count("Changed since your last turn.")
         GATES["report"].set()
-        await held.settle()
-        await asyncio.sleep(0.3)
-        await held.settle()
+        await held.drain()
         after = listed(held)
         await held.say("Thanks")
         return told, after, len(held.reports_stored()), held.chat.runs[-1]["sent"]
@@ -1497,13 +1833,12 @@ def test_work_that_ends_while_a_finished_work_report_is_going_gets_one_of_its_ow
         await held.start()
         second = await held.start("workflow", "investigator")
         await held.finish("writer")
+        await held.report_going()
         # The second run ends while the first finished-work report, which called it running, is still going.
         await held.finish("investigator")
         during = len(held.reports_stored())
         GATES["report"].set()
-        await held.settle()
-        await asyncio.sleep(0.3)
-        await held.settle()
+        await held.drain()
         shown = [run["sent"] for run in held.chat.runs if run["sent"][-1].startswith(FINISHED_WORK_LABEL)]
         return held.row(second)["status"], shown[0][0], during, held.reports_stored(), shown[-1]
 
@@ -1527,12 +1862,11 @@ def test_work_a_going_finished_work_report_will_show_gets_no_second_one(held, mo
         for name in WRITERS[:3]:
             await held.start("agent", name)
         await held.finish("writer")
+        await held.report_going()
         # Two more end while the first finished-work report is going. One finished-work report reports both.
         await held.finish("writer-2", "writer-3")
         GATES["report"].set()
-        await held.settle()
-        await asyncio.sleep(0.3)
-        await held.settle()
+        await held.drain()
         return held.reports_stored(), held.chat.runs[-1]["sent"][0]
 
     reports, block = scenario(steps)
@@ -1548,6 +1882,7 @@ def test_a_turn_of_the_person_while_a_notice_waits_means_no_finished_work_report
         await held.start()
         await held.start("workflow", "investigator")
         await held.finish("writer")
+        await held.report_going()
         await held.finish("investigator")
         # The person speaks while the second notice waits for the first finished-work report.
         turn = await held.say_held("What is 17 times 23?")
@@ -1878,6 +2213,7 @@ def test_a_conversation_deleted_while_a_finished_work_report_runs_stays_deleted(
         GATES["report"] = asyncio.Event()
         await held.start()
         await held.finish("writer")
+        await held.report_going()
         going = [row["status"] for row in held.reports_stored()]
         # The person deletes the conversation while the finished-work report is going.
         assert held.db.delete_session(CHAT) is True
@@ -1896,6 +2232,7 @@ def test_a_conversation_renamed_while_a_finished_work_report_runs_keeps_its_name
         GATES["report"] = asyncio.Event()
         await held.start()
         await held.finish("writer")
+        await held.report_going()
         await held.os.manager.aset_session_name(session_id=CHAT, session_name="Export failure")
         GATES["report"].set()
         await held.settle()
@@ -1917,6 +2254,7 @@ def test_a_finished_work_report_that_does_not_reply_leaves_the_finish_unreported
         SEEN["report_fails"] = ending == "fails"
         await held.start()
         await held.finish("writer")
+        await held.report_going()
         if ending == "is cancelled":
             await held.os.manager.acancel_run(held.reports_stored()[0]["run_id"])
         GATES["report"].set()
