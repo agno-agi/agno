@@ -26,7 +26,7 @@ from agno.registry._reserved import MINI_AGENT_ID
 
 
 def get_tasks_router(
-    db: Optional[Union[BaseDb, AsyncBaseDb]], settings: AgnoAPISettings, registry: Any = None
+    db: Optional[Union[BaseDb, AsyncBaseDb]], settings: AgnoAPISettings, registry: Any = None, *, agent_os: Any = None
 ) -> APIRouter:
     """Build Task routes using native async storage or off-thread sync calls."""
     router = APIRouter(
@@ -37,9 +37,9 @@ def get_tasks_router(
     )
     auth_dependency = get_authentication_dependency(settings)
     manager = (
-        AsyncCompanyManager(db, registry=registry)
+        AsyncCompanyManager(db, registry=registry, _agent_os=agent_os)
         if isinstance(db, AsyncBaseDb)
-        else CompanyManager(db, registry=registry)
+        else CompanyManager(db, registry=registry, _agent_os=agent_os)
         if db is not None
         else None
     )

@@ -1710,24 +1710,32 @@ def test_the_oldest_of_twenty_one_tasks_is_shown_after_the_chat_starts_it(mode):
     assert lines[-1] == "1 more exist: call list_company_tasks." and len(lines) == 21
 
 
-def test_an_os_without_company_reads_no_tasks(tmp_path):
+@pytest.mark.parametrize("enabled", [True, False], ids=["default", "goals-off"])
+def test_manager_reads_linked_tasks_by_default_unless_goals_are_off(tmp_path, enabled):
+    from agno.company import CompanyManager
     from agno.db.sqlite import SqliteDb
     from agno.os import AgentOS, OSManager
 
     db = SqliteDb(db_file=str(tmp_path / "os.db"))
     model = Scripted()
-    agent_os = AgentOS(db=db, manager=OSManager(model=model, access_docs=False), telemetry=False)
+    options = {} if enabled else {"goals": False}
+    agent_os = AgentOS(db=db, manager=OSManager(model=model, access_docs=False), telemetry=False, **options)
     manager = agent_os.manager
-    # The block is there for the runs a conversation starts in the background. It has no Tasks to read.
-    assert manager._message_context.work.db is None
+    # Background runs still use the block when Goals are off, but it has no Task database.
+    assert manager._message_context.work.db is (db if enabled else None)
     assert not manager.add_dependencies_to_context
-    assert not any(isinstance(tool, CompanyTaskTools) for tool in manager.tools)
-    # A list in the session state of such an OS is never read: the message before the person's says
-    # who they are and carries no work.
-    state = {LINKED_WORK_KEY: [{"kind": "task", "id": "task-1", "added_at": 1, "shown": "ready::"}]}
+    assert any(isinstance(tool, CompanyTaskTools) for tool in manager.tools) is enabled
+
+    # A conversation can still reference a real Task after a deployment turns Goals off.
+    task = CompanyManager(db).create_task(title="Draft release notes", brief="Summarize the changes.")
+    state = {LINKED_WORK_KEY: [{"kind": "task", "id": task["id"], "added_at": 1, "shown": "backlog::"}]}
     run = asyncio.run(manager.arun("Hello", user_id="alice", session_id="chat", session_state=state))
     sent = [entry[1] for entry in model.requests[0] if entry[0] == "user"]
     assert run.content and len(sent) == 2 and sent[1] == "Hello"
-    assert str(sent[0]).startswith("Now: ") and PERSON in str(sent[0]) and not work_of(sent[0])
-    assert LINKED_WORK_INSTRUCTIONS not in model.system
+    assert str(sent[0]).startswith("Now: ") and PERSON in str(sent[0])
+    if enabled:
+        assert task["title"] in work_of(sent[0])
+    else:
+        assert not work_of(sent[0])
+    assert (LINKED_WORK_INSTRUCTIONS in model.system) is enabled
     db.close()
