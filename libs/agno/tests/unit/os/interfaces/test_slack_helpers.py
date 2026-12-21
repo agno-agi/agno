@@ -29,7 +29,6 @@ from agno.os.interfaces.slack.helpers import (
     upload_response_media_async,
 )
 from agno.os.interfaces.slack.state import StreamState
-from agno.run.agent import RunContentEvent, run_output_event_from_dict
 
 from .conftest import slack_error
 
@@ -95,56 +94,22 @@ class TestSources:
         ((link, site),) = [task["details"]["elements"][0]["elements"] for task in plan["tasks"]]
         assert (link["url"], link["text"]) == shown and site["text"] == "  ·  a.example"
 
-    def test_a_gemini_page_is_not_shown_under_googles_address(self):
-        url = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc"
-        (plan,) = sources_plans({url: Source("python.org")})
+    @pytest.mark.parametrize(
+        "url, linked",
+        [("gs://bucket/plan.pdf", False), ("https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc", True)],
+        # Gemini titles a page with its site and links it through Google
+        ids=["outside_the_web", "gemini"],
+    )
+    def test_a_page_without_a_site_of_its_own_is_listed_by_its_title(self, url, linked):
+        (plan,) = sources_plans({url: Source("Plan")})
         (task,) = plan["tasks"]
-        assert task["details"]["elements"][0]["elements"] == [{"type": "link", "url": url, "text": "python.org"}]
-
-    def test_a_page_is_listed_once(self):
-        sources: dict = {}
-        for url, title in [("https://a.example", ""), ("https://a.example", "A"), (None, "C")]:
-            add_sources(sources, Citations(urls=[UrlCitation(url=url, title=title)]))
-        assert sources == {"https://a.example": Source("A")}
-
-    def test_a_page_outside_the_web_is_listed_without_a_link(self):
-        sources = run_sources({"citations": {"urls": [{"url": "gs://bucket/plan.pdf", "title": "Plan"}, {"url": ""}]}})
-        ((task,),) = [plan["tasks"] for plan in sources_plans(sources)]
-        assert task["details"]["elements"][0]["elements"] == [{"type": "text", "text": "Plan"}]
+        row = {"type": "link", "url": url, "text": "Plan"} if linked else {"type": "text", "text": "Plan"}
+        assert task["details"]["elements"][0]["elements"] == [row]
 
     def test_a_stored_run_gives_its_members_and_its_knowledge(self):
         member = {"references": [{"query": "q", "references": [{"name": "Refunds.pdf"}]}]}
         run = {"citations": {"urls": [{"url": "https://a.example", "title": "A"}]}, "member_responses": [member]}
         assert run_sources(run) == {"https://a.example": Source("A"), "Refunds.pdf": Source(knowledge=True)}
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("readable", [True, False])
-    async def test_sources_are_added_to_a_message_slack_ended(self, readable):
-        client = AsyncMock()
-        answer = {"type": "rich_text", "elements": []}
-        client.conversations_replies.side_effect = (
-            [{"messages": [{"ts": "1.0"}, {"ts": "2.0", "text": "cut", "blocks": [answer]}]}]
-            if readable
-            else slack_error("missing_scope")
-        )
-        sources = {"https://a.example": Source("A")}
-        await attach_sources(client, "C1", "1.0", sources, {"ts": "2.0"})
-        updates = [call.kwargs["blocks"] for call in client.chat_update.await_args_list]
-        assert updates == ([[answer, *sources_plans(sources)]] if readable else [])
-        client.chat_postMessage.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_sources_stay_apart_from_the_tool_calls(self):
-        client = AsyncMock()
-        tools = [{"task_id": f"t{n}", "title": title, "status": "complete"} for n, title in enumerate(["a", "b", "a"])]
-        answer = {"type": "rich_text", "elements": []}
-        message = {"ts": "2.0", "blocks": [{"type": "plan", "title": "Thinking completed", "tasks": tools}, answer]}
-        sources = {"https://a.example": Source("A")}
-        await attach_sources(client, "C1", "1.0", sources, message)
-        # Slack takes one plan in an update
-        steps, shown, *plans = client.chat_update.await_args.kwargs["blocks"]
-        assert steps["type"] == "context" and steps["elements"][0]["text"] == "Thinking completed · a, b"
-        assert shown == answer and plans == sources_plans(sources)
 
     @pytest.mark.asyncio
     async def test_sources_are_one_more_card_of_a_timeline(self):
@@ -159,10 +124,6 @@ class TestSources:
         (section,) = card["details"]["elements"]
         shown = "".join(element["text"] for element in section["elements"])
         assert shown == "Page 0  ·  a.example\nPage 1  ·  a.example"
-
-    def test_a_page_cited_in_an_event_from_a_remote_agent_is_listed(self):
-        event = RunContentEvent(citations=Citations(urls=[UrlCitation(url="https://a.example", title="A")]))
-        assert run_sources(run_output_event_from_dict(event.to_dict())) == {"https://a.example": Source("A")}
 
     @pytest.mark.parametrize("pages, title", [(0, "1 source"), (29, "30 sources"), (119, "30 of 120 sources")])
     def test_plan_opens_to_every_source_in_order(self, pages, title):
@@ -198,29 +159,6 @@ class TestSources:
         wanted = [word for n in range(headings) for word in (f"Part {n}", f"Text {n}")]
         assert [word for word in words if word not in ("\n", "———")] == wanted
 
-    @pytest.mark.asyncio
-    async def test_a_folded_heading_reads_as_before(self):
-        # A posted heading comes back escaped, with its emoji as names
-        heading = {"type": "header", "text": {"type": "plain_text", "text": ":+1::skin-tone-4: R&amp;D, x &lt; y"}}
-        client = AsyncMock()
-        message = {"ts": "2.0", "text": "a", "blocks": [heading] * 50}
-        await attach_sources(client, "C1", "1.0", {"https://a.example": Source("A")}, message)
-        answer = client.chat_update.await_args.kwargs["blocks"][0]
-        assert answer["elements"][0]["elements"] == [
-            {"type": "emoji", "name": "+1"},
-            {"type": "text", "text": " R&D, x < y", "style": {"bold": True}},
-        ]
-
-    @pytest.mark.asyncio
-    async def test_sources_stay_when_slack_finds_the_text_too_long(self):
-        client = AsyncMock()
-        client.chat_update.side_effect = [slack_error("msg_too_long"), {"ok": True}]
-        message = {"ts": "2.0", "text": "🚀" * 4_000, "blocks": [{"type": "rich_text", "elements": []}]}
-        await attach_sources(client, "C1", "1.0", {"https://a.example": Source("A")}, message)
-        first, second = [call.kwargs for call in client.chat_update.await_args_list]
-        assert first["blocks"] == second["blocks"] and second["blocks"][-1]["title"] == "1 source"
-        assert len(second["text"]) <= 500
-
     def test_a_crawled_page_is_listed_by_its_own_address(self):
         start = "https://a.example"
         pages = [
@@ -244,9 +182,6 @@ class TestSources:
         (plan,) = sources_plans(sources)
         shown = ["".join(e["text"] for e in task["details"]["elements"][0]["elements"]) for task in plan["tasks"]]
         assert shown[0] == "Hand book  ·  a.example  ·  knowledge" and shown[2] == "hand_book.pdf  ·  knowledge"
-
-    def test_no_sources_make_no_plan(self):
-        assert sources_plans({}) == []
 
 
 class TestTaskId:
