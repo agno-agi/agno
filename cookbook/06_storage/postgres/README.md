@@ -75,8 +75,40 @@ synchronous and opens no connection; database operations use `await`.
 Constructing `PostgresDb` from an engine keeps the connection URL out of its
 serialized configuration. Register and reuse that live database instance when
 loading components; the serialized config cannot recreate its connection.
-TLS certificates and provider-specific pooling constraints remain deployment
-configuration. In particular, page sync requires session affinity for its
-advisory lock and cannot use a transaction pooler.
+
+## Verify a managed PostgreSQL connection
+
+Pass your provider's URL unchanged to either factory. With Psycopg and libpq
+16 or newer, `sslrootcert=system` uses the TLS library's trusted roots, defaults
+to `sslmode=verify-full` and rejects weaker modes. The driver verifies the
+certificate chain and the server hostname. Use the hostname on the certificate.
+
+Some Psycopg wheels bundle OpenSSL with a different default certificate
+directory from the host. If that installation can't find your trusted roots,
+point `SSL_CERT_FILE` at a trusted PEM bundle available to the process, or
+configure `SSL_CERT_DIR` with an OpenSSL certificate directory. This keeps
+`sslrootcert=system` intact. These settings can also affect other OpenSSL clients.
+
+To choose a bundle for just these engines, pass both options explicitly.
+A file path by itself loses the special verification default of `system`.
+
+```python
+from agno.db.postgres import create_async_postgres_engine, create_postgres_engine
+
+tls = {"sslrootcert": "/etc/myapp/postgres-ca.pem", "sslmode": "verify-full"}
+engine = create_postgres_engine(db_url, connect_args=tls)
+async_engine = create_async_postgres_engine(db_url, connect_args=tls)
+```
+
+SQLAlchemy gives `connect_args` precedence over matching URL parameters. Only
+use this override when you intend to replace the URL's trust settings. Agno
+keeps explicit CA paths and passes driver options through without substituting
+a bundle or retrying failed verification. Other drivers have their own options.
+See [libpq connection parameters](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNECT-SSLROOTCERT).
+
+For [DocsKnowledge page sync](../../07_knowledge/06_docs_knowledge/README.md#postgresql-connections),
+use a direct connection or a session pool. The optional `pool_mode` keyword
+on either factory declares the upstream pooling mode independently of the
+port and SQLAlchemy pool settings.
 
 - [`shared_engine.py`](shared_engine.py) - Configure and share a pool without connecting
