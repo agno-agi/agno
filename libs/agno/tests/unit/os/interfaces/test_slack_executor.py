@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import json
 from types import SimpleNamespace
 from typing import Any, List, Optional
@@ -37,6 +38,7 @@ from agno.run.requirement import RunRequirement
 from agno.run.workflow import WorkflowPausedEvent
 from agno.team import Team
 from agno.tools import tool
+from agno.tools.function import ToolResult
 from agno.workflow import Workflow
 from agno.workflow.step import Step
 from agno.workflow.types import HumanReview
@@ -219,6 +221,370 @@ async def test_followup_instructions_do_not_carry_over_to_a_dm_or_mention():
     for direct in (dm, mention):
         assert "skip_reply" not in str(direct)
         assert "untagged Slack" not in str(direct)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [True, False])
+async def test_channel_chatter_with_relevant_only_posts_nothing(streaming):
+    model = FakeModel(dict(_SKIP))
+    agent = Agent(id="assistant", model=model)
+    ctx = make_ctx(agent=agent, streaming=streaming, reply_to_mentions_only=False, reply_to_relevant_only=True)
+    client = make_client()
+    ctx.bot_user_id = BOT_USER_ID
+    await handle_message(make_event_body(channel_type="channel", ts="100.2", text="lunch at 1?"), client, ctx)
+    assert model.calls == 1
+    assert not status_calls(client) and not posted(client) and not client.fake.msgs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [True, False])
+@pytest.mark.parametrize("mentioned", [False, True])
+async def test_failed_run_posts_its_error_only_when_the_agent_was_addressed(streaming, mentioned):
+    model = FakeModel()
+    agent = Agent(id="assistant", model=model)
+    ctx = make_ctx(agent=agent, streaming=streaming, reply_to_mentions_only=False, reply_to_relevant_only=True)
+    client = make_client()
+    ctx.bot_user_id = BOT_USER_ID
+    text = f"<@{BOT_USER_ID}> hi" if mentioned else "lunch at 1?"
+    with patch.object(model, "_respond", side_effect=RuntimeError("model down")):
+        await handle_message(make_event_body(channel_type="channel", ts="100.2", text=text), client, ctx)
+    assert bool(posted(client) or stream_text(client)) is mentioned
+
+
+class SearchModel(FakeModel):
+    """Searches with some text first, then skips or answers."""
+
+    def __init__(self, skips: bool):
+        super().__init__()
+        self.skips = skips
+
+    def _respond(self):
+        self.calls += 1
+        if self.calls == 1:
+            call = {"id": "search", "type": "function", "function": {"name": "search", "arguments": "{}"}}
+            return ModelResponse(role="assistant", content="Let me look.", tool_calls=[call])
+        if self.skips:
+            return ModelResponse(role="assistant", tool_calls=[dict(_SKIP)])
+        return ModelResponse(role="assistant", content="final answer")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [True, False])
+@pytest.mark.parametrize("skips", [True, False])
+async def test_channel_message_shows_a_search_only_with_its_answer(streaming, skips):
+    def search() -> str:
+        """Search the handbook."""
+        assert not status_calls(client) and not posted(client) and not client.fake.msgs
+        return "No page found."
+
+    model, client = SearchModel(skips), make_client()
+    agent = Agent(id="assistant", model=model, tools=[search])
+    ctx = make_ctx(agent=agent, streaming=streaming, reply_to_mentions_only=False, reply_to_relevant_only=True)
+    ctx.bot_user_id = BOT_USER_ID
+    await handle_message(make_event_body(channel_type="channel", ts="100.2", text="who has room 3?"), client, ctx)
+    assert model.calls == 2
+    if skips:
+        assert not status_calls(client) and not posted(client) and not client.fake.msgs
+    elif streaming:
+        assert final_cards(client) == [("search", "complete")]
+        assert stream_text(client) == "Let me look.\n\nfinal answer"
+    else:
+        assert posted(client)[0].endswith("final answer")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [True, False])
+@pytest.mark.parametrize("by_member", [True, False])
+async def test_picture_made_before_a_skip_is_sent_without_words(streaming, by_member):
+    def draw() -> ToolResult:
+        """Draw a picture."""
+        return ToolResult(content="Attached.", images=[Image(content=b"png", mime_type="image/png")])
+
+    class SkipsAfterTool(FakeModel):
+        def _respond(self):
+            if self.calls:
+                return ModelResponse(role="assistant", tool_calls=[dict(_SKIP)])
+            return super()._respond()
+
+    call = {"id": "draw", "type": "function", "function": {"name": "draw", "arguments": "{}"}}
+    entity: Any = Agent(id="assistant", model=SkipsAfterTool(call), tools=[draw])
+    if by_member:
+        member = Agent(id="artist", name="Artist", model=FakeModel(call), tools=[draw])
+        arguments = json.dumps({"member_id": "artist", "task": "a cat"})
+        delegate = {
+            "id": "ask",
+            "type": "function",
+            "function": {"name": "delegate_task_to_member", "arguments": arguments},
+        }
+        entity = Team(id="team", members=[member], model=SkipsAfterTool(delegate))
+    client = make_client()
+    ctx = make_ctx(
+        agent=None if by_member else entity,
+        team=entity if by_member else None,
+        streaming=streaming,
+        reply_to_mentions_only=False,
+        reply_to_relevant_only=True,
+    )
+    ctx.bot_user_id = BOT_USER_ID
+    await handle_message(make_event_body(channel_type="channel", ts="100.2", text="who draws me a cat?"), client, ctx)
+    client.files_upload_v2.assert_awaited_once()
+    assert stream_text(client) == "" and posted(client) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [True, False])
+async def test_channel_message_that_fails_after_a_tool_posts_its_error(streaming):
+    filed = []
+
+    def file_ticket() -> str:
+        """File a ticket."""
+        filed.append("IT-7")
+        return "Filed IT-7"
+
+    class FailsAfterTool(FakeModel):
+        def _respond(self):
+            if self.calls:
+                raise RuntimeError("model down")
+            return super()._respond()
+
+    call = {"id": "file", "type": "function", "function": {"name": "file_ticket", "arguments": "{}"}}
+    agent = Agent(id="assistant", model=FailsAfterTool(call), tools=[file_ticket])
+    ctx = make_ctx(agent=agent, streaming=streaming, reply_to_mentions_only=False, reply_to_relevant_only=True)
+    client = make_client()
+    ctx.bot_user_id = BOT_USER_ID
+    await handle_message(make_event_body(channel_type="channel", ts="100.2", text="the wifi is down"), client, ctx)
+    assert filed == ["IT-7"]
+    assert "model down" in stream_text(client) if streaming else "Already run: file_ticket." in posted(client)[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("files", [True, False])
+async def test_error_reply_of_a_team_names_its_members_tools(files):
+    def file_ticket() -> str:
+        """File a ticket."""
+        return "Filed IT-7"
+
+    class FailsAfterMember(FakeModel):
+        def _respond(self):
+            if self.calls:
+                raise RuntimeError("model down")
+            return super()._respond()
+
+    call = {"id": "file", "type": "function", "function": {"name": "file_ticket", "arguments": "{}"}}
+    member = Agent(id="desk", name="Desk", model=FakeModel(call if files else None), tools=[file_ticket])
+    arguments = json.dumps({"member_id": "desk", "task": "the wifi is down"})
+    delegate = {
+        "id": "ask",
+        "type": "function",
+        "function": {"name": "delegate_task_to_member", "arguments": arguments},
+    }
+    team = Team(id="team", members=[member], model=FailsAfterMember(delegate))
+    ctx, client = make_ctx(agent=None, team=team, streaming=False), make_client()
+    await run_event(make_message_event_context(ctx), client, ctx)
+    end = "Already run: file_ticket." if files else "Please try again later."
+    assert posted(client) == [f"Sorry, there was an error processing your message. {end}"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [True, False])
+async def test_channel_message_whose_answer_slack_refuses_posts_an_error(streaming):
+    ctx = make_ctx(
+        agent=Agent(id="assistant", model=FakeModel()),
+        streaming=streaming,
+        reply_to_mentions_only=False,
+        reply_to_relevant_only=True,
+    )
+    client = make_client()
+    ctx.bot_user_id = BOT_USER_ID
+    if streaming:
+        client.chat_startStream = AsyncMock(side_effect=slack_error("internal_error"))
+    else:
+        client.chat_postMessage.side_effect = [slack_error("internal_error"), {"ok": True, "ts": "1.1"}]
+    await handle_message(make_event_body(channel_type="channel", ts="100.2", text="who has room 3?"), client, ctx)
+    assert "there was an error" in posted(client)[-1]
+
+
+@pytest.mark.asyncio
+async def test_reply_and_its_error_both_refused_by_slack_end_the_turn():
+    ctx, client = make_ctx(agent=Agent(id="assistant", model=FakeModel()), streaming=False), make_client()
+    client.chat_postMessage.side_effect = slack_error("internal_error")
+    await run_event(make_message_event_context(ctx), client, ctx)
+    assert len(client.chat_postMessage.await_args_list) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [True, False])
+@pytest.mark.parametrize("skips", [True, False])
+async def test_stopped_channel_message_nobody_saw_posts_nothing(streaming, skips):
+    async def stop():
+        await stop_runs(ctx, client, "U123", "C123", "100.0", [])
+
+    class StoppedModel(FakeModel):
+        async def ainvoke(self, *args, **kwargs):
+            await stop()
+            return self._respond()
+
+    agent = Agent(id="assistant", model=StoppedModel(dict(_SKIP) if skips else None, on_call=stop))
+    ctx = make_ctx(agent=agent, streaming=streaming, reply_to_mentions_only=False, reply_to_relevant_only=True)
+    client = make_client()
+    ctx.bot_user_id = BOT_USER_ID
+    body = make_event_body(channel_type="channel", thread_ts="100.0", ts="100.2", text="lunch at 1?")
+    await handle_message(body, client, ctx)
+    assert not posted(client) and not client.fake.msgs
+
+
+@pytest.mark.asyncio
+async def test_shutdown_during_a_channel_message_nobody_saw_posts_nothing():
+    async def cut():
+        raise asyncio.CancelledError()
+
+    agent = Agent(id="assistant", model=FakeModel(on_call=cut))
+    ctx = make_ctx(agent=agent, reply_to_mentions_only=False, reply_to_relevant_only=True)
+    client = make_client()
+    ctx.bot_user_id = BOT_USER_ID
+    body = make_event_body(channel_type="channel", ts="100.2", text="lunch at 1?")
+    with contextlib.suppress(asyncio.CancelledError):
+        await handle_message(body, client, ctx)
+    assert not status_calls(client) and not posted(client) and not client.fake.msgs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [True, False])
+async def test_shutdown_after_a_tool_on_a_channel_message_posts_stopped(streaming, tmp_path):
+    def file_ticket() -> str:
+        """File a ticket."""
+        return "Filed IT-7"
+
+    class CutAfterTool(FakeModel):
+        def _respond(self):
+            if self.calls:
+                raise asyncio.CancelledError()
+            return super()._respond()
+
+    call = {"id": "file", "type": "function", "function": {"name": "file_ticket", "arguments": "{}"}}
+    db = AsyncSqliteDb(db_file=str(tmp_path / "runs.db"))
+    agent = Agent(id="assistant", model=CutAfterTool(call), tools=[file_ticket], db=db)
+    ctx = make_ctx(agent=agent, streaming=streaming, reply_to_mentions_only=False, reply_to_relevant_only=True)
+    client = make_client()
+    ctx.bot_user_id = BOT_USER_ID
+    body = make_event_body(channel_type="channel", ts="100.2", text="the wifi is down")
+    with contextlib.suppress(asyncio.CancelledError):
+        await handle_message(body, client, ctx)
+    assert STOPPED_TEXT in (stream_text(client) if streaming else posted(client)[0])
+
+
+@pytest.mark.asyncio
+async def test_answered_card_of_a_channel_message_posts_its_error():
+    from agno.db.in_memory import InMemoryDb
+
+    @tool(external_execution=True)
+    def ask_office(question: str) -> str:
+        """Ask the office."""
+        return ""
+
+    call = {"name": "ask_office", "arguments": '{"question": "Is the printer on?"}'}
+    model = FakeModel({"id": "ask", "type": "function", "function": call})
+    agent = Agent(id="assistant", model=model, tools=[ask_office], db=InMemoryDb())
+    ctx = make_ctx(agent=agent, reply_to_mentions_only=False, reply_to_relevant_only=True)
+    client = make_client()
+    ctx.bot_user_id = BOT_USER_ID
+    await handle_message(make_event_body(channel_type="channel", ts="100.2", text="is the printer on?"), client, ctx)
+    event = ctx.runs.parked()[0]
+    run = await agent.aget_run_output(run_id=event.run_id, session_id=event.session_id)
+    run.active_requirements[0].set_external_execution_result("yes")
+    with patch.object(model, "_respond", side_effect=RuntimeError("model down")):
+        await continue_run(event, client, ctx, run.requirements)
+    assert "model down" in stream_text(client)
+
+
+@pytest.mark.asyncio
+async def test_channel_chatter_without_relevant_only_is_answered():
+    prompts = []
+
+    class CaptureModel(FakeModel):
+        async def ainvoke(self, messages, tools=None, **kwargs):
+            prompts.append(tools)
+            return self._respond()
+
+    agent = Agent(id="assistant", model=CaptureModel())
+    ctx, client = make_ctx(agent=agent, streaming=False, reply_to_mentions_only=False), make_client()
+    ctx.bot_user_id = BOT_USER_ID
+    await handle_message(make_event_body(channel_type="channel", ts="100.2", text="lunch at 1?"), client, ctx)
+    assert "skip_reply" not in str(prompts)
+    assert status_calls(client) and posted(client)
+
+
+@pytest.mark.asyncio
+async def test_only_an_untagged_channel_message_is_given_skip_reply():
+    prompts = []
+
+    class CaptureModel(FakeModel):
+        async def ainvoke(self, messages, tools=None, **kwargs):
+            prompts.append(str(tools))
+            return self._respond()
+
+    agent = Agent(id="assistant", model=CaptureModel())
+    ctx = make_ctx(agent=agent, streaming=False, reply_to_mentions_only=False, reply_to_relevant_only=True)
+    client = make_client()
+    ctx.bot_user_id = BOT_USER_ID
+    await handle_message(make_event_body(channel_type="channel", ts="100.2", text="lunch at 1?"), client, ctx)
+    tag = make_event_body(channel_type="channel", ts="100.3", text="<@U777> can you look?")
+    await handle_message(tag, client, ctx)
+    await handle_message(make_event_body(channel_type="channel", ts="100.4", text=f"<@{BOT_USER_ID}> hi"), client, ctx)
+    await handle_message(make_event_body(channel="D1", ts="100.5", text="hi"), client, ctx)
+    assert ["skip_reply" in tools for tools in prompts] == [True, True, False, False]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("instructions", [None, "Only answer VPN questions."])
+@pytest.mark.parametrize("followup", [False, True])
+async def test_relevant_instructions_reach_an_untagged_message_only(followup, instructions):
+    prompts = []
+
+    class CaptureModel(FakeModel):
+        async def ainvoke(self, messages, tools=None, **kwargs):
+            prompts.append(f"{tools} {messages}")
+            return self._respond()
+
+    agent = Agent(id="assistant", model=CaptureModel())
+    settings = (
+        {"reply_to_thread_after_mention": True}
+        if followup
+        else {"reply_to_mentions_only": False, "reply_to_relevant_only": True}
+    )
+    ctx = make_ctx(agent=agent, streaming=False, relevant_instructions=instructions, **settings)
+    client = make_client()
+    ctx.bot_user_id = BOT_USER_ID
+    client.conversations_replies.return_value = {"messages": [{"ts": "100.0", "user": BOT_USER_ID, "text": "Done."}]}
+    thread = {"thread_ts": "100.0"} if followup else {}
+    await handle_message(make_event_body(channel_type="channel", ts="100.2", text="lunch at 1?", **thread), client, ctx)
+    await handle_message(make_event_body(channel="D1", ts="100.3", text="hi"), client, ctx)
+    untagged, dm = prompts
+    assert ("Only answer VPN questions." in untagged) is bool(instructions)
+    assert "Only answer VPN questions." not in dm
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("takes_part", [True, False])
+async def test_reply_in_a_thread_the_agent_takes_part_in_is_shown_the_thread(takes_part):
+    prompts = []
+
+    class CaptureModel(FakeModel):
+        async def ainvoke(self, messages, tools=None, **kwargs):
+            prompts.append(f"{tools} {messages}")
+            raise RuntimeError("model down")
+
+    agent = Agent(id="assistant", model=CaptureModel())
+    ctx = make_ctx(agent=agent, streaming=False, reply_to_mentions_only=False, reply_to_relevant_only=True)
+    client = make_client()
+    ctx.bot_user_id = BOT_USER_ID
+    question = {"ts": "100.0", "user": BOT_USER_ID if takes_part else "U777", "text": "Shall I start the export?"}
+    client.conversations_replies = AsyncMock(return_value={"messages": [question]})
+    body = make_event_body(channel_type="channel", thread_ts="100.0", ts="100.2", text="yes")
+    await handle_message(body, client, ctx)
+    assert ("Shall I start the export?" in prompts[0]) is takes_part
+    # The sender may have answered the agent, so a failure there is told
+    assert bool(posted(client)) is takes_part
 
 
 def test_chained_followup_sends_skip_guidance_even_when_the_system_message_is_omitted():

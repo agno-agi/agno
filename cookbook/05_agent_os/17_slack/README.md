@@ -23,6 +23,7 @@ hands each event to the interface. The demo environment installs both.
 | `basic.py` | One persistent Agent; DMs versus channel mention filtering |
 | `thread_followups.py` | Choose which untagged replies to answer after a mention |
 | `thread_followups_decision_model.py` | Super Agent asks a decision model which untagged replies need an answer before it runs |
+| `channel_listening.py` | See every channel message and answer only the useful ones |
 | `streaming_ux.py` | Loading messages, suggested prompts, task cards, long replies, and Stop |
 | `slack_tools.py` | Channel history, threads, workspace search, and file transfer |
 | `user_memory.py` | Cross-thread user memory with resolved Slack identity |
@@ -96,7 +97,7 @@ Add these only when you need them:
 
 | Event | Purpose |
 |---|---|
-| `message.channels`, `message.groups`, `message.mpim` | Answer channel and group-DM messages without a mention (`reply_to_mentions_only=False`, `reply_to_thread_after_mention=True`, or `peer_agents.py`) |
+| `message.channels`, `message.groups`, `message.mpim` | Receive channel and group-DM messages without a mention (`reply_to_mentions_only=False`, `reply_to_thread_after_mention=True`, or `peer_agents.py`) |
 | `assistant_thread_started` | Suggested prompts on new threads of an assistant view app |
 
 The events URL is `https://YOUR-PUBLIC-HOST/slack/events`. Slack sends a signed
@@ -190,7 +191,36 @@ in channels and ignores other channel messages. Direct messages are always
 answered. With the flag off, ordinary channel messages are answered and the
 duplicate `app_mention` is ignored.
 
-With `reply_to_thread_after_mention=True` as well, the bot follows threads
+With the flag off and `reply_to_relevant_only=True`, a local Agent or Team
+decides in the same run whether to answer a channel or group-DM message that
+does not mention it. It answers a question or request it can resolve, also a
+short "yes" under its own message, and calls `skip_reply` to stay silent on the
+rest. Mentions and DMs are always answered. The model makes the choice, so it can
+still answer a message meant for someone else or skip a real question.
+`relevant_instructions="Only answer IT and VPN questions."` replaces agno's default
+rule for that choice with your own, here and for untagged replies under
+`reply_to_thread_after_mention`.
+It steers what is worth answering and is not an access rule: a message can talk
+the model past it, so keep what a user may not do behind tools and permissions.
+In Super Agent threads agno's chatter check runs first, so the rule cannot bring
+back a reply that check skips. A rule that narrows what is answered is followed
+well; one that widens it, such as "also answer thanks", is followed less often in
+thread follow-ups and by Super Agent.
+
+Nothing is shown while such a message runs; streamed, an answer's tool cards and
+text then arrive together. Answering can run any tool: an untagged "deploy
+staging" deploys, so give such tools `requires_confirmation=True`. A run that
+fails or is stopped before any tool ran posts nothing, for example during a model
+provider outage, except under the agent's own messages; the log has the error.
+
+Each of these messages is a full model run, also when skipped (about 720 tokens
+with a short prompt), and is stored in session history; a thread reply also reads
+the thread from Slack. With `reply_to_mentions_only=True`, or for a Workflow, a
+remote component or an external coding agent, the option has no effect and
+`Slack` logs a warning once. Someone who may not use the agent is told so for a
+mention or in a thread the agent takes part in; every refusal is audited.
+
+With the flag on and `reply_to_thread_after_mention=True`, the bot follows threads
 where it was mentioned or posted. Each untagged follow-up runs as its sender.
 A local Agent or Team sees the opening message and up to eight recent replies,
 including messages from before it joined. It can answer a follow-up or call

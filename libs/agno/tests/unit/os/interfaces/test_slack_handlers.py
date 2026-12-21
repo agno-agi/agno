@@ -19,7 +19,7 @@ from agno.os.interfaces.slack.handlers import (
 )
 from agno.os.interfaces.slack.helpers import DEFAULT_SUGGESTED_PROMPTS, LookupCache, slack_run_id
 from agno.os.interfaces.slack.ids import ACTION_DISMISS
-from agno.os.interfaces.slack.security import _PERMISSIONS_UNAVAILABLE_MESSAGE
+from agno.os.interfaces.slack.security import _PERMISSIONS_UNAVAILABLE_MESSAGE, _SLACK_UNAVAILABLE_MESSAGE
 
 from .conftest import (
     BOT_ID,
@@ -49,6 +49,10 @@ JWT_KEY = "slack-handlers-jwt-verification-key-at-least-32-chars"
         # "Also send to channel" replies are answered
         ({"type": "message", "subtype": "thread_broadcast", "user": "U1", "text": "hi"}, True),
         ({"type": "message", "subtype": "message_changed", "user": "U1"}, False),
+        ({"type": "message", "subtype": "channel_name", "user": "U1", "text": "renamed the channel"}, False),
+        ({"type": "message", "subtype": "pinned_item", "user": "U1", "text": "pinned a message"}, False),
+        ({"type": "message", "subtype": "bot_add", "user": "U1", "text": "added an integration"}, False),
+        ({"type": "message", "subtype": "me_message", "user": "U1", "text": "is stuck"}, True),
         ({"type": "message", "bot_id": BOT_ID, "text": "own"}, False),
         ({"type": "message", "user": BOT_USER_ID, "text": "own"}, False),
         ({"type": "message", "bot_id": "B_OTHER", "text": "other app"}, False),
@@ -125,6 +129,88 @@ def test_thread_followups_require_a_boolean():
         make_ctx(reply_to_thread_after_mention="yes")
 
 
+def test_relevant_only_requires_a_boolean():
+    with pytest.raises(TypeError, match="reply_to_relevant_only"):
+        make_ctx(reply_to_relevant_only="yes")
+
+
+@pytest.mark.parametrize(
+    "kind", ["mentions only", "workflow", "remote agent", "remote team", "remote workflow", "external agent"]
+)
+def test_relevant_only_has_no_effect_where_it_cannot_apply(kind):
+    from agno.agent import RemoteAgent
+    from agno.agents.base import BaseExternalAgent
+    from agno.team import RemoteTeam
+    from agno.workflow import RemoteWorkflow, Workflow
+
+    external = make_agent_mock()
+    external.__class__ = type("FakeExternal", (BaseExternalAgent,), {})
+    entity = {
+        "mentions only": {"agent": make_agent_mock()},
+        "workflow": {"workflow": Workflow(name="wf")},
+        "remote agent": {"agent": RemoteAgent(base_url="http://localhost:7777", agent_id="agent-1")},
+        "remote team": {"team": RemoteTeam(base_url="http://localhost:7777", team_id="team-1")},
+        "remote workflow": {"workflow": RemoteWorkflow(base_url="http://localhost:7777", workflow_id="wf-1")},
+        "external agent": {"agent": external},
+    }[kind]
+    # Under mentions only no unmentioned channel message arrives, and only a local Agent or Team gets skip_reply
+    with (
+        patch.object(RemoteAgent, "name", None),
+        patch.object(RemoteTeam, "name", None),
+        patch.object(RemoteWorkflow, "name", None),
+        patch("agno.os.interfaces.slack.slack.log_warning") as warning,
+    ):
+        slack = Slack(
+            **entity,
+            token=TOKEN,
+            signing_secret=SIGNING_SECRET,
+            reply_to_mentions_only=kind == "mentions only",
+            reply_to_relevant_only=True,
+        )
+    assert slack.ctx.reply_to_relevant_only is False
+    warning.assert_called_once()
+    assert "reply_to_relevant_only has no effect" in warning.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_channel_message_to_a_workflow_with_relevant_only_is_answered_as_without_it():
+    from agno.workflow import Workflow
+
+    ctx = make_ctx(agent=None, workflow=Workflow(name="wf"), reply_to_mentions_only=False, reply_to_relevant_only=True)
+    ctx.bot_id, ctx.bot_user_id = BOT_ID, BOT_USER_ID
+    client = make_async_client_mock()
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
+        await handle_message(make_event_body(channel_type="channel", ts="100.1", text="lunch at 1?"), client, ctx)
+    event_context = run.await_args.args[0]
+    assert (event_context.thread_context, event_context.channel_message) == (None, False)
+
+
+@pytest.mark.parametrize(
+    "kind, settings, warns",
+    [
+        ("agent", {}, True),
+        ("agent", {"reply_to_thread_after_mention": True, "reply_to_mentions_only": False}, True),
+        ("workflow", {"reply_to_thread_after_mention": True}, True),
+        ("agent", {"reply_to_thread_after_mention": True}, False),
+        ("agent", {"reply_to_relevant_only": True, "reply_to_mentions_only": False}, False),
+    ],
+)
+def test_relevant_instructions_without_a_skip_decision_warn(kind, settings, warns):
+    from agno.agent import Agent
+    from agno.workflow import Workflow
+
+    entity = {"agent": {"agent": Agent(id="assistant")}, "workflow": {"workflow": Workflow(name="wf")}}[kind]
+    with patch("agno.os.interfaces.slack.slack.log_warning") as warning:
+        Slack(
+            **entity,
+            **settings,
+            token=TOKEN,
+            signing_secret=SIGNING_SECRET,
+            relevant_instructions="Only answer VPN questions.",
+        )
+    assert warning.called is warns
+
+
 @pytest.mark.asyncio
 async def test_untagged_turn_gets_fresh_context_without_a_classifier():
     from agno.agent import Agent
@@ -156,6 +242,52 @@ async def test_untagged_turn_gets_fresh_context_without_a_classifier():
         assert run.await_args.args[0].thread_context is None
         assert run.await_count == 4 and model.calls == 0
         assert client.conversations_replies.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("relevant_only", [True, False])
+async def test_channel_message_can_be_skipped_only_with_relevant_only(relevant_only):
+    from agno.agent import Agent
+
+    from .test_slack_executor import FakeModel
+
+    agent = Agent(id="assistant", model=FakeModel())
+    ctx = make_ctx(agent=agent, reply_to_mentions_only=False, reply_to_relevant_only=relevant_only)
+    ctx.bot_id, ctx.bot_user_id = BOT_ID, BOT_USER_ID
+    client = make_async_client_mock()
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
+        await handle_message(make_event_body(channel_type="channel", ts="100.1", text="lunch at 1?"), client, ctx)
+        assert run.await_args.args[0].thread_context == ([] if relevant_only else None)
+        mention = make_event_body(channel_type="channel", ts="100.2", text=f"<@{BOT_USER_ID}> status?")
+        await handle_message(mention, client, ctx)
+        assert run.await_args.args[0].thread_context is None
+        await handle_message(make_event_body(channel="D1", ts="100.4", text="hi"), client, ctx)
+        assert run.await_args.args[0].thread_context is None
+        assert run.await_count == 3
+    client.conversations_replies.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_thread_the_agent_answered_in_since_the_last_reply_is_shown_to_it():
+    from agno.agent import Agent
+
+    from .test_slack_executor import FakeModel
+
+    agent = Agent(id="assistant", model=FakeModel())
+    ctx = make_ctx(agent=agent, reply_to_mentions_only=False, reply_to_relevant_only=True)
+    ctx.bot_id, ctx.bot_user_id = BOT_ID, BOT_USER_ID
+    thread = [{"ts": "100.0", "user": "U123", "text": "who can plan my release day?"}]
+    client = make_async_client_mock()
+    client.conversations_replies = AsyncMock(side_effect=lambda **_: {"messages": list(thread)})
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run:
+        # Sent while the agent still works on its answer
+        remark = make_event_body(channel_type="channel", thread_ts="100.0", ts="100.1", text="it is on Friday")
+        await handle_message(remark, client, ctx)
+        assert run.await_args.args[0].thread_context == []
+        thread.append({"ts": "100.2", "user": BOT_USER_ID, "text": "Do you want to start at 9?"})
+        answer = make_event_body(channel_type="channel", thread_ts="100.0", ts="100.3", text="no, 10")
+        await handle_message(answer, client, ctx)
+        assert [quoted["speaker"] for quoted in run.await_args.args[0].thread_context] == ["U123", "assistant"]
 
 
 @pytest.mark.asyncio
@@ -551,6 +683,49 @@ async def test_handle_message_refusal_of_plain_channel_messages_is_shown_once():
         for body in [*plain, mention, other_user]:
             await handle_message(body, client, ctx)
     assert [call.kwargs["user"] for call in client.chat_postEphemeral.call_args_list] == ["U123", "U123", "U456"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "message, opener, told",
+    [
+        ({"channel_type": "channel"}, None, False),
+        ({"channel_type": "channel", "text": f"<@{BOT_USER_ID}> lunch at 1?"}, None, True),
+        ({"channel_type": "channel", "thread_ts": "1.0"}, "U777", False),
+        ({"channel_type": "channel", "thread_ts": "1.0"}, BOT_USER_ID, True),
+        # The thread could not be read
+        ({"channel_type": "channel", "thread_ts": "1.0"}, None, False),
+        ({"channel": "D123"}, None, True),
+    ],
+)
+@pytest.mark.parametrize("settings", [{"users": {"U_OTHER": "alice"}}, {"authorize_senders": True}])
+async def test_handle_message_refusal_of_a_channel_message_the_agent_may_skip_is_not_shown(
+    message, opener, told, settings
+):
+    from agno.agent import Agent
+
+    from .test_slack_executor import FakeModel
+
+    agent = Agent(id="assistant", model=FakeModel())
+    ctx = make_ctx(agent=agent, reply_to_mentions_only=False, reply_to_relevant_only=True, **settings)
+    ctx.bot_id, ctx.bot_user_id = BOT_ID, BOT_USER_ID
+    client = make_async_client_mock()
+    client.conversations_replies = AsyncMock(
+        return_value={"messages": [{"ts": "1.0", "user": opener, "text": "Shall I start?"}]},
+        side_effect=None if opener else RuntimeError("Slack unavailable"),
+    )
+    # Under authorize_senders, a member Slack cannot name is refused
+    client.users_info = AsyncMock(side_effect=RuntimeError("Slack unavailable"))
+    with patch(f"{_EXECUTOR}.run_event", new_callable=AsyncMock) as run_event:
+        await handle_message(make_event_body(**{"text": "lunch at 1?", **message}), client, ctx)
+        assert client.chat_postEphemeral.called == told
+        # No window was started, so the same sender's mention is told
+        mention = make_event_body(channel_type="channel", ts="1700000000.000200", text=f"<@{BOT_USER_ID}> hello")
+        await handle_message(mention, client, ctx)
+    assert not run_event.called
+    assert client.chat_postEphemeral.call_args.kwargs["text"] == (
+        _NOT_LINKED_MESSAGE if "users" in settings else _SLACK_UNAVAILABLE_MESSAGE
+    )
 
 
 @pytest.mark.asyncio

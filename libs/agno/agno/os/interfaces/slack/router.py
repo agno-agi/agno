@@ -174,6 +174,8 @@ def attach_routes(
     context: Optional[SlackContext] = None,
     reply_to_thread_after_mention: bool = False,
     generated_views: bool = True,
+    reply_to_relevant_only: bool = False,
+    relevant_instructions: Optional[str] = None,
 ) -> APIRouter:
     """
     Mount the Slack event and interaction routes on the router.
@@ -197,6 +199,8 @@ def attach_routes(
             signing_secret=signing_secret,
             reply_to_mentions_only=reply_to_mentions_only,
             reply_to_thread_after_mention=reply_to_thread_after_mention,
+            reply_to_relevant_only=reply_to_relevant_only,
+            relevant_instructions=relevant_instructions,
             streaming=streaming,
             generated_views=generated_views,
             loading_messages=loading_messages,
