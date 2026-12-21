@@ -1,0 +1,160 @@
+# DocsKnowledge
+
+Use `DocsKnowledge` to search sections of a documentation site, read the pages they came from and browse the site as Markdown files.
+
+```python
+from os import environ
+
+from agno.db.postgres import PostgresDb
+from agno.knowledge import DocsKnowledge
+
+db = PostgresDb(db_url=environ["DB_URL"])
+docs = DocsKnowledge(db=db, url="https://docs.agno.com")
+report = docs.refresh()
+print(report)
+```
+
+## Run the examples
+
+Install the local checkout with `pip install -e 'libs/agno[pages,openai,os]'`. Use PostgreSQL with pgvector and a synchronous psycopg or psycopg2 driver. For a local database you can use `./cookbook/scripts/run_pgvector.sh`. The setup role needs permission to create the tables and indexes. Have an administrator install the vector extension first if necessary.
+
+```bash
+export DB_URL=postgresql+psycopg://ai:ai@localhost:5532/ai
+export DOCS_URL=https://docs.agno.com
+python cookbook/07_knowledge/06_docs_knowledge/01_index.py
+```
+
+Set `OPENAI_API_KEY` before running. **The first refresh embeds the entire site.** Start with a small site you control to limit cost. Searches also call the embedder. The two custom vector examples each build a separate index.
+
+| Example | What to try |
+| --- | --- |
+| [01_index.py](01_index.py) | Create the index from the site's `llms.txt`. |
+| [02_agent.py](02_agent.py) | Let an agent decide when to search. |
+| [03_agent_os.py](03_agent_os.py) | Expose the indexed site through AgentOS. |
+| [04_refresh.py](04_refresh.py) | Check for changes asynchronously and report progress. |
+| [05_embedding.py](05_embedding.py) | Pick an embedding model and dimensions. |
+| [06_pgvector.py](06_pgvector.py) | Supply a PgVector table and HNSW configuration. |
+| [07_full_page.py](07_full_page.py) | Read the exact revision that produced a hit. |
+| [08_filesystem.py](08_filesystem.py) | Browse files and give an agent read-only tools. |
+| [09_local.py](09_local.py) | Index a development server and cite its browser URL. |
+
+## Configure the site
+
+`DocsKnowledge(db=..., url=...)` accepts a site root or an explicit `llms.txt` URL. A concatenated `llms-full.txt` file cannot serve as a page index. For example, `https://example.org/guide/` and `https://example.org/guide/llms.txt` identify the same collection. Links must stay on that origin under the index directory. A link to `agent.md` appears as `/agent.md` in the filesystem and `https://example.org/guide/agent` in search and page reads. Set `public_url` to replace the citation base, including its path. This never authorizes a second fetch origin.
+
+The default transport requires public HTTPS on port 443. For local HTTP, set `allow_local=True` on that instance only. Use `localhost`, `127.0.0.1`, `[::1]` or `host.docker.internal` in `url`. Local requests stay on the configured origin, reject redirects and retain the page fetch limits. The Docker example assumes the site listens on port 3000 and serves links relative to the index or on the Docker host origin. To run outside Docker, set `LOCAL_DOCS_URL=http://localhost:3000`. Use a separate collection for development.
+
+- `id` determines the generated storage names. It defaults to a digest of the normalized index URL. Give a collection an explicit ID if the source may move. Use unique IDs and distinct Registry names for separate collections.
+- `name` and `description` describe the collection. The name defaults to the ID. Renaming leaves storage intact. Agent and Team configurations refer to knowledge by name, so update saved references on rename. AgentOS also generates its own management ID from the name, database ID and table.
+- `db` supplies the content catalog, schema and engine. The defaults use a shared `agno_docs_files` table with a distinct namespace per ID and a separate hashed PgVector table per ID. The coordinator uses its bounded pool with the database's connection configuration. All adapters must point to the same PostgreSQL database.
+- `page_store` overrides the PostgreSQL-backed FileSystem. Supply a resolved shared namespace. Both `DocsKnowledge` and `Knowledge(page_store=...)` now reject user-scoped and user-bound stores because the page coordinator writes to the shared partition. Defaults are 4 MiB per file and 256 MiB per namespace. The coordinator also caps a sync at 20,000 pages and 256 MiB. Reserve each explicit namespace for one collection within the catalog. Use `docs.filesystem` for read-only access. Writing directly to the backing store bypasses coordinated publication.
+- `embedder` overrides PgVector's OpenAI default (`text-embedding-3-small`, 1,536 dimensions). Other embedders must accept a `timeout` keyword. HNSW supports 1 to 2,000 dimensions here. With `vector_db=PgVector(...)`, configure the embedder on PgVector alone. A dimension change needs a compatible new table and collection.
+- `max_results` defaults to 10. `query_transformer` and `reranker` apply to `search` and `asearch`. For direct ranked results, use `search_pages` or `asearch_pages` with up to three alternative phrasings and a limit of 1 to 20. The page coordinator always uses hybrid search.
+
+## Refresh and serve
+
+Construction validates configuration without opening a connection. Run `refresh()` or `await arefresh()` from a job or deployment hook to publish the site. `refresh()` is the inherited `Knowledge.sync_pages()` with this collection's `url`, `public_url`, `transform` and `index_version` filled in, so use it instead of calling `sync_pages()` directly. Serving processes prepare storage on the first read without fetching or indexing the site.
+
+Concurrent callers on the same instance share setup. Setup runs separately from refresh jobs. Up to two collections can initialize at once per process. Time spent waiting for a setup worker counts toward the 60-second setup timeout. The read timeout starts after setup finishes. If setup fails, the next request can retry. You can call `setup()` or `await asetup()` at startup to catch a mismatched source or schema before accepting traffic.
+
+After running `01_index.py`, start the AgentOS example with Python or run `uvicorn 03_agent_os:app` from this directory.
+
+```python
+def check_index(discovered: int, published: int) -> None:
+    if published and discovered < published // 2:
+        raise ValueError("Unexpected drop in page count")
+
+
+report = await docs.arefresh(validate_discovery=check_index, on_progress=print)
+if report.status == "partial":
+    print(report.errors, report.failed_paths)
+```
+
+Both callbacks are synchronous. Discovery validation runs under the namespace lock before page downloads and may abort by raising. The threshold above is an example application policy. A progress callback receives `PageSyncProgress` in the calling thread for `refresh()` or on the worker for `arefresh()`. Use `stream_refresh()` or `astream_refresh()` for snapshots followed by a `SyncReport`. Close streams early with `close()` or `await aclose()` if you stop consuming them.
+
+Refresh fetches pages again and checks normalized content and existing vectors. Each page publishes its catalog row, body and sections in a single transaction. A partial run can include successful updates. Retry after resolving errors.
+
+Incomplete discovery and failed pages prevent pruning. When discovery is incomplete, refresh logs a warning with the total issue count and up to 20 reasons, such as `https://example.org/llms.txt line 42: unsupported entry`. Malformed entries are identified by line number only, and URL credentials and query strings in rejected links are redacted. Use entries like `- [Tools](tools.md)` in your index. A bare URL, an autolink such as `<https://example.org/tools.md>` or a placeholder such as `[Tools](#)` can trigger `incomplete_discovery`. Links within descriptive prose are ignored. A complete, successful refresh also removes obsolete failed attempts for pages that were never published.
+
+Each read checks the source binding in the same database snapshot as the results. After moving a source, update the URL on all serving replicas. Replicas still configured with the previous URL will reject reads. Inspect `inspect_page_source()` and use the dry run of `migrate_page_source()` before an intentional HTTPS relocation with the same index path.
+
+Pass `knowledge=docs, search_knowledge=True` to an Agent or Team. For custom prefetch, register `AgentOS(db=db, agents=[agent], knowledge=[docs])` and leave knowledge off that agent. Use `Registry(knowledge=[docs])` for saved configurations. The management API can list catalog rows and search. Page updates and deletes go through refresh. AgentOS rejects generic uploads, per-row refreshes, edits and deletes on managed pages with HTTP 400. Page search does not support metadata filters.
+
+Use `read_page` for bounded slices, `list_pages` for pagination and `grep_pages` for exact matches. Each has an async variant prefixed with `a`. Pass a hit's `revision` to `read_full_page`. A changed revision raises `PageChanged` and an oversized page returns `None`. Check `partial`, `truncated`, `omitted_count` and `warnings` when interpreting search results. An incomplete result cannot establish absence.
+
+```python
+search_tools = docs.get_tools(page_results=True, transport="mcp")
+file_tools = docs.filesystem.tools(transport="mcp")
+result = docs.filesystem.run_command_result('rg -il "Agent" /')
+print(result.text, result.errors)
+```
+
+The default tool transport is chat. The adapter caches bounded bodies per instance and checks current publication before reuse. PostgreSQL remains authoritative across replicas.
+
+## Normalization and reindexing
+
+`format="markdown"` preserves Markdown with the coordinator's line-ending normalization. `"fumadocs"` and `"mintlify"` convert MDX components, remove the index preamble and strip top-level imports and exports. Fumadocs also decodes serializer escapes by default. For more control, pass `transform=DocumentationMarkdown(...)` instead of `format`.
+
+New collections automatically include the built-in profile, Agno's behavior revision for that profile and effective options in the existing index fingerprint. Changes to those inputs, model, provider, dimensions or chunking invalidate matching embeddings. Changing citation URLs, display names or search tuning alone does not require new embeddings. Use `refresh(reindex=True)` to force a rebuild.
+
+For a custom callable accepting `(text, *, path)` or custom component renderers, supply `index_version` and change it when behavior changes. An explicit version replaces automatic normalization versioning. Lower-level `Knowledge.sync_pages` and its async and streaming variants retain their existing version semantics.
+
+## Adopt an existing index
+
+Use the original content database and catalog, filesystem table and namespace, vector table, embedder, source, transform and version. Generated names are for new collections. This example adopts a Fumadocs site. Set `DB_URL` and `DOCS_URL` to the existing database and source. Set `DOCS_PUBLIC_URL` if the site uses a different citation URL. Replace the example names and search settings with the values from your existing configuration. If you customized the catalog, pass its original `knowledge_table` to `PostgresDb`.
+
+```python
+from os import environ
+
+from agno.db.postgres import PostgresDb
+from agno.fs import FileSystem
+from agno.fs.db import DbFileSystem
+from agno.knowledge import DocsKnowledge
+from agno.knowledge.embedder.openai import OpenAIEmbedder
+from agno.knowledge.page import DocumentationMarkdown, PageSearchConfig
+from agno.vectordb.pgvector import HNSW, PgVector, SearchType
+
+db = PostgresDb(db_url=environ["DB_URL"], db_schema="ai")
+docs = DocsKnowledge(
+    id="agno-docs",
+    name="Docs Knowledge",
+    db=db,
+    url=environ["DOCS_URL"],
+    public_url=environ.get("DOCS_PUBLIC_URL"),
+    transform=DocumentationMarkdown(profile="fumadocs", strip_esm=False),
+    index_version="1",
+    page_store=FileSystem(
+        DbFileSystem(db=db, table_name="docs_files", db_schema="ai"),
+        namespace="agno-docs",
+        max_file_bytes=4 * 1024 * 1024,
+        max_namespace_bytes=256 * 1024 * 1024,
+    ),
+    vector_db=PgVector(
+        db=db,
+        schema="ai",
+        table_name="docs_knowledge",
+        search_type=SearchType.hybrid,
+        vector_index=HNSW(ef_search=200),
+        embedder=OpenAIEmbedder(id="text-embedding-3-small", dimensions=1536),
+    ),
+    page_search=PageSearchConfig(
+        enable_seqscan=False,
+        parallel_setup_cost=0,
+        parallel_tuple_cost=0,
+        max_parallel_workers_per_gather=4,
+        min_parallel_table_scan_size=0,
+    ),
+)
+docs.setup()
+print(docs.inspect_page_source())
+```
+
+Keep the original name for saved references. Compare the printed binding and a few page revisions with the old instance before refreshing. An unchanged site with valid vectors should report `unchanged`. **Removing the explicit version switches fingerprints and rebuilds the index on the next refresh.** Schedule this deliberately if you want to switch to automatic versioning.
+
+If setup raises `SchemaOutdatedError`, stop writers and back up the database. Verify the exact schema and table. For a legacy filesystem keyed by `(namespace, path)`, review [the PostgreSQL migration](../../../libs/agno/migrations/migrate_filesystem_postgres.py) and run `DbFileSystem(db=db, table_name="docs_files", db_schema="ai").upgrade_schema()` once on the matching database. This adds the shared user partition. Run setup again before serving traffic. Setup never performs this migration. If setup reports missing data columns, verify the table name and restore the correct schema from backup before starting.
+
+## Search tuning
+
+The default DocsKnowledge HNSW search breadth is 200, matching the vector candidate limit. Generic HNSW defaults to 5. Wider searches can improve approximate recall at the cost of more work. `PageSearchConfig` already requests custom plans for the namespace index. The sequential scan and parallel cost overrides in the adoption example depend on your corpus and PostgreSQL resources. Benchmark recall at 5 and 10, conceptual queries and latency under concurrent load before copying those settings. Parallel alternative queries disable PostgreSQL worker fan-out.
+
+The coordinator batches OpenAI sections within a page and query alternatives within a search. It caps batches at 100, supplies supported dimensions, sets zero SDK retries and limits each call to the smaller of 30 seconds and the remaining operation budget. Enabling batch mode on the embedder is unnecessary for these calls.
