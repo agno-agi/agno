@@ -2,8 +2,10 @@ import asyncio
 import inspect
 import time
 from collections import OrderedDict
+from dataclasses import dataclass, field
 from typing import Any, AsyncGenerator, Dict, List, NamedTuple, Optional, Tuple, Type, cast
 from uuid import uuid4
+from weakref import WeakValueDictionary
 
 from agno.db.base import AsyncBaseDb, BaseDb, SessionType
 from agno.os.interfaces.msteams.helpers import TeamsChannelAccount
@@ -73,6 +75,16 @@ class MemberCache:
         self._entries.move_to_end(key)
         while len(self._entries) > self.MAX_ENTRIES:
             self._entries.popitem(last=False)
+
+
+@dataclass
+class MSTeamsState:
+    """What one interface remembers between activities, kept when its routes are built again."""
+
+    deduplicator: ActivityDeduplicator = field(default_factory=ActivityDeduplicator)
+    member_cache: MemberCache = field(default_factory=MemberCache)
+    # One turn at a time per personal chat in this process; an entry goes once no turn holds or waits on it
+    turns: "WeakValueDictionary[str, asyncio.Lock]" = field(default_factory=WeakValueDictionary)
 
 
 class _SessionConfig(NamedTuple):

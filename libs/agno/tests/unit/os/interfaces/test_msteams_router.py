@@ -10,7 +10,6 @@ from contextlib import asynccontextmanager, contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
-from weakref import WeakValueDictionary
 
 import pytest
 
@@ -37,7 +36,7 @@ from agno.os.interfaces.msteams import router as router_module
 from agno.os.interfaces.msteams.formatting import format_reasoning
 from agno.os.interfaces.msteams.router import attach_routes
 from agno.os.interfaces.msteams.security import _VerifiedToken
-from agno.os.interfaces.msteams.state import resolve_session_config
+from agno.os.interfaces.msteams.state import MSTeamsState, resolve_session_config
 from agno.remote.base import RemoteDb
 from agno.run.agent import RunContentEvent, RunErrorEvent, RunOutput, ToolCallStartedEvent
 from agno.run.base import RunStatus
@@ -1539,14 +1538,18 @@ def _held_until(release, events):
 
 
 @asynccontextmanager
-async def _concurrent(entity):
+async def _concurrent(entity, **options):
     """`_webhook` with typing quiet, each reply recorded in `events`, and a client that can post messages together."""
     events: list = []
 
     async def reply(service_url, conversation_id, text, *args, **kwargs):
         events.append(("reply", text))
 
-    with _webhook(agent=entity) as client, patch(_TYPING, new_callable=AsyncMock), patch(_SEND, side_effect=reply):
+    with (
+        _webhook(agent=entity, **options) as client,
+        patch(_TYPING, new_callable=AsyncMock),
+        patch(_SEND, side_effect=reply),
+    ):
         # A test client runs each request's background work before it returns; this one lets two run at once
         transport = httpx.ASGITransport(app=client.app)
         async with httpx.AsyncClient(transport=transport, base_url="http://teams") as teams:
@@ -1638,27 +1641,34 @@ async def test_messages_in_a_channel_thread_or_group_chat_still_run_together(kin
             await asyncio.gather(first, second)
 
 
-async def test_a_chat_keeps_no_lock_once_its_turns_end():
-    maps = []
-
-    def recorded():
-        maps.append(WeakValueDictionary())
-        return maps[-1]
-
+async def test_a_greeting_is_answered_without_waiting_for_the_chats_turn():
     release = asyncio.Event()
     entity = _entity()
-    with patch.object(router_module, "WeakValueDictionary", side_effect=recorded):
-        async with _concurrent(entity) as (teams, events):
-            entity.arun = _held_until(release, events)
-            first = asyncio.create_task(teams.post("/messages", json=_activity(id="long", text="long")))
-            await _until(lambda: len(events) > 0)
-            second = asyncio.create_task(teams.post("/messages", json=_activity(id="short", text="short")))
-            await asyncio.sleep(0.05)
-            (turns,) = maps
-            assert list(turns) == ["msteams:agent:c"]
-            release.set()
-            await asyncio.gather(first, second)
-            assert list(turns) == []
+    async with _concurrent(entity) as (teams, events):
+        entity.arun = _held_until(release, events)
+        first = asyncio.create_task(teams.post("/messages", json=_activity(id="long", text="long")))
+        await _until(lambda: len(events) > 0)
+        mention = _activity(id="hi", text="<at>Bot</at>", recipient={"id": "bot"}, entities=_mentions(("bot", "Bot")))
+        await asyncio.wait_for(teams.post("/messages", json=mention), 2)
+        assert [event[:2] for event in events] == [("run", "long"), ("reply", "Hi! How can I help?")]
+        release.set()
+        await asyncio.wait_for(first, 5)
+
+
+async def test_a_chat_keeps_no_lock_once_its_turns_end():
+    state = MSTeamsState()
+    release = asyncio.Event()
+    entity = _entity()
+    async with _concurrent(entity, state=state) as (teams, events):
+        entity.arun = _held_until(release, events)
+        first = asyncio.create_task(teams.post("/messages", json=_activity(id="long", text="long")))
+        await _until(lambda: len(events) > 0)
+        second = asyncio.create_task(teams.post("/messages", json=_activity(id="short", text="short")))
+        await asyncio.sleep(0.05)
+        assert list(state.turns) == ["msteams:agent:c"]
+        release.set()
+        await asyncio.gather(first, second)
+        assert list(state.turns) == []
 
 
 async def test_a_message_that_waits_too_long_is_not_run_and_its_sender_is_told(caplog):
@@ -1686,6 +1696,48 @@ async def test_a_message_that_waits_too_long_is_not_run_and_its_sender_is_told(c
                 ]
     # One line per message not run, naming no person or chat
     assert caplog.text.count("MSTeams: message not run: an earlier one in the chat is still running") == 2
+
+
+async def test_routes_built_again_keep_the_chats_turns_and_the_messages_seen():
+    release = asyncio.Event()
+    events: list = []
+    entity = _entity(arun=_held_until(release, events))
+
+    async def reply(service_url, conversation_id, text, *args, **kwargs):
+        events.append(("reply", text))
+
+    with (
+        patch.dict("os.environ", {"MICROSOFT_APP_SKIP_JWT_VALIDATION": "true"}, clear=True),
+        patch(_TYPING, new_callable=AsyncMock),
+        patch(_SEND, side_effect=reply),
+    ):
+        interface = MSTeams(agent=entity)
+        # AgentOS builds an interface's routes again on resync, or when get_app runs again
+        apps = [FastAPI(), FastAPI()]
+        for app in apps:
+            app.include_router(interface.get_router())
+        before, after = (
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://teams") for app in apps
+        )
+        async with before, after:
+            held = asyncio.create_task(before.post("/msteams/messages", json=_activity(id="long", text="long")))
+            await _until(lambda: len(events) > 0)
+            # Teams sends the same activity again; only its id marks it as seen
+            redelivered = await asyncio.wait_for(
+                after.post("/msteams/messages", json=_activity(id="long", text="again")), 2
+            )
+            assert redelivered.json() == {"status": "duplicate"}
+            short = asyncio.create_task(after.post("/msteams/messages", json=_activity(id="short", text="short")))
+            await asyncio.sleep(0.2)
+            assert [event[:2] for event in events] == [("run", "long")]
+            release.set()
+            await asyncio.wait_for(asyncio.gather(held, short), 5)
+    assert [event[:2] for event in events] == [
+        ("run", "long"),
+        ("reply", "re long"),
+        ("run", "short"),
+        ("reply", "re short"),
+    ]
 
 
 # === Sender authorization: credentials configured, so each sender is checked ===
@@ -2062,6 +2114,92 @@ def test_a_channel_sender_is_looked_up_in_the_channel_once_for_all_its_threads()
     assert [call.kwargs["user_id"] for call in entity.arun.await_args_list] == ["tenant:sentinel-oid"] * 2
     # Each thread keeps its own session
     assert len({call.kwargs["session_id"] for call in entity.arun.await_args_list}) == 2
+
+
+@contextmanager
+def _checked_concurrent(entity, check_member):
+    """`_checked` with replies recorded in `events`, the roster answered by `check_member`, and a client that can post
+    messages together."""
+    events: list = []
+
+    async def reply(service_url, conversation_id, text, *args, **kwargs):
+        events.append(("reply", text))
+
+    with (
+        _checked(entity) as (app, _),
+        patch("agno.os.interfaces.msteams.router.get_member", side_effect=check_member),
+        patch(_TYPING, new_callable=AsyncMock),
+        patch(_SEND, side_effect=reply),
+    ):
+        yield app, httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://teams"), events
+
+
+def _account():
+    return helpers.TeamsChannelAccount.model_validate(_ACCOUNT)
+
+
+async def test_a_message_after_new_runs_in_the_new_session_even_when_its_sender_check_ends_first(tmp_path):
+    slow_check = asyncio.Event()
+    checks: list = []
+
+    async def check_member(service_url, conversation_id, member_id, config):
+        checks.append(conversation_id)
+        if len(checks) == 1:
+            # The /new message's check is slow, so the next message's check would end first
+            await slow_check.wait()
+        return _account()
+
+    entity = _entity(db=SqliteDb(db_file=str(tmp_path / "checked.db")))
+    with _checked_concurrent(entity, check_member) as (_, client, events):
+        entity.arun = _held_until(asyncio.Event(), events)
+        async with client as teams:
+            # Twice, each in its own chat, so each /new meets a sender not yet in the roster cache
+            for chat in ["a:personal", "a:personal-2"]:
+                slow_check.clear()
+                checks.clear()
+                start = len(events)
+                conversation = {"id": chat, "conversationType": "personal"}
+                reset = asyncio.create_task(
+                    teams.post("/messages", json=_teams_activity(f"new-{chat}", "/new", conversation=conversation))
+                )
+                await _until(lambda: len(checks) == 1)
+                quick = asyncio.create_task(
+                    teams.post("/messages", json=_teams_activity(f"quick-{chat}", "quick", conversation=conversation))
+                )
+                await asyncio.sleep(0.2)
+                slow_check.set()
+                await asyncio.wait_for(asyncio.gather(reset, quick), 5)
+                (session_id,) = [event[2] for event in events[start:] if event[0] == "run"]
+                assert session_id.startswith(f"msteams:agent:{chat}:")
+                assert [event[:2] for event in events[start:]] == [
+                    ("reply", "New conversation started!"),
+                    ("run", "quick"),
+                    ("reply", "re quick"),
+                ]
+
+
+async def test_a_sender_refused_while_waiting_is_told_the_reason_not_that_the_bot_is_busy():
+    async def check_member(service_url, conversation_id, member_id, config):
+        return _account()
+
+    release = asyncio.Event()
+    entity = _entity()
+    with (
+        patch.object(router_module, "_TURN_WAIT_SECONDS", 0.1),
+        _checked_concurrent(entity, check_member) as (app, client, events),
+    ):
+        entity.arun = _held_until(release, events)
+        app.state.authorization_enabled = True
+        # The sender may run the first message, then loses access while it runs
+        app.state.authorization_provider = SimpleNamespace(aauthorize_route=AsyncMock(side_effect=[True, False]))
+        async with client as teams:
+            first = asyncio.create_task(teams.post("/messages", json=_teams_activity("long", "long")))
+            await _until(lambda: len(events) > 0)
+            await asyncio.wait_for(teams.post("/messages", json=_teams_activity("late", "late")), 2)
+            release.set()
+            await asyncio.wait_for(first, 5)
+    # A refused sender sees only the reason, never the busy notice
+    assert [event[:2] for event in events] == [("run", "long"), ("reply", _NO_ACCESS), ("reply", "re long")]
 
 
 def test_an_interface_requires_an_entity():

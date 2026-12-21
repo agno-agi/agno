@@ -6,6 +6,7 @@ from agno.agent import Agent, RemoteAgent
 from agno.os.interfaces.base import BaseInterface
 from agno.os.interfaces.msteams.helpers import MSTeamsConfig
 from agno.os.interfaces.msteams.router import attach_routes
+from agno.os.interfaces.msteams.state import MSTeamsState
 from agno.team import RemoteTeam, Team
 from agno.workflow import RemoteWorkflow, Workflow
 
@@ -73,6 +74,8 @@ class MSTeams(BaseInterface):
         # Built once and shared with the router: the cached bot access token
         # lives on it, so a per-call config would re-authenticate every time.
         self._config: Optional[MSTeamsConfig] = None
+        # Kept here, so routes built again (an AgentOS resync) keep the chats' turns and the messages seen
+        self._state = MSTeamsState()
 
         if not (self.agent or self.team or self.workflow):
             raise ValueError("MSTeams requires an agent, team, or workflow")
@@ -101,6 +104,7 @@ class MSTeams(BaseInterface):
             max_file_size=self.max_file_size,
             authorize_senders=self.authorize_senders,
             resolve_user_identity=self.resolve_user_identity,
+            state=self._state,
         )
 
         return self.router

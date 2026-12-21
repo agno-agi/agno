@@ -2,7 +2,6 @@ import asyncio
 from contextlib import nullcontext
 from dataclasses import replace
 from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Tuple, Union
-from weakref import WeakValueDictionary
 
 from fastapi import APIRouter, BackgroundTasks, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -33,8 +32,7 @@ from agno.os.interfaces.msteams.security import (
     verify_bot_framework_token,
 )
 from agno.os.interfaces.msteams.state import (
-    ActivityDeduplicator,
-    MemberCache,
+    MSTeamsState,
     find_chat_session,
     resolve_entity_id,
     resolve_session_config,
@@ -269,6 +267,7 @@ def attach_routes(
     max_file_size: int = 1_073_741_824,  # 1GB
     authorize_senders: bool = True,
     resolve_user_identity: bool = False,
+    state: Optional[MSTeamsState] = None,
 ) -> APIRouter:
     if agent is None and team is None and workflow is None:
         raise ValueError("Either agent, team, or workflow must be provided.")
@@ -281,10 +280,10 @@ def attach_routes(
     entity_id = resolve_entity_id(entity, entity_type)
 
     session_config = resolve_session_config(entity, entity_type)
-    deduplicator = ActivityDeduplicator()
-    member_cache = MemberCache()
-    # One turn at a time per personal chat in this process; an entry goes once no turn holds or waits on it
-    turns: "WeakValueDictionary[str, asyncio.Lock]" = WeakValueDictionary()
+    # The interface passes its own state, so routes built again keep the chats' turns and the messages seen
+    if state is None:
+        state = MSTeamsState()
+    deduplicator, member_cache, turns = state.deduplicator, state.member_cache, state.turns
 
     # The interface passes its own config, which holds the cached bot token;
     # built here only when the router is used directly.
@@ -463,6 +462,30 @@ def attach_routes(
         stream: Optional[MSTeamsStream] = None
         turn: Optional[asyncio.Lock] = None
         try:
+            parsed = extract_activity_content(activity)
+            answerable = parsed is not None and bool(
+                parsed.text or parsed.image_attachments or parsed.file_attachments or parsed.has_html_attachment
+            )
+            # Like Slack, everyone in a channel thread or group chat shares its session; a channel thread's
+            # conversation id carries its root message, so each thread has its own
+            session_scope = f"msteams:{entity_id}:{conversation_id}"
+            waited_too_long = False
+            if personal and answerable:
+                # In line before the first await, so replies keep the order the messages arrived in, even when a
+                # later message's sender check ends first; a message sent after /new then runs in the new session
+                lock = turns.get(session_scope)
+                if lock is None:
+                    lock = turns[session_scope] = asyncio.Lock()
+                try:
+                    # Acquired in this task, so a wait that times out never leaves the lock held; asyncio.timeout
+                    # needs Python 3.11, as the Teams extra does
+                    async with asyncio.timeout(_TURN_WAIT_SECONDS):  # type: ignore[attr-defined]
+                        await lock.acquire()
+                except TimeoutError:
+                    waited_too_long = True
+                else:
+                    turn = lock
+
             authority: Optional[RunAuthorization] = None
             if check_senders:
                 # Before any other reply or typing: a refused sender sees only the reason
@@ -473,32 +496,16 @@ def attach_routes(
                     return
                 user_id, authority = checked
 
-            parsed = extract_activity_content(activity)
+            if waited_too_long:
+                log_warning("MSTeams: message not run: an earlier one in the chat is still running")
+                await _end_with_notice(reply, None, _BUSY_MESSAGE)
+                return
             if parsed is None:
                 await _end_with_notice(reply, None, _UNSUPPORTED_MESSAGE)
                 return
-            if not (parsed.text or parsed.image_attachments or parsed.file_attachments or parsed.has_html_attachment):
+            if not answerable:
                 await _end_with_notice(reply, None, _GREETING_MESSAGE)
                 return
-
-            # Like Slack, everyone in a channel thread or group chat shares its session; a channel thread's
-            # conversation id carries its root message, so each thread has its own
-            session_scope = f"msteams:{entity_id}:{conversation_id}"
-            if personal:
-                # Replies keep the order of the messages, and a message sent after /new runs in the new session
-                lock = turns.get(session_scope)
-                if lock is None:
-                    lock = turns[session_scope] = asyncio.Lock()
-                try:
-                    # Acquired in this task, so a wait that times out never leaves the lock held; asyncio.timeout
-                    # needs Python 3.11, as the Teams extra does
-                    async with asyncio.timeout(_TURN_WAIT_SECONDS):  # type: ignore[attr-defined]
-                        await lock.acquire()
-                except TimeoutError:
-                    log_warning("MSTeams: message not run: an earlier one in the chat is still running")
-                    await _end_with_notice(reply, None, _BUSY_MESSAGE)
-                    return
-                turn = lock
             if parsed.text.lower() == "/new":
                 if personal:
                     await _start_new_conversation(reply, session_scope, user_id)
