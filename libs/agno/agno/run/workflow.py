@@ -821,6 +821,43 @@ class WorkflowRunOutput:
     pause_kind: Optional[Union[PauseKind, str]] = None
 
     @property
+    def failed_steps(self) -> List[StepOutput]:
+        """Explicit failures in the returned step tree, including tolerated failures.
+
+        Report the failing children instead of repeating their aggregate container.
+        Pauses and missing success flags are not evidence of failure.
+        """
+        failures: List[StepOutput] = []
+
+        def visit(step: StepOutput) -> None:
+            before = len(failures)
+            for child in step.steps or ():
+                visit(child)
+            if len(failures) == before and step.explicit_success is False and not step.is_paused:
+                failures.append(step)
+
+        for result in self.step_results:
+            if isinstance(result, list):
+                for step in result:
+                    visit(step)
+            else:
+                visit(result)
+        return failures
+
+    def raise_for_status(self, *, check_steps: bool = True) -> None:
+        """Raise RunStatusError for an incomplete or unsuccessful workflow.
+
+        By default even a completed workflow must have no explicitly failed steps.
+        Set check_steps=False if the workflow intentionally tolerates failures.
+        For required steps, also check presence and step.explicit_success is True.
+        """
+        failures = self.failed_steps if check_steps else []
+        if self.status != RunStatus.completed or failures:
+            from agno.exceptions import RunStatusError
+
+            raise RunStatusError(self, failures)
+
+    @property
     def is_paused(self) -> bool:
         """Check if the workflow is paused waiting for step confirmation or router selection"""
         return self.status == RunStatus.paused
@@ -1019,8 +1056,10 @@ class WorkflowRunOutput:
         parsed_step_results: List[Union[StepOutput, List[StepOutput]]] = []
         if step_results:
             for step_output_dict in step_results:
-                # Reconstruct StepOutput from dict
-                parsed_step_results.append(StepOutput.from_dict(step_output_dict))
+                if isinstance(step_output_dict, list):
+                    parsed_step_results.append([StepOutput.from_dict(item) for item in step_output_dict])
+                else:
+                    parsed_step_results.append(StepOutput.from_dict(step_output_dict))
 
         # Parse step_executor_runs
         step_executor_runs_data = data.pop("step_executor_runs", [])

@@ -1,9 +1,15 @@
 import re
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
 from agno.models.message import Message
+
+if TYPE_CHECKING:
+    from agno.run.agent import RunOutput
+    from agno.run.team import TeamRunOutput
+    from agno.run.workflow import WorkflowRunOutput
+    from agno.workflow.types import StepOutput
 
 # Credential shapes that provider error messages sometimes echo back. Applied to text
 # that gets persisted or served over an API, where it reaches a wider audience than logs.
@@ -114,6 +120,45 @@ class AgnoError(Exception):
 
     def __str__(self) -> str:
         return str(self.message)
+
+
+class RunWaitTimeout(TimeoutError):
+    """Polling expired. Use run_id and session_id to resume waiting without resubmitting."""
+
+    def __init__(self, run_id: str, session_id: str, timeout: Optional[float]):
+        self.run_id = run_id
+        self.session_id = session_id
+        super().__init__(f"Timed out waiting for run {run_id} (session {session_id}) after {timeout}s")
+
+
+class RunStatusError(AgnoError):
+    """An explicit run.raise_for_status() check did not find a successful result."""
+
+    def __init__(
+        self,
+        run: Union["RunOutput", "TeamRunOutput", "WorkflowRunOutput"],
+        failed_steps: Optional[List["StepOutput"]] = None,
+    ):
+        from agno.run.base import RunStatus
+
+        self.run_id = run.run_id
+        self.session_id = run.session_id
+        self.status = run.status
+        self.failed_steps = failed_steps or []
+        status = getattr(run.status, "value", run.status)
+        message = f"Run {run.run_id} (session {run.session_id}) has status {status}"
+        if run.status in (RunStatus.error, RunStatus.cancelled):
+            cause = run.error_cause or run.cancellation_stage
+            if cause:
+                message += f" ({getattr(cause, 'value', cause)})"
+            if run.content:
+                message += f": {run.content}"
+        if self.failed_steps:
+            step = self.failed_steps[0]
+            message += f". Failed step {step.step_name or step.step_id or '<unnamed>'}"
+            if step.error or step.content:
+                message += f": {step.error or step.content}"
+        super().__init__(redact_secrets(message))
 
 
 class ModelAuthenticationError(AgnoError):
