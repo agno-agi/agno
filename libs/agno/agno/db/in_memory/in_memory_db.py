@@ -3,7 +3,7 @@ import time
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Literal, Optional, Sequence, Set, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Literal, Optional, Sequence, Set, Tuple, Union, cast
 from uuid import uuid4
 
 from agno.db.base import BaseDb, SessionType
@@ -79,6 +79,9 @@ class InMemoryDb(BaseDb):
         self._run_object_cache: Dict[str, Dict[str, Tuple[Dict[str, Any], Any]]] = {}
         # Serializes the writes of a stored run, as the row lock of a runs table does
         self._run_write_lock = threading.Lock()
+        # Serializes member-list changes, agent run admissions and session saves, as a session row lock does.
+        # Taken before _run_write_lock, never while holding it.
+        self._sharing_lock = threading.RLock()
         self._memories: List[Dict[str, Any]] = []
         self._component_metrics: List[Dict[str, Any]] = []
         # None until a calculation started
@@ -401,6 +404,13 @@ class InMemoryDb(BaseDb):
     def upsert_session(
         self, session: Session, deserialize: Optional[bool] = True
     ) -> Optional[Union[Session, Dict[str, Any]]]:
+        # A member-list change cannot land between this save's read of the stored row and its write.
+        with self._sharing_lock:
+            return self._upsert_session(session, deserialize)
+
+    def _upsert_session(
+        self, session: Session, deserialize: Optional[bool] = True
+    ) -> Optional[Union[Session, Dict[str, Any]]]:
         try:
             # Serialize without runs: the runs list on the stored row is
             # maintained incrementally by upsert_run, and re-serializing every
@@ -428,6 +438,14 @@ class InMemoryDb(BaseDb):
                 existing_uid = existing_session.get("user_id")
                 if existing_uid is not None and existing_uid != session_dict.get("user_id"):
                     return None
+                if isinstance(session, AgentSession):
+                    from agno.session.sharing import keep_sharing
+
+                    # Who the session is shared with changes only through set_session_members and
+                    # add_session_member: a save, often of an older copy, keeps the stored member list.
+                    session_dict["metadata"] = keep_sharing(
+                        session_dict.get("metadata"), existing_session.get("metadata")
+                    )
                 session_dict["updated_at"] = int(time.time())
                 # The stored created_at, which a session keeps
                 if existing_session.get("created_at") is not None:
@@ -652,6 +670,74 @@ class InMemoryDb(BaseDb):
         except Exception as e:
             log_error(f"Error upserting run: {str(e)}")
             raise e
+
+    def set_session_members(
+        self, session_id: str, members: List[str], *, user_id: Optional[str] = None, is_admin: bool = False
+    ) -> Optional[Session]:
+        """Set who an agent session is shared with, reading and writing the member list as one locked step.
+
+        Raises ValueError for a missing or unowned session and PermissionError for a caller who may not
+        share it. Returns the updated session.
+        """
+        from agno.session.sharing import shared_metadata
+
+        with self._sharing_lock:
+            stored = self._sessions.get(session_id)
+            if stored is None or stored.get("session_type") != SessionType.AGENT.value:
+                raise ValueError(f"Session {session_id} not found")
+            stored["metadata"] = shared_metadata(stored, members, user_id, is_admin)
+            stored["updated_at"] = int(time.time())
+        return cast(Optional[Session], self.get_session(session_id=session_id, session_type=SessionType.AGENT))
+
+    def add_session_member(self, session_id: str, user_id: str) -> bool:
+        """Add user_id as a member of an owned agent session, reading and writing the member list as one locked step.
+
+        Returns False, writing nothing, for a missing or unowned session, or when user_id owns it or is a member.
+        """
+        from agno.session.sharing import joined_metadata
+
+        with self._sharing_lock:
+            stored = self._sessions.get(session_id)
+            if stored is None or stored.get("session_type") != SessionType.AGENT.value:
+                return False
+            metadata = joined_metadata(stored, user_id)
+            if metadata is None:
+                return False
+            stored["metadata"] = metadata
+            stored["updated_at"] = int(time.time())
+            return True
+
+    def append_agent_run_if_absent(
+        self, session_id: str, run_dict: Dict[str, Any], user_id: Optional[str] = None
+    ) -> Optional[bool]:
+        """Append a run to an agent session the caller may run in, unless it is already stored, as one locked step.
+
+        Raises SessionAccessError for a caller who may not run in the session, even when the run is already
+        stored. Returns True (appended), False (already stored) or None (no session row, or an unowned one an
+        identified caller must claim first).
+        """
+        from agno.session.sharing import SessionAccessError, can_run_in_session
+
+        # The store keeps its own copy, as upsert_run does.
+        run = deepcopy(run_dict)
+        run["created_at"] = run.get("created_at") or int(time.time())
+        with self._sharing_lock:
+            stored = self._sessions.get(session_id)
+            if stored is None or stored.get("session_type") != SessionType.AGENT.value:
+                return None
+            if stored.get("user_id") is None and user_id is not None:
+                return None
+            if not can_run_in_session(stored, user_id):
+                raise SessionAccessError(f"Session {session_id} belongs to another user")
+            with self._run_write_lock:
+                runs = stored.get("runs") or []
+                if any(isinstance(item, dict) and item.get("run_id") == run.get("run_id") for item in runs):
+                    return False
+                stored["runs"] = runs
+                runs.append(run)
+                stored["updated_at"] = int(time.time())
+        self._reopen_metrics_days([run["created_at"]])
+        return True
 
     def update_run_in_session(
         self,

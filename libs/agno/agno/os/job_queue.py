@@ -162,6 +162,8 @@ _BUSY_RETRY_SECONDS = 5
 WORKER_LOST_REPLY = (
     "This message was not answered because the server stopped or restarted while it was being worked on."
 )
+# What a queued run shows when its caller lost access to the shared session before a worker started it.
+SESSION_ACCESS_REMOVED_REPLY = "Access to this session was removed before the run started"
 
 
 def resolve_stop_timeout(config: QueueConfig) -> int:
@@ -2505,6 +2507,77 @@ class QueueWorker:
         else:
             await self._aretry_or_fail_ticket(job_id, attempt, target.reason, self._retry_delay(attempt))
 
+    async def _afail_refused_run(self, job: Dict[str, Any], component: Any) -> None:
+        """End a run whose caller may no longer run in its session: its row ERROR, its ticket failed for good.
+
+        Same row-first rule as _afail_unbuildable: when the row cannot be written the claim is left to go stale.
+        """
+        job_id, attempt = job["id"], job["attempt"]
+        if not await self._apersist_refused_run(job, component):
+            log_error(
+                f"Job queue: could not persist the refusal of job {job_id}; "
+                "leaving it stale instead of terminalizing the ticket"
+            )
+            return
+        await self._asettle_ticket(job_id, attempt, "failed", f"permanent: {SESSION_ACCESS_REMOVED_REPLY}")
+        with contextlib.suppress(Exception):
+            await self._terminate_stream_view(job)
+
+    async def _apersist_refused_run(self, job: Dict[str, Any], component: Any) -> bool:
+        """Write ERROR on the refused run's own row, keeping its user_id. False when nothing could be written.
+
+        Never the whole-session fallback of _persist_run_error: it reads the session as the caller, who is
+        refused again, and it saves the session row.
+        """
+        from agno.agents._hitl import db_call
+        from agno.db.utils import canonical_run_status
+        from agno.run.base import RunStatus
+        from agno.run.status_persist import RunPersistOutcome, apersist_run_status
+
+        error = RunStatus.error.value
+        try:
+            outcome = await apersist_run_status(
+                component,
+                job["component_type"],
+                session_id=job["session_id"],
+                run_id=job["id"],
+                fields={"status": error},
+                content_if_absent=SESSION_ACCESS_REMOVED_REPLY,
+                user_id=job.get("user_id"),
+                expected_attempt=job["attempt"],
+            )
+            if outcome is not RunPersistOutcome.UNAVAILABLE:
+                # Written, owned by a newer attempt, already terminal, or no row of this run to leave stuck.
+                return True
+            db = getattr(component, "db", None)
+            if not callable(getattr(db, "update_run_if_matches", None)):
+                return False
+            row = await db_call(db, "get_run", job["id"], deserialize=False)
+            if row is None:
+                return True
+            run_data = row.get("run_data") or {}
+            status = canonical_run_status(row.get("status") or run_data.get("status"))
+            if status in (RunStatus.completed.value, RunStatus.cancelled.value):
+                return True
+            fields: Dict[str, Any] = {"status": error}
+            if not run_data.get("content"):
+                fields["content"] = SESSION_ACCESS_REMOVED_REPLY
+            # Only while the run still holds the status read above: a writer that changed it since wins.
+            return bool(
+                await db_call(
+                    db,
+                    "update_run_if_matches",
+                    job["id"],
+                    job["session_id"],
+                    {"status": status},
+                    fields,
+                    user_id=job.get("user_id"),
+                )
+            )
+        except Exception as e:
+            log_warning(f"Job queue: could not persist the refusal of job {job.get('id')}: {e}")
+            return False
+
     async def _asettle_ticket(
         self, job_id: str, attempt: int, status: str, error: Optional[str] = None, shielded: bool = False
     ) -> bool:
@@ -2751,6 +2824,7 @@ class QueueWorker:
     async def _execute_claimed_inner(self, job: Dict[str, Any], ownership: Any = None) -> None:
         from agno.exceptions import AgentBusyError, RunCancelledException, RunNotContinuableError, RunNotFoundError
         from agno.run.base import RunStatus
+        from agno.session.sharing import SessionAccessError
 
         job_id, attempt = job["id"], job["attempt"]
         job_type = job.get("job_type", "run")
@@ -2798,6 +2872,11 @@ class QueueWorker:
                     # Only a sandboxed agent's pending row records attachments.
                     **({"media": media} if media and getattr(component_for_stamp, "sandbox", None) is not None else {}),
                 )
+            except SessionAccessError:
+                # The caller lost access to the session after the run was accepted. A retry is refused the
+                # same way, so the run ends here, before it executes.
+                await self._afail_refused_run(job, component_for_stamp)
+                return
             except Exception as e:
                 log_error(
                     f"Job queue: could not ensure the run row for claimed job {job_id} ({e}); "
@@ -3665,7 +3744,7 @@ def validate_seam_input(component: Any, input: Any) -> None:
 
 
 async def _atomic_append_run(
-    component: Any, session_id: str, run_dict: Dict[str, Any], user_id: Optional[str]
+    component: Any, session_id: str, run_dict: Dict[str, Any], user_id: Optional[str], shared: bool = False
 ) -> Optional[bool]:
     """Try the row-locked append-if-absent primitive on the component's db.
 
@@ -3673,15 +3752,23 @@ async def _atomic_append_run(
     first and its row wins), or None (no primitive / no session row yet - the
     caller creates the session row via _ainsert_session_if_absent and
     retries, or uses the legacy create-and-save path on adapters without the
-    primitives)."""
+    primitives). With shared, the agent primitive is used when the db has
+    one: it raises SessionAccessError for a caller who may not run in the
+    session, in the transaction that would append the run."""
+    from agno.session.sharing import SessionAccessError
+
     db = getattr(component, "db", None)
-    method = getattr(db, "append_run_to_session_if_absent", None) if db is not None else None
+    method = getattr(db, "append_agent_run_if_absent", None) if db is not None and shared else None
+    if not callable(method):
+        method = getattr(db, "append_run_to_session_if_absent", None) if db is not None else None
     if not callable(method):
         return None
     try:
         if inspect.iscoroutinefunction(method):
             return await method(session_id=session_id, run_dict=run_dict, user_id=user_id)
         return await asyncio.to_thread(method, session_id=session_id, run_dict=run_dict, user_id=user_id)
+    except SessionAccessError:
+        raise
     except Exception as e:
         log_warning(f"Atomic run append failed; falling back to read-modify-write: {e}")
         return None
@@ -3712,15 +3799,25 @@ async def _aappend_pending_run(
     run_dict: Dict[str, Any],
     user_id: Optional[str],
     load_session: Callable[[], Awaitable[Any]],
+    shared: bool = False,
 ) -> Optional[Any]:
-    """Land a PENDING run via the atomic primitives; return the loaded session only when the caller must save it."""
-    if await _atomic_append_run(component, session_id, run_dict, user_id) is not None:
+    """Land a PENDING run via the atomic primitives; return the loaded session only when the caller must save it.
+
+    shared marks an agent session, which other users may be members of: the caller's access is
+    checked by the append itself, or by load_session first on a db whose append does not check it.
+    """
+    session = None
+    if shared and not callable(getattr(getattr(component, "db", None), "append_agent_run_if_absent", None)):
+        session = await load_session()
+    if await _atomic_append_run(component, session_id, run_dict, user_id, shared) is not None:
         return None  # atomically landed (True) or a worker's row already won (False)
-    # No session row yet: create it EMPTY via insert-if-absent, then retry the append.
-    # Both steps decline to a concurrent winner, so the prepare never overwrites anyone.
-    session = await load_session()
+    # No session row yet (or, with shared, an unowned one load_session claims): create it EMPTY via
+    # insert-if-absent, then retry the append. Both steps decline to a concurrent winner, so the
+    # prepare never overwrites anyone.
+    if session is None:
+        session = await load_session()
     if await _ainsert_session_if_absent(component, session) is not None:
-        if await _atomic_append_run(component, session_id, run_dict, user_id) is not None:
+        if await _atomic_append_run(component, session_id, run_dict, user_id, shared) is not None:
             return None
     # Legacy create-and-save: adapters without the atomic primitives only
     return None if session.get_run(run_dict["run_id"]) is not None else session
@@ -3781,7 +3878,7 @@ async def aprepare_queued_run(
             return agent_session
 
         session = await _aappend_pending_run(
-            component, session_id, run_response_early.to_dict(), user_id, load_agent_session
+            component, session_id, run_response_early.to_dict(), user_id, load_agent_session, shared=True
         )
         if session is None:
             return

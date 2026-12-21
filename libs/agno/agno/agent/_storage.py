@@ -386,28 +386,31 @@ def _visible_to(session: Any, session_type: SessionType, user_id: Optional[str])
 
 def _should_claim(session: AgentSession, user_id: Optional[str]) -> bool:
     """Refuses a session the caller cannot run in; True when the caller claims it (unowned, caller identified)."""
-    from agno.session.sharing import can_run_in_session
+    from agno.session.sharing import SessionAccessError, can_run_in_session
 
     if not can_run_in_session(session, user_id):
         # Writing here would add this run to another user's history.
-        raise ValueError(f"Session {session.session_id} belongs to another user")
+        raise SessionAccessError(f"Session {session.session_id} belongs to another user")
     return session.user_id is None and user_id is not None
 
 
 def _claim_or_refuse(agent: Agent, session: AgentSession, user_id: Optional[str]) -> AgentSession:
     """An unclaimed session becomes the caller's; one the caller cannot access is refused."""
+    from agno.session.sharing import SessionAccessError
+
     if _should_claim(session, user_id):
         session.user_id = user_id
         # Persist the claim now, under storage's owner predicate: of two callers racing for an
         # unowned session only one write lands, and the other is refused before it runs.
         if agent.db.upsert_session(session=session) is None:  # type: ignore[union-attr]
-            raise ValueError(f"Session {session.session_id} belongs to another user")
+            raise SessionAccessError(f"Session {session.session_id} belongs to another user")
     return session
 
 
 async def _aclaim_or_refuse(agent: Agent, session: AgentSession, user_id: Optional[str]) -> AgentSession:
     """Async _claim_or_refuse."""
     from agno.agent import _init
+    from agno.session.sharing import SessionAccessError
 
     if _should_claim(session, user_id):
         session.user_id = user_id
@@ -416,7 +419,7 @@ async def _aclaim_or_refuse(agent: Agent, session: AgentSession, user_id: Option
         else:
             claimed = agent.db.upsert_session(session=session)  # type: ignore[union-attr]
         if claimed is None:
-            raise ValueError(f"Session {session.session_id} belongs to another user")
+            raise SessionAccessError(f"Session {session.session_id} belongs to another user")
     return session
 
 

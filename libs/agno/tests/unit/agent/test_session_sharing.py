@@ -1,16 +1,26 @@
 """Agent sessions belong to their owner and are shared with other users only explicitly."""
 
-from typing import Any, AsyncIterator, Iterator, List
+import inspect
+from typing import Any, AsyncIterator, Callable, Iterator, List
 
 import pytest
 
 from agno.agent import Agent
+from agno.db.base import AsyncBaseDb, SessionType
+from agno.db.in_memory import InMemoryDb
 from agno.db.sqlite import SqliteDb
 from agno.db.sqlite.async_sqlite import AsyncSqliteDb
 from agno.models.base import Model
 from agno.models.response import ModelResponse
 from agno.run.base import RunStatus
-from agno.session.sharing import ashare_session
+from agno.session.sharing import (
+    SHARING_KEY,
+    SessionAccessError,
+    aadd_session_member,
+    ashare_session,
+    session_members,
+    share_session,
+)
 
 
 class RecordingModel(Model):
@@ -56,13 +66,79 @@ async def assert_refused(agent: Agent, message: str, session_id: str, user_id: s
     assert run.status == RunStatus.error and "belongs to another user" in str(run.content)
 
 
-@pytest.fixture(params=[False, True], ids=["sqlite", "async-sqlite"])
-def setup(request, tmp_path):
+def _setup(kind: str, tmp_path: Any) -> Any:
     seen: List[List[str]] = []
-    cls = AsyncSqliteDb if request.param else SqliteDb
-    db = cls(db_file=str(tmp_path / "sessions.db"))
+    if kind == "memory":
+        db: Any = InMemoryDb()
+    else:
+        cls = AsyncSqliteDb if kind == "async-sqlite" else SqliteDb
+        db = cls(db_file=str(tmp_path / "sessions.db"))
     agent = Agent(id="native", model=RecordingModel(seen), db=db, add_history_to_context=True)
     return agent, db, seen
+
+
+@pytest.fixture(params=["sqlite", "async-sqlite"])
+def setup(request, tmp_path):
+    return _setup(request.param, tmp_path)
+
+
+@pytest.fixture(params=["sqlite", "async-sqlite", "memory"])
+def setup_any_db(request, tmp_path):
+    """The databases whose sharing writes are atomic."""
+    return _setup(request.param, tmp_path)
+
+
+def gate(monkeypatch: Any, db: Any, name: str, action: Callable[[], Any], after: bool = False) -> List[bool]:
+    """Run action once, right before the first call of db.<name> or right after it returns.
+
+    Puts a competing write between a writer's read and its write. A sync database needs a sync action.
+    """
+    real = getattr(db, name)
+    fired: List[bool] = []
+
+    if inspect.iscoroutinefunction(real):
+
+        async def wrapper(*args: Any, **kwargs: Any) -> Any:
+            first = not fired
+            fired.append(True)
+            if first and not after:
+                await action()
+            result = await real(*args, **kwargs)
+            if first and after:
+                await action()
+            return result
+    else:
+
+        def wrapper(*args: Any, **kwargs: Any) -> Any:  # type: ignore[misc]
+            first = not fired
+            fired.append(True)
+            if first and not after:
+                action()
+            result = real(*args, **kwargs)
+            if first and after:
+                action()
+            return result
+
+    monkeypatch.setattr(db, name, wrapper)
+    return fired
+
+
+def unshare_action(db: Any) -> Callable[[], Any]:
+    if isinstance(db, AsyncBaseDb):
+        return lambda: ashare_session(db, "team", [], user_id="alice")
+    return lambda: share_session(db, "team", [], user_id="alice")
+
+
+async def _get(db: Any, session_id: str) -> Any:
+    if isinstance(db, AsyncBaseDb):
+        return await db.get_session(session_id=session_id, session_type=SessionType.AGENT)
+    return db.get_session(session_id=session_id, session_type=SessionType.AGENT)
+
+
+async def _upsert(db: Any, session: Any) -> Any:
+    if isinstance(db, AsyncBaseDb):
+        return await db.upsert_session(session)
+    return db.upsert_session(session)
 
 
 @pytest.mark.asyncio
@@ -223,3 +299,113 @@ async def test_a_run_saving_an_older_snapshot_keeps_the_stored_sharing(setup):
     await agent.arun("a3", session_id="team", user_id="alice")
     assert await _members(db, "team") == [], "an unshare made since the snapshot survives the save"
     await assert_refused(agent, "b1", "team", "bob")
+
+
+@pytest.mark.asyncio
+async def test_saving_an_old_session_copy_through_the_database_keeps_the_stored_members(setup_any_db):
+    agent, db, _ = setup_any_db
+    await agent.arun("a1", session_id="team", user_id="alice")
+    stale = await _get(db, "team")
+    await ashare_session(db, "team", ["bob"], user_id="alice")
+    await _upsert(db, stale)
+    assert await _members(db, "team") == ["bob"]
+
+    stale = await _get(db, "team")
+    await ashare_session(db, "team", [], user_id="alice")
+    await _upsert(db, stale)
+    assert await _members(db, "team") == []
+
+
+@pytest.mark.asyncio
+async def test_an_unshare_between_a_runs_read_and_its_save_stays(setup_any_db, monkeypatch):
+    agent, db, _ = setup_any_db
+    await agent.arun("a1", session_id="team", user_id="alice")
+    await ashare_session(db, "team", ["bob"], user_id="alice")
+    fired = gate(monkeypatch, db, "upsert_session", unshare_action(db))
+    run = await agent.arun("b1", session_id="team", user_id="bob")
+    # The unshare landed after bob's run read the session: that run finishes, the next one is refused.
+    assert fired and run.status == RunStatus.completed
+    assert await _members(db, "team") == []
+    await assert_refused(agent, "b2", "team", "bob")
+
+
+@pytest.mark.asyncio
+async def test_a_share_keeps_the_session_data_a_run_saved_after_the_share_read_it(setup_any_db, monkeypatch):
+    agent, db, _ = setup_any_db
+    await agent.arun("a1", session_id="team", user_id="alice")
+
+    def saved_by_a_run(session: Any) -> Any:
+        session.session_data = {**(session.session_data or {}), "session_state": {"step": 2}}
+        return session
+
+    if isinstance(db, AsyncBaseDb):
+
+        async def run_saves() -> None:
+            await db.upsert_session(saved_by_a_run(await _get(db, "team")))
+    else:
+
+        def run_saves() -> None:  # type: ignore[misc]
+            db.upsert_session(saved_by_a_run(db.get_session(session_id="team", session_type=SessionType.AGENT)))
+
+    fired = gate(monkeypatch, db, "get_session", run_saves, after=True)
+    await ashare_session(db, "team", ["bob"], user_id="alice")
+    if not fired:
+        await _get(db, "team")
+    stored = await _get(db, "team")
+    assert stored.session_data["session_state"] == {"step": 2}
+    assert session_members(stored) == ["bob"]
+
+
+@pytest.mark.asyncio
+async def test_an_unshare_is_stored_as_an_empty_member_list_and_null_metadata_survives(setup_any_db):
+    agent, db, _ = setup_any_db
+    # The session's metadata is stored as JSON null until something sets it.
+    await agent.arun("a1", session_id="team", user_id="alice")
+    await ashare_session(db, "team", ["bob"], user_id="alice")
+    await aadd_session_member(db, "team", "carol")
+    await agent.arun("a2", session_id="team", user_id="alice")
+    assert await _members(db, "team") == ["bob", "carol"]
+    await ashare_session(db, "team", [], user_id="alice")
+    assert (await _get(db, "team")).metadata == {SHARING_KEY: {"members": []}}
+    await agent.arun("a3", session_id="team", user_id="alice")
+    assert (await _get(db, "team")).metadata == {SHARING_KEY: {"members": []}}
+
+
+def test_a_refusal_is_a_session_access_error_and_still_a_value_error(tmp_path):
+    agent = Agent(id="native", model=RecordingModel([]), db=SqliteDb(db_file=str(tmp_path / "s.db")))
+    agent.run("a1", session_id="s", user_id="alice")
+    with pytest.raises(SessionAccessError, match="belongs to another user") as refused:
+        agent.run("b1", session_id="s", user_id="bob")
+    assert isinstance(refused.value, ValueError)
+
+
+@pytest.mark.asyncio
+async def test_sharing_works_on_in_memory_sqlite():
+    # Every thread gets its own empty in-memory database, so nothing may move to a worker thread.
+    db = SqliteDb(db_url="sqlite:///:memory:")
+    agent = Agent(id="native", model=RecordingModel([]), db=db)
+    await agent.arun("a1", session_id="team", user_id="alice")
+    await ashare_session(db, "team", ["bob"], user_id="alice")
+    await aadd_session_member(db, "team", "carol")
+    assert await _members(db, "team") == ["bob", "carol"]
+    run = await agent.arun("b1", session_id="team", user_id="bob")
+    assert run.status == RunStatus.completed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["sqlite", "async-sqlite"])
+async def test_saving_an_agent_session_without_sqlite_json_functions_fails_clearly(kind, tmp_path, monkeypatch):
+    import importlib
+
+    from sqlalchemy import func
+
+    agent, db, _ = _setup(kind, tmp_path)
+    await agent.arun("a1", session_id="team", user_id="alice")
+    module = importlib.import_module(
+        "agno.db.sqlite.async_sqlite" if kind == "async-sqlite" else "agno.db.sqlite.sqlite"
+    )
+    # A SQLite build without JSON1 answers the save's JSON calls with "no such function: json_...".
+    monkeypatch.setattr(module, "agent_session_metadata_on_conflict", lambda table, incoming: func.json_unavailable())
+    with pytest.raises(RuntimeError, match="JSON functions") as failed:
+        await _upsert(db, await _get(db, "team"))
+    assert "no such function: json" in str(failed.value.__cause__)

@@ -1196,14 +1196,14 @@ class BaseExternalAgent:
 
         Refuses a session the caller cannot access.
         """
-        from agno.session.sharing import can_run_in_session
+        from agno.session.sharing import SessionAccessError, can_run_in_session
 
         session = AgentSession.from_dict(row) if isinstance(row, dict) else row
         if not isinstance(session, AgentSession):
             return self._create_session(session_id, user_id, team_id, workflow_id), False
         if not can_run_in_session(session, user_id):
             # Writing here would add this run to another user's history.
-            raise ValueError(f"Session {session_id} belongs to another user")
+            raise SessionAccessError(f"Session {session_id} belongs to another user")
         if session.user_id is None and user_id is not None:
             session.user_id = user_id
             return session, True
@@ -1217,6 +1217,8 @@ class BaseExternalAgent:
         workflow_id: Optional[str] = None,
     ) -> AgentSession:
         """Read a session from the DB, or create a new one. Refuses a session owned by another user."""
+        from agno.session.sharing import SessionAccessError
+
         row = None
         if self.db is not None and isinstance(self.db, BaseDb):
             row = self.db.get_session(session_id=session_id, session_type=SessionType.AGENT)
@@ -1224,7 +1226,7 @@ class BaseExternalAgent:
         # Persist a claim now, under storage's owner predicate: of two callers racing for an
         # unowned session only one write lands, and the other is refused before it runs.
         if claimed and isinstance(self.db, BaseDb) and self.db.upsert_session(session) is None:
-            raise ValueError(f"Session {session_id} belongs to another user")
+            raise SessionAccessError(f"Session {session_id} belongs to another user")
         return session
 
     async def aread_or_create_session(
@@ -1235,6 +1237,8 @@ class BaseExternalAgent:
         workflow_id: Optional[str] = None,
     ) -> AgentSession:
         """Async read a session from the DB, or create a new one. Refuses a session owned by another user."""
+        from agno.session.sharing import SessionAccessError
+
         row = None
         if self.db is not None:
             if isinstance(self.db, AsyncBaseDb):
@@ -1250,7 +1254,7 @@ class BaseExternalAgent:
             else:
                 stored = session
             if stored is None:
-                raise ValueError(f"Session {session_id} belongs to another user")
+                raise SessionAccessError(f"Session {session_id} belongs to another user")
         return session
 
     def upsert_session(self, session: AgentSession) -> None:
@@ -1749,13 +1753,14 @@ class BaseExternalAgent:
             # 0 marks a durable queue ticket's row before any claim; in-process rows stay None.
             queue_attempt=0 if queued else None,
         )
-        # Check ownership first: the atomic append does not, and would add the run to another user's session.
-        loaded = await self.aread_or_create_session(session_id, user_id)
-
-        async def load_session() -> AgentSession:
-            return loaded
-
-        session = await _aappend_pending_run(self, session_id, run.to_dict(), user_id, load_session)
+        session = await _aappend_pending_run(
+            self,
+            session_id,
+            run.to_dict(),
+            user_id,
+            lambda: self.aread_or_create_session(session_id, user_id),
+            shared=True,
+        )
         if session is not None and session.get_run(run_id) is None:
             await self._apersist_run_in_session(session, run, strict=True)
         return run
