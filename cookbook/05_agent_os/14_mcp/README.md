@@ -298,6 +298,7 @@ tool call. Clients without elicitation still get the PAUSED result and `continue
 | A tool that needs confirmation | A yes or no (`confirm`) and an optional `note` | Yes runs the tool. No or decline rejects it. Cancel leaves the run paused. |
 | A tool that needs user input | A form with one field per input (text, number, yes/no) | Accept fills the fields. Decline rejects the call, as a declined confirmation does. Cancel leaves the run paused. |
 | External execution, user feedback, an admin approval | Not asked | The PAUSED result, as before |
+| An MCP tool asking the person to open a link (`pause_on_elicitation=True` on the agent's or a member's MCPTools) | Not asked yet | The PAUSED result, whose text says to open the link, then continue with `"confirmation": true` or decline with `"confirmation": false` |
 
 Both protocols work. On `2025-11-25` and earlier AgentOS asks over the open call. On
 `2026-07-28` it returns `InputRequiredResult`, and the client's retry continues the run.

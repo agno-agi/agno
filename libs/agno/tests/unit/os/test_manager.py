@@ -1396,8 +1396,10 @@ async def test_slack_super_agent_without_users_checks_tool_permissions(db, autho
 
 
 @pytest.mark.asyncio
-async def test_slack_default_role_without_the_run_grant_is_refused(db):
+async def test_slack_default_role_without_the_run_grant_is_refused(db, monkeypatch):
     pytest.importorskip("slack_bolt")
+    # The refusal note is posted without its wait
+    monkeypatch.setattr("agno.os.interfaces.slack.security._REFUSAL_NOTE_SECONDS", 0)
     os, ctx = _slack_super_agent(db, True, default_role="nobody")
     os.manager.model = ManagerAnswerModel("super agent answered")
     client = await _send_slack_message(ctx)
