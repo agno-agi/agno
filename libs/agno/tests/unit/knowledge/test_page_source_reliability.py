@@ -121,7 +121,7 @@ def test_incomplete_discovery_reports_offending_lines_and_links(monkeypatch):
     assert set(source.discover()) == {"/agent.md"}
     assert not source.complete
     assert source.issues == [
-        "https://docs.example.com/llms.txt line 4: unsupported entry '- https://docs.example.com/tools.md: Tools'",
+        "https://docs.example.com/llms.txt line 4: unsupported entry",
         "https://docs.example.com/llms.txt: https://other.example/x.md rejected (invalid_source_destination)",
     ]
 
@@ -147,13 +147,13 @@ def test_discovery_issues_redact_secrets_bound_length_and_count_all(monkeypatch)
     assert len(source.issues) == 20 and source.issue_count == 29
 
 
-def test_discovery_issues_redact_relative_link_targets(monkeypatch):
+def test_discovery_issues_omit_raw_malformed_entries(monkeypatch):
     index = "\n".join(
         [
             "- [Agent](/agent.md)",
-            "- Tools](tools.md?sig=SECRET1)",
-            "- [Tools](tools.md?sig=SECRET2",
-            "- **[Tools](/tools.md?token=SECRET3)**",
+            "- [Signed]( /draft.md?token=SECRET1",
+            "- Tools](tools.md?sig=SECRET2)",
+            "- [Ang](</y.md?token=SECRET3>",
             "1. [Ref](../ref.md#access_token=SECRET4)",
             "- [Gone](#)",
         ]
@@ -161,12 +161,14 @@ def test_discovery_issues_redact_relative_link_targets(monkeypatch):
     monkeypatch.setattr(PageSource, "fetch", lambda *args: index)
     source = PageSource("https://docs.example.com/llms.txt", None, WorkBudget(5))
     assert set(source.discover()) == {"/agent.md"}
-    logged = "; ".join(source.issues)
-    assert "SECRET" not in logged and source.issue_count == 5
-    assert "'- Tools](tools.md?<redacted>)'" in logged
-    assert "'- [Tools](tools.md?<redacted>'" in logged
-    assert "'1. [Ref](../ref.md?<redacted>)'" in logged
-    assert "'- [Gone](#)'" in logged
+    prefix = "https://docs.example.com/llms.txt line "
+    assert source.issues == [
+        prefix + "2: unsupported entry",
+        prefix + "3: unsupported entry",
+        prefix + "4: unsupported entry",
+        prefix + "5: unsupported entry",
+        prefix + "6: link without a page URL",
+    ]
 
 
 def test_duplicate_navigation_keeps_first_title(monkeypatch):

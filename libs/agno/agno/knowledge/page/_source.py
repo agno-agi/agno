@@ -22,14 +22,11 @@ from agno.utils.bounded import WorkBudget
 
 _URL_USERINFO = re.compile(r"(?i)(https?://)[^\s/@<>'\"]+@")
 _URL_QUERY = re.compile(r"(?i)(https?://[^\s?#<>'\"]*)[?#](?!<redacted>)[^\s<>'\"]*")
-# Relative Markdown link targets, closed or not. A bare "#" placeholder stays visible.
-_LINK_TARGET_QUERY = re.compile(r"(\]\([^\s)?#'\"]*)[?#](?!<redacted>)[^\s)'\"]+")
 
 
 def _loggable(text: object, limit: int = 200) -> str:
     """Drop URL credentials, queries and fragments, which can carry tokens, and bound the length."""
     text = _URL_QUERY.sub(r"\1?<redacted>", _URL_USERINFO.sub(r"\1", str(text)))
-    text = _LINK_TARGET_QUERY.sub(r"\1?<redacted>", text)
     return text if len(text) <= limit else text[:limit] + "..."
 
 

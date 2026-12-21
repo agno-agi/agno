@@ -182,7 +182,7 @@ class LLMsTxtReader(Reader):
     def _parse_index(
         self, content: str, base_url: str, *, line_offset: int = 0
     ) -> Tuple[str, List[LLMsTxtEntry], List[str]]:
-        """Report unsupported entries, with line numbers, before URL resolution can disguise a placeholder."""
+        """Report unsupported entries by line number only, since raw entries can carry tokens."""
         entries: List[LLMsTxtEntry] = []
         issues: List[str] = []
         current_section = ""
@@ -201,11 +201,11 @@ class LLMsTxtReader(Reader):
                 link_match = _LINK_PATTERN.match(line)
                 if not link_match:
                     if _unresolved_link(line):
-                        issues.append(f"line {number}: unsupported entry {line[:200]!r}")
+                        issues.append(f"line {number}: unsupported entry")
                     continue
                 url = link_match.group(2).strip()
                 if not url or url.startswith("#"):
-                    issues.append(f"line {number}: link without a page URL {line[:200]!r}")
+                    issues.append(f"line {number}: link without a page URL")
                     continue
                 if not url.startswith(("http://", "https://")):
                     url = urljoin(base_url, url)
