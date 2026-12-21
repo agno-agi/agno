@@ -22,6 +22,7 @@ from agno.db.sqlite import AsyncSqliteDb, SqliteDb
 from agno.job_queue.config import QueueConfig
 from agno.job_queue.store import InMemoryQueueStore
 from agno.media import File
+from agno.models.message import Citations, UrlCitation
 from agno.models.response import ModelResponse
 from agno.os import AgentOS, OSManager, event_streams
 from agno.os.authz.provider import AuthorizationContext
@@ -33,6 +34,7 @@ from agno.os.interfaces.slack.delivery import ReplyDelivery
 from agno.os.interfaces.slack.durable import reply_mark
 from agno.os.interfaces.slack.events import STOPPED_TEXT
 from agno.os.interfaces.slack.executor import continue_run, run_event, stop_runs
+from agno.os.interfaces.slack.helpers import Source, sources_plans
 from agno.os.interfaces.slack.pause import _CARD_FAILED_MESSAGE
 from agno.os.interfaces.slack.runs import SlackRuns
 from agno.os.job_queue import QueueWorker, aenqueue_ticket, aprepare_queued_run, set_active_queue_worker
@@ -272,6 +274,21 @@ class TestQueuedTurn:
         assert (await harness.stored(event_context)).status == RunStatus.completed
         assert harness.model.calls == 1
         assert harness.ctx.runs.find_run(event_context.run_id) is None
+
+    @pytest.mark.asyncio
+    async def test_queued_turn_lists_the_page_it_cites(self, durable):
+        class CitingModel(FakeModel):
+            async def ainvoke_stream(self, *args, **kwargs):
+                page = UrlCitation(url="https://a.example", title="A")
+                yield ModelResponse(role="assistant", content="cited", citations=Citations(urls=[page]))
+
+        harness = durable(model=CitingModel())
+        await harness.worker.start()
+        event_context = harness.event_context()
+        await asyncio.wait_for(run_event(event_context, harness.client, harness.ctx), 10)
+        assert (await harness.wait_for_ticket(event_context.run_id, "completed"))["attempt"] == 1
+        (stop,) = harness.client.chat_stopStream.call_args_list
+        assert stop.kwargs["blocks"] == sources_plans({"https://a.example": Source("A")})
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("skip", [False, True])

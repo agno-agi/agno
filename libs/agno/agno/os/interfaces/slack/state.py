@@ -7,6 +7,7 @@ from typing_extensions import TypedDict
 
 if TYPE_CHECKING:
     from agno.media import Audio, File, Image, Video
+    from agno.os.interfaces.slack.helpers import Source
     from agno.run.agent import RunPausedEvent as AgentRunPausedEvent
     from agno.run.base import BaseRunOutputEvent
     from agno.run.team import RunPausedEvent as TeamRunPausedEvent
@@ -67,6 +68,8 @@ class StreamState:
     videos: List["Video"] = field(default_factory=list)
     audio: List["Audio"] = field(default_factory=list)
     files: List["File"] = field(default_factory=list)
+    # Sources the run used, by url or document name; the reply's last message shows them
+    sources: Dict[str, "Source"] = field(default_factory=dict)
 
     # Used by process_event to suppress nested agent events in workflow mode
     entity_type: Literal["agent", "team", "workflow"] = "agent"

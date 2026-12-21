@@ -10,6 +10,8 @@ ROW_BLOCK_PREFIX = "row"
 PAUSE_BLOCK_PREFIX = "pause"
 VIEW_CHOICE_BLOCK_PREFIX = "view_choice"
 VIEW_PICKED_BLOCK_PREFIX = "view_picked"
+# The plan that lists an answer's sources
+SOURCES_BLOCK_ID = "sources"
 
 # --- Action IDs (Slack returns these on button clicks) ---
 

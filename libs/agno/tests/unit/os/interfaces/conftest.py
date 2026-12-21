@@ -91,7 +91,9 @@ def make_async_client_mock():
     client.assistant_threads_setStatus = AsyncMock()
     client.assistant_threads_setTitle = AsyncMock()
     client.assistant_threads_setSuggestedPrompts = AsyncMock()
-    client.chat_postMessage = AsyncMock()
+    client.chat_postMessage = AsyncMock(
+        return_value={"ok": True, "ts": "900.1", "message": {"ts": "900.1", "blocks": []}}
+    )
     client.chat_postEphemeral = AsyncMock()
     # Used by resolve_slack_user() and bot_name_resolver.resolve()
     client.users_info = AsyncMock(

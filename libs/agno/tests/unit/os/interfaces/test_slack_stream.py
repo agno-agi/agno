@@ -7,6 +7,7 @@ from slack_sdk.errors import SlackApiError
 
 from agno.os.interfaces.slack import stream as stream_module
 from agno.os.interfaces.slack.context import EventContext
+from agno.os.interfaces.slack.helpers import Source, sources_plans
 from agno.os.interfaces.slack.state import StreamState
 from agno.os.interfaces.slack.stream import _CONTINUED_PREFIX, _STREAM_CHAR_BUDGET, SlackStream, StreamStopped
 
@@ -248,6 +249,24 @@ class TestStopFallbacks:
         assert stream.ended is True
 
     @pytest.mark.asyncio
+    async def test_final_stop_refused_blocks_retries_without_them_only(self):
+        fake = FakeSlack()
+        stream = make_stream(fake)
+        await stream.append(markdown_text="x" * 300)
+        fake.fail_next = {"stop": ["invalid_blocks"]}
+        mark = {"event_type": "reply", "event_payload": {}}
+        await stream.stop(
+            chunks=[card("t9", "complete", "final")],
+            session_status="active",
+            metadata=mark,
+            blocks=[{"type": "context", "elements": []}],
+        )
+        assert stream.ended and stream.dropped_blocks
+        retry = [c for c in fake.calls if c[0] == "stop"][1][1]
+        assert "blocks" not in retry
+        assert retry["chunks"] and retry["session_status"] == "active" and retry["metadata"] == mark
+
+    @pytest.mark.asyncio
     async def test_failed_flush_still_ends_the_message(self):
         fake = FakeSlack()
         stream = make_stream(fake)
@@ -355,6 +374,25 @@ class TestStopSignals:
         fake.msgs["900.1"]["stopped"] = True
         await stream.stop(markdown_text="tail")
         assert fake.joined() == "a" * 200 + "tail"
+
+    @pytest.mark.asyncio
+    async def test_continued_reply_slack_ended_names_its_last_message(self):
+        fake = FakeSlack()
+        stream = make_stream(fake)
+        await stream.append(markdown_text="a line\n" * 2_000)
+        first, last = fake.msgs
+        fake.msgs[last]["stopped"] = True
+        await stream.stop(blocks=[{"type": "context", "elements": []}])
+        assert stream.dropped_blocks and stream.message == {"ts": last}
+
+    @pytest.mark.asyncio
+    async def test_stream_slack_ended_leaves_its_blocks_to_the_caller(self):
+        fake = FakeSlack()
+        stream = make_stream(fake)
+        await stream.append(markdown_text="a" * 200)
+        fake.msgs["900.1"]["stopped"] = True
+        await stream.stop(blocks=[{"type": "context", "elements": []}])
+        assert stream.dropped_blocks
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("code", ["stopped_by_user", "message_not_in_streaming_state", "invalid_ts"])
@@ -478,6 +516,20 @@ class TestTableFallback:
         client.chat_update.assert_awaited_once()
         client.chat_stopStream.assert_awaited_once()
         client.chat_postMessage.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_sources_stay_out_of_the_table_rows_text(self):
+        client = AsyncMock()
+        client.chat_startStream.return_value = {"ts": "111.2"}
+        table = {
+            "type": "table",
+            "rows": [[{"type": "raw_text", "text": "Tokyo"}, {"type": "raw_text", "text": "14M"}]],
+        }
+        (sources,) = sources_plans({"https://example.com": Source("Tokyo")})
+        client.chat_stopStream.return_value = {"message": {"blocks": [table, sources]}}
+        await make_stream(client).stop("| City | Population |\n|---|---|", blocks=[sources])
+        assert client.chat_update.await_args.kwargs["text"] == "Tokyo, 14M"
+        assert client.chat_update.await_args.kwargs["blocks"] == [table, sources]
 
     @pytest.mark.asyncio
     async def test_code_with_pipes_is_not_a_table(self):

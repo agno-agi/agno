@@ -6,7 +6,7 @@ import pytest
 
 from agno.os.interfaces.slack import executor, handlers
 from agno.os.interfaces.slack.durable import reply_mark
-from agno.os.interfaces.slack.views import SlackChart, SlackView, parse_view
+from agno.os.interfaces.slack.views import VIEW_FENCE, SlackChart, SlackView, parse_view
 
 from .conftest import make_client, make_ctx, make_message_event_context, slack_error
 from .test_slack_executor import content, make_streaming_entity, posted, stream_text
@@ -513,3 +513,22 @@ async def test_choice_while_views_are_off_says_so():
         await handlers.handle_view_choice(payload, client, ctx)
     client.chat_postEphemeral.assert_awaited_once()
     run.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "text, shown",
+    [
+        ("Lima grows. ([a.example](https://a.example/x?utm_source=openai))", "Lima grows."),
+        ("Lima grows ([a](https://a.example/Lima_(city)), [b](https://b.example)) fast.", "Lima grows fast."),
+        # A page the list does not show would be lost
+        ("Lima grows. ([c.example](https://c.example/x?utm_source=openai))", None),
+        ("Read the guide ([Setup](https://docs.example)) first.", None),
+        ("Lima grows ([b](https://b.example), [Setup](https://docs.example)).", None),
+    ],
+    ids=["openai", "listed", "openai not listed", "own link", "listed and own link"],
+)
+def test_only_a_citation_listed_under_the_view_leaves_its_text(text, shown):
+    after = "More at ([b](https://b.example))."
+    content = f'{VIEW_FENCE}\n{{"title": "Cities", "summary": "{text}"}}\n```\n\n{after}'
+    view, rest = parse_view(content, {"https://a.example/x", "https://a.example/Lima_(city)", "https://b.example"})
+    assert (view.summary, rest) == (shown or text, after)

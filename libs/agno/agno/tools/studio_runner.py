@@ -1020,12 +1020,15 @@ class StudioRunnerTools(Toolkit):
         self._require_inspectable_depth(team, "team", team_id)
         self._warn_if_unverifiable_factory(team, "team", team_id)
         if any(t is team for t in self._iter_teams(for_dispatch=True)):
-            return self._fresh_copy(team)
-        # Below the branch is for the rebuild only, and each has a counterpart
-        # the copy path runs instead: _fresh_copy answers member sharing with
-        # _shared_member, and a code-defined component holds its live model.
-        self._require_isolated_members(team, team_id)
-        self._warn_if_model_rebuilt(team, "team", team_id)
+            team = self._fresh_copy(team)
+        else:
+            # This branch is for the rebuild only, and each has a counterpart
+            # the copy path runs instead: _fresh_copy answers member sharing with
+            # _shared_member, and a code-defined component holds its live model.
+            self._require_isolated_members(team, team_id)
+            self._warn_if_model_rebuilt(team, "team", team_id)
+        # As on the HTTP routes: the stored run holds its members' runs, whose sources an interface lists
+        team.store_member_responses = True
         return team
 
     def _workflow_for_run(self, workflow_id: str, actor: Optional[str] = None) -> Optional["Workflow"]:

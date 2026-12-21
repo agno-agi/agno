@@ -3511,6 +3511,16 @@ class TestMemberIsolation:
         fresh = StudioRunnerTools._fresh_copy(outer)
         assert fresh.members[0].members[0] is not grandchild
 
+    def test_a_dispatched_team_stores_its_members_runs(self, db):
+        from agno.agent.agent import Agent as AgentClass
+        from agno.team.team import Team as TeamClass
+
+        member = AgentClass(id="searcher", name="Searcher", model=OpenAIResponses(id="gpt-5.4"))
+        team = TeamClass(id="news", name="News", model=OpenAIResponses(id="gpt-5.4"), members=[member])
+
+        fresh = StudioRunnerTools(db=db, include_teams=[team])._team_for_run("news")
+        assert fresh.store_member_responses and not team.store_member_responses
+
 
 class TestIncludeAllComponents:
     """run_* dispatch what list_* report. Code-defined components arrive through

@@ -1,7 +1,12 @@
+import html
+import json
+import re
 import time
 from collections import OrderedDict
+from dataclasses import dataclass
+from functools import partial
 from ssl import SSLContext
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 from uuid import NAMESPACE_URL, uuid5
 
 import httpx
@@ -9,8 +14,12 @@ from slack_sdk.errors import SlackApiError
 
 from agno.exceptions import InputCheckError, UnsupportedMediaError
 from agno.media import Audio, File, Image, Video
-from agno.os.interfaces.slack.builders import build_dismissible_blocks
-from agno.utils.log import log_error, log_warning
+from agno.models.message import Citations, MessageReferences, UrlCitation
+from agno.models.response import ToolExecution
+from agno.os.interfaces.slack.builders import MAX_MESSAGE_BLOCKS, build_dismissible_blocks
+from agno.os.interfaces.slack.ids import SOURCES_BLOCK_ID
+from agno.os.interfaces.slack.types import truncate
+from agno.utils.log import log_debug, log_error, log_warning
 
 DEFAULT_SUGGESTED_PROMPTS: List[Dict[str, str]] = [{"title": "Get started", "message": "What can you help me with?"}]
 # Slack error codes a users.info or bots.info lookup fails with on every attempt: no users:read scope,
@@ -20,8 +29,36 @@ _PERMANENT_LOOKUP_ERRORS = frozenset({"missing_scope", "user_not_found", "bot_no
 REJECTED_LAYOUT_CODES = frozenset(
     {"invalid_blocks", "invalid_blocks_format", "msg_blocks_too_long", "invalid_arguments"}
 )
+# Slack refuses an update with a longer text
+UPDATE_TEXT_LIMIT = 4_000
+# What is left of a text Slack still finds too long, well under the limit however it counts
+_SHORT_TEXT = 500
 # Slack's streaming_state of a message whose stream is still open
 _STREAMING = "in_progress"
+# A longer list is cut; a short answer takes this many in its stop, also beside its tool calls
+_MAX_SOURCES = 30
+# The line that stands for the tool calls above an answer with sources
+_MAX_STEPS_LINE = 150
+# Tools that read a company page, whose name is all a reader can be shown
+_PAGE_TOOLS = frozenset({"read_company_file", "read_company_wiki"})
+_DOCUMENT_TOOLS = _PAGE_TOOLS | {"read_goal_source", "list_goal_findings"}
+# The Agno docs server, whose tools Super Agent has
+_DOCS_TOOLKIT = "mcp_docs_agno_com"
+_DOCS_URL = "https://docs.agno.com"
+# How a docs page it opened starts; the last lines of a page come without the title
+_DOCS_PAGE = re.compile(r"^==> (?P<path>/\S+)\.md <==\n(?:# (?P<title>.+) \(/\S*\)$)?", re.MULTILINE)
+# Super Agent's own instructions, which it opens itself when they are long
+_RULES_PAGE = "wiki/rules.md"
+# How the result of a run tool starts, after the id of the component
+_COMPLETED_RUN = re.compile(r'"run_id": "(?P<run_id>[^"]+)", "session_id": [^,]+, "status": "COMPLETED"')
+# The finished run in a Task's status; the run that asked for the Task is named after it
+_COMPLETED_TASK = re.compile(r'"run_id": "(?P<run_id>[^"]+)", "started_by": .*?"run_status": "COMPLETED"')
+# How a result that is stored elsewhere starts
+_STORED_RESULT = re.compile(r'<result id="(?P<result_id>[^"]+)"')
+# A longer page title or document name is cut, so a source stays a short row
+_MAX_SOURCE_LABEL = 90
+# Gemini's search gives this address for every page
+_GOOGLE_REDIRECT_SITE = "vertexaisearch.cloud.google.com"
 
 
 def slack_error_code(exc: BaseException) -> Optional[str]:
@@ -500,6 +537,228 @@ async def download_event_files_async(
     return files, images, videos, audio, skipped
 
 
+@dataclass
+class Source:
+    """What a source shows next to its address or name: its title, and whether the agent's knowledge holds it."""
+
+    title: str = ""
+    knowledge: bool = False
+
+
+def page_url(url: str) -> str:
+    """A cited page's address without the mark OpenAI adds, with which the same page would be listed twice."""
+    return re.sub("[?&]utm_source=openai(?=#|$)", "", url)
+
+
+def add_sources(sources: Dict[str, Source], citations: Any) -> None:
+    """Add the pages of ``citations`` to ``sources`` by url, keeping each page's first non-empty title."""
+    if isinstance(citations, dict):
+        # A remote AgentOS and the durable queue send their streamed events as JSON
+        citations = Citations.model_validate(citations)
+    if not isinstance(citations, Citations):
+        return
+    for citation in citations.urls or []:
+        url = page_url(citation.url or "")
+        if url:
+            known = sources.get(url, Source())
+            sources[url] = Source(known.title or citation.title or "", known.knowledge)
+
+
+def add_references(sources: Dict[str, Source], references: Any) -> None:
+    """Add the knowledge documents in ``references`` to ``sources``: a web page by its url, any other by its name."""
+    if not isinstance(references, list):
+        return
+    for message_references in references:
+        if isinstance(message_references, dict):
+            message_references = MessageReferences.model_validate(message_references)
+        if not isinstance(message_references, MessageReferences):
+            continue
+        for reference in message_references.references or []:
+            if not isinstance(reference, dict):
+                continue
+            name, meta_data = reference.get("name"), reference.get("meta_data") or {}
+            url = meta_data.get("url")
+            if isinstance(url, str) and url.startswith(("http://", "https://")):
+                # The pages of a crawled website all have the name the website was added with, and an address taken
+                # from a page can hold a space, which Slack shows without its link
+                url = url.replace(" ", "%20")
+                title = sources.get(url, Source()).title or str(meta_data.get("title") or "")
+                sources[url] = Source(title, knowledge=True)
+            elif isinstance(name, str) and name:
+                sources.setdefault(name, Source(knowledge=True))
+
+
+def run_sources(run: Any, sources: Optional[Dict[str, Source]] = None) -> Dict[str, Source]:
+    """The web sources and knowledge documents a run used, with its team members' and workflow steps' runs, in order."""
+    sources = {} if sources is None else sources
+    # A run read back from the database is a dict
+    read = run.get if isinstance(run, dict) else partial(getattr, run)
+    add_sources(sources, read("citations", None))
+    add_references(sources, read("references", None))
+    # A team's answer rests on what its members found, a workflow's on its steps; a streamed completion carries both
+    for attribute in ("member_responses", "step_executor_runs"):
+        inner_runs = read(attribute, None)
+        for inner_run in inner_runs if isinstance(inner_runs, list) else []:
+            run_sources(inner_run, sources)
+    return sources
+
+
+def run_tools(run: Any) -> Iterator[ToolExecution]:
+    """The tool calls of a run, with its team members' and workflow steps' runs."""
+    read = run.get if isinstance(run, dict) else partial(getattr, run)
+    for attribute in ("tools", "member_responses", "step_executor_runs"):
+        items = read(attribute, None)
+        for item in items if isinstance(items, list) else []:
+            if attribute == "tools":
+                yield ToolExecution.from_dict(item) if isinstance(item, dict) else item
+            else:
+                yield from run_tools(item)
+
+
+async def _add_read_documents(ctx: Any, sources: Dict[str, Source], tool: ToolExecution, result: str) -> None:
+    """Add what a tool read: a company page by its name; a document, a Finding's evidence or a docs page by its link."""
+    if tool.tool_name in _PAGE_TOOLS:
+        # A missing page or a folder comes back without content
+        if '"content": ' not in result:
+            return
+        from agno.company.execution import _call
+        from agno.company.files import _locate
+
+        args = tool.tool_args or {}
+        path = str(args.get("path") or "")
+        if tool.tool_name == "read_company_wiki":
+            path = f"goals/{args['goal_id']}/{path}" if args.get("goal_id") else f"wiki/{path}"
+        page = _locate(path)
+        path = page.tree_path
+        if path not in sources and path != _RULES_PAGE:
+            sources[path] = Source(knowledge=True)
+            if page.record_id:
+                # The folder of a Goal or Task has its id as the name, which tells a reader nothing
+                sources[path] = Source(f"{page.area}/{page.path}", knowledge=True)
+                db = getattr(ctx.entity, "db", None) if ctx.company is None else ctx.company.db
+                owner = await _call(db, "get_goal" if page.area == "goals" else "get_task", page.record_id) or {}
+                name = owner.get("name") or owner.get("title")
+                if name:
+                    sources[path] = Source(f"{page.path} ({name})", knowledge=True)
+        return
+    if tool.toolkit == _DOCS_TOOLKIT:
+        if tool.tool_name == "search_docs":
+            pages = [UrlCitation(url=page["url"], title=page.get("title")) for page in json.loads(result)["results"]]
+        else:
+            opened = [(page["path"].removesuffix("/index"), page["title"]) for page in _DOCS_PAGE.finditer(result)]
+            pages = [UrlCitation(url=f"{_DOCS_URL}{path}", title=title) for path, title in opened]
+        add_sources(sources, Citations(urls=pages))
+        return
+    read = json.loads(result)
+    if tool.tool_name == "list_goal_findings":
+        documents = [evidence for finding in read["data"] for evidence in finding["evidence"]]
+    else:
+        # Without a path the tool lists the documents and reads none
+        documents = [read] if "content" in read else []
+    for document in documents:
+        link, name = document.get("link"), document.get("path")
+        if isinstance(link, str) and link.startswith(("http://", "https://")):
+            link = link.replace(" ", "%20")
+            sources[link] = Source(sources.get(link, Source()).title, knowledge=True)
+        elif name:
+            # The link of a file on the server would show its folders
+            sources.setdefault(name, Source(knowledge=True))
+
+
+async def answer_sources(ctx: Any, run: Any, sources: Optional[Dict[str, Source]] = None) -> Dict[str, Source]:
+    """What a run's answer rests on: the sources it cites and those its tools read or returned."""
+    sources = run_sources(run, sources)
+    tools = list(run_tools(run))
+    if tools:
+        await add_tool_sources(ctx, tools, sources)
+    return sources
+
+
+async def add_tool_sources(ctx: Any, tools: List[ToolExecution], sources: Dict[str, Source]) -> None:
+    """Add the documents the tools read and the sources of the runs whose result they returned."""
+    from agno.offload import ResultStore
+    from agno.os.manager.linked_work import aget_stored_run
+    from agno.remote.base import RemoteDb
+
+    agent_os = getattr(ctx.company, "agent_os", None)
+    for tool in tools:
+        if tool.tool_call_error or not tool.result:
+            continue
+        try:
+            # Without Super Agent the tools read and write the database of the agent that has them
+            groups = (agent_os.dbs or {}).values() if agent_os else []
+            # The database of a remote agent cannot be read from here
+            stores = [store for group in groups for store in group if not isinstance(store, RemoteDb)]
+            stores = stores or [getattr(ctx.entity, "db", None)]
+            if tool.toolkit == _DOCS_TOOLKIT or tool.tool_name in _DOCUMENT_TOOLS:
+                result = tool.result
+                stored = _STORED_RESULT.match(result)
+                if stored and tool.tool_name not in _PAGE_TOOLS:
+                    # A long result is stored elsewhere and only its start stands here
+                    store = getattr(ctx.entity, "result_store", None) or ResultStore(db=stores[0])
+                    result = await store.apayload(stored["result_id"])
+                await _add_read_documents(ctx, sources, tool, result)
+                continue
+            of_task = tool.tool_name == "get_company_task_status"
+            if not of_task and tool.toolkit != "studio_runners":
+                continue
+            # The start of a long result still names the run
+            completed = (_COMPLETED_TASK if of_task else _COMPLETED_RUN).search(tool.result)
+            if completed is None:
+                continue
+            run = await aget_stored_run(stores, completed["run_id"]) or {}
+            # A database that keeps runs inside their session returns the run itself
+            await answer_sources(ctx, run.get("run_data", run), sources)
+        except Exception as exc:
+            log_debug(f"Sources of {tool.tool_name} not read: {exc}")
+
+
+def _source_row(address: str, source: Source) -> List[Dict[str, Any]]:
+    # Slack shows these texts as written, so a title or name cannot form a mention, a link or formatting. A title
+    # taken from the page's text can hold its Markdown, "# Annual report" or "**Latest version: 3.15**"
+    title = re.sub("^#+ ", "", " ".join(source.title.split()))
+    title = re.sub(r"(?<!\w)\*\*([^\s*].*?)\*\*(?!\w)", r"\1", title)
+    label = truncate(title or address, _MAX_SOURCE_LABEL)
+    # Tells what the agent was given from what it found on the web
+    origin = "  ·  knowledge" if source.knowledge else ""
+    if not address.startswith(("http://", "https://")):
+        # A knowledge document has no link, and neither has a page outside the web, e.g. gs://bucket/plan.pdf
+        return [{"type": "text", "text": f"{label}{origin}"}]
+    site = re.split("[/?#]", address)[2].removeprefix("www.")
+    if site == _GOOGLE_REDIRECT_SITE:
+        # Gemini titles a page with its site and links it through Google
+        return [{"type": "link", "url": address, "text": label}]
+    return [{"type": "link", "url": address, "text": label}, {"type": "text", "text": f"  ·  {site}{origin}"}]
+
+
+def sources_plans(sources: Dict[str, Source], limit: int = _MAX_SOURCES) -> List[Dict[str, Any]]:
+    """A closed line, e.g. "20 sources", that opens to a row for every source of a reply; none without sources.
+
+    Each source is a task of its own without ``sources``, which Slack puts behind a second click. Past ``limit``
+    the rest is left out, e.g. "30 of 120 sources".
+    """
+    rows = [_source_row(address, source) for address, source in sources.items()]
+    if not rows:
+        return []
+    title = "1 source" if len(rows) == 1 else f"{len(rows)} sources"
+    if len(rows) > limit:
+        title = f"{limit} of {title}"
+    tasks = [
+        {
+            "type": "task_card",
+            "task_id": f"{SOURCES_BLOCK_ID}:{index}",
+            # Slack needs a title, which without hide_title would double the row
+            "title": row[0]["text"],
+            "hide_title": True,
+            "status": "complete",
+            "details": {"type": "rich_text", "elements": [{"type": "rich_text_section", "elements": row}]},
+        }
+        for index, row in enumerate(rows[:limit])
+    ]
+    # The id tells this plan from the run's own and from the answer
+    return [{"type": "plan", "block_id": SOURCES_BLOCK_ID, "title": title, "tasks": tasks}]
+
+
 async def upload_response_media_async(async_client: Any, response: Any, channel_id: str, thread_ts: str) -> None:
     media_attrs = [
         ("images", "image.png"),
@@ -578,6 +837,105 @@ def slack_delivery_kwargs(unfurl_links: bool, unfurl_media: bool, mrkdwn: bool) 
     return kwargs
 
 
+def _fold_text(blocks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The same message in fewer blocks: headings, in bold, and the text between them become one text."""
+    folded: List[Dict[str, Any]] = []
+    for block in blocks:
+        if block["type"] in ("header", "divider"):
+            heading = html.unescape(block["text"]["text"]) if block["type"] == "header" else "———"
+            # Slack returns a posted heading escaped, with its emoji as names, and shows both as written in a text
+            line = [
+                {"type": "emoji", "name": part} if n % 2 else {"type": "text", "text": part, "style": {"bold": True}}
+                for n, part in enumerate(re.split(r":([\w+-]+):(?::skin-tone-\d:)?", heading))
+                if part
+            ]
+            block = {"type": "rich_text", "elements": [{"type": "rich_text_section", "elements": line}]}
+        if block["type"] == "rich_text" and folded and folded[-1]["type"] == "rich_text":
+            gap = {"type": "rich_text_section", "elements": [{"type": "text", "text": "\n"}]}
+            folded[-1] = {"type": "rich_text", "elements": [*folded[-1]["elements"], gap, *block["elements"]]}
+        else:
+            folded.append(block)
+    return folded
+
+
+def fold_headings(text: str) -> str:
+    """The same answer in fewer blocks: headings become bold lines and dividers a short line, outside code blocks."""
+    lines, code = [], ""
+    for line in text.split("\n"):
+        heading = re.match(r" {0,3}#{1,6} +(\S.*?)(?: +#+)? *$", line)
+        # A code block can be indented, e.g. in a list, and ends with the fence it began with
+        fence = re.match(r"\s*(`{3,}|~{3,})([^`]*)$", line)
+        if fence and not code:
+            code = fence[1]
+        elif fence and fence[1].startswith(code) and not fence[2].strip():
+            code = ""
+        elif heading and not code:
+            # Bold inside a heading would end the bold line early
+            line = f"**{heading[1].replace('**', '')}**"
+        elif not code and re.match(r" {0,3}([-*_])(?: *\1){2,} *$", line):
+            line = "———"
+        lines.append(line)
+    return "\n".join(lines)
+
+
+async def attach_sources(
+    async_client: Any, channel: str, thread_ts: str, sources: Dict[str, Source], message: Optional[Dict[str, Any]]
+) -> None:
+    """Add a reply's sources to ``message``, its last one, never as a message of their own.
+
+    A message with only its ``ts`` is read from Slack, e.g. one that a Stop ended.
+    """
+    plans = sources_plans(sources)
+    if not plans or not message:
+        return
+    try:
+        if "blocks" not in message:
+            response = await async_client.conversations_replies(
+                channel=channel, ts=thread_ts, oldest=message["ts"], latest=message["ts"], inclusive=True
+            )
+            message = next(m for m in response["messages"] if m.get("ts") == message["ts"])
+        blocks = message["blocks"]
+        if len(blocks) >= MAX_MESSAGE_BLOCKS:
+            # A stream, and a new message, can hold more than an update takes with the sources
+            blocks = _fold_text(blocks)
+        run_plan = next((block for block in blocks if block["type"] == "plan"), None)
+        if run_plan:
+            # Slack takes one plan in an update, so the tool calls stay above the answer as a line of text
+            steps = ", ".join(dict.fromkeys(task["title"] for task in run_plan["tasks"]))
+            line = truncate(f"{run_plan['title']} · {steps}", _MAX_STEPS_LINE)
+            done = {"type": "context", "elements": [{"type": "plain_text", "text": line, "emoji": False}]}
+            blocks = [*(done if block is run_plan else block for block in blocks), *plans]
+        elif any(block["type"] == "task_card" for block in blocks):
+            # Slack takes no plan beside the cards of a timeline, so the sources are the lines of one more card
+            rows = [task["details"]["elements"][0]["elements"] for task in plans[0]["tasks"]]
+            lines = [element for row in rows for element in ({"type": "text", "text": "\n"}, *row)][1:]
+            details = {"type": "rich_text", "elements": [{"type": "rich_text_section", "elements": lines}]}
+            card = {"type": "task_card", "task_id": SOURCES_BLOCK_ID, "title": plans[0]["title"], "status": "complete"}
+            blocks = [*blocks, {**card, "block_id": SOURCES_BLOCK_ID, "details": details}]
+        else:
+            blocks = [*blocks, *plans]
+        # Left out, the text would lose the rows of a table or chart. Slack counts an emoji as its name and "&" as
+        # "&amp;", so a text it finds too long is tried once more, short; the blocks hold the whole answer
+        for limit in (UPDATE_TEXT_LIMIT, _SHORT_TEXT):
+            try:
+                # Omit metadata to retain the delivery mark
+                await async_client.chat_update(
+                    channel=channel,
+                    ts=message["ts"],
+                    text=truncate(message.get("text") or "", limit),
+                    blocks=blocks,
+                    parse="none",
+                    link_names=False,
+                )
+                return
+            except SlackApiError as e:
+                if limit == _SHORT_TEXT or slack_error_code(e) != "msg_too_long":
+                    raise
+    except Exception as e:
+        # The answer is already posted, so log and go on
+        log_warning(f"Failed to add sources to a message: {str(e)}")
+
+
 async def send_slack_message_async(
     async_client: Any,
     channel: str,
@@ -588,10 +946,13 @@ async def send_slack_message_async(
     unfurl_media: bool = True,
     mrkdwn: bool = True,
     metadata: Optional[Dict[str, Any]] = None,
-) -> None:
-    """Post a message to a thread, in batches when it is too long for one; ``metadata`` goes on the last."""
+) -> Optional[Dict[str, Any]]:
+    """Post a message to a thread, in batches when it is too long for one; ``metadata`` goes on the last.
+
+    Returns the last message as Slack stored it.
+    """
     if not message or not message.strip():
-        return
+        return None
 
     def _format(text: str) -> str:
         if italics:
@@ -604,21 +965,22 @@ async def send_slack_message_async(
     # Under Slack's 40K char limit with margin for batch prefix overhead
     max_len = 39900
     if len(message) <= max_len:
-        await async_client.chat_postMessage(
+        response = await async_client.chat_postMessage(
             channel=channel, text=_format(message), thread_ts=thread_ts, **delivery, **last
         )
-        return
+        return response.get("message")
 
     message_batches = [message[i : i + max_len] for i in range(0, len(message), max_len)]
     for i, batch in enumerate(message_batches, 1):
         batch_message = f"[{i}/{len(message_batches)}] {batch}"
-        await async_client.chat_postMessage(
+        response = await async_client.chat_postMessage(
             channel=channel,
             text=_format(batch_message),
             thread_ts=thread_ts,
             **delivery,
             **(last if i == len(message_batches) else {}),
         )
+    return response.get("message")
 
 
 def slack_run_id(team_id: str, entity_id: str, channel_id: str, message_ts: str, choice: Optional[int] = None) -> str:
