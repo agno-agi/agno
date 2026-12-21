@@ -111,7 +111,7 @@ async def arun_diagnostics(
     if agent_os.company is not None:
         reason = agent_os._mini_agent_unavailable_reason
         checks.append(
-            CheckResult("company", "WARN" if reason else "PASS", reason or "Company configured; model not called")
+            CheckResult("company", "WARN" if reason else "PASS", reason or "Goals configured; model not called")
         )
     source_env: set[str] = set()
     if agent_os.company is not None:

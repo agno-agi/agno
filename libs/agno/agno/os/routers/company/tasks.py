@@ -1,7 +1,7 @@
 """Collaborative Company task reads, edits and lifecycle transitions."""
 
 import asyncio
-from typing import Any, Callable, Dict, List, Literal, Optional, Union, get_args
+from typing import Any, Dict, List, Literal, Optional, Union, get_args
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
@@ -26,16 +26,9 @@ from agno.registry._reserved import MINI_AGENT_ID
 
 
 def get_tasks_router(
-    db: Optional[Union[BaseDb, AsyncBaseDb]],
-    settings: AgnoAPISettings,
-    registry: Any = None,
-    run_database: Optional[Callable[[Dict[str, Any]], Any]] = None,
+    db: Optional[Union[BaseDb, AsyncBaseDb]], settings: AgnoAPISettings, registry: Any = None, *, agent_os: Any = None
 ) -> APIRouter:
-    """Build Task routes using native async storage or off-thread sync calls.
-
-    run_database gives the database a Task's runs and their approvals are stored in. It can be another
-    one than the Company database.
-    """
+    """Build Task routes using native async storage or off-thread sync calls."""
     router = APIRouter(
         prefix="/company",
         responses=MIGRATION_REQUIRED_RESPONSE,
@@ -44,9 +37,9 @@ def get_tasks_router(
     )
     auth_dependency = get_authentication_dependency(settings)
     manager = (
-        AsyncCompanyManager(db, registry=registry)
+        AsyncCompanyManager(db, registry=registry, _agent_os=agent_os)
         if isinstance(db, AsyncBaseDb)
-        else CompanyManager(db, registry=registry)
+        else CompanyManager(db, registry=registry, _agent_os=agent_os)
         if db is not None
         else None
     )
@@ -148,10 +141,12 @@ def get_tasks_router(
     async def _pending_approvals(task: Dict[str, Any], run_id: str) -> List[Dict[str, Any]]:
         """The approvals a paused run waits on, read from the run: a team's run waits on its members' approvals."""
         from agno.company.execution import _call as read
+        from agno.company.execution import _task_run_database
         from agno.utils.log import log_warning
 
         try:
-            store = run_database(task) if run_database is not None else db
+            # A Task's runs and their approvals can be stored in another database than the Company's.
+            store = _task_run_database(agent_os, task) if agent_os is not None else db
             run = await read(store, "get_run", run_id, deserialize=False)
             waiting: Dict[str, Dict[str, Any]] = {}
             for requirement in ((run or {}).get("run_data") or {}).get("requirements") or []:

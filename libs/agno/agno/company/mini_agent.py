@@ -361,7 +361,7 @@ def _build_mini_agent(agent_os: Any, model: Any, tool_call_limit: Optional[int])
                 interfaces=agent_os.interfaces,
                 include_tools=TASK_COMPANY_TOOLS,
             ),
-            CompanyFileTools(db, user_isolation=isolation, include_tools=TASK_FILE_TOOLS),
+            CompanyFileTools(db, config=agent_os.company, user_isolation=isolation, include_tools=TASK_FILE_TOOLS),
             _ask_a_person,
         ],
         run_tools=[

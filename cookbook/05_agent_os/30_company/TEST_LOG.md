@@ -1,3 +1,35 @@
+## Goals in AgentOS, 2026-12-19
+
+### 05_super_agent_company.py
+
+**Status:** PASS
+
+**Description:** `cookbook/05_agent_os/30_company/05_super_agent_company.py`. Ran the example using the default manager configuration and temporary SQLite.
+
+**Result:** The manager tools saved company details, a Goal, a Routine and a proposal without an explicit Company configuration. No model calls were made.
+
+---
+
+### 10_weekly_goal_review.py
+
+**Status:** PASS
+
+**Description:** `cookbook/05_agent_os/30_company/10_weekly_goal_review.py`. Ran --check with and without --with-os-manager.
+
+**Result:** Both the list and Goals configuration registered the weekly review on Mini Agent with auto-accept off. No model calls were made.
+
+---
+
+### 11_disabled_routine.py
+
+**Status:** PASS
+
+**Description:** `cookbook/05_agent_os/30_company/11_disabled_routine.py`. Ran the example with a list of Goals and resumed the disabled Routine over HTTP.
+
+**Result:** The Routine stayed enabled after restart. No model calls were made.
+
+---
+
 ### 07_heartbeat.py — December 14, 2026
 
 **Status:** PASS

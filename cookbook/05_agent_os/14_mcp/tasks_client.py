@@ -46,7 +46,11 @@ async def confirm(message, response_type, params, context):
 async def main(cancel: bool) -> None:
     # Tasks exist only on the 2026-07-28 protocol, which mode="auto" negotiates
     async with Client(MCP_URL, mode="auto", elicitation_handler=confirm) as client:
-        task = await call_tool_task(client, "run_agent", {"agent_id": AGENT_ID, "message": "The MCP tasks extension"})
+        task = await call_tool_task(
+            client,
+            "run_agent",
+            {"agent_id": AGENT_ID, "message": "The MCP tasks extension"},
+        )
         print(f"Started task {task.task_id[:24]}...")
         print(f"Status: {(await task.status()).status}")
         if cancel:
