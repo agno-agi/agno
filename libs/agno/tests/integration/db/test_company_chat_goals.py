@@ -536,7 +536,9 @@ async def test_claim_skips_only_company_routines_with_unserved_endpoints(db):
     await _call(db, "create_schedule", schedule("served", 3, "/teams/writer/runs"))
 
     async def claim():
-        return await _call(db, "claim_due_schedule", "limited", exclude_company_endpoints=[endpoint])
+        return await _call(
+            db, "claim_due_schedule", "limited", allowed_endpoints_by_owner={"company": ["/teams/writer/runs"]}
+        )
 
     assert (await claim())["id"] == "ordinary"
     assert (await claim())["id"] == "served"

@@ -29,7 +29,7 @@ class SchedulePoller:
         stop_timeout: int = _DEFAULT_STOP_TIMEOUT,
         exclude_managed_by: Optional[str] = None,
         exclude_schedule_id: Optional[str] = None,
-        exclude_company_endpoints: Optional[Callable[[], List[str]]] = None,
+        allowed_endpoints_by_owner: Optional[Callable[[], Dict[str, List[str]]]] = None,
     ) -> None:
         self.db = db
         self.executor = executor
@@ -39,7 +39,7 @@ class SchedulePoller:
         self.stop_timeout = stop_timeout
         self.exclude_managed_by = exclude_managed_by
         self.exclude_schedule_id = exclude_schedule_id
-        self.exclude_company_endpoints = exclude_company_endpoints
+        self.allowed_endpoints_by_owner = allowed_endpoints_by_owner
         self._task: Optional[asyncio.Task] = None  # type: ignore[type-arg]
         self._running = False
         self._in_flight: Set[asyncio.Task] = set()  # type: ignore[type-arg]
@@ -104,8 +104,8 @@ class SchedulePoller:
             claim_options["exclude_managed_by"] = self.exclude_managed_by
         if self.exclude_schedule_id is not None:
             claim_options["exclude_schedule_id"] = self.exclude_schedule_id
-        if self.exclude_company_endpoints and (endpoints := self.exclude_company_endpoints()):
-            claim_options["exclude_company_endpoints"] = endpoints
+        if self.allowed_endpoints_by_owner and (endpoints := await asyncio.to_thread(self.allowed_endpoints_by_owner)):
+            claim_options["allowed_endpoints_by_owner"] = endpoints
         while self._running:
             # Enforce concurrency limit
             self._in_flight -= {t for t in self._in_flight if t.done()}
@@ -158,6 +158,11 @@ class SchedulePoller:
             ):
                 log_warning(f"Schedule {schedule_id} belongs to a disabled feature, skipping trigger")
                 return
+            if self.allowed_endpoints_by_owner and sched.managed_by is not None:
+                allowed = (await asyncio.to_thread(self.allowed_endpoints_by_owner)).get(sched.managed_by)
+                if allowed is not None and sched.endpoint not in allowed:
+                    log_warning(f"Schedule {schedule_id} has no local executor, skipping trigger")
+                    return
             if not sched.enabled:
                 log_warning(f"Schedule {schedule_id} is disabled, skipping trigger")
                 return

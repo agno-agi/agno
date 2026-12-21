@@ -25,7 +25,9 @@ Check access before deploying. Without authorization, anyone who can reach the
 API can use these routes.
 
 When the manager enables Goals automatically, agents, teams and workflows
-listed only in the registry stay off the HTTP API. Explicit `goals=` declarations
+listed only in the registry stay off the HTTP API. With a manager, an empty
+`goals=[]` or YAML `goals: []` has the same effect as omitting the list.
+A nonempty list, `goals=Goals(...)`,
 or `company=CompanyConfig(...)` can expose eligible registry executors through
 their normal routes. To use a registry agent for a Routine or an accepted
 Task with automatic Goals, include it in `AgentOS(agents=[...])`. Use `teams=`

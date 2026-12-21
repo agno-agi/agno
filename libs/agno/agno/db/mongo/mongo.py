@@ -4334,7 +4334,7 @@ class MongoDb(BaseDb):
         *,
         exclude_managed_by: Optional[str] = None,
         exclude_schedule_id: Optional[str] = None,
-        exclude_company_endpoints: Optional[List[str]] = None,
+        allowed_endpoints_by_owner: Optional[Dict[str, List[str]]] = None,
     ) -> Optional[Dict[str, Any]]:
         try:
             collection = self._get_collection(table_type="schedules")
@@ -4350,8 +4350,13 @@ class MongoDb(BaseDb):
                     **({"managed_by": {"$ne": exclude_managed_by}} if exclude_managed_by is not None else {}),
                     **({"id": {"$ne": exclude_schedule_id}} if exclude_schedule_id is not None else {}),
                     **(
-                        {"$nor": [{"managed_by": "company", "endpoint": {"$in": exclude_company_endpoints}}]}
-                        if exclude_company_endpoints
+                        {
+                            "$nor": [
+                                {"managed_by": owner, "endpoint": {"$nin": endpoints}}
+                                for owner, endpoints in allowed_endpoints_by_owner.items()
+                            ]
+                        }
+                        if allowed_endpoints_by_owner
                         else {}
                     ),
                     "next_run_at": {"$lte": now},

@@ -94,8 +94,10 @@ def test_unsupported_storage_only_disables_implicit_goals(db, caplog):
     agent_os = AgentOS(db=storage, manager=manager, telemetry=False)
     assert agent_os.manager and agent_os.goals is None
     assert "does not support Goals" in caplog.text
+    assert agent_os._goals_disabled
+    assert AgentOS(db=storage, manager=manager, goals=[])._goals_disabled
     with pytest.raises(ValueError, match="supported database"):
-        AgentOS(db=storage, manager=manager, goals=[])
+        AgentOS(db=storage, manager=manager, goals=Goals())
     explicit = AgentOS(db=storage, manager=manager, goals=Goals(db=db), telemetry=False)
     assert explicit._company_db is db
 
@@ -127,7 +129,7 @@ def test_manager_defaults_and_opt_out(db, mounted, enabled):
         assert db.get_schedule(_AUTOMATION_SCHEDULE_ID) is None
 
 
-@pytest.mark.parametrize("setting", ["default", "goals", "company"])
+@pytest.mark.parametrize("setting", ["default", "empty", "yaml-empty", "goals", "company"])
 def test_only_explicit_goals_mount_registry_executors(db, setting):
     from agno.agent import Agent
     from agno.registry import Registry
@@ -139,7 +141,10 @@ def test_only_explicit_goals_mount_registry_executors(db, setting):
     team = Team(id="internal-team", members=[internal], model=ScriptedModel(), telemetry=False)
     workflow = Workflow(id="internal-flow", name="Internal", steps=[internal], telemetry=False)
     registry = Registry(agents=[internal], teams=[team], workflows=[workflow])
-    options = {} if setting == "default" else {setting: Goals()}
+    options = {"default": {}, "empty": {"goals": []}, "yaml-empty": {"config": AgentOSConfig(goals=[])}}.get(
+        setting, {setting: Goals()}
+    )
+    implicit = setting in ("default", "empty", "yaml-empty")
     agent_os = AgentOS(
         db=db,
         agents=[Agent(id="public", model=ScriptedModel(), telemetry=False)],
@@ -150,13 +155,13 @@ def test_only_explicit_goals_mount_registry_executors(db, setting):
     )
     app = agent_os.get_app()
     with TestClient(app) as client:
-        expected = 404 if setting == "default" else 200
+        expected = 404 if implicit else 200
         assert client.get("/company/goals").status_code == 200
         assert client.get("/agents/public").status_code == 200
         assert (
             client.post("/agents/internal/runs", data={"message": "Hello", "stream": "false"}).status_code == expected
         )
-        assert model.turns == (0 if setting == "default" else 1)
+        assert model.turns == (0 if implicit else 1)
         agent_os.resync(app)
         for path in ("/agents/internal", "/teams/internal-team", "/workflows/internal-flow"):
             assert client.get(path).status_code == expected
@@ -302,7 +307,8 @@ def test_manager_run_permission_does_not_grant_goals_access(db):
 
 
 @pytest.mark.parametrize("kind", ["agent", "team", "workflow"])
-def test_unserved_worker_leaves_due_routine_for_serving_worker(tmp_path, monkeypatch, kind):
+@pytest.mark.parametrize("missing", [False, True])
+def test_unserved_worker_leaves_due_routine_for_serving_worker(tmp_path, monkeypatch, kind, missing):
     import asyncio
 
     from agno.agent import Agent
@@ -324,7 +330,7 @@ def test_unserved_worker_leaves_due_routine_for_serving_worker(tmp_path, monkeyp
         return AgentOS(
             db=db,
             manager=OSManager(model=ScriptedModel(), access_docs=False),
-            registry=registry,
+            registry=Registry() if missing and not served and not legacy else registry,
             scheduler=not legacy,
             telemetry=False,
             **options,
@@ -371,7 +377,10 @@ def test_unserved_worker_leaves_due_routine_for_serving_worker(tmp_path, monkeyp
 
     monkeypatch.setattr(SchedulePoller, "start", poll_once)
     monkeypatch.setattr(ScheduleExecutor, "_call_endpoint", capture)
-    with TestClient(private.get_app()):
+    with TestClient(private.get_app()) as client:
+        url = f"/company/routines/{routine_id}"
+        assert "not served" in client.get(url).json()["executor_unavailable_reason"]
+        assert client.post(url + "/trigger").status_code == 409
         assert dispatched == ["regular"]
         assert db.get_schedule(routine_id) == due
         assert db.get_schedule_runs(routine_id)[1] == 0
@@ -412,7 +421,7 @@ def test_upgrade_preserves_manual_edits_and_paused_work(db, monkeypatch):
         assert not db.get_schedule(schedule["id"])["enabled"]
 
 
-@pytest.mark.parametrize("conflict", [False, True], ids=["goals-off", "notebook-conflict"])
+@pytest.mark.parametrize("conflict", ["goals-off", "notebook-conflict", "unsupported"])
 def test_disabled_goals_skip_due_routines_without_blocking_ordinary_work(db, monkeypatch, conflict):
     import asyncio
     import threading
@@ -461,7 +470,15 @@ def test_disabled_goals_skip_due_routines_without_blocking_ordinary_work(db, mon
         return {"status": "success", "status_code": 200, "output": {}}
 
     monkeypatch.setattr(ScheduleExecutor, "_call_endpoint", capture)
-    options = {"filesystem": FileSystem(db, namespace="company")} if conflict else {"goals": False}
+    options = {}
+    if conflict == "unsupported":
+        from agno.db.base import BaseDb
+
+        monkeypatch.setattr(SqliteDb, "create_goal", BaseDb.create_goal)
+    elif conflict == "notebook-conflict":
+        options["filesystem"] = FileSystem(db, namespace="company")
+    else:
+        options["goals"] = False
     disabled = AgentOS(db=db, manager=manager, agents=[reader], scheduler=True, telemetry=False, **options)
     with TestClient(disabled.get_app()) as client:
         assert ready.wait(5)
@@ -592,3 +609,67 @@ def test_separate_notebook_and_unserved_private_files_do_not_collide(db, tmp_pat
     agent_os = AgentOS(db=db, manager=manager, telemetry=False)
     assert private.resolve(user_id="alice").read("note.md") == "Private"
     assert agent_os.goals is not None
+
+
+@pytest.mark.parametrize("team_options", [{"id": "company"}, {"name": "Company"}])
+def test_team_template_keeps_its_namespace(db, team_options):
+    from agno.agent import Agent
+    from agno.fs import FileSystem
+    from agno.team import Team
+
+    files = FileSystem(db, namespace="{team_id}", user_scoped=False)
+    team = Team(**team_options, members=[Agent(id="writer")], model=ScriptedModel(), tools=[files.tools()])
+    os = AgentOS(db=db, manager=OSManager(model=ScriptedModel(), access_docs=False), teams=[team], telemetry=False)
+    assert os.goals is None
+    assert files._resolve_from_context(team=team).namespace == "company"
+
+
+def test_rejected_first_write_preserves_startup_rules(db):
+    from agno.company.filesystem import company_folder
+    from agno.fs.errors import VersionConflictError
+
+    os = AgentOS(db=db, manager=OSManager(model=ScriptedModel(), access_docs=False), telemetry=False)
+    wiki = company_folder(db, "wiki")
+    with pytest.raises(VersionConflictError):
+        wiki.write("x.md", "x", expected_version=42)
+    assert db.get_company() is None
+    with TestClient(os.get_app()) as client:
+        assert client.get("/company/wiki/rules.md").status_code == 200
+
+
+def test_direct_append_preserves_explicit_details(db):
+    from agno.company.filesystem import company_folder
+
+    AgentOS(db=db, company=CompanyConfig(name="Acme", description="Books"), telemetry=False)
+    AgentOS(db=db, manager=OSManager(model=ScriptedModel(), access_docs=False), telemetry=False)
+    wiki = company_folder(db, "wiki")
+    wiki.append("x.md", "hello")
+    assert db.get_company()["name"] == "Acme"
+    assert wiki.read("x.md") == "hello\n"
+
+
+def test_scheduler_refreshes_published_studio_routes(db, monkeypatch):
+    from agno.company.execution import _served_routine_endpoints, _unserved_executor_reason
+    from agno.db.base import ComponentType
+
+    os = AgentOS(db=db, manager=OSManager(model=ScriptedModel(), access_docs=False), telemetry=False)
+    with TestClient(os.get_app()):
+        assert "/agents/miniagent/runs" in _served_routine_endpoints(os)["company"]
+        for stage in ("draft", "published"):
+            db.create_component_with_config(
+                component_id=stage, component_type=ComponentType.AGENT, name=stage, config={}, stage=stage
+            )
+        endpoints = _served_routine_endpoints(os)["company"]
+        assert "/agents/published/runs" in endpoints
+        assert "/agents/published/runs/" in endpoints
+        assert "/agents/draft/runs" not in endpoints
+        assert _unserved_executor_reason(os, "agent", "published") is None
+        assert _unserved_executor_reason(os, "agent", "draft")
+
+        def unavailable(**kwargs):
+            raise RuntimeError("Catalog unavailable")
+
+        monkeypatch.setattr(db, "list_components", unavailable)
+        endpoints = _served_routine_endpoints(os)["company"]
+        assert "/agents/published/runs" not in endpoints
+        assert "/agents/miniagent/runs" in endpoints

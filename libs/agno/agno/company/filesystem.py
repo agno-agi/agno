@@ -168,24 +168,49 @@ def _store_backend(base: Any) -> Any:
             super()._ensure_table()
             _require_files_moved(self)
 
-        def _claim_namespace(self) -> None:
+        @contextmanager
+        def _first_write(self) -> Iterator[Any]:
+            """Commit direct Python ownership and the first file together, including version checks."""
             seed = _pending_details.get(self.db)
-            if seed is not None:
-                if self.db.get_company() is None:
-                    self.db.initialize_company(*seed, update_existing=False)
+            if seed is None:
+                yield self
+                return
+            if self.db.get_company() is not None:
                 _pending_details.pop(self.db, None)
+                yield self
+                return
+
+            from copy import copy
+
+            from sqlalchemy.orm import Session
+
+            from agno.db.sql.company import initialize_company_details
+
+            # Provision tables outside the write transaction. Bind only this operation's copy.
+            self._ensure_table()
+            table = self.db._get_table(table_type="company", create_table_if_not_found=True)
+            with Session(self.db_engine) as session, session.begin():
+                initialize_company_details(session, table, *seed, update_existing=False)
+                bound = copy(self)
+                bound._bound_connection = session.connection()
+                yield bound
+            _pending_details.pop(self.db, None)
 
         def write(
             self, namespace: str, path: str, content: str, *, expected_version: Optional[int] = None, user_id: str = ""
         ) -> FileMeta:
-            self._claim_namespace()
-            return super().write(namespace, path, content, expected_version=expected_version, user_id=user_id)
+            with self._first_write() as store:
+                return base.write(store, namespace, path, content, expected_version=expected_version, user_id=user_id)
 
         def append(
             self, namespace: str, path: str, content: str, *, max_file_bytes: Optional[int] = None, user_id: str = ""
         ) -> FileMeta:
-            self._claim_namespace()
-            return super().append(namespace, path, content, max_file_bytes=max_file_bytes, user_id=user_id)
+            from agno.fs._paths import build_chunk
+
+            if self.db not in _pending_details or not build_chunk(content):
+                return super().append(namespace, path, content, max_file_bytes=max_file_bytes, user_id=user_id)
+            with self._first_write() as store:
+                return base.append(store, namespace, path, content, max_file_bytes=max_file_bytes, user_id=user_id)
 
     return CompanyStore
 
@@ -219,25 +244,12 @@ def _has_unclaimed_company_files(db: Any, store: FileSystem) -> bool:
     row identifies this store as already configured. Otherwise a shared namespace of the
     same name may be an application's notebook.
     """
-    from sqlalchemy import inspect, select
-
     from agno.fs.db import DbFileSystem
 
     backend = store.backend
-    if not isinstance(backend, DbFileSystem):
-        return False
-    with backend.db_engine.connect() as conn:
-        inspector = inspect(conn)
-        if not inspector.has_table(backend.table_name, schema=backend.db_schema):
-            return False
-        table = backend.table
-        query = select(table.c.namespace).where(table.c.namespace == COMPANY_NAMESPACE).limit(1)
-        # A table from before user partitions stored only shared files.
-        if any(c["name"] == "user_id" for c in inspector.get_columns(backend.table_name, schema=backend.db_schema)):
-            query = query.where(table.c.user_id == "")
-        if conn.execute(query).first() is None:
-            return False
-    return db.get_company() is None
+    return (
+        isinstance(backend, DbFileSystem) and backend._has_shared_files(COMPANY_NAMESPACE) and db.get_company() is None
+    )
 
 
 def reserve_company_namespace(db: Any, *, name: str = "Company", description: Optional[str] = None) -> None:
@@ -249,7 +261,10 @@ def reserve_company_namespace(db: Any, *, name: str = "Company", description: Op
         # Implicit Goals require a sync database. Its async file operations delegate
         # to the same write and append methods in a worker thread.
         if isinstance(db, BaseDb) and type(db).initialize_company is not BaseDb.initialize_company:
-            _pending_details[db] = (name, description)
+            if name == "Company" and description is None:
+                _pending_details.setdefault(db, (name, description))
+            else:
+                _pending_details[db] = (name, description)
     except NotImplementedError:
         # This database holds no files.
         return

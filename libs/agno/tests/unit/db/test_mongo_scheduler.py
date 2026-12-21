@@ -216,9 +216,9 @@ def test_mongo_claim_due_schedule_returns_claimed_schedule(monkeypatch: pytest.M
     db.claim_due_schedule("worker-1", exclude_managed_by="company", exclude_schedule_id="proactive")
     assert collection.find_one_and_update.call_args.args[0]["managed_by"] == {"$ne": "company"}
     assert collection.find_one_and_update.call_args.args[0]["id"] == {"$ne": "proactive"}
-    db.claim_due_schedule("worker-1", exclude_company_endpoints=["/agents/writer/runs"])
+    db.claim_due_schedule("worker-1", allowed_endpoints_by_owner={"company": ["/agents/writer/runs"]})
     assert collection.find_one_and_update.call_args.args[0]["$nor"] == [
-        {"managed_by": "company", "endpoint": {"$in": ["/agents/writer/runs"]}}
+        {"managed_by": "company", "endpoint": {"$nin": ["/agents/writer/runs"]}}
     ]
 
 
@@ -550,9 +550,9 @@ async def test_async_mongo_claim_due_schedule_returns_claimed_schedule(monkeypat
     await db.claim_due_schedule("worker-1", exclude_managed_by="company", exclude_schedule_id="proactive")
     assert collection.find_one_and_update.call_args.args[0]["managed_by"] == {"$ne": "company"}
     assert collection.find_one_and_update.call_args.args[0]["id"] == {"$ne": "proactive"}
-    await db.claim_due_schedule("worker-1", exclude_company_endpoints=["/agents/writer/runs"])
+    await db.claim_due_schedule("worker-1", allowed_endpoints_by_owner={"company": ["/agents/writer/runs"]})
     assert collection.find_one_and_update.call_args.args[0]["$nor"] == [
-        {"managed_by": "company", "endpoint": {"$in": ["/agents/writer/runs"]}}
+        {"managed_by": "company", "endpoint": {"$nin": ["/agents/writer/runs"]}}
     ]
 
 

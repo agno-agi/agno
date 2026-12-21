@@ -8413,7 +8413,7 @@ class SqliteDb(BaseDb):
         *,
         exclude_managed_by: Optional[str] = None,
         exclude_schedule_id: Optional[str] = None,
-        exclude_company_endpoints: Optional[List[str]] = None,
+        allowed_endpoints_by_owner: Optional[Dict[str, List[str]]] = None,
     ) -> Optional[Dict[str, Any]]:
         try:
             table = self._get_table(table_type="schedules")
@@ -8422,7 +8422,7 @@ class SqliteDb(BaseDb):
             from agno.db.sql.scheduler import schedule_claim_filters
 
             claim_filters = schedule_claim_filters(
-                table, exclude_managed_by, exclude_schedule_id, exclude_company_endpoints
+                table, exclude_managed_by, exclude_schedule_id, allowed_endpoints_by_owner
             )
             now = int(time.time())
             stale_lock_threshold = now - lock_grace_seconds

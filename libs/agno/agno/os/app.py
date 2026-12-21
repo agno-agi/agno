@@ -308,7 +308,7 @@ async def scheduler_lifespan(app: FastAPI, agent_os: "AgentOS"):
     if internal_token is None:
         raise ValueError("internal_service_token must be set when scheduler is enabled")
 
-    from agno.company.execution import _unserved_routine_endpoints
+    from agno.company.execution import _served_routine_endpoints
     from agno.company.routines import _AUTOMATION_CRON, _ensure_automation_schedule
     from agno.db.schemas.scheduler import PROACTIVE_SCHEDULE_ID
     from agno.os.manager.proactive import _ensure_proactive_schedule
@@ -343,7 +343,7 @@ async def scheduler_lifespan(app: FastAPI, agent_os: "AgentOS"):
         poll_interval=agent_os._scheduler_poll_interval,
         exclude_managed_by="company" if agent_os._goals_disabled else None,
         exclude_schedule_id=PROACTIVE_SCHEDULE_ID if agent_os._goals_disabled else None,
-        exclude_company_endpoints=partial(_unserved_routine_endpoints, agent_os) if agent_os._implicit_goals else None,
+        allowed_endpoints_by_owner=partial(_served_routine_endpoints, agent_os) if agent_os._implicit_goals else None,
     )
 
     app.state.scheduler_executor = executor
@@ -456,6 +456,8 @@ def _resolve_goals(
     company: Optional["Goals"],
     config: Optional[AgentOSConfig],
     db: Optional[Union[BaseDb, AsyncBaseDb]],
+    *,
+    manager_enabled: bool,
 ) -> Optional["Goals"]:
     """Combine runtime resources and declarations without mutating the caller's configuration."""
     from dataclasses import replace
@@ -470,6 +472,16 @@ def _resolve_goals(
     if goals is False:
         if settings is not None or declarations is not None:
             raise ValueError("goals=False conflicts with goals or company in config.yaml")
+        return None
+
+    # An empty declaration list must not opt a manager into exposing registry-only routes.
+    if (
+        manager_enabled
+        and settings is None
+        and company is None
+        and not declarations
+        and (goals is None or (isinstance(goals, list) and not goals))
+    ):
         return None
 
     if isinstance(goals, list):
@@ -668,7 +680,7 @@ class AgentOS:
                 )
 
         self.config = load_yaml_config(config) if isinstance(config, str) else config
-        company = _resolve_goals(goals, company, self.config, db)
+        company = _resolve_goals(goals, company, self.config, db, manager_enabled=bool(manager))
         if (
             not agents
             and not workflows
@@ -815,6 +827,7 @@ class AgentOS:
             from agno.goals import Goals
 
             if db is None or not _supports_goals(db):
+                self._goals_disabled = True
                 log_warning(
                     "Goals disabled: the manager database does not support Goals. Pass goals=Goals(db=...) to use a separate database."
                 )
@@ -1695,17 +1708,19 @@ class AgentOS:
                 if isinstance(tools, list):
                     stores.extend(tool.fs for tool in tools if isinstance(tool, FileSystemTools))
                 # Agent initialization assigns this same ID later, after namespace reservation.
-                agent_id = None
-                if isinstance(owner, Agent):
-                    agent_id = owner.id
-                    if agent_id is None and owner.name:
-                        agent_id = generate_id_from_name(owner.name)
+                component_id = None
+                if isinstance(owner, (Agent, Team)):
+                    component_id = owner.id
+                    if component_id is None and owner.name:
+                        component_id = generate_id_from_name(owner.name)
+                agent_id = component_id if isinstance(owner, Agent) else None
+                team_id = component_id if isinstance(owner, Team) else None
                 for fs in stores:
                     if fs is True and agent_id == COMPANY_NAMESPACE:
                         yield FileSystem(owner.db or db, namespace=agent_id)
                     elif isinstance(fs, FileSystem):
-                        if agent_id == COMPANY_NAMESPACE and fs.namespace == "{agent_id}":
-                            fs = fs.resolve(agent_id=agent_id)
+                        if component_id == COMPANY_NAMESPACE:
+                            fs = fs.resolve(agent_id=agent_id, team_id=team_id)
                         yield fs
 
         key = _filesystem_key(store)

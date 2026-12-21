@@ -175,6 +175,18 @@ class DbFileSystem(BaseFS):
             with self.db_engine.begin() as connection:
                 yield connection
 
+    def _has_shared_files(self, namespace: str) -> bool:
+        """Probe a shared partition without provisioning or upgrading the file table."""
+        with self.db_engine.connect() as conn:
+            inspector = sa_inspect(conn)
+            if not inspector.has_table(self.table_name, schema=self.db_schema):
+                return False
+            query = select(self.table.c.namespace).where(self.table.c.namespace == namespace).limit(1)
+            # Before user partitions, every file was shared.
+            if any(c["name"] == "user_id" for c in inspector.get_columns(self.table_name, schema=self.db_schema)):
+                query = query.where(self.table.c.user_id == "")
+            return conn.execute(query).first() is not None
+
     def _ensure_table(self) -> None:
         if self._table_ready:
             return

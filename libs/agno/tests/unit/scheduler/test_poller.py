@@ -106,16 +106,24 @@ class TestPollerPollOnce:
         assert len(poller._in_flight) == 0
 
     @pytest.mark.asyncio
-    async def test_refreshes_unserved_endpoints_between_polls(self, mock_db, mock_executor):
-        endpoints = MagicMock(side_effect=[["/agents/writer/runs"], []])
-        poller = SchedulePoller(db=mock_db, executor=mock_executor, exclude_company_endpoints=endpoints)
+    async def test_refreshes_served_endpoints_between_polls(self, mock_db, mock_executor):
+        endpoints = MagicMock(side_effect=[{"company": ["/agents/writer/runs"]}, {"company": []}])
+        poller = SchedulePoller(db=mock_db, executor=mock_executor, allowed_endpoints_by_owner=endpoints)
         poller._running = True
         await poller._poll_once()
         mock_db.claim_due_schedule.assert_called_once_with(
-            poller.worker_id, exclude_company_endpoints=["/agents/writer/runs"]
+            poller.worker_id, allowed_endpoints_by_owner={"company": ["/agents/writer/runs"]}
         )
         await poller._poll_once()
-        mock_db.claim_due_schedule.assert_called_with(poller.worker_id)
+        mock_db.claim_due_schedule.assert_called_with(poller.worker_id, allowed_endpoints_by_owner={"company": []})
+
+    @pytest.mark.asyncio
+    async def test_manual_trigger_respects_owner_routes(self, mock_db, mock_executor):
+        mock_db.get_schedule.return_value = _make_schedule_dict(managed_by="company")
+        poller = SchedulePoller(db=mock_db, executor=mock_executor, allowed_endpoints_by_owner=lambda: {"company": []})
+        await poller.trigger("s1")
+        assert not poller._in_flight
+        mock_executor.execute.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_claims_and_dispatches(self, mock_db, mock_executor):
