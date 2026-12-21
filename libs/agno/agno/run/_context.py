@@ -10,7 +10,7 @@ from traceback import walk_tb
 from typing import Any, List, Optional
 
 from agno.models.message import Message
-from agno.run.base import RunContext
+from agno.run.base import RunContext, RunStatus
 from agno.run.messages import RunMessages
 from agno.utils.callables import AsyncFactoryError, ainvoke_callable_factory, invoke_callable_factory
 from agno.utils.log import log_error
@@ -115,6 +115,11 @@ class ContextResolution:
     def __init__(self) -> None:
         self.resolved = False
         self.text: Optional[str] = None
+
+    def continues(self, run_response: Any) -> bool:
+        """Only a paused run gets its context again: it resumes the same input and reruns no pre-hooks."""
+        # A retry of the continuation finds the status already changed, so it goes by the first attempt.
+        return self.resolved or run_response.status == RunStatus.paused
 
     def _insert(self, run_messages: RunMessages, index: int) -> None:
         if self.text is not None:

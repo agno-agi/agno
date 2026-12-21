@@ -504,6 +504,50 @@ def test_a_continuation_whose_lookup_fails_leaves_the_run_paused(make, tmp_path,
     assert stored.status == RunStatus.paused
 
 
+@pytest.mark.parametrize("mode", ["run", "arun"])
+def test_only_a_paused_run_looks_the_context_up_on_a_continuation(tmp_path, mode):
+    """A follow-up on a finished run and a retry of a failed one are other turns of the run, with no context."""
+    calls = []
+    hooked = []
+
+    def provide(run_input):
+        calls.append(run_input.input_content)
+        return "snapshot"
+
+    def hook(run_input):
+        hooked.append(run_input.input_content)
+
+    agent = Agent(
+        model=_RecordingModel.build(),
+        context=provide,
+        pre_hooks=[hook],
+        db=SqliteDb(db_file=str(tmp_path / "runs.db")),
+    )
+
+    def continue_with(**kwargs):
+        if mode == "run":
+            return agent.continue_run(**kwargs)
+        return asyncio.run(agent.acontinue_run(**kwargs))
+
+    finished = agent.run("First question", session_id="s")
+    assert calls == ["First question"]
+    followed = continue_with(run_id=finished.run_id, session_id="s", input="Second question")
+    assert followed.status == RunStatus.completed, followed.content
+    assert calls == ["First question"]
+    assert not any("snapshot" in str(m.content) for m in agent.model.requests[-1])
+
+    # A failed run is attempted again: its pre-hooks run, and no lookup runs ahead of them.
+    reply = agent.model._reply
+    agent.model._reply = lambda: (_ for _ in ()).throw(RuntimeError("model down"))
+    failed = agent.run("Third question", session_id="s")
+    assert failed.status == RunStatus.error and calls == ["First question", "Third question"]
+    agent.model._reply = reply
+    hooked.clear()
+    retried = continue_with(run_id=failed.run_id, session_id="s")
+    assert retried.status == RunStatus.completed, retried.content
+    assert hooked == ["Third question"] and calls == ["First question", "Third question"]
+
+
 def test_continued_input_index():
     from agno.run._context import continued_input_index
 

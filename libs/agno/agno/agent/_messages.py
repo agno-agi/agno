@@ -1918,16 +1918,18 @@ def get_continue_run_messages(
         from agno.utils.media_offload import refresh_messages_media
 
         refresh_messages_media(run_messages.messages, media_storage)
-    # The stored run holds no context message, so the lookup runs again for the rest of the turn.
+    # The stored run holds no context message, so a paused run looks it up again when it resumes.
     if agent.context is not None and run_context is not None and run_response is not None:
-        (context_resolution or ContextResolution()).insert(
-            run_messages,
-            continued_input_index(run_messages.messages),
-            agent,
-            run_context,
-            run_response.input,
-            session,
-        )
+        resolution = context_resolution or ContextResolution()
+        if resolution.continues(run_response):
+            resolution.insert(
+                run_messages,
+                continued_input_index(run_messages.messages),
+                agent,
+                run_context,
+                run_response.input,
+                session,
+            )
     return run_messages
 
 
@@ -1950,14 +1952,16 @@ async def aget_continue_run_messages(
 
         await arefresh_messages_media(run_messages.messages, media_storage)
     if agent.context is not None and run_context is not None and run_response is not None:
-        await (context_resolution or ContextResolution()).ainsert(
-            run_messages,
-            continued_input_index(run_messages.messages),
-            agent,
-            run_context,
-            run_response.input,
-            session,
-        )
+        resolution = context_resolution or ContextResolution()
+        if resolution.continues(run_response):
+            await resolution.ainsert(
+                run_messages,
+                continued_input_index(run_messages.messages),
+                agent,
+                run_context,
+                run_response.input,
+                session,
+            )
     return run_messages
 
 
