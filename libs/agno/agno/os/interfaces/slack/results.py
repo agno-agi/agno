@@ -1,7 +1,7 @@
 """Compact Slack results and links back to the work they describe."""
 
 import re
-from typing import Any, Dict, Iterable, List
+from typing import Any, Dict, Iterable, List, Optional, Set
 
 from agno.os.interfaces.slack.context import EventContext, SlackContext
 from agno.os.interfaces.slack.helpers import slack_delivery_kwargs
@@ -12,8 +12,9 @@ _GITHUB_LINK = re.compile(
     rf"(?<![\w/=?&])https://github\.com/{_REPOSITORY}/(?:pull|issues)/[1-9][0-9]*\b", re.I | re.ASCII
 )
 _REPO_MENTION = re.compile(
-    rf"(?:\bgithub\.com/|\brepo(?:sitory)?\s+|#\d+\s+in\s+)({_REPOSITORY})"
-    rf"|(?<![\w./-])({_REPOSITORY})(?:\s+(?:PR|pull request|issue)\s+)?#\d+\b",
+    rf"(?P<prefix>\bgithub\.com/|\brepo(?:sitory)?\s+|#(?P<before>\d+)\s+in\s+|(?<![\w./-]))"
+    rf"(?P<repo>{_REPOSITORY})"
+    rf"(?:(?:/(?:pull|issues)/|(?:\s+(?:PR|pull request|issue)\s+)?#)(?P<after>\d+)\b)?",
     re.I | re.ASCII,
 )
 _REFERENCE = re.compile(r"\b(PR|pull request|issue)\s+#([1-9][0-9]*)\b", re.I)
@@ -56,13 +57,13 @@ def reply_links(event: EventContext, reply: str, *, streaming: bool) -> str:
     thread = event.thread_context or []
     messages = [m.get("text") for m in thread if m.get("speaker") == "assistant"]
     links = github_links([event.text, (event.proactive_thread or {}).get("original post"), *messages, reply])
-    # Other participants can rule out a stale link, but cannot supply a link for Super to post.
-    participants = [m.get("text", "") for m in thread if m.get("speaker") != "assistant"]
-    repos = {
-        (m[1] or m[2]).rstrip(".").lower()
-        for text in (event.text, reply, *participants)
-        for m in _REPO_MENTION.finditer(text)
-    }
+    # Anyone in the thread can rule out a stale link. A numbered reference only affects that number.
+    repos: Dict[Optional[str], Set[str]] = {}
+    for text in (event.text, reply, *(m.get("text", "") for m in thread)):
+        for mention in _REPO_MENTION.finditer(text.replace("`", "")):
+            number = mention["before"] or mention["after"]
+            if number or mention["prefix"]:
+                repos.setdefault(number, set()).add(mention["repo"].rstrip(".").lower())
     # Only a single matching destination is safe. The number alone is not unique across repositories.
     by_number: Dict[str, Dict[str, str]] = {}
     for link in links:
@@ -75,7 +76,7 @@ def reply_links(event: EventContext, reply: str, *, streaming: bool) -> str:
             continue
         link = next(iter(candidates.values()))
         repo, path, _ = link.lower().removeprefix("https://github.com/").rsplit("/", 2)
-        if repos and repos != {repo}:
+        if (repos.get(None, set()) | repos.get(number, set())) - {repo}:
             continue
         if (kind.lower() == "issue") == (path == "issues"):
             matched.append(link)
