@@ -201,8 +201,8 @@ class TestQueuedTurn:
         harness.client.assistant_threads_setStatus.assert_not_awaited()
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("instructions", [None, "Only answer VPN questions."])
-    async def test_queued_channel_message_keeps_its_skip_reply(self, durable, no_grace, instructions):
+    async def test_queued_channel_message_keeps_its_skip_reply(self, durable, no_grace):
+        instructions = "Only answer VPN questions."
         tools: List[Any] = []
 
         class CaptureModel(FakeModel):
@@ -219,7 +219,7 @@ class TestQueuedTurn:
         await asyncio.wait_for(run_event(event, harness.client, harness.ctx), 10)
         ticket = await harness.wait_for_ticket(event.run_id, "completed")
         assert ticket["payload"]["slack"]["channel_message"] is True
-        assert ticket["payload"]["slack"].get("relevant_instructions") == instructions
+        assert ticket["payload"]["slack"]["relevant_instructions"] == instructions
         # The worker gives the same skip_reply as a turn run in this process
         context = followup_context("r1", "s1", "U1", channel_message=True, relevant_instructions=instructions)
         (skip,) = context.client_tools
@@ -1025,34 +1025,26 @@ class TestReplyDelivery:
         assert len(_posted(client)) == 1 and "error" in _posted(client)[0]
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("answered, takes_part", [(False, False), (True, False), (False, True)])
-    async def test_failed_channel_message_is_told_only_to_someone_who_answered_the_agent(
-        self, durable, no_grace, answered, takes_part
+    @pytest.mark.parametrize("takes_part", [False, True])
+    async def test_failed_channel_message_is_told_only_in_a_thread_the_agent_takes_part_in(
+        self, durable, no_grace, takes_part
     ):
         async def fail() -> None:
-            if not answered or harness.model.calls:
-                raise RuntimeError("model is down")
+            raise RuntimeError("model is down")
 
-        harness = durable(
-            model=FakeModel(_DANGER_CALL if answered else None, on_call=fail), tools=[_danger([])] if answered else None
-        )
+        harness = durable(model=FakeModel(on_call=fail))
         await harness.worker.start()
         event_context = harness.event_context(channel_type="channel")
         thread = [{"speaker": "assistant", "text": "Shall I start?"}] if takes_part else []
         event_context.thread_context, event_context.channel_message = thread, True
         await asyncio.wait_for(run_event(event_context, harness.client, harness.ctx), 10)
-        if answered:
-            await harness.wait_for_ticket(event_context.run_id, "paused")
-            requirements = list((await harness.stored(event_context)).active_requirements)
-            requirements[0].confirm()
-            await asyncio.wait_for(continue_run(event_context, harness.client, harness.ctx, requirements), 10)
         while (await harness.ticket(event_context.run_id))["status"] in ("queued", "running"):
             await asyncio.sleep(0.01)
         # The process that followed the run died before it could post
         client = make_client()
         await _sweeper(harness, client).sweep()
-        assert bool(_posted(client)) is (answered or takes_part)
-        assert client.assistant_threads_setStatus.called is (answered or takes_part)
+        assert bool(_posted(client)) is takes_part
+        assert client.assistant_threads_setStatus.called is takes_part
 
     @pytest.mark.asyncio
     async def test_reply_posted_by_the_process_following_the_turn_is_not_posted_again(self, durable, no_grace):

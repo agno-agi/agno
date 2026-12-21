@@ -22,8 +22,8 @@ from agno.os.interfaces.slack.helpers import (
     slack_error_code,
     update_message,
 )
-from agno.os.interfaces.slack.message_links import links_message
 from agno.os.interfaces.slack.ids import parse_view_choice_action_id, parse_view_picked_block_id, view_picked_block_id
+from agno.os.interfaces.slack.message_links import links_message
 from agno.os.interfaces.slack.security import (
     arecord_slack_decision,
     authorize_run,
