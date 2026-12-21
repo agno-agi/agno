@@ -2491,8 +2491,9 @@ class BaseDb(ABC):
         *,
         exclude_managed_by: Optional[str] = None,
         exclude_schedule_id: Optional[str] = None,
+        allowed_endpoints_by_owner: Optional[Dict[str, List[str]]] = None,
     ) -> Optional[Dict[str, Any]]:
-        """Atomically claim a due schedule, skipping the specified owner and schedule ID when set."""
+        """Atomically claim due work, respecting excluded owners, IDs and endpoint allowlists for specified owners."""
         raise NotImplementedError
 
     def release_schedule(
@@ -4807,8 +4808,9 @@ class AsyncBaseDb(ABC):
         *,
         exclude_managed_by: Optional[str] = None,
         exclude_schedule_id: Optional[str] = None,
+        allowed_endpoints_by_owner: Optional[Dict[str, List[str]]] = None,
     ) -> Optional[Dict[str, Any]]:
-        """Atomically claim a due schedule, skipping the specified owner and schedule ID when set."""
+        """Atomically claim due work, respecting excluded owners, IDs and endpoint allowlists for specified owners."""
         raise NotImplementedError
 
     async def release_schedule(

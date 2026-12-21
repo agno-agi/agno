@@ -112,7 +112,7 @@ if TYPE_CHECKING:
     from fastmcp.server.auth import AuthProvider
 
     from agno.fs import FileSystem
-    from agno.goals import Goal, Goals
+    from agno.goals import Goal, GoalsConfig
     from agno.os.authz.audit import AuditSink
     from agno.os.authz.authorization import Authorization
     from agno.os.authz.provider import AuthorizationProvider
@@ -316,6 +316,7 @@ async def scheduler_lifespan(app: FastAPI, agent_os: "AgentOS"):
     if internal_token is None:
         raise ValueError("internal_service_token must be set when scheduler is enabled")
 
+    from agno.company.execution import _served_routine_endpoints
     from agno.company.routines import _AUTOMATION_CRON, _ensure_automation_schedule
     from agno.db.schemas.scheduler import PROACTIVE_SCHEDULE_ID
     from agno.os.manager.proactive import _ensure_proactive_schedule
@@ -350,6 +351,7 @@ async def scheduler_lifespan(app: FastAPI, agent_os: "AgentOS"):
         poll_interval=agent_os._scheduler_poll_interval,
         exclude_managed_by="company" if agent_os._goals_disabled else None,
         exclude_schedule_id=PROACTIVE_SCHEDULE_ID if agent_os._goals_disabled else None,
+        allowed_endpoints_by_owner=partial(_served_routine_endpoints, agent_os) if agent_os._implicit_goals else None,
     )
 
     app.state.scheduler_executor = executor
@@ -469,15 +471,17 @@ def _get_disabled_feature_router(prefix: str, tag: str, requires: str) -> APIRou
 
 
 def _resolve_goals(
-    goals: Optional[Union["Goals", List["Goal"], Literal[False]]],
-    company: Optional["Goals"],
+    goals: Optional[Union["GoalsConfig", List["Goal"], Literal[False]]],
+    company: Optional["GoalsConfig"],
     config: Optional[AgentOSConfig],
     db: Optional[Union[BaseDb, AsyncBaseDb]],
-) -> Optional["Goals"]:
+    *,
+    manager_enabled: bool,
+) -> Optional["GoalsConfig"]:
     """Combine runtime resources and declarations without mutating the caller's configuration."""
     from dataclasses import replace
 
-    from agno.goals import Goals
+    from agno.goals import GoalsConfig
 
     settings = config.company if config else None
     declarations = config.goals if config else None
@@ -489,12 +493,22 @@ def _resolve_goals(
             raise ValueError("goals=False conflicts with goals or company in config.yaml")
         return None
 
+    # An empty declaration list must not opt a manager into exposing registry-only routes.
+    if (
+        manager_enabled
+        and settings is None
+        and company is None
+        and not declarations
+        and (goals is None or (isinstance(goals, list) and not goals))
+    ):
+        return None
+
     if isinstance(goals, list):
-        company = Goals(goals=goals)
-    elif isinstance(goals, Goals):
+        company = GoalsConfig(goals=goals)
+    elif isinstance(goals, GoalsConfig):
         company = goals
     elif goals is not None:
-        raise TypeError("AgentOS.goals must be a list of Goal declarations, Goals, False or None")
+        raise TypeError("AgentOS.goals must be a list of Goal declarations, GoalsConfig, False or None")
 
     if settings is not None:
         if declarations is not None and settings.goals:
@@ -503,7 +517,7 @@ def _resolve_goals(
             declarations = settings.goals
     if declarations is not None:
         if company is None:
-            company = Goals(goals=declarations)
+            company = GoalsConfig(goals=declarations)
         elif company.goals and declarations:
             raise ValueError("Declare Company Goals in code or config.yaml, not both")
         elif not company.goals:
@@ -513,7 +527,7 @@ def _resolve_goals(
     if company is not None and not legacy:
         storage = company.db if company.db is not None else db
         if storage is None or not _supports_goals(storage):
-            raise ValueError("Goals need a supported database. Set AgentOS(db=...) or Goals(db=...).")
+            raise ValueError("Goals need a supported database. Set AgentOS(db=...) or GoalsConfig(db=...).")
     return company
 
 
@@ -567,11 +581,11 @@ class AgentOS:
         internal_service_token: Optional[str] = None,
         public: Optional[Any] = None,
         manager: Optional[Union[bool, "OSManager"]] = None,
-        company: Optional["Goals"] = None,
+        company: Optional["GoalsConfig"] = None,
         filesystem: Optional[Union["FileSystem", List["FileSystem"]]] = None,
         docs_enabled: Optional[bool] = None,
         *,
-        goals: Optional[Union["Goals", List["Goal"], Literal[False]]] = None,
+        goals: Optional[Union["GoalsConfig", List["Goal"], Literal[False]]] = None,
         evals: Optional[List[EvalSuite]] = None,
     ):
         """Initialize AgentOS.
@@ -593,7 +607,7 @@ class AgentOS:
             interfaces: List of interfaces to include in the OS
             manager: Enable Super Agent. Requires a synchronous db. Enables Goals by default
                 on supported databases, including the Company routes and tools. Scheduling remains opt-in.
-            goals: A list of Goal declarations or a Goals configuration. Pass False to disable Goals.
+            goals: A list of Goal declarations or a GoalsConfig instance. Pass False to disable Goals.
             company: Earlier name for the Goals configuration. Use either company or goals.
             a2a_interface: Whether to expose the OS agents and teams in an A2A server
             config: Configuration file path or AgentOSConfig instance
@@ -691,7 +705,7 @@ class AgentOS:
                 )
 
         self.config = load_yaml_config(config) if isinstance(config, str) else config
-        company = _resolve_goals(goals, company, self.config, db)
+        company = _resolve_goals(goals, company, self.config, db, manager_enabled=bool(manager))
         if (
             not agents
             and not workflows
@@ -838,21 +852,22 @@ class AgentOS:
         self._goals_disabled = goals is False
         self._implicit_goals = False
         if manager and company is None and not self._goals_disabled:
-            from agno.goals import Goals
+            from agno.goals import GoalsConfig
 
             if db is None or not _supports_goals(db):
+                self._goals_disabled = True
                 log_warning(
-                    "Goals disabled: the manager database does not support Goals. Pass goals=Goals(db=...) to use a separate database."
+                    "Goals disabled: the manager database does not support Goals. Pass goals=GoalsConfig(db=...) to use a separate database."
                 )
             elif self._goals_namespace_in_use(db, manager if isinstance(manager, OSManager) else None):
                 # Skip Company schedules on this worker just as for an explicit opt-out.
                 self._goals_disabled = True
                 log_warning(
                     "Goals disabled: the 'company' file namespace is already in use. "
-                    "Move the notebook to another namespace or pass goals=Goals(db=...) with a separate database."
+                    "Move the notebook to another namespace or pass goals=GoalsConfig(db=...) with a separate database."
                 )
             else:
-                company = Goals()
+                company = GoalsConfig()
                 self._implicit_goals = True
 
         self.company = company
@@ -862,7 +877,7 @@ class AgentOS:
         if company is not None and self._company_db is not None:
             from agno.company.filesystem import reserve_company_namespace, set_company_filesystem_bytes
 
-            reserve_company_namespace(self._company_db, name=company.name, description=company.description)
+            reserve_company_namespace(self._company_db)
             set_company_filesystem_bytes(self._company_db, company.max_filesystem_bytes)
 
         # One audit switch, on the Authorization object, for BOTH trails: the CHANGE log (who
@@ -1000,7 +1015,7 @@ class AgentOS:
             self._mini_agent = _build_mini_agent(self, company_model, tool_call_limit=limits.tool_call_limit)
             if self._mini_agent is None:
                 self._mini_agent_unavailable_reason = (
-                    "Mini Agent unavailable: configure Goals(model=...), OSManager(model=...) or Registry(models=[...])"
+                    "Mini Agent unavailable: configure GoalsConfig(model=...), OSManager(model=...) or Registry(models=[...])"
                     if company_model is None
                     else "Mini Agent unavailable: Company requires a database"
                 )
@@ -1057,7 +1072,7 @@ class AgentOS:
             self._setup_tracing()
 
     @property
-    def goals(self) -> Optional["Goals"]:
+    def goals(self) -> Optional["GoalsConfig"]:
         """The resolved Goals configuration, also available through the earlier company attribute."""
         return self.company
 
@@ -1322,7 +1337,9 @@ class AgentOS:
                     agent_os=self,
                 )
             )
-            updated_routers.append(get_playbook_router(db=self._company_db, settings=self.settings))
+            updated_routers.append(
+                get_playbook_router(db=self._company_db, settings=self.settings, config=self.company)
+            )
             updated_routers.append(get_company_runs_router(self))
             updated_routers.append(get_company_files_router(self))
         # Routes that require a database
@@ -1774,17 +1791,19 @@ class AgentOS:
                 if isinstance(tools, list):
                     stores.extend(tool.fs for tool in tools if isinstance(tool, FileSystemTools))
                 # Agent initialization assigns this same ID later, after namespace reservation.
-                agent_id = None
-                if isinstance(owner, Agent):
-                    agent_id = owner.id
-                    if agent_id is None and owner.name:
-                        agent_id = generate_id_from_name(owner.name)
+                component_id = None
+                if isinstance(owner, (Agent, Team)):
+                    component_id = owner.id
+                    if component_id is None and owner.name:
+                        component_id = generate_id_from_name(owner.name)
+                agent_id = component_id if isinstance(owner, Agent) else None
+                team_id = component_id if isinstance(owner, Team) else None
                 for fs in stores:
                     if fs is True and agent_id == COMPANY_NAMESPACE:
                         yield FileSystem(owner.db or db, namespace=agent_id)
                     elif isinstance(fs, FileSystem):
-                        if agent_id == COMPANY_NAMESPACE and fs.namespace == "{agent_id}":
-                            fs = fs.resolve(agent_id=agent_id)
+                        if component_id == COMPANY_NAMESPACE:
+                            fs = fs.resolve(agent_id=agent_id, team_id=team_id)
                         yield fs
 
         key = _filesystem_key(store)
@@ -1799,7 +1818,7 @@ class AgentOS:
         from agno.company.filesystem import company_filesystem
 
         try:
-            return company_filesystem(self._company_db)
+            return company_filesystem(self._company_db, config=self.company)
         except NotImplementedError:
             return None
 
@@ -2614,7 +2633,7 @@ class AgentOS:
                     agent_os=self,
                 )
             )
-            routers.append(get_playbook_router(db=self._company_db, settings=self.settings))
+            routers.append(get_playbook_router(db=self._company_db, settings=self.settings, config=self.company))
             routers.append(get_company_runs_router(self))
             routers.append(get_company_files_router(self))
         # Routes that require a database

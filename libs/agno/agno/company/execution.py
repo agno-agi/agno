@@ -71,6 +71,53 @@ def _registered_component(registry: Any, executor_type: str, executor_id: Option
         raise ValueError(str(exc)) from exc
 
 
+def _served_routine_endpoints(agent_os: Any) -> Dict[str, List[str]]:
+    """Refresh the worker's routes each poll, including published Studio components."""
+    from agno.db.schemas.scheduler import build_run_endpoint
+
+    endpoints = ["/company/attention"]
+    registry = agent_os.registry
+    kinds = ("agent", "team", "workflow")
+
+    def add(kind: str, executor_id: str) -> None:
+        endpoint = build_run_endpoint(kind, executor_id)
+        endpoints.extend((endpoint, endpoint + "/"))
+
+    for kind in kinds:
+        for component in getattr(agent_os, kind + "s") or []:
+            executor_id = getattr(component, "id", None)
+            if not executor_id:
+                continue
+            registered = getattr(registry, "get_" + kind)(executor_id)
+            if registered is None or component is registered:
+                add(kind, executor_id)
+
+    catalog = registry.component_db
+    if catalog is not None:
+        offset = 0
+        while True:
+            try:
+                rows, total = catalog.list_components(limit=500, offset=offset)
+            except Exception as exc:
+                # Leave unknown Studio work for another poll without stopping ordinary schedules.
+                from agno.utils.log import log_warning
+
+                log_warning(f"Could not list published Routine executors: {exc}")
+                break
+            for row in rows:
+                kind, executor_id = row["component_type"], row["component_id"]
+                if (
+                    kind in kinds
+                    and row.get("current_version") is not None
+                    and getattr(registry, "get_" + kind)(executor_id) is None
+                ):
+                    add(kind, executor_id)
+            offset += len(rows)
+            if not rows or offset >= total:
+                break
+    return {"company": endpoints}
+
+
 def _unserved_executor_reason(agent_os: Any, kind: Optional[str], executor_id: Optional[str]) -> Optional[str]:
     """Only implicit Goals leave code-defined registry entries off the run routes.
 
@@ -80,7 +127,17 @@ def _unserved_executor_reason(agent_os: Any, kind: Optional[str], executor_id: O
     if not getattr(agent_os, "_implicit_goals", False) or not executor_id or kind not in ("agent", "team", "workflow"):
         return None
     component = getattr(agent_os.registry, "get_" + kind)(executor_id)
-    if component is None or any(component is served for served in getattr(agent_os, kind + "s") or []):
+    if component is None:
+        if any(getattr(served, "id", None) == executor_id for served in getattr(agent_os, kind + "s") or []):
+            return None
+        from agno.db.base import ComponentType
+
+        catalog = agent_os.registry.component_db
+        row = catalog.get_component(executor_id, component_type=ComponentType(kind)) if catalog is not None else None
+        if row and row.get("current_version") is not None:
+            return None
+        return f"The {kind} '{executor_id}' is not served by this AgentOS."
+    if any(component is served for served in getattr(agent_os, kind + "s") or []):
         return None
     return (
         f"The {kind} '{executor_id}' is registered but not served by this AgentOS. "
@@ -100,7 +157,7 @@ def _executor(
         # Among framework IDs only Mini Agent executes Tasks. It is served for Company runs, outside the registry lists.
         component = getattr(registry, "_mini_agent", None)
         if component is None:
-            raise ValueError("Mini Agent is unavailable: configure Goals(model=...) or name another executor")
+            raise ValueError("Mini Agent is unavailable: configure GoalsConfig(model=...) or name another executor")
         return component
     if executor_type not in {"agent", "team", "workflow"} or executor_id in RESERVED_MANAGER_IDS:
         raise ValueError("Select a registered agent, team or workflow executor")

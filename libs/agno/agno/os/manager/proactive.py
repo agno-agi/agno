@@ -183,7 +183,7 @@ def _missing(agent_os: Any) -> Optional[str]:
     if not agent_os._scheduler_enabled:
         return "the scheduler is off. Set AgentOS(scheduler=True)."
     if agent_os._company_db is None:
-        return "Goals are off. Set AgentOS(goals=Goals())."
+        return "Goals are off. Set AgentOS(goals=GoalsConfig())."
     if not _channel(config):
         return f"no Slack channel is set. Set {CHANNEL_ENV} or Proactive(channel=...)."
     serving = _slack_interfaces(agent_os, config)

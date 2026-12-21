@@ -723,7 +723,7 @@ def _build_manager(agent_os: "AgentOS", config: OSManager) -> _Manager:
     if company_db is not None:
         from agno.tools.company_files import CompanyFileTools
 
-        tools.append(CompanyFileTools(company_db, user_isolation=user_isolation))
+        tools.append(CompanyFileTools(company_db, config=agent_os.company, user_isolation=user_isolation))
     # What Super Agent is told about its background runs depends on whether its model is sent the block.
     before_each_message.append(BACKGROUND_RUNS_SHOWN_INSTRUCTIONS)
     # A report reads the linked-work block, so a model that is not sent the block gets no report.

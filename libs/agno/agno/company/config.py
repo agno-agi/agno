@@ -13,7 +13,7 @@ _NOT_GIVEN: Any = object()
 
 
 @dataclass(init=False)
-class Goals:
+class GoalsConfig:
     """Configure Goals. By default, use the AgentOS database and the manager's model."""
 
     db: Optional[Union[BaseDb, AsyncBaseDb]] = None
@@ -99,4 +99,4 @@ class Goals:
 
 
 # Keep existing imports, positional arguments and isinstance checks working.
-CompanyConfig = Goals
+CompanyConfig = GoalsConfig

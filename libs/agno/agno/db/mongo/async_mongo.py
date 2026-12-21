@@ -4540,6 +4540,7 @@ class AsyncMongoDb(AsyncBaseDb):
         *,
         exclude_managed_by: Optional[str] = None,
         exclude_schedule_id: Optional[str] = None,
+        allowed_endpoints_by_owner: Optional[Dict[str, List[str]]] = None,
     ) -> Optional[Dict[str, Any]]:
         try:
             collection = await self._get_collection(table_type="schedules")
@@ -4554,6 +4555,16 @@ class AsyncMongoDb(AsyncBaseDb):
                     "enabled": True,
                     **({"managed_by": {"$ne": exclude_managed_by}} if exclude_managed_by is not None else {}),
                     **({"id": {"$ne": exclude_schedule_id}} if exclude_schedule_id is not None else {}),
+                    **(
+                        {
+                            "$nor": [
+                                {"managed_by": owner, "endpoint": {"$nin": endpoints}}
+                                for owner, endpoints in allowed_endpoints_by_owner.items()
+                            ]
+                        }
+                        if allowed_endpoints_by_owner
+                        else {}
+                    ),
                     "next_run_at": {"$lte": now},
                     "$or": [
                         {"locked_by": None},

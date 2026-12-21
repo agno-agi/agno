@@ -34,7 +34,7 @@ agent_os = AgentOS(db=db, manager=OSManager(model=model), goals=[docs])
 
 Without a manager, use `AgentOS(db=db, goals=[docs])` or pass `goals=[]` to start
 without declarations. To use a separate database or model for Goals, import
-`Goals` from `agno.os` and pass `goals=Goals(db=goals_db, model=mini_model, goals=[docs])`.
+`GoalsConfig` from `agno.os` and pass `goals=GoalsConfig(db=goals_db, model=mini_model, goals=[docs])`.
 Super Agent still needs its own synchronous AgentOS database.
 
 The earlier `company=CompanyConfig(...)` and `agno.company` imports still work.
@@ -433,7 +433,7 @@ restricted agent for unattended work. In a Routine run it holds Company tools
 and the Routine skills only, no Platform Builder, no run or platform tools, and
 proposal-only authority. In a Task run it does the accepted work; see
 "Decisions from chat and Mini Agent Tasks" below. It works with or without `manager=OSManager(...)`. Its
-model is `Goals(model=...)`, else Super Agent's model when `manager=OSManager(model=...)` is set,
+model is `GoalsConfig(model=...)`, else Super Agent's model when `manager=OSManager(model=...)` is set,
 else the first registry model. The stored schedule, the
 Routine API and the run and session records all name it: endpoint
 `/agents/miniagent/runs`, `target_type` `agent`, `target_id` `miniagent`.
@@ -874,7 +874,7 @@ the 50 newest Tasks. When there are more, the reply says how many it searched;
 name a folder, `goals/<goal-id>` or `tasks/<task-id>`, to search another.
 
 A file holds at most 1 MB. The Company file system holds 1 GB in total, across
-every folder; `Goals(max_filesystem_bytes=...)` sets another limit. Each
+every folder; `GoalsConfig(max_filesystem_bytes=...)` sets another limit. Each
 Task's folder also holds at most 20 MB, so a Task that fills its folder does not
 stop the writes of the wiki, a Goal or another Task. Nothing removes a
 Task's files, not even archiving the Task, because an archived Task can be
@@ -890,7 +890,7 @@ Sources with permission and Goal ownership. When the person asks, it approves
 a Project, accepts a Task and reviews a finished one; see "Decisions from chat
 and Mini Agent Tasks". Ownership changes, local Source additions, Goal
 maintenance and outbound summaries are
-not among its Company tools. Routines use the model from `Goals(model=...)`,
+not among its Company tools. Routines use the model from `GoalsConfig(model=...)`,
 otherwise Super Agent's model, otherwise the first registry model. If none exists,
 diagnostics warns, a Routine on Mini Agent fails with that reason, and manual APIs
 still work.
@@ -1609,7 +1609,7 @@ timestamp and are not fenced by this comparison.
 
 Each hour it checks Ready Tasks and authorized Routine proposals using the
 scheduler's ordinary claims and release. The cadence is
-`Goals(cron="0 * * * *")`. The setting must be a cron
+`GoalsConfig(cron="0 * * * *")`. The setting must be a cron
 expression; a changed cron is applied to the existing schedule on restart. A tick
 records history only when it accepts, dispatches, completes, or recovers work, or
 encounters an execution error. Dispatch failures, including unavailable queue
@@ -1643,7 +1643,7 @@ schedule-history row. `/company/attention` includes an `automation_failures` lis
 when actionable failures exist, with `task_id`, `reason` and `count`; `failed`
 counts each active streak once. A changed reason, Task move or successful check
 ends that streak. Refresh deletes completed automation history after
-`Goals(automation_history_retention_days=30)` days, measured from the most
+`GoalsConfig(automation_history_retention_days=30)` days, measured from the most
 recent occurrence. The setting must be a positive integer. Routine history and
 ordinary executor runs are unaffected. Retention also supports sync and async
 MongoDB schedule storage paired with SQL Company storage. Synchronous
@@ -1755,7 +1755,7 @@ checks and application checks run before Source IO. Source bounds
 and `has_source_evidence` share one fresh evidence read per acceptance.
 
 Applications can add checks with
-`Goals(acceptance_checks={"custom_check": callable})`. Every built-in
+`GoalsConfig(acceptance_checks={"custom_check": callable})`. Every built-in
 and custom callable has the same `(task, manager)` signature: a copy of the
 proposal and the sync or async Company manager for the configured database.
 A callable may be sync or async and must return exactly `True` to pass. Errors,
@@ -2044,7 +2044,7 @@ Routine and proposal name, preserving human edits and archives. Intake's Task
 dedupe survives completion and archive; a returned row with `deleted_at` set is
 an archived existing proposal, not newly created work.
 
-When YAML declares the Goals, you can still pass `goals=Goals(model=model)`
+When YAML declares the Goals, you can still pass `goals=GoalsConfig(model=model)`
 to select a model in Python. AgentOS raises an error if you supply declarations
 in both places.
 

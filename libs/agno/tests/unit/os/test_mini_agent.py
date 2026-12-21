@@ -131,7 +131,7 @@ def test_mini_agent_needs_company_and_a_model(tmp_path):
         _routine_executor_endpoint("agent", MINI_AGENT_ID, os.registry, agent_os=os)
     os = AgentOS(db=db, company=CompanyConfig(), telemetry=False)
     assert os._mini_agent is None
-    with pytest.raises(ValueError, match="Mini Agent unavailable: configure Goals\\(model="):
+    with pytest.raises(ValueError, match="Mini Agent unavailable: configure GoalsConfig\\(model="):
         _routine_executor_endpoint("agent", MINI_AGENT_ID, os.registry, agent_os=os)
 
 

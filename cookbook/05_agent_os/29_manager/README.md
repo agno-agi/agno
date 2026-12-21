@@ -25,7 +25,9 @@ Check access before deploying. Without authorization, anyone who can reach the
 API can use these routes.
 
 When the manager enables Goals automatically, agents, teams and workflows
-listed only in the registry stay off the HTTP API. Explicit `goals=` declarations
+listed only in the registry stay off the HTTP API. With a manager, an empty
+`goals=[]` or YAML `goals: []` has the same effect as omitting the list.
+A nonempty list, `goals=GoalsConfig(...)`,
 or `company=CompanyConfig(...)` can expose eligible registry executors through
 their normal routes. To use a registry agent for a Routine or an accepted
 Task with automatic Goals, include it in `AgentOS(agents=[...])`. Use `teams=`
@@ -40,7 +42,7 @@ database. Proactive Slack posts need separate configuration.
 
 If your application already uses the `company` file namespace on the same
 database, the manager starts with Goals off and logs a warning. To enable
-Goals, move the notebook to another namespace or use `goals=Goals(db=goals_db)`
+Goals, move the notebook to another namespace or use `goals=GoalsConfig(db=goals_db)`
 with a separate database.
 
 ## Try the examples

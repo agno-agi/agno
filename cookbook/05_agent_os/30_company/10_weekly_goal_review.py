@@ -21,7 +21,7 @@ from agno.company.bootstrap import rehydrate_goal
 from agno.db.sqlite import SqliteDb
 from agno.goals import Goal, Routine, Source
 from agno.models.openai import OpenAIResponses
-from agno.os import AgentOS, Goals, OSManager
+from agno.os import AgentOS, GoalsConfig, OSManager
 
 # ---------------------------------------------------------------------------
 # Review instructions
@@ -74,7 +74,7 @@ def build_os(
     model = OpenAIResponses(id="gpt-5.6-luna")
     return AgentOS(
         db=SqliteDb(db_file=db_file),
-        goals=[goal] if with_os_manager else Goals(model=model, goals=[goal]),
+        goals=[goal] if with_os_manager else GoalsConfig(model=model, goals=[goal]),
         manager=OSManager(model=model, access_docs=False) if with_os_manager else None,
         telemetry=False,
     )

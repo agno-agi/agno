@@ -517,3 +517,30 @@ async def test_implicit_goals_preserve_existing_resources_across_sql_adapters(db
     assert await _call(db, "claim_due_schedule", "disabled", **excluded) is None
     claimed_ids = {(await _call(db, "claim_due_schedule", "enabled"))["id"] for _ in range(2)}
     assert claimed_ids == {routine.id, PROACTIVE_SCHEDULE_ID}
+
+
+@pytest.mark.asyncio
+async def test_claim_skips_only_company_routines_with_unserved_endpoints(db):
+    from agno.company.execution import _call
+    from agno.db.schemas.scheduler import Schedule
+
+    endpoint = "/agents/writer/runs"
+
+    def schedule(name, due, route, owner="company"):
+        return Schedule(
+            id=name, name=name, managed_by=owner, cron="0 9 * * 1", endpoint=route, next_run_at=due
+        ).to_dict()
+
+    await _call(db, "create_schedule", schedule("private", 1, endpoint))
+    await _call(db, "create_schedule", schedule("ordinary", 2, endpoint, None))
+    await _call(db, "create_schedule", schedule("served", 3, "/teams/writer/runs"))
+
+    async def claim():
+        return await _call(
+            db, "claim_due_schedule", "limited", allowed_endpoints_by_owner={"company": ["/teams/writer/runs"]}
+        )
+
+    assert (await claim())["id"] == "ordinary"
+    assert (await claim())["id"] == "served"
+    assert await claim() is None
+    assert (await _call(db, "claim_due_schedule", "serving"))["id"] == "private"
