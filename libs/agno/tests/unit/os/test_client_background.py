@@ -2,13 +2,15 @@
 
 import asyncio
 import json
+import ssl
+import threading
 from urllib.parse import parse_qs
 
 import httpx
 import pytest
 
-from agno.client import AgentOSClient
-from agno.exceptions import RemoteServerUnavailableError, RunWaitTimeout
+from agno.client import AgentOSClient, Wait
+from agno.exceptions import RemoteServerUnavailableError, RunStatusError, RunWaitTimeout
 from agno.media import Audio, File, Image, Video
 from agno.run.agent import RunOutput
 from agno.run.base import RunStatus
@@ -76,10 +78,7 @@ async def test_submit_and_wait(wire, kind, cls):
         [media["videos"]],
         [media["input_files"]],
         override,
-        background=True,
-        wait_for_completion=True,
-        wait_timeout=1,
-        wait_poll_interval=0.001,
+        background=Wait(timeout=1, poll_interval=0.001),
         dependencies={"n": 1},
         metadata={"key": "val"},
         session_state={"k": "v"},
@@ -120,7 +119,9 @@ async def test_foreground_and_legacy_background(wire, kind, cls):
         ]
     )
     submit = getattr(AgentOSClient(BASE), f"run_{kind}")
-    foreground = await submit("x", "go", wait=True, timeout=3, poll_interval=9, wait_for_completion=True)
+    foreground = await submit(
+        "x", "go", wait=True, timeout=3, poll_interval=9, wait_for_completion=True, wait_timeout=0, wait_poll_interval=4
+    )
     assert isinstance(foreground, cls)
     assert parse_qs(requests[0].content.decode()) == {
         "stream": ["false"],
@@ -128,6 +129,9 @@ async def test_foreground_and_legacy_background(wire, kind, cls):
         "wait": ["true"],
         "timeout": ["3"],
         "poll_interval": ["9"],
+        "wait_for_completion": ["true"],
+        "wait_timeout": ["0"],
+        "wait_poll_interval": ["4"],
     }
     ticket = await submit("x", "go", background="true")
     assert (
@@ -143,10 +147,16 @@ async def test_foreground_and_legacy_background(wire, kind, cls):
 @pytest.mark.parametrize("status", ["COMPLETED", "PAUSED", "CANCELLED", "ERROR", "REGENERATED"])
 async def test_stop_without_raising(wire, kind, cls, status):
     requests, replies = wire
-    replies.extend([httpx.Response(200, json={**IDS, "status": status, "content": "immediate"}), status])
+    replies.extend(
+        [
+            httpx.Response(202, json={**IDS, "status": status, "component_id": "x"}),
+            httpx.Response(200, json={**IDS, "status": status, "content": "stored"}),
+            status,
+        ]
+    )
     client = AgentOSClient(BASE)
-    run = await getattr(client, f"run_{kind}")("x", "go", background=True, wait_for_completion=True)
-    assert run.content == "immediate" and len(requests) == 1
+    run = await getattr(client, f"run_{kind}")("x", "go", background=Wait())
+    assert run.content == "stored" and [r.method for r in requests] == ["POST", "GET"]
     restored = await getattr(client, f"wait_for_{kind}_run")("x", **IDS)
     assert isinstance(restored, cls) and restored.status is RunStatus(status)
 
@@ -183,7 +193,7 @@ async def test_no_resubmission_or_wrong_run(wire):
     )
     client = AgentOSClient(BASE)
     with pytest.raises(RemoteServerUnavailableError):
-        await client.run_team("x", "go", background=True, wait_for_completion=True)
+        await client.run_team("x", "go", background=Wait())
     with pytest.raises(ValueError, match="different"):
         await client.get_team_run("x", **IDS)
     assert [r.method for r in requests] == ["POST", "GET"]
@@ -194,7 +204,7 @@ async def test_no_resubmission_or_wrong_run(wire):
 async def test_invalid_options_before_submit(wire, value):
     client = AgentOSClient(BASE)
     with pytest.raises(ValueError):
-        await client.run_workflow("x", "go", background=True, wait_for_completion=True, wait_timeout=value)
+        await client.run_workflow("x", "go", background=Wait(timeout=value))
     with pytest.raises(ValueError):
         await client.wait_for_team_run("x", **IDS, poll_interval=value)
     assert not wire[0]
@@ -248,7 +258,7 @@ async def test_readiness_and_header_isolation(wire):
     defaults.clear()
     replies.extend(
         [
-            httpx.ConnectError("starting"),
+            *(httpx.ConnectError("starting") for _ in range(5)),
             httpx.Response(429),
             httpx.Response(200, json={"ready": False}),
             httpx.Response(200, json={"status": "ok"}),
@@ -265,7 +275,7 @@ async def test_readiness_and_header_isolation(wire):
     await client._apost_multipart("/upload", {}, files={"file": ("x", b"test")})
     assert [event async for event in client.run_agent_stream("x", "go", headers={"x-key": "stream"})] == []
     await AgentOSClient(BASE)._aget("/other")
-    assert [req.headers.get("x-key") for req in requests[4:]] == ["sync", "private", "stream", None]
+    assert [req.headers.get("x-key") for req in requests[-4:]] == ["sync", "private", "stream", None]
     with pytest.raises(httpx.HTTPStatusError):
         await client._aget("/redirect")
     for path in ("https://elsewhere.test", "//elsewhere.test", "other"):
@@ -321,9 +331,158 @@ async def test_remote_workflow(wire):
 
 
 @pytest.mark.asyncio
-async def test_unbounded_wait_stops_on_persistent_transport_failure(wire):
+@pytest.mark.parametrize("timeout", [None, 2400])
+async def test_wait_stops_on_persistent_transport_failure(wire, timeout):
     requests, replies = wire
     replies.extend(httpx.Response(503) for _ in range(4))
     with pytest.raises(httpx.HTTPStatusError):
-        await AgentOSClient(BASE).wait_for_team_run("x", **IDS, poll_interval=0.001)
+        await AgentOSClient(BASE).wait_for_team_run("x", **IDS, timeout=timeout, poll_interval=0.001)
     assert len(requests) == 4
+
+
+@pytest.mark.asyncio
+async def test_extra_ticket_fields_do_not_hide_failed_steps(wire):
+    requests, replies = wire
+    ticket = {**IDS, "status": "COMPLETED", "workflow_id": "x"}
+    replies.extend(
+        [
+            httpx.Response(202, json=ticket),
+            httpx.Response(
+                200,
+                json={**ticket, "step_results": [{"success": False, "error": "index failed", "is_paused": "false"}]},
+            ),
+        ]
+    )
+    run = await AgentOSClient(BASE).run_workflow("x", "go", background=Wait(timeout=1))
+    assert [req.method for req in requests] == ["POST", "GET"]
+    with pytest.raises(RunStatusError, match="index failed"):
+        run.raise_for_status()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "inner", [{"run_id": "other"}, {"session_id": "other"}, {"status": "COMPLETED"}, {"status": None}]
+)
+async def test_conflicting_agent_envelope(wire, inner):
+    _, replies = wire
+    outer = {**IDS, "status": "ERROR"}
+    payload = {**outer, "run": {**outer, **inner}}
+    replies.extend([httpx.Response(200, json=payload), httpx.Response(202, json=payload)])
+    client = AgentOSClient(BASE)
+    with pytest.raises(ValueError, match="nested run"):
+        await client.wait_for_agent_run("a", **IDS)
+    with pytest.raises(ValueError, match="nested run"):
+        await client.run_agent("a", "go", background=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timeout", [None, 2])
+async def test_transport_timeout_stays_distinct_from_deadline(wire, timeout):
+    _, replies = wire
+    error = TimeoutError("transport timeout")
+    replies.append(error)
+    with pytest.raises(TimeoutError) as exc:
+        await AgentOSClient(BASE).wait_for_agent_run("a", **IDS, timeout=timeout)
+    assert exc.value is error
+
+
+@pytest.mark.asyncio
+async def test_permanent_failures_and_recovery(wire):
+    requests, replies = wire
+    client = AgentOSClient(BASE)
+    tls = httpx.ConnectError("verification failed")
+    tls.__cause__ = ssl.SSLCertVerificationError("bad certificate")
+    replies.extend([tls, tls, httpx.Response(503, json={"error": {"code": "output_limit"}})])
+    with pytest.raises(httpx.ConnectError):
+        await client.wait_until_ready(timeout=1, poll_interval=0.001)
+    with pytest.raises(RemoteServerUnavailableError) as exc:
+        await client.wait_for_team_run("x", **IDS, timeout=1, poll_interval=0.001)
+    assert exc.value.original_error is tls
+    with pytest.raises(httpx.HTTPStatusError) as original:
+        await client.wait_for_workflow_run("x", **IDS, timeout=1, poll_interval=0.001)
+    assert original.value.response.status_code == 503 and len(requests) == 3
+
+    for status in ["RUNNING", "COMPLETED"]:
+        replies.extend(httpx.Response(503) for _ in range(3))
+        replies.append(status)
+    run = await client.wait_for_team_run("x", **IDS, timeout=1, poll_interval=0.001)
+    assert run.status is RunStatus.completed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("after", ["30", "Fri, 01 Jan 2100 00:00:00 GMT"])
+async def test_retry_after_is_bounded_by_deadline(wire, after):
+    requests, replies = wire
+    replies.extend([httpx.Response(429, headers={"Retry-After": after}), "COMPLETED"])
+    with pytest.raises(RunWaitTimeout):
+        await AgentOSClient(BASE).wait_for_team_run("x", **IDS, timeout=0.03, poll_interval=0.001)
+    assert len(requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_same_origin_redirects_keep_headers_and_bodies(wire):
+    requests, replies = wire
+    client = AgentOSClient(BASE, headers={"X-Key": "private"})
+    for result in ["COMPLETED", "COMPLETED", httpx.Response(200, text=": heartbeat\n\n"), httpx.Response(200, json={})]:
+        replies.extend([httpx.Response(307, headers={"Location": "/canonical/"}), result])
+    await client.run_agent("x", "go", headers={"X-Trace": "one"})
+    client.get_agent_run_sync("x", **IDS)
+    assert [event async for event in client.run_agent_stream("x", "go")] == []
+    await client._apost_multipart("/upload", {}, files={"file": ("x", b"test")})
+    assert len(requests) == 8
+    for original, redirected in zip(requests[::2], requests[1::2]):
+        assert redirected.url.path == "/canonical/"
+        assert redirected.headers["X-Key"] == "private"
+        assert redirected.method == original.method and redirected.content == original.content
+    assert requests[1].headers["X-Trace"] == "one"
+
+
+@pytest.mark.asyncio
+async def test_redirect_origin_checked_at_every_hop_and_no_background_replay(wire):
+    requests, replies = wire
+    local = "/canonical"
+    foreign = "https://elsewhere.test/collect"
+    replies.extend(
+        httpx.Response(307, headers={"location": url}) for url in [local, foreign, foreign, local, local, local]
+    )
+    client = AgentOSClient(BASE, headers={"X-Key": "private"})
+    with pytest.raises(httpx.HTTPStatusError):
+        await client.run_agent("x", "go", headers={"Authorization": "Bearer once"})
+    with pytest.raises(httpx.HTTPStatusError):
+        client.get_team_run_sync("x", **IDS)
+    for mode in (True, Wait()):
+        with pytest.raises(httpx.HTTPStatusError):
+            await client.run_workflow("x", "go", background=mode)
+    with pytest.raises(httpx.HTTPStatusError):
+        await client.wait_until_ready(path="/readyz")
+    assert len(requests) == 6
+    assert all(r.url.host == "server.test" for r in requests)
+
+
+def test_sync_deadline_does_not_wait_for_slow_body(monkeypatch):
+    started = threading.Event()
+    release = threading.Event()
+    closed = threading.Event()
+    advanced = threading.Event()
+
+    class SlowBody(httpx.SyncByteStream):
+        def __iter__(self):
+            started.set()
+            release.wait(2)
+            yield b"chunk"
+            advanced.set()
+
+        def close(self):
+            closed.set()
+
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, stream=SlowBody()))
+    with httpx.Client(transport=transport) as http:
+        monkeypatch.setattr("agno.client.os.get_default_sync_client", lambda: http)
+        try:
+            with pytest.raises(RunWaitTimeout):
+                AgentOSClient(BASE).wait_for_agent_run_sync("x", **IDS, timeout=0.1)
+            assert started.is_set() and not closed.is_set()
+        finally:
+            release.set()
+        assert closed.wait(1)
+        assert not advanced.is_set()

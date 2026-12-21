@@ -9,7 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 
 from agno.agent import Agent
-from agno.client import AgentOSClient
+from agno.client import AgentOSClient, Wait
 from agno.db.postgres import PostgresDb
 from agno.db.sqlite import SqliteDb
 from agno.models.base import Model
@@ -137,9 +137,7 @@ async def test_background_lifecycle(storage, kind, component, monkeypatch):
             replay = await submit(
                 component,
                 "hello",
-                background=True,
-                wait_for_completion=True,
-                wait_timeout=5,
+                background=Wait(timeout=5),
                 headers={"Idempotency-Key": "once"},
             )
             assert replay.run_id == ticket.run_id and replay.content == "done"
@@ -147,14 +145,23 @@ async def test_background_lifecycle(storage, kind, component, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_custom_workflow_receives_legacy_wait_options(tmp_path, monkeypatch):
-    def custom(wait, timeout, poll_interval):
-        return f"{wait}/{timeout}/{poll_interval}"
+    def custom(wait, timeout, poll_interval, wait_for_completion, wait_timeout, wait_poll_interval):
+        return f"{wait}/{timeout}/{poll_interval}/{wait_for_completion}/{wait_timeout}/{wait_poll_interval}"
 
     db = SqliteDb(db_file=str(tmp_path / "custom.db"))
     workflow = Workflow(id="custom", steps=custom, db=db, telemetry=False)
     app = AgentOS(workflows=[workflow], db=db, telemetry=False).get_app()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as http:
         monkeypatch.setattr("agno.client.os.get_default_async_client", lambda: http)
-        run = await AgentOSClient("http://test").run_workflow("custom", "go", wait=True, timeout=3, poll_interval=7)
-        assert run.content == "True/3/7"
+        run = await AgentOSClient("http://test").run_workflow(
+            "custom",
+            "go",
+            wait=True,
+            timeout=3,
+            poll_interval=7,
+            wait_for_completion=True,
+            wait_timeout=12,
+            wait_poll_interval=2,
+        )
+        assert run.content == "True/3/7/True/12/2"
     db.close()

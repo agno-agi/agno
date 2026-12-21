@@ -6,7 +6,7 @@ Run: .venvs/demo/bin/python cookbook/05_agent_os/03_python_client/09_background_
 
 import asyncio
 
-from agno.client import AgentOSClient
+from agno.client import AgentOSClient, Wait
 
 
 async def main() -> None:
@@ -14,9 +14,7 @@ async def main() -> None:
     run = await client.run_workflow(
         workflow_id="qa-workflow",
         message="When should I use a workflow?",
-        background=True,
-        wait_for_completion=True,
-        wait_timeout=2400,
+        background=Wait(timeout=2400),
     )
     for step in run.failed_steps:
         print(step.step_name, step.error)

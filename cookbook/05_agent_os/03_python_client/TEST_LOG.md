@@ -131,7 +131,7 @@ one-sentence confirmation.
 
 **Status:** PASS
 
-**Description:** Checked readiness and submitted an agent to the local cookbook server with an offline model.
+**Description:** Checked readiness and ran the agent with `background=Wait(timeout=300)` against the local cookbook server with an offline model.
 
 **Result:** The run completed, passed the status check and printed the model response.
 
@@ -151,7 +151,7 @@ one-sentence confirmation.
 
 **Status:** PASS
 
-**Description:** Ran the cookbook workflow over ASGI with an offline model and inspected the step results.
+**Description:** Ran the workflow with `background=Wait(timeout=2400)` over ASGI with an offline model and inspected the step results.
 
 **Result:** No failed steps were reported. The status check passed and the example printed the answer.
 

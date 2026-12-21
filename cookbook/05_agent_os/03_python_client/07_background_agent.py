@@ -6,7 +6,7 @@ Run: .venvs/demo/bin/python cookbook/05_agent_os/03_python_client/07_background_
 
 import asyncio
 
-from agno.client import AgentOSClient
+from agno.client import AgentOSClient, Wait
 
 
 async def main() -> None:
@@ -16,9 +16,7 @@ async def main() -> None:
     run = await client.run_agent(
         agent_id="assistant",
         message="How do I create an agent?",
-        background=True,
-        wait_for_completion=True,
-        wait_timeout=300,
+        background=Wait(timeout=300),
     )
     run.raise_for_status()
     print(run.content)
