@@ -640,9 +640,9 @@ def test_rejected_first_write_preserves_startup_rules(db):
 def test_direct_append_preserves_explicit_details(db):
     from agno.company.filesystem import company_folder
 
-    AgentOS(db=db, company=CompanyConfig(name="Acme", description="Books"), telemetry=False)
+    owner = AgentOS(db=db, company=CompanyConfig(name="Acme", description="Books"), telemetry=False)
     AgentOS(db=db, manager=OSManager(model=ScriptedModel(), access_docs=False), telemetry=False)
-    wiki = company_folder(db, "wiki")
+    wiki = company_folder(db, "wiki", config=owner.company)
     wiki.append("x.md", "hello")
     assert db.get_company()["name"] == "Acme"
     assert wiki.read("x.md") == "hello\n"
@@ -673,3 +673,127 @@ def test_scheduler_refreshes_published_studio_routes(db, monkeypatch):
         endpoints = _served_routine_endpoints(os)["company"]
         assert "/agents/published/runs" not in endpoints
         assert "/agents/miniagent/runs" in endpoints
+
+
+def test_direct_manager_files_use_the_writing_os_config(db):
+    from agno.tools.company_files import CompanyFileTools
+
+    first = AgentOS(
+        db=db,
+        manager=OSManager(model=ScriptedModel(), access_docs=False),
+        goals=Goals(name="First", description="First owner"),
+        telemetry=False,
+    )
+    second = AgentOS(
+        db=db, manager=OSManager(model=ScriptedModel(), access_docs=False), goals=Goals(name="Second"), telemetry=False
+    )
+
+    def files(os):
+        return next(tool.files for tool in os.manager.tools if isinstance(tool, CompanyFileTools))
+
+    assert db.get_company() is None
+    files(first).write("wiki/a.md", "one", expected_version=0)
+    files(second).write("wiki/b.md", "two", expected_version=0)
+    assert db.get_company()["name"] == "First"
+    assert db.get_company()["description"] == "First owner"
+
+
+def test_standalone_append_does_not_inherit_an_unrelated_os(db):
+    from agno.company.filesystem import company_folder
+
+    AgentOS(db=db, goals=Goals(name="Unrelated"), telemetry=False)
+    company_folder(db, "wiki").append("standalone.md", "hello")
+    assert db.get_company()["name"] == "Company"
+
+
+@pytest.mark.asyncio
+async def test_direct_async_files_claim_only_successful_writes(tmp_path):
+    from agno.company.files import CompanyFiles
+    from agno.db.sqlite import AsyncSqliteDb
+    from agno.fs.errors import VersionConflictError
+
+    db = AsyncSqliteDb(db_file=str(tmp_path / "async.db"))
+    try:
+        files = CompanyFiles(db, config=Goals(name="Async owner"))
+        with pytest.raises(VersionConflictError):
+            await files.awrite("wiki/async.md", "x", expected_version=5)
+        assert await db.get_company() is None
+        await files.awrite("wiki/async.md", "x", expected_version=0)
+        assert (await db.get_company())["name"] == "Async owner"
+    finally:
+        await db.close()
+
+
+def test_company_insert_failure_rolls_back_first_file(db, monkeypatch):
+    from agno.company.files import CompanyFiles
+    from agno.company.filesystem import company_folder
+
+    files = CompanyFiles(db, config=Goals(name="Acme"))
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("Company insert failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("agno.db.sql.company.insert_company_if_missing", fail)
+        with pytest.raises(RuntimeError, match="Company insert failed"):
+            files.write("wiki/notes.md", "hello", expected_version=0)
+    assert db.get_company() is None
+    assert company_folder(db, "wiki").list() == []
+    files.write("wiki/notes.md", "retry", expected_version=0)
+    assert db.get_company()["name"] == "Acme"
+
+
+def test_concurrent_direct_writers_preserve_one_company(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from agno.company.files import CompanyFiles
+    from agno.company.filesystem import company_folder
+
+    path = str(tmp_path / "shared.db")
+    handles = [SqliteDb(db_file=path), SqliteDb(db_file=path)]
+    names = ["Acme", "Books"]
+    ready = Barrier(2)
+
+    def write(db, name):
+        original = db.get_company
+
+        def concurrent_read():
+            row = original()
+            ready.wait(timeout=10)
+            return row
+
+        monkeypatch.setattr(db, "get_company", concurrent_read)
+        CompanyFiles(db, config=Goals(name=name, description=name)).write(f"wiki/{name}.md", name, expected_version=0)
+
+    try:
+        company_folder(handles[0], "wiki").list()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(write, handles, names))
+    finally:
+        for db in handles:
+            db.close()
+
+    reopened = SqliteDb(db_file=path)
+    try:
+        row = reopened.get_company()
+        assert row["name"] in names and row["description"] == row["name"]
+        os = AgentOS(db=reopened, manager=OSManager(model=ScriptedModel(), access_docs=False), telemetry=False)
+        assert os.goals is not None
+        wiki = company_folder(reopened, "wiki")
+        for name in names:
+            assert wiki.read(name + ".md") == name
+    finally:
+        reopened.close()
+
+
+def test_mini_agent_task_files_use_the_owning_goals(db):
+    from agno.company import CompanyManager
+    from agno.tools.company_files import CompanyFileTools
+
+    owner = AgentOS(db=db, goals=Goals(name="Mini owner", model=ScriptedModel()), telemetry=False)
+    task = CompanyManager(db).create_task(title="Review", brief="Check the examples.")
+    files = next(tool.files for tool in owner._mini_agent.tools if isinstance(tool, CompanyFileTools))
+    assert db.get_company() is None
+    files.write(f"tasks/{task['id']}/notes.md", "review", expected_version=0)
+    assert db.get_company()["name"] == "Mini owner"

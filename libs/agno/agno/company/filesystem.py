@@ -19,7 +19,7 @@ they are. No part of the tree reads or writes them.
 from contextlib import contextmanager
 from dataclasses import replace
 from functools import lru_cache
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 from weakref import WeakKeyDictionary, WeakSet
 
 from agno.exceptions import MigrationRequiredError
@@ -31,6 +31,9 @@ from agno.fs.base import BaseFS, partition_kwargs
 from agno.fs.errors import FileSystemError, InvalidPathError, QuotaExceededError
 from agno.fs.types import FileData, FileMeta, NamespaceUsage, SearchMatch
 from agno.utils.log import log_warning
+
+if TYPE_CHECKING:
+    from agno.company.config import Goals
 
 COMPANY_NAMESPACE = "company"
 # The size limit of the whole store when CompanyConfig sets none.
@@ -95,10 +98,6 @@ def folder_name(record_id: str) -> str:
     name = "".join(chr(byte) if chr(byte) in _FOLDER_NAME_SAFE else f"%{byte:02x}" for byte in encoded)
     return "%2e" + name[1:] if name in (".", "..") else name
 
-
-# Direct Python runs have no application lifespan to initialize Company details.
-# Keep only the seed values until this database's first Company file write.
-_pending_details: "WeakKeyDictionary[Any, Tuple[str, Optional[str]]]" = WeakKeyDictionary()
 
 # Databases whose file table holds no Company file that waits to be moved. Files do not move back.
 _moved: "WeakSet[Any]" = WeakSet()
@@ -168,54 +167,24 @@ def _store_backend(base: Any) -> Any:
             super()._ensure_table()
             _require_files_moved(self)
 
-        @contextmanager
-        def _first_write(self) -> Iterator[Any]:
-            """Commit direct Python ownership and the first file together, including version checks."""
-            seed = _pending_details.get(self.db)
-            if seed is None:
-                yield self
-                return
-            if self.db.get_company() is not None:
-                _pending_details.pop(self.db, None)
-                yield self
-                return
+        company_config: Optional["Goals"] = None
+        _details_table: Any = None
 
-            from copy import copy
+        async def _prepare_write(self) -> None:
+            # The async adapter calls this on a per-operation copy before opening its transaction.
+            from agno.company.details import _afile_details_table
 
-            from sqlalchemy.orm import Session
+            self._details_table = await _afile_details_table(self.db)
 
-            from agno.db.sql.company import initialize_company_details
+        def _write_connection(self) -> Any:
+            from agno.company.details import _company_write_connection
 
-            # Provision tables outside the write transaction. Bind only this operation's copy.
-            self._ensure_table()
-            table = self.db._get_table(table_type="company", create_table_if_not_found=True)
-            with Session(self.db_engine) as session, session.begin():
-                initialize_company_details(session, table, *seed, update_existing=False)
-                bound = copy(self)
-                bound._bound_connection = session.connection()
-                yield bound
-            _pending_details.pop(self.db, None)
-
-        def write(
-            self, namespace: str, path: str, content: str, *, expected_version: Optional[int] = None, user_id: str = ""
-        ) -> FileMeta:
-            with self._first_write() as store:
-                return base.write(store, namespace, path, content, expected_version=expected_version, user_id=user_id)
-
-        def append(
-            self, namespace: str, path: str, content: str, *, max_file_bytes: Optional[int] = None, user_id: str = ""
-        ) -> FileMeta:
-            from agno.fs._paths import build_chunk
-
-            if self.db not in _pending_details or not build_chunk(content):
-                return super().append(namespace, path, content, max_file_bytes=max_file_bytes, user_id=user_id)
-            with self._first_write() as store:
-                return base.append(store, namespace, path, content, max_file_bytes=max_file_bytes, user_id=user_id)
+            return _company_write_connection(self.db, self.company_config, self._connection, self._details_table)
 
     return CompanyStore
 
 
-def company_filesystem(db: Any) -> FileSystem:
+def company_filesystem(db: Any, *, config: Optional["Goals"] = None) -> FileSystem:
     """The Company file system in a database: the whole tree, one store."""
     if not hasattr(db, "db_engine"):
         raise NotImplementedError("Company files require a supported FileSystem database")
@@ -227,6 +196,7 @@ def company_filesystem(db: Any) -> FileSystem:
             backend = _store_backend(AsyncDbFileSystem)(db)
         else:
             backend = _store_backend(DbFileSystem)(db=db)
+        backend.company_config = config
         return FileSystem(
             backend=backend,
             namespace=COMPANY_NAMESPACE,
@@ -252,32 +222,27 @@ def _has_unclaimed_company_files(db: Any, store: FileSystem) -> bool:
     )
 
 
-def reserve_company_namespace(db: Any, *, name: str = "Company", description: Optional[str] = None) -> None:
+def reserve_company_namespace(db: Any) -> None:
     """Keep the Company namespace of this database from the filesystems agents hold."""
-    from agno.db.base import BaseDb
-
     try:
         reserve_namespace(company_filesystem(db).backend, COMPANY_NAMESPACE)
-        # Implicit Goals require a sync database. Its async file operations delegate
-        # to the same write and append methods in a worker thread.
-        if isinstance(db, BaseDb) and type(db).initialize_company is not BaseDb.initialize_company:
-            if name == "Company" and description is None:
-                _pending_details.setdefault(db, (name, description))
-            else:
-                _pending_details[db] = (name, description)
     except NotImplementedError:
         # This database holds no files.
         return
 
 
-def company_folder(db: Any, folder: str, max_folder_bytes: Optional[int] = None) -> FileSystem:
+def company_folder(
+    db: Any, folder: str, max_folder_bytes: Optional[int] = None, *, config: Optional["Goals"] = None
+) -> FileSystem:
     """One folder of the Company file system, as a file system of its own.
 
     Paths are inside the folder: ``status.md`` in the folder ``goals/<goal-id>`` is the stored file
     ``goals/<goal-id>/status.md``. No path reaches a file outside the folder. The size limit of the
     whole store holds, and ``max_folder_bytes`` adds a limit for the files of this folder.
+    Pass ``config`` to supply initial Company details before server startup. Without it,
+    the first write uses "Company" and never replaces an existing identity.
     """
-    whole = company_filesystem(db)
+    whole = company_filesystem(db, config=config)
     whole.backend.company_folder = folder  # type: ignore[attr-defined]
     reserve_namespace(whole.backend, COMPANY_NAMESPACE)
     return FileSystem(

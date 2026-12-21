@@ -849,7 +849,7 @@ class AgentOS:
         if company is not None and self._company_db is not None:
             from agno.company.filesystem import reserve_company_namespace, set_company_filesystem_bytes
 
-            reserve_company_namespace(self._company_db, name=company.name, description=company.description)
+            reserve_company_namespace(self._company_db)
             set_company_filesystem_bytes(self._company_db, company.max_filesystem_bytes)
 
         # One audit switch, on the Authorization object, for BOTH trails: the CHANGE log (who
@@ -1297,7 +1297,9 @@ class AgentOS:
             updated_routers.append(
                 get_tasks_router(db=self._company_db, settings=self.settings, registry=self.registry, agent_os=self)
             )
-            updated_routers.append(get_playbook_router(db=self._company_db, settings=self.settings))
+            updated_routers.append(
+                get_playbook_router(db=self._company_db, settings=self.settings, config=self.company)
+            )
             updated_routers.append(get_company_runs_router(self))
             updated_routers.append(get_company_files_router(self))
         # Routes that require a database
@@ -1735,7 +1737,7 @@ class AgentOS:
         from agno.company.filesystem import company_filesystem
 
         try:
-            return company_filesystem(self._company_db)
+            return company_filesystem(self._company_db, config=self.company)
         except NotImplementedError:
             return None
 
@@ -2528,7 +2530,7 @@ class AgentOS:
             routers.append(
                 get_tasks_router(db=self._company_db, settings=self.settings, registry=self.registry, agent_os=self)
             )
-            routers.append(get_playbook_router(db=self._company_db, settings=self.settings))
+            routers.append(get_playbook_router(db=self._company_db, settings=self.settings, config=self.company))
             routers.append(get_company_runs_router(self))
             routers.append(get_company_files_router(self))
         # Routes that require a database

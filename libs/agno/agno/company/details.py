@@ -2,8 +2,10 @@
 
 import asyncio
 import json
-from typing import Any, Callable, Dict, List
+from contextlib import contextmanager
+from typing import Any, Callable, Dict, Iterator, List, Optional
 
+from agno.company.config import Goals
 from agno.company.execution import _call
 from agno.db.base import AsyncBaseDb
 from agno.exceptions import MigrationRequiredError
@@ -71,6 +73,28 @@ class _CompanyInstructions:
 def _company_instructions(db: Any, base: List[str]) -> Callable:
     """Read on each run using the caller's synchronous or asynchronous authority."""
     return _CompanyInstructions(db, base)
+
+
+async def _afile_details_table(db: Any) -> Any:
+    """Provision before the async driver lends its connection to synchronous file SQL."""
+    if not hasattr(db, "_get_table_on_first_use") or await db.get_company() is not None:
+        return None
+    return await db._get_table_on_first_use("company", db.company_table_name)
+
+
+@contextmanager
+def _company_write_connection(db: Any, config: Optional[Goals], connection: Callable, table: Any) -> Iterator[Any]:
+    """Direct Python writes may precede startup. Commit the file and its ownership together."""
+    if not isinstance(db, AsyncBaseDb) and hasattr(db, "_get_table_on_first_use") and db.get_company() is None:
+        table = db._get_table_on_first_use("company", db.company_table_name)
+    with connection() as conn:
+        yield conn
+        if table is not None:
+            from agno.db.sql.company import insert_company_if_missing
+
+            # Standalone writes use the default identity. A concurrent writer may already own it.
+            name, description = (config.name, config.description) if config is not None else ("Company", None)
+            insert_company_if_missing(conn, table, name, description)
 
 
 async def _initialize_company(db: Any, name: str, description: Any, *, implicit: bool = False) -> Dict[str, Any]:

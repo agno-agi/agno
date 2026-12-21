@@ -175,6 +175,10 @@ class DbFileSystem(BaseFS):
             with self.db_engine.begin() as connection:
                 yield connection
 
+    def _write_connection(self) -> Any:
+        """Transaction for writes and nonempty appends, including store-specific work."""
+        return self._connection()
+
     def _has_shared_files(self, namespace: str) -> bool:
         """Probe a shared partition without provisioning or upgrading the file table."""
         with self.db_engine.connect() as conn:
@@ -431,7 +435,7 @@ class DbFileSystem(BaseFS):
                 .on_conflict_do_nothing(index_elements=["namespace", "user_id", "path"])
                 .returning(t.c.version)
             )
-            with self._connection() as conn:
+            with self._write_connection() as conn:
                 if conn.execute(stmt).first() is None:
                     actual = conn.execute(
                         select(t.c.version).where(and_(self._key(namespace, user_id), t.c.path == path))
@@ -445,7 +449,7 @@ class DbFileSystem(BaseFS):
                 .values(content=content, size_bytes=size_bytes, version=t.c.version + 1, updated_at=now)
                 .returning(t.c.version, t.c.size_bytes)
             )
-            with self._connection() as conn:
+            with self._write_connection() as conn:
                 row = conn.execute(stmt).first()
                 if row is None:
                     actual = conn.execute(
@@ -457,7 +461,7 @@ class DbFileSystem(BaseFS):
                         actual=actual,
                     )
             return FileMeta(path=path, size_bytes=row[1], version=row[0], updated_at=now, user_id=user_id or None)
-        with self._connection() as conn:
+        with self._write_connection() as conn:
             return self._write_on(conn, namespace, path, content, user_id=user_id)
 
     def list(self, namespace: str, directory: str = "", *, user_id: str = "") -> List[FileMeta]:
@@ -588,7 +592,7 @@ class DbFileSystem(BaseFS):
             stmt = stmt.on_conflict_do_update(index_elements=key_columns, set_=set_)
         stmt = stmt.returning(t.c.version, t.c.size_bytes)
 
-        with self._connection() as conn:
+        with self._write_connection() as conn:
             row = conn.execute(stmt).first()
             if row is None:
                 # Guard blocked the update. Fetch the current tail to report the
@@ -748,6 +752,9 @@ class AsyncDbFileSystem(DbFileSystem):
             raise TypeError("Use asynchronous FileSystem methods with an asynchronous database")
         super()._ensure_table()
 
+    async def _prepare_write(self) -> None:
+        """Resolve any store-specific dependencies before acquiring the async connection."""
+
     async def _run(self, method: str, *args: Any, **kwargs: Any) -> Any:
         from copy import copy
 
@@ -761,6 +768,8 @@ class AsyncDbFileSystem(DbFileSystem):
             lock = per_loop.setdefault(asyncio.get_running_loop(), asyncio.Lock())
         async with lock:
             bound = copy(self)
+            if method in ("write", "append"):
+                await bound._prepare_write()
             async with self._async_engine.begin() as connection:
                 if self.dialect == "sqlite":
                     # SQLite's legacy transaction mode does not BEGIN before a

@@ -5,6 +5,7 @@ import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple, cast
 from uuid import uuid4
 
+from agno.company.config import Goals
 from agno.company.summary import _serialized_summary
 from agno.db.base import _UNSET_UPDATED_AT, AsyncBaseDb, BaseDb
 from agno.db.schemas.goals import _UNSET_OBJECTIVE, same_text, validate_goal_fields
@@ -275,8 +276,10 @@ class CompanyManager:
         automation_history_retention_days: int = 30,
         slack: Any = None,
         *,
+        config: Optional[Goals] = None,
         _agent_os: Any = None,
     ):
+        self._config = config if config is not None else getattr(_agent_os, "company", None)
         self._agent_os = _agent_os
         self.automation_history_retention_days = automation_history_retention_days
         self.db = db
@@ -1055,7 +1058,7 @@ class CompanyManager:
         goal = self.get(goal_id) if goal_id is not None else None
         if goal_id is not None and goal is None:
             raise LookupError("Goal not found")
-        return _wiki(self.db, goal)
+        return _wiki(self.db, goal, config=self._config)
 
     def list_wiki(self, goal_id: Optional[str] = None, limit: int = 20, page: int = 1):
         """List wiki pages with the standard Company pagination."""
@@ -1525,8 +1528,10 @@ class AsyncCompanyManager:
         automation_history_retention_days: int = 30,
         slack: Any = None,
         *,
+        config: Optional[Goals] = None,
         _agent_os: Any = None,
     ):
+        self._config = config if config is not None else getattr(_agent_os, "company", None)
         self._agent_os = _agent_os
         self.automation_history_retention_days = automation_history_retention_days
         self.db = db
@@ -2315,7 +2320,7 @@ class AsyncCompanyManager:
         goal = await self.get(goal_id) if goal_id is not None else None
         if goal_id is not None and goal is None:
             raise LookupError("Goal not found")
-        return _wiki(self.db, goal)
+        return _wiki(self.db, goal, config=self._config)
 
     async def list_wiki(self, goal_id: Optional[str] = None, limit: int = 20, page: int = 1):
         """List wiki pages with the standard Company pagination."""
