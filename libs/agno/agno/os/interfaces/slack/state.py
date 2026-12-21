@@ -75,6 +75,8 @@ class StreamState:
 
     # Last StepOutput content; WorkflowCompleted uses as fallback when content is None
     workflow_final_content: str = ""
+    # A completed workflow whose last step failed; its message ends with the failure reaction
+    failed_step: bool = False
 
     # Set by handlers on terminal events; the executor reads this for the final flush
     terminal_status: Optional[TerminalStatus] = None

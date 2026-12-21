@@ -478,6 +478,180 @@ class TestStatus:
         assert not any("Waiting for a decision" in text for text in posted(client))
 
 
+# -- Reactions on the asker's message --
+
+
+def reaction_calls(client: Any) -> List[tuple]:
+    return [(name, kwargs["name"]) for name, _, kwargs in client.mock_calls if name.startswith("reactions_")]
+
+
+def completing_entity(streaming: bool) -> Mock:
+    entity = make_streaming_entity([content("done"), RunCompletedEvent(run_id="r")])
+    if not streaming:
+        entity.arun = AsyncMock(return_value=RunOutput(run_id="r", status=RunStatus.completed, content="done"))
+    return entity
+
+
+class TestReactions:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("streaming", [True, False])
+    async def test_completed_run_replaces_eyes_with_a_check(self, streaming):
+        ctx = make_ctx(agent=completing_entity(streaming), streaming=streaming)
+        client = make_client()
+        event_context = make_message_event_context(ctx, ts="200.2")
+        await run_event(event_context, client, ctx)
+        assert reaction_calls(client) == [
+            ("reactions_add", "eyes"),
+            ("reactions_add", "white_check_mark"),
+            ("reactions_remove", "eyes"),
+        ]
+        assert client.reactions_add.call_args.kwargs["timestamp"] == "200.2"
+
+    @pytest.mark.asyncio
+    async def test_failed_run_replaces_eyes_with_a_cross(self):
+        async def failing(*args, **kwargs):
+            raise RuntimeError("boom")
+            yield
+
+        entity = make_streaming_entity()
+        entity.arun = Mock(side_effect=failing)
+        ctx = make_ctx(agent=entity, streaming=True)
+        client = make_client()
+        await run_event(make_message_event_context(ctx), client, ctx)
+        assert reaction_calls(client) == [
+            ("reactions_add", "eyes"),
+            ("reactions_add", "x"),
+            ("reactions_remove", "eyes"),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_paused_run_keeps_its_eyes(self):
+        requirement = Mock(pause_type="confirmation", id="req-1", needs_confirmation=True)
+        requirement.tool_execution = Mock(tool_name="danger", tool_args={"x": "1"}, approval_type=None)
+        paused = RunPausedEvent(run_id="placeholder")
+        entity = make_streaming_entity()
+        ctx = make_ctx(agent=entity, streaming=True)
+        event_context = make_message_event_context(ctx)
+        paused.run_id = event_context.run_id
+        paused.requirements = [requirement]
+
+        async def arun(*args, **kwargs):
+            yield paused
+
+        entity.arun = Mock(side_effect=arun)
+        client = make_client()
+        with patch("agno.os.interfaces.slack.executor.post_pause_card", AsyncMock(return_value="card.1")):
+            with patch.object(RunPausedEvent, "active_requirements", [requirement]):
+                await run_event(event_context, client, ctx)
+        assert reaction_calls(client) == [("reactions_add", "eyes")]
+
+    @pytest.mark.asyncio
+    async def test_missing_scope_turns_reactions_off_with_one_debug_line(self):
+        ctx = make_ctx(agent=completing_entity(True), streaming=True)
+        client = make_client()
+        client.reactions_add = AsyncMock(side_effect=slack_error("missing_scope"))
+        with patch.object(helpers_module, "log_debug") as debug, patch.object(helpers_module, "log_warning") as warn:
+            await run_event(make_message_event_context(ctx, ts="300.1"), client, ctx)
+            await run_event(make_message_event_context(ctx, ts="300.2"), client, ctx)
+        assert reaction_calls(client) == [("reactions_add", "eyes")]
+        assert debug.call_count == 1 and warn.call_count == 0
+        assert "missing_scope" in debug.call_args.args[0]
+        assert client.chat_stopStream.await_count == 2
+        assert stream_text(client) == "donedone"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("code", ["ratelimited", "message_not_found"])
+    async def test_other_refusals_keep_reactions_on(self, code):
+        ctx = make_ctx(agent=completing_entity(True), streaming=True)
+        client = make_client()
+        client.reactions_add = AsyncMock(side_effect=slack_error(code))
+        client.reactions_remove = AsyncMock(side_effect=slack_error(code))
+        with patch.object(helpers_module, "log_warning") as warn:
+            await run_event(make_message_event_context(ctx, ts="300.1"), client, ctx)
+            await run_event(make_message_event_context(ctx, ts="300.2"), client, ctx)
+        assert reaction_calls(client) == 2 * [
+            ("reactions_add", "eyes"),
+            ("reactions_add", "white_check_mark"),
+            ("reactions_remove", "eyes"),
+        ]
+        assert warn.call_count == 1
+        assert stream_text(client) == "donedone"
+
+    @pytest.mark.asyncio
+    async def test_a_reaction_already_in_place_is_not_warned(self):
+        ctx = make_ctx(agent=completing_entity(True), streaming=True)
+        client = make_client()
+        client.reactions_add = AsyncMock(side_effect=[None, slack_error("already_reacted")])
+        client.reactions_remove = AsyncMock(side_effect=[None, slack_error("no_reaction")])
+        event_context = make_message_event_context(ctx)
+        event_context.stopped = True
+        with patch.object(helpers_module, "log_warning") as warn:
+            for _ in range(2):
+                await helpers_module.set_reaction(client, ctx, "C1", event_context.message_ts, "eyes")
+            # A Stop that lands as the run pauses ends its reaction twice
+            for _ in range(2):
+                await executor.end_reaction(client, ctx, event_context)
+        warn.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("streaming", [True, False])
+    async def test_workflow_whose_last_step_failed_ends_with_a_cross(self, streaming):
+        def boom(step_input):
+            raise RuntimeError("step blew up")
+
+        # Under the default error policy the failed step is skipped and the workflow completes
+        workflow = Workflow(name="wf", steps=[Step(name="s1", executor=boom)])
+        ctx = make_ctx(agent=None, workflow=workflow, streaming=streaming)
+        client = make_client()
+        await run_event(make_message_event_context(ctx), client, ctx)
+        assert reaction_calls(client) == [
+            ("reactions_add", "eyes"),
+            ("reactions_add", "x"),
+            ("reactions_remove", "eyes"),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_only_a_mention_or_a_dm_gets_reactions(self):
+        ctx = make_ctx(agent=completing_entity(True), streaming=True, reply_to_mentions_only=False)
+        ctx.bot_user_id = BOT_USER_ID
+        client = make_client()
+        await handle_message(make_event_body(channel_type="channel", ts="400.1", text="hi all"), client, ctx)
+        await handle_message(
+            make_event_body(channel_type="channel", ts="400.2", text=f"<@{BOT_USER_ID}> hi", event_id="Ev2"),
+            client,
+            ctx,
+        )
+        await handle_message(make_event_body(channel="D1", ts="400.3", event_id="Ev3"), client, ctx)
+        reacted = [(call.kwargs["timestamp"], call.kwargs["name"]) for call in client.reactions_add.call_args_list]
+        assert reacted == [
+            ("400.2", "eyes"),
+            ("400.2", "white_check_mark"),
+            ("400.3", "eyes"),
+            ("400.3", "white_check_mark"),
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("turn", [{"untagged": True}, {"choice": 0}])
+    async def test_an_untagged_message_or_a_view_choice_gets_no_reaction(self, turn):
+        ctx = make_ctx(agent=completing_entity(True), streaming=True)
+        client = make_client()
+        event_context = make_message_event_context(ctx)
+        for name, value in turn.items():
+            setattr(event_context, name, value)
+        await run_event(event_context, client, ctx)
+        assert reaction_calls(client) == []
+
+    @pytest.mark.asyncio
+    async def test_stop_on_a_card_decided_elsewhere_shows_how_that_run_ended(self):
+        ctx = make_ctx(agent=make_streaming_entity(), streaming=True)
+        client = make_client()
+        event_context = make_message_event_context(ctx)
+        ctx.runs.park_paused(event_context, card_ts="card.1")
+        ctx.entity.aget_run_output = AsyncMock(return_value=Mock(status=RunStatus.completed))
+        await executor.cancel_paused(event_context, client, ctx)
+        assert reaction_calls(client) == [("reactions_add", "white_check_mark"), ("reactions_remove", "eyes")]
+
+
 # -- Run kwargs --
 
 

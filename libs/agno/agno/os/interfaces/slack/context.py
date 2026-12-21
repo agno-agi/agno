@@ -186,6 +186,10 @@ class EventContext:
     choice: Optional[int] = None
     # This bot's user id as the event names it, so a mention is known while auth.test has not answered
     bot_user_id: Optional[str] = None
+    # How the run ended: completed, error, cancelled or workflow_paused; None while it runs, paused or skipped
+    outcome: Optional[str] = None
+    # The message is neither a DM nor names the bot, so it gets no reaction
+    untagged: bool = False
 
 
 def new_event_context(body: Dict[str, Any], ctx: SlackContext, choice: Optional[int] = None) -> EventContext:
@@ -220,6 +224,11 @@ async def resolve_context(
     event = event_context.event
     bot_user_id = (body.get("authorizations") or [{}])[0].get("user_id") or ctx.bot_user_id
     event_context.bot_user_id = bot_user_id
+    event_context.untagged = (
+        event.get("channel_type") != "im"
+        and event.get("type") != "app_mention"
+        and f"<@{bot_user_id}>" not in (event.get("text") or "")
+    )
     bot_name = await ctx.bot_names.resolve(client, bot_user_id) if bot_user_id else None
     # Slack escapes &, < and > in message text; identity comes from event["user"], never from the text
     event_context.text = html.unescape(strip_bot_mention(event_context.text, bot_user_id, bot_name))
@@ -293,14 +302,18 @@ async def event_context_from_run(
     if not owner and not ctx.resolve_user_identity and (ctx.users is None or ctx.authorize_senders):
         # Without identity resolution the run's user is the Slack id itself
         owner = user_id
+    metadata = getattr(run_output, "metadata", None) or {}
     return EventContext(
         run_id=getattr(run_output, "run_id", None) or "",
         session_id=session_id,
         channel=channel or session_channel,
         thread_ts=thread_ts,
-        message_ts=thread_ts,
+        # The message that started the run, as the run recorded it; a run stored without it gets its thread's root
+        message_ts=metadata.get("slack_message_ts") or thread_ts,
         owner=owner or "",
         user_id=user_id,
         entity_id=ctx.entity_id,
         team_id=team_id,
+        choice=metadata.get("slack_choice"),
+        untagged=bool(metadata.get("slack_untagged")),
     )

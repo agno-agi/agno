@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from agno.os.interfaces.slack.context import EventContext, SlackContext
 from agno.os.interfaces.slack.durable import REPLY_EVENT, SLACK_KEY, reply_mark
-from agno.os.interfaces.slack.executor import post_response
+from agno.os.interfaces.slack.executor import end_reaction, post_response
 from agno.os.interfaces.slack.followups import skipped_reply
 from agno.os.interfaces.slack.helpers import (
     clear_status,
@@ -299,10 +299,14 @@ class ReplyDelivery(ThreadDelivery):
             entity_id=self.ctx.entity_id,
             team_id=slack.get("team_id") or None,
             queued=True,
+            choice=slack.get("choice"),
+            # An untagged message and a view's choice get no reaction, as when the turn is followed live
+            untagged=bool(slack.get("untagged")),
         )
         try:
             # An approval nobody was told about is tried again, so its ticket does not hold the session unseen
-            await post_response(event_context, client, self.ctx, run, metadata=mark, strict=True)
+            if not await post_response(event_context, client, self.ctx, run, metadata=mark, strict=True):
+                await end_reaction(client, self.ctx, event_context)
         finally:
             # A card posted here is found again from the card itself, as after a restart
             self.ctx.runs.unregister(run_id)
