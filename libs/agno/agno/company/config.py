@@ -1,4 +1,4 @@
-"""Opt-in Company configuration."""
+"""Goal declarations and runtime settings."""
 
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Union
@@ -13,8 +13,8 @@ _NOT_GIVEN: Any = object()
 
 
 @dataclass(init=False)
-class CompanyConfig:
-    """Company resources. An omitted database inherits AgentOS.db at assembly."""
+class GoalsConfig:
+    """Configure Goals. By default, use the AgentOS database and the manager's model."""
 
     db: Optional[Union[BaseDb, AsyncBaseDb]] = None
     model: Optional[Model] = None
@@ -96,3 +96,7 @@ class CompanyConfig:
             or self.max_filesystem_bytes < 1
         ):
             raise ValueError("max_filesystem_bytes must be a positive integer")
+
+
+# Keep existing imports, positional arguments and isinstance checks working.
+CompanyConfig = GoalsConfig
