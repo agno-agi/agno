@@ -6,10 +6,11 @@ import os
 import re
 import runpy
 import threading
-from contextlib import contextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
+from weakref import WeakValueDictionary
 
 import pytest
 
@@ -184,7 +185,13 @@ def _run_streamed(entity, events, activity=None, typing=None):
 
 def _router_asyncio(**overrides):
     """The router's `asyncio`, with `sleep` or `create_task` replaced."""
-    names = {"sleep": asyncio.sleep, "create_task": asyncio.create_task, "CancelledError": asyncio.CancelledError}
+    names = {
+        "sleep": asyncio.sleep,
+        "create_task": asyncio.create_task,
+        "CancelledError": asyncio.CancelledError,
+        "Lock": asyncio.Lock,
+        "timeout": asyncio.timeout,
+    }
     return SimpleNamespace(**{**names, **overrides})
 
 
@@ -716,18 +723,45 @@ def test_an_entity_whose_output_hooks_can_rewrite_the_answer_sends_it_whole(kind
 
 
 @pytest.mark.parametrize("failure", ["lookup", "reset"])
-def test_session_storage_failures_fall_back_to_the_base_session_or_an_error_notice(failure):
+def test_session_storage_failures_end_with_an_error_notice_and_no_run(failure):
     db = MagicMock(spec=BaseDb)
     db.get_sessions.side_effect = RuntimeError("database unavailable")
     db.upsert_session.side_effect = RuntimeError("database unavailable")
     entity = _entity(db=db)
     replies = _post(entity, _activity(text="/new" if failure == "reset" else "hello"))
-    if failure == "lookup":
-        assert entity.arun.call_args.kwargs["session_id"] == "msteams:agent:c"
-        assert replies == ["ok"]
-    else:
-        entity.arun.assert_not_called()
-        assert replies == [_ERROR]
+    entity.arun.assert_not_called()
+    assert replies == [_ERROR]
+
+
+def test_a_failed_lookup_shows_only_the_error_notice_without_typing():
+    db = MagicMock(spec=BaseDb)
+    db.get_sessions.side_effect = RuntimeError("database unavailable")
+    with (
+        _webhook(agent=_entity(db=db)) as client,
+        patch(_TYPING, new_callable=AsyncMock) as typing,
+        patch(_SEND, new_callable=AsyncMock) as send,
+    ):
+        assert client.post("/messages", json=_activity()).status_code == 200
+    typing.assert_not_awaited()
+    assert [call.args[2] for call in send.call_args_list] == [_ERROR]
+
+
+def test_a_failed_lookup_after_new_never_runs_in_the_old_session(tmp_path, caplog):
+    db = SqliteDb(db_file=str(tmp_path / "lookup.db"))
+    entity = _entity(db=db)
+    with _chat(entity) as (client, send):
+        assert client.post("/messages", json=_activity(id="before")).status_code == 200
+        assert client.post("/messages", json=_activity(id="reset", text="/new")).status_code == 200
+        with patch.object(db, "get_sessions", side_effect=RuntimeError("database unavailable")):
+            assert client.post("/messages", json=_activity(id="lookup-fails")).status_code == 200
+        # The store works again: the message runs in the newest session, the one /new started
+        assert client.post("/messages", json=_activity(id="after")).status_code == 200
+    assert [call.args[2] for call in send.call_args_list] == ["ok", "New conversation started!", _ERROR, "ok"]
+    before, after = (call.kwargs["session_id"] for call in entity.arun.await_args_list)
+    assert before == "msteams:agent:c"
+    assert after.startswith(before + ":")
+    assert caplog.text.count("MSTeams: session lookup failed") == 1
+    assert "MSTeams: error processing activity" not in caplog.text
 
 
 @pytest.mark.parametrize("mode", ["ok", "error", "raise", "lookup", "save", "reset", "send", "unsupported"])
@@ -1480,6 +1514,180 @@ def test_personal_chat_sessions_reset(tmp_path, reset_text):
     assert session.session_data["kept"] is True
 
 
+_BUSY = "Still working on an earlier message in this chat. Send yours again when I reply."
+
+
+async def _until(condition, seconds=5.0):
+    """Wait in short steps until `condition()` holds."""
+    for _ in range(int(seconds / 0.01)):
+        if condition():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("the condition was never met")
+
+
+def _held_until(release, events):
+    """An entity run that records its input and session, and holds a message saying "long" until `release` is set."""
+
+    async def run(text, **kwargs):
+        events.append(("run", text, kwargs["session_id"]))
+        if text == "long":
+            await release.wait()
+        return RunOutput(run_id="run", content=f"re {text}")
+
+    return AsyncMock(side_effect=run)
+
+
+@asynccontextmanager
+async def _concurrent(entity):
+    """`_webhook` with typing quiet, each reply recorded in `events`, and a client that can post messages together."""
+    events: list = []
+
+    async def reply(service_url, conversation_id, text, *args, **kwargs):
+        events.append(("reply", text))
+
+    with _webhook(agent=entity) as client, patch(_TYPING, new_callable=AsyncMock), patch(_SEND, side_effect=reply):
+        # A test client runs each request's background work before it returns; this one lets two run at once
+        transport = httpx.ASGITransport(app=client.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://teams") as teams:
+            yield teams, events
+
+
+async def test_messages_in_one_personal_chat_are_answered_one_at_a_time(tmp_path):
+    release = asyncio.Event()
+    entity = _entity(db=SqliteDb(db_file=str(tmp_path / "order.db")))
+    async with _concurrent(entity) as (teams, events):
+        entity.arun = _held_until(release, events)
+        # Twice: the second pair meets what the first left behind
+        for index in range(2):
+            release.clear()
+            start = len(events)
+            first = asyncio.create_task(teams.post("/messages", json=_activity(id=f"long-{index}", text="long")))
+            await _until(lambda: len(events) > start)
+            second = asyncio.create_task(teams.post("/messages", json=_activity(id=f"short-{index}", text="short")))
+            # Ample time for the second message to run, had it not waited
+            await asyncio.sleep(0.2)
+            assert [event[:2] for event in events[start:]] == [("run", "long")]
+            release.set()
+            await asyncio.gather(first, second)
+            assert [event[:2] for event in events[start:]] == [
+                ("run", "long"),
+                ("reply", "re long"),
+                ("run", "short"),
+                ("reply", "re short"),
+            ]
+            assert {event[2] for event in events[start:] if event[0] == "run"} == {"msteams:agent:c"}
+
+
+async def test_a_message_after_new_runs_in_the_new_session_while_a_run_is_going(tmp_path):
+    release, written = asyncio.Event(), threading.Event()
+    db = SqliteDb(db_file=str(tmp_path / "reset.db"))
+    upsert = db.upsert_session
+
+    def slow_upsert(session, *args, **kwargs):
+        # A slow store: the reset is not saved yet when the next message arrives
+        written.wait(5)
+        return upsert(session, *args, **kwargs)
+
+    entity = _entity(db=db)
+    with patch.object(db, "upsert_session", side_effect=slow_upsert):
+        async with _concurrent(entity) as (teams, events):
+            entity.arun = _held_until(release, events)
+            for index in range(2):
+                release.clear()
+                written.clear()
+                start = len(events)
+                running = asyncio.create_task(teams.post("/messages", json=_activity(id=f"long-{index}", text="long")))
+                await _until(lambda: len(events) > start)
+                reset = asyncio.create_task(teams.post("/messages", json=_activity(id=f"new-{index}", text="/new")))
+                quick = asyncio.create_task(teams.post("/messages", json=_activity(id=f"quick-{index}", text="quick")))
+                await asyncio.sleep(0.2)
+                written.set()
+                release.set()
+                await asyncio.gather(running, reset, quick)
+                (_, _, before), (_, _, after) = [event for event in events[start:] if event[0] == "run"]
+                assert after != before and after.startswith("msteams:agent:c:")
+                assert [event[:2] for event in events[start:]] == [
+                    ("run", "long"),
+                    ("reply", "re long"),
+                    ("reply", "New conversation started!"),
+                    ("run", "quick"),
+                    ("reply", "re quick"),
+                ]
+
+
+@pytest.mark.parametrize("kind", ["channel", "groupChat"])
+async def test_messages_in_a_channel_thread_or_group_chat_still_run_together(kind):
+    release = asyncio.Event()
+    entity = _entity()
+    async with _concurrent(entity) as (teams, events):
+        entity.arun = _held_until(release, events)
+        for index in range(2):
+            release.clear()
+            start = len(events)
+            first = asyncio.create_task(
+                teams.post("/messages", json=_shared(kind, id=f"long-{index}", text="<at>Bot</at> long"))
+            )
+            await _until(lambda: len(events) > start)
+            second = asyncio.create_task(
+                teams.post("/messages", json=_shared(kind, id=f"short-{index}", text="<at>Bot</at> short"))
+            )
+            # The second runs while the first is still held
+            await _until(lambda: ("run", "short") in [event[:2] for event in events[start:]])
+            release.set()
+            await asyncio.gather(first, second)
+
+
+async def test_a_chat_keeps_no_lock_once_its_turns_end():
+    maps = []
+
+    def recorded():
+        maps.append(WeakValueDictionary())
+        return maps[-1]
+
+    release = asyncio.Event()
+    entity = _entity()
+    with patch.object(router_module, "WeakValueDictionary", side_effect=recorded):
+        async with _concurrent(entity) as (teams, events):
+            entity.arun = _held_until(release, events)
+            first = asyncio.create_task(teams.post("/messages", json=_activity(id="long", text="long")))
+            await _until(lambda: len(events) > 0)
+            second = asyncio.create_task(teams.post("/messages", json=_activity(id="short", text="short")))
+            await asyncio.sleep(0.05)
+            (turns,) = maps
+            assert list(turns) == ["msteams:agent:c"]
+            release.set()
+            await asyncio.gather(first, second)
+            assert list(turns) == []
+
+
+async def test_a_message_that_waits_too_long_is_not_run_and_its_sender_is_told(caplog):
+    release = asyncio.Event()
+    entity = _entity()
+    with patch.object(router_module, "_TURN_WAIT_SECONDS", 0.1):
+        async with _concurrent(entity) as (teams, events):
+            entity.arun = _held_until(release, events)
+            for index in range(2):
+                release.clear()
+                start = len(events)
+                first = asyncio.create_task(teams.post("/messages", json=_activity(id=f"long-{index}", text="long")))
+                await _until(lambda: len(events) > start)
+                # Bounded, so a message that waits without limit fails here instead of hanging
+                await asyncio.wait_for(teams.post("/messages", json=_activity(id=f"late-{index}", text="late")), 2)
+                assert [event[:2] for event in events[start:]] == [("run", "long"), ("reply", _BUSY)]
+                release.set()
+                await first
+                # The first turn released the chat: the next message runs at once
+                await teams.post("/messages", json=_activity(id=f"next-{index}", text="next"))
+                assert [event[:2] for event in events[start + 2 :]] == [
+                    ("reply", "re long"),
+                    ("run", "next"),
+                    ("reply", "re next"),
+                ]
+    # One line per message not run, naming no person or chat
+    assert caplog.text.count("MSTeams: message not run: an earlier one in the chat is still running") == 2
+
+
 # === Sender authorization: credentials configured, so each sender is checked ===
 
 _BOT_ACCOUNT = {"id": "28:app-id", "name": "Bot"}
@@ -1776,15 +1984,24 @@ _THREAD = {"id": "19:sentinel-channel@thread.tacv2;messageid=100", "conversation
 _GENERIC_REFUSAL = "I can't run this for you. Ask your admin for access."
 
 
-@pytest.mark.parametrize("mode", ["channel", "groupChat", "private-send-fails"])
+_PRIVATE_SEND_FAILURES = {
+    "private-send-fails": lambda request: httpx2.Response(400, json={}),
+    # May have reached the sender, who would then also see the public reason
+    "private-send-server-error": _server_error,
+    "private-send-late-timeout": _late_timeout,
+}
+
+
+@pytest.mark.parametrize("mode", ["channel", "groupChat", *_PRIVATE_SEND_FAILURES])
 def test_a_refusal_in_a_shared_conversation_is_shown_only_to_the_sender(mode, caplog):
     conversation = (
         {"id": "19:sentinel-group@thread.v2", "conversationType": "groupChat"} if mode == "groupChat" else _THREAD
     )
+    failure = _PRIVATE_SEND_FAILURES.get(mode)
 
     def route(request):
-        if request.method == "POST" and "isTargetedActivity=true" in str(request.url) and mode == "private-send-fails":
-            return httpx2.Response(400, json={})
+        if request.method == "POST" and "isTargetedActivity=true" in str(request.url) and failure is not None:
+            return failure(request)
         return _roster(_ACCOUNT)(request)
 
     entity = _entity()
@@ -1801,10 +2018,37 @@ def test_a_refusal_in_a_shared_conversation_is_shown_only_to_the_sender(mode, ca
     assert [(body["text"], body["recipient"]["id"], body["recipient"]["isTargeted"]) for body in private] == [
         (_NO_ACCESS, _SENDER_ID, True)
     ]
-    # The others in the conversation see nothing, or a reason that names no cause when the private send fails
+    # The others in the conversation see nothing, or a reason that names no cause when the private send surely failed
     assert [body["text"] for body in public] == ([_GENERIC_REFUSAL] if mode == "private-send-fails" else [])
+    assert not any(detail in json.dumps(public) for detail in (_SENDER_ID, "sentinel-oid", "Sentinel Name", _UPN))
     assert _posts(http, "typing") == []
     assert "sentinel" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "answer,expected",
+    [
+        (_server_error, [_NO_ACCESS]),
+        (_late_timeout, [_NO_ACCESS]),
+        # Surely not delivered, so the error notice follows
+        (lambda request: httpx2.Response(400, json={}), [_NO_ACCESS, _ERROR]),
+    ],
+    ids=["server-error", "late-timeout", "refused"],
+)
+def test_a_personal_refusal_that_may_have_arrived_is_not_followed_by_the_error_notice(answer, expected):
+    def route(request):
+        if request.method == "POST" and json.loads(request.content).get("text") == _NO_ACCESS:
+            return answer(request)
+        return _roster(_ACCOUNT)(request)
+
+    entity = _entity()
+    with _checked(entity) as (app, client), teams_http(fallback=route) as http:
+        # Authorization is on and the sender holds no role
+        app.state.authorization_enabled = True
+        app.state.authorization_provider = SimpleNamespace(aauthorize_route=AsyncMock(return_value=False))
+        assert client.post("/messages", json=_teams_activity()).status_code == 200
+    entity.arun.assert_not_awaited()
+    assert [body["text"] for body in _posts(http, "message")] == expected
 
 
 def test_a_channel_sender_is_looked_up_in_the_channel_once_for_all_its_threads():
