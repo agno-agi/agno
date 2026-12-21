@@ -2512,7 +2512,19 @@ class Model(ABC):
 
             # The function requires user input (HITL)
             if fc.function.requires_user_input:
-                user_input_schema = fc.function.user_input_schema
+                # Clone the schema per call: get_function_call hands every call
+                # the same Function, so sharing its UserInputField objects
+                # would let an answer written for one call leak into a parallel
+                # or later call and skip asking the user again. The clone
+                # deliberately does not carry `value` over.
+                user_input_schema = (
+                    [
+                        type(field)(name=field.name, field_type=field.field_type, description=field.description)
+                        for field in fc.function.user_input_schema
+                    ]
+                    if fc.function.user_input_schema is not None
+                    else None
+                )
                 # User-only fields are hidden from the model and reserved for
                 # the user. A model-supplied value for one must never be
                 # treated as the user's answer: a prompt-injected model could
@@ -2750,7 +2762,16 @@ class Model(ABC):
                 )
             # If the function requires user input, we yield a message to the user
             if fc.function.requires_user_input and not skip_pause_check:
-                user_input_schema = fc.function.user_input_schema
+                # Clone per call, as in the sync path: a shared schema would
+                # leak one call's answer into the next.
+                user_input_schema = (
+                    [
+                        type(field)(name=field.name, field_type=field.field_type, description=field.description)
+                        for field in fc.function.user_input_schema
+                    ]
+                    if fc.function.user_input_schema is not None
+                    else None
+                )
                 # See the sync path: never copy a model-supplied value into a
                 # user-only field, and keep user-only keys out of tool_args.
                 user_only_fields = fc.function.user_only_field_names()

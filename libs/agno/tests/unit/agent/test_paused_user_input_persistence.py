@@ -352,3 +352,67 @@ def test_continue_with_user_only_field_removed_from_schema_rejects_tool_call():
 )
 def test_field_type_serializes_for_every_annotation_form(annotation, serialized):
     assert UserInputField(name="quantity", field_type=annotation).to_dict()["field_type"] == serialized
+
+
+def _paused_schemas(responses) -> list:
+    return [
+        execution.user_input_schema
+        for response in responses
+        for execution in (response.tool_executions or [])
+        if execution.requires_user_input
+    ]
+
+
+def test_parallel_calls_do_not_share_user_input_schema():
+    """Two calls to the same tool in one run must not share UserInputFields.
+
+    ``get_function_call`` hands every call the same Function object, so without
+    a per-call clone an answer written into one paused call's schema is visible
+    on the other call (and on the Function itself), letting it skip asking.
+    """
+    from agno.tools.function import FunctionCall
+
+    place_order.process_entrypoint()
+    model = ScriptedModel([("text", "done")])
+    calls = [
+        FunctionCall(function=place_order, arguments={"item": "widget"}, call_id="call-1"),
+        FunctionCall(function=place_order, arguments={"item": "gadget"}, call_id="call-2"),
+    ]
+    schemas = _paused_schemas(model.run_function_calls(function_calls=calls, function_call_results=[]))
+
+    assert len(schemas) == 2
+    assert schemas[0] is not schemas[1]
+    assert schemas[0] is not place_order.user_input_schema
+    quantities = [[field for field in schema if field.name == "quantity"][0] for schema in schemas]
+    assert quantities[0] is not quantities[1]
+
+    # Answering the first call leaves the second call (and the tool) unanswered.
+    quantities[0].value = 3
+    assert quantities[1].value is None
+    tool_quantity = [field for field in place_order.user_input_schema if field.name == "quantity"][0]
+    assert tool_quantity.value is None
+
+
+@pytest.mark.asyncio
+async def test_parallel_calls_do_not_share_user_input_schema_async():
+    """Async path of the per-call schema clone above."""
+    from agno.tools.function import FunctionCall
+
+    place_order.process_entrypoint()
+    model = ScriptedModel([("text", "done")])
+    calls = [
+        FunctionCall(function=place_order, arguments={"item": "widget"}, call_id="call-1"),
+        FunctionCall(function=place_order, arguments={"item": "gadget"}, call_id="call-2"),
+    ]
+    responses = [
+        response async for response in model.arun_function_calls(function_calls=calls, function_call_results=[])
+    ]
+    schemas = _paused_schemas(responses)
+
+    assert len(schemas) == 2
+    quantities = [[field for field in schema if field.name == "quantity"][0] for schema in schemas]
+    assert quantities[0] is not quantities[1]
+    quantities[0].value = 3
+    assert quantities[1].value is None
+    tool_quantity = [field for field in place_order.user_input_schema if field.name == "quantity"][0]
+    assert tool_quantity.value is None
