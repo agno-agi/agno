@@ -1,5 +1,6 @@
 """Tests for MarkdownChunking with split_on_headings parameter."""
 
+import asyncio
 import hashlib
 
 import pytest
@@ -591,3 +592,68 @@ def test_overlap_hash_id_matches_final_content():
         expected_id = f"chunk_{content_hash}_{chunk.meta_data['chunk']}"
         assert chunk.id == expected_id
         assert chunk.meta_data["chunk_size"] == len(chunk.content)
+
+
+def test_split_on_headings_cjk_paragraph_respects_chunk_size():
+    """CJK paragraphs without whitespace should be split to respect chunk_size."""
+    cjk_paragraph = "这是一段用于知识库检索的中文说明文字。" * 30
+    doc = Document(name="cjk.md", content=f"# Guide\n\n{cjk_paragraph}")
+
+    for heading_mode in (True, 2):
+        chunker = MarkdownChunking(chunk_size=100, overlap=0, split_on_headings=heading_mode)
+        for chunks in (chunker.chunk(doc), asyncio.run(chunker.achunk(doc))):
+            assert len(chunks) > 1
+            bodies = []
+            for chunk in chunks:
+                assert len(chunk.content) <= 100, f"Chunk exceeds chunk_size: {len(chunk.content)} > 100"
+                assert chunk.content.startswith("# Guide\n\n")
+                bodies.append(chunk.content.removeprefix("# Guide\n\n"))
+            assert "".join(bodies) == cjk_paragraph
+
+
+def test_split_on_headings_long_unbroken_word_respects_chunk_size():
+    """A single unbroken token longer than chunk_size should be split on character boundaries."""
+    long_token = "x" * 250
+    doc = Document(name="token.md", content=f"# Guide\n\n{long_token}")
+    chunker = MarkdownChunking(chunk_size=100, overlap=0, split_on_headings=True)
+
+    chunks = chunker.chunk(doc)
+
+    assert len(chunks) > 1
+    bodies = []
+    for chunk in chunks:
+        assert len(chunk.content) <= 100, f"Chunk exceeds chunk_size: {len(chunk.content)} > 100"
+        assert chunk.content.startswith("# Guide\n\n")
+        bodies.append(chunk.content.removeprefix("# Guide\n\n"))
+    assert "".join(bodies) == long_token
+
+
+def test_split_on_headings_mixed_words_and_long_token_respects_chunk_size():
+    """Paragraphs mixing normal words and an oversized token should preserve all text within chunk_size."""
+    long_token = "a" * 180
+    doc = Document(name="mixed.md", content=f"# Guide\n\nintro {long_token} outro")
+    chunker = MarkdownChunking(chunk_size=100, overlap=0, split_on_headings=True)
+
+    chunks = chunker.chunk(doc)
+
+    assert len(chunks) > 1
+    for chunk in chunks:
+        assert len(chunk.content) <= 100, f"Chunk exceeds chunk_size: {len(chunk.content)} > 100"
+        assert chunk.content.startswith("# Guide\n\n")
+    combined_body = "".join(chunk.content.removeprefix("# Guide\n\n") for chunk in chunks)
+    assert "intro" in chunks[0].content
+    assert "outro" in chunks[-1].content
+    assert combined_body.count("a") == 180
+
+
+def test_split_on_headings_heading_exceeds_chunk_size_does_not_crash():
+    """When heading length already reaches chunk_size, splitting should not fail."""
+    heading = "# " + "H" * 120
+    body = "x" * 250
+    doc = Document(name="long_heading.md", content=f"{heading}\n\n{body}")
+    chunker = MarkdownChunking(chunk_size=100, overlap=0, split_on_headings=True)
+
+    chunks = chunker.chunk(doc)
+
+    assert len(chunks) >= 1
+    assert body in "".join(c.content for c in chunks)
