@@ -186,7 +186,13 @@ def _extract_docx_text(content_bytes: bytes) -> str:
     for block in document.iter_inner_content():
         if isinstance(block, Table):
             for row in block.rows:
-                cells = [cell.text for cell in row.cells]
+                # row.cells repeats a horizontally merged cell once per spanned column
+                cells = []
+                prev_tc = None
+                for cell in row.cells:
+                    if cell._tc is not prev_tc:
+                        cells.append(cell.text)
+                        prev_tc = cell._tc
                 if any(cells):
                     lines.append("\t".join(cells))
         else:

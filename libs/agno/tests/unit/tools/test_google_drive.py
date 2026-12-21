@@ -567,6 +567,36 @@ def test_read_file_docx_tables_in_document_order(drive_tools):
     assert result["content"] == "Before table\nProduct\tRevenue\nAgno\t100\nAfter table"
 
 
+def test_read_file_docx_merged_cell_appears_once(drive_tools):
+    document = docx.Document()
+    table = document.add_table(rows=2, cols=3)
+    table.cell(0, 0).merge(table.cell(0, 2)).text = "Quarterly report"
+    table.cell(1, 0).text = "same"
+    table.cell(1, 1).text = "same"
+    table.cell(1, 2).text = "other"
+    buffer = io.BytesIO()
+    document.save(buffer)
+
+    drive_tools.service.files.return_value.get.return_value.execute.return_value = {
+        "id": "d1",
+        "name": "report.docx",
+        "mimeType": DOCX_MIME_TYPE,
+        "size": str(len(buffer.getvalue())),
+    }
+    mock_downloader = MagicMock()
+    mock_downloader.next_chunk.return_value = (MagicMock(), True)
+    with patch("agno.tools.google.drive.MediaIoBaseDownload", return_value=mock_downloader) as mock_dl:
+
+        def capture_buffer(buf, req):
+            buf.write(buffer.getvalue())
+            return mock_downloader
+
+        mock_dl.side_effect = capture_buffer
+        result = json.loads(drive_tools.read_file("d1"))
+
+    assert result["content"] == "Quarterly report\nsame\tsame\tother"
+
+
 # ---------------------------------------------------------------------------
 # upload_file: directory path rejection
 # ---------------------------------------------------------------------------
