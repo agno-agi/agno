@@ -600,12 +600,11 @@ def get_websocket_router(
             service_account = ws_is_service_account()
             credential = websocket_user_context.get("credential_id")
             valid = True
-            if credential and service_account:
-                from agno.os.authz.run_context import _credential_is_current
+            if service_account and credential:
+                from agno.os.authz.run_context import _refresh_credential_role
 
-                ctx.roles = [websocket_user_context["role_id"]]
                 ctx._credential_id = credential
-                valid = await _credential_is_current(websocket.app, ctx)
+                valid = await _refresh_credential_role(websocket.app, ctx)
             elif service_account:
                 from agno.os.auth import _default_authorization_provider
 
@@ -617,9 +616,8 @@ def get_websocket_router(
                     "workflows",
                     workflow_id,
                     ctx.scopes,
-                    app=websocket.app,
-                    role=websocket_user_context.get("role_id") if credential else None,
                     is_admin=ws_is_admin(),
+                    role_id=ctx.roles[0] if ctx.roles else None,
                 )
             # Same access trail the REST gate writes to: the equivalent
             # POST /workflows/{id}/runs decision is recorded, so the streaming

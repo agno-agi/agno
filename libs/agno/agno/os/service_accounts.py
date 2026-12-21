@@ -395,7 +395,7 @@ async def _prepare_credentials(app: Any, *, auto_provision: bool, explicit_id: b
     if engine is None or engine.dialect.name not in ("postgresql", "sqlite"):
         return
 
-    from sqlalchemy.exc import OperationalError
+    from sqlalchemy.exc import OperationalError, ProgrammingError
 
     from agno.db.sql.service_account_tokens import CredentialStore
     from agno.os.authz.audit import DbAuditSink
@@ -421,6 +421,17 @@ async def _prepare_credentials(app: Any, *, auto_provision: bool, explicit_id: b
             migrate=auto_provision and store._has_declared_accounts,
             sink=sink,
         )
+    except ProgrammingError as exc:
+        # PostgreSQL can grant workers access to existing accounts without ALTER or CREATE.
+        sqlstate = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
+        if not (auto_provision and store._has_declared_accounts and sqlstate == "42501"):
+            raise
+        log_warning(
+            "Cannot migrate service account credentials with this database user. "
+            "Run python -m agno.db.migrations.service_account_tokens as the schema owner and restart. "
+            "Credential management is unavailable until then."
+        )
+        credentials = None
     except (ConnectionError, OperationalError):
         # A JWT-only deployment can serve token scopes while its optional role database is down.
         if store._has_declared_accounts:
@@ -515,16 +526,20 @@ async def authenticate_service_account_request(
             list(account.scopes), scope_mappings, request.method, path, admin_scope=admin_scope
         )
 
-    await arecord_decision(
-        request,
-        allowed=scope_check.allowed,
-        target=f"{request.method} {path}",
-        principal=account.principal,
-        required_scopes=scope_check.required_scopes,
-        scopes=request.state.scopes,
-        token=token,
-        reason=scope_check.reason,
-    )
+    # PublicMiddleware records the final decision for private components. A broad
+    # grant can pass this gate and still fail the named-grant check there.
+    public_policy = getattr(getattr(request.scope.get("app"), "state", None), "public_route_policy", None)
+    if not scope_check.allowed or public_policy is None or not public_policy._is_private_run(request.method, path):
+        await arecord_decision(
+            request,
+            allowed=scope_check.allowed,
+            target=f"{request.method} {path}",
+            principal=account.principal,
+            required_scopes=scope_check.required_scopes,
+            scopes=request.state.scopes,
+            token=token,
+            reason=scope_check.reason,
+        )
     if scope_check.reason == "provider_error":
         return 503, "Authorization is temporarily unavailable", None
     request.state.required_scopes = scope_check.required_scopes

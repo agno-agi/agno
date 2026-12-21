@@ -18,12 +18,8 @@ from starlette.datastructures import UploadFile
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from agno.os.auth import (
-    _service_role,
-    _verify_public_run_token,
-    require_verified_public_workflow,
-    verify_internal_service_request,
-)
+from agno.os.auth import _verify_public_run_token, require_verified_public_workflow, verify_internal_service_request
+from agno.os.authz.audit import arecord_decision
 from agno.os.middleware.cors import OriginPolicy
 from agno.os.middleware.user_scope import caller_is_admin
 from agno.os.public import _client_id
@@ -450,23 +446,33 @@ class PublicMiddleware:
                 workflow = component_kind == "workflows"
                 selected = component_id in self.selected[component_kind]
                 polling = method == "GET" and bool(run_id) and not cancellation
-                starting = method == "POST" and not run_id
-                if not selected and not (starting or polling):
+                if not selected and not self.policy._is_private_run(method, path):
                     raise Rejected(404, "not_found")
                 if not selected or (polling and not workflow):
                     # Authenticate before looking up private IDs so invalid tokens get the same response.
                     if not await _verify_public_run_token(request):
                         raise Rejected(404, "not_found")
-                    if not await self.policy._allows_service_account(
-                        component_kind,
-                        component_id,
-                        request.state.scopes,
-                        app=request.app,
-                        role=_service_role(request),
-                        is_admin=caller_is_admin(request),
-                        polling=polling,
-                    ):
-                        raise Rejected(403, "access_denied")
+                    if not selected:
+                        allowed = await self.policy._allows_service_account(
+                            component_kind,
+                            component_id,
+                            request.state.scopes,
+                            is_admin=caller_is_admin(request),
+                            polling=polling,
+                            role_id=getattr(request.state, "_agno_service_role", None),
+                        )
+                        await arecord_decision(
+                            request,
+                            allowed=allowed,
+                            target=f"{method} {path}",
+                            principal=request.state.user_id,
+                            required_scopes=request.state.required_scopes,
+                            scopes=request.state.scopes,
+                            token=request.headers.get("authorization", "").partition(" ")[2],
+                            reason=None if allowed else "private_component_denied",
+                        )
+                        if not allowed:
+                            raise Rejected(403, "access_denied")
                     if component_id not in self.registered[component_kind]:
                         raise Rejected(404, "not_found")
                 if workflow:

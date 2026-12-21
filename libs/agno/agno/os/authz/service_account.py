@@ -81,12 +81,12 @@ class ServiceAccount:
             or (self._created_by != "deployment" and row["created_by"] != self._created_by)
         ):
             return "unavailable"
+        if row["revoked_at"] is not None:
+            return "revoked"
         if row.get("role_id") and row["role_id"] != self.role.id:
             return "unavailable"
         if row.get("disabled_at") is not None or row.get("managed_by") == "retired":
             return "disabled"
-        if row["revoked_at"] is not None:
-            return "revoked"
         if row["token_prefix"] == PENDING_SCHEDULER_PREFIX:
             return "unavailable"
         if AccountRecord.from_dict(row).is_expired():

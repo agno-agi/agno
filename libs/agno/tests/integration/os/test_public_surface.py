@@ -389,6 +389,7 @@ def test_private_background_workflow_and_revocation_across_replicas(engine, mana
             authorization=Authorization(
                 roles=[Role("member", scopes=["agents:docs:run"]), role],
                 service_accounts=[hook] if managed else [],
+                audit=True,
                 verification_keys=[key],
                 algorithm="HS256",
             ),
@@ -435,11 +436,38 @@ def test_private_background_workflow_and_revocation_across_replicas(engine, mana
             time.sleep(0.05)
         assert status.json()["user_id"] == ("sa:docs-sync-worker" if managed else "sa:deployment")
         if managed:
-            # Broad permissions still pass the route check, but cannot admit a private component.
-            first.app.state.role_store.set_role_scopes(role.id, ["workflows:run", "workflows:read"])
+            from unittest.mock import patch
+
+            async def started(ws, *args, **kwargs):
+                await ws.send_json({"event": "started"})
+
+            store = first.app.state.role_store
+            with (
+                patch("agno.os.router.handle_workflow_via_websocket", started),
+                second.websocket_connect("/workflows/ws") as ws,
+            ):
+                assert ws.receive_json()["event"] == "connected"
+                ws.send_json({"action": "authenticate", "token": issued.json()["token"]})
+                assert ws.receive_json()["event"] == "authenticated"
+                assert ws.receive_json()["user_id"] == "sa:docs-sync-worker"
+                action = {"action": "start-workflow", "workflow_id": "sync-docs", "message": "go"}
+                ws.send_json(action)
+                assert ws.receive_json()["event"] == "started"
+                store.set_role_scopes(role.id, ["workflows:run", "workflows:*:read"])
+                ws.send_json(action)
+                assert ws.receive_json()["error"] == "Insufficient permissions to run this workflow"
+            refused = second.post(route, headers=headers, data=fields)
+            assert refused.status_code == 403 and refused.json()["error"]["code"] == "access_denied"
+            assert second.get(poll, headers=headers, params=params).status_code == 403
+            decisions = [d for d in store.decisions() if d["actor"] == "sa:docs-sync-worker"]
+            starts = [d for d in decisions if d["target"] == "POST " + route]
+            assert sorted(d["action"] for d in starts) == ["access.allowed", "access.denied"]
+            assert starts[0]["metadata"]["token"] and starts[0]["metadata"]["token"] == starts[1]["metadata"]["token"]
+            assert any(d["action"] == "access.denied" and d["target"] == "GET " + poll for d in decisions)
+            store.set_role_scopes(role.id, ["workflows:run", "workflows:read"])
             assert second.post(route, headers=headers, data=fields).status_code == 403
             assert second.get(poll, headers=headers, params=params).status_code == 403
-            first.app.state.role_store.set_role_scopes(role.id, ["workflows:sync-docs:read"])
+            store.set_role_scopes(role.id, ["workflows:sync-docs:read"])
             assert second.post(route, headers=headers, data=fields).status_code == 403
             assert second.get(poll, headers=headers, params=params).status_code == 200
         assert first.delete(path + "/" + issued.json()["id"], headers=admin).status_code == 204

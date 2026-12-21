@@ -1983,7 +1983,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         run rather than silently skipping.
         """
         from agno.db.schemas.scheduler import SCHEDULE_OWNER_HEADER
-        from agno.os.authz.run_context import _credential_is_current, request_authorization
+        from agno.os.authz.run_context import _refresh_credential_role, request_authorization
         from agno.run.authorization import AUTHORIZATION_HEADER
 
         authority = None
@@ -1993,8 +1993,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
             try:
                 authority = request_authorization(request)
                 if authority is not None and authority.context._credential_id:
-                    if not await _credential_is_current(request.app, authority.context):
+                    if not await _refresh_credential_role(request.app, authority.context):
                         raise PermissionError("Service account credential is no longer valid")
+                    request.state._agno_schedule_authority = authority
                 resource_type, resource_id = get_resource_context_from_path(path)
                 required = self._get_required_scopes(method, path)
                 if authority is not None and required:
