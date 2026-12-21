@@ -297,6 +297,7 @@ async def asteer_component_run(
     interrupt: bool = False,
     is_factory: bool = False,
     queued_run_id: Optional[str] = None,
+    steer_id: Optional[str] = None,
 ) -> JSONResponse:
     """Check the caller may act on the run, then hold the steer for it.
 
@@ -308,9 +309,14 @@ async def asteer_component_run(
     one, and its id is that run's id. The queued run stays in the queue: the worker that claims
     it skips it when the steer was delivered and runs it when it was not.
     """
-    if (input is None) == (queued_run_id is None):
+    if steer_id is not None:
+        if not interrupt or not steer_id.strip() or input is not None or queued_run_id is not None:
+            raise HTTPException(
+                status_code=400, detail="Send steer_id with interrupt=true and no input or queued_run_id"
+            )
+    elif (input is None) == (queued_run_id is None):
         raise HTTPException(status_code=422, detail="Send either input or queued_run_id")
-    if queued_run_id is None and (not isinstance(input, str) or not input.strip()):
+    elif queued_run_id is None and (not isinstance(input, str) or not input.strip()):
         # Said first: what is wrong with the request does not depend on the run it names
         raise HTTPException(status_code=400, detail="A steer needs a non-empty text input")
     ticket = await _aread_ticket(request, run_id)
@@ -437,7 +443,24 @@ async def asteer_component_run(
 
     # The routes require the component to have asteer_run, so the component's own is the one called:
     # a subclass or a remote component may hold steers its own way. A factory has no instance.
+    from agno.agent.agent import Agent
+    from agno.team.team import Team
+
     hold = asteer_run if is_factory else getattr(component, "asteer_run", asteer_run)
+    uses_manager = hold in (asteer_run, Agent.asteer_run, Team.asteer_run)
+    promote = getattr(get_steering_manager(), "ainterrupt_steer", None) if uses_manager else None
+    if steer_id is not None:
+        if promote is None:
+            raise HTTPException(status_code=501, detail="Interrupting a pending steer is not supported")
+        try:
+            pending = await promote(run_id, steer_id)
+        except Exception as e:
+            log_error(f"Could not interrupt a steer for run {run_id}: {e}")
+            raise HTTPException(status_code=503, detail="Steering is unavailable")
+        if not pending:
+            raise HTTPException(status_code=409, detail="Steer is no longer pending")
+        return JSONResponse(status_code=202, content={"run_id": run_id, "steer_id": steer_id})
+
     try:
         steer = await hold(run_id, input or "", interrupt=interrupt, **named)
     except ValueError as e:
@@ -449,4 +472,7 @@ async def asteer_component_run(
         taken_back = await _atake_back_if_left(request, run_id, queued_run_id)
         if taken_back is not None:
             raise taken_back
-    return JSONResponse(status_code=202, content={"run_id": run_id, "steer_id": steer.id})
+    content: Dict[str, Any] = {"run_id": run_id, "steer_id": steer.id}
+    if queued_run_id is None and not interrupt and promote is not None:
+        content["can_interrupt"] = True
+    return JSONResponse(status_code=202, content=content)

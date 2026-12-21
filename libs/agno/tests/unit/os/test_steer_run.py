@@ -165,6 +165,27 @@ def test_steer_is_accepted_and_held_for_the_run(app: _App, manager, executing, c
 
 
 @pytest.mark.parametrize("component", ["agents/agent-1", "teams/team-1"])
+def test_interrupt_an_existing_steer_without_resending_it(app: _App, manager, executing, component: str):
+    url = f"/{component}/runs/{RUN_ID}/steer"
+    body = app.steer(component, RUN_ID).json()
+    assert body["can_interrupt"] is True
+    steer_id = body["steer_id"]
+    data = {"steer_id": steer_id, "interrupt": "true"}
+
+    assert app.client.post(url, data={**data, "input": STEER}).status_code == 400
+    assert app.client.post(url, data={"steer_id": steer_id}).status_code == 400
+    for _ in range(2):
+        response = app.client.post(url, data=data)
+        assert response.status_code == 202
+        assert response.json()["steer_id"] == steer_id
+    assert [(s.id, s.content, s.interrupt) for s in _pending(manager)] == [(steer_id, STEER, True)]
+
+    manager.ack_steers(RUN_ID, [steer_id])
+    assert app.client.post(url, data=data).status_code == 409
+    assert _pending(manager) == []
+
+
+@pytest.mark.parametrize("component", ["agents/agent-1", "teams/team-1"])
 @pytest.mark.parametrize("sent, held", [(None, False), ("false", False), ("true", True)])
 def test_steer_carries_whether_it_interrupts(
     app: _App, manager, executing, component: str, sent: Optional[str], held: bool

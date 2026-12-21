@@ -1236,6 +1236,8 @@ def get_team_router(
             "With `interrupt=true` the run does not wait for the tool batch: it stops the model call or "
             "the tool calls it is in, gives each stopped call a result that says so, and takes the message in. "
             "A tool declared with `interruptible=False` is never stopped.\n\n"
+            "If a direct steer returns `can_interrupt=true`, send its `steer_id` with `interrupt=true` "
+            "and no input to interrupt the current step without repeating the message.\n\n"
             "With `queued_run_id` the message is the input of a run that waits in the queue behind this one. "
             "That run is not removed: when this run took the message in, the queued run is cancelled without "
             "executing once its turn comes, and when it did not, the queued run executes as usual.\n\n"
@@ -1266,9 +1268,8 @@ def get_team_router(
         request: Request,
         team_id: str,
         run_id: str,
-        input: Optional[str] = Form(
-            default=None, description="The message to send to the run. Send this or `queued_run_id`."
-        ),
+        input: Optional[str] = Form(default=None, description="New text to send to the run."),
+        steer_id: Optional[str] = Form(None, description="Pending direct steer to interrupt."),
         queued_run_id: Optional[str] = Form(
             default=None,
             description=(
@@ -1301,6 +1302,7 @@ def get_team_router(
                 run_id=run_id,
                 session_id=session_id,
                 input=input,
+                steer_id=steer_id,
                 queued_run_id=queued_run_id,
                 interrupt=interrupt,
                 is_factory=True,
@@ -1337,6 +1339,7 @@ def get_team_router(
             run_id=run_id,
             session_id=session_id,
             input=input,
+            steer_id=steer_id,
             queued_run_id=queued_run_id,
             interrupt=interrupt,
         )

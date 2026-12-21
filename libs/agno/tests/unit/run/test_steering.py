@@ -483,6 +483,22 @@ def redis_manager():
     )
 
 
+@pytest.mark.asyncio
+async def test_redis_interrupts_only_the_pending_steer_in_place(redis_manager):
+    pytest.importorskip("lupa")  # fakeredis Lua support
+    first, second = RunSteer(content="first"), RunSteer(content="second")
+    for steer in (first, second):
+        await redis_manager.aadd_steer(RUN_ID, steer)
+
+    assert await redis_manager.ainterrupt_steer(RUN_ID, first.id)
+    assert await redis_manager.ainterrupt_steer(RUN_ID, first.id)
+    pending = await redis_manager.aget_pending_steers(RUN_ID)
+    assert [(s.id, s.interrupt) for s in pending] == [(first.id, True), (second.id, False)]
+    await redis_manager.aack_steers(RUN_ID, [first.id])
+    assert not await redis_manager.ainterrupt_steer(RUN_ID, first.id)
+    assert await redis_manager.aget_pending_steers(RUN_ID) == [second]
+
+
 def test_redis_holds_steers_until_acknowledged(redis_manager):
     first, second, third = RunSteer(content="first"), RunSteer(content="second"), RunSteer(content="third")
     for steer in (first, second, third):
