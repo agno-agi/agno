@@ -197,6 +197,41 @@ def test_bulk_delete_reports_a_refused_record_and_deletes_the_rest(system):
     assert _ids(client, "/company/tasks", include_deleted=True) == [busy["id"]]
 
 
+def test_bulk_delete_keeps_the_results_when_one_record_fails(system, monkeypatch):
+    client, db = system
+    first, broken, last = _task(client), _task(client), _task(client)
+    purge = db.permanently_delete_company_record
+
+    def fail_once(kind, record_id):
+        if record_id == broken["id"]:
+            raise RuntimeError("database is away")
+        return purge(kind, record_id)
+
+    monkeypatch.setattr(db, "permanently_delete_company_record", fail_once)
+    response = client.request("DELETE", "/company/tasks", json={"ids": [first["id"], broken["id"], last["id"]]})
+    assert response.status_code == 200, response.text
+    results = response.json()["results"]
+    assert [row["status_code"] for row in results] == [204, 500, 204]
+    assert results[1]["detail"] == "Internal server error"
+
+
+def test_goal_delete_stops_when_its_routines_cannot_be_read(system, monkeypatch):
+    client, db = system
+    goal = _goal(client)
+
+    def unreadable(*args, **kwargs):
+        raise ConnectionError("schedules are away")
+
+    monkeypatch.setattr(db, "get_schedules", unreadable)
+    with pytest.raises(ConnectionError):
+        client.delete(f"/company/goals/{goal['id']}")
+    monkeypatch.undo()
+    # The Goal is still there, archived, and deleting it again finishes the job.
+    assert _ids(client, "/company/goals", show="archived") == [goal["id"]]
+    assert client.delete(f"/company/goals/{goal['id']}").status_code == 204
+    assert _ids(client, "/company/goals", show="all") == []
+
+
 @pytest.mark.parametrize("resource", ["goals", "projects", "tasks"])
 def test_bulk_archive_answers_for_each_record(client, resource):
     create = {"goals": _goal, "projects": _project, "tasks": _task}[resource]

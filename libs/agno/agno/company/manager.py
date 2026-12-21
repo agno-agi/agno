@@ -455,7 +455,14 @@ class CompanyManager:
         if goal.get("deleted_at") is None:
             self.archive(goal_id)
         schedules = ScheduleManager(self.schedule_db)
-        for schedule in schedules.list_all(raise_on_error=False):
+        # Routines can live in another database, so they go first: a failure here or below leaves
+        # the Goal archived, and deleting it again finishes the job. A failed read stops the delete.
+        try:
+            rows = schedules.list_all()
+        except RuntimeError:
+            # No schedules table yet: this company has never had a Routine.
+            rows = []
+        for schedule in rows:
             metadata = (schedule.payload or {}).get("metadata") or {}
             if schedule.managed_by == "company" and metadata.get("goal_id") == goal_id:
                 # Deleting the schedule also deletes its run history.
@@ -1773,7 +1780,14 @@ class AsyncCompanyManager:
         if goal.get("deleted_at") is None:
             await self.archive(goal_id)
         schedules = ScheduleManager(self.schedule_db)
-        for schedule in await schedules.alist_all(raise_on_error=False):
+        # Routines can live in another database, so they go first: a failure here or below leaves
+        # the Goal archived, and deleting it again finishes the job. A failed read stops the delete.
+        try:
+            rows = await schedules.alist_all()
+        except RuntimeError:
+            # No schedules table yet: this company has never had a Routine.
+            rows = []
+        for schedule in rows:
             metadata = (schedule.payload or {}).get("metadata") or {}
             if schedule.managed_by == "company" and metadata.get("goal_id") == goal_id:
                 # Deleting the schedule also deletes its run history.

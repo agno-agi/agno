@@ -6,6 +6,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from agno.utils.log import log_error
 from agno.company.context import ContextRef
 from agno.db.schemas.tasks import MAX_TASK_CONTEXT_ENTRIES
 from agno.os.schema import InternalServerErrorResponse
@@ -444,9 +445,11 @@ async def delete_each(
             await delete_one(record_id)
             results.append(BulkDeleteResult(id=record_id, status_code=success))
         except HTTPException as exc:
-            if exc.status_code >= 500:
-                raise
             results.append(BulkDeleteResult(id=record_id, status_code=exc.status_code, detail=exc.detail))
+        except Exception as exc:
+            # Earlier ids are already done, so a failure is reported for its own id, not for the request.
+            log_error(f"Company bulk change failed for {record_id}: {exc}")
+            results.append(BulkDeleteResult(id=record_id, status_code=500, detail="Internal server error"))
     return BulkDeleteResponse(results=results)
 
 
