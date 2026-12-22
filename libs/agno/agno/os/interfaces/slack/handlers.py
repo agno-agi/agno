@@ -22,10 +22,11 @@ from agno.os.interfaces.slack.helpers import (
     slack_error_code,
     update_message,
 )
-from agno.os.interfaces.slack.message_links import links_message
 from agno.os.interfaces.slack.ids import parse_view_choice_action_id, parse_view_picked_block_id, view_picked_block_id
+from agno.os.interfaces.slack.message_links import links_message
 from agno.os.interfaces.slack.security import (
     arecord_slack_decision,
+    authorize_app,
     authorize_run,
     authorize_sender,
     authorize_unmapped,
@@ -90,8 +91,14 @@ async def _authorize_event(event_context: EventContext, client: Any, ctx: SlackC
 
     # A refusal of a message in the channel is shown under it; in the thread it would start, the sender never sees it
     thread_ts = None if event_context.event.get("ts") == event_context.thread_ts else event_context.thread_ts
+    mapped = ctx.users is not None and ctx.users.get(event_context.owner) is not None
+    # allowed_apps runs each other app it lists as that app's service account, and no other app
+    if ctx.allowed_apps is not None and not mapped:
+        authorized = await authorize_app(ctx, event_context, client, thread_ts)
+        if authorized is not None:
+            return authorized
     # Under authorize_senders a sender users= does not list runs as their own user in the user directory
-    if ctx.authorize_senders and (ctx.users is None or ctx.users.get(event_context.owner) is None):
+    if ctx.authorize_senders and not mapped:
         return await authorize_sender(ctx, event_context, client, thread_ts)
     # Without users=, the message runs and its permission checks use the default role, or no roles
     if ctx.users is None:
@@ -104,10 +111,9 @@ async def _authorize_event(event_context: EventContext, client: Any, ctx: SlackC
         await post_refusal(ctx, event_context, client, event_context.owner, _NOT_LINKED_MESSAGE, thread_ts)
         await arecord_slack_decision(ctx, event_context.owner, allowed=False, reason="user_not_linked")
         return False
-    if not await authorize_run(ctx, event_context, principal, client, event_context.owner, thread_ts):
-        return False
+    # The run is the mapped user's from here on, so the bot's own service account caps it for that user too
     event_context.user_id = principal
-    return True
+    return await authorize_run(ctx, event_context, principal, client, event_context.owner, thread_ts)
 
 
 def _is_thread_followup(event: Dict[str, Any], ctx: SlackContext) -> bool:

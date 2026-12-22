@@ -32,7 +32,7 @@ from agno.company.sources import SourceNotFound, SourceUnavailable, is_remote_gi
 from agno.db.base import AsyncBaseDb
 from agno.db.schemas.goals import ObjectiveChanged
 from agno.db.schemas.projects import refuse_default_project
-from agno.run.authorization import current_authorization, requires_permission
+from agno.run.authorization import InterfaceAuthorization, current_authorization, requires_permission
 from agno.tools import Toolkit
 
 
@@ -142,14 +142,22 @@ def _saved_no_caller(authority):
 
 def _scoped_user(run_context, user_isolation):
     """The owner a Company read or write is limited to: None leaves it unscoped."""
+    from agno.company.execution import _ExecutorAuthorization
+
     user = _identity(run_context)
     authority = _authority(run_context)
     if authority is not None:
         ctx = authority.context
-        if (authority.service_account or authority.provider.enforces_token_scopes) and (
-            (ctx.admin_scope or "agent_os:admin") in ctx.scopes
-        ):
-            return None
+        admin_scope = ctx.admin_scope or "agent_os:admin"
+        if (authority.service_account or authority.provider.enforces_token_scopes) and admin_scope in ctx.scopes:
+            # The serving interface's own service account caps the exemption too, inside any Company wrapper
+            capped = authority
+            while isinstance(capped, _ExecutorAuthorization):
+                capped = capped.original
+            if not isinstance(capped, InterfaceAuthorization) or capped.interface is None:
+                return None
+            if admin_scope in capped.interface.context.scopes:
+                return None
     if user_isolation or (isinstance(user, str) and user.startswith("sa:")):
         if not user:
             if isinstance(authority, _RoutineAuthorization) and authority.original is None:

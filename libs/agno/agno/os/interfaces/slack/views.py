@@ -31,6 +31,7 @@ from slack_sdk.models.blocks import (
 from slack_sdk.models.blocks.basic_components import PlainTextObject
 from slack_sdk.models.blocks.block_elements import ButtonElement
 
+from agno.db.schemas.service_accounts import SERVICE_ACCOUNT_PRINCIPAL_PREFIX
 from agno.os.interfaces.slack.helpers import (
     REJECTED_LAYOUT_CODES,
     escape_slack_text,
@@ -316,8 +317,10 @@ async def post_view(
     if isinstance(view, str):
         await client.chat_postMessage(**kwargs)
         return
+    # Another app cannot click, and only the asker may choose, so an app's view shows no choice buttons
+    owner = "" if event.user_id.startswith(SERVICE_ACCOUNT_PRINCIPAL_PREFIX) else event.owner
     try:
-        await client.chat_postMessage(**kwargs, blocks=view.blocks(event.owner))
+        await client.chat_postMessage(**kwargs, blocks=view.blocks(owner))
     except SlackApiError as exc:
         if slack_error_code(exc) not in REJECTED_LAYOUT_CODES:
             raise

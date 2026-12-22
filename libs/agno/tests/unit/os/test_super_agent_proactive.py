@@ -289,6 +289,7 @@ class System:
             users=None,
             default_role=None,
             authorize_senders=False,
+            allowed_apps=None,
             resolve_user_identity=False,
             web=lambda: self.slack,
             lookup_cache=LookupCache(),

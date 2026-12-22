@@ -11,6 +11,7 @@ from agno.os.interfaces.slack.context import SlackContext, build_context
 from agno.os.interfaces.slack.executor import aclose_runs
 from agno.os.interfaces.slack.router import attach_routes
 from agno.team import RemoteTeam, Team
+from agno.utils.log import log_warning
 from agno.workflow import RemoteWorkflow, Workflow
 
 if TYPE_CHECKING:
@@ -71,6 +72,8 @@ class Slack(BaseInterface):
         authorize_senders: bool = False,
         reply_to_thread_after_mention: bool = False,
         generated_views: bool = True,
+        allowed_apps: Optional[Dict[str, str]] = None,
+        service_account: Optional[Union[bool, str]] = None,
     ):
         """
         Initialize the Slack interface.
@@ -110,6 +113,11 @@ class Slack(BaseInterface):
                 so one person is one user in Slack and on the web. A sender whose role does not cover the
                 agent, team or workflow gets a private reply. Under it, default_role is the role of a
                 sender who holds none.
+            allowed_apps: Slack app ID (e.g., "A0123ABC") of each other app allowed to talk, to the name of the
+                service account it runs as, with that account's scopes. Any other app is not run. Applies with
+                respond_to_other_apps, to an agent, team or workflow, Super Agent included.
+            service_account: This bot's own service account name, or True for slack-<lowercase app ID>. Every
+                run through the bot is also checked against that account's scopes, whoever asks.
         """
         self.agent = agent
         self.team = team
@@ -138,9 +146,15 @@ class Slack(BaseInterface):
         self.users = users
         self.default_role = default_role
         self.authorize_senders = authorize_senders
+        self.allowed_apps = allowed_apps
+        self.service_account = service_account
 
         if not (self.agent or self.team or self.workflow):
             raise ValueError("Slack requires an agent, team, or workflow")
+        if self.allowed_apps and not self.respond_to_other_apps:
+            log_warning(
+                "Slack(allowed_apps=...) applies only with respond_to_other_apps=True; other apps are not answered"
+            )
 
         self.ctx: SlackContext = self._build_context()
         self._background_delivery: Optional["BackgroundDelivery"] = None
@@ -182,6 +196,8 @@ class Slack(BaseInterface):
             users=self.users,
             default_role=self.default_role,
             authorize_senders=self.authorize_senders,
+            allowed_apps=self.allowed_apps,
+            service_account=self.service_account,
         )
 
     def get_router(self, use_async: bool = True, **kwargs) -> APIRouter:

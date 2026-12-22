@@ -1440,6 +1440,26 @@ class AgentOS:
                     interface.company = bridge  # type: ignore[attr-defined]
                     delivery_owners.setdefault(key, bridge)
             interface_router = interface.get_router()
+            if interface.type == "slack":
+                from agno.os.authz._db import supports_service_accounts
+
+                # Service accounts are read from the AgentOS database, so without one that holds them these settings
+                # refuse everyone
+                accounts_db = self._service_account_db
+                held = accounts_db is not None and supports_service_accounts(accounts_db)
+                if not held and getattr(interface, "allowed_apps", None):
+                    log_warning(
+                        "Slack(allowed_apps=...) runs each app as its service account, but this AgentOS has no "
+                        "database that holds them, so every app is refused. Set AgentOS(db=...) to a SqliteDb or "
+                        "PostgresDb."
+                    )
+                service_account = getattr(interface, "service_account", None)
+                if not held and service_account:
+                    log_warning(
+                        f"Slack(service_account={service_account!r}) checks every run against that account, but "
+                        "this AgentOS has no database that holds it, so every Slack message is refused. "
+                        "Set AgentOS(db=...) to a SqliteDb or PostgresDb."
+                    )
             if getattr(interface, "authenticates_own_requests", False):
                 self._public_interface_routes.extend(
                     (method, route.path)

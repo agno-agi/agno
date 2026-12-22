@@ -4,16 +4,19 @@ from typing import Any, Dict, List, Optional, Tuple
 from weakref import ReferenceType, ref
 
 from agno.company.attention import decision_kind
+from agno.db.schemas.service_accounts import SERVICE_ACCOUNT_PRINCIPAL_PREFIX
 from agno.db.schemas.tasks import NEEDS_INPUT_KEY
 from agno.os.interfaces.slack.context import SlackContext
 from agno.os.interfaces.slack.delivery import Key, ThreadDelivery, _marked_message
 from agno.os.interfaces.slack.helpers import is_slack_session, thread_of_session
 from agno.os.interfaces.slack.results import result_body, result_text
 from agno.os.interfaces.slack.security import (
+    ServiceAccountInvalidError,
     UserDirectoryUnavailableError,
     arecord_task_read,
     resolve_principal_authorization,
     sender_roles,
+    service_account_authorization,
 )
 from agno.os.interfaces.slack.views import choice_owner
 from agno.utils.log import log_debug
@@ -110,6 +113,12 @@ class _WorkDelivery(ThreadDelivery):
         self.company: CompanyBridge = ctx.company
 
     async def _authority(self, app: Any, user_id: str) -> Any:
+        # Another app's run is its service account's, so that account is read again, as authorize_service_account does
+        if self.ctx.allowed_apps is not None and user_id.startswith(SERVICE_ACCOUNT_PRINCIPAL_PREFIX):
+            authority = await service_account_authorization(app, user_id.removeprefix(SERVICE_ACCOUNT_PRINCIPAL_PREFIX))
+            if authority is None:
+                raise ServiceAccountInvalidError("Service account is missing, revoked or expired")
+            return authority
         # A run user equal to a mapped principal counts as mapped; anyone else started with the default role
         mapped = self.ctx.users is not None and user_id in self.ctx.users.values()
         roles = [self.ctx.default_role] if self.ctx.default_role and not mapped else None
@@ -131,6 +140,8 @@ class _WorkDelivery(ThreadDelivery):
 
     async def _message_author(self, client: Any, channel: str, thread_ts: str, message_ts: str) -> Optional[str]:
         """The agno user id of the message's author, derived as for the event context; None outside the thread."""
+        from agno.os.service_accounts import get_principal
+
         key = f"message_author:{channel}:{message_ts}"
         sender = self.ctx.lookup_cache.get(key)
         if sender is None:
@@ -147,6 +158,18 @@ class _WorkDelivery(ThreadDelivery):
                 sender = (owner, "")
             self.ctx.lookup_cache.set(key, sender)
         user, bot_id = sender
+        mapped = self.ctx.users is not None and (user or bot_id) in self.ctx.users
+        # Another app allowed_apps lists runs as its service account, so it is told from a person as authorize_app does
+        if self.ctx.allowed_apps is not None and bot_id and not mapped:
+            member = await self.ctx.lookup_cache.member(client, user) if user else None
+            if user and member is None:
+                raise RuntimeError(f"Could not resolve Slack sender {user}")
+            if member is None or member.get("is_bot"):
+                bot = await self.ctx.lookup_cache.bot(client, bot_id)
+                if bot is None:
+                    raise RuntimeError(f"Could not resolve Slack sender {bot_id}")
+                name = self.ctx.allowed_apps.get(bot.get("app_id") or "")
+                return get_principal(name) if name else None
         # A member users= leaves out is derived as without users= when a default role is set, or when
         # each sender runs as their own user
         unmapped_run = self.ctx.default_role is not None or self.ctx.authorize_senders

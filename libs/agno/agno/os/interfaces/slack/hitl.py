@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from slack_sdk.web.async_client import AsyncWebClient
 
 from agno.agents._hitl import db_call
+from agno.db.schemas.service_accounts import SERVICE_ACCOUNT_PRINCIPAL_PREFIX
 from agno.os.interfaces.slack.builders import (
     append_submit_if_needed,
     build_admin_approval_status_card,
@@ -41,6 +42,7 @@ from agno.os.interfaces.slack.security import (
     arecord_click,
     authorize_run,
     authorize_sender_again,
+    authorize_service_account,
     authorize_unmapped,
     can_act,
 )
@@ -154,7 +156,11 @@ async def _decider_context(
         return None
 
     # The owner's authority is checked again on every decision: a disabled or revoked owner's run does not resume
-    if ctx.users is not None and ctx.users.get(event_context.owner) is not None:
+    if ctx.allowed_apps is not None and event_context.user_id.startswith(SERVICE_ACCOUNT_PRINCIPAL_PREFIX):
+        # Another app's run is its service account's, so that account still decides it, whoever clicks
+        if not await authorize_service_account(ctx, event_context, client, user, thread_ts, action="continue"):
+            return None
+    elif ctx.users is not None and ctx.users.get(event_context.owner) is not None:
         if not await authorize_run(
             ctx, event_context, event_context.user_id, client, user, thread_ts, action="continue"
         ):
