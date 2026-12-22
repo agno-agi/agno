@@ -8,14 +8,53 @@ the corresponding runtime pieces, including the DB-backed queue worker
 import asyncio
 import contextlib
 import inspect
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
+import time
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional, Protocol, Sequence, Tuple, Union
 
 from agno.job_queue.config import QueueConfig, RedisCoordination
 from agno.utils.log import log_debug, log_error, log_info, log_warning
 
 if TYPE_CHECKING:
-    from agno.run.base import CancellationStage
+    from agno.agent import Agent, AgentFactory, RemoteAgent
+    from agno.agent.protocol import AgentProtocol
+    from agno.db.base import AsyncBaseDb, BaseDb
+    from agno.run.base import CancellationStage, RunErrorCause
     from agno.run.status_persist import RunPersistOutcome
+    from agno.team import RemoteTeam, Team, TeamFactory
+    from agno.workflow import RemoteWorkflow, Workflow, WorkflowFactory
+
+    # A component a ticket can name: what the run endpoints resolve.
+    QueueableComponent = Union[Agent, RemoteAgent, AgentProtocol, Team, RemoteTeam, Workflow, RemoteWorkflow]
+    # An entry of an AgentOS code registry (os.agents / os.teams / os.workflows).
+    RegisteredComponent = Union[QueueableComponent, AgentFactory, TeamFactory, WorkflowFactory]
+
+
+class UnbuildableComponent:
+    """A ticket's component exists but cannot be built (its factory raised).
+
+    ``row_handle`` reaches the run rows without building the component, so the
+    worker and the sweep can still terminalize the run instead of leaving it
+    PENDING. ``permanent`` failures (FactoryError: bad input, refused claims,
+    a read of ctx.request) fail the run now; others take the retry budget.
+    """
+
+    def __init__(self, reason: str, row_handle: "QueueableComponent", permanent: bool):
+        self.reason = reason
+        self.row_handle = row_handle
+        self.permanent = permanent
+
+
+class ComponentResolver(Protocol):
+    """Resolves the component a ticket names. ``scope`` is passed only for
+    tickets that carry one (see ``queue_scope``); the result may be sync or
+    awaitable."""
+
+    def __call__(
+        self, component_type: str, component_id: str, scope: Optional[Dict[str, Any]] = ...
+    ) -> Union[
+        Optional[Union["QueueableComponent", UnbuildableComponent]],
+        Awaitable[Optional[Union["QueueableComponent", UnbuildableComponent]]],
+    ]: ...
 
 
 def apply_queue_config(config: QueueConfig) -> None:
@@ -115,6 +154,14 @@ def _apply_coordination(redis: Union[str, RedisCoordination]) -> None:
 
 # Default timeout (in seconds) when stopping the worker
 _DEFAULT_STOP_TIMEOUT = 30
+# How often the worker retires sandbox computers kept warm past their window.
+_WARM_SWEEP_SECONDS = 180.0
+# How long a ticket handed back because its agent was busy waits before it is claimed again.
+_BUSY_RETRY_SECONDS = 5
+# What a run failed for a lost worker shows as its reply. The operator detail stays on the ticket.
+WORKER_LOST_REPLY = (
+    "This message was not answered because the server stopped or restarted while it was being worked on."
+)
 
 
 def resolve_stop_timeout(config: QueueConfig) -> int:
@@ -209,28 +256,41 @@ def ticket_status_to_api(ticket_status: str) -> Optional[str]:
     return _TICKET_STATUS_TO_API.get(ticket_status)
 
 
-def ensure_duplicate_matches_component(existing: Dict[str, Any], component_type: str, component_id: Any) -> None:
+def ensure_duplicate_matches_component(
+    existing: Dict[str, Any], component_type: str, component_id: Any, version: Optional[int] = None
+) -> None:
     """Refuse an Idempotency-Key duplicate that belongs to a different component.
 
     The dedup namespace is (idempotency_key, user_id) only, so a key reused on
-    another component's submit route would otherwise be answered with the
-    ORIGINAL component's run - a 202 (or live stream attach) whose ids then 404
-    through this route's poll endpoint, because the ticket poll fallback does
-    enforce component identity. Idempotency keys retry the same submission;
-    they never alias a different one.
+    another component's submit route - or with another explicitly pinned
+    VERSION of the same component - would otherwise be answered with the
+    ORIGINAL run - a 202 (or live stream attach) whose ids then 404 through
+    this route's poll endpoint, because the ticket poll fallback does enforce
+    component identity. Idempotency keys retry the same submission; they never
+    alias a different one.
+
+    ``version`` is the caller's explicit pin, compared against the pin the
+    original submission made - not the effective version the ticket executes.
+    An unpinned retry after a publish is still the identical submission and
+    must return the original run.
 
     The response deliberately omits the original ticket's identity: in
     unauthenticated deployments the key namespace is shared across clients,
     and the mismatch detail belongs in server logs, not on the wire.
     """
-    if existing.get("component_type") == component_type and existing.get("component_id") == component_id:
+    existing_pin = ((existing.get("payload") or {}).get("scope") or {}).get("pinned")
+    if (
+        existing.get("component_type") == component_type
+        and existing.get("component_id") == component_id
+        and existing_pin == version
+    ):
         return
     from fastapi import HTTPException
 
     log_warning(
         f"Idempotency-Key reuse across components: key on ticket "
-        f"{existing.get('component_type')}/{existing.get('component_id')} was replayed against "
-        f"{component_type}/{component_id}; refusing with 409"
+        f"{existing.get('component_type')}/{existing.get('component_id')} (version {existing_pin}) was replayed "
+        f"against {component_type}/{component_id} (version {version}); refusing with 409"
     )
     raise HTTPException(
         status_code=409,
@@ -260,6 +320,248 @@ def payload_is_queueable(payload: Any) -> bool:
         return True
     except (TypeError, ValueError):
         return False
+
+
+def store_serializes_sessions(store: Any) -> bool:
+    """True when the queue store runs a session's marked tickets one at a time, in order."""
+    return getattr(store, "serializes_sessions", False) is True
+
+
+def _new_queued_run_id() -> str:
+    """Allocate an ordinary run id, preserving a trusted Task attempt identity."""
+    from agno.company.execution import _queued_run_id
+
+    return _queued_run_id()
+
+
+def _stamp_job_context(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Record the submitting caller and schedule for this turn of a durable run."""
+    from agno.run.authorization import stamp_authorization
+    from agno.run.schedule import SCHEDULE_ID_KEY, current_schedule_id
+
+    stamped = stamp_authorization(payload, include_trusted=True)
+    stamped.pop(SCHEDULE_ID_KEY, None)
+    schedule_id = current_schedule_id()
+    if schedule_id is not None:
+        stamped[SCHEDULE_ID_KEY] = schedule_id
+    return stamped
+
+
+async def aenqueue_ticket(queue_worker: Any, job: Dict[str, Any], component: Any = None) -> Dict[str, Any]:
+    """Accept a ticket, marking it for per-session order when queue_per_session is on.
+
+    A component that sets one_turn_per_session is always marked: a second concurrent turn
+    on its session fails instead of waiting, so its order cannot depend on the flag."""
+    job = {**job, "payload": _stamp_job_context(job.get("payload") or {})}
+    from agno.company.execution import _enqueue_ticket
+
+    config = queue_worker.config
+    if config.queue_per_session or getattr(component, "one_turn_per_session", False) is True:
+        job = {**job, "payload": {**(job.get("payload") or {}), "serialize_session": True}}
+    return await _enqueue_ticket(queue_worker, job)
+
+
+async def aattach_waiting_on(queue_worker: Any, run_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    """Name the run a PENDING run waits behind in its session, when the store can tell."""
+    lookup = getattr(queue_worker.store, "session_blocker", None) if queue_worker is not None else None
+    if lookup is None or body.get("status") != "PENDING":
+        return body
+    try:
+        waiting_on = await lookup(run_id)
+    except Exception as e:
+        log_debug(f"Could not resolve the session blocker of queued run {run_id}: {e}")
+        return body
+    if waiting_on is not None:
+        body["waiting_on"] = waiting_on
+    return body
+
+
+def _is_component_factory(candidate: "RegisteredComponent") -> bool:
+    from agno.agent.factory import AgentFactory
+    from agno.team.factory import TeamFactory
+    from agno.workflow.factory import WorkflowFactory
+
+    return isinstance(candidate, (AgentFactory, TeamFactory, WorkflowFactory))
+
+
+def component_is_queueable(
+    component: Optional["QueueableComponent"],
+    component_id: str,
+    registry: Optional[Sequence["RegisteredComponent"]],
+    db: Optional[Union["BaseDb", "AsyncBaseDb"]],
+) -> bool:
+    """True when the durable worker can re-resolve ``component`` at claim time.
+
+    Three sources exist, mirroring the HTTP resolution order:
+    - a code-registered instance resolves from the registry.
+    - a code-registered factory is invoked again by the worker from the
+      request context the door stamps on the ticket (``factory_queue_scope``):
+      user, session, validated input and trusted claims. The raw request
+      object is the only part of the context that does not ride the ticket.
+    - an off-registry component (created through the components API, or a
+      version-pinned load) was rehydrated from the AgentOS db at accept
+      time. The worker replays that load from the scope stamped on the
+      ticket (owner user_id + version), so it is queueable whenever the
+      AgentOS has a db to replay it from.
+    """
+    if component is None:
+        return False
+    for candidate in registry or []:
+        if getattr(candidate, "id", None) == component_id:
+            return True
+    from agno.db.base import BaseDb
+
+    # The db loaders rehydrate only from a sync BaseDb
+    return isinstance(db, BaseDb)
+
+
+def queue_scope(
+    user_id: Optional[str], version: Optional[int], pinned: Optional[int] = None, source: str = "db"
+) -> Dict[str, Any]:
+    """The resolution scope a ticket carries so the worker resolves the SAME
+    component the accepting endpoint did: where it came from (``registry``,
+    ``factory`` or ``db``), the owner scope that gated a db-backed component,
+    the version it executes, and the version the caller explicitly pinned
+    (None when unpinned). Authorization (ownership, draft preview) happened at
+    the door; the worker only replays the resolution, never re-decides it."""
+    return {"user_id": user_id, "version": version, "pinned": pinned, "source": source}
+
+
+def factory_queue_scope(
+    state: Any,
+    user_id: Optional[str],
+    session_id: Optional[str],
+    factory_input: Any,
+    pinned: Optional[int] = None,
+) -> Dict[str, Any]:
+    """The scope a factory-backed submission carries: the request context the
+    door handed the factory, minus the raw request object, so the worker can
+    invoke the factory again at claim time and build the same component.
+
+    ``state`` is the request state the auth middleware populated, or any
+    object exposing ``claims`` and ``scopes`` the same way (the WebSocket door
+    builds one from its connection context). Claims and scopes are copied from
+    there, never from the client frame, so the rebuilt ``TrustedContext``
+    holds exactly what the door's did. ``factory_input`` is the raw JSON
+    string the door already parsed and validated, or the parsed object
+    itself; an unparsable value is carried as None rather than refusing a
+    submission the door accepted. The context is round-tripped through JSON
+    so every queue store can hold it."""
+    import json as _json
+
+    parsed_input: Any = factory_input
+    if isinstance(factory_input, str):
+        try:
+            parsed_input = _json.loads(factory_input)
+        except (TypeError, ValueError):
+            parsed_input = None
+    claims = getattr(state, "claims", None) or {}
+    scopes = getattr(state, "scopes", None) or ()
+    context = {
+        "user_id": user_id,
+        "session_id": session_id,
+        "input": parsed_input if isinstance(parsed_input, dict) else None,
+        "claims": claims if isinstance(claims, dict) else dict(claims),
+        "scopes": sorted(str(s) for s in scopes),
+    }
+    scope = queue_scope(user_id, None, pinned=pinned, source="factory")
+    scope["context"] = _json.loads(_json.dumps(context, default=str, allow_nan=False))
+    return scope
+
+
+def resolve_queue_scope(
+    component_id: str,
+    registry: Optional[Sequence["RegisteredComponent"]],
+    db: Optional[Union["BaseDb", "AsyncBaseDb"]],
+    user_id: Optional[str],
+    version: Optional[int],
+    *,
+    state: Any = None,
+    context_user_id: Optional[str] = None,
+    session_id: Optional[str] = None,
+    factory_input: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Build the ticket scope with a CONCRETE version for db-backed components.
+
+    An unpinned submission resolves the component's current version at the
+    door and validates the input against it. Stamping ``version: None`` would
+    let the worker resolve current_version AGAIN at claim time, so a version
+    published while the ticket waited would execute a config the door never
+    validated. Registry components ignore versions; a db read failure leaves
+    ``None`` (the worker then resolves current, the pre-existing behaviour)
+    rather than refusing the submission.
+
+    A factory entry stamps the request context instead (``state``,
+    ``context_user_id``, ``session_id``, ``factory_input``): the worker
+    rebuilds it and invokes the factory again. ``context_user_id`` is the
+    user the door passed to the factory, which may differ from the owner
+    ``user_id`` that scopes db reads.
+
+    Call it only on the durable branch, right before the enqueue: it reads the
+    component row, and the closer that read is to the door's own resolution,
+    the smaller the window for a publish to land between them.
+    """
+    for candidate in registry or []:
+        if getattr(candidate, "id", None) != component_id:
+            continue
+        if _is_component_factory(candidate):
+            return factory_queue_scope(state, context_user_id, session_id, factory_input, pinned=version)
+        return queue_scope(user_id, version, pinned=version, source="registry")
+    effective = version
+    if effective is None and db is not None:
+        from agno.db.base import BaseDb
+
+        if isinstance(db, BaseDb):
+            try:
+                row = db.get_component(component_id=component_id)
+                current = row.get("current_version") if isinstance(row, dict) else None
+                if isinstance(current, int):
+                    effective = current
+            except Exception as e:
+                log_debug(f"Could not pin the current version of {component_id} on the queue ticket: {e}")
+    return queue_scope(user_id, effective, pinned=version, source="db")
+
+
+async def aresolve_factory_from_scope(
+    factory: Any, component_type: str, context: Optional[Dict[str, Any]]
+) -> Optional[Union["QueueableComponent", UnbuildableComponent]]:
+    """Invoke a registered factory with the request context a ticket carries.
+
+    Mirrors the HTTP door: the factory sees the same user, session, validated
+    input and trusted claims. No request exists at claim time, so
+    ``ctx.request`` is a QueuedRequest whose attribute reads raise
+    FactoryContextRequired. A factory that cannot build returns an
+    UnbuildableComponent rather than executing a component the door never
+    validated, so the run is terminalized instead of left PENDING."""
+    from agno.agent import Agent
+    from agno.factory import FactoryError, QueuedRequest, RequestContext, TrustedContext
+    from agno.os.utils import factory_row_handle
+    from agno.team import Team
+    from agno.workflow import Workflow
+
+    expected = {"agent": Agent, "team": Team, "workflow": Workflow}.get(component_type)
+    if expected is None:
+        return None
+    if not isinstance(context, dict):
+        reason = "the queued ticket carries no factory request context"
+        log_error(f"Job queue: factory {component_type}/{factory.id}: {reason}")
+        return UnbuildableComponent(reason, factory_row_handle(factory), permanent=True)
+    claims = context.get("claims") or {}
+    ctx = RequestContext(
+        user_id=context.get("user_id"),
+        session_id=context.get("session_id"),
+        request=QueuedRequest(),
+        input=context.get("input"),
+        trusted=TrustedContext(claims=claims, scopes=frozenset(context.get("scopes") or ())),
+    )
+    try:
+        return await factory.resolve_async(ctx, expected_type=expected)
+    except FactoryError as e:
+        log_error(f"Job queue: factory {component_type}/{factory.id} refused the queued request context: {e}")
+        return UnbuildableComponent(f"Factory could not build the component: {e}", factory_row_handle(factory), True)
+    except Exception as e:
+        log_error(f"Job queue: factory {component_type}/{factory.id} failed at claim time: {e}")
+        return UnbuildableComponent(f"Factory failed to build the component: {e}", factory_row_handle(factory), False)
 
 
 def resolve_queue_store(config: QueueConfig, default_db: Any) -> Any:
@@ -332,6 +634,21 @@ def resolve_queue_store(config: QueueConfig, default_db: Any) -> Any:
     )
 
 
+def _lease_lost(job_id: str) -> bool:
+    from agno.run.concurrency import get_worker_ownership
+
+    ownership = get_worker_ownership(job_id)
+    return ownership is not None and ownership.cancellation_cause == "lease_lost"
+
+
+def _epoch_text(epoch: Any) -> str:
+    if not isinstance(epoch, (int, float)):
+        return "an unknown time"
+    from datetime import datetime, timezone
+
+    return datetime.fromtimestamp(epoch, timezone.utc).isoformat(timespec="seconds")
+
+
 class QueueWorker:
     """Claims and executes durable queue jobs.
 
@@ -344,26 +661,41 @@ class QueueWorker:
       the run row FIRST so pollers never see a stuck RUNNING run,
     - enforces the per-run timeout,
     - drains on stop: in-flight runs get stop_timeout to finish, stragglers
-      are cancelled and requeued/failed via the fenced retry path.
+      are cancelled and requeued/failed via the fenced retry path,
+    - wakes on local enqueue: the replica that accepts a submission claims
+      it on the spot instead of waiting out the poll tick (see wake()).
     """
 
     def __init__(
         self,
         store: Any,
-        resolve_component: Any,
+        resolve_component: ComponentResolver,
         config: QueueConfig,
         worker_id: Optional[str] = None,
         stop_timeout: int = _DEFAULT_STOP_TIMEOUT,
         auto_provision: bool = True,
+        authorization_app: Any = None,
     ) -> None:
         from uuid import uuid4
 
+        self.authorization_app = authorization_app
+        self._company_db: Any = None
+        self._company_schedule_db: Any = None
+        self._sandbox_agents: List[Any] = []
         self.store = store
         self.resolve_component = resolve_component
         self.config = config
         self.worker_id = worker_id or f"worker-{uuid4().hex[:8]}"
         self.stop_timeout = stop_timeout
         self.auto_provision = auto_provision
+        # Effective per-session order: a custom store without serializes_sessions claims
+        # marked tickets concurrently, and /config reports the gate as off.
+        self.queue_per_session = config.queue_per_session and store_serializes_sessions(store)
+        if config.queue_per_session and not self.queue_per_session:
+            log_warning(
+                f"Queue store {type(getattr(store, '_store', store)).__name__} does not set serializes_sessions; "
+                "same-session runs will execute concurrently despite QueueConfig(queue_per_session=True)"
+            )
         if stop_timeout >= config.lock_grace_seconds:
             # Hard validation, not a warning: violating this GUARANTEES the
             # drain-sweep race - a draining run's lease can expire mid-drain
@@ -379,16 +711,31 @@ class QueueWorker:
             )
         self._running = False
         self._task: Optional[asyncio.Task] = None
+        # Local wake signal: set by wake() after this replica accepts work,
+        # awaited by the poll loop in place of a blind sleep. Created in
+        # start() so it binds to the running loop (Python 3.9 binds Events
+        # to the loop current at construction).
+        self._wake: Optional[asyncio.Event] = None
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        # Set when a claim pass stopped at the concurrency cap, so the next
+        # finished run wakes the loop instead of leaving the backlog to the tick
+        self._saturated = False
         self._heartbeat_task: Optional[asyncio.Task] = None
         self._heartbeat_thread: Optional[Any] = None
         self._heartbeat_stop: Optional[Any] = None
         self._in_flight: Dict[str, asyncio.Task] = {}
+        self._warm_sweep_task: Optional[asyncio.Task] = None
+        # Wall and monotonic time of the last heartbeat that renewed every in-flight lease.
+        self._last_renewal: Optional[Tuple[float, float]] = None
+        self._lease_check: Optional[asyncio.Task] = None
 
     async def start(self) -> None:
         if self._running:
             return
         self._running = True
         await self._prepare_store()
+        self._wake = asyncio.Event()
+        self._loop = asyncio.get_running_loop()
         # Lease renewal runs on a DEDICATED THREAD wherever the store allows
         # it: a liveness signal must not depend on the health of the thing
         # whose liveness it certifies. The old loop-task heartbeat died
@@ -494,7 +841,7 @@ class QueueWorker:
 
         self._heartbeat_stop = threading.Event()
         stop_event = self._heartbeat_stop
-        interval = max(1.0, self.config.lock_grace_seconds / 3)
+        interval = self._heartbeat_interval
 
         def _beat() -> None:
             # Same contract as the loop-task heartbeat: beat whatever is in
@@ -511,7 +858,8 @@ class QueueWorker:
                         if job_ids:
                             result = beat(self.worker_id, job_ids)
                             if loop is not None and inspect.iscoroutine(result):
-                                loop.run_until_complete(result)
+                                result = loop.run_until_complete(result)
+                            self._record_renewal(job_ids, result)
                     except Exception as e:
                         log_error(f"Job queue heartbeat error: {e}")
             finally:
@@ -533,7 +881,7 @@ class QueueWorker:
         # entry a harmless no-op.
         for _ in range(3):
             try:
-                return list(self._in_flight.keys())
+                return [job_id for job_id in list(self._in_flight.keys()) if not _lease_lost(job_id)]
             except RuntimeError:
                 continue
         return []
@@ -549,6 +897,8 @@ class QueueWorker:
             with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):
                 await asyncio.wait_for(self._task, timeout=5)
         self._task = None
+        # A warm sweep keeps running through the drain and shares its stop_timeout.
+        deadline = asyncio.get_running_loop().time() + self.stop_timeout
 
         # Drain: give in-flight runs a chance to finish. Stamp the drain
         # cause FIRST: on drain timeout the wait_for cancels the gather,
@@ -557,10 +907,13 @@ class QueueWorker:
         # and the foreground cancellation-persist guards consult the cause
         # while those tasks unwind. Runs that finish healthily inside the
         # window never read it.
-        from agno.run.concurrency import set_cancellation_cause
+        from agno.run.concurrency import get_worker_ownership, set_cancellation_cause
 
         for draining_id in list(self._in_flight.keys()):
-            set_cancellation_cause(draining_id, "drain")
+            # A run that lost its lease is already unwinding without writes; draining it would write.
+            draining = get_worker_ownership(draining_id)
+            if draining is None or draining.cancellation_cause != "lease_lost":
+                set_cancellation_cause(draining_id, "drain")
         if self._in_flight:
             # asyncio.wait, NOT wait_for(gather(...)): wait never cancels its
             # awaitables on timeout, which makes the straggler loop below the
@@ -580,6 +933,15 @@ class QueueWorker:
         if self._in_flight:
             await asyncio.gather(*self._in_flight.values(), return_exceptions=True)
         self._in_flight.clear()
+        # Each retirement is shielded, so a cancelled sweep still removes the computer it released.
+        if self._warm_sweep_task is not None:
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining > 0:
+                await asyncio.wait({self._warm_sweep_task}, timeout=remaining)
+            self._warm_sweep_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):
+                await asyncio.wait_for(self._warm_sweep_task, timeout=5)
+        self._warm_sweep_task = None
         # The heartbeat exits on its own once nothing is in flight (its loop
         # condition covers the drain and the straggler window); the cancel is
         # a backstop for a loop parked mid-sleep
@@ -588,6 +950,11 @@ class QueueWorker:
             with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):
                 await asyncio.wait_for(self._heartbeat_task, timeout=5)
         self._heartbeat_task = None
+        if self._lease_check is not None and not self._lease_check.done():
+            self._lease_check.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self._lease_check
+        self._lease_check = None
         # The heartbeat THREAD is only signalled here, after the drain and
         # straggler cleanup: in-flight runs need live leases for the whole
         # stop_timeout window. join in a worker thread so a beat in a slow
@@ -605,23 +972,199 @@ class QueueWorker:
     async def _poll_loop(self) -> None:
         import time as _time
 
-        last_cleanup = _time.time()
+        last_cleanup = _time.monotonic()
+        last_sweep: Optional[float] = None
+        last_warm_sweep: Optional[float] = None
         while self._running:
             try:
-                await self._sweep_exhausted()
-                await self._claim_burst()
+                # In its own task: removing many computers must not hold up claims.
+                if (
+                    self._sandbox_agents
+                    and (last_warm_sweep is None or _time.monotonic() - last_warm_sweep >= _WARM_SWEEP_SECONDS)
+                    and (self._warm_sweep_task is None or self._warm_sweep_task.done())
+                ):
+                    self._warm_sweep_task = asyncio.create_task(self._sweep_warm_computers())
+                    last_warm_sweep = _time.monotonic()
+                # The sweep keeps its own cadence (at most once per poll
+                # interval): a local wake exists to claim faster, and under a
+                # submission burst it must not multiply sweep queries too
+                if await self._renew_own_leases():
+                    if last_sweep is None or _time.monotonic() - last_sweep >= self.config.poll_interval:
+                        await self._sweep_exhausted()
+                        last_sweep = _time.monotonic()
+                    await self._claim_burst()
                 # Retention: delete old terminal jobs about once an hour
-                if _time.time() - last_cleanup > 3600 and callable(getattr(self.store, "cleanup_jobs", None)):
+                if _time.monotonic() - last_cleanup > 3600 and callable(getattr(self.store, "cleanup_jobs", None)):
                     removed = await self.store.cleanup_jobs(self.config.retention_seconds)
                     if removed:
                         log_info(f"Job queue retention: removed {removed} old terminal jobs")
-                    last_cleanup = _time.time()
-                await asyncio.sleep(self.config.poll_interval)
+                    last_cleanup = _time.monotonic()
+                await self._wait_for_work()
             except asyncio.CancelledError:
                 break
             except Exception as e:
                 log_error(f"Job queue poll error: {e}")
                 await asyncio.sleep(self.config.poll_interval)
+
+    def wake(self) -> None:
+        """Nudge the poll loop to claim NOW. Called by the accept seams after
+        a ticket commits on this replica, so the accepting replica starts
+        executing its own submission in milliseconds instead of waiting out
+        the poll tick - the one place the durable path's latency was visible
+        (interactive submissions waiting ~poll_interval/2 before their first
+        event). Durability is untouched: the row is committed before anyone
+        is woken, and peers still pick the job up on their own poll if this
+        replica is at capacity. Wakes coalesce (a level-triggered flag): a
+        burst of submissions costs one extra claim pass, not one per submit.
+        Sync, idempotent, safe from any thread, a no-op before start() or
+        after stop()."""
+        event, loop = self._wake, self._loop
+        if event is None or loop is None or not self._running:
+            return
+        try:
+            on_loop = asyncio.get_running_loop() is loop
+        except RuntimeError:
+            on_loop = False
+        if on_loop:
+            event.set()
+        else:
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(event.set)
+
+    async def _wait_for_work(self) -> None:
+        """Sleep out the poll interval, or return early on a local wake. A
+        wake that arrived DURING the preceding claim pass is honoured
+        immediately (the flag is checked before waiting), so a submission
+        landing mid-burst is never deferred a full tick."""
+        event = self._wake
+        if event is None:
+            await asyncio.sleep(self.config.poll_interval)
+            return
+        if not event.is_set():
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(event.wait(), timeout=self.config.poll_interval)
+        event.clear()
+
+    @property
+    def _heartbeat_interval(self) -> float:
+        return max(1.0, self.config.lock_grace_seconds / 3)
+
+    def _record_renewal(self, job_ids: List[str], renewed: Any) -> None:
+        """Note a heartbeat result; a short count starts a lease check on the loop. Safe from any thread."""
+        if not isinstance(renewed, int):
+            return
+        if renewed >= len(job_ids):
+            self._last_renewal = (time.time(), time.monotonic())
+            return
+        loop = self._loop
+        if loop is not None:
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(self._start_lease_check, list(job_ids))
+
+    def _start_lease_check(self, job_ids: List[str]) -> None:
+        if self._lease_check is None or self._lease_check.done():
+            self._lease_check = asyncio.create_task(self._check_leases(job_ids))
+
+    async def _check_leases(self, job_ids: List[str]) -> None:
+        """Cancel the executions here whose tickets another worker has swept or reclaimed.
+
+        A short heartbeat count is not proof, since a store error renews nothing too: each
+        ticket is read back, and a ticket that cannot be read cancels nothing.
+        """
+        from agno.run.concurrency import get_worker_ownership
+
+        for job_id in job_ids:
+            task = self._in_flight.get(job_id)
+            ownership = get_worker_ownership(job_id)
+            if (
+                task is None
+                or task.done()
+                or ownership is None
+                or ownership.worker_id != self.worker_id
+                or ownership.cancellation_cause == "lease_lost"
+            ):
+                # An execution already cancelled for a lost lease is left to finish its cleanup.
+                continue
+            try:
+                ticket = await self.store.get_job(job_id)
+            except Exception as e:
+                log_warning(f"Job queue: could not read ticket {job_id} to confirm its lease: {e}")
+                continue
+            # Settling its own ticket also leaves it unlocked, so that is checked after the read.
+            if ticket is None or ownership.ticket_settling or task.done():
+                continue
+            if (
+                ticket.get("status") == "running"
+                and ticket.get("locked_by") == self.worker_id
+                and ticket.get("attempt") == ownership.attempt
+            ):
+                continue
+            log_warning(
+                f"Job queue: job {job_id} attempt {ownership.attempt} is still executing on this worker, but its "
+                f"ticket is now {ticket.get('status')} (locked by {ticket.get('locked_by')}, attempt "
+                f"{ticket.get('attempt')}); cancelling this execution. {self._describe_last_renewal()}"
+            )
+            ownership.cancellation_cause = "lease_lost"
+            task.cancel()
+
+    def _describe_last_renewal(self) -> str:
+        last = self._last_renewal
+        if last is None:
+            return "No full lease renewal was recorded on this worker."
+        wall, monotonic = time.time() - last[0], time.monotonic() - last[1]
+        text = (
+            f"The last full lease renewal was {wall:.0f}s ago by the wall clock and {monotonic:.0f}s ago by the "
+            f"monotonic clock; renewals are due every {self._heartbeat_interval:.0f}s."
+        )
+        if wall - monotonic > self._heartbeat_interval:
+            text += " The wall clock moved further than the monotonic clock, which points to a host or VM pause."
+        return text
+
+    async def _renew_own_leases(self) -> bool:
+        """Renew this worker's leases before any lease is judged stale; False skips the tick's sweep and claims.
+
+        After a host or VM pause the wall clock can jump past lock_grace before the heartbeat
+        beats again, and the sweep or a reclaim would take runs still executing here.
+        """
+        job_ids = [job_id for job_id, task in self._in_flight.items() if not task.done() and not _lease_lost(job_id)]
+        if not job_ids:
+            return True
+        last = self._last_renewal
+        if last is not None and time.time() - last[0] < 2 * self._heartbeat_interval:
+            return True
+        try:
+            renewed = await self.store.heartbeat_jobs(self.worker_id, job_ids)
+        except Exception as e:
+            log_warning(f"Job queue: could not renew this worker's leases ({e}); skipping this tick's sweep and claims")
+            return False
+        self._record_renewal(job_ids, renewed)
+        return not isinstance(renewed, int) or renewed >= len(job_ids)
+
+    def _executing_here(self, job: Dict[str, Any]) -> bool:
+        """Whether this worker is still executing the swept job's attempt."""
+        from agno.run.concurrency import get_worker_ownership
+
+        task = self._in_flight.get(job["id"])
+        ownership = get_worker_ownership(job["id"])
+        return (
+            task is not None
+            and not task.done()
+            and ownership is not None
+            and ownership.worker_id == self.worker_id
+            and ownership.attempt == job.get("attempt")
+        )
+
+    def _begin_ticket_write(self, job_id: str) -> bool:
+        """Mark the execution as settling its own ticket; False once another worker owns the ticket."""
+        from agno.run.concurrency import get_worker_ownership
+
+        ownership = get_worker_ownership(job_id)
+        if ownership is None:
+            return True
+        if ownership.cancellation_cause == "lease_lost":
+            return False
+        ownership.ticket_settling = True
+        return True
 
     async def _heartbeat_loop(self) -> None:
         # FALLBACK only (see start()): sync-wrapped stores and clonable async
@@ -629,7 +1172,7 @@ class QueueWorker:
         # event loop. This loop task cannot - acceptable for the in-memory
         # store (single process = the sweeper shares the starved loop) and
         # warned about loudly for unclonable async stores.
-        interval = max(1.0, self.config.lock_grace_seconds / 3)
+        interval = self._heartbeat_interval
         # Runs while claiming OR draining: stop() flips _running BEFORE the
         # drain, and the old `while self._running` condition killed the
         # heartbeat at drain start - contradicting stop()'s own comment and
@@ -640,9 +1183,9 @@ class QueueWorker:
         while self._running or self._in_flight:
             try:
                 await asyncio.sleep(interval)
-                job_ids = list(self._in_flight.keys())
+                job_ids = [job_id for job_id in self._in_flight.keys() if not _lease_lost(job_id)]
                 if job_ids:
-                    await self.store.heartbeat_jobs(self.worker_id, job_ids)
+                    self._record_renewal(job_ids, await self.store.heartbeat_jobs(self.worker_id, job_ids))
             except asyncio.CancelledError:
                 break
             except Exception as e:
@@ -661,22 +1204,59 @@ class QueueWorker:
 
                 effective_max = get_background_max_concurrency()
             if effective_max > 0 and len(self._in_flight) >= effective_max:
+                self._saturated = True
                 break
             job = await self.store.claim_job(self.worker_id, self.config.lock_grace_seconds, self.config.deployment_id)
             if job is None:
                 break
+            running = self._in_flight.get(job["id"])
+            if running is not None and not running.done():
+                log_error(
+                    f"Job queue: claimed job {job['id']} while it is still executing on this worker; "
+                    "not starting a second execution"
+                )
+                continue
             task = asyncio.create_task(self._execute_claimed(job))
             job_id = job["id"]
             self._in_flight[job_id] = task
 
             def _discard(_task: asyncio.Task, jid: str = job_id) -> None:
                 self._in_flight.pop(jid, None)
+                if self._saturated:
+                    self._saturated = False
+                    self.wake()
 
             task.add_done_callback(_discard)
 
     def _prune_in_flight(self) -> None:
         for job_id in [jid for jid, t in self._in_flight.items() if t.done()]:
             self._in_flight.pop(job_id, None)
+
+    async def _sweep_warm_computers(self) -> None:
+        """Retire the sandbox computers kept warm past their window, for every sandboxed agent served here.
+
+        A session that never sends another turn would otherwise keep its paused computer
+        forever. Each release is a per-row compare-and-set, so every replica may sweep.
+        """
+        from agno.sandbox import _harness
+
+        # Resolve every coordinator first, so each one knows all the agents it sweeps for.
+        coordinators: Dict[int, Tuple[Any, Any]] = {}
+        for agent in self._sandbox_agents:
+            try:
+                coordinator = _harness.coordinator(agent)
+            except Exception as e:
+                log_warning(f"Job queue: warm sweep failed for agent {agent.get_id()}: {e}")
+                continue
+            coordinators.setdefault(id(coordinator), (agent, coordinator))
+        for agent, coordinator in coordinators.values():
+            try:
+                removed = await coordinator.asweep_warm()
+            except Exception as e:
+                log_warning(f"Job queue: warm sweep failed for agent {agent.get_id()}: {e}")
+                continue
+            if removed:
+                log_info(f"Job queue warm sweep: retired {removed} warm sandbox computer(s) for agent {agent.get_id()}")
 
     async def _sweep_exhausted(self) -> None:
         """Fail exhausted stale jobs visibly. Ownership FIRST: acquire the
@@ -694,68 +1274,194 @@ class QueueWorker:
         happened, and any replica may do that honestly."""
         swept = await self.store.sweep_exhausted_jobs(self.config.lock_grace_seconds)
         for job in swept:
-            if not await self.store.acquire_sweep(job["id"], self.worker_id, self.config.lock_grace_seconds):
-                # Lost to a live heartbeat or another sweeper - and the run
-                # row was never touched, which is the point of acquiring first
+            if self._executing_here(job):
                 continue
-            # RECONCILE before defacing: a stale lease only proves heartbeats
-            # stopped, not that the leg failed. It may have COMPLETED (crash
-            # in the window between the row commit and the ticket settle),
-            # CANCELLED, or PAUSED (a valid HITL continuation waiting for
-            # approval). Blind-failing those produced three contradicting
-            # planes - row COMPLETED, ticket failed, stream ERROR - and a
-            # sweep-destroyed pause whose failed ticket then obstructed its
-            # own recovery path.
-            if await self._areconcile_swept_job(job):
-                continue
-            # The message is the operator surface (it lands on job.error and
-            # the polled run's content): it must answer the next question -
-            # "why did my durable run not re-execute?" - not just state facts
-            error = (
-                "Worker lost and attempt budget exhausted; run was not re-executed. "
-                "Crashed runs fail visibly instead of silently re-executing (at-most-once, "
-                "max_attempts=1 by default): set QueueConfig(max_attempts=2) or higher to allow "
-                "automatic re-execution, or grant one attempt via POST /queue/jobs/{id}/requeue."
-            )
-            outcome = await self._persist_run_error_outcome(job, error)
-            if outcome is None:
-                # The run row could not be terminalized (component missing
-                # after a deploy, session store fault). Failing the ticket now
-                # would orphan the run row RUNNING/PENDING forever with nothing
-                # left to revisit it - keep the ticket running under our sweep
-                # lock; it is re-swept when that lock goes stale.
+            try:
+                await self._sweep_job(job)
+            except Exception as e:
+                # One job's failure must not drop the rest of the batch or this tick's claims.
                 log_error(
-                    f"Job queue: could not persist run-row error for swept job {job['id']}; "
+                    f"Job queue: sweeping job {job['id']} raised ({e}); "
                     "it will be re-swept when the sweep lock goes stale"
                 )
-                continue
-            from agno.run.status_persist import RunPersistOutcome
 
-            if outcome is RunPersistOutcome.TERMINAL_REFUSED:
-                # The leg settled in the gap between the pre-read and our
-                # write (the fenced primitive is the race arbiter): re-read
-                # and reconcile instead of failing over a terminal row
-                if await self._areconcile_swept_job(job):
-                    continue
-                log_error(
-                    f"Job queue: swept job {job['id']} refused the error write as terminal but "
-                    "could not be reconciled; it will be re-swept when the sweep lock goes stale"
-                )
-                continue
-            if outcome is RunPersistOutcome.STALE_ATTEMPT:
-                # Anomalous: the row carries a NEWER attempt stamp than the
-                # ticket we swept. The row and stream belong to that newer
-                # writer - touch neither - but the ticket bookkeeping still
-                # settles, or it would sit sweep-locked and re-sweep forever
-                await self.store.settle_swept_job(job["id"], self.worker_id, "failed", error)
-                log_warning(
-                    f"Job queue: swept job {job['id']} is owned by a newer attempt on the run row; "
-                    "ticket failed without touching the row or stream"
-                )
-                continue
-            await self._terminate_stream_view(job)
-            await self.store.settle_swept_job(job["id"], self.worker_id, "failed", error)
-            log_warning(f"Job queue: swept job {job['id']} to failed ({error})")
+    async def _sweep_job(self, job: Dict[str, Any]) -> None:
+        """Acquire, reconcile or fail one swept job (see _sweep_exhausted)."""
+        if not await self.store.acquire_sweep(job["id"], self.worker_id, self.config.lock_grace_seconds):
+            # Lost to a live heartbeat or another sweeper - and the run
+            # row was never touched, which is the point of acquiring first
+            return
+        # RECONCILE before defacing: a stale lease only proves heartbeats
+        # stopped, not that the leg failed. It may have COMPLETED (crash
+        # in the window between the row commit and the ticket settle),
+        # CANCELLED, or PAUSED (a valid HITL continuation waiting for
+        # approval). Blind-failing those produced three contradicting
+        # planes - row COMPLETED, ticket failed, stream ERROR - and a
+        # sweep-destroyed pause whose failed ticket then obstructed its
+        # own recovery path.
+        if await self._areconcile_swept_job(job):
+            return
+        # The message is the operator surface (it lands on job.error, the
+        # log and a Task's result): it must answer the next question -
+        # "why did my durable run not re-execute?" - not just state facts.
+        # The run itself shows WORKER_LOST_REPLY, which is what a person reads.
+        allowed = job.get("max_attempts", 1)
+        error = (
+            "Worker lost and attempt budget exhausted; the run will not be executed again automatically. "
+            f"A crashed run fails visibly once the {allowed} execution(s) its ticket allows are spent"
+        )
+        if (job.get("payload") or {}).get("company_task_id"):
+            # This is also the Task's result. A Task is retried by starting its next attempt: a requeue
+            # of this ticket is failed again from its stored run, and the queue's setting does not
+            # raise the executions a lost Task run gets.
+            error += ". Start the Task's next attempt to retry."
+        else:
+            error += (
+                " (QueueConfig.max_attempts, 1 by default): raise it to allow more automatic "
+                "re-execution, or grant one attempt via POST /queue/jobs/{id}/requeue."
+            )
+        # A run that failed on its own keeps its error on the Task result. Read before the
+        # write below, which turns an unsettled row ERROR and keeps any partial draft in it.
+        task_error = error
+        from agno.run.base import RunErrorCause
+
+        component, run_output = await self._aread_job_run(job)
+        stopped = self._stopped_run_fields(job, run_output, RunErrorCause.worker_lost)
+        if stopped["error_cause"] is None and run_output is not None and run_output.content:
+            if (job.get("payload") or {}).get("company_task_id") and self._company_db is not None:
+                task_error = run_output.content
+        outcome = await self._persist_run_error_outcome(job, error, component=component, **stopped)
+        if outcome is None:
+            # The run row could not be terminalized (component missing
+            # after a deploy, session store fault). Failing the ticket now
+            # would orphan the run row RUNNING/PENDING forever with nothing
+            # left to revisit it - keep the ticket running under our sweep
+            # lock; it is re-swept when that lock goes stale.
+            log_error(
+                f"Job queue: could not persist run-row error for swept job {job['id']}; "
+                "it will be re-swept when the sweep lock goes stale"
+            )
+            return
+        from agno.run.status_persist import RunPersistOutcome
+
+        if outcome is RunPersistOutcome.TERMINAL_REFUSED:
+            # The leg settled in the gap between the pre-read and our
+            # write (the fenced primitive is the race arbiter): re-read
+            # and reconcile instead of failing over a terminal row
+            if await self._areconcile_swept_job(job):
+                return
+            log_error(
+                f"Job queue: swept job {job['id']} refused the error write as terminal but "
+                "could not be reconciled; it will be re-swept when the sweep lock goes stale"
+            )
+            return
+        if outcome is RunPersistOutcome.STALE_ATTEMPT:
+            # Anomalous: the row carries a NEWER attempt stamp than the
+            # ticket we swept. The row and stream belong to that newer
+            # writer - touch neither - but the ticket bookkeeping still
+            # settles, or it would sit sweep-locked and re-sweep forever
+            if await self.store.settle_swept_job(job["id"], self.worker_id, "failed", error):
+                self._notify_requester(job, "failed")
+            log_warning(
+                f"Job queue: swept job {job['id']} is owned by a newer attempt on the run row; "
+                "ticket failed without touching the row or stream"
+            )
+            return
+        await self._terminate_stream_view(job)
+        if self._company_db is not None:
+            from agno.company.execution import _project_run_before_settle
+
+            await _project_run_before_settle(self, job, "failed", task_error)
+        if await self.store.settle_swept_job(job["id"], self.worker_id, "failed", error):
+            self._notify_requester(job, "failed")
+        log_warning(
+            f"Job queue: swept job {job['id']} to failed; its lease held by {job.get('locked_by')} was last "
+            f"renewed at {_epoch_text(job.get('locked_at'))} by the store clock ({error})"
+        )
+
+    @staticmethod
+    def _requested_from(job: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """The conversation that asked for a ticket's work, read from the ticket alone, or None."""
+        from agno.db.schemas.scheduler import REQUESTED_FROM_METADATA_KEY
+
+        payload = job.get("payload") or {}
+        asked = payload.get("company_requested_from")
+        if asked is None:
+            metadata = (payload.get("kwargs") or {}).get("metadata")
+            asked = metadata.get(REQUESTED_FROM_METADATA_KEY) if isinstance(metadata, dict) else None
+        return asked if isinstance(asked, dict) else None
+
+    def _notify_requester(self, job: Dict[str, Any], status: Optional[str] = None) -> None:
+        """Tell the conversation that asked for a ticket's work that the ticket reached a final state.
+
+        Called after the ticket is written, beside the places that save a Task's result. status is the
+        ticket status just written; without it the ticket is read, and nothing is told while it is
+        still queued or running. A ticket that names no conversation is not read. It returns at once
+        and raises nothing: the notice runs as a task of its own, so it cannot fail, delay or repeat
+        the work.
+        """
+        try:
+            asked = self._requested_from(job)
+            if asked is None:
+                return
+            from agno.run.authorization import AUTHORIZATION_KEY
+            from agno.run.background import _requester_listeners, _requester_notices, notify_requester
+
+            if not _requester_listeners:
+                return
+            payload = job.get("payload") or {}
+            task_id = payload.get("company_task_id")
+            work = {"kind": "task" if task_id else "run", "id": task_id or job["id"], "run_id": job["id"]}
+            if payload.get("continue"):
+                # The run was paused and has been continued: a pause now is a new one.
+                work["continued"] = True
+            # The authority saved when the work was started, not that of a later continue.
+            authority = payload.get(AUTHORIZATION_KEY)
+            states = {"completed": "COMPLETED", "failed": "ERROR", "cancelled": "CANCELLED", "paused": "PAUSED"}
+
+            async def read_then_tell() -> None:
+                try:
+                    ticket = await self.store.get_job(job["id"])
+                    final = states.get(str((ticket or {}).get("status")))
+                    if final is not None:
+                        notify_requester(asked, {**work, "status": final}, authority)
+                except Exception as exc:
+                    log_error(f"Job queue: could not tell a conversation that job {job['id']} ended: {exc}")
+
+            if status is not None:
+                notify_requester(asked, {**work, "status": states[status]}, authority)
+                return
+            task = asyncio.ensure_future(read_then_tell())
+            _requester_notices.add(task)
+            task.add_done_callback(_requester_notices.discard)
+        except Exception as exc:
+            log_error(f"Job queue: could not tell a conversation that job {job.get('id')} ended: {exc}")
+
+    async def _aresolve_job_component(self, job: Dict[str, Any]) -> Optional["QueueableComponent"]:
+        """The component for run-row reads and writes: an unbuildable factory
+        component resolves to its row handle, so the row stays reachable."""
+        resolved = await self._aresolve_job_target(job)
+        if isinstance(resolved, UnbuildableComponent):
+            return resolved.row_handle
+        return resolved
+
+    async def _aresolve_job_target(
+        self, job: Dict[str, Any]
+    ) -> Optional[Union["QueueableComponent", UnbuildableComponent]]:
+        """Resolve the component a ticket names, honoring the resolution
+        scope stamped at accept time. Tickets without a scope (registry
+        components, pre-scope producers) resolve by type/id alone, so a
+        two-argument resolver keeps working; resolvers may be sync or async."""
+        # component_type / component_id are required ticket fields (QueuedJob)
+        component_type, component_id = job["component_type"], job["component_id"]
+        scope = (job.get("payload") or {}).get("scope")
+        if scope:
+            resolved = self.resolve_component(component_type, component_id, scope=scope)
+        else:
+            resolved = self.resolve_component(component_type, component_id)
+        if inspect.isawaitable(resolved):
+            resolved = await resolved
+        return resolved
 
     async def _areconcile_swept_job(self, job: Dict[str, Any]) -> bool:
         """Settle a swept ticket to MATCH an already-settled run row.
@@ -772,7 +1478,9 @@ class QueueWorker:
         failure path."""
         from agno.run.base import RunStatus
 
-        component = self.resolve_component(job.get("component_type"), job.get("component_id"))
+        component: Any = await self._aresolve_job_component(
+            job
+        )  # runtime dispatch on component_type; the executor body predates the typed resolver
         if component is None or not callable(getattr(component, "aget_run_output", None)):
             return False
         try:
@@ -791,13 +1499,23 @@ class QueueWorker:
                     await asyncio.shield(
                         get_event_stream().complete_run(job["id"], terminal, generation=job.get("attempt"))
                     )
+            if self._company_db is not None:
+                from agno.company.execution import _project_run_before_settle
+
+                await _project_run_before_settle(self, job, ticket_status)
             settled = await self.store.settle_swept_job(job["id"], self.worker_id, ticket_status)
             if settled:
+                self._notify_requester(job, ticket_status)
                 log_warning(
                     f"Job queue: reconciled swept job {job['id']} to {ticket_status} - the leg had "
                     "settled before the sweep (only the ticket write was lost)"
                 )
             return settled
+        if status_value == "PAUSED" and (getattr(run_output, "metadata", None) or {}).get("native_hitl"):
+            # A native process was still executing, not a replayable HITL leg.
+            # The normal owner-loss path fences/stops compute; never park this
+            # as a ticket whose continuation would launch the prompt again.
+            return False
         if status_value == "PAUSED":
             if (job.get("payload") or {}).get("stream"):
                 # The leg's own paused sentinel is written by the executor's
@@ -815,6 +1533,7 @@ class QueueWorker:
                     )
             settled = await self.store.settle_swept_job(job["id"], self.worker_id, "paused")
             if settled:
+                self._notify_requester(job, "paused")
                 log_warning(
                     f"Job queue: parked swept job {job['id']} back to paused - the leg pausing IS "
                     "settlement, and a failed ticket would obstruct its continuation"
@@ -862,7 +1581,7 @@ class QueueWorker:
         # refusing the tombstone would loop the ticket in sweep-retry forever
         # instead of honouring the user's cancel; keep the old loud tombstone
         # for exactly that case.
-        component_reachable = self.resolve_component(prior.get("component_type"), prior.get("component_id")) is not None
+        component_reachable = await self._aresolve_job_component(prior) is not None
         if component_reachable and not await self._persist_run_error(
             prior, reason, status="cancelled", cancellation_stage=stage
         ):
@@ -877,6 +1596,26 @@ class QueueWorker:
                 f"{prior.get('component_type')}/{prior.get('component_id')} is not resolvable; "
                 "its run row (if any) cannot be terminalized by any path"
             )
+        if self._company_db is not None:
+            from agno.company.execution import _project_run, _project_run_before_settle
+
+            # Save the Task result before the ticket becomes terminal; a crash
+            # before this point leaves a live ticket for ordinary recovery.
+            if prior.get("status") != "queued" or payload.get("continue"):
+                # Only a fresh queued ticket is settled by its claim from the CANCELLED run row. A
+                # paused ticket is never claimed, so it finishes and recovery rebuilds the Task.
+                await _project_run_before_settle(self, prior, "cancelled", reason)
+            else:
+                try:
+                    await _project_run(self, prior, "cancelled", reason)
+                except Exception as e:
+                    if not component_reachable:
+                        raise
+                    log_error(
+                        f"Job queue: could not save the Task result for cancelled waiting job {run_id} ({e}); "
+                        "ticket left as-is (its claim settles it from the CANCELLED run row)"
+                    )
+                    return False
         cancelled = False
         with contextlib.suppress(Exception):
             cancelled = bool(await self.store.cancel_job(run_id))
@@ -901,6 +1640,7 @@ class QueueWorker:
             # not an unknown run
             await event_stream.register_run(run_id, RunStatus.pending)
             await asyncio.shield(event_stream.complete_run(run_id, RunStatus.cancelled))
+        self._notify_requester(prior, "cancelled")
         return True
 
     async def _execute_streaming(self, component: Any, job: Dict[str, Any]) -> Any:
@@ -912,7 +1652,7 @@ class QueueWorker:
         cleaned up first - a re-execution is a fresh stream, never an append
         onto a contradicted history.
         """
-        from agno.exceptions import RunCancelledException
+        from agno.exceptions import AgentBusyError, RunCancelledException
         from agno.os.event_streams import get_event_stream
         from agno.run.base import RunStatus
 
@@ -987,6 +1727,7 @@ class QueueWorker:
                     # payload's: the client driving this leg said what it
                     # wants to watch
                     stream_events = cont["stream_events"]
+                await self._aclear_error_cause(component, job)
                 await self._arestore_paused_run_row(component, job)
                 cont_kwargs = self._continuation_kwargs(job)
                 cont_kwargs.update(stream=True, stream_events=stream_events)
@@ -1008,17 +1749,29 @@ class QueueWorker:
                     # Workflow streams do not support yield_run_output; the final
                     # output is loaded from the run row after the stream ends
                     arun_kwargs["yield_run_output"] = True
+                if (payload.get("slack") or {}).get("followup") is True:
+                    # The Slack ticket carries a flag, not a callable. Bind the tool under the restored caller.
+                    from agno.os.interfaces.slack.followups import followup_context
+
+                    arun_kwargs["run_context"] = followup_context(job_id, job["session_id"], job.get("user_id"))
                 event_iterator = component.arun(**arun_kwargs)
             if inspect.iscoroutine(event_iterator):
                 # Workflow acontinue_run is an async def returning the stream
                 # iterator; agent/team dispatchers return it directly
                 event_iterator = await event_iterator
+            native_hitl = getattr(component, "_uses_native_hitl", False)
             async for event in event_iterator:
                 if hasattr(event, "status") and hasattr(event, "run_id") and not hasattr(event, "event"):
                     final_output = event  # the terminal RunOutput
                     continue
                 with contextlib.suppress(Exception):
                     await event_stream.add_event(job_id, event, generation=stream_generation)
+                if native_hitl and getattr(event, "event", None) == "RunPaused":
+                    # A harness's native permission request: the chat's stream ends at the pause, as for
+                    # an Agno agent, while the native execution keeps waiting for the decision. The
+                    # continuation reopens the stream before it delivers that decision.
+                    with contextlib.suppress(Exception):
+                        await event_stream.complete_run(job_id, RunStatus.paused, generation=stream_generation)
             if final_output is None and is_workflow:
                 with contextlib.suppress(Exception):
                     final_output = await component.aget_run_output(
@@ -1039,12 +1792,19 @@ class QueueWorker:
                 # must say CANCELLED, not a coerced ERROR
                 raw_status = RunStatus.cancelled
             status = raw_status if isinstance(raw_status, RunStatus) else RunStatus.error
+            # The agent was busy, so the run did not start and its ticket goes back to the
+            # queue: the stream stays open for the events of the claim that does run it.
+            handed_back = isinstance(sys.exc_info()[1], AgentBusyError) and hasattr(self.store, "release_job")
             # A retryable failure must NOT publish the terminal sentinel: tails
             # would close cleanly and the client would never see the retry's
             # output. Leave the stream open; the retry attempt continues it
             # (dead-producer TTL detection bounds the wait if no retry comes).
-            will_retry = status == RunStatus.error and job.get("attempt", 1) < job.get("max_attempts", 1)
-            if not will_retry:
+            will_retry = (
+                status == RunStatus.error
+                and job.get("attempt", 1) < self._failure_attempts(job)
+                and not self._run_is_not_retryable(final_output)
+            )
+            if not will_retry and not handed_back:
                 with contextlib.suppress(Exception):
                     await asyncio.shield(event_stream.complete_run(job_id, status, generation=stream_generation))
         return final_output
@@ -1069,12 +1829,44 @@ class QueueWorker:
         with contextlib.suppress(Exception):
             await asyncio.shield(get_event_stream().complete_run(job["id"], terminal, generation=job.get("attempt")))
 
+    async def _aread_job_run(self, job: Dict[str, Any]) -> Tuple[Any, Any]:
+        """The job's component and its stored run, None for each one that cannot be read."""
+        component: Any = None
+        run_output: Any = None
+        with contextlib.suppress(Exception):
+            component = await self._aresolve_job_component(job)
+            if component is not None:
+                run_output = await component.aget_run_output(job["id"], job["session_id"], user_id=job.get("user_id"))
+        return component, run_output
+
+    @staticmethod
+    def _stopped_run_fields(job: Dict[str, Any], run_output: Any, cause: "RunErrorCause") -> Dict[str, Any]:
+        """The cause and the reply for a run AgentOS fails because its worker stopped."""
+        status = getattr(run_output, "status", None)
+        # A row that is already ERROR failed before its worker stopped: that is not the cause.
+        if str(getattr(status, "value", status)) == "ERROR":
+            return {"error_cause": None, "content": None}
+        # A Task's result is rebuilt from its run's content, so a Task run keeps the operator text.
+        is_task = bool((job.get("payload") or {}).get("company_task_id"))
+        return {"error_cause": cause, "content": None if is_task else WORKER_LOST_REPLY}
+
+    async def _persist_shutdown_error(self, job: Dict[str, Any]) -> bool:
+        """Fail the run a shutdown interrupted with no attempt left. False when nothing could be written."""
+        from agno.run.base import RunErrorCause
+
+        component, run_output = await self._aread_job_run(job)
+        stopped = self._stopped_run_fields(job, run_output, RunErrorCause.worker_shutdown)
+        return await self._persist_run_error(job, "interrupted by worker shutdown", component=component, **stopped)
+
     async def _persist_run_error(
         self,
         job: Dict[str, Any],
         error: str,
         status: str = "error",
         cancellation_stage: Optional["CancellationStage"] = None,
+        error_cause: Optional["RunErrorCause"] = None,
+        content: Optional[str] = None,
+        component: Any = None,
     ) -> bool:
         """Persist a terminal status on the run row so pollers see it, never a
         stuck RUNNING/PENDING. Atomic-first with attempt fencing: a later
@@ -1092,7 +1884,10 @@ class QueueWorker:
         RUNNING/PENDING forever with nothing left to revisit it. The sweeper
         uses _persist_run_error_outcome instead: it needs the typed outcome
         (TERMINAL_REFUSED = the leg settled, reconcile rather than fail)."""
-        return await self._persist_run_error_outcome(job, error, status, cancellation_stage) is not None
+        outcome = await self._persist_run_error_outcome(
+            job, error, status, cancellation_stage, error_cause, content, component
+        )
+        return outcome is not None
 
     async def _persist_run_error_outcome(
         self,
@@ -1100,13 +1895,21 @@ class QueueWorker:
         error: str,
         status: str = "error",
         cancellation_stage: Optional["CancellationStage"] = None,
+        error_cause: Optional["RunErrorCause"] = None,
+        content: Optional[str] = None,
+        component: Any = None,
     ) -> Optional["RunPersistOutcome"]:
         """Typed twin of _persist_run_error (never raises): the outcome from
         the fenced persist, UPDATED when the legacy fallback persisted, or
         None when nothing could be written (component unresolvable, store
-        failure) - the keep-the-ticket-alive case."""
+        failure) - the keep-the-ticket-alive case. error_cause is stamped on
+        the run with the status; content is what a run with no content of its
+        own shows instead of error; component is the job's component when the
+        caller has already resolved it."""
         try:
-            return await self._persist_run_error_inner(job, error, status, cancellation_stage)
+            return await self._persist_run_error_inner(
+                job, error, status, cancellation_stage, error_cause, content, component
+            )
         except Exception as e:
             log_warning(f"Job queue: run-row error persist failed for job {job.get('id')}: {e}")
             return None
@@ -1117,8 +1920,13 @@ class QueueWorker:
         error: str,
         status: str,
         cancellation_stage: Optional["CancellationStage"] = None,
+        error_cause: Optional["RunErrorCause"] = None,
+        content: Optional[str] = None,
+        component: Any = None,
     ) -> Optional["RunPersistOutcome"]:
-        component = self.resolve_component(job["component_type"], job["component_id"])
+        if component is None:
+            # runtime dispatch on component_type; the executor body predates the typed resolver
+            component = await self._aresolve_job_component(job)
         if component is None:
             # A deploy removed the component: the run row (if any) is
             # unreachable, so the caller must keep the ticket alive for a
@@ -1129,22 +1937,39 @@ class QueueWorker:
             )
             return None
         from agno.run.base import RunStatus
-        from agno.run.status_persist import RunPersistOutcome, apersist_run_status, fallback_allowed
+        from agno.run.status_persist import (
+            RunPersistOutcome,
+            apersist_run_status,
+            component_hook,
+            fallback_allowed,
+            queue_terminal_writer,
+        )
+
+        terminal_writer = queue_terminal_writer(component)
+        if terminal_writer is not None:
+            extra = {"error_cause": error_cause.value, "content": content} if error_cause is not None else {}
+            return await terminal_writer(job, error, status, cancellation_stage, **extra)
+        # What the run shows when it holds no content of its own.
+        shown = content or error
 
         fields: Dict[str, Any] = {
             "status": RunStatus.cancelled.value if status == "cancelled" else RunStatus.error.value,
         }
+        if getattr(component, "_uses_native_hitl", False):
+            fields["requirements"] = []
         if cancellation_stage is not None:
             # Rides the same fenced patch as the status: the adapters apply
             # fields onto the stored run, so no adapter knows the key
             fields["cancellation_stage"] = cancellation_stage.value
+        if error_cause is not None:
+            fields["error_cause"] = error_cause.value
         result = await apersist_run_status(
             component,
             job["component_type"],
             session_id=job["session_id"],
             run_id=job["id"],
             fields=fields,
-            content_if_absent=error,
+            content_if_absent=shown,
             user_id=job.get("user_id"),
             expected_attempt=job.get("attempt"),
         )
@@ -1157,7 +1982,18 @@ class QueueWorker:
             return result
 
         component_type = job["component_type"]
-        if component_type == "agent":
+        persist_fallback = component_hook(component, "_apersist_run_fallback")
+        if component_type == "agent" and persist_fallback is not None:
+            hook_run = await component.aget_run_output(job["id"], job["session_id"], user_id=job.get("user_id"))
+            if hook_run is not None and hook_run.status not in (RunStatus.completed, RunStatus.cancelled):
+                hook_run.status = RunStatus.cancelled if status == "cancelled" else RunStatus.error
+                hook_run.content = hook_run.content or shown
+                if cancellation_stage is not None:
+                    hook_run.cancellation_stage = cancellation_stage
+                if error_cause is not None:
+                    hook_run.error_cause = error_cause
+                await persist_fallback(job["session_id"], hook_run, job.get("user_id"))
+        elif component_type == "agent":
             from agno.agent._session import asave_run, asave_session
             from agno.agent._storage import aread_or_create_session
             from agno.run.agent import RunOutput
@@ -1166,9 +2002,11 @@ class QueueWorker:
             run = session.get_run(job["id"])
             if isinstance(run, RunOutput) and run.status not in (RunStatus.completed, RunStatus.cancelled):
                 run.status = RunStatus.cancelled if status == "cancelled" else RunStatus.error
-                run.content = run.content or error
+                run.content = run.content or shown
                 if cancellation_stage is not None:
                     run.cancellation_stage = cancellation_stage
+                if error_cause is not None:
+                    run.error_cause = error_cause
                 session.upsert_run(run=run)
                 # v3 substrate: the run persists via the O(1) per-run save;
                 # asave_session writes only the session row
@@ -1190,9 +2028,11 @@ class QueueWorker:
                 RunStatus.cancelled,
             ):
                 team_run.status = RunStatus.cancelled if status == "cancelled" else RunStatus.error
-                team_run.content = team_run.content or error
+                team_run.content = team_run.content or shown
                 if cancellation_stage is not None:
                     team_run.cancellation_stage = cancellation_stage
+                if error_cause is not None:
+                    team_run.error_cause = error_cause
                 team_session.upsert_run(run_response=team_run)
                 await team_asave_run(component, run=team_run, session_id=job["session_id"], user_id=job.get("user_id"))
                 await team_asave_session(component, session=team_session)
@@ -1207,9 +2047,11 @@ class QueueWorker:
             workflow_run = workflow_session.get_run(job["id"])
             if workflow_run is not None and workflow_run.status not in (RunStatus.completed, RunStatus.cancelled):
                 workflow_run.status = RunStatus.cancelled if status == "cancelled" else RunStatus.error
-                workflow_run.content = workflow_run.content or error
+                workflow_run.content = workflow_run.content or shown
                 if cancellation_stage is not None:
                     workflow_run.cancellation_stage = cancellation_stage
+                if error_cause is not None:
+                    workflow_run.error_cause = error_cause
                 workflow_session.upsert_run(run=workflow_run)
                 # asave_* absorbs a sync DB; branching would take the sync media path, which raises on an async backend.
                 await component.asave_run(run=workflow_run, session_id=job["session_id"], user_id=job.get("user_id"))
@@ -1235,6 +2077,183 @@ class QueueWorker:
         ceiling = min(base * (2 ** max(0, attempt - 1)), base * 10)
         return random.randint(0, ceiling)
 
+    async def _ahonor_non_retryable_row(self, component: Any, job: Dict[str, Any]) -> bool:
+        """A reclaimed job whose earlier attempt persisted an ERROR run the component marked
+        non-retryable. The worker that wrote that row crashed before settling the ticket, so the
+        classification lives only on the row: honor it here instead of re-executing a failure
+        that would repeat. Settles the ticket failed and closes the stream view. Returns True
+        when the job must not execute now: handled this way, or the row could not be read and
+        execution is deferred to a later reclaim."""
+        from agno.run.base import RunStatus
+
+        reader = getattr(component, "aget_run_output", None)
+        if not callable(reader) or getattr(component, "db", None) is None:
+            # Nothing persisted to consult: the component keeps no run rows, so there is no
+            # classification to honor and the reclaim executes as it always did.
+            return False
+        try:
+            run = await reader(job["id"], job["session_id"], user_id=job.get("user_id"))
+        except Exception as e:
+            # Fail closed: without the row we cannot tell a transient failure from one the
+            # component refused to retry. Do not execute; leave the claim unsettled so the
+            # lease goes stale and a later reclaim reads the row again.
+            log_warning(
+                f"Job queue: reclaimed job {job['id']} (attempt {job['attempt']}) could not read its run row "
+                f"to check retryability ({e}); deferring execution until the row can be read"
+            )
+            return True
+        raw = getattr(run, "status", None)
+        status = raw.value if isinstance(raw, RunStatus) else raw
+        if (
+            getattr(component, "_uses_native_hitl", False)
+            and getattr(component, "sandbox", None) is None
+            and run is not None
+            and status not in (RunStatus.completed.value, RunStatus.cancelled.value)
+            and (status in (RunStatus.running.value, RunStatus.paused.value) or (run.metadata or {}).get("native_hitl"))
+        ):
+            # A direct native process belonged to the lost worker. Re-entering
+            # arun would repeat its tools, not reconnect to that process.
+            error = "The native execution was lost with its worker; the turn cannot be replayed"
+            if not await self._persist_run_error(job, error):
+                return True
+            await self._asettle_ticket(job["id"], job["attempt"], "failed", error)
+            await self._terminate_stream_view(job, "error")
+            return True
+        # A run that failed by itself before its worker was lost has also spent its own budget.
+        spent = job["attempt"] > self._failure_attempts(job)
+        if (
+            run is None
+            or str(status).upper() != RunStatus.error.value
+            or not (self._run_is_not_retryable(run) or spent)
+        ):
+            return False
+        error = str(getattr(run, "content", "") or "run errored")
+        log_warning(
+            f"Job queue: reclaimed job {job['id']} (attempt {job['attempt']}) has a run row that failed and "
+            f"is not to be retried; failing the ticket without re-executing: {error}"
+        )
+        await self._asettle_ticket(job["id"], job["attempt"], "failed", error)
+        await self._terminate_stream_view(job, "error")
+        return True
+
+    async def _aread_earlier_attempt_run(self, component: Any, job: Dict[str, Any]) -> Any:
+        """The run row an earlier attempt of this job left behind, or None when there is none to read."""
+        reader = getattr(component, "aget_run_output", None)
+        if not callable(reader) or getattr(component, "db", None) is None:
+            return None
+        try:
+            return await reader(job["id"], job["session_id"], user_id=job.get("user_id"))
+        except Exception as e:
+            log_warning(
+                f"Job queue: could not read the run row of job {job['id']} (attempt {job['attempt']}) to look for "
+                f"a pause or a checkpoint ({e}); running it from its input"
+            )
+            return None
+
+    async def _apark_paused_run(self, run: Any, job: Dict[str, Any]) -> bool:
+        """Park a reclaimed ticket whose earlier attempt paused for a person and was lost before it
+        parked the ticket itself. True when the job must not execute: executing it would run the
+        whole run again from its input instead of waiting for the answer."""
+        from agno.run.base import RunStatus
+
+        raw = getattr(run, "status", None)
+        if str(getattr(raw, "value", raw) or "").upper() != RunStatus.paused.value:
+            return False
+        if (getattr(run, "metadata", None) or {}).get("native_hitl"):
+            return False
+        if (job.get("payload") or {}).get("stream"):
+            # The lost attempt may not have closed the stream at the pause.
+            with contextlib.suppress(Exception):
+                from agno.os.event_streams import get_event_stream
+
+                await asyncio.shield(
+                    get_event_stream().complete_run(job["id"], RunStatus.paused, generation=job.get("attempt"))
+                )
+        await self._asettle_ticket(job["id"], job["attempt"], "paused")
+        log_warning(
+            f"Job queue: reclaimed job {job['id']} (attempt {job['attempt']}) has a run that already paused; "
+            "parked the ticket as paused without executing"
+        )
+        return True
+
+    def _resume_block(self, component: Any, job: Dict[str, Any], run: Any) -> Optional[Dict[str, Any]]:
+        """The continue block that resumes a claimed job's run from its last checkpoint, or None
+        when the run has to be executed from its input.
+
+        Built at every claim from the run row and never written to the ticket: the row is what
+        says how far the run got."""
+        from agno.os.checkpoints import resumable_checkpoint_index
+
+        payload = job.get("payload") or {}
+        if (
+            job.get("component_type") not in ("agent", "team")
+            or getattr(component, "checkpoint", None) != "tool-batch"
+            or getattr(component, "_uses_native_hitl", False)
+            or payload.get("company_task_id")
+        ):
+            return None
+        index = resumable_checkpoint_index(run)
+        if index is None:
+            return None
+        # arun ignores these two names; a continue acts on them.
+        kwargs = {
+            name: value
+            for name, value in self._payload_call_kwargs(payload).items()
+            if name not in ("replace_original", "additional_instructions")
+        }
+        log_info(
+            f"Job queue: job {job['id']} (attempt {job['attempt']}) resumes its run from the checkpoint "
+            f"at message {index}"
+        )
+        return {"continue_from": index, "kwargs": kwargs}
+
+    async def _aforget_stuck_checkpoint(self, component: Any, job: Dict[str, Any], resumed_from: Optional[int]) -> None:
+        """Take the checkpoint off the run row of a resumed attempt that failed without getting past it,
+        so the retry runs from the input. A resume that got further is resumed again."""
+        if resumed_from is None or job["attempt"] >= self._failure_attempts(job):
+            return
+        run = await self._aread_earlier_attempt_run(component, job)
+        index = getattr(run, "last_checkpoint_at_message_index", None)
+        if run is None or not isinstance(index, int) or index > resumed_from:
+            return
+        from agno.run.status_persist import apersist_run_transition
+
+        run.last_checkpoint_at_message_index = None
+        try:
+            await apersist_run_transition(
+                component,
+                job.get("component_type", ""),
+                job["session_id"],
+                run,
+                user_id=job.get("user_id"),
+                extra_fields={"last_checkpoint_at_message_index": None},
+                expected_attempt=job["attempt"],
+            )
+            log_info(
+                f"Job queue: job {job['id']} (attempt {job['attempt']}) failed where it resumed; "
+                "its next attempt runs from the input"
+            )
+        except Exception as e:
+            log_warning(f"Job queue: could not drop the checkpoint of job {job['id']} after a failed resume: {e}")
+
+    @staticmethod
+    def _failure_attempts(job: Dict[str, Any]) -> int:
+        """How many executions a ticket allows a run that fails by itself: an error, an exception, a timeout.
+
+        A ticket may allow more executions than that for a run whose worker was lost, and then names
+        this lower number in its payload as max_failed_attempts. Without it one budget covers both.
+        """
+        allowed = job.get("max_attempts", 1)
+        own = (job.get("payload") or {}).get("max_failed_attempts")
+        return min(own, allowed) if isinstance(own, int) and not isinstance(own, bool) and own >= 1 else allowed
+
+    @staticmethod
+    def _run_is_not_retryable(run: Any) -> bool:
+        """A run row whose component marked the failure as one that would repeat
+        (``metadata["retryable"] is False``, set by external agents from their error classification)."""
+        metadata = getattr(run, "metadata", None)
+        return isinstance(metadata, dict) and metadata.get("retryable") is False
+
     @staticmethod
     def _is_permanent_failure(exc: BaseException, continuation_component: Optional[str] = None) -> bool:
         """Failures that retrying cannot cure: fail fast to the dead-letter
@@ -1252,6 +2271,32 @@ class QueueWorker:
         # agent/team continuation legs a ValueError is ordinary tool/model
         # code failing - retryable within budget, never DLQ-on-sight.
         return continuation_component == "workflow" and isinstance(exc, ValueError)
+
+    async def _aclear_error_cause(self, component: Any, job: Dict[str, Any]) -> None:
+        """Drop the cause of an earlier failure from a run that is about to be continued.
+
+        A continued run executes from its stored row, so a cause the sweep stamped on an
+        earlier leg would stay on it, and a later failure of its own would read as a lost
+        worker. Best-effort: a row that cannot be read or written keeps its cause."""
+        try:
+            run = await component.aget_run_output(job["id"], job["session_id"], user_id=job.get("user_id"))
+            if getattr(run, "error_cause", None) is None:
+                return
+            from agno.run.status_persist import apersist_run_transition
+
+            run.error_cause = None
+            # The status is written as it stands: only the cause changes.
+            await apersist_run_transition(
+                component,
+                job["component_type"],
+                job["session_id"],
+                run,
+                user_id=job.get("user_id"),
+                extra_fields={"error_cause": None},
+                expected_attempt=job.get("attempt"),
+            )
+        except Exception as e:
+            log_warning(f"Job queue: could not clear the error cause of continued run {job.get('id')}: {e}")
 
     async def _arestore_paused_run_row(self, component: Any, job: Dict[str, Any]) -> None:
         """Make a crashed continuation leg re-drivable (workflow only).
@@ -1441,6 +2486,25 @@ class QueueWorker:
             f"skipped execution and settled the ticket {ticket_status}"
         )
 
+    async def _afail_unbuildable(self, job: Dict[str, Any], target: UnbuildableComponent) -> None:
+        """Terminalize (or retry) a run whose component cannot be built, with
+        the same row-first rule as an execution failure: the run row, reached
+        through the row handle, is written before the ticket settles."""
+        job_id, attempt = job["id"], job["attempt"]
+        if target.permanent or attempt >= self._failure_attempts(job):
+            if not await self._persist_run_error(job, target.reason):
+                log_error(
+                    f"Job queue: could not persist run-row error for unbuildable job {job_id}; "
+                    "leaving it stale instead of terminalizing the ticket"
+                )
+                return
+        if target.permanent:
+            await self._asettle_ticket(job_id, attempt, "failed", f"permanent: {target.reason}")
+            with contextlib.suppress(Exception):
+                await self._terminate_stream_view(job)
+        else:
+            await self._aretry_or_fail_ticket(job_id, attempt, target.reason, self._retry_delay(attempt))
+
     async def _asettle_ticket(
         self, job_id: str, attempt: int, status: str, error: Optional[str] = None, shielded: bool = False
     ) -> bool:
@@ -1453,7 +2517,23 @@ class QueueWorker:
         backstop for a genuinely unsettled ticket is the sweep - we stop
         refreshing the lock the moment we return, so the ticket is collected
         once the lease expires - but it must be LOUD, never silent."""
+        if not self._begin_ticket_write(job_id):
+            return False
         try:
+            if self._company_db is not None and status in {"completed", "failed", "cancelled"}:
+                from agno.company.execution import _project_run, _project_run_before_settle
+
+                job = await self.store.get_job(job_id)
+                if job is not None and job.get("locked_by") == self.worker_id and job.get("attempt") == attempt:
+                    # A held ticket is settled from its run row without executing: by a reclaim
+                    # while attempts remain (which holds it again), then by the sweep, which
+                    # releases it. Each retries the Task write, so the hold lasts at most
+                    # max_attempts leases. A failed ticket with attempts left would be
+                    # re-executed instead, so only that one is released.
+                    if status == "failed" and attempt < job.get("max_attempts", 1):
+                        await _project_run_before_settle(self, job, status, error)
+                    else:
+                        await _project_run(self, job, status, error)
             call = self.store.complete_job(job_id, self.worker_id, attempt, status, error)
             applied = bool(await (asyncio.shield(call) if shielded else call))
         except Exception as e:
@@ -1464,20 +2544,45 @@ class QueueWorker:
             return False
         if not applied:
             log_error(
-                f"Job queue: could not settle ticket {job_id} as {status!r} - the claim was reclaimed, or the "
-                "store could not commit the write. The ticket stays RUNNING with an unrefreshed lease and "
-                "will be collected by the sweep."
+                f"Job queue: could not settle ticket {job_id} as {status!r} - another worker swept or reclaimed "
+                "it, or the store could not commit the write. A ticket still RUNNING under this worker is "
+                "collected by the sweep once its lease expires."
             )
         return applied
 
     async def _aretry_or_fail_ticket(
-        self, job_id: str, attempt: int, error: str, delay: int, shielded: bool = False
+        self, job_id: str, attempt: int, error: str, delay: int, shielded: bool = False, interrupted: bool = False
     ) -> Optional[str]:
         """retry_or_fail_job with MANDATORY result handling (see
         _asettle_ticket). None means the store declined or could not commit -
         the ticket is left RUNNING for the sweep rather than silently
-        assumed requeued."""
+        assumed requeued.
+
+        interrupted says the worker stopped the run (a shutdown), so the run did not fail by itself
+        and the ticket's whole budget applies. Otherwise a ticket that allows a failed run fewer
+        executions than a lost one (see _failure_attempts) is failed once those are spent."""
+        if not interrupted:
+            held = None
+            with contextlib.suppress(Exception):
+                held = await self.store.get_job(job_id)
+            if held is not None and self._failure_attempts(held) <= attempt < held.get("max_attempts", 1):
+                return "failed" if await self._asettle_ticket(job_id, attempt, "failed", error, shielded) else None
+        if not self._begin_ticket_write(job_id):
+            return None
         try:
+            if self._company_db is not None:
+                from agno.company.execution import _project_run
+
+                job = await self.store.get_job(job_id)
+                if (
+                    job is not None
+                    and job.get("locked_by") == self.worker_id
+                    and job.get("attempt") == attempt
+                    and attempt >= job.get("max_attempts", 1)
+                ):
+                    # Match the queue's retry budget, preserving write-before-terminal
+                    # ordering without putting retryable work in human attention.
+                    await _project_run(self, job, "failed", error)
             call = self.store.retry_or_fail_job(job_id, self.worker_id, attempt, error, delay)
             outcome = await (asyncio.shield(call) if shielded else call)
         except Exception as e:
@@ -1488,11 +2593,62 @@ class QueueWorker:
             return None
         if outcome is None:
             log_error(
-                f"Job queue: could not retry-or-fail ticket {job_id} - the claim was reclaimed, or the store "
-                "could not commit the write. The ticket stays RUNNING with an unrefreshed lease and will be "
-                "collected by the sweep."
+                f"Job queue: could not retry-or-fail ticket {job_id} - another worker swept or reclaimed it, "
+                "or the store could not commit the write. A ticket still RUNNING under this worker is "
+                "collected by the sweep once its lease expires."
             )
         return outcome
+
+    async def _arelease_ticket(self, component: Any, job: Dict[str, Any]) -> bool:
+        """Hand back a ticket whose agent was busy with another run, to be claimed again shortly.
+
+        The run did not start, so this claim does not count against the ticket's attempts and
+        the run row reads PENDING again. Work for a busy agent therefore waits in the queue,
+        where a restart of this worker leaves it, and not inside a claimed job, where a
+        restart would fail it. False when the ticket could not be handed back; the caller
+        then treats the refusal as a failed attempt.
+        """
+        release = getattr(self.store, "release_job", None)
+        if release is None or not self._begin_ticket_write(job["id"]):
+            return False
+        job_id, attempt = job["id"], job["attempt"]
+        if not (job.get("payload") or {}).get("continue"):
+            from agno.run.base import RunStatus
+            from agno.run.status_persist import RunPersistOutcome, apersist_run_status, component_hook
+
+            # The run row goes back to what it read before this claim, attempt stamp included:
+            # the ticket's attempt is about to drop by one, and a cancel of the waiting ticket
+            # is fenced on the two matching. Unfenced, because the fenced write stamps the
+            # attempt it is given; the claim this worker still holds is the fence.
+            try:
+                outcome = await apersist_run_status(
+                    component,
+                    job.get("component_type", ""),
+                    session_id=job["session_id"],
+                    run_id=job_id,
+                    fields={"status": RunStatus.pending.value, "queue_attempt": attempt - 1},
+                    user_id=job.get("user_id"),
+                )
+                persist_fallback = component_hook(component, "_apersist_run_fallback")
+                if outcome in (RunPersistOutcome.MISSING, RunPersistOutcome.UNAVAILABLE) and persist_fallback:
+                    # A database without the atomic update, where the claim wrote RUNNING the same way.
+                    run = await component.aget_run_output(job_id, job["session_id"], user_id=job.get("user_id"))
+                    if run is not None and run.status == RunStatus.running:
+                        run.status = RunStatus.pending
+                        await persist_fallback(job["session_id"], run, job.get("user_id"))
+            except Exception as e:
+                log_warning(f"Job queue: PENDING stamp failed for handed-back job {job_id}: {e}")
+        try:
+            released = bool(await release(job_id, self.worker_id, attempt, _BUSY_RETRY_SECONDS))
+        except Exception as e:
+            log_error(f"Job queue: handing back ticket {job_id} raised ({e})")
+            return False
+        if not released:
+            log_error(
+                f"Job queue: could not hand back ticket {job_id} - another worker swept or reclaimed it, "
+                "or the store could not commit the write"
+            )
+        return released
 
     async def _execute_claimed(self, job: Dict[str, Any]) -> None:
         from agno.run.concurrency import worker_managed_execution
@@ -1501,10 +2657,43 @@ class QueueWorker:
         # construction: the early returns below (foreign job_type, missing
         # component) and pre-slot exceptions all unwind through the context
         # manager's finally - the bare mark/unmark pair leaked on all three.
-        with worker_managed_execution(job["id"], self.worker_id, job["attempt"]) as ownership:
-            await self._execute_claimed_inner(job, ownership)
+        with worker_managed_execution(
+            job["id"],
+            self.worker_id,
+            job["attempt"],
+            session_serialized=(
+                (job.get("payload") or {}).get("serialize_session") is True and store_serializes_sessions(self.store)
+            ),
+        ) as ownership:
+            from agno.os.authz.run_context import restore_authorization
+            from agno.run.authorization import AUTHORIZATION_KEY, _confirmation_scope, authorization_scope
+            from agno.run.schedule import SCHEDULE_ID_KEY, schedule_dispatch
 
-    async def _await_with_timeout(self, execution: Any, ownership: Any) -> Any:
+            payload = job.get("payload") or {}
+            authority_payload = payload.get("continue") or payload
+            snapshot = authority_payload.get(
+                AUTHORIZATION_KEY, {"context": {}, "service_account": True, "enforce_tools": False}
+            )
+            authority = restore_authorization(self.authorization_app, snapshot)
+            if not (snapshot or {}).get("company_routine") and (
+                payload.get("company_task_id") or (snapshot or {}).get("company_executor")
+            ):
+                from agno.company.execution import _ExecutorAuthorization
+
+                authority = _ExecutorAuthorization(
+                    authority, task_id=payload.get("company_task_id") or (snapshot or {}).get("company_task_id")
+                )
+            try:
+                with (
+                    schedule_dispatch(lambda: authority_payload.get(SCHEDULE_ID_KEY)),
+                    _confirmation_scope((payload.get("continue") or {}).get("_agno_confirmation")),
+                    authorization_scope(lambda: authority),
+                ):
+                    await self._execute_claimed_inner(job, ownership)
+            finally:
+                self._notify_requester(job)
+
+    async def _await_with_timeout(self, execution: Any, ownership: Any, component: Any = None, job: Any = None) -> Any:
         """asyncio.wait_for with cause attribution: the cancellation cause is
         stamped BEFORE the cancel is delivered, because the foreground
         cancellation-persist guards consult it while the execution unwinds.
@@ -1513,8 +2702,37 @@ class QueueWorker:
         not."""
         exec_task = asyncio.ensure_future(execution)
         try:
-            done, _ = await asyncio.wait({exec_task}, timeout=self.config.timeout_seconds)
-        except asyncio.CancelledError:
+            if getattr(component, "_uses_native_hitl", False) and job is not None:
+                from agno.agents._hitl import pending_ids, read_run, wait_for_execution
+
+                last_waiting = False
+                next_read = 0.0
+
+                async def waiting() -> bool:
+                    nonlocal last_waiting, next_read
+                    from time import monotonic
+
+                    if monotonic() < next_read:
+                        return last_waiting
+                    next_read = monotonic() + 1
+                    try:
+                        run = await read_run(component, job["id"], job.get("session_id"), job.get("user_id"))
+                        if run is not None:
+                            last_waiting = bool(pending_ids(run))
+                    except Exception as error:
+                        log_warning(
+                            f"Could not refresh the confirmation wait for run {job['id']}; retaining last state: {error}"
+                        )
+                    return last_waiting
+
+                assert self.config.timeout_seconds is not None
+                finished = await wait_for_execution(
+                    exec_task, self.config.timeout_seconds, component.hitl_timeout, waiting
+                )
+                done = {exec_task} if finished else set()
+            else:
+                done, _ = await asyncio.wait({exec_task}, timeout=self.config.timeout_seconds)
+        except BaseException:
             # Drain or loop shutdown cancelled US (stop() stamped the drain
             # cause before cancelling): propagate to the execution task
             exec_task.cancel()
@@ -1531,13 +2749,27 @@ class QueueWorker:
         return exec_task.result()
 
     async def _execute_claimed_inner(self, job: Dict[str, Any], ownership: Any = None) -> None:
-        from agno.exceptions import RunCancelledException
+        from agno.exceptions import AgentBusyError, RunCancelledException, RunNotContinuableError, RunNotFoundError
         from agno.run.base import RunStatus
 
         job_id, attempt = job["id"], job["attempt"]
         job_type = job.get("job_type", "run")
         payload = job.get("payload") or {}
-        component_for_stamp = self.resolve_component(job.get("component_type"), job.get("component_id"))
+        # The worker runs outside the request that accepted the job, so the run route marks its payloads
+        from agno.run.background import RUN_ROUTE_PAYLOAD_KEY, turn_from_run_route
+
+        turn_from_run_route.set(payload.get(RUN_ROUTE_PAYLOAD_KEY) is True)
+        component_for_stamp: Any = await self._aresolve_job_component(
+            job
+        )  # runtime dispatch on component_type; the executor body predates the typed resolver
+        if (
+            attempt > 1
+            and job_type == "run"
+            and component_for_stamp is not None
+            and not payload.get("continue")
+            and await self._ahonor_non_retryable_row(component_for_stamp, job)
+        ):
+            return
         if (
             job_type == "run"
             and component_for_stamp is not None
@@ -1555,6 +2787,7 @@ class QueueWorker:
             # be guaranteed. Continuation legs are excluded - their PAUSED
             # row exists by definition, or acontinue_run fails honestly.
             try:
+                media = (payload.get("kwargs") or {}).get("media")
                 await aprepare_queued_run(
                     component_for_stamp,
                     job.get("component_type", ""),
@@ -1562,6 +2795,8 @@ class QueueWorker:
                     session_id=job["session_id"],
                     user_id=job.get("user_id"),
                     input=payload.get("input"),
+                    # Only a sandboxed agent's pending row records attachments.
+                    **({"media": media} if media and getattr(component_for_stamp, "sandbox", None) is not None else {}),
                 )
             except Exception as e:
                 log_error(
@@ -1593,12 +2828,48 @@ class QueueWorker:
                     f"Job queue: attempt stamp failed for job {job_id} (worker={self.worker_id}, "
                     f"attempt={attempt}): {e}"
                 )
+        cont = payload.get("continue") or {}
+        leg_attempt = cont.get("leg_attempt")
+        if (
+            isinstance(leg_attempt, int)
+            and attempt > leg_attempt
+            and component_for_stamp is not None
+            and cont.get("input") is not None
+            and cont.get("continue_from", "end") == "end"
+            and isinstance(cont.get("input_seen"), int)
+        ):
+            # A requeue of a continued leg runs that continue again. Its input is not added a second
+            # time when the run the lost leg saved already holds it.
+            earlier = await self._aread_earlier_attempt_run(component_for_stamp, job)
+            seen = _count_user_messages(earlier, cont["input"], component_for_stamp) if earlier is not None else 0
+            if seen > cont["input_seen"]:
+                job = {**job, "payload": {**payload, "continue": {k: v for k, v in cont.items() if k != "input"}}}
+                payload = job["payload"]
+        resumed = bool((payload.get("continue") or {}).get("after_failure"))
+        # The checkpoint this attempt resumes from, when the worker decided to resume.
+        resumed_from: Optional[int] = None
+        if attempt > 1 and job_type == "run" and component_for_stamp is not None and not payload.get("continue"):
+            # Read after the attempt stamp: from here a write of the earlier attempt is refused.
+            earlier_run = await self._aread_earlier_attempt_run(component_for_stamp, job)
+            if await self._apark_paused_run(earlier_run, job):
+                return
+            resume = self._resume_block(component_for_stamp, job, earlier_run)
+            if resume is not None:
+                # A copy for this execution only. The authority was restored from the ticket before this.
+                job = {**job, "payload": {**payload, "continue": resume}}
+                payload = job["payload"]
+                resumed = True
+                resumed_from = resume["continue_from"]
         if job_type != "run":
             # Forward-compat: a newer producer enqueued a job type this worker
             # has no executor for. Fail it visibly rather than guessing.
             await self._asettle_ticket(job_id, attempt, "failed", f"No executor registered for job type {job_type!r}")
             return
-        component = self.resolve_component(job["component_type"], job["component_id"])
+        target = await self._aresolve_job_target(job)
+        if isinstance(target, UnbuildableComponent):
+            await self._afail_unbuildable(job, target)
+            return
+        component: Any = target  # runtime dispatch on component_type; the executor body predates the typed resolver
         if component is None:
             # Same rule as every terminal path: never terminalize the ticket
             # while the run row (prepared PENDING at accept) cannot be
@@ -1637,10 +2908,15 @@ class QueueWorker:
             # failure), and agent/team continues dispatch on the persisted
             # status (PAUSED + tools = apply HITL results). Each leg persists
             # its own status once it actually starts executing.
-            if component is not None and not payload.get("continue"):
+            # A resume from a checkpoint, and a continue of a run whose ticket
+            # failed, are stamped like a fresh execution: the row is RUNNING or
+            # ERROR, never PAUSED, and a row that turned COMPLETED or CANCELLED
+            # since must still be honored below.
+            if component is not None and (resumed or not payload.get("continue")):
                 from agno.run.base import RunStatus as _RS
                 from agno.run.status_persist import RunPersistOutcome as _RPO
                 from agno.run.status_persist import apersist_run_status as _aps
+                from agno.run.status_persist import component_hook
 
                 stamp_outcome = None
                 try:
@@ -1649,7 +2925,8 @@ class QueueWorker:
                         job.get("component_type", ""),
                         session_id=job["session_id"],
                         run_id=job_id,
-                        fields={"status": _RS.running.value},
+                        # A requeued run starts again: the cause of its earlier failure goes.
+                        fields={"status": _RS.running.value, "error_cause": None},
                         user_id=job.get("user_id"),
                         expected_attempt=attempt,
                     )
@@ -1660,6 +2937,24 @@ class QueueWorker:
                         f"Job queue: RUNNING stamp failed for job {job_id} (worker={self.worker_id}, "
                         f"attempt={attempt}): {e}"
                     )
+                persist_fallback = component_hook(component, "_apersist_run_fallback")
+                if stamp_outcome in (_RPO.MISSING, _RPO.UNAVAILABLE) and (
+                    persist_fallback is not None or payload.get("company_task_id")
+                ):
+                    # The read fails closed: an unreadable row may be a CANCELLED one this ticket must not run.
+                    hook_run = await component.aget_run_output(job_id, job["session_id"], user_id=job.get("user_id"))
+                    if hook_run is not None and hook_run.status in (_RS.completed, _RS.cancelled):
+                        stamp_outcome = _RPO.TERMINAL_REFUSED
+                    elif hook_run is not None and persist_fallback is not None:
+                        hook_run.status = _RS.running
+                        hook_run.error_cause = None
+                        try:
+                            await persist_fallback(job["session_id"], hook_run, job.get("user_id"))
+                        except Exception as e:
+                            log_warning(
+                                f"Job queue: RUNNING fallback failed for job {job_id} (worker={self.worker_id}, "
+                                f"attempt={attempt}): {e}"
+                            )
                 if stamp_outcome is _RPO.TERMINAL_REFUSED:
                     # The run row is already COMPLETED/CANCELLED (the guard's
                     # exact terminal set - ERROR rows pass, so operator
@@ -1673,12 +2968,27 @@ class QueueWorker:
                     # revisits. Honor the row instead.
                     await self._ahonor_terminal_row(component, job)
                     return
+            from agno.company.routines import _RoutineAuthorization
+            from agno.run.authorization import current_authorization
+
+            if isinstance(current_authorization(), _RoutineAuthorization):
+                from agno.company.execution import _TaskRunRefused, _validate_executor_tools
+
+                try:
+                    _validate_executor_tools(component)
+                except ValueError as e:
+                    raise _TaskRunRefused(str(e)) from e
+            if payload.get("company_task_id"):
+                from agno.company.execution import _check_task
+
+                await _check_task(self, job)
             if is_stream:
                 execution = self._execute_streaming(component, job)
             elif payload.get("continue"):
                 # Continuation leg: re-enter the paused run under the SAME
                 # run_id; stamp/slot/heartbeat/retry/terminal machinery is
                 # shared with fresh executions
+                await self._aclear_error_cause(component, job)
                 await self._arestore_paused_run_row(component, job)
                 execution = component.acontinue_run(stream=False, **self._continuation_kwargs(job))
             else:
@@ -1692,7 +3002,7 @@ class QueueWorker:
                     **call_kwargs,
                 )
             if self.config.timeout_seconds:
-                result = await self._await_with_timeout(execution, ownership)
+                result = await self._await_with_timeout(execution, ownership, component, job)
             else:
                 result = await execution
 
@@ -1705,10 +3015,24 @@ class QueueWorker:
                 await self._asettle_ticket(job_id, attempt, "cancelled")
             elif status == RunStatus.error:
                 error_content = str(getattr(result, "content", "") or "run errored")
-                await self._aretry_or_fail_ticket(job_id, attempt, error_content, self._retry_delay(attempt))
+                if self._run_is_not_retryable(result):
+                    # The component already classified this failure as one that repeats
+                    # (a limit, authentication, billing, a bad request): re-driving it would
+                    # spend the remaining attempts on the same error.
+                    log_warning(
+                        f"Job queue: run {job_id} failed with a non-retryable error; "
+                        f"failing the ticket without retry: {error_content}"
+                    )
+                    await self._asettle_ticket(job_id, attempt, "failed", error_content)
+                else:
+                    await self._aforget_stuck_checkpoint(component, job, resumed_from)
+                    await self._aretry_or_fail_ticket(job_id, attempt, error_content, self._retry_delay(attempt))
             else:
                 await self._asettle_ticket(job_id, attempt, "completed")
         except asyncio.CancelledError:
+            if ownership is not None and ownership.cancellation_cause == "lease_lost":
+                # Another worker owns the ticket now: anything written here would contradict its record.
+                raise
             # Shutdown drain: the run was interrupted, not failed by its own
             # doing — requeue if budget remains, else fail visibly. When it
             # would land failed (budget spent), the run-row error is persisted
@@ -1720,7 +3044,7 @@ class QueueWorker:
             if will_fail:
                 persisted = False
                 with contextlib.suppress(Exception, asyncio.CancelledError):
-                    persisted = await asyncio.shield(self._persist_run_error(job, "interrupted by worker shutdown"))
+                    persisted = await asyncio.shield(self._persist_shutdown_error(job))
                 if not persisted:
                     log_error(
                         f"Job queue: could not persist run-row error for drained job {job_id}; "
@@ -1733,6 +3057,7 @@ class QueueWorker:
                 "interrupted by worker shutdown",
                 self.config.retry_delay_seconds,
                 shielded=True,
+                interrupted=True,
             )
             if outcome == "failed":
                 with contextlib.suppress(Exception, asyncio.CancelledError):
@@ -1743,10 +3068,13 @@ class QueueWorker:
             # manager): honour it - the ticket tombstones as cancelled
             if ownership is not None:
                 ownership.cancellation_cause = "user_cancel"
-            await self._asettle_ticket(job_id, attempt, "cancelled")
-            # Not gated: honouring the user's cancel on the ticket beats
-            # run-row terminality (leaving the job stale would re-execute a
-            # cancelled run) - but the divergence must be loud, not silent
+            from agno.run.status_persist import queue_terminal_writer
+
+            requires_cleanup = queue_terminal_writer(component) is not None
+            if not requires_cleanup:
+                await self._asettle_ticket(job_id, attempt, "cancelled")
+            # Ordinary components retain immediate ticket cancellation. A
+            # component with external compute must finish its cleanup first.
             from agno.run.base import CancellationStage
 
             # The stage is what the run was doing when cancelled. Before the
@@ -1757,7 +3085,10 @@ class QueueWorker:
             # rather than overwriting the component's
             stage = None
             if not slot_acquired:
-                stage = CancellationStage.paused if payload.get("continue") else CancellationStage.pending
+                if resumed:
+                    stage = CancellationStage.executing
+                else:
+                    stage = CancellationStage.paused if payload.get("continue") else CancellationStage.pending
             if not await self._persist_run_error(
                 job,
                 "cancelled while queued for a slot",
@@ -1765,6 +3096,12 @@ class QueueWorker:
                 cancellation_stage=stage,
             ):
                 log_error(f"Job queue: cancelled job {job_id} but its run row could not be terminalized")
+                if requires_cleanup:
+                    # Compute cleanup failed or its acknowledgement is unknown.
+                    # Preserve the claim for reconciliation before settlement.
+                    return
+            if requires_cleanup:
+                await self._asettle_ticket(job_id, attempt, "cancelled")
             await self._terminate_stream_view(job, status="cancelled")
         except asyncio.TimeoutError:
             error = f"Run exceeded timeout_seconds={self.config.timeout_seconds}"
@@ -1774,7 +3111,7 @@ class QueueWorker:
             # retry's real output). Budget exhausted = genuinely terminal - and
             # the run-row persist gates the terminal ticket write: on failure
             # the job is left stale for the sweep instead of orphaning the row.
-            if attempt >= job.get("max_attempts", 1):
+            if attempt >= self._failure_attempts(job):
                 if not await self._persist_run_error(job, error):
                     log_error(
                         f"Job queue: could not persist run-row error for timed-out job {job_id}; "
@@ -1784,8 +3121,14 @@ class QueueWorker:
                 await self._terminate_stream_view(job)
             await self._aretry_or_fail_ticket(job_id, attempt, error, self._retry_delay(attempt))
         except Exception as e:
+            busy = isinstance(e, AgentBusyError)
+            if busy and await self._arelease_ticket(component, job):
+                return
             permanent = self._is_permanent_failure(e, job.get("component_type") if payload.get("continue") else None)
-            if permanent or attempt >= job.get("max_attempts", 1):
+            if resumed_from is not None and isinstance(e, (RunNotContinuableError, RunNotFoundError)):
+                # The worker chose to resume: a run it cannot continue can still be executed from its input.
+                permanent = False
+            if permanent or attempt >= self._failure_attempts(job):
                 # Terminal outcome either way: the run-row persist gates the
                 # terminal ticket write below. On failure, leave the job stale
                 # - budget-exhausted jobs are re-swept; a permanent failure
@@ -1806,7 +3149,12 @@ class QueueWorker:
                 with contextlib.suppress(Exception):
                     await self._terminate_stream_view(job)
             else:
-                await self._aretry_or_fail_ticket(job_id, attempt, str(e), self._retry_delay(attempt))
+                await self._aforget_stuck_checkpoint(component, job, resumed_from)
+                outcome = await self._aretry_or_fail_ticket(job_id, attempt, str(e), self._retry_delay(attempt))
+                if busy and outcome != "queued":
+                    # The stream was left open for a hand-back that did not happen.
+                    with contextlib.suppress(Exception):
+                        await self._terminate_stream_view(job)
         finally:
             # Ownership deregistration lives in _execute_claimed's context
             # manager, not here: this finally is unreachable from the pre-try
@@ -1814,6 +3162,24 @@ class QueueWorker:
             if slot_acquired:
                 with contextlib.suppress(Exception):
                     await slot_cm.__aexit__(None, None, None)
+
+
+def wake_queue_worker(queue_worker: Any) -> None:
+    """Best-effort nudge of the replica's worker after a ticket became
+    claimable here (accepted submission, continuation CAS, operator requeue).
+    Duck-typed and tolerant on purpose: a wake is a latency optimization and
+    must never be able to fail the request that triggered it - a worker
+    double without wake(), or no worker at all, is simply a no-op. The
+    sibling set that calls this: the seven router enqueue seams (agents x2,
+    teams x2, workflows x3), the sandbox submission, acontinue_via_queue, and
+    the requeue endpoint.
+    The router seams call it only after aprepare_accepted_or_abort: a worker
+    woken earlier can claim the ticket before the run row exists, so a failed
+    prepare could no longer cancel it."""
+    if queue_worker is None:
+        return
+    with contextlib.suppress(Exception):
+        queue_worker.wake()
 
 
 async def asettle_paused_ticket(queue_worker: Any, run_id: str, final_status: Any) -> None:
@@ -1913,7 +3279,21 @@ async def araise_if_ticket_owns_continue(
             "find the run, its row is missing while the ticket survives: cancel the run and "
             "requeue the ticket from the /queue operations surface.",
         )
-    if status in ("queued", "running"):
+    if status == "running":
+        # A worker holds the run, or held it and was lost. Nothing can tell the two apart until
+        # its lease expires, so the caller is told when that is.
+        grace = getattr(getattr(queue_worker, "config", None), "lock_grace_seconds", None)
+        grace = grace if isinstance(grace, int) else 60
+        locked_at = job.get("locked_at")
+        left = int(locked_at + grace - time.time()) + 1 if isinstance(locked_at, (int, float)) else grace
+        raise HTTPException(
+            status_code=409,
+            detail=f"Run {run_id} is executing on a queue worker; poll the run. If that worker was lost, "
+            f"the run is retried or marked failed within {grace} seconds of its last sign of life, "
+            "and can be continued then.",
+            headers={"Retry-After": str(min(max(left, 1), grace))},
+        )
+    if status == "queued":
         raise HTTPException(
             status_code=409,
             detail=f"A continuation of run {run_id} is already queued or executing; "
@@ -1928,9 +3308,15 @@ async def acontinue_via_queue(
     stream_requested: bool = False,
     component_type: Optional[str] = None,
     component_id: Optional[str] = None,
+    after_failure: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """Durable path for a continue of a PAUSED run: CAS the existing ticket
     paused -> queued (never a new row - id == run_id is load-bearing).
+
+    With after_failure the run is not paused: it stopped mid-flight and its
+    ticket is failed. That ticket is flipped failed -> queued instead, and
+    None is returned for a paused or running ticket. See
+    acontinue_after_failure, which checks the run row first.
 
     Preconditions checked by the CALLER: the run row is PAUSED, the component
     passed the queueability guard (plain registry instance, not remote,
@@ -2009,6 +3395,9 @@ async def acontinue_via_queue(
             last_index = await get_event_stream().get_last_index(run_id)
             tail_from = last_index if last_index >= 0 else None
     if status == "running":
+        if after_failure:
+            # The run is executing, or its worker's lease has not expired yet: the inline gate says so.
+            return None
         return {"outcome": "settling", "job": job, "tail_from": tail_from}
     if status == "queued":
         existing_continue = (job.get("payload") or {}).get("continue")
@@ -2024,12 +3413,19 @@ async def acontinue_via_queue(
         # path reports properly (the run row cannot be PAUSED and the ticket
         # pre-execution at once except transiently)
         return None
-    if status != "paused":
+    if status != ("failed" if after_failure else "paused"):
         # Terminal ticket under a paused run row (e.g. the leg was swept or
         # timed out after the pause write): the detached path can still
         # continue the run; the caller logs the bypass
         return None
-    continue_payload = dict(continue_payload)
+    from agno.run.authorization import _confirmation
+
+    continue_payload = _stamp_job_context(continue_payload)
+    # Only the transport can supply a verified decision. Never take it from the request.
+    continue_payload.pop("_agno_confirmation", None)
+    decision = _confirmation.get()
+    if decision and decision["run_id"] == run_id:
+        continue_payload["_agno_confirmation"] = decision
     if "stream_events" not in continue_payload:
         # Hoist the CONTINUE request's stream_events choice to where the
         # worker reads it (cont["stream_events"] wins over the submit
@@ -2056,7 +3452,21 @@ async def acontinue_via_queue(
     # requeue with clear_cancellation=true - an explicit human override,
     # not silent automation. Attempt-scoped intent (roadmap, with the
     # queue/steering ownership convergence) dissolves this entirely.
-    result = await queue_worker.store.continue_job(run_id, continue_payload)
+    if after_failure:
+        parameters = inspect.signature(queue_worker.store.continue_job).parameters.values()
+        if not any(p.name == "from_failed" or p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters):
+            log_warning(
+                f"Job queue: {type(queue_worker.store).__name__}.continue_job cannot flip a failed ticket; "
+                f"run {run_id} is continued in this process"
+            )
+            return None
+        # The worker reads this: the leg starts from a row that is not PAUSED.
+        continue_payload["after_failure"] = True
+        result = await queue_worker.store.continue_job(run_id, continue_payload, from_failed=True)
+    else:
+        result = await queue_worker.store.continue_job(run_id, continue_payload)
+    if result.get("outcome") == "queued":
+        wake_queue_worker(queue_worker)
     if result.get("outcome") == "attach":
         # CAS-race loser: both callers read paused, the other one won. Its
         # boundary is the accepted one - ours may already include the
@@ -2077,8 +3487,159 @@ async def acontinue_via_queue(
         with contextlib.suppress(Exception):
             from agno.os.event_streams import get_event_stream
 
-            await get_event_stream().reopen_run(run_id)
+            # A failed run's stream ended with an error: that end is lifted too, unless the leg's own attempt has begun.
+            await get_event_stream().reopen_run(
+                run_id, include_error=after_failure, generation=job.get("attempt") if after_failure else None
+            )
     return result
+
+
+async def acontinue_after_failure(
+    queue_worker: Any,
+    component: Any,
+    component_type: str,
+    component_id: Optional[str],
+    run_id: str,
+    session_id: Optional[str],
+    user_id: Optional[str],
+    continue_payload: Dict[str, Any],
+    stream_requested: bool = False,
+    replace_original: Optional[bool] = None,
+    additional_instructions: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Put the continue of a run whose queue ticket failed back on that ticket.
+
+    A run that rode the queue and stopped mid-flight (run row RUNNING or ERROR, ticket failed) is
+    continued by a worker, whatever the caller asked for. Executed in the accepting process it has
+    no ticket behind it, so nothing notices when that process dies, and its writes are not fenced.
+
+    Returns the acontinue_via_queue result when the continue was accepted ("queued") or joins one
+    already accepted ("attach"). Returns None when this does not apply and the caller continues as
+    it did before: no failed ticket for this component, a run that is paused or finished, or a
+    store that cannot flip a failed ticket.
+
+    Raises 400 for fields the inline continue refuses, and 409 for a streaming caller on a ticket
+    submitted without streaming: the leg publishes no events to tail, and executed in the accepting
+    process it would be invisible to the next continue of the same run.
+    """
+    reader = getattr(component, "aget_run_output", None)
+    if queue_worker is None or not callable(reader):
+        return None
+    from fastapi import HTTPException
+
+    from agno.run.base import RunStatus
+    from agno.utils.agent import continue_field_conflict
+
+    # The ticket first: most continues are of runs with no failed ticket, and need no row read here.
+    current: Optional[Dict[str, Any]] = None
+    with contextlib.suppress(Exception):
+        current = await queue_worker.store.get_job(run_id)
+    if current is None or current.get("status") not in ("failed", "queued"):
+        return None
+    if (current.get("payload") or {}).get("company_task_id"):
+        # A Task run is retried by starting the Task's next attempt, not on this ticket.
+        return None
+    run = await reader(run_id, session_id=session_id, user_id=user_id)
+    raw = getattr(run, "status", None)
+    mid_flight = [RunStatus.running.value, RunStatus.error.value]
+    queued_continue = ((current.get("payload") or {}).get("continue") or {}).get("after_failure")
+    if current.get("status") == "queued" and queued_continue:
+        # A continue that was already accepted reads PENDING until a worker claims it.
+        mid_flight.append(RunStatus.pending.value)
+    if str(getattr(raw, "value", raw) or "").upper() not in mid_flight:
+        return None
+    conflict = continue_field_conflict(False, replace_original, additional_instructions, continue_payload.get("input"))
+    if conflict is not None:
+        raise HTTPException(status_code=400, detail=conflict)
+    if continue_payload.get("input") is not None:
+        # A requeue of this leg reads it to tell whether the leg already saved its input.
+        seen = _count_user_messages(run, continue_payload["input"], component)
+        continue_payload = {**continue_payload, "input_seen": seen}
+    accepted = await acontinue_via_queue(
+        queue_worker,
+        run_id,
+        continue_payload,
+        stream_requested=stream_requested,
+        component_type=component_type,
+        component_id=component_id,
+        after_failure=True,
+    )
+    if accepted is not None and accepted.get("outcome") == "stream_mismatch":
+        raise HTTPException(
+            status_code=409,
+            detail=f"Run {run_id} was submitted without streaming; continue it with stream=false and poll the run",
+        )
+    if accepted is None or accepted.get("outcome") not in ("queued", "attach"):
+        return None
+    ticket = accepted.get("job") or {}
+    if accepted["outcome"] == "queued" and ticket.get("session_id"):
+        # A poll reads the run row, which says ERROR until a worker claims the ticket. PENDING, like
+        # a queued run that has not started. Fenced on the failed attempt, so it cannot land over a
+        # leg that has already started.
+        from agno.run.status_persist import apersist_run_status
+
+        try:
+            await apersist_run_status(
+                component,
+                component_type,
+                session_id=ticket["session_id"],
+                run_id=run_id,
+                fields={"status": RunStatus.pending.value},
+                user_id=ticket.get("user_id"),
+                expected_attempt=ticket.get("attempt"),
+            )
+        except Exception as e:
+            log_warning(f"Job queue: PENDING stamp failed for the queued continue of run {run_id}: {e}")
+    return accepted
+
+
+CONTINUE_START_TIMEOUT_SECONDS = 30.0
+
+
+def _count_user_messages(run: Any, content: Any, component: Any = None) -> int:
+    # An Agent adds a continue's input under its own user role.
+    role = getattr(component, "user_message_role", None) or "user"
+    return sum(1 for m in getattr(run, "messages", None) or [] if m.role == role and m.content == content)
+
+
+async def await_continued_leg(
+    queue_worker: Any,
+    component: Any,
+    run_id: str,
+    session_id: Optional[str],
+    user_id: Optional[str],
+    request: Any = None,
+    start_timeout: float = CONTINUE_START_TIMEOUT_SECONDS,
+) -> bool:
+    """Wait for a queued continue to leave the queue. True when it did; False when the caller went
+    away, or no worker started the leg within start_timeout (it may be queued behind another turn
+    of its session). The leg runs on a worker either way.
+
+    A ticket that cannot be read is not taken as finished: the run row decides then.
+    """
+    from agno.run.base import RunStatus
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + start_timeout
+    interval = 0.1
+    while True:
+        if request is not None and await request.is_disconnected():
+            return False
+        ticket = None
+        with contextlib.suppress(Exception):
+            ticket = await queue_worker.store.get_job(run_id)
+        status = (ticket or {}).get("status")
+        if ticket is not None and status not in ("queued", "running"):
+            return True
+        if ticket is None:
+            run = await component.aget_run_output(run_id, session_id=session_id, user_id=user_id)
+            raw = getattr(run, "status", None)
+            if str(getattr(raw, "value", raw) or "").upper() not in (RunStatus.running.value, RunStatus.pending.value):
+                return True
+        if status != "running" and loop.time() >= deadline:
+            return False
+        await asyncio.sleep(interval)
+        interval = min(interval * 2, 1.0)
 
 
 def validate_seam_input(component: Any, input: Any) -> None:
@@ -2145,8 +3706,34 @@ async def _ainsert_session_if_absent(component: Any, session: Any) -> Optional[b
         return None
 
 
+async def _aappend_pending_run(
+    component: Any,
+    session_id: str,
+    run_dict: Dict[str, Any],
+    user_id: Optional[str],
+    load_session: Callable[[], Awaitable[Any]],
+) -> Optional[Any]:
+    """Land a PENDING run via the atomic primitives; return the loaded session only when the caller must save it."""
+    if await _atomic_append_run(component, session_id, run_dict, user_id) is not None:
+        return None  # atomically landed (True) or a worker's row already won (False)
+    # No session row yet: create it EMPTY via insert-if-absent, then retry the append.
+    # Both steps decline to a concurrent winner, so the prepare never overwrites anyone.
+    session = await load_session()
+    if await _ainsert_session_if_absent(component, session) is not None:
+        if await _atomic_append_run(component, session_id, run_dict, user_id) is not None:
+            return None
+    # Legacy create-and-save: adapters without the atomic primitives only
+    return None if session.get_run(run_dict["run_id"]) is not None else session
+
+
 async def aprepare_queued_run(
-    component: Any, component_type: str, run_id: str, session_id: str, user_id: Optional[str], input: Any
+    component: Any,
+    component_type: str,
+    run_id: str,
+    session_id: str,
+    user_id: Optional[str],
+    input: Any,
+    media: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
     """Persist the PENDING run row after a successful enqueue so pollers find
     the run immediately. Idempotent: if a worker already started (and possibly
@@ -2162,8 +3749,13 @@ async def aprepare_queued_run(
     the primitives keep the legacy create-and-save path (narrow unlocked
     read-check-save window, documented)."""
     from agno.run.base import RunStatus
+    from agno.run.status_persist import component_hook
 
-    if component_type == "agent":
+    prepare_hook = component_hook(component, "_aprepare_pending_run")
+    if component_type == "agent" and prepare_hook is not None:
+        # Sandbox runs record their attachments on the pending row so the claim sees the same input.
+        await prepare_hook(run_id, session_id, user_id, input, queued=True, **({"media": media} if media else {}))
+    elif component_type == "agent":
         from agno.agent._session import asave_run, asave_session
         from agno.agent._storage import aread_or_create_session, update_metadata
         from agno.run.agent import RunInput, RunOutput
@@ -2179,21 +3771,19 @@ async def aprepare_queued_run(
             # land (silently - pollers 404 and the attempt stamp finds no row)
             input=RunInput(input_content=input),
             status=RunStatus.pending,
+            # 0 marks a durable queue ticket's row before any claim; in-process rows stay None.
+            queue_attempt=0,
         )
-        run_dict = run_response_early.to_dict()
-        appended = await _atomic_append_run(component, session_id, run_dict, user_id)
-        if appended is not None:
-            return  # atomically landed (True) or a worker's row already won (False)
-        # No session row yet: create it EMPTY via insert-if-absent, then
-        # retry the row-locked append. Both steps decline to a concurrent
-        # winner, so the prepare never overwrites anyone.
-        session = await aread_or_create_session(component, session_id=session_id, user_id=user_id)
-        update_metadata(component, session=session)
-        if await _ainsert_session_if_absent(component, session) is not None:
-            if await _atomic_append_run(component, session_id, run_dict, user_id) is not None:
-                return
-        # Legacy create-and-save: adapters without the atomic primitives only
-        if session.get_run(run_id) is not None:
+
+        async def load_agent_session() -> Any:
+            agent_session = await aread_or_create_session(component, session_id=session_id, user_id=user_id)
+            update_metadata(component, session=agent_session)
+            return agent_session
+
+        session = await _aappend_pending_run(
+            component, session_id, run_response_early.to_dict(), user_id, load_agent_session
+        )
+        if session is None:
             return
         from agno.session._utils import resolve_run_index
 
@@ -2219,17 +3809,18 @@ async def aprepare_queued_run(
             user_id=user_id,
             input=TeamRunInput(input_content=input),
             status=RunStatus.pending,
+            queue_attempt=0,
         )
-        team_run_dict = team_run_early.to_dict()
-        appended = await _atomic_append_run(component, session_id, team_run_dict, user_id)
-        if appended is not None:
-            return
-        team_session = await _aread_or_create_session(component, session_id=session_id, user_id=user_id)
-        _update_metadata(component, session=team_session)
-        if await _ainsert_session_if_absent(component, team_session) is not None:
-            if await _atomic_append_run(component, session_id, team_run_dict, user_id) is not None:
-                return
-        if team_session.get_run(run_id) is not None:
+
+        async def load_team_session() -> Any:
+            loaded = await _aread_or_create_session(component, session_id=session_id, user_id=user_id)
+            _update_metadata(component, session=loaded)
+            return loaded
+
+        team_session = await _aappend_pending_run(
+            component, session_id, team_run_early.to_dict(), user_id, load_team_session
+        )
+        if team_session is None:
             return
         from agno.session._utils import resolve_run_index
 
@@ -2254,18 +3845,19 @@ async def aprepare_queued_run(
             workflow_name=getattr(component, "name", None),
             created_at=int(datetime.now().timestamp()),
             status=RunStatus.pending,
+            queue_attempt=0,
         )
-        workflow_run_dict = workflow_run_early.to_dict()
-        appended = await _atomic_append_run(component, session_id, workflow_run_dict, user_id)
-        if appended is not None:
-            return
-        workflow_session, _, _ = await component._aload_or_create_session(
-            session_id=session_id, user_id=user_id, session_state=None
+
+        async def load_workflow_session() -> Any:
+            loaded, _, _ = await component._aload_or_create_session(
+                session_id=session_id, user_id=user_id, session_state=None
+            )
+            return loaded
+
+        workflow_session = await _aappend_pending_run(
+            component, session_id, workflow_run_early.to_dict(), user_id, load_workflow_session
         )
-        if await _ainsert_session_if_absent(component, workflow_session) is not None:
-            if await _atomic_append_run(component, session_id, workflow_run_dict, user_id) is not None:
-                return
-        if workflow_session.get_run(run_id) is not None:
+        if workflow_session is None:
             return
         workflow_session.upsert_run(run=workflow_run_early)
         # Session row first, then the run row with its resolved index: the
@@ -2292,6 +3884,7 @@ async def aprepare_accepted_or_abort(
     session_id: str,
     user_id: Optional[str],
     input: Any,
+    media: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
     """Post-enqueue prepare under the acceptance invariant: once the ticket
     committed, every response must either ACKNOWLEDGE the durable acceptance
@@ -2312,7 +3905,9 @@ async def aprepare_accepted_or_abort(
       lie - the work happens anyway.
     """
     try:
-        await aprepare_queued_run(component, component_type, run_id, session_id, user_id, input)
+        await aprepare_queued_run(
+            component, component_type, run_id, session_id, user_id, input, **({"media": media} if media else {})
+        )
     except Exception as e:
         cancelled = False
         with contextlib.suppress(Exception):
@@ -2346,6 +3941,58 @@ async def aprepare_accepted_or_abort(
         )
 
     log_info(f"{component_type.capitalize()} queued: {getattr(component, 'id', component_type)} run={run_id}")
+
+
+async def aaccept_queued_run(
+    queue_worker: Any,
+    component: Any,
+    component_type: str,
+    component_id: str,
+    run_id: str,
+    session_id: str,
+    user_id: Optional[str],
+    payload: Dict[str, Any],
+    max_attempts: Optional[int] = None,
+    idempotency_key: Optional[str] = None,
+    media: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Accept a run on the durable queue: its ticket, then its PENDING run row, then the worker's wake.
+
+    One sequence for every door that queues a run. Returns the store's enqueue result. Only an
+    accepted ticket gets a run row and a wake: a full queue or a duplicate key leaves nothing
+    behind, and the caller answers from ``reason`` and ``job``. A streaming payload is registered
+    in the event stream before the prepare, so a tail attached at once finds the run.
+    ``max_attempts`` overrides the queue's own for this ticket. ``media`` is stored on the PENDING
+    run row. The prepare failing raises as aprepare_accepted_or_abort does, with the ticket cancelled.
+    """
+    from agno.db.schemas.jobs import QueuedJob
+
+    job = QueuedJob(
+        id=run_id,
+        component_type=component_type,
+        component_id=component_id,
+        session_id=session_id,
+        user_id=user_id,
+        payload=payload,
+        max_attempts=queue_worker.config.max_attempts if max_attempts is None else max_attempts,
+        deployment_id=queue_worker.config.deployment_id,
+        idempotency_key=idempotency_key,
+    ).to_dict()
+    result = await aenqueue_ticket(queue_worker, job, component)
+    if not result["accepted"]:
+        return result
+    if payload.get("stream"):
+        from agno.os.event_streams import get_event_stream
+        from agno.run.base import RunStatus
+
+        # Fail-open: the ticket is committed, and a tail degrades to the stored run
+        with contextlib.suppress(Exception):
+            await get_event_stream().register_run(run_id, RunStatus.pending)
+    await aprepare_accepted_or_abort(
+        queue_worker, component, component_type, run_id, session_id, user_id, payload.get("input"), media=media
+    )
+    wake_queue_worker(queue_worker)
+    return result
 
 
 async def aticket_poll_fallback(
@@ -2413,7 +4060,7 @@ async def aticket_poll_fallback(
         from agno.run.base import CancellationStage
 
         body["cancellation_stage"] = CancellationStage.pending.value
-    return body
+    return await aattach_waiting_on(queue_worker, run_id, body)
 
 
 def warn_unfenced_session_stores(agent_os: Any) -> None:
@@ -2422,8 +4069,8 @@ def warn_unfenced_session_stores(agent_os: Any) -> None:
 
     The fencing architecture - zombie/attempt fences, the worker's RUNNING
     and attempt stamps, the terminal-row guard's atomic path - lives in the
-    session store's ``update_run_in_session``. Only the Postgres adapters
-    implement it; on any other store the stamps are silently skipped and the
+    session store's ``update_run_in_session``. Only the Postgres adapters and
+    InMemoryDb implement it; on any other store the stamps are silently skipped and the
     transitions fall back to unfenced whole-session saves. That must never
     be silent. (Implementing the primitive family per adapter - option B -
     is parked, evidence-gated: it becomes cheap after the runs/sessions
@@ -2435,6 +4082,12 @@ def warn_unfenced_session_stores(agent_os: Any) -> None:
             component_db = getattr(component, "db", None)
             if component_db is not None and not callable(getattr(component_db, "update_run_in_session", None)):
                 unfenced.add(type(component_db).__name__)
+    # Db-backed (components API) components are rehydrated with the AgentOS
+    # db as their session store, so it is a queue session store too even
+    # when no code-registered component uses it
+    os_db = getattr(agent_os, "db", None)
+    if os_db is not None and not callable(getattr(os_db, "update_run_in_session", None)):
+        unfenced.add(type(os_db).__name__)
     if unfenced:
         log_warning(
             f"Durable queue over session store(s) without atomic run persistence: {', '.join(sorted(unfenced))}. "
@@ -2450,41 +4103,139 @@ def warn_unfenced_session_stores(agent_os: Any) -> None:
 async def queue_lifespan(app: Any, agent_os: Any):
     """Start and stop the durable job queue worker (one per replica)."""
     from agno.os.event_streams import InMemoryEventStream, get_event_stream
+    from agno.run.cancel import get_cancellation_manager
+    from agno.run.cancellation_management.in_memory_cancellation_manager import InMemoryRunCancellationManager
 
     config: QueueConfig = agent_os.queue
     store = resolve_queue_store(config, agent_os.db)
     warn_unfenced_session_stores(agent_os)
 
     if isinstance(get_event_stream(), InMemoryEventStream):
-        log_warning("Queued-run streams are replica-local; configure queue.redis for cross-replica streaming.")
+        log_info("Queued-run streams are replica-local; configure queue.redis for cross-replica streaming.")
+    if isinstance(get_cancellation_manager(), InMemoryRunCancellationManager):
+        log_info("Run cancels are replica-local; configure queue.redis for a cancel to reach a run on another replica.")
 
-    def resolve_component(component_type: str, component_id: str) -> Any:
-        registry = {
+    async def resolve_component(
+        component_type: str, component_id: str, scope: Optional[Dict[str, Any]] = None
+    ) -> Optional[Union["QueueableComponent", UnbuildableComponent]]:
+        from agno.registry._reserved import RESERVED_MEMBER_IDS
+
+        if component_id in RESERVED_MEMBER_IDS:
+            return None
+        registry: Optional[Sequence["RegisteredComponent"]] = {
             "agent": agent_os.agents,
             "team": agent_os.teams,
             "workflow": agent_os.workflows,
         }.get(component_type)
-        for candidate in registry or []:
-            if getattr(candidate, "id", None) == component_id:
+        resolved: Optional[Union["QueueableComponent", UnbuildableComponent]] = None
+        from agno.agent import Agent, AgentFactory
+        from agno.team import Team, TeamFactory
+        from agno.workflow import Workflow, WorkflowFactory
+
+        scope = scope or {}
+        # The ticket's source is authoritative in every direction: a
+        # db-sourced ticket must not run a registry component that a newer
+        # deploy registered under the same id, a factory-sourced ticket runs
+        # only through a factory, and vice versa below
+        from_db = scope.get("source") == "db"
+        from_factory = scope.get("source") == "factory"
+        for candidate in [] if from_db else registry or []:
+            if getattr(candidate, "id", None) != component_id:
+                continue
+            is_factory = isinstance(candidate, (AgentFactory, TeamFactory, WorkflowFactory))
+            if is_factory != from_factory:
+                # A factory needs the request context the door stamped; a
+                # ticket without one (registry-sourced, pre-scope) cannot
+                # build the component. Return, never fall through: the db
+                # block below would otherwise execute a db component that
+                # merely shares the factory's id (the HTTP loader has the
+                # same shape and never reaches its db block on a factory hit)
+                return None
+            if isinstance(candidate, (AgentFactory, TeamFactory, WorkflowFactory)):
+                resolved = await aresolve_factory_from_scope(candidate, component_type, scope.get("context"))
+                break
+            if isinstance(candidate, (Agent, Team, Workflow)):
                 # Fresh copy per execution, mirroring the HTTP path: queued
                 # runs must not share mutable state with concurrent runs on
-                # the registry instance. (Factory-backed components are
-                # rejected at submit time - they need request context.)
+                # the registry instance
+                try:
+                    resolved = candidate.deep_copy()
+                except Exception:
+                    resolved = candidate
+            else:
                 resolved = candidate
-                if callable(getattr(candidate, "deep_copy", None)):
-                    try:
-                        resolved = candidate.deep_copy()
-                    except Exception:
-                        resolved = candidate
-                if component_type == "team":
-                    # Mirror the HTTP path's per-request copy: member HITL
-                    # continue reloads member tool state from the DB and
-                    # depends on this - the registry instance carries the
-                    # class default (False)
-                    with contextlib.suppress(Exception):
-                        resolved.store_member_responses = True
-                return resolved
-        return None
+            break
+        if resolved is None and agent_os.db is not None and from_db:
+            # Off-registry: the accepting endpoint rehydrated the component
+            # from the db (components API / version pin). Replay that load
+            # under the scope stamped on the ticket so the worker executes
+            # the same owner-scoped, same-version component the door
+            # admitted. published_only keeps the run endpoints' default: an
+            # unpinned load takes the published version; a pinned version
+            # was already authorized (draft preview) at accept time.
+            # Registry-sourced tickets never take this path: a replica
+            # missing the registry entry must not run a db component that
+            # merely shares its id.
+            from agno.exceptions import ComponentRehydrationError
+            from agno.os.utils import get_agent_by_id_async, get_team_by_id_async, get_workflow_by_id_async
+
+            try:
+                if component_type == "agent":
+                    resolved = await get_agent_by_id_async(
+                        component_id,
+                        None,
+                        db=agent_os.db,
+                        registry=getattr(agent_os, "registry", None),
+                        version=scope.get("version"),
+                        create_fresh=True,
+                        user_id=scope.get("user_id"),
+                    )
+                elif component_type == "team":
+                    resolved = await get_team_by_id_async(
+                        component_id,
+                        None,
+                        db=agent_os.db,
+                        registry=getattr(agent_os, "registry", None),
+                        version=scope.get("version"),
+                        create_fresh=True,
+                        user_id=scope.get("user_id"),
+                    )
+                elif component_type == "workflow":
+                    resolved = await get_workflow_by_id_async(
+                        component_id,
+                        None,
+                        db=agent_os.db,
+                        registry=getattr(agent_os, "registry", None),
+                        version=scope.get("version"),
+                        create_fresh=True,
+                        user_id=scope.get("user_id"),
+                    )
+            except ComponentRehydrationError as e:
+                log_error(
+                    f"Job queue: {component_type}/{component_id} has a stored config that cannot be rehydrated "
+                    f"(scope={scope}); a redeploy will not fix it, the config must: {e}"
+                )
+                resolved = None
+            except Exception as e:
+                log_error(
+                    f"Job queue: could not rehydrate {component_type}/{component_id} from the db (scope={scope}): {e}"
+                )
+                resolved = None
+        if isinstance(resolved, Agent) and (resolved.filesystem or resolved.tools):
+            # Same isolation policy the HTTP door applies to every resolved
+            # agent: a rehydrated agent's unset filesystem would otherwise
+            # default to shared across users
+            from agno.agent import _init as agent_init
+
+            agent_init.apply_filesystem_user_isolation(
+                resolved, bool(getattr(app.state, "user_isolation_enabled", False))
+            )
+        if isinstance(resolved, Team):
+            # Mirror the HTTP path's per-request copy: member HITL continue
+            # reloads member tool state from the DB and depends on this - the
+            # registry instance carries the class default (False)
+            resolved.store_member_responses = True
+        return resolved
 
     worker = QueueWorker(
         store=store,
@@ -2492,7 +4243,12 @@ async def queue_lifespan(app: Any, agent_os: Any):
         config=config,
         stop_timeout=resolve_stop_timeout(config),
         auto_provision=getattr(agent_os, "auto_provision_dbs", True),
+        authorization_app=app,
     )
+    worker._company_db = getattr(agent_os, "_company_db", None)
+    worker._company_schedule_db = agent_os.db
+    if callable(getattr(agent_os, "_sandboxed_agents", None)):
+        worker._sandbox_agents = agent_os._sandboxed_agents()
     app.state.queue_worker = worker
     set_active_queue_worker(worker)
     try:

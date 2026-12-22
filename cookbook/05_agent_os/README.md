@@ -3,7 +3,7 @@
 AgentOS is a FastAPI-based runtime that turns agents, teams, workflows, and
 knowledge into roughly 80 REST endpoints and makes them available to the
 [AgentOS control plane](https://os.agno.com). The same runtime can also expose
-MCP, A2A, AG-UI, Slack, Telegram, and WhatsApp interfaces.
+MCP, A2A, AG-UI, Slack, Telegram, WhatsApp, and Microsoft Teams interfaces.
 
 ## Start here
 
@@ -17,7 +17,8 @@ Then open [http://localhost:7777/config](http://localhost:7777/config).
 `GET /config` is the payoff: it describes the registered agent, model,
 database, domains, and enabled interfaces that clients and the control plane
 can use. Open `/openapi.json` or `/docs` to inspect the complete REST route
-surface.
+surface. To turn off the [API docs and schema](./06_customize/#api-documentation),
+pass `docs_enabled=False` to `AgentOS`.
 
 ## Files
 
@@ -56,6 +57,10 @@ surface.
 | [23_skills](./23_skills/) | Serve local skills through an Agent and execute checked-in skill scripts through the AgentOS run API. |
 | [24_showcase](./24_showcase/) | Run the secure, traced capstone with RAG, web and finance research, a Team, and a real evaluation. |
 | [25_agentos_tools](./25_agentos_tools/) | Answer platform ops questions (usage, latency, tool statistics) with an agent using AgentOSTools. |
+| [26_authorization](./26_authorization/) | Replace the built-in scope check with managed roles, a user directory, an IdP, ReBAC, or your own provider. |
+| [28_compaction](./28_compaction/) | Keep long sessions inside the context window, and fold a session on demand over the `/compact` route. |
+| [32_github](./32_github/) | Receive a GitHub App's signed deliveries for chosen repositories, hand each new issue or comment to a handler, and act with the App's installation token. |
+| [33_msteams](./33_msteams/) | Serve Microsoft Teams agents, teams, and workflows in personal chats, group chats, and channels, with inbound media. |
 
 ## Canonical ports
 
@@ -102,6 +107,10 @@ surface.
 | `23_skills` | `OPENAI_API_KEY` | Local sample-skill files with executable Python scripts |
 | `24_showcase` | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OS_SECURITY_KEY` | `./cookbook/scripts/run_pgvector.sh`, internet access, and tracing |
 | `25_agentos_tools` | `OPENAI_API_KEY` | Local SQLite with tracing enabled |
+| `26_authorization` | None for the local examples | Throwaway SQLite; `agno[os]`, and `agno[fga]` only to swap in a real OpenFGA |
+| `28_compaction` | `OPENAI_API_KEY` | `./cookbook/scripts/run_pgvector.sh`; AgentOS on 7777 for the REST script |
+| `32_github` | `GITHUB_WEBHOOK_SECRET`, `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY_PATH`, `GITHUB_REPOSITORY` for serving; none for `--check` | A GitHub App installed on the repository and ngrok; `--check` needs neither |
+| `33_msteams` | Microsoft app IDs, passwords, and tenant IDs; provider keys used by each served entity | `agno[msteams]`, a Teams bot (Azure Bot or Teams Developer Portal), and a public HTTPS callback; live checks need a Teams tenant |
 
 Run cookbook files with `.venvs/demo/bin/python`. Development checks use
 `.venv`.
