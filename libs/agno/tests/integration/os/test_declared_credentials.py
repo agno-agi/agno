@@ -1,5 +1,6 @@
 """External credentials and internal work share a declared identity and its live role."""
 
+import asyncio
 import time
 from uuid import uuid4
 
@@ -7,6 +8,7 @@ import jwt
 import pytest
 from fastapi.testclient import TestClient
 
+from agno.db.migrations.manager import MigrationManager
 from agno.db.sqlite import AsyncSqliteDb, SqliteDb
 from agno.os import AgentOS
 from agno.os.authz import Authorization, Role, ServiceAccount
@@ -199,6 +201,16 @@ def test_retire_or_reserve_identity(tmp_path, change):
         assert client.post(ROUTE, data=FIELDS, headers=headers).status_code == 401
 
 
+def _legacy_accounts(db):
+    """Simulate a pre-credential account table, including its version stamp."""
+    db._get_table("service_accounts", create_table_if_not_found=True)
+    with db.db_engine.begin() as conn:
+        for key in ("managed_by", "role_id", "deployment_id", "disabled_at"):
+            conn.exec_driver_sql(f'ALTER TABLE "{db.service_accounts_table_name}" DROP COLUMN {key}')
+    db._invalidate_table_cache(db.service_accounts_table_name)
+    db.upsert_schema_version(db.service_accounts_table_name, "3.3.0")
+
+
 def test_migrate_legacy_and_expire_one_credential(tmp_path):
     from concurrent.futures import ThreadPoolExecutor
 
@@ -208,10 +220,19 @@ def test_migrate_legacy_and_expire_one_credential(tmp_path):
     from agno.os.service_accounts import generate_token
 
     db = SqliteDb(db_file=str(tmp_path / "upgrade.db"))
+    _legacy_accounts(db)
     secret, digest, prefix = generate_token()
     legacy = Record(id=str(uuid4()), name="legacy", token_hash=digest, token_prefix=prefix, scopes=SCOPES)
     db.create_service_account(legacy.to_dict())
     assert "role_id" not in {c["name"] for c in inspect(db.db_engine).get_columns(db.service_accounts_table_name)}
+    app, _, path = server(db)
+    with TestClient(app) as client:
+        assert client.post(ROUTE, data=FIELDS, headers=bearer(secret)).status_code == 200
+        assert client.get(path + "/tokens", headers=ADMIN).status_code == 503
+    assert "role_id" not in {c["name"] for c in inspect(db.db_engine).get_columns(db.service_accounts_table_name)}
+    assert not inspect(db.db_engine).has_table("agno_service_account_tokens")
+
+    asyncio.run(MigrationManager(db).up(table_type="service_accounts"))
     app, auth, path = server(db)
     with TestClient(app) as client:
         assert client.post(ROUTE, data=FIELDS, headers=bearer(secret)).status_code == 200
@@ -449,12 +470,12 @@ def test_upgrade_without_schema_permissions(tmp_path, monkeypatch):
         sqlstate = "42501"
 
     def denied(*args):
-        raise ProgrammingError("ALTER TABLE", {}, InsufficientPrivilege())
+        raise ProgrammingError("CREATE TABLE", {}, InsufficientPrivilege())
 
     db = SqliteDb(db_file=str(tmp_path / "restricted.db"))
     with TestClient(server(db, auto_provision=False)[0]):
         pass
-    monkeypatch.setattr("agno.db.sql.service_account_tokens._migrate", denied)
+    monkeypatch.setattr("agno.db.sql.service_account_tokens._prepare_tables", denied)
     app, auth, path = server(db)
     with TestClient(app) as client:
         client.portal.call(auth.service_accounts["docs-sync-worker"]._require_active, db)
@@ -468,6 +489,7 @@ def test_tokenless_upgrade_and_explicit_migration(tmp_path, monkeypatch):
 
     file = tmp_path / "tokenless.db"
     db = SqliteDb(db_file=str(file))
+    _legacy_accounts(db)
     app, auth, path = server(db, auto_provision=False, audit=False)
     with TestClient(app) as client:
         account = auth.service_accounts["docs-sync-worker"]
@@ -575,3 +597,20 @@ def test_delegated_authority_keeps_credential(tmp_path):
 
         with pytest.raises(InputCheckError):
             client.portal.call(_check_job_credential, app, restored, job)
+
+
+async def test_async_migration_provisions_missing_tables_at_current_parent_version(tmp_path):
+    from sqlalchemy import inspect
+
+    file = str(tmp_path / "current.db")
+    db = AsyncSqliteDb(db_file=file, service_accounts_table="workers")
+    try:
+        await db._get_table("service_accounts", create_table_if_not_found=True)
+        manager = MigrationManager(db)
+        assert await db.get_latest_schema_version("workers") == manager.latest_schema_version.public
+        await manager.up(table_type="service_accounts")
+        await manager.up(table_type="service_accounts")
+        async with db.db_engine.connect() as conn:
+            assert await conn.run_sync(lambda sync: inspect(sync).has_table("workers_tokens"))
+    finally:
+        await db.close()

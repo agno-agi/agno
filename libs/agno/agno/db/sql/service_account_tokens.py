@@ -6,10 +6,14 @@ import time
 from typing import Any, Callable, Dict, Optional
 from uuid import uuid4
 
-from sqlalchemy import BigInteger, Column, ForeignKey, Index, MetaData, String, Table, func, inspect, select, text
+from sqlalchemy import Table, func, inspect, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from agno.db.schemas.authz import AUTHZ_AUDIT_TABLE_SCHEMA
+from agno.db.schemas.service_account_tokens import (
+    DECLARED_ACCOUNT_COLUMNS,
+    credential_token_table,
+    credential_audit_table,
+)
 
 
 class CredentialConflict(Exception):
@@ -34,56 +38,24 @@ def _lock_sqlite_writer(conn: Any) -> None:
         conn.exec_driver_sql("BEGIN IMMEDIATE")
 
 
-def _migrate(conn: Any, accounts: Table, audit: Table) -> None:
-    """Add optional deployment metadata in place. Old clients can still insert legacy accounts."""
-    if conn.dialect.name == "postgresql":
-        conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:name))"), {"name": audit.fullname})
-    else:
-        _lock_sqlite_writer(conn)
-    columns = {c["name"] for c in inspect(conn).get_columns(accounts.name, schema=accounts.schema)}
-    table = conn.dialect.identifier_preparer.format_table(accounts)
-    for name, sql_type in (
-        ("managed_by", "VARCHAR"),
-        ("role_id", "VARCHAR"),
-        ("disabled_at", "BIGINT"),
-        ("deployment_id", "VARCHAR"),
-    ):
-        if name not in columns:
-            conn.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}")
-    _token_table(accounts).create(conn, checkfirst=True)
-    # The audit table can be shared by several custom account tables.
-    audit.create(conn, checkfirst=True)
-
-
-def _token_table(accounts: Table) -> Table:
-    name = "agno_service_account_tokens" if accounts.name == "agno_service_accounts" else accounts.name + "_tokens"
-    table = Table(
-        name,
-        MetaData(),
-        Column("id", String, primary_key=True),
-        Column("service_account_id", String, ForeignKey(accounts.c.id, ondelete="CASCADE"), nullable=False, index=True),
-        Column("name", String, nullable=False),
-        Column("token_hash", String, nullable=False, unique=True),
-        Column("token_prefix", String, nullable=False),
-        Column("created_at", BigInteger, nullable=False),
-        Column("created_by", String, nullable=False),
-        Column("expires_at", BigInteger, nullable=False),
-        Column("last_used_at", BigInteger),
-        Column("revoked_at", BigInteger),
-        Column("revoked_by", String),
-        Column("rotated_from_id", String),
-        schema=accounts.schema,
-    )
-    active = table.c.revoked_at.is_(None)
-    Index(
-        "uq_" + name + "_active_name",
-        table.c.service_account_id,
-        table.c.name,
-        unique=True,
-        sqlite_where=active,
-        postgresql_where=active,
-    )
-    return table
+def _prepare_tables(conn: Any, tokens: Table, audit: Table, create: bool) -> bool:
+    if create:
+        # Custom account tables may share one audit table across replicas.
+        if conn.dialect.name == "postgresql":
+            conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:name))"), {"name": audit.fullname})
+        else:
+            _lock_sqlite_writer(conn)
+    inspector = inspect(conn)
+    for table in (tokens, audit):
+        if not inspector.has_table(table.name, schema=table.schema):
+            if not create:
+                return False
+            table.create(conn)
+        elif not set(table.c.keys()).issubset(
+            c["name"] for c in inspector.get_columns(table.name, schema=table.schema)
+        ):
+            raise RuntimeError(f"Incomplete credential schema for {table.fullname}")
+    return True
 
 
 async def _accounts(db: Any, create: bool = False) -> Any:
@@ -97,35 +69,31 @@ class CredentialStore:
 
     def __init__(self, db: Any, accounts: Table, audit: Table, deployment_id: str, sink: Any):
         self.db, self.accounts, self.audit = db, accounts, audit
-        self.tokens = _token_table(accounts)
+        self.tokens = credential_token_table(accounts)
         self.deployment_id = deployment_id
         self.sink = sink
 
     @classmethod
     async def _prepare(
-        cls, db: Any, deployment_id: str, *, migrate: bool, sink: Any = None
+        cls, db: Any, deployment_id: str, *, create: bool, sink: Any = None
     ) -> Optional["CredentialStore"]:
-        accounts = await _accounts(db, create=migrate)
+        accounts = await _accounts(db, create=create)
         if accounts is None:
             return None
-        schema: Dict[str, Any] = AUTHZ_AUDIT_TABLE_SCHEMA
-        audit = Table(
-            db.authz_audit_table_name,
-            MetaData(),
-            *(
-                Column(name, spec["type"], **{k: v for k, v in spec.items() if k != "type"})
-                for name, spec in schema.items()
-            ),
-            schema=accounts.schema,
-        )
-        if migrate:
-            await _transaction(db, _migrate, accounts, audit)
-            if "managed_by" not in accounts.c:
-                db._invalidate_table_cache(accounts.name)
-                accounts = await _accounts(db)
-        elif "managed_by" not in accounts.c:
+        if not DECLARED_ACCOUNT_COLUMNS.keys() <= set(accounts.c.keys()):
+            if create:
+                from agno.utils.log import log_warning
+
+                log_warning(
+                    "Existing service accounts require migration for named credentials. "
+                    "Run python -m agno.db.migrations.service_account_tokens and restart."
+                )
             return None
-        return cls(db, accounts, audit, deployment_id, sink)
+        audit = credential_audit_table(accounts, db.authz_audit_table_name)
+        store = cls(db, accounts, audit, deployment_id, sink)
+        if not await _transaction(db, _prepare_tables, store.tokens, audit, create):
+            return None
+        return store
 
     async def _change(self, operation: Callable[..., Any]) -> Any:
         from agno.os.authz.audit import AuditEvent

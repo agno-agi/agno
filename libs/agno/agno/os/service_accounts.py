@@ -418,16 +418,16 @@ async def _prepare_credentials(app: Any, *, auto_provision: bool, explicit_id: b
         credentials = await CredentialStore._prepare(
             db,
             app.state.service_account_deployment_id,
-            migrate=auto_provision and store._has_declared_accounts,
+            create=auto_provision and store._has_declared_accounts,
             sink=sink,
         )
     except ProgrammingError as exc:
-        # PostgreSQL can grant workers access to existing accounts without ALTER or CREATE.
+        # PostgreSQL can grant workers access to existing accounts without CREATE.
         sqlstate = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
         if not (auto_provision and store._has_declared_accounts and sqlstate == "42501"):
             raise
         log_warning(
-            "Cannot migrate service account credentials with this database user. "
+            "Cannot provision service account credentials with this database user. "
             "Run python -m agno.db.migrations.service_account_tokens as the schema owner and restart. "
             "Credential management is unavailable until then."
         )

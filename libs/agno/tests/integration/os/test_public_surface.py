@@ -475,7 +475,7 @@ def test_private_background_workflow_and_revocation_across_replicas(engine, mana
         assert second.post(route, headers=headers, data=fields).status_code == 401
 
 
-def test_replicas_upgrade_tokenless_accounts_together(engine):
+def test_replicas_provision_credentials_together(engine):
     """Each replica has an independent pool and table cache, as on a rolling upgrade."""
     import asyncio
     from threading import Barrier
@@ -536,3 +536,34 @@ async def test_public_limiter_on_transaction_pool(engine, autocommit):
             assert not public.limiter.consume("run", client_id="third").allowed
     finally:
         pooled.dispose()
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_migrate_custom_account_table(engine, use_async):
+    from sqlalchemy import inspect
+
+    from agno.db.migrations.manager import MigrationManager
+    from agno.db.postgres import AsyncPostgresDb
+
+    schema = "credentials_" + uuid4().hex[:8]
+    config = dict(db_schema=schema, service_accounts_table="workers")
+    db = PostgresDb(db_engine=engine, **config)
+    db._get_table("service_accounts", create_table_if_not_found=True)
+    with engine.begin() as conn:
+        conn.exec_driver_sql(f'ALTER TABLE "{schema}".workers DROP COLUMN role_id')
+    db._invalidate_table_cache("workers")
+    db.upsert_schema_version("workers", "3.3.0")
+    adapter = AsyncPostgresDb(db_url=engine.url.render_as_string(hide_password=False), **config) if use_async else db
+    try:
+        manager = MigrationManager(adapter)
+        await manager.up(table_type="service_accounts")
+        await manager.up(table_type="service_accounts")
+        inspector = inspect(engine)
+        assert "role_id" in {c["name"] for c in inspector.get_columns("workers", schema=schema)}
+        assert inspector.has_table("workers_tokens", schema=schema)
+        assert inspector.has_table(db.authz_audit_table_name, schema=schema)
+        assert inspector.get_foreign_keys("workers_tokens", schema=schema)[0]["referred_table"] == "workers"
+        assert db.get_latest_schema_version("workers") == manager.latest_schema_version.public
+    finally:
+        if use_async:
+            await adapter.close()
