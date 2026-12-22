@@ -581,7 +581,7 @@ class AgentOS:
         *,
         goals: Optional[Union["GoalsConfig", List["Goal"], Literal[False]]] = None,
         docs_enabled: Optional[bool] = None,
-        eval_suites: Optional[List[EvalSuite]] = None,
+        evals: Optional[List[EvalSuite]] = None,
     ):
         """Initialize AgentOS.
 
@@ -686,7 +686,7 @@ class AgentOS:
             filesystem: A FileSystem, or a list of them, to include in the OS. Each one is listed in
                 /config and browsable through the /filesystem routes whether or not an agent holds
                 it. An agent gets file tools on one only by holding it.
-            eval_suites: List of eval suites to include in the OS
+            evals: List of eval suites to include in the OS
         """
         from agno.os.manager import OSManager
 
@@ -720,7 +720,7 @@ class AgentOS:
         self.workflows: Optional[List[Union[Workflow, RemoteWorkflow, WorkflowFactory]]] = workflows
         self.a2a_interface = a2a_interface
         self.knowledge = knowledge
-        self.eval_suites = eval_suites
+        self.evals = evals
         self._eval_suites: Optional[List[EvalSuite]] = None
         self.filesystems: List["FileSystem"] = self._normalize_filesystems(filesystem)
         self.settings = settings if settings is not None else AgentOSSettings()
@@ -1530,7 +1530,7 @@ class AgentOS:
         teams = self._teams
         registered: List[EvalSuite] = []
         seen_ids: set[str] = set()
-        for eval_suite in self.eval_suites or []:
+        for eval_suite in self.evals or []:
             if not eval_suite.id or not eval_suite.cases:
                 log_warning(f"Eval suite '{eval_suite.id}' is not served: it needs an id and at least one case.")
                 continue

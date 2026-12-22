@@ -188,6 +188,6 @@ def test_duplicate_eval_suite_ids_keep_the_first():
     first = EvalSuite(id="same-id", cases=(Case(name="a", agent=agent, input="q", criteria="k"),))
     second = EvalSuite(id="same-id", cases=(Case(name="b", agent=agent, input="q", criteria="k"),))
 
-    agent_os = AgentOS(agents=[agent], eval_suites=[first, second], telemetry=False)
+    agent_os = AgentOS(agents=[agent], evals=[first, second], telemetry=False)
 
     assert agent_os._eval_suites == [first]

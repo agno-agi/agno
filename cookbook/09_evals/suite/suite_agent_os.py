@@ -66,7 +66,7 @@ suite = EvalSuite(
 # ---------------------------------------------------------------------------
 # Create AgentOS
 # ---------------------------------------------------------------------------
-agent_os = AgentOS(agents=[agent], eval_suites=[suite], db=db)
+agent_os = AgentOS(agents=[agent], evals=[suite], db=db)
 app = agent_os.get_app()
 
 # ---------------------------------------------------------------------------
