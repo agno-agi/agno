@@ -3,10 +3,10 @@
 from agno.knowledge.page.context import EvidencePage, PageContext, PageEvidence
 from agno.knowledge.page.filesystem import PageFileSystem
 from agno.knowledge.page.search import (
-    CompactPageSearch,
     CompactResult,
     ConfidenceResult,
     PageSearchResult,
+    SearchResultFormat,
     prepare_page_query,
     to_page_path,
     to_site_path,
@@ -40,7 +40,6 @@ from agno.knowledge.page.types import (
 from agno.knowledge.reader.utils.mdx import DocumentationMarkdown, normalize_mdx
 
 __all__ = [
-    "CompactPageSearch",
     "CompactResult",
     "ConfidenceResult",
     "DocumentationMarkdown",
@@ -68,6 +67,7 @@ __all__ = [
     "PageSyncProgress",
     "SearchHit",
     "SearchResult",
+    "SearchResultFormat",
     "SearchUnavailable",
     "SyncFailed",
     "SyncReport",

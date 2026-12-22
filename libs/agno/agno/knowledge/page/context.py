@@ -9,7 +9,14 @@ from dataclasses import dataclass
 from html import escape
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Literal, Optional, Union
 
-from agno.knowledge.page.search import CompactPageSearch, PageSearchResult, _normalize, to_page_path
+from agno.knowledge.page.search import (
+    PageSearchResult,
+    SearchResultFormat,
+    _asearch_pages,
+    _normalize,
+    _search_pages,
+    to_page_path,
+)
 from agno.knowledge.page.types import SearchUnavailable
 
 if TYPE_CHECKING:
@@ -160,7 +167,7 @@ class PageContext:
     """Stateless Agent and Team provider. expand/aexpand also accept a saved compact result."""
 
     knowledge: Knowledge
-    page_output: CompactPageSearch
+    search_result_format: SearchResultFormat
     include_previous_query: bool
     expand_pages: bool
     max_page_chars: int
@@ -235,9 +242,9 @@ class PageContext:
         if not query:
             return ""
         try:
-            result = self.page_output.run(self.knowledge, query, alternatives=alternatives)
+            result = self.search_result_format.format(_search_pages(self.knowledge, query, alternatives))
         except SearchUnavailable:
-            return self.renderer(PageEvidence(error=self.page_output.unavailable_message))
+            return self.renderer(PageEvidence(error=self.search_result_format.unavailable_message))
         return self.renderer(self.expand(result))
 
     async def __acall__(self, run_input: Any, session: Any = None, run_context: Optional[RunContext] = None) -> str:
@@ -245,7 +252,7 @@ class PageContext:
         if not query:
             return ""
         try:
-            result = await self.page_output.arun(self.knowledge, query, alternatives=alternatives)
+            result = self.search_result_format.format(await _asearch_pages(self.knowledge, query, alternatives))
         except SearchUnavailable:
-            return self.renderer(PageEvidence(error=self.page_output.unavailable_message))
+            return self.renderer(PageEvidence(error=self.search_result_format.unavailable_message))
         return self.renderer(await self.aexpand(result))

@@ -3901,13 +3901,14 @@ def test_docs_shared_url_database_and_studio_restart(engine, docs_site):
 
 @pytest.mark.asyncio
 async def test_compact_context_retains_sections_across_republication(docs_site, monkeypatch):
-    from agno.knowledge.page import CompactPageSearch
+    from agno.knowledge import SearchResultFormat
 
     docs, site = docs_site
     assert docs.refresh().updated == 2
-    search = CompactPageSearch(score_field="confidence", score_precision=3)
-    context = docs.context(page_output=search)
-    saved = await search.arun(docs, " Agent  ", alternatives=["agent"])
+    docs.search_result_format = SearchResultFormat(score_field="confidence", score_precision=3)
+    context = docs.context()
+    search = docs.search_tool()
+    saved = (await search.ainvoke(query=" Agent  ", alternatives=["agent"])).structured_content
     hit = saved["results"][0]
     assert hit["url"] == "https://public.example.org/docs/agent" and hit["path"] == "/agent"
     assert docs.vector_db.embedder.calls[2:] == ["Agent"]
@@ -3924,7 +3925,7 @@ async def test_compact_context_retains_sections_across_republication(docs_site, 
         assert first.unavailable and first.coverage == "excerpts" and first.revision == hit["revision"]
         assert hit["content"] in first.body and "Newer version" not in evidence.render()
         assert evidence.pages[1].coverage == "full"
-    fresh = search.run(docs, "Agent")
+    fresh = search.invoke(query="Agent").structured_content
     assert fresh["results"][0]["revision"] != hit["revision"]
     assert "Newer version" in (await context.aexpand(fresh)).pages[0].body
     before = len(docs.vector_db.embedder.calls)
@@ -4089,10 +4090,10 @@ def test_docs_concurrent_first_refresh_claims_catalog_once(docs_site):
 @pytest.mark.asyncio
 async def test_shared_page_tools_and_registered_eval_use_published_revision(docs_site):
     from agno.eval import SearchCase, SearchEval
-    from agno.knowledge.page import CompactPageSearch
+    from agno.knowledge import SearchResultFormat
 
     docs, site = docs_site
-    search = docs.search_tool(page_output=CompactPageSearch(score_field="confidence", score_precision=3))
+    search = docs.search_tool(search_result_format=SearchResultFormat(score_field="confidence", score_precision=3))
     files = docs.filesystem.tool(empty_index_message="No pages")
     empty = await files.ainvoke(command="ls /")
     assert empty.is_error and empty.content == "No pages"
@@ -4106,6 +4107,14 @@ async def test_shared_page_tools_and_registered_eval_use_published_revision(docs
     ).arun()
     assert report.corpus_revision and report.results[0].first_rank == 1
     assert docs.vector_db.embedder.calls[calls:] == ["Agent"]
+    sample = await SearchEval(
+        search=search,
+        corpus=docs,
+        match_on="path",
+        cases=[SearchCase("Agent", "/agent", category="guide"), SearchCase("skip", "/missing", category="other")],
+    ).arun(category="guide")
+    assert sample.status == "SAMPLE" and sample.results[0].first_rank == 1
+    assert docs.vector_db.embedder.calls[calls:] == ["Agent", "Agent"]
 
     site[docs.url + "/agent.md"] = "# Agent\n\nUpdated Agent guide.\n"
     assert (await docs.arefresh()).updated == 1

@@ -8,9 +8,12 @@ from datetime import datetime, timezone
 from time import perf_counter
 from typing import Any, Callable, Optional, Sequence, Union
 
-from agno.eval._report import Metadata, resolve_metadata
+from agno.eval._corpus import _catalogs
+from agno.eval._report import Metadata, knowledge_info, resolve_metadata, resource_id
+from agno.eval.agent_as_judge import _DEFAULT_JUDGE_MODEL_ID
 from agno.eval.search import SearchEval, SearchEvalResult
-from agno.eval.suite import EvalSuite, SuiteResult, arun_cases
+from agno.eval.suite import Case, CaseResult, EvalSuite, SuiteResult, arun_cases
+from agno.scorer.judge import JudgeScorer
 
 Evaluation = Union[EvalSuite, SearchEval]
 
@@ -30,6 +33,10 @@ class EvaluationResults:
             for s in self.results.values()
         ):
             return "ERROR"
+        if any(result.status == "ERROR" for result in self.results.values()):
+            return "ERROR"
+        if any(result.status == "DIAGNOSTIC" for result in self.results.values()):
+            return "DIAGNOSTIC"
         if any(result.status == "FAIL" for result in self.results.values()):
             return "FAIL"
         if any(result.status == "SAMPLE" for result in self.results.values()):
@@ -38,7 +45,7 @@ class EvaluationResults:
 
     @property
     def exit_code(self) -> int:
-        return {"PASS": 0, "SAMPLE": 0, "FAIL": 1, "ERROR": 2}[self.status]
+        return {"PASS": 0, "DIAGNOSTIC": 0, "SAMPLE": 0, "FAIL": 1, "ERROR": 2}[self.status]
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -58,6 +65,7 @@ def _select(
     tag: Optional[str],
     limit: Optional[int],
     workers: Optional[int],
+    gate: bool = True,
     category: Optional[str] = None,
 ) -> list[Evaluation]:
     if not evaluations or not all(isinstance(e, (EvalSuite, SearchEval)) for e in evaluations):
@@ -67,9 +75,11 @@ def _select(
     selected = [e for e in evaluations if suite is None or e.id == suite]
     if not selected:
         raise ValueError(f"unknown evaluation {suite}")
-    if limit is not None or workers is not None:
+    if type(gate) is not bool:
+        raise ValueError("gate must be a boolean")
+    if not gate or limit is not None or workers is not None:
         if len(selected) != 1 or not isinstance(selected[0], SearchEval):
-            raise ValueError("limit and workers require selecting one search evaluation")
+            raise ValueError("limit, workers and no-gate require selecting one search evaluation")
         if any(n is not None and (type(n) is not int or n < 1) for n in (limit, workers)):
             raise ValueError("limit and workers must be positive")
     for ev in selected:
@@ -83,6 +93,17 @@ def _select(
     return selected
 
 
+def _judge_id(case: Case, row: CaseResult, default: Any) -> Optional[str]:
+    # A scorer owning the criteria supersedes both the suite and runner defaults.
+    for check in case._checks():
+        if isinstance(check, JudgeScorer) and (check.use_case_criteria or not case.criteria):
+            return resource_id(check.model)
+    configured = case.judge_model or default
+    if configured is None and row.judge_passed is not None:
+        return _DEFAULT_JUDGE_MODEL_ID
+    return resource_id(configured)
+
+
 async def arun_evals(
     evaluations: Sequence[Evaluation],
     *,
@@ -92,26 +113,40 @@ async def arun_evals(
     category: Optional[str] = None,
     limit: Optional[int] = None,
     workers: Optional[int] = None,
+    gate: bool = True,
     db: Any = None,
     judge_model: Any = None,
     default_timeout: int = 120,
     metadata: Optional[Metadata] = None,
     on_case_end: Optional[Callable[[Any, Any], None]] = None,
 ) -> EvaluationResults:
-    selected = _select(evaluations, suite, name, tag, limit, workers, category=category)
+    selected = _select(evaluations, suite, name, tag, limit, workers, gate, category=category)
     start = perf_counter()
     timestamp = datetime.now(timezone.utc).isoformat()
     extra = await resolve_metadata(metadata)
     reports: dict[str, Union[SearchEvalResult, SuiteResult]] = {}
     config: dict[str, Any] = {}
+    catalogs: dict[int, Any] = {}
     for ev in selected:
         config[ev.id] = {"name": ev.name, "type": type(ev).__name__, "tag": tag, "case": name}
         if isinstance(ev, SearchEval):
             if category is not None:
                 config[ev.id]["category"] = category
-            reports[ev.id] = await ev.arun(
-                name=name, tag=tag, category=category, limit=limit, workers=workers, on_case_end=on_case_end
-            )
+            token = _catalogs.set(catalogs)
+            try:
+                search_report = await ev.arun(
+                    name=name,
+                    tag=tag,
+                    category=category,
+                    limit=limit,
+                    workers=workers,
+                    on_case_end=on_case_end,
+                    **({"gate": False} if not gate else {}),
+                )
+            finally:
+                _catalogs.reset(token)
+            reports[ev.id] = search_report
+            config[ev.id]["corpus_revision"] = search_report.corpus_revision
         else:
             cases = ev.select(name=name, tag=tag)
             report = await arun_cases(
@@ -121,8 +156,9 @@ async def arun_evals(
             config[ev.id]["cases"] = [
                 {
                     "name": case.name,
-                    "model": getattr(row.response, "model", None),
-                    "judge_model": getattr(case.judge_model or judge_model, "id", None),
+                    "model": resource_id(getattr(row.response, "model", None)),
+                    "judge_model": _judge_id(case, row, judge_model),
+                    **knowledge_info(getattr(case.agent or case.team, "knowledge", None)),
                     "timeout_seconds": case.timeout_seconds or default_timeout,
                 }
                 for case, row in zip(cases, report.results)

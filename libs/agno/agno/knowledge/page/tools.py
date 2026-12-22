@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Optional
 
 from pydantic import Field, TypeAdapter
 
-from agno.knowledge.page.search import CompactPageSearch, CompactResult, ConfidenceResult
+from agno.knowledge.page.search import (
+    CompactResult,
+    ConfidenceResult,
+    SearchResultFormat,
+    _asearch_pages,
+    _search_pages,
+)
 from agno.knowledge.page.types import PageCommandResult, PageError, SearchResult, tool_error
 from agno.tools.function import ToolResult
 from agno.utils.callables import _run_bound
@@ -131,13 +136,14 @@ def page_search_tool(
     tool_name: str,
     description: Optional[str],
     max_output_bytes: int,
-    page_output: Optional[CompactPageSearch] = None,
+    search_result_format: Optional[SearchResultFormat] = None,
     run_response: Any = None,
 ) -> Function | Toolkit:
     from agno.tools.function import Function
 
-    if transport == "shared" and page_output is None:
-        page_output = CompactPageSearch()
+    output = SearchResultFormat._resolve(search_result_format, knowledge.search_result_format)
+    if transport == "shared" and output is None:
+        output = SearchResultFormat()
     if transport not in ("chat", "mcp", "shared") or not tool_name.strip():
         raise ValueError("Use a nonempty tool name and chat, mcp or shared transport")
     # The same bound page search itself enforces, so a configured tool cannot build
@@ -147,9 +153,12 @@ def page_search_tool(
     if type(max_output_bytes) is not int or not MAX_JSON_BYTES <= max_output_bytes <= MAX_SEARCH_JSON_BYTES:
         raise ValueError(f"max_output_bytes must be an integer from {MAX_JSON_BYTES} through {MAX_SEARCH_JSON_BYTES}")
 
+    if output is not None and max_output_bytes != MAX_SEARCH_JSON_BYTES:
+        raise ValueError("Set the byte budget on search_result_format instead of max_output_bytes")
+
     def present(result: SearchResult, query: str, response: Any) -> Any:
-        if page_output is not None:
-            compact, retained, text = page_output._project(result)
+        if output is not None:
+            compact, retained, text = output._project(result)
             # References describe exactly the sections the model received.
             if response is not None:
                 result = result.model_copy(update={"results": tuple(retained)})
@@ -174,16 +183,16 @@ def page_search_tool(
             raise exc
         if isinstance(exc, _InvalidQuery):
             message = str(exc)
-        elif page_output is not None and (transport == "shared" or isinstance(exc, PageError)):
-            message = page_output.unavailable_message
+        elif output is not None and (transport == "shared" or isinstance(exc, PageError)):
+            message = output.unavailable_message
         else:
             message = exc.code if isinstance(exc, PageError) else "invalid_request"
         if transport == "mcp":
             from fastmcp.exceptions import ToolError
 
             raise ToolError(message) from exc
-        if page_output is not None:
-            text = json.dumps({"error": message, "results": []}, ensure_ascii=page_output.ensure_ascii)
+        if output is not None:
+            text = output._error_json(message)
             if transport == "shared":
                 return ToolResult(content=text, is_error=True, mcp_error=message)
             return text
@@ -214,8 +223,8 @@ def page_search_tool(
         try:
             if transport == "shared":
                 validate(query, alternatives, extra)
-            if page_output is not None:
-                result = page_output._search(knowledge, query, alternatives)
+            if output is not None:
+                result = _search_pages(knowledge, query, alternatives)
             else:
                 result = knowledge.search_pages(query, alternatives=alternatives, max_output_bytes=max_output_bytes)
             return present(result, query, response_for(run_context))
@@ -228,8 +237,8 @@ def page_search_tool(
         try:
             if transport == "shared":
                 validate(query, alternatives, extra)
-            if page_output is not None:
-                result = await page_output._asearch(knowledge, query, alternatives)
+            if output is not None:
+                result = await _asearch_pages(knowledge, query, alternatives)
             else:
                 result = await knowledge.asearch_pages(
                     query, alternatives=alternatives, max_output_bytes=max_output_bytes
@@ -249,10 +258,10 @@ def page_search_tool(
         _run_bound(handler, run_response)
 
     entrypoint = asearch if async_mode else search
-    if transport in ("mcp", "shared") and page_output is not None:
+    if transport in ("mcp", "shared") and output is not None:
         phrase = Annotated[str, Field(min_length=1, max_length=500)]
         phrases = Optional[Annotated[list[phrase], Field(max_length=3)]]
-        schema = ConfidenceResult if page_output.score_field == "confidence" else CompactResult
+        schema = ConfidenceResult if output.score_field == "confidence" else CompactResult
         entrypoint.__annotations__.update(query=phrase, alternatives=phrases)
         entrypoint.__annotations__["return"] = schema
         if transport == "shared":
