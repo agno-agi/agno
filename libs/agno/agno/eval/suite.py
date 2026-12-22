@@ -71,14 +71,12 @@ class JudgeMode(str, Enum):
 
 @dataclass(frozen=True)
 class Case:
-    """One eval case: an input to one agent or team, plus optional judge/reliability checks."""
+    """An input and its checks. An EvalSuite can supply the agent or team and shared checks."""
 
     name: str
     # The run input: a str, or a Message, e.g. to attach an image by url or filepath to the turn.
     input: Union[str, Message]
-    # The agent or team under test: pass exactly one of agent= or team= (separate fields,
-    # mirroring AccuracyEval, so a Team never rides in a param named 'agent'). A Team routes
-    # reliability through team_response=.
+    # Set one target here or use the suite's agent or team.
     agent: Optional[Agent] = None
     team: Optional[Team] = None
     tags: Tuple[str, ...] = ()
@@ -134,38 +132,31 @@ class Case:
     scorers: Sequence[Scorer] = ()
     inherit_scorers: bool = True
     short_circuit: Optional[bool] = None
-    _unbound: bool = field(default=False, repr=False)
-
-    @classmethod
-    def inherit(cls, name: str, input: Union[str, Message], **kwargs: Any) -> "Case":
-        """Defer target and check validation until the containing suite supplies defaults."""
-        return cls(name, input, _unbound=True, **kwargs)
 
     def __post_init__(self) -> None:
-        if self._unbound:
-            return
-        if sum(isinstance(s, JudgeScorer) and s.use_case_criteria for s in self._checks()) > 1:
-            raise ValueError("only one judge can handle case criteria")
-        if self.judge_mode == JudgeMode.NUMERIC and any(
-            isinstance(s, JudgeScorer) and s.use_case_criteria and s.mode != "numeric" for s in self._checks()
-        ):
-            raise ValueError("numeric case criteria require a numeric JudgeScorer")
-        # Exactly one of agent/team: neither has anything to run, both is ambiguous.
-        if self.agent is None and self.team is None:
-            raise ValueError(f"case {self.name!r}: provide one of 'agent' or 'team'")
         if self.agent is not None and self.team is not None:
             raise ValueError(f"case {self.name!r}: provide only one of 'agent' or 'team'")
-        # Truthiness, not `is None`: criteria="" or expected_tool_calls=() would
-        # otherwise construct a case whose checks pass vacuously - a green CI gate
-        # that verified nothing. A scorer instance is always truthy, so `is None`.
-        if not self.criteria and not self.expected_tool_calls and self.scorer is None and not self.scorers:
-            raise ValueError(f"case {self.name!r} has no checks: set criteria, expected_tool_calls, and/or scorer")
         # A raw string bypasses the JudgeMode type, so reject an unknown mode and, for NUMERIC, a
         # judge_threshold outside 1-10. Membership accepts the enum members and their equal strings.
         if self.judge_mode not in (JudgeMode.BINARY, JudgeMode.NUMERIC):
             raise ValueError(f"case {self.name!r}: judge_mode must be a JudgeMode, got {self.judge_mode!r}")
         if self.judge_mode == JudgeMode.NUMERIC and not 1 <= self.judge_threshold <= 10:
             raise ValueError(f"case {self.name!r}: judge_threshold must be 1-10, got {self.judge_threshold}")
+
+        judges = [s for s in self._checks() if isinstance(s, JudgeScorer) and s.use_case_criteria]
+        if len(judges) > 1:
+            raise ValueError(f"case {self.name!r}: only one judge can handle case criteria")
+        if judges and self.judge_mode == JudgeMode.NUMERIC and judges[0].mode != "numeric":
+            raise ValueError(f"case {self.name!r}: numeric case criteria require a numeric JudgeScorer")
+
+    def _validate_ready(self) -> None:
+        if self.agent is None and self.team is None:
+            raise ValueError(f"case {self.name!r} requires an agent or team on the case or its EvalSuite")
+        if not self.criteria and not self.expected_tool_calls and self.scorer is None and not self.scorers:
+            raise ValueError(
+                f"case {self.name!r} has no checks: set criteria, expected_tool_calls, scorer or scorers "
+                "on the case, or provide criteria or scorers on its EvalSuite"
+            )
 
     def _checks(self) -> Tuple[Scorer, ...]:
         return (*self.scorers, *((self.scorer,) if self.scorer is not None else ()))
@@ -176,11 +167,11 @@ class EvalSuite:
     """A named set of cases, so AgentOS can list and run the suite by id."""
 
     id: str
-    cases: Tuple[Case, ...]
+    cases: Sequence[Case]
     name: Optional[str] = None
     description: Optional[str] = None
 
-    # Materialize once. AgentOS replaces bound cases when applying the caller identity.
+    # InitVars keep defaults off the suite so replacing cases in AgentOS never reapplies them.
     agent: InitVar[Optional[Agent]] = None
     team: InitVar[Optional[Team]] = None
     judge_model: InitVar[Optional[Model]] = None
@@ -203,38 +194,23 @@ class EvalSuite:
     ) -> None:
         if agent is not None and team is not None:
             raise ValueError("provide at most one suite agent or team")
-        if not any(
-            (
-                agent is not None,
-                team is not None,
-                judge_model is not None,
-                user_id is not None,
-                timeout_seconds is not None,
-                criteria,
-                scorers,
-                short_circuit,
-                any(c._unbound for c in self.cases),
-            )
-        ):
-            return
-        bound = []
+        resolved = []
         for case in self.cases:
-            inherit = case.agent is None and case.team is None
-            bound.append(
-                replace(
-                    case,
-                    _unbound=False,
-                    agent=agent if inherit else case.agent,
-                    team=team if inherit else case.team,
-                    judge_model=case.judge_model if case.judge_model is not None else judge_model,
-                    user_id=case.user_id if case.user_id is not None else user_id,
-                    timeout_seconds=case.timeout_seconds if case.timeout_seconds is not None else timeout_seconds,
-                    criteria=case.criteria if case.criteria is not None else criteria,
-                    scorers=(*scorers, *case.scorers) if case.inherit_scorers else case.scorers,
-                    short_circuit=case.short_circuit if case.short_circuit is not None else short_circuit,
-                )
+            use_suite_target = case.agent is None and case.team is None
+            effective = replace(
+                case,
+                agent=agent if use_suite_target else case.agent,
+                team=team if use_suite_target else case.team,
+                judge_model=case.judge_model if case.judge_model is not None else judge_model,
+                user_id=case.user_id if case.user_id is not None else user_id,
+                timeout_seconds=case.timeout_seconds if case.timeout_seconds is not None else timeout_seconds,
+                criteria=case.criteria if case.criteria is not None else criteria,
+                scorers=(*scorers, *case.scorers) if case.inherit_scorers else tuple(case.scorers),
+                short_circuit=case.short_circuit if case.short_circuit is not None else short_circuit,
             )
-        object.__setattr__(self, "cases", tuple(bound))
+            effective._validate_ready()
+            resolved.append(effective)
+        object.__setattr__(self, "cases", tuple(resolved))
 
     def select(self, *, tag: Optional[str] = None, name: Optional[str] = None) -> Tuple[Case, ...]:
         """The cases a tag or case name selects."""
@@ -433,7 +409,7 @@ def _input_text(case: Case) -> str:
 
 
 def _component_id(case: Case) -> str:
-    # Exactly one of agent/team is set (enforced at construction); fall back to the case name.
+    # Fall back to the case name for targets without an id.
     if case.agent is not None:
         return case.agent.id or case.name
     if case.team is not None:
@@ -858,8 +834,9 @@ async def arun_cases(
         cases = cases.cases
     selected = [case for case in cases if _case_matches(case, tag=tag, name=name)]
 
-    if any(case._unbound for case in selected):
-        raise ValueError("bind Case.inherit through EvalSuite before execution")
+    for case in selected:
+        case._validate_ready()
+
     results: List[CaseResult] = []
     for case in selected:
         start_hook_error: Optional[str] = None
@@ -1212,6 +1189,14 @@ async def acli(
                 if not _write_json_output(console, args.json_output, payload):
                     return 1
             return 0
+
+        # Reject incomplete standalone cases before connecting any tools.
+        try:
+            for case in selected:
+                case._validate_ready()
+        except ValueError as exc:
+            console.print(escape(str(exc)))
+            return 2
 
     # Connected here, after the --list and no-match early returns, so only an
     # actual run pays for (and has to tear down) live MCP sessions.

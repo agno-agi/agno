@@ -85,11 +85,10 @@ def suite(db):
     return EvalSuite(
         id="assistant-quality",
         name="Assistant quality",
+        agent=agent,
         cases=(
-            Case(
-                name="multiplies", agent=agent, input="10 times 5", expected_tool_calls=("multiply",), tags=("smoke",)
-            ),
-            Case(name="adds", agent=agent, input="10 plus 5", expected_tool_calls=("add",)),
+            Case(name="multiplies", input="10 times 5", expected_tool_calls=("multiply",), tags=("smoke",)),
+            Case(name="adds", input="10 plus 5", expected_tool_calls=("add",)),
         ),
     )
 
@@ -1196,7 +1195,7 @@ def test_composed_registered_suite_persists_checks(db):
     agent = Agent(id="assistant", db=db)
     registered = EvalSuite(
         "graded",
-        (Case.inherit("multiply", "question", tags=("math",)),),
+        (Case("multiply", "question", tags=("math",)),),
         agent=agent,
         scorers=[OutputScorer(required=["50"]), ToolCallScorer(["multiply"])],
     )
