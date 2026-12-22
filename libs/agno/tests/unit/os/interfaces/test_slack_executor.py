@@ -1,7 +1,7 @@
 import asyncio
 import json
 from types import SimpleNamespace
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Tuple
 from unittest.mock import ANY, AsyncMock, Mock, patch
 
 import httpx
@@ -22,6 +22,7 @@ from agno.os.interfaces.slack.executor import DecisionRefused, continue_run, run
 from agno.os.interfaces.slack.handlers import handle_message
 from agno.os.interfaces.slack.types import ParsedDecision
 from agno.os.job_queue import WORKER_LOST_REPLY
+from agno.run import steer as steer_module
 from agno.run.agent import (
     RunCompletedEvent,
     RunContentEvent,
@@ -34,6 +35,7 @@ from agno.run.agent import (
 )
 from agno.run.base import RunErrorCause, RunStatus
 from agno.run.requirement import RunRequirement
+from agno.run.steering_management import InMemoryRunSteeringManager
 from agno.run.workflow import WorkflowPausedEvent
 from agno.team import Team
 from agno.tools import tool
@@ -1931,3 +1933,308 @@ class TestDecisionNotRecorded:
             await hitl.handle_submit(_submit_payload(_approved_blocks()), client, ctx)
         entity.acontinue_run.assert_called_once()
         assert "resumed" in stream_text(client)
+
+
+# -- Steering a running run --
+
+_RESEARCH_CALL = {
+    "id": "c1",
+    "type": "function",
+    "function": {"name": "research", "arguments": json.dumps({"topic": "solar"})},
+}
+
+
+@pytest.fixture
+def manager(monkeypatch) -> InMemoryRunSteeringManager:
+    fresh = InMemoryRunSteeringManager()
+    monkeypatch.setattr(steer_module, "_steering_manager", fresh)
+    monkeypatch.setattr(executor, "_STEER_POLL_SECONDS", 0.01)
+    return fresh
+
+
+def _steering_scene(ctx: Any) -> Tuple[EventContext, EventContext]:
+    """A started run in a thread, and a second message of the same person in that thread."""
+    running = make_message_event_context(ctx, ts="100.1")
+    follow_up = make_message_event_context(ctx, text="only the summary", ts="100.2", thread_ts="100.1")
+    ctx.runs.register(running)
+    ctx.runs.register(follow_up)
+    ctx.runs.mark_started(running.run_id)
+    return running, follow_up
+
+
+class TestSteering:
+    @pytest.mark.asyncio
+    async def test_message_to_a_running_run_stops_its_tool_call_and_is_taken_in(self, manager, tmp_path):
+        researching = asyncio.Event()
+
+        async def research(topic: str) -> str:
+            """Research a topic."""
+            researching.set()
+            # Nothing sets this: only the steer ends the call
+            await asyncio.Event().wait()
+            return "notes on " + topic
+
+        model = FakeModel(_RESEARCH_CALL)
+        agent = Agent(id="agent-1", model=model, tools=[research], db=AsyncSqliteDb(db_file=str(tmp_path / "a.db")))
+        ctx = make_ctx(agent=agent, streaming=True)
+        client = make_client()
+        running, follow_up = _steering_scene(ctx)
+        task = asyncio.ensure_future(run_event(running, client, ctx))
+        await asyncio.wait_for(researching.wait(), timeout=5)
+        steering = asyncio.ensure_future(run_event(follow_up, client, ctx))
+        await asyncio.wait_for(asyncio.gather(task, steering), timeout=5)
+        # The follow-up joined the running run instead of starting a run of its own
+        assert model.calls == 2
+        stored = await agent.aget_run_output(run_id=running.run_id, session_id=running.session_id)
+        assert "only the summary" in [m.content for m in stored.messages if m.role == "user"]
+        assert "was interrupted" in [m.content for m in stored.messages if m.role == "tool"][0]
+        assert manager.get_pending_steers(running.run_id) == []
+
+    @pytest.mark.asyncio
+    async def test_tool_call_the_message_stopped_closes_its_card_as_stopped(self, manager, tmp_path):
+        researching = asyncio.Event()
+
+        async def research(topic: str) -> str:
+            """Research a topic."""
+            researching.set()
+            await asyncio.Event().wait()
+            return "notes on " + topic
+
+        agent = Agent(
+            id="agent-1",
+            model=FakeModel(_RESEARCH_CALL),
+            tools=[research],
+            db=AsyncSqliteDb(db_file=str(tmp_path / "a.db")),
+        )
+        ctx = make_ctx(agent=agent, streaming=True)
+        client = make_client()
+        running, follow_up = _steering_scene(ctx)
+        task = asyncio.ensure_future(run_event(running, client, ctx))
+        await asyncio.wait_for(researching.wait(), timeout=5)
+        steering = asyncio.ensure_future(run_event(follow_up, client, ctx))
+        await asyncio.wait_for(asyncio.gather(task, steering), timeout=5)
+        # The call did not fail, and the note the model reads is not shown
+        assert final_cards(client) == [("research: stopped", "complete")]
+        outputs = [
+            chunk.get("output")
+            for call in client.chat_appendStream.call_args_list + client.chat_stopStream.call_args_list
+            for chunk in call.kwargs.get("chunks") or []
+        ]
+        assert not any(output and "was interrupted" in output for output in outputs)
+
+    @pytest.mark.asyncio
+    async def test_tool_that_cannot_be_interrupted_finishes_before_the_message_is_taken_in(self, manager, tmp_path):
+        gate = asyncio.Event()
+        researching = asyncio.Event()
+
+        @tool(interruptible=False)
+        async def research(topic: str) -> str:
+            """Research a topic."""
+            researching.set()
+            await gate.wait()
+            return "notes on " + topic
+
+        model = FakeModel(_RESEARCH_CALL)
+        agent = Agent(id="agent-1", model=model, tools=[research], db=AsyncSqliteDb(db_file=str(tmp_path / "a.db")))
+        ctx = make_ctx(agent=agent, streaming=True)
+        client = make_client()
+        running, follow_up = _steering_scene(ctx)
+        task = asyncio.ensure_future(run_event(running, client, ctx))
+        await asyncio.wait_for(researching.wait(), timeout=5)
+        steering = asyncio.ensure_future(run_event(follow_up, client, ctx))
+        await asyncio.sleep(0.05)
+        gate.set()
+        await asyncio.wait_for(asyncio.gather(task, steering), timeout=5)
+        stored = await agent.aget_run_output(run_id=running.run_id, session_id=running.session_id)
+        assert [m.content for m in stored.messages if m.role == "tool"] == ["notes on solar"]
+        assert "only the summary" in [m.content for m in stored.messages if m.role == "user"]
+
+    @pytest.mark.asyncio
+    async def test_without_steer_interrupt_the_message_waits_for_the_tool_call(self, manager, tmp_path):
+        gate = asyncio.Event()
+        researching = asyncio.Event()
+
+        async def research(topic: str) -> str:
+            """Research a topic."""
+            researching.set()
+            await gate.wait()
+            return "notes on " + topic
+
+        model = FakeModel(_RESEARCH_CALL)
+        agent = Agent(id="agent-1", model=model, tools=[research], db=AsyncSqliteDb(db_file=str(tmp_path / "a.db")))
+        ctx = make_ctx(agent=agent, streaming=True, steer_interrupt=False)
+        client = make_client()
+        running, follow_up = _steering_scene(ctx)
+        task = asyncio.ensure_future(run_event(running, client, ctx))
+        await asyncio.wait_for(researching.wait(), timeout=5)
+        steering = asyncio.ensure_future(run_event(follow_up, client, ctx))
+        await asyncio.sleep(0.05)
+        gate.set()
+        await asyncio.wait_for(asyncio.gather(task, steering), timeout=5)
+        stored = await agent.aget_run_output(run_id=running.run_id, session_id=running.session_id)
+        # The tool call ran to its end, and the message joined the run after it
+        assert [m.content for m in stored.messages if m.role == "tool"] == ["notes on solar"]
+        assert "only the summary" in [m.content for m in stored.messages if m.role == "user"]
+        assert model.calls == 2
+
+    @pytest.mark.asyncio
+    async def test_checkpointed_run_whose_model_call_was_stopped_took_the_message(self, manager, tmp_path):
+        thinking = asyncio.Event()
+
+        async def on_call() -> None:
+            # Only the first model call waits, for the steer to stop it
+            if not thinking.is_set():
+                thinking.set()
+                await asyncio.Event().wait()
+
+        model = FakeModel(on_call=on_call)
+        agent = Agent(
+            id="agent-1",
+            model=model,
+            checkpoint="tool-batch",
+            db=AsyncSqliteDb(db_file=str(tmp_path / "a.db")),
+        )
+        ctx = make_ctx(agent=agent, streaming=True)
+        client = make_client()
+        running, follow_up = _steering_scene(ctx)
+        task = asyncio.ensure_future(run_event(running, client, ctx))
+        await asyncio.wait_for(thinking.wait(), timeout=5)
+        steering = asyncio.ensure_future(run_event(follow_up, client, ctx))
+        await asyncio.wait_for(asyncio.gather(task, steering), timeout=5)
+        # The run answered the message, which a checkpoint without a tool result leaves pending
+        assert model.calls == 1
+        stored = await agent.aget_run_output(run_id=running.run_id, session_id=running.session_id)
+        assert "only the summary" in [m.content for m in stored.messages if m.role == "user"]
+        assert manager.get_pending_steers(running.run_id) == []
+
+    @pytest.mark.asyncio
+    async def test_steer_of_a_run_that_ends_first_is_withdrawn(self, manager):
+        ctx = make_ctx(agent=Agent(id="agent-1", model=FakeModel()), streaming=True)
+        client = make_client()
+        running, follow_up = _steering_scene(ctx)
+        steering = asyncio.ensure_future(executor._steer_running(follow_up, client, ctx))
+        await asyncio.sleep(0.05)
+        assert len(manager.get_pending_steers(running.run_id)) == 1
+        # The run ends with no tool batch left to take the message in
+        ctx.runs.unregister(running.run_id)
+        assert await asyncio.wait_for(steering, timeout=5) is False
+        assert manager.get_pending_steers(running.run_id) == []
+        assert posted(client) == []
+
+    @pytest.mark.asyncio
+    async def test_follow_up_is_not_steered_when_steering_is_off(self, manager):
+        ctx = make_ctx(agent=Agent(id="agent-1", model=FakeModel()), streaming=True, steer=False)
+        client = make_client()
+        running, follow_up = _steering_scene(ctx)
+        assert await asyncio.wait_for(executor._steer_running(follow_up, client, ctx), timeout=5) is False
+        assert manager.get_pending_steers(running.run_id) == []
+        assert posted(client) == []
+
+    @pytest.mark.asyncio
+    async def test_choice_on_a_view_is_not_steered(self, manager):
+        ctx = make_ctx(agent=Agent(id="agent-1", model=FakeModel()), streaming=True)
+        client = make_client()
+        running, follow_up = _steering_scene(ctx)
+        # A click on a view's choice is a turn of its own, even while the same person's run is going
+        follow_up.choice = 1
+        assert await asyncio.wait_for(executor._steer_running(follow_up, client, ctx), timeout=5) is False
+        assert manager.get_pending_steers(running.run_id) == []
+        assert posted(client) == []
+
+    @pytest.mark.asyncio
+    async def test_steer_a_run_drops_as_it_ends_runs_on_its_own(self, manager, tmp_path):
+        hooking = asyncio.Event()
+
+        # Work after the answer: a steer sent then is not taken in, and is dropped when the run ends
+        async def audit(run_output: Any, agent: Agent) -> None:
+            hooking.set()
+            await asyncio.sleep(0.2)
+
+        model = FakeModel()
+        agent = Agent(id="agent-1", model=model, post_hooks=[audit], db=AsyncSqliteDb(db_file=str(tmp_path / "a.db")))
+        ctx = make_ctx(agent=agent, streaming=True)
+        client = make_client()
+        running, follow_up = _steering_scene(ctx)
+        task = asyncio.ensure_future(run_event(running, client, ctx))
+        await asyncio.wait_for(hooking.wait(), timeout=5)
+        steering = asyncio.ensure_future(run_event(follow_up, client, ctx))
+        await asyncio.wait_for(asyncio.gather(task, steering), timeout=5)
+        assert model.calls == 2
+
+    @pytest.mark.asyncio
+    async def test_steer_of_a_paused_run_is_withdrawn(self, manager):
+        ctx = make_ctx(agent=Agent(id="agent-1", model=FakeModel()), streaming=True)
+        client = make_client()
+        running, follow_up = _steering_scene(ctx)
+        steering = asyncio.ensure_future(executor._steer_running(follow_up, client, ctx))
+        await asyncio.sleep(0.05)
+        ctx.runs.park_paused(running)
+        # The message is left to the path that says the run waits on a decision
+        assert await asyncio.wait_for(steering, timeout=5) is False
+        assert manager.get_pending_steers(running.run_id) == []
+        assert posted(client) == []
+
+    @pytest.mark.asyncio
+    async def test_steer_whose_pending_read_fails_is_withdrawn(self, manager):
+        ctx = make_ctx(agent=Agent(id="agent-1", model=FakeModel()), streaming=True)
+        client = make_client()
+        running, follow_up = _steering_scene(ctx)
+        with (
+            patch.object(manager, "aget_pending_steers", AsyncMock(side_effect=RuntimeError("down"))),
+            patch.object(executor, "log_error"),
+        ):
+            assert await asyncio.wait_for(executor._steer_running(follow_up, client, ctx), timeout=5) is False
+        assert manager.get_pending_steers(running.run_id) == []
+        assert posted(client) == []
+
+    @pytest.mark.asyncio
+    async def test_message_of_another_person_is_not_steered(self, manager):
+        ctx = make_ctx(agent=Agent(id="agent-1", model=FakeModel()), streaming=True)
+        client = make_client()
+        running = make_message_event_context(ctx, ts="100.1")
+        other = make_message_event_context(ctx, text="only the summary", ts="100.2", thread_ts="100.1", user="U456")
+        ctx.runs.register(running)
+        ctx.runs.register(other)
+        ctx.runs.mark_started(running.run_id)
+        assert await executor._steer_running(other, client, ctx) is False
+        assert manager.get_pending_steers(running.run_id) == []
+
+    @pytest.mark.asyncio
+    async def test_message_to_a_running_team_run_stops_its_tool_call_and_is_taken_in(self, manager, tmp_path):
+        researching = asyncio.Event()
+
+        async def research(topic: str) -> str:
+            """Research a topic."""
+            researching.set()
+            await asyncio.Event().wait()
+            return "notes on " + topic
+
+        model = FakeModel(_RESEARCH_CALL)
+        team = Team(
+            id="team-1",
+            model=model,
+            members=[Agent(model=FakeModel())],
+            tools=[research],
+            db=AsyncSqliteDb(db_file=str(tmp_path / "t.db")),
+        )
+        ctx = make_ctx(agent=None, team=team, streaming=True)
+        client = make_client()
+        running, follow_up = _steering_scene(ctx)
+        task = asyncio.ensure_future(run_event(running, client, ctx))
+        await asyncio.wait_for(researching.wait(), timeout=5)
+        steering = asyncio.ensure_future(run_event(follow_up, client, ctx))
+        await asyncio.wait_for(asyncio.gather(task, steering), timeout=5)
+        assert model.calls == 2
+        stored = await team.aget_run_output(run_id=running.run_id, session_id=running.session_id)
+        assert "only the summary" in [m.content for m in stored.messages if m.role == "user"]
+        assert "was interrupted" in [m.content for m in stored.messages if m.role == "tool"][0]
+        assert final_cards(client) == [("research: stopped", "complete")]
+
+    @pytest.mark.asyncio
+    async def test_entity_that_cannot_be_steered_leaves_the_message_to_run_on_its_own(self, manager):
+        ctx = make_ctx(agent=make_streaming_entity(), streaming=True)
+        client = make_client()
+        running, follow_up = _steering_scene(ctx)
+        assert await asyncio.wait_for(executor._steer_running(follow_up, client, ctx), timeout=5) is False
+        assert manager.get_pending_steers(running.run_id) == []
+        assert posted(client) == []

@@ -68,6 +68,7 @@ class _ToolRef:
     label: str  # Display title, e.g. "Researcher: web_search"
     errored: bool
     denied: bool = False  # The user denied this call on an approval card
+    interrupted: bool = False  # A steer stopped this call before it returned
 
 
 def _extract_tool_ref(chunk: BaseRunOutputEvent, state: StreamState, *, fallback_id: str | None = None) -> _ToolRef:
@@ -79,7 +80,10 @@ def _extract_tool_ref(chunk: BaseRunOutputEvent, state: StreamState, *, fallback
     label = f"{member}: {tool_name}" if member else tool_name
     tid = task_id(member, call_id) if call_id else None  # type: ignore[arg-type]
     errored = bool(tool.tool_call_error) if tool else False
-    return _ToolRef(tid=tid, label=label, errored=errored, denied=call_id in state.denied_tool_call_ids)
+    interrupted = bool(tool.interrupted) if tool else False
+    return _ToolRef(
+        tid=tid, label=label, errored=errored, denied=call_id in state.denied_tool_call_ids, interrupted=interrupted
+    )
 
 
 async def _emit_task(
@@ -217,6 +221,11 @@ async def _on_tool_call_completed(chunk: BaseRunOutputEvent, state: StreamState,
             state.complete_task(ref.tid)
             await _emit_task(stream, ref.tid, f"{ref.label}: denied", "complete")
             return False
+        if ref.interrupted:
+            # A call a steer stopped did not fail either: its card closes as complete
+            state.complete_task(ref.tid)
+            await _emit_task(stream, ref.tid, f"{ref.label}: stopped", "complete")
+            return False
         if ref.errored:
             state.error_task(ref.tid)
         else:
@@ -236,6 +245,10 @@ async def _on_tool_call_error(chunk: BaseRunOutputEvent, state: StreamState, str
             state.complete_task(ref.tid)
             await _emit_task(stream, ref.tid, f"{ref.label}: denied", "complete")
             return False
+        if ref.interrupted:
+            state.complete_task(ref.tid)
+            await _emit_task(stream, ref.tid, f"{ref.label}: stopped", "complete")
+            return False
         state.error_task(ref.tid)
         await _emit_task(stream, ref.tid, ref.label, "error", output=str(error_msg))
     return False
@@ -253,6 +266,22 @@ async def _on_run_content(chunk: BaseRunOutputEvent, state: StreamState, stream:
         # The final answer replaces the draft an output model was given
         state.intermediate_buffer = ""
         state.append_content(content)
+    return False
+
+
+async def _on_run_steered(chunk: BaseRunOutputEvent, state: StreamState, stream: SlackStream) -> bool:
+    if _is_member_event(chunk, state):
+        return False
+    if getattr(chunk, "interrupt", False):
+        # A member's call that the steer cancelled sends no completed event: its card closes as stopped
+        chunks = state.resolve_all_pending("complete", suffix="stopped")
+        if chunks:
+            await stream.append(markdown_text="", chunks=chunks)
+    # What was shown stays above the steer; the answer to it opens a new message below it
+    if state.has_content():
+        await stream.append(markdown_text=state.flush())
+    await stream.continue_below()
+    state.sent_text = False
     return False
 
 
@@ -464,6 +493,7 @@ HANDLERS: Dict[str, _EventHandler] = {
     RunEvent.tool_call_error.value: _on_tool_call_error,
     RunEvent.run_content.value: _on_run_content,
     RunEvent.run_intermediate_content.value: _on_run_intermediate_content,
+    RunEvent.run_steered.value: _on_run_steered,
     RunEvent.memory_update_started.value: _on_memory_update_started,
     RunEvent.memory_update_completed.value: _on_memory_update_completed,
     RunEvent.run_completed.value: _on_run_completed,

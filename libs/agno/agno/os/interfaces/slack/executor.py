@@ -31,6 +31,7 @@ from agno.os.interfaces.slack.durable import (
     cancel_reaches,
     continue_payload,
     live_reply_mark,
+    steer_reaches,
     turn_payload,
     waits_behind_stop,
 )
@@ -81,6 +82,8 @@ from agno.run.background import (
     terminal_run_event_from_run_output,
 )
 from agno.run.base import RunErrorCause, RunStatus
+from agno.run.cancel import ais_run_executing
+from agno.run.steer import aack_steers, asteer_run, get_steering_manager
 from agno.team import RemoteTeam, Team
 from agno.utils.log import log_error, log_warning
 from agno.workflow import RemoteWorkflow, Workflow
@@ -113,6 +116,9 @@ _REMOTE_TYPES = (RemoteAgent, RemoteTeam, RemoteWorkflow)
 
 # How long a queued run whose ticket is no longer live may take to show how it ended
 _TICKET_SETTLED_SECONDS = 10.0
+
+# How often a steering message checks whether the running run took it
+_STEER_POLL_SECONDS = 0.5
 
 # Stands for the stored run of a ticket a worker has not settled yet
 _UNSETTLED_RUN = SimpleNamespace(status=RunStatus.running)
@@ -655,6 +661,129 @@ async def reply_error(error: BaseException, event_context: "EventContext", clien
         log_error(f"Failed to post Slack error reply: {str(e)}")
 
 
+async def _steer_running(event_context: "EventContext", client: Any, ctx: "SlackContext") -> bool:
+    """Steer the sender's running run in this thread with the message; True when that run took it.
+
+    A message that arrives while the same person's Agent or Team run is still going is taken into that run instead of
+    starting a second one: with steer_interrupt it stops the model call or the tool calls the run is in and is taken
+    in at once, else it is taken in after the current tool batch. A tool that cannot be interrupted finishes first.
+    A run that ends before taking it leaves the message to run on its own.
+    """
+    entity = ctx.entity
+    if not ctx.steer or not isinstance(entity, (Agent, Team)) or event_context.event.get("files"):
+        return False
+    # A choice on a view is a turn of its own: it is marked on the view and runs once per button
+    if event_context.choice is not None:
+        return False
+    # A stopped run ends at its next step, so a message sent after the Stop waits for it instead of steering it
+    running = [
+        t
+        for t in ctx.runs.find(event_context.channel, event_context.thread_ts)
+        if t.run_id != event_context.run_id
+        and ctx.runs.is_started(t.run_id)
+        and t.user_id == event_context.user_id
+        and not t.stopped
+    ]
+    if not running:
+        return False
+    run_id = running[-1].run_id
+    try:
+        if not await steer_reaches(run_id):
+            return False
+        message_text = await with_linked_messages(
+            event_context.text, event_context.channel, client, event_context.event.get("attachments")
+        )
+        steer = await asteer_run(run_id, message_text, interrupt=ctx.steer_interrupt)
+    except ValueError:
+        # A message with no text is not a steer, and runs on its own
+        return False
+    except Exception as e:
+        log_error(f"Failed to steer run {run_id}: {str(e)}")
+        return False
+    # Reads in a row that lack the steer; one alone can be a failed read
+    missing = 0
+    try:
+        while True:
+            # A Stop on the thread stops a message waiting to be taken in, as it stops the run the message waits on
+            if event_context.stopped:
+                await aack_steers(run_id, [steer.id])
+                await _reply(client, ctx, event_context, STOPPED_TEXT)
+                return True
+            # Read before the pending steers, so a run that took the message just before ending counts as taking it
+            ended = ctx.runs.find_run(run_id) is None
+            try:
+                pending = {s.id for s in await get_steering_manager().aget_pending_steers(run_id)}
+                # A run that ends for good drops the steers it did not take in, once it no longer executes
+                executing = steer.id not in pending and not ended and await ais_run_executing(run_id)
+            except Exception as e:
+                log_error(f"Failed to read the steers of run {run_id}: {str(e)}")
+                await aack_steers(run_id, [steer.id])
+                return False
+            if steer.id not in pending:
+                # A steer leaves the pending ones once the run has taken it in, or once the run ended without it
+                missing += 1
+                if missing >= 2 and (executing or ended):
+                    if ended and not await _run_holds_steer(ctx, running[-1], steer.id):
+                        return False
+                    return True
+            else:
+                missing = 0
+                parked = ctx.runs.is_parked(run_id)
+                if parked or ended:
+                    # A checkpointed run whose first model call the steer stopped holds it and still lists it pending
+                    if await _run_holds_steer(ctx, running[-1], steer.id):
+                        await aack_steers(run_id, [steer.id])
+                        return True
+                # A paused run is continued from its decisions, not with new input: the message waits for the decision
+                if parked:
+                    await aack_steers(run_id, [steer.id])
+                    return False
+                # A run that ended without taking it, e.g. one that failed first, leaves the message to run on its own;
+                # it is withdrawn first so a later continuation of that run does not take it in again
+                if ended:
+                    await aack_steers(run_id, [steer.id])
+                    return False
+            await asyncio.sleep(_STEER_POLL_SECONDS)
+    except asyncio.CancelledError:
+        await _queue_withdrawn_steer(event_context, client, ctx, run_id, steer.id)
+        raise
+
+
+async def _run_holds_steer(ctx: "SlackContext", event_context: "EventContext", steer_id: str) -> bool:
+    """Whether the stored run holds the steer as a message; False when it cannot be read.
+
+    Unlike astored_steers, a run with no tool result yet counts: a steer that stopped its first model call is held.
+    """
+    try:
+        run = await ctx.entity.aget_run_output(run_id=event_context.run_id, session_id=event_context.session_id)
+    except Exception:
+        return False
+    return any(message.id == steer_id for message in getattr(run, "messages", None) or [])
+
+
+async def _queue_withdrawn_steer(
+    event_context: "EventContext", client: Any, ctx: "SlackContext", run_id: str, steer_id: str
+) -> None:
+    """At shutdown, withdraw a message still waiting to steer and give it the durable ticket a second message gets."""
+    try:
+        pending = {s.id for s in await get_steering_manager().aget_pending_steers(run_id)}
+        # A steer no longer pending was taken in by the run
+        if steer_id not in pending:
+            return
+        await aack_steers(run_id, [steer_id])
+        message_text, run_kwargs = await _prepare(event_context, ctx, client)
+        payload = turn_payload(ctx, event_context, message_text, run_kwargs)
+        if payload is not None:
+            event_context.queued = True
+            try:
+                await accept_turn(ctx, event_context, payload)
+            except Exception:
+                event_context.queued = False
+                raise
+    except Exception as e:
+        log_error(f"Failed to queue the message that waited to steer run {run_id}: {str(e)}")
+
+
 async def run_event(
     event_context: "EventContext",
     client: Any,
@@ -673,6 +802,8 @@ async def run_event(
             else contextlib.nullcontext()
         )
         with scope:
+            if await _steer_running(event_context, client, ctx):
+                return
             # A message with no user (a bot's own post) in a channel has no human recipient, which a stream needs
             if ctx.streaming and (event_context.event.get("user") or event_context.event.get("channel_type") == "im"):
                 parked = await _run_streaming(event_context, client, ctx, on_start=on_start)

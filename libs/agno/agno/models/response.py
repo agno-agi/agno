@@ -49,6 +49,9 @@ class ToolExecution:
     # If True, the agent will stop executing after this tool call.
     stop_after_tool_call: bool = False
 
+    # If True, a steer stopped this call before it returned a result.
+    interrupted: Optional[bool] = None
+
     created_at: int = field(default_factory=lambda: int(time()))
 
     # User control flow (HITL) fields
@@ -124,6 +127,7 @@ class ToolExecution:
             result=data.get("result"),
             child_run_id=data.get("child_run_id"),
             stop_after_tool_call=data.get("stop_after_tool_call", False),
+            interrupted=data.get("interrupted"),
             requires_confirmation=data.get("requires_confirmation"),
             confirmed=data.get("confirmed"),
             confirmation_note=data.get("confirmation_note"),

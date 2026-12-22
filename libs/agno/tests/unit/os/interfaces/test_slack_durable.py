@@ -30,15 +30,17 @@ from agno.os.interfaces.slack import Slack, executor
 from agno.os.interfaces.slack import delivery as delivery_module
 from agno.os.interfaces.slack.context import new_event_context
 from agno.os.interfaces.slack.delivery import ReplyDelivery
-from agno.os.interfaces.slack.durable import reply_mark
+from agno.os.interfaces.slack.durable import reply_mark, steer_reaches
 from agno.os.interfaces.slack.events import STOPPED_TEXT
 from agno.os.interfaces.slack.executor import continue_run, run_event, stop_runs
 from agno.os.interfaces.slack.pause import _CARD_FAILED_MESSAGE
 from agno.os.interfaces.slack.runs import SlackRuns
 from agno.os.job_queue import QueueWorker, aenqueue_ticket, aprepare_queued_run, set_active_queue_worker
 from agno.os.managers import EventsBuffer, SSESubscriberManager
+from agno.run import steer as steer_module
 from agno.run.authorization import AUTHORIZATION_KEY, RunAuthorization
 from agno.run.base import RunStatus
+from agno.run.steering_management import InMemoryRunSteeringManager
 from agno.team import Team
 from agno.tools import tool
 
@@ -51,7 +53,7 @@ from .conftest import (
     make_message_event_context,
     slack_error,
 )
-from .test_slack_executor import _DANGER_CALL, _SKIP, FakeModel, TextBeforeSkipModel, stream_text
+from .test_slack_executor import _DANGER_CALL, _SKIP, FakeModel, TextBeforeSkipModel, posted, stream_text
 
 MANAGER_ID = "superagent"
 
@@ -402,6 +404,14 @@ def _other_replica(harness: Harness) -> QueueWorker:
     )
 
 
+@pytest.fixture
+def manager(monkeypatch) -> InMemoryRunSteeringManager:
+    fresh = InMemoryRunSteeringManager()
+    monkeypatch.setattr(steer_module, "_steering_manager", fresh)
+    monkeypatch.setattr(executor, "_STEER_POLL_SECONDS", 0.01)
+    return fresh
+
+
 class TestShutdown:
     @pytest.mark.asyncio
     async def test_shutdown_does_not_say_a_waiting_turn_stopped(self, durable):
@@ -438,6 +448,43 @@ class TestShutdown:
             await asyncio.sleep(0.01)
         await harness.ctx.runs.aclose(timeout=0.05)
         assert STOPPED_TEXT in stream_text(harness.client)
+
+    @pytest.mark.asyncio
+    async def test_shutdown_while_a_message_waits_to_steer_gives_it_a_ticket(self, durable, manager):
+        looking, release = asyncio.Event(), asyncio.Event()
+
+        async def until(condition: Any) -> None:
+            while not condition():
+                await asyncio.sleep(0.01)
+
+        # A tool that cannot be interrupted keeps the steer waiting until it ends
+        @tool(interruptible=False)
+        async def lookup() -> str:
+            """Look something up."""
+            looking.set()
+            await release.wait()
+            return "found"
+
+        call = {"id": "c1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}
+        harness = durable(tools=[lookup], tool_call=call)
+        await harness.worker.start()
+        first = harness.event_context(ts="100.1")
+        first_turn = asyncio.create_task(run_event(first, harness.client, harness.ctx))
+        await asyncio.wait_for(looking.wait(), 5)
+        waiting = harness.event_context(ts="100.2", thread_ts="100.1")
+        waiting_turn = asyncio.create_task(run_event(waiting, make_client(), harness.ctx))
+        try:
+            await asyncio.wait_for(until(lambda: manager.get_pending_steers(first.run_id)), 5)
+            # A shutdown cancels the task of the message waiting to steer
+            waiting_turn.cancel()
+            await asyncio.gather(waiting_turn, return_exceptions=True)
+            assert manager.get_pending_steers(first.run_id) == []
+            # The message keeps the durable ticket a second message gets, which survives the restart
+            assert (await harness.ticket(waiting.run_id))["status"] in ("queued", "running")
+        finally:
+            release.set()
+            first_turn.cancel()
+            await asyncio.gather(first_turn, return_exceptions=True)
 
 
 class TestStop:
@@ -505,13 +552,13 @@ class TestStop:
         first = harness.event_context(ts="100.1")
         first_turn = asyncio.create_task(run_event(first, harness.client, harness.ctx))
         await harness.wait_for_ticket(first.run_id, "running")
-        # A second message in the thread waits behind the first, which holds the session
-        waiting = harness.event_context(ts="100.2", thread_ts="100.1")
+        # Another person's message in the thread waits behind the first, which holds the session
+        waiting = harness.event_context(ts="100.2", thread_ts="100.1", user="U456")
         waiting_client = make_client()
         waiting_turn = asyncio.create_task(run_event(waiting, waiting_client, harness.ctx))
         await harness.wait_for_ticket(waiting.run_id, "queued")
         try:
-            await stop_runs(harness.ctx, harness.client, "U123", "C123", "100.1", [])
+            await stop_runs(harness.ctx, harness.client, "U456", "C123", "100.1", [])
             assert STOPPED_TEXT in stream_text(waiting_client)
             thinking.set()
             # Cancelled while it waited, or at its first step if a worker claimed it as the first turn stopped
@@ -589,7 +636,8 @@ class TestStop:
 
         try:
             await asyncio.wait_for(until(lambda: first.streaming_message_ts), 5)
-            waiting = harness.event_context(ts="100.2", thread_ts="100.1")
+            # Another person's message, which waits behind the first instead of steering it
+            waiting = harness.event_context(ts="100.2", thread_ts="100.1", user="U456")
             waiting_turn = asyncio.create_task(run_event(waiting, waiting_client, harness.ctx))
             await harness.wait_for_ticket(waiting.run_id, "queued")
             await harness.wait_for_stored(waiting)
@@ -645,6 +693,79 @@ class TestStop:
             release.set()
             first_turn.cancel()
             await asyncio.gather(first_turn, return_exceptions=True)
+
+    @pytest.mark.asyncio
+    async def test_thread_stop_says_a_message_waiting_to_steer_stopped(self, durable, manager):
+        looking, release = asyncio.Event(), asyncio.Event()
+
+        async def until(condition: Any) -> None:
+            while not condition():
+                await asyncio.sleep(0.01)
+
+        # A tool that cannot be interrupted keeps the steer waiting until it ends
+        @tool(interruptible=False)
+        async def lookup() -> str:
+            """Look something up."""
+            looking.set()
+            await release.wait()
+            return "found"
+
+        call = {"id": "c1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}
+        harness = durable(tools=[lookup], tool_call=call)
+        await harness.worker.start()
+        first = harness.event_context(ts="100.1")
+        first_turn = asyncio.create_task(run_event(first, harness.client, harness.ctx))
+        await asyncio.wait_for(looking.wait(), 5)
+        # A second message of the same person waits for the running turn to take it in, with no ticket of its own
+        waiting = harness.event_context(ts="100.2", thread_ts="100.1")
+        waiting_client = make_client()
+        waiting_turn = asyncio.create_task(run_event(waiting, waiting_client, harness.ctx))
+        try:
+            await asyncio.wait_for(until(lambda: manager.get_pending_steers(first.run_id)), 5)
+            await stop_runs(harness.ctx, harness.client, "U123", "C123", "100.1", [])
+            await asyncio.wait_for(waiting_turn, 5)
+            assert STOPPED_TEXT in posted(waiting_client)
+            assert manager.get_pending_steers(first.run_id) == []
+            assert await harness.ticket(waiting.run_id) is None
+        finally:
+            release.set()
+            for turn in (first_turn, waiting_turn):
+                turn.cancel()
+            await asyncio.gather(first_turn, waiting_turn, return_exceptions=True)
+
+
+class TestSteerReaches:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "ticket,reaches",
+        [
+            (None, True),
+            # A worker of another process may claim a ticket waiting in a shared queue
+            ({"status": "queued", "locked_by": None}, False),
+            ({"status": "running", "locked_by": "this-worker"}, True),
+            ({"status": "running", "locked_by": "other-worker"}, False),
+        ],
+    )
+    async def test_in_memory_steer_reaches_only_runs_of_this_process(self, manager, ticket, reaches):
+        worker = SimpleNamespace(worker_id="this-worker", store=SimpleNamespace(get_job=AsyncMock(return_value=ticket)))
+        with patch("agno.os.interfaces.slack.durable.get_active_queue_worker", return_value=worker):
+            assert await steer_reaches("run-1") is reaches
+
+    @pytest.mark.asyncio
+    async def test_in_memory_steer_reaches_a_ticket_waiting_in_the_in_memory_queue(self, manager, monkeypatch):
+        store = InMemoryQueueStore()
+        monkeypatch.setattr(store, "get_job", AsyncMock(return_value={"status": "queued", "locked_by": None}))
+        worker = SimpleNamespace(worker_id="this-worker", store=store)
+        with patch("agno.os.interfaces.slack.durable.get_active_queue_worker", return_value=worker):
+            assert await steer_reaches("run-1") is True
+
+    @pytest.mark.asyncio
+    async def test_shared_steer_reaches_runs_of_every_process(self, manager, monkeypatch):
+        monkeypatch.setattr(manager, "reaches_other_processes", True)
+        ticket = {"status": "running", "locked_by": "other-worker"}
+        worker = SimpleNamespace(worker_id="this-worker", store=SimpleNamespace(get_job=AsyncMock(return_value=ticket)))
+        with patch("agno.os.interfaces.slack.durable.get_active_queue_worker", return_value=worker):
+            assert await steer_reaches("run-1") is True
 
 
 class TestFallback:

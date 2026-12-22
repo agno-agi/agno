@@ -23,6 +23,7 @@ hands each event to the interface. The demo environment installs both.
 | `basic.py` | One persistent Agent; DMs versus channel mention filtering |
 | `thread_followups.py` | Choose which untagged replies to answer after a mention |
 | `streaming_ux.py` | Loading messages, suggested prompts, task cards, long replies, and Stop |
+| `steering.py` | A message sent while a reply is in progress stops it and is taken in at once (`Slack(..., steer=False)` turns it off; `steer_interrupt=False` waits for the current tool call) |
 | `slack_tools.py` | Channel history, threads, workspace search, and file transfer |
 | `user_memory.py` | Cross-thread user memory with resolved Slack identity |
 | `team.py` | A specialist support Team with workspace search |
