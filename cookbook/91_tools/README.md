@@ -41,9 +41,13 @@ under the same name count as one tool. Unknown or ambiguous names raise `ValueEr
   async tools or hooks. Generators stay lazy. Iterate the returned generator
   with `for` or `async for`. Iteration errors surface during consumption.
 - Standalone calls run the tool's validation and hooks with no Agent, Team, run
-  context or attached media. Active caller permissions still apply. Standalone
-  cache entries are separate from run entries. Use an Agent or Team for managed
-  connections, approvals, user input and external execution.
+  context or attached media. Active caller permissions still apply. A failed
+  pre-hook stops the call. Use an Agent or Team for managed connections,
+  approvals, user input and external execution.
+- Reuse the original tool for direct calls. Tools built for a specific run,
+  such as knowledge search with a bound response, raise `AgnoError`.
+  Standalone caches are separate from run caches. Bound methods and closures
+  keep their cached results within the same tool registration.
 - Existing tool registration and callable detection stay the same. Use
   `FunctionCall.execute()` or `aexecute()` when you need the full execution record.
 

@@ -69,8 +69,9 @@ from agno.run.team import (
 )
 from agno.session import TeamSession
 from agno.team._members import member_knowledge_filters, member_storage
-from agno.tools.function import Function, _run_bound
+from agno.tools.function import Function
 from agno.utils.agent import get_chat_history_json, search_chat_history_text
+from agno.utils.callables import _run_bound
 from agno.utils.knowledge import (
     get_agentic_or_user_search_filters,
     get_run_response_kwarg,

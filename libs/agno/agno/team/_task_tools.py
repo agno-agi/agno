@@ -63,7 +63,8 @@ from agno.team._default_tools import (
 )
 from agno.team._members import member_knowledge_filters, member_storage
 from agno.team.task import TaskList, TaskStatus, save_task_list
-from agno.tools.function import Function, _run_bound
+from agno.tools.function import Function
+from agno.utils.callables import _run_bound
 from agno.utils.events import (
     create_team_task_created_event,
     create_team_task_updated_event,

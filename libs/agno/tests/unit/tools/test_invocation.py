@@ -403,3 +403,22 @@ async def test_standalone_cache_is_local_to_the_registered_tool(tmp_path):
     assert second.invoke(query="q") == [{"id": "two"}]
     assert await first.ainvoke(query="q") == [{"id": "one"}]
     assert first.calls == second.calls == 1
+
+
+async def test_learning_tools_cannot_write_as_a_previous_user():
+    from unittest.mock import AsyncMock
+
+    from agno.learn.config import LearningMode, UserMemoryConfig
+    from agno.learn.stores.user_memory import UserMemoryStore
+
+    store = UserMemoryStore(config=UserMemoryConfig(db=Mock(), mode=LearningMode.AGENTIC))
+    store.run_memories_update = Mock()
+    store.arun_memories_update = AsyncMock()
+    (update,) = store.get_tools(user_id="previous")
+    (aupdate,) = await store.aget_tools(user_id="previous")
+    with pytest.raises(AgnoError, match="bound to a run"):
+        Function.from_callable(update).invoke(task="remember something")
+    with pytest.raises(AgnoError, match="bound to a run"):
+        await Toolkit(tools=[aupdate]).ainvoke(task="remember something")
+    store.run_memories_update.assert_not_called()
+    store.arun_memories_update.assert_not_called()

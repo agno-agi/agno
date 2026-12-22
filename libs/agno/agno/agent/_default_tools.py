@@ -24,8 +24,9 @@ from agno.models.message import Message, MessageReferences
 from agno.run import RunContext
 from agno.run.agent import RunOutput
 from agno.session import AgentSession
-from agno.tools.function import Function, _run_bound
+from agno.tools.function import Function
 from agno.utils.agent import get_chat_history_json, search_chat_history_text
+from agno.utils.callables import _run_bound
 from agno.utils.knowledge import get_agentic_or_user_search_filters, get_user_id_kwarg
 from agno.utils.log import (
     log_debug,

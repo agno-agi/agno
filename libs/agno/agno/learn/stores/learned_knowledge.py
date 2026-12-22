@@ -35,6 +35,7 @@ from agno.learn.config import LearnedKnowledgeConfig, LearningMode
 from agno.learn.schemas import LearnedKnowledge
 from agno.learn.stores.protocol import LearningStore
 from agno.learn.utils import to_dict_safe
+from agno.utils.callables import _run_bound
 from agno.utils.log import (
     log_debug,
     log_warning,
@@ -609,7 +610,7 @@ class LearnedKnowledgeStore(LearningStore):
                 return f"Learning saved: {title} (namespace: {namespace})"
             return "Failed to save learning"
 
-        return save_learning
+        return _run_bound(save_learning, user_id, agent_id, team_id)
 
     def _create_async_save_learning_tool(
         self,
@@ -654,7 +655,7 @@ class LearnedKnowledgeStore(LearningStore):
                 return f"Learning saved: {title} (namespace: {namespace})"
             return "Failed to save learning"
 
-        return save_learning
+        return _run_bound(save_learning, user_id, agent_id, team_id)
 
     # =========================================================================
     # Tool: search_learnings
@@ -698,7 +699,7 @@ class LearnedKnowledgeStore(LearningStore):
             formatted = self._format_learnings_list(learnings=results)
             return f"Found {len(results)} relevant learning(s):\n\n{formatted}"
 
-        return search_learnings
+        return _run_bound(search_learnings, user_id)
 
     def _create_async_search_learnings_tool(
         self,
@@ -738,7 +739,7 @@ class LearnedKnowledgeStore(LearningStore):
             formatted = self._format_learnings_list(learnings=results)
             return f"Found {len(results)} relevant learning(s):\n\n{formatted}"
 
-        return search_learnings
+        return _run_bound(search_learnings, user_id)
 
     # =========================================================================
     # Search Operations
