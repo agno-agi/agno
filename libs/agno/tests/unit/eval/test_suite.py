@@ -2395,3 +2395,56 @@ def test_evidence_outage_is_an_execution_error(outage):
     if outage:
         assert "ConnectionError" in row.error and "private" not in row.error
     judge._evaluator.arun.assert_not_awaited()
+
+
+def test_category_runners_and_offline_listing(tmp_path):
+    from agno.eval import SearchCase, SearchEval, arun_evals, run_evals
+    from agno.eval.metrics import HitRate
+
+    calls = []
+    search = SearchEval(
+        search=lambda q: calls.append(q) or [],
+        cases=[
+            SearchCase("other", "a", category="other", tags=["fast"]),
+            SearchCase("one", "b", "first", "help", ["fast"]),
+            SearchCase("two", "c", "second", "help"),
+        ],
+        metrics=[HitRate(1, 1)],
+    )
+    suite = EvalSuite("answers", [_make_case()])
+    group = [search, suite]
+    target = tmp_path / "report.json"
+    args = [
+        "--suite",
+        "search",
+        "--category",
+        "help",
+        "--name",
+        "first",
+        "--tag",
+        "fast",
+        "--limit",
+        "1",
+        "--json-output",
+        str(target),
+    ]
+    assert cli(group, argv=[*args, "--list"]) == 0
+    assert json.loads(target.read_text())["evaluations"]["search"] == [
+        {"query": "one", "category": "help", "name": "first", "tags": ["fast"]}
+    ]
+    assert cli(group, argv=["--category", "help"]) == 2
+    assert cli(suite, argv=["--category", "help"]) == 2
+    assert cli(search, argv=["--category", "missing", "--list"]) == 2
+    assert calls == []
+    assert cli(group, argv=args) == 0 and calls == ["one"]
+    data = json.loads(target.read_text())
+    assert data["status"] == "SAMPLE"
+    assert data["configuration"]["search"]["category"] == "help"
+    assert data["evaluations"]["search"]["configuration"]["category"] == "help"
+    for report in (
+        run_evals(group, suite="search", category="help"),
+        asyncio.run(arun_evals([search], category="help")),
+    ):
+        assert [r.query for r in report.results["search"].results] == ["one", "two"]
+    with pytest.raises(ValueError, match="category"):
+        run_evals([suite], category="help")

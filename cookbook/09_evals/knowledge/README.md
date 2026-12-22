@@ -81,3 +81,9 @@ original CLI and JSON contract.
 AgentOS uses the same cases and stores the individual scores. Only register
 trusted suites for one registered target. SearchEval stays local until search
 targets have their own permission and queued execution model.
+
+Use `SearchCase("oak desk", "C1", category="furniture")` for one expected
+identifier or pass a list of acceptable identifiers. Try
+`python evaluate.py --suite products --category lighting --list` to preview
+a category offline. Omit `--list` to measure it as a sample. Category, name
+and tag filters apply together before `--limit`.
