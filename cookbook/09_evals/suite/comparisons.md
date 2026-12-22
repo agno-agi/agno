@@ -1,83 +1,60 @@
 # Compare two runs of an eval suite
 
-Change a prompt, run the same questions again and open the regressions first.
-[compare_agents.py](compare_agents.py) changes the instructions on a returns agent
-and checks both the return window and the link in each answer.
+[compare_agents.py](compare_agents.py) changes a returns agent’s instructions
+and checks the return window and link in each answer.
 
 ```python
-from agno.eval import Case, EvalSuite
-from agno.scorer import OutputScorer
-
-suite = EvalSuite(
-    id="returns",
-    agent=original,
-    cases=[
-        Case("deadline", "How long can I keep a lamp before returning it?", tags=["smoke"]),
-        Case("shipping", "Where can I find the return instructions?"),
-    ],
-    scorers=[
-        OutputScorer(name="window", required=["30 days"]),
-        OutputScorer(name="link", required=["/returns"]),
-    ],
-)
-
 baseline = suite.run()
 candidate = suite.run(agent=revised)
 report = candidate.compare(baseline)
+
 for row in report.cases:
     if row.outcome == "regressed":
         print(row.name, row.baseline.output, row.candidate.output)
-        for check in row.scorers:
-            print(check.name, check.delta, check.candidate.reason)
 ```
 
-Use `await suite.arun(team=other_team, tag="smoke")` in an async application.
-Both methods take one optional target and the same `name` and `tag` selectors.
-Each case gets a fresh session unless you set `session_id`. Overrides last one
-run. Comparing results runs no tools, agents or judges. Use
-`report.model_dump_json(indent=2)` to save the comparison.
+Use `await suite.arun(...)` for async execution. Both methods accept an
+`agent` or `team` override for one run. Filter with `tag` or `name`. Each case
+gets a fresh session unless you set `session_id`. Use `suite.select(tag="smoke")`
+to reuse the original case definitions without binding the target or shared checks.
 
 ## Cases and checks
 
-- Give each case a unique, stable name. Set the target on the suite or on
-  standalone cases. A suite can also receive its only target at execution time.
-- Set `criteria` to ask a judge for a verdict. A `GroundednessScorer` or a
-  `JudgeScorer(use_case_criteria=True, ...)` grades those criteria itself.
-  Only one judge can handle them. For the built-in judge, set
-  `judge_model="openai:gpt-6.1-terra"` on the suite or case to choose a model.
-  Leave criteria and judges out for deterministic checks.
-- Pass one or more checks in `scorers`, for example `scorers=[check]`.
-  Checks default to their class name. Use `name=` for distinct checks of the
-  same type. Names must be unique within the effective case. `criteria` and
-  `reliability` identify the corresponding built-in checks when present.
-- Suite checks apply to every case. Put case-specific checks on the case.
-  `short_circuit=True` skips subsequent checks on failure and records why.
-  `expected` passes reference data to scorers. `expected_tool_calls` checks
-  tool names including calls by team members.
-- `select()` returns the original case definitions. Use `suite.run(tag="smoke")`
-  for a subset that keeps the suite configuration and records which cases were filtered.
+- Give each case a unique name. Set shared checks on the suite and specific
+  checks on the case. Scorer names default to class names. Give repeated types
+  distinct names, such as `OutputScorer(name="link", required=["/returns"])`.
+- Use `criteria` for one judge verdict. `GroundednessScorer` and
+  `JudgeScorer(use_case_criteria=True)` handle the criteria themselves.
+  For deterministic checks, omit criteria and judges.
+- `expected` supplies reference data. `expected_tool_calls` includes team member
+  calls. `short_circuit=True` skips remaining checks after a failure.
 
-## AgentOS polling contract
+## Reading a comparison
 
-Register the suite in code with `AgentOS(agents=[original], db=db, evals=[suite])`.
-Keep the suite ID stable across deployments. The registered target runs on a
-request-local copy. The HTTP body cannot select a different target.
+Regressions come first. Cases match by suite ID and case name, checks by scorer
+name. Only `improved`, `regressed` and `unchanged` pairs contribute to
+`summary.comparable`. Deltas are candidate minus baseline. The pass-rate delta
+is the difference in passes divided by comparable pairs. Missing deltas are null.
 
-1. Discover suites and cases with `GET /eval-suites`. An empty history is fine.
-2. Start the first run with `POST /eval-suites/returns/runs?background=true`
-   and body `{}`. The 202 response contains `id`. Poll `GET /eval-runs/{id}`
-   while `eval_data.summary.status` is `RUNNING`. Read `completed` and `total`
-   from that summary. Completed cases appear in `eval_data.cases`.
-3. List eligible baselines with `GET /eval-runs?suite_id=returns&eval_types=suite`.
-   Keep `PASS` and `FAIL`. The optional `status` filter takes one value per request.
-   `page` and `limit` apply after filtering. A failed quality check can make a useful baseline.
-4. After deploying a change, POST to the same URL with
-   `{"baseline_run_id":"base"}`. Optional fields are `tag`, `case_name` and
-   `default_timeout` in seconds. Omit `background=true` to wait for the final report.
-5. Poll `GET /eval-runs/{candidate_run_id}/comparison` while `summary.status`
-   is `RUNNING`. Stop on `PASS`, `FAIL`, `ERROR` or `CANCELLED`. To inspect
-   a different pair, append `?baseline_run_id=other`. This also works on a run
-   started without a baseline. Neither record changes.
+A prompt or model change on the target stays comparable. Changing the question,
+reference, rubric or grading rules yields `changed`. Missing fingerprints yield
+`insufficient_evidence`. Custom scorers can provide a stable `digest()`.
+Code scorers hash source and threshold, so rename a check if its closure changes.
+
+## AgentOS
+
+Register `AgentOS(agents=[original], db=db, evals=[suite])`. Keep the same suite
+ID across deployments and use the same `db_id` and `table` on each request.
+
+1. Discover suites with `GET /eval-suites`. Start the first run with
+   `POST /eval-suites/returns/runs?background=true` and `{}`. Poll
+   `GET /eval-runs/{id}` while `eval_data.summary.status` is `RUNNING`.
+2. List baselines with `GET /eval-runs?suite_id=returns&eval_types=suite`.
+   Choose a `PASS` or `FAIL` run.
+3. Repeat the POST with `{"baseline_run_id":"base"}`. Poll
+   `GET /eval-runs/{id}/comparison` for `summary.completed` and `summary.total`.
+   Stop when `summary.status` is `PASS`, `FAIL`, `ERROR` or `CANCELLED`.
+   Append `?baseline_run_id=other` to compare existing runs without changing them.
 
 ```python
 candidate = await client.run_eval_suite(
@@ -86,18 +63,11 @@ candidate = await client.run_eval_suite(
 report = await client.get_eval_run_comparison(candidate.id)
 ```
 
-Here `baseline` is a saved AgentOS run. Use the same `db_id` and `table` query
-parameters or client arguments for listing, starting and polling. A table
-requires its database ID. Each comparison reads both records with `evals:read`
-and the caller's data scope. Starting a run also requires `evals:write` and
-permission to run the registered target. Missing or inaccessible records return
-404. A missing grant returns 403. An unfinished baseline, a different suite,
-a self-comparison or a missing baseline selection returns 400.
-
-The candidate stores `eval_input.baseline_run_id`, `eval_data.manifest` and
-`eval_data.comparison` (the compact summary). Baseline answers stay in the
-original run. If the baseline becomes inaccessible, ordinary run responses omit
-its reference and summary. Reading a comparison requires no registered suite.
+Starting a run requires `evals:write` and target run permission. Comparing
+requires `evals:read` and access to both records. The candidate stores
+`eval_input.baseline_run_id` and `eval_data.comparison` (the summary).
+Both are hidden if the baseline becomes inaccessible. Detailed rows come
+from the original records without running agents, tools or judges.
 
 ### Running response
 
@@ -163,28 +133,3 @@ These examples omit optional fields and shorten IDs.
   ]
 }
 ```
-
-## How to read the numbers
-
-Agno aligns by suite ID, case name and scorer name. The case fingerprint
-covers the question, reference, rubric and grading configuration. Changing the
-target model or prompt keeps the same question comparable. The manifest records
-a separate fingerprint for static target instructions. If they change while a
-durable run is waiting or retrying, start a new run so the answers come from
-one version. Dynamic prompts have no static fingerprint. Rows with a changed
-definition are marked `changed`. Older runs without a manifest or checks without
-a stable fingerprint report `insufficient_evidence`. Custom scorers can implement
-`digest()` to return a stable string covering their grading rules. A code
-scorer uses source and threshold, so give a changed closure a new name.
-
-Only `improved`, `regressed` and `unchanged` contribute to `comparable`.
-The pass-rate delta is candidate passes minus baseline passes divided by
-that count. A change from 100% to 50% is -0.5. No pairs means a null delta.
-Scorer, duration and cost deltas are candidate minus baseline when both
-measurements exist. A verdict can stay unchanged while a scorer moves.
-Use the recorded session, run and trace IDs to investigate.
-
-`pending`, `skipped`, `error`, `cancelled`, `added`, `removed` and `filtered`
-describe coverage or execution. Counts cover the union of selected names.
-`total` counts candidate selections. `completed` counts returned case results,
-including execution errors and excluding skipped cases.

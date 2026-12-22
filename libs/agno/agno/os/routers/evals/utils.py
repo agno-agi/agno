@@ -10,7 +10,6 @@ from agno.agent import Agent, RemoteAgent
 from agno.db.base import AsyncBaseDb, BaseDb
 from agno.db.schemas.evals import EvalRunRecord, _eval_write_conflict
 from agno.db.schemas.scheduler import strip_reserved_run_metadata
-from agno.eval._report import resource_id
 from agno.eval.accuracy import AccuracyEval
 from agno.eval.agent_as_judge import AgentAsJudgeEval
 from agno.eval.comparison import compare_runs, suite_manifest
@@ -549,8 +548,7 @@ async def arun_eval_suite_cases(
     # Each case runs its agent or team under its own run id, so the suite's cancellation is polled while the
     # cases run, as background_run_slot polls it while a run waits for a slot. Each finished case is kept in
     # finished, so a run that stops early keeps them.
-    async def checkpoint(result: CaseResult) -> None:
-        finished.append(result)
+    async def checkpoint() -> None:
         if holds_lease and not await holds_lease():
             raise _LostAttempt
         if await ais_cancelled(eval_run_id):
@@ -562,18 +560,19 @@ async def arun_eval_suite_cases(
         ):
             raise _LostAttempt
 
-    # Already checkpointed cases must not repeat tool calls after a retry.
-    previous = list(finished)
-    cases_task = asyncio.ensure_future(
-        _arun_selected(selected[len(previous) :], default_timeout=default_timeout, checkpoint=checkpoint)
+    # Resume by name so a reordered deployment never repeats a finished case's tools.
+    completed = {result.name for result in finished}
+    pending = [case for case in selected if case.name not in completed]
+    if len(finished) + len(pending) != len(selected):
+        raise EvalError("Selected cases changed after submission")
+    cases_task = asyncio.create_task(
+        _arun_selected(pending, results=finished, default_timeout=default_timeout, checkpoint=checkpoint)
     )
     try:
         while True:
             done, _ = await asyncio.wait({cases_task}, timeout=cancellation_poll_interval)
             if cases_task in done:
-                result = cases_task.result()
-                result.results[:0] = previous
-                return result
+                return cases_task.result()
             if await ais_cancelled(eval_run_id):
                 raise RunCancelledException(eval_run_id)
     except BaseException:
@@ -667,22 +666,11 @@ async def arun_queued_eval_suite(
     saved = eval_run["eval_data"]
     if not await holds_lease():
         return None
+    # Stamp the claim before executing. A requeue keeps the completed cases.
     if status == "ERROR":
-        # Requeued by an operator: RUNNING again while it runs, as a requeued run's row is.
-        if not await astore_eval_suite_run_data(
-            db,
-            job["id"],
-            await _queue_snapshot(db, job, saved, "RUNNING"),
-            expected_attempt=job.get("attempt"),
-        ):
-            return None
-    elif job.get("attempt") is not None:
-        # Establish this attempt's generation on the row BEFORE executing, as the run path stamps queue_attempt:
-        # the fence compares later writes against it.
-        if not await astore_eval_suite_run_data(
-            db, job["id"], eval_run.get("eval_data") or {}, expected_attempt=job.get("attempt")
-        ):
-            return None
+        saved = await _queue_snapshot(db, job, saved, "RUNNING")
+    if not await astore_eval_suite_run_data(db, job["id"], saved, expected_attempt=job.get("attempt")):
+        return None
     try:
         if payload.get("suite_id") is not None:
             eval_suite = get_eval_suite_by_id(payload["suite_id"], eval_suites)
@@ -747,12 +735,6 @@ async def arun_queued_eval_suite(
     if any(row.get("cancelled") for row in saved.get("cases", [])):
         raise RunCancelledException(job["id"])
     finished = [CaseResult._from_dict(c) for c in saved.get("cases", []) if not c.get("skipped")]
-    if finished:
-        # Match by name across reordered deployments. A completed case must never repeat its tools.
-        completed = {c.name for c in finished}
-        if len(completed) != len(finished) or not completed.issubset(c.name for c in selected):
-            raise EvalError("Selected cases changed after submission")
-        selected = tuple(sorted(selected, key=lambda c: c.name not in completed))
     try:
         suite_result = await arun_eval_suite_cases(
             selected,
@@ -799,18 +781,8 @@ def aborted_eval_suite_data(
     selected: Tuple[Case, ...], finished: List[CaseResult], status: str, error: Optional[str] = None
 ) -> Dict[str, Any]:
     """The eval data of a suite run that stopped early: the cases that finished, then the rest skipped"""
-    # Every selected case is accounted for, as arun_cases records the cases a cancelled run leaves.
-    results = list(finished) + [
-        CaseResult(
-            name=case.name,
-            tags=tuple(case.tags),
-            agent_id=resource_id(case.agent),
-            team_id=resource_id(case.team),
-            skipped=True,
-            error=f"skipped: suite aborted after {'cancelled' if status == 'CANCELLED' else 'failed'} run",
-        )
-        for case in selected[len(finished) :]
-    ]
+    completed = {result.name for result in finished}
+    results = finished + [CaseResult._skipped(case, status) for case in selected if case.name not in completed]
     eval_data = SuiteResult(results=results).to_dict()
     eval_data["summary"]["status"] = status
     if error is not None:

@@ -19,7 +19,7 @@ revised = Agent(
     Include the phrase '30 days' and link to /returns for instructions.""",
 )
 suite = EvalSuite(
-    id="return-policy",
+    id="returns",
     agent=original,
     cases=[
         Case("deadline", "How long do I have to return a lamp?"),
@@ -42,10 +42,5 @@ if __name__ == "__main__":
     for row in comparison.cases:
         print(row.name, row.outcome)
         for check in row.scorers:
-            if check.candidate:
-                print(
-                    " ",
-                    check.name,
-                    check.candidate.status,
-                    check.candidate.reason or "",
-                )
+            if check.delta:
+                print(" ", check.name, check.delta)

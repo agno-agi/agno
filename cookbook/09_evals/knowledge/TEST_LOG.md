@@ -78,16 +78,6 @@ The import requires pgvector. Database and embedding execution requires prepared
 
 **Description:** Ran `python cookbook/09_evals/knowledge/optional_grounding.py --list` offline.
 
-**Result:** All three cases loaded with the shared checks and the separately named order ID check. No hosted model was called.
-
----
-
-### optional_grounding.py (review)
-
-**Status:** PASS
-
-**Description:** Rechecked the offline listing through the grouped CLI after the scorer validation changes.
-
-**Result:** The clarify, refuse and delivery cases loaded without a model call.
+**Result:** The grouped CLI listed clarify, refuse and delivery on both runs, including the separately named order ID check. No hosted model was called.
 
 ---

@@ -62,16 +62,6 @@ Re-run with `?background=true` on `POST /eval-suites/math-tutor-quality/runs`: i
 
 **Description:** Ran `python cookbook/09_evals/suite/compare_agents.py --list` and exercised the full example offline with fixed responses from a stubbed `Agent.arun`.
 
-**Result:** Both cases listed. The revised answers added the return link and both cases improved. No hosted model was called.
-
----
-
-### compare_agents.py (review)
-
-**Status:** PASS
-
-**Description:** Rechecked the offline listing and ran the example with fixed responses after consolidating the execution loop.
-
-**Result:** The two cases kept their identities across the prompt change. Both improved and the comparison reported two comparable cases. No hosted model was called.
+**Result:** Both cases listed. Repeated after the runner cleanup. Both answers improved and the link score increased by one in each case. No hosted model was called.
 
 ---

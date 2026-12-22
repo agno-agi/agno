@@ -592,6 +592,7 @@ def attach_routes(
     @router.post(
         "/eval-runs/{eval_run_id}/cancel",
         operation_id="cancel_eval_run",
+        response_model_exclude_none=True,
         summary="Cancel Evaluation Run",
         description=(
             "Cancel a currently executing eval suite run. This will attempt to stop its cases gracefully; the run "
@@ -965,11 +966,11 @@ def attach_routes(
         )
         # The target is gated like the run endpoints, before case selection, so a refused caller gets 403 for any tag.
         target_config = eval_suite._target
-        agent_ids = {cast(str, target_config.agent.id)} if target_config.agent is not None else set()
-        team_ids = {cast(str, target_config.team.id)} if target_config.team is not None else set()
-        for resource_type, resource_ids in (("agents", agent_ids), ("teams", team_ids)):
-            for resource_id in sorted(resource_ids):
-                await _require_eval_target_run_access(request, resource_type=resource_type, resource_id=resource_id)
+        agent_id = target_config.agent.id if target_config.agent is not None else None
+        team_id = target_config.team.id if target_config.team is not None else None
+        await _require_eval_target_run_access(
+            request, resource_type="agents" if agent_id else "teams", resource_id=cast(str, agent_id or team_id)
+        )
         baseline_id = eval_input.get("baseline_run_id")
         baseline = await _baseline(request, db, baseline_id, eval_suite.id) if baseline_id else None
         selected = eval_suite._resolve(tag=tag, name=name)
@@ -999,10 +1000,6 @@ def attach_routes(
                     is_admin=caller_is_admin(request),
                 )
 
-        # A suite runs one agent or one team, so the run is stamped with it like every other eval
-        # and GET /eval-runs?agent_id= or ?team_id= finds its history.
-        agent_id = next(iter(agent_ids), None)
-        team_id = next(iter(team_ids), None)
         if background:
             # A db without the update method could never replace the running row, so it is refused up front,
             # as the Company routes refuse a db that does not implement get_tasks.
@@ -1069,18 +1066,10 @@ def attach_routes(
                     # Answered from the ticket, as a duplicate agent run is: its row is read through the
                     # ticket's own database, and before the original prepare lands the ticket's record stands in.
                     existing_payload = existing.get("payload") or {}
-                    existing_input = existing_payload["record"].get("eval_input") or {}
                     if (
                         existing.get("user_id") != creator_user_id
-                        or existing_input.get("baseline_run_id") != baseline_id
-                        or any(
-                            existing_payload.get(k) != (queue_payload or {}).get(k)
-                            for k in ("db_id", "table", "suite_id")
-                        )
-                        or any(
-                            existing_payload.get(k) != queued_payload.get(k)
-                            for k in ("tag", "case_name", "default_timeout")
-                        )
+                        or existing_payload["record"].get("eval_input") != eval_input
+                        or any(existing_payload.get(k) != queued_payload.get(k) for k in ("db_id", "table"))
                     ):
                         raise HTTPException(status_code=409, detail="Idempotency key belongs to another request")
                     existing_run = None
@@ -1216,39 +1205,23 @@ def attach_routes(
                     selected, timeout, eval_run.id, finished, db=db, manifest=manifest, baseline=baseline
                 )
             eval_data = suite_result.to_dict()
-        except RunCancelledException:
-            # Cancelled or deleted, while waiting for a slot or while its cases ran: the row is marked
-            # CANCELLED with the cases that finished, as a cancelled background agent run keeps its output,
-            # and a deleted run stays deleted.
+        except (RunCancelledException, asyncio.CancelledError) as exc:
             eval_data = aborted_eval_suite_data(selected, finished, "CANCELLED")
-        except asyncio.CancelledError:
-            # A shutdown cancels the run: the row is marked CANCELLED, best-effort, and the cancellation goes on,
-            # as a background agent run cancelled by a shutdown is marked cancelled. Shielded, as
-            # _BackgroundStream.complete shields its write: a second cancellation must not lose it.
-            with suppress(Exception, asyncio.CancelledError):
-                await asyncio.shield(
-                    astore_eval_suite_run_data(
-                        db,
-                        eval_run.id,
-                        suite_snapshot(
-                            eval_run.id, aborted_eval_suite_data(selected, finished, "CANCELLED"), manifest, baseline
-                        ),
-                    )
-                )
-            raise
+            if isinstance(exc, asyncio.CancelledError):
+                raise
         except Exception as e:
             log_error(f"Eval suite run {eval_run.id} failed: {e}", exc_info=True)
             eval_data = aborted_eval_suite_data(selected, finished, "ERROR", error=str(e))
         finally:
-            with suppress(Exception, asyncio.CancelledError):
-                await asyncio.shield(acleanup_run(eval_run.id))
-        try:
-            # Shielded: a shutdown landing now must not leave the row RUNNING.
-            await asyncio.shield(
-                astore_eval_suite_run_data(db, eval_run.id, suite_snapshot(eval_run.id, eval_data, manifest, baseline))
-            )
-        except Exception as e:
-            log_error(f"Could not store the result of eval suite run {eval_run.id}: {e}")
+            # Flush the last snapshot even on shutdown, then release cancellation tracking.
+            try:
+                snapshot = suite_snapshot(eval_run.id, eval_data, manifest, baseline)
+                await asyncio.shield(astore_eval_suite_run_data(db, eval_run.id, snapshot))
+            except Exception as e:
+                log_error(f"Could not store the result of eval suite run {eval_run.id}: {e}")
+            finally:
+                with suppress(Exception, asyncio.CancelledError):
+                    await asyncio.shield(acleanup_run(eval_run.id))
 
     @router.post(
         "/eval-suites/{suite_id}/runs",
