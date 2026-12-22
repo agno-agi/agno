@@ -193,3 +193,18 @@ def test_fence_contains_injection():
     assert sync_nonce != async_nonce
     # The forged delimiters in the payload carry the wrong nonce.
     assert sync_nonce != "0123456789abcdef0123456789abcdef"
+
+
+def test_evidence_sync_static_and_missing():
+    run = RunOutput(content="ok")
+    for source in ({"proof": "data"}, lambda run: "data", lambda run: None, "oversized"):
+        scorer = JudgeScorer(
+            _JUDGE_MODEL, "test", reference=source, max_evidence_chars=5 if isinstance(source, str) else 99
+        )
+        scorer._evaluator = _StubEvaluator(BinaryJudgeResponse(passed=True, reason="ok"))
+        result = scorer.score(run)
+        assert result.passed == bool(scorer._evaluator.prompts)
+        if result.passed:
+            assert "data" in scorer._evaluator.prompts[0]
+        else:
+            assert result.detail["stage"] == "evidence"

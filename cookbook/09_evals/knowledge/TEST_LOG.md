@@ -11,3 +11,13 @@
 ### indexes.py
 
 The import requires pgvector. Database and embedding execution requires prepared indexes and credentials and was left untested.
+
+---
+
+### evaluate.py
+
+**Status:** PASS
+
+**Description:** Ran the combined CLI with --list and --suite products --workers 2.
+
+**Result:** Both evaluations listed offline. Only the product search ran. The model-backed answer was not executed.

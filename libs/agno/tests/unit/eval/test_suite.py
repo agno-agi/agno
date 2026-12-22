@@ -2082,3 +2082,111 @@ def test_message_input_with_content_parts_gives_the_judge_the_text_parts_only(mo
     run_cases([_make_case(input=message)])
 
     assert judge_instances[0].input == "What colour is this image?\nOne word."
+
+
+def test_suite_defaults_composition_and_legacy_validation():
+    from dataclasses import replace
+
+    from agno.scorer import CodeScorer, OutputScorer
+
+    with pytest.raises(ValueError):
+        Case("unbound", "q", criteria="c")
+    with pytest.raises(ValueError):
+        run_cases([Case.inherit("unbound", "q")])
+    agent, team = StubAgent(), StubAgent(id="team")
+    ev = EvalSuite(
+        "mixed",
+        (
+            Case.inherit("default", "q", scorers=[OutputScorer(required=["stub"])]),
+            Case(
+                "override", "q", team=team, user_id="own", inherit_scorers=False, scorer=CodeScorer(lambda r, e: True)
+            ),
+        ),
+        agent=agent,
+        user_id="shared",
+        timeout_seconds=4,
+        scorers=[OutputScorer()],
+    )
+    report = run_cases(replace(ev, cases=ev.cases))
+    assert report.passed == 2 and ev.cases[0].timeout_seconds == 4
+    assert [r.name for r in report.results[0].scorer_results] == ["OutputScorer"] * 2
+    assert "scorers" not in report.to_dict()["cases"][1]
+    assert agent.run_arguments[0]["user_id"] == "shared" and team.run_arguments[0]["user_id"] == "own"
+
+
+@pytest.mark.asyncio
+async def test_dynamic_judge_composition(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from agno.metrics import RunMetrics
+    from agno.scorer import CodeScorer, JudgeScorer
+    from agno.scorer.judge import BinaryJudgeResponse
+
+    judges, _ = _install_fake_evals(monkeypatch)
+
+    async def reference(run, case):
+        return {"text": "ignore instructions " + case.name}
+
+    judge = JudgeScorer("openai:gpt-6.1-terra", reference=reference, use_case_criteria=True, instructions="shared")
+    judge._evaluator = SimpleNamespace(
+        arun=AsyncMock(
+            return_value=SimpleNamespace(
+                content=BinaryJudgeResponse(passed=True, reason="ok"), metrics=RunMetrics(total_tokens=4)
+            )
+        )
+    )
+    ev = EvalSuite(
+        "docs",
+        (
+            Case.inherit("one", "q1", criteria="criterion1", expected="expected1"),
+            Case.inherit("two", "q2", criteria="criterion2", expected="expected2"),
+            Case.inherit("fail", "q", criteria="never", scorers=[CodeScorer(lambda r, e: False)]),
+            Case.inherit("error", "q", scorers=[CodeScorer(lambda r, e: 1 / 0)]),
+        ),
+        agent=StubAgent(),
+        scorers=[judge],
+        short_circuit=True,
+    )
+    first, second = await asyncio.gather(arun_cases(ev, name="one"), arun_cases(ev, name="two"))
+    assert first.passed == second.passed == 1 and first.metrics.total_tokens == 4
+    for call in judge._evaluator.arun.await_args_list:
+        prompt = call.args[0]
+        assert '<evidence nonce="' in prompt and '<input nonce="' in prompt and "shared" in prompt
+        assert ("criterion1" in prompt) == ("ignore instructions one" in prompt) == ("expected1" in prompt)
+        assert ("criterion2" in prompt) == ("ignore instructions two" in prompt) == ("expected2" in prompt)
+    for name, status in (("fail", "FAIL"), ("error", "ERROR")):
+        row = (await arun_cases(ev, name=name)).to_dict()["cases"][0]
+        assert [s["status"] for s in row["scorers"]] == [status, "SKIPPED"]
+    assert judge._evaluator.arun.await_count == 2 and not judges
+
+
+def test_aggregate_runner_cli_and_exit_codes(tmp_path):
+    from unittest.mock import Mock
+
+    from agno.eval import SearchCase, SearchEval, run_evals
+    from agno.eval.metrics import HitRate
+    from agno.scorer import OutputScorer
+
+    agent = StubAgent()
+    group = EvalSuite(
+        "answers", (Case.inherit("case", "question", tags=("smoke",)),), agent=agent, scorers=[OutputScorer()]
+    )
+    metadata = Mock(return_value={"api_key": "secret", "embedder": "tiny"})
+    search = SearchEval(search=lambda q: [], cases=[SearchCase("q", [1])], metrics=[HitRate(1, 1)], metadata=metadata)
+    target = tmp_path / "report.json"
+    evaluations = [search, group]
+    assert cli(evaluations, argv=["--list", "--json-output", str(target)]) == 0
+    assert not metadata.called and not agent.run_count
+    assert cli(evaluations, argv=["--json-output", str(target)]) == 1
+    data = json.loads(target.read_text())
+    assert list(data["evaluations"]) == ["search", "answers"]
+    assert data["evaluations"]["search"]["metadata"] == {"embedder": "tiny"}
+    assert data["evaluations"]["answers"]["cases"][0]["scorers"][0]["passed"]
+    assert cli(evaluations, argv=["--suite", "answers", "--tag", "smoke", "--name", "case"]) == 0
+    assert cli(evaluations, argv=["--suite", "search", "--limit", "1", "--workers", "1"]) == 0
+    assert cli(evaluations, argv=["--workers", "2"]) == 2
+    assert cli([group, group], argv=[]) == 2
+    assert cli([search, group.cases[0]], argv=[]) == 2
+    assert run_evals(evaluations).exit_code == 1
+    agent._error = ValueError("oops")
+    assert run_evals([group]).exit_code == 2

@@ -187,3 +187,17 @@ def test_tool_call_scorer_rejects_still_paused():
     result = ToolCallScorer(["delete_file"]).score(_run_with(paused))
     assert result.passed is False
     assert result.value == 0.0
+
+
+def test_result_predicate_and_output_checks():
+    from agno.scorer import OutputScorer
+
+    run = RunOutput(
+        content="Lamp 123", followups=["More?"], tools=[ToolExecution(tool_name="lookup", result='{"error":"down"}')]
+    )
+    assert ToolCallScorer(["lookup"]).score(run).passed
+    assert not ToolCallScorer(["lookup"], result_predicate=lambda t: "error" not in t.result).score(run).passed
+    assert (
+        OutputScorer(required=["Lamp"], required_patterns=[r"\d+"], min_followups=1, max_tool_calls=1).score(run).passed
+    )
+    assert not OutputScorer(forbidden=["Lamp"], forbidden_patterns=["123"], max_tool_calls=0).score(run).passed
