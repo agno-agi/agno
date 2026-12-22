@@ -88,8 +88,7 @@ async def _require_endpoint_permission(
                 )
         return
 
-    from agno.os.auth import _provider_for
-    from agno.os.authz.provider import AuthorizationContext
+    from agno.os.auth import _authorization_context, _provider_for
 
     if suite_match is not None:
         # The suite route also needs evals:write, asked the way its own route gate asks it; then an unknown
@@ -97,16 +96,10 @@ async def _require_endpoint_permission(
         if not (scopes_decide and has_required_scopes(list(caller_scopes), ["evals:write"], admin_scope=admin_scope)):
             if scopes_decide and not planes_beside_token_scopes(request):
                 raise HTTPException(status_code=403, detail=build_insufficient_permissions_detail(["evals:write"]))
-            evals_ctx = AuthorizationContext(
-                principal_id=getattr(request.state, "user_id", None),
-                scopes=scopes_left_for_the_provider(request, caller_scopes),
-                claims=getattr(request.state, "claims", None) or {},
-                roles=getattr(request.state, "roles", None),
-                resource_type=None,
-                resource_id=None,
-                action="write",
-                admin_scope=admin_scope,
-            )
+            evals_ctx = _authorization_context(request, action="write")
+            evals_ctx.scopes = scopes_left_for_the_provider(request, caller_scopes)
+            evals_ctx.roles = evals_ctx.roles or getattr(request.state, "roles", None)
+            evals_ctx.admin_scope = admin_scope
             if not await _provider_for(request).aauthorize_route(evals_ctx, ["evals:write"]):
                 raise HTTPException(status_code=403, detail=build_insufficient_permissions_detail(["evals:write"]))
         suite_target = _eval_suite_run_target(request, suite_match.group(1))
@@ -132,15 +125,9 @@ async def _require_endpoint_permission(
     # only question under a managed-roles/ReBAC/custom plane, which ignores the token's scopes.
     # Where token scopes count beside another plane, it is asked after them: a caller whose
     # token does not carry the scope can still hold the target through a stored role.
-    ctx = AuthorizationContext(
-        principal_id=getattr(request.state, "user_id", None),
-        scopes=scopes_left_for_the_provider(request, caller_scopes),
-        claims=getattr(request.state, "claims", None) or {},
-        roles=getattr(request.state, "roles", None),
-        resource_type=resource_type,
-        resource_id=resource_id,
-        action="run",
-        admin_scope=admin_scope,
-    )
+    ctx = _authorization_context(request, resource_type=resource_type, resource_id=resource_id, action="run")
+    ctx.scopes = scopes_left_for_the_provider(request, caller_scopes)
+    ctx.roles = ctx.roles or getattr(request.state, "roles", None)
+    ctx.admin_scope = admin_scope
     if not await _provider_for(request).acheck(ctx):
         raise HTTPException(status_code=403, detail=build_insufficient_permissions_detail([required_scope]))

@@ -446,20 +446,20 @@ class PublicMiddleware:
                 workflow = component_kind == "workflows"
                 selected = component_id in self.selected[component_kind]
                 polling = method == "GET" and bool(run_id) and not cancellation
-                starting = method == "POST" and not run_id
-                if not selected and not (starting or polling):
+                if not selected and not self.policy._is_private_run(method, path):
                     raise Rejected(404, "not_found")
                 if not selected or (polling and not workflow):
                     # Authenticate before looking up private IDs so invalid tokens get the same response.
                     if not await _verify_public_run_token(request):
                         raise Rejected(404, "not_found")
                 if not selected:
-                    private_check = self.policy._check_service_account(
+                    private_check = await self.policy._check_service_account(
                         component_kind,
                         component_id,
                         request.state.scopes,
                         is_admin=caller_is_admin(request),
                         polling=polling,
+                        role_id=getattr(request.state, "_agno_service_role", None),
                     )
                     await arecord_decision(
                         request,

@@ -3204,6 +3204,9 @@ class QueueWorker:
         is_stream = bool(payload.get("stream"))
         slot_acquired = False
         try:
+            from agno.os.authz.run_context import _check_job_credential
+            from agno.run.authorization import current_authorization
+
             # Shared per-replica cap: worker executions acquire the SAME slot
             # the SSE/detached background paths use, so max_concurrency bounds
             # one population instead of two (worker + limiter previously each
@@ -3215,6 +3218,8 @@ class QueueWorker:
             slot_cm = background_run_slot(run_id=job_id)
             await slot_cm.__aenter__()
             slot_acquired = True
+            # The credential may have expired or been revoked while waiting for capacity.
+            await _check_job_credential(self.authorization_app, current_authorization(), job)
             # F3: the run is now EXECUTING - pollers must see RUNNING, not the
             # accept-time PENDING (arun's own persistence only lands at
             # cleanup). Fenced with this attempt's generation; best-effort.
