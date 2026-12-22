@@ -728,6 +728,8 @@ class OpenAIResponses(Model):
         fc_id_to_call_id = self._build_fc_id_to_call_id_map(messages)
 
         for message in messages_to_format:
+            phase = message.provider_data.get("phase") if message.provider_data is not None else None
+
             # Without a response to chain from, replay reasoning before the assistant's text or
             # function calls. The chain is absent when the model is configured without it, and
             # also when it was severed at request time - compaction drops response_id from the
@@ -811,6 +813,11 @@ class OpenAIResponses(Model):
                 include_item_ids = (
                     replayed_reasoning or not self._using_reasoning_model() or self._effective_store() is False
                 )
+                # Resend the commentary that came with the calls, ahead of them as the model wrote it
+                if phase is not None and message.content:
+                    formatted_messages.append(
+                        {"role": self.role_map[message.role], "content": message.content, "phase": phase}
+                    )
                 for tool_call in message.tool_calls:
                     function_call: Dict[str, Any] = {
                         "type": "function_call",
@@ -827,8 +834,8 @@ class OpenAIResponses(Model):
                 content = message.content if message.content is not None else ""
                 assistant_input: Dict[str, Any] = {"role": self.role_map[message.role], "content": content}
                 # Resend the phase the model assigned to this message
-                if message.provider_data is not None and message.provider_data.get("phase") is not None:
-                    assistant_input["phase"] = message.provider_data["phase"]
+                if phase is not None:
+                    assistant_input["phase"] = phase
                 formatted_messages.append(assistant_input)
 
         return formatted_messages
