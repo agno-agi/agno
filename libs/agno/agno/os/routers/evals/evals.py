@@ -102,7 +102,13 @@ async def _require_eval_target_run_access(request: Request, *, resource_type: st
     from agno.os.authz.audit import arecord_decision
 
     if await acheck_resource_access(request, resource_id, resource_type, "run"):
-        return
+        # A schedule fires as the scheduler, so its owner is asked again, as when it fires the target's run route.
+        deny_schedule_owner = getattr(request.state, "_agno_deny_schedule_owner", None)
+        if deny_schedule_owner is None:
+            return
+        if await deny_schedule_owner(method="POST", path=f"/{resource_type}/{resource_id}/runs") is None:
+            return
+        raise HTTPException(status_code=403, detail="Schedule owner is not authorized to run this target")
     await arecord_decision(
         request,
         allowed=False,

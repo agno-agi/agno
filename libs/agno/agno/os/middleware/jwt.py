@@ -6,6 +6,7 @@ import json
 import re
 from dataclasses import replace
 from enum import Enum
+from functools import partial
 from os import getenv
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Set, Tuple, Union
 from urllib.parse import unquote
@@ -1984,6 +1985,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
         from agno.os.authz.run_context import request_authorization
         from agno.run.authorization import AUTHORIZATION_HEADER
 
+        # For a route whose target is not in its path: the owner is asked about the target's own run route too.
+        request.state._agno_deny_schedule_owner = partial(
+            self._deny_for_schedule_owner, request, origin=origin, cors_allowed_origins=cors_allowed_origins
+        )
         authority = None
         # A persisted caller snapshot limits the target as well as its nested
         # tools. The executor's transport credential is not the caller's grant.
