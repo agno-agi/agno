@@ -3837,6 +3837,7 @@ def test_lost_lock_reply_discards_locked_session(docs_site):
 
 def test_docs_shared_url_database_and_studio_restart(engine, docs_site):
     import json
+    from unittest.mock import patch
 
     from sqlalchemy import event
 
@@ -3863,7 +3864,10 @@ def test_docs_shared_url_database_and_studio_restart(engine, docs_site):
     docs = DocsKnowledge(db=db, url=original.url, embedder=RecordingEmbedder())
     registry = Registry(models=[OpenAIResponses(id="gpt-5.6-luna")])
     studio = StudioTools(registry=registry)
-    agent_os = AgentOS(db=db, registry=registry, knowledge=[docs], tracing=True, telemetry=False)
+    # Check the database passed to tracing without instrumenting workflows in later tests.
+    with patch("agno.os.app.setup_tracing_for_os") as setup_tracing:
+        agent_os = AgentOS(db=db, registry=registry, knowledge=[docs], tracing=True, telemetry=False)
+    setup_tracing.assert_called_once_with(db=db)
     assert agent_os.db is docs.content_db is registry.get_db("app") is db
     assert docs.page_store.backend.db_engine is docs.vector_db.db_engine is db.db_engine
     try:
