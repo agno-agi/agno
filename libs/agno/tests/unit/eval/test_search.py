@@ -362,7 +362,7 @@ async def test_registered_async_timeout_and_concurrency():
 def test_diagnostic_and_cli(tmp_path):
     from agno.eval import cli, run_evals
 
-    cases = [SearchCase("q", [1]), SearchCase("next", [2])]
+    cases = [SearchCase("q", 1, category="help"), SearchCase("next", 2)]
     ev = SearchEval(search=lambda q: [], cases=cases, metrics=[HitRate(1, min_score=1)])
     assert run_evals([ev]).exit_code == 1
     report = ev.run(gate=False)
@@ -386,7 +386,13 @@ def test_diagnostic_and_cli(tmp_path):
     assert run("--no-gate", "--limit", "1", "--workers", "2") == 0
     data = json.loads(path.read_text())
     assert data["status"] == "SAMPLE" and data["evaluations"]["search"]["would_pass"] is None
+    assert run("--no-gate", "--category", "help") == 0
+    report = json.loads(path.read_text())["evaluations"]["search"]
+    assert report["configuration"]["category"] == "help" and report["total"] == 1
+    assert report["status"] == "SAMPLE" and report["would_pass"] is None
     ev.search = AsyncMock(side_effect=ConnectionError("private"))
+    assert run("--no-gate", "--category", "help") == 2
+    assert json.loads(path.read_text())["status"] == "ERROR"
     assert run("--no-gate") == run("--no-gate", "--limit", "1") == 2
     assert json.loads(path.read_text())["status"] == "ERROR"
     ev.corpus = lambda key: None

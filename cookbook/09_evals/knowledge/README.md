@@ -51,7 +51,9 @@ Run `python diagnostic.py` offline or use `python evaluate.py --suite products -
 With one search selected, `gate=False` works on run, arun, run_evals and
 arun_evals. A full diagnostic reports DIAGNOSTIC and exits 0 even when
 `would_pass` is false. Inspect metrics and failures for those thresholds.
-A limit, or a filter selecting a subset, still reports SAMPLE with no verdict.
+A category run such as `--category lighting --no-gate` reports SAMPLE with
+no verdict, even when every case belongs to that category. A limit or other
+filter selecting a subset also reports SAMPLE.
 Combine either mode with `--workers 4`. With gates disabled any search error
 reports ERROR and exits 2, including in samples. Invalid datasets still raise
 in Python or exit 2. Existing gated runs keep their metric policies.
