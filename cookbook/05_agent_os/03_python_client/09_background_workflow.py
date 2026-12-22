@@ -18,7 +18,7 @@ async def main() -> None:
     )
     for step in run.failed_steps:
         print(step.step_name, step.error)
-    run.raise_for_status()
+    run.raise_for_status(expected_steps=["Answer"])
     print(run.content)
 
 
