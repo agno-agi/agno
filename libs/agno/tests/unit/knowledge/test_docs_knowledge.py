@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import event
 
 from agno.db.postgres import PostgresDb
-from agno.knowledge import DocsKnowledge, Knowledge
+from agno.knowledge import DocsKnowledge, Knowledge, SearchResultFormat
 from agno.knowledge.embedder.openai import OpenAIEmbedder
 from agno.knowledge.page import DocumentationMarkdown, PageSearchConfig, SyncFailed
 from agno.knowledge.page._source import PageSource
@@ -70,6 +70,54 @@ def test_overrides(db):
         DocsKnowledge(
             db=db, url=SITE, vector_db=PgVector(db_url="postgresql+psycopg://localhost/other", table_name="other")
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("async_mode", [False, True])
+async def test_search_format_inheritance_and_overrides(db, async_mode):
+    import json
+    from unittest.mock import AsyncMock, Mock
+
+    from agno.knowledge.page import SearchHit, SearchResult
+    from agno.run.agent import RunInput
+
+    default = SearchResultFormat(score_field="confidence", score_precision=3, strip_trailing_slash=True)
+    override = SearchResultFormat(score_precision=2)
+    docs = DocsKnowledge(db=db, url=SITE, search_result_format=default)
+    other = DocsKnowledge(db=db, url=SITE, search_result_format=SearchResultFormat(max_output_bytes=128))
+    hit = SearchHit(
+        path="/guide.md",
+        url=SITE + "/",
+        title="Guide",
+        revision="v1",
+        content="Guide text",
+        rank=1,
+        chunk_id="c",
+        score=0.832178,
+    )
+    raw = SearchResult(results=(hit,))
+    docs.search_pages = other.search_pages = Mock(return_value=raw)
+    docs.asearch_pages = other.asearch_pages = AsyncMock(return_value=raw)
+
+    async def search(source, **options):
+        tool = await source.asearch_tool(**options) if async_mode else source.search_tool(**options)
+        result = await tool.ainvoke(query="guide") if async_mode else tool.invoke(query="guide")
+        return result.structured_content
+
+    async def context(**options):
+        provider = docs.context(expand_pages=False, renderer=lambda evidence: json.dumps(evidence.search), **options)
+        turn = RunInput("  guide  ")
+        return json.loads(await provider.__acall__(turn) if async_mode else provider(turn))
+
+    custom = await search(docs, search_result_format=override)
+    assert custom == await context(search_result_format=override) == override.format(raw)
+    assert custom["results"][0]["score"] == 0.83 and custom["results"][0]["url"] == hit.url
+    assert (await search(other)) == {"results": [], "truncated": True, "omitted_count": 1}
+    inherited = await search(docs)
+    assert inherited == await context() == default.format(raw)
+    assert inherited["results"][0]["confidence"] == 0.832 and inherited["results"][0]["url"] == SITE
+    assert docs.search_result_format is default
+    assert docs.get_tools()[0].name == "search_knowledge_base"
 
 
 def test_effective_normalization_version(db, monkeypatch):
@@ -302,7 +350,7 @@ def test_page_storage_rejects_incompatible_endpoint_before_setup(mode):
 def test_saved_page_context_bounds_sync_setup_wait(db, monkeypatch):
     from unittest.mock import Mock
 
-    from agno.knowledge.page import CompactPageSearch, SearchHit, SearchResult
+    from agno.knowledge.page import SearchHit, SearchResult
 
     docs = DocsKnowledge(db=db, url=SITE)
     pending = Mock()
@@ -311,7 +359,7 @@ def test_saved_page_context_bounds_sync_setup_wait(db, monkeypatch):
     hit = SearchHit(
         path="/a.md", url=SITE + "/a", title="A", revision="r", content="old excerpt", score=1.0, rank=1, chunk_id="c"
     )
-    saved = CompactPageSearch().format(SearchResult(results=(hit,)))
+    saved = SearchResultFormat().format(SearchResult(results=(hit,)))
     evidence = docs.context(expansion_timeout=0.05).expand(saved)
     assert 0 < pending.result.call_args.kwargs["timeout"] <= 0.05
     pending.cancel.assert_not_called()

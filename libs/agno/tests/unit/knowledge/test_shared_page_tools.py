@@ -11,7 +11,6 @@ from agno.agent import Agent
 from agno.agent._tools import parse_tools
 from agno.knowledge import Knowledge
 from agno.knowledge.page import (
-    CompactPageSearch,
     GrepResult,
     PageCommandResult,
     PageError,
@@ -20,6 +19,7 @@ from agno.knowledge.page import (
     PageNotFound,
     SearchHit,
     SearchResult,
+    SearchResultFormat,
     SearchUnavailable,
 )
 from agno.knowledge.page._commands import EMPTY_INDEX, run_command_result
@@ -67,7 +67,7 @@ def docs():
 
 
 def tools_for(docs, files, field="score", response=None, budget=32_000):
-    output = CompactPageSearch(
+    output = SearchResultFormat(
         score_field=field,
         max_output_bytes=400,
         score_precision=3,
@@ -77,7 +77,7 @@ def tools_for(docs, files, field="score", response=None, budget=32_000):
     return [
         *docs.get_tools(
             page_results=True,
-            page_output=output,
+            search_result_format=output,
             transport="shared",
             run_response=response,
             tool_name="find_docs",
@@ -325,7 +325,7 @@ async def test_empty_index_keeps_existing_chat_and_mcp_contracts(docs):
             mode="json"
         )
     docs.search_pages.side_effect = SearchUnavailable()
-    (search,) = docs.get_tools(page_results=True, page_output=CompactPageSearch())
+    (search,) = docs.get_tools(page_results=True, search_result_format=SearchResultFormat())
     chat_result = FunctionCall(function=search, arguments=ARGS).execute()
     assert chat_result.status == "success" and json.loads(chat_result.result)["error"] == "search_unavailable"
 
@@ -407,17 +407,17 @@ async def test_same_tool_across_python_agent_team_mcp_context_and_evaluation(doc
     from agno.eval import SearchCase, SearchEval
     from agno.run.agent import RunInput
 
-    output = CompactPageSearch(score_field="confidence", score_precision=3, max_output_bytes=400)
+    output = SearchResultFormat(score_field="confidence", score_precision=3, max_output_bytes=400)
     # The expected page is ranked second by the backend but does not fit the public result.
     docs.asearch_pages.return_value = docs.search_pages.return_value = RESULT.model_copy(
         update={"results": (HIT, RESULT.results[1].model_copy(update={"path": "/omitted.md"}))}
     )
-    search = docs.search_tool(name="find", title="Find", description=SEARCH, page_output=output)
+    search = docs.search_tool(name="find", title="Find", description=SEARCH, search_result_format=output)
     files = PageFileSystem(knowledge=docs)
     browse = files.tool(name="read", title="Read", description=BROWSE, empty_index_message="No pages")
     tools = [search, browse]
-    context = docs.context(page_output=output, expand_pages=False)
-    assert context.page_output is output
+    context = docs.context(search_result_format=output, expand_pages=False)
+    assert context.search_result_format is output
     prefetched = await context.__acall__(RunInput("initial"))
     assert "First" in prefetched and "2 ranked result(s) omitted" in prefetched
 

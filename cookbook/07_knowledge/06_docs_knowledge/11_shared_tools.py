@@ -7,8 +7,7 @@ from sys import argv
 from agno.agent import Agent
 from agno.db.postgres import PostgresDb
 from agno.eval import SearchCase, SearchEval
-from agno.knowledge import DocsKnowledge
-from agno.knowledge.page import CompactPageSearch
+from agno.knowledge import DocsKnowledge, SearchResultFormat
 from agno.os import AgentOS, MCPConfig
 
 db = PostgresDb(db_url=environ["DB_URL"])
@@ -18,12 +17,12 @@ docs = DocsKnowledge(
     namespace="manual",
     files_table="manual_files",
     vectors_table="manual_vectors",
+    search_result_format=SearchResultFormat(
+        score_field="confidence", score_precision=3
+    ),
 )
 
-page_output = CompactPageSearch(score_field="confidence", score_precision=3)
-search = docs.search_tool(
-    name="search_manual", title="Search Manual", page_output=page_output
-)
+search = docs.search_tool(name="search_manual", title="Search Manual")
 browse = docs.filesystem.tool(name="browse_manual", title="Browse Manual")
 tools = [search, browse]
 
@@ -34,9 +33,7 @@ agent = Agent(
     instructions="""Answer from the supplied pages and cite their URLs.
     Use search_manual for missing details and browse_manual to check exact names or read a full page.""",
     tools=tools,
-    context=docs.context(
-        page_output=page_output, include_previous_query=True, expand_pages=True
-    ),
+    context=docs.context(include_previous_query=True),
 )
 agent_os = AgentOS(
     db=db, agents=[agent], mcp=MCPConfig(tools=tools, default_tools=False)
