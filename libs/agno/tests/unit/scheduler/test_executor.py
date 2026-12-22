@@ -221,6 +221,83 @@ class TestExecutorEvalSuiteRun:
         assert result["status"] == "failed"
         assert result["error"] == "Polling timed out after 0s for eval run eval-1"
         assert result["run_id"] == "eval-1"
+        # The suite is still running, so a retry would start a second one beside it.
+        assert result["retryable"] is False
+
+    @pytest.mark.asyncio
+    async def test_deleted_suite_run_ends_the_schedule_run_cancelled(self, executor):
+        """Deleting a running suite run cancels it, so the schedule run stops polling and ends cancelled."""
+        mock_client = AsyncMock()
+        mock_client.request = AsyncMock(
+            side_effect=[
+                self._resp(202, self._eval_run("RUNNING")),
+                self._resp(200, self._eval_run("RUNNING")),
+                self._resp(404, {"detail": "Eval run with id 'eval-1' not found"}),
+            ]
+        )
+
+        result = await executor._eval_suite_run(mock_client, "http://localhost:8000/eval-suites/s/runs", {}, None, 1)
+        assert result["status"] == "cancelled"
+        assert result["error"] == "Eval run eval-1 was deleted before the schedule read its result"
+        assert result["run_id"] == "eval-1"
+        assert mock_client.request.await_count == 3
+
+    @pytest.mark.asyncio
+    async def test_poll_refused_after_the_suite_started_is_not_retried(self, executor):
+        mock_client = AsyncMock()
+        mock_client.request = AsyncMock(
+            side_effect=[self._resp(202, self._eval_run("RUNNING")), self._resp(403, {"detail": "Forbidden"})]
+        )
+
+        result = await executor._eval_suite_run(mock_client, "http://localhost:8000/eval-suites/s/runs", {}, None, 60)
+        assert result["status"] == "failed"
+        assert result["run_id"] == "eval-1"
+        assert result["retryable"] is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "final,starts,error",
+        [
+            # A FAIL is the suite's verdict: running it again costs the same model calls for the same answer.
+            ({"status": "FAIL", "passed": 1, "failed": 1}, 1, "1 of 2 cases failed"),
+            # An ERROR is a run that did not finish, so it is retried like a failed agent run.
+            ({"status": "ERROR", "error": "judge unavailable"}, 3, "judge unavailable"),
+        ],
+    )
+    async def test_only_a_suite_that_errors_is_retried(self, executor, final, starts, error):
+        posts = []
+
+        async def request(method, url, **kwargs):
+            if method == "POST":
+                posts.append(url)
+                return self._resp(202, self._eval_run("RUNNING"))
+            return self._resp(200, self._eval_run(**final))
+
+        mock_client = AsyncMock()
+        mock_client.request = request
+        mock_db = MagicMock()
+        schedule = {
+            "id": "sched-1",
+            "name": "nightly-suite",
+            "cron_expr": "0 2 * * *",
+            "timezone": "UTC",
+            "endpoint": "/eval-suites/s/runs",
+            "method": "POST",
+            "payload": None,
+            "max_retries": 2,
+            "retry_delay_seconds": 1,
+        }
+
+        with (
+            patch.object(executor, "_get_client", new=AsyncMock(return_value=mock_client)),
+            patch("agno.scheduler.executor.asyncio.sleep", new=AsyncMock()),
+        ):
+            result = await executor.execute(schedule, mock_db)
+
+        assert len(posts) == starts
+        assert mock_db.create_schedule_run.call_count == starts
+        assert result["status"] == "failed"
+        assert result["error"] == error
 
     @pytest.mark.asyncio
     async def test_suite_endpoint_is_started_in_the_background(self, executor):

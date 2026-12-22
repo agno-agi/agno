@@ -92,7 +92,7 @@ def terminal_run_result(data: Dict[str, Any], company_routine: bool) -> Optional
     return {"status": status, "error": error, "output": output}
 
 
-def terminal_eval_suite_status(data: Dict[str, Any]) -> Optional[Tuple[str, Optional[str]]]:
+def terminal_eval_suite_result(data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Map a finished eval suite run to its schedule run status and error; None while it is RUNNING.
 
     A FAIL is a failed run, as a Company routine that completed but failed its check is.
@@ -103,13 +103,16 @@ def terminal_eval_suite_status(data: Dict[str, Any]) -> Optional[Tuple[str, Opti
     if suite_status == "RUNNING":
         return None
     if suite_status == "PASS":
-        return "success", None
+        return {"status": "success", "error": None}
     if suite_status == "FAIL":
-        return "failed", f"{summary.get('failed')} of {summary.get('total')} cases failed"
+        # A verdict, not a crash: a retry would rerun every case for the same answer.
+        error = f"{summary.get('failed')} of {summary.get('total')} cases failed"
+        return {"status": "failed", "error": error, "retryable": False}
     if suite_status == "CANCELLED":
         # A cancelled suite run was stopped on purpose, so it is neither a failure nor retried.
-        return "cancelled", eval_data.get("error") or "Eval suite run was cancelled"
-    return "failed", eval_data.get("error") or f"Eval suite run ended with status {suite_status}"
+        return {"status": "cancelled", "error": eval_data.get("error") or "Eval suite run was cancelled"}
+    error = eval_data.get("error") or f"Eval suite run ended with status {suite_status}"
+    return {"status": "failed", "error": error}
 
 
 _active_schedule_run: ContextVar[Optional[tuple]] = ContextVar("active_schedule_run", default=None)
@@ -669,6 +672,7 @@ class ScheduleExecutor:
             if time.monotonic() >= deadline:
                 return {
                     "status": "failed",
+                    "retryable": False,
                     "status_code": None,
                     "error": f"Polling timed out after {timeout_seconds}s for eval run {run_id}",
                     "run_id": run_id,
@@ -678,8 +682,8 @@ class ScheduleExecutor:
                     "requirements": None,
                 }
 
-            # Unlike _poll_run, every retried poll waits poll_interval first, so a 404 or a dropped
-            # request does not spin until the deadline.
+            # Unlike _poll_run, a retried poll waits poll_interval first, so a dropped request does
+            # not spin until the deadline.
             try:
                 resp = await client.request("GET", poll_url, headers=headers, params=params)
             except Exception as exc:
@@ -688,12 +692,22 @@ class ScheduleExecutor:
                 continue
 
             if resp.status_code == 404:
-                await asyncio.sleep(self.poll_interval)
-                continue
+                # The row is stored before the run is accepted, so a missing one was deleted.
+                return {
+                    "status": "cancelled",
+                    "status_code": resp.status_code,
+                    "error": f"Eval run {run_id} was deleted before the schedule read its result",
+                    "run_id": run_id,
+                    "session_id": None,
+                    "input": None,
+                    "output": None,
+                    "requirements": None,
+                }
 
             if resp.status_code >= 400:
                 return {
                     "status": "failed",
+                    "retryable": False,
                     "status_code": resp.status_code,
                     "error": resp.text,
                     "run_id": run_id,
@@ -710,13 +724,11 @@ class ScheduleExecutor:
                 await asyncio.sleep(self.poll_interval)
                 continue
 
-            settled = terminal_eval_suite_status(data)
+            settled = terminal_eval_suite_result(data)
             if settled is not None:
-                status, error = settled
                 return {
-                    "status": status,
+                    **settled,
                     "status_code": resp.status_code,
-                    "error": error,
                     "run_id": run_id,
                     "session_id": None,
                     "input": None,
