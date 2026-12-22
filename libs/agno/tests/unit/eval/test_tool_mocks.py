@@ -260,6 +260,12 @@ def test_agent_os_registered_python_mocks(target):
     from agno.db.in_memory import InMemoryDb
     from agno.knowledge.page import SearchUnavailable
     from agno.os import AgentOS
+    from agno.os.routers.evals.schemas import EvalSuiteCaseInput
+
+    with pytest.raises(ValueError, match="mock_search"):
+        EvalSuiteCaseInput.model_validate(
+            dict(name="case", input="q", agent_id="a", criteria="helpful", mock_search="outage")
+        )
 
     agent, real = target
     agent.db = InMemoryDb()
@@ -279,8 +285,7 @@ def test_agent_os_registered_python_mocks(target):
     url = "/eval-suites/payments/runs"
     assert "search_unavailable" not in client.get("/eval-suites").text
     attempted = client.post(url, json={"mock_search": "untrusted"})
-    assert attempted.status_code in (200, 422)
-    assert "untrusted" not in attempted.text or attempted.status_code == 422
+    assert attempted.status_code == 422
     response = client.post(url, json={"mock_tools": {"write": "http"}})
     if response.status_code == 422:
         response = client.post(url, json={})
@@ -321,7 +326,7 @@ def test_search_outage_covers_context_and_tool_but_keeps_page_reads():
     docs.aread_page = AsyncMock(return_value=docs.read_page.return_value)
     docs.aread_full_page = AsyncMock(return_value="available")
     files = PageFileSystem(knowledge=docs)
-    (search,) = docs.get_tools(page_results=True, transport="shared")
+    search = docs.search_tool()
     answer = "Available.[1](https://docs.example.com/a)\n\nSources: [A](https://docs.example.com/a)"
 
     def request(name, **args):
@@ -344,7 +349,7 @@ def test_search_outage_covers_context_and_tool_but_keeps_page_reads():
             ModelResponse(role="assistant", content=answer, response_usage=MessageMetrics()),
         ]
     )
-    agent = Agent(model=model, context=docs.context(), tools=[search, files.tools()], telemetry=False)
+    agent = Agent(model=model, context=docs.context(), tools=[search, files.tool()], telemetry=False)
     suite = EvalSuite(
         "docs",
         [Case("down", "question", mock_search=SearchUnavailable())],

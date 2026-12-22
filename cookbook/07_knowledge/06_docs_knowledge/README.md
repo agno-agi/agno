@@ -153,55 +153,94 @@ leaves the index untouched.
 
 ```bash
 python 11_shared_tools.py --refresh
+python 11_shared_tools.py --check "How do I create an agent?" /first-agent
 python 11_shared_tools.py
 ```
+
+Choose a question and an indexed site path for `--check`. It prints a direct search
+and page read, then runs one separate evaluation search for the same question.
+`SearchEval(search=search, cases=cases, match_on="path", corpus=docs)` checks the
+published revision and scores only the sections the tool kept within its byte
+budget. An empty result is a miss. An explicit tool failure counts as an error.
+Use `tool_name="search_manual"` for a multi-tool toolkit. Registered searches
+receive `query=`. For other signatures, pass a positional search callable.
 
 Pass the same list to `Agent(tools=...)`, `Team(tools=...)` and
 `MCPConfig(tools=..., default_tools=False)`. Each shared toolkit provides both sync and
 async execution. The default `chat` transport still returns strings and `mcp` still
 publishes typed results, including command metadata.
 
-- `get_tools(page_results=True, transport="shared")` uses `CompactPageSearch()` by
-  default. Supply `page_output` to share formatting with context. The model sees JSON
-  and MCP also gets the structured payload and matching score schema. Each query and
+- `docs.search_tool()` returns JSON text to the model. MCP also gets the structured
+  payload and matching score schema. Each query and
   up to three alternatives must be nonblank and at most 500 characters each.
   No matches and partial coverage are successful. Invalid input and outages fail
-  explicitly. Set `CompactPageSearch.unavailable_message` for the outage text.
-- `filesystem.tools(transport="shared")` returns readable text and reports command
+  explicitly.
+- `docs.filesystem.tool()` returns readable text and reports command
   failures, missing paths, empty indexes and unavailable storage as errors.
   Use `empty_index_message` and `unavailable_message` to customize the defaults
   `The page index is empty.` and `page_unavailable`. The command JSON budget defaults
   to 32,000 bytes. Direct callers can inspect `run_command_result(...).empty_index`
   without parsing text. This flag stays out of the existing MCP response.
-- Set `tool_name` and `tool_title` on either factory. Pass the full description,
-  including examples, as `tool_description` for search or `description` for commands.
+- Set `name`, `title` and `description` on either factory. They return one toolkit
+  each. The original `get_tools(page_results=True, transport="shared")` and
+  `filesystem.tools(transport="shared")` keep their arguments and return types.
+  Use `get_tools()` for document search.
 
-## Compact results and context
+## Format search results and context
 
-`docs.search_pages()` returns a rich `SearchResult` with storage paths, chunk IDs and ranks.
-Use `CompactPageSearch` to return JSON-ready dictionaries with site paths, citation URLs,
-titles, text, revisions and scores in rank order. This is opt-in. Existing tools keep their rich output.
+Set `search_result_format` once on `DocsKnowledge`. The search tool and automatic
+context use the same citation URLs, scores and JSON byte limit.
 
 ```python
-from agno.knowledge.page import CompactPageSearch
+from agno.knowledge import DocsKnowledge, SearchResultFormat
 
-search = CompactPageSearch(score_precision=3)
-result = await search.arun(docs, "How do I add memory?", alternatives=["agent memory"])
-context = docs.context(page_output=search, include_previous_query=True)
-evidence = await context.aexpand(result)
-print(evidence.render())
-mcp_tools = docs.get_tools(page_results=True, page_output=search, transport="mcp", async_mode=True)
+docs = DocsKnowledge(
+    db=db,
+    url="https://docs.agno.com",
+    search_result_format=SearchResultFormat(
+        score_field="confidence",
+        score_precision=3,
+        strip_trailing_slash=True,
+    ),
+)
+context = docs.context(include_previous_query=True)
+search = docs.search_tool(name="search_docs")
 ```
 
-Use `run()` and `expand()` in synchronous code. For an existing rich result, use
-`search.format(result)`. Formatting and expansion never run a second search.
+For a shorter tool response, override the format on that tool. This replaces the
+entire format, so the score field here returns to `score`. The context and other
+tools keep the instance settings.
+
+```python
+quick_search = docs.search_tool(
+    name="quick_search",
+    search_result_format=SearchResultFormat(max_output_bytes=12_000),
+)
+```
+
+`context()` accepts the same override. Without a configured format, `search_tool()`
+and `context()` use `SearchResultFormat()`. The chat and MCP versions of
+`get_tools(page_results=True)` return rich results unless you set a format.
+`get_tools()` still returns a document search tool.
+
+`docs.search_pages()` and `docs.asearch_pages()` always return a rich `SearchResult`
+with storage paths, chunk IDs and ranks. To format an existing result and read the
+matching pages without another search, use the context provider's format.
+
+```python
+result = docs.search_pages("How do I add memory?", alternatives=["agent memory"])
+sections = context.search_result_format.format(result)
+print(context.expand(sections).render())
+```
+
+Use `await context.aexpand(sections)` for asynchronous reads.
 `to_site_path("/foo.md.md")` returns `"/foo.md"` and `to_page_path("/foo.md")` reverses it.
 Both helpers live in `agno.knowledge.page`. Cite the returned URL, which includes the public site's prefix.
 
 The compact search normalizes whitespace, limits each phrase to 500 characters and keeps the
 first three distinct alternatives. Direct rich searches retain strict validation. The compact
 search requests the full 32,000-byte rich allowance, then drops whole sections from the tail
-until `search.dumps(result)` fits `max_output_bytes` (24,000 by default). The default matches
+until the JSON fits `max_output_bytes` (24,000 by default). The default matches
 `json.dumps` escaping. Set `ensure_ascii=False` for UTF-8 text. Check `partial`, `warnings`,
 `truncated` and `omitted_count` even when all sections were omitted. The `invalid_hit` warning means a
 section had a non-finite score or a path that could not safely identify a page. These
@@ -225,7 +264,7 @@ share a deadline across reads. Individual reads still have a two-second limit.
 Pass `renderer=` a function that receives `PageEvidence` and returns text. It can inspect
 `error`, the original compact `search`, and each page's `coverage`, `unavailable` flag and
 `body`. Call `evidence.render()` for the default format. Direct search raises
-`SearchUnavailable` on an outage. Set `unavailable_message` on the search to customize
+`SearchUnavailable` on an outage. Set `unavailable_message` on `SearchResultFormat` to customize
 the safe message used by context, chat and MCP.
 
 ## Normalization and reindexing

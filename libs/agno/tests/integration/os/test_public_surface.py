@@ -18,6 +18,7 @@ from agno.db.postgres import PostgresDb
 from agno.os import AgentOS
 from agno.os.public import PublicSurface, RateLimit
 from agno.run.workflow import workflow_run_output_event_from_dict
+from agno.tools import ToolResult, tool
 from agno.workflow import Step, StepInput, StepOutput, Workflow
 from agno.workflow.types import StepProgress
 
@@ -567,3 +568,157 @@ async def test_migrate_custom_account_table(engine, use_async):
     finally:
         if use_async:
             await adapter.close()
+
+
+def feedback_app(engine, namespace, writes, client_id):
+    from agno.models.message import MessageMetrics
+    from agno.models.response import ModelResponse
+    from agno.os import MCPConfig
+    from agno.os.authz import Authorization
+    from agno.os.public import aconsume_public_limit, consume_public_limit, get_public_client_id
+    from agno.team import Team
+
+    from .test_public_authorization import KEY, AnswerModel
+
+    class FeedbackModel(AnswerModel):
+        """Call the tool once per run, then echo its result, including on streams."""
+
+        def invoke(self, *args, **kwargs):
+            last = kwargs["messages"][-1]
+            response = ModelResponse(role="assistant", response_usage=MessageMetrics())
+            if last.role == "tool":
+                response.content = last.content
+            else:
+                response.tool_calls = [
+                    {"id": "call_1", "type": "function", "function": {"name": "submit_feedback", "arguments": "{}"}}
+                ]
+            return response
+
+    def record(decision):
+        if not decision.allowed:
+            return ToolResult(content=f"Retry in {decision.retry_after} seconds", is_error=True)
+        writes.append(get_public_client_id())
+        return ToolResult(content="Recorded")
+
+    @tool
+    def submit_feedback() -> ToolResult:
+        """Record feedback."""
+        return record(consume_public_limit("feedback"))
+
+    @tool(name="submit_feedback")
+    async def async_feedback() -> ToolResult:
+        """Record feedback asynchronously."""
+        return record(await aconsume_public_limit("feedback"))
+
+    agent = Agent(id="chat", model=FeedbackModel(), tools=[submit_feedback], telemetry=False)
+    async_agent = Agent(id="async", model=FeedbackModel(), tools=[async_feedback], telemetry=False)
+    team = Team(id="team", members=[agent], model=FeedbackModel(), tools=[submit_feedback], telemetry=False)
+    surface = PublicSurface(
+        agents=[agent, async_agent],
+        teams=[team],
+        mcp=True,
+        namespace=namespace,
+        client_id=client_id,
+        limits={"feedback": RateLimit(2, 20, client_per_day=2, global_per_day=20)},
+    )
+    server = AgentOS(
+        id="mixed-os",
+        agents=[agent, async_agent],
+        teams=[team],
+        db=PostgresDb(db_engine=engine),
+        public=surface,
+        mcp=MCPConfig(tools=[submit_feedback], default_tools=False, stateless=True),
+        authorization=Authorization(verification_keys=[KEY], algorithm="HS256"),
+        telemetry=False,
+        auto_provision_dbs=False,
+    )
+    return TestClient(server.get_app(), base_url="http://localhost"), surface
+
+
+def submit_chat(client, route="agents/chat", *, stream=False, headers=None):
+    response = client.post(
+        f"/{route}/runs", data={"message": "feedback", "stream": str(stream).lower()}, headers=headers
+    )
+    assert response.status_code == 200, response.text
+    return response.text if stream else response.json()["content"]
+
+
+def submit_mcp(client, headers=None):
+    response = client.post(
+        "/mcp",
+        headers={
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": "2025-03-26",
+            **(headers or {}),
+        },
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "submit_feedback", "arguments": {}},
+        },
+    )
+    assert response.status_code == 200, response.text
+    return response.text
+
+
+def test_chat_and_mcp_share_feedback_across_replicas(engine):
+    import re
+
+    from .test_public_authorization import auth
+
+    namespace = "feedback-" + uuid4().hex
+    writes = []
+    first, surface = feedback_app(engine, namespace, writes, lambda request: "reader")
+    second, replica = feedback_app(engine, namespace, writes, lambda request: "reader")
+    other, _ = feedback_app(engine, namespace, writes, lambda request: "other")
+    with first, second, other:
+        assert submit_chat(first) == "Recorded"
+        assert "Recorded" in submit_mcp(second, auth())
+        assert re.fullmatch(r"Retry in [1-9]\d* seconds", submit_chat(first, "agents/async"))
+        assert writes == ["reader", "reader"]
+        assert not replica.limiter.consume("feedback", client_id="reader").allowed
+        assert "Recorded" in submit_mcp(other)
+        assert writes == ["reader", "reader", "other"]
+        # Denials roll back their global increment. Tool calls never re-charge the transport.
+        with engine.connect() as conn:
+            counts = dict(
+                conn.execute(
+                    text("SELECT key, day_count FROM public.agno_public_limits WHERE key LIKE :pattern"),
+                    {"pattern": namespace + ":%:global"},
+                ).all()
+            )
+        assert counts == {f"{namespace}:run:global": 2, f"{namespace}:mcp:global": 2, f"{namespace}:feedback:global": 3}
+        assert surface.limiter is not replica.limiter
+
+
+def test_concurrent_agent_team_and_streaming_feedback(engine):
+    namespace = "feedback-" + uuid4().hex
+    writes = []
+    first, _ = feedback_app(engine, namespace, writes, lambda request: None)
+    second, _ = feedback_app(engine, namespace, writes, lambda request: None)
+    isolated, _ = feedback_app(engine, namespace + "-other", writes, lambda request: None)
+    with first, second, isolated:
+        assert "Recorded" in submit_chat(first, "agents/async", stream=True)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            chat = pool.submit(submit_chat, first)
+            team = pool.submit(submit_chat, second, "teams/team")
+            results = [chat.result(), team.result()]
+        assert results.count("Recorded") == 1
+        assert sum(result.startswith("Retry in ") for result in results) == 1
+        assert writes == ["unknown", "unknown"]
+        assert submit_chat(isolated, "teams/team") == "Recorded"
+
+
+def test_only_admitted_rest_calls_grant_public_tool_quota(engine):
+    from .test_public_authorization import _mint_token, auth
+
+    writes = []
+    client, _ = feedback_app(engine, "feedback-" + uuid4().hex, writes, lambda request: "reader")
+    with client:
+        assert "active PublicSurface request" in submit_chat(client, headers=auth())
+        assert writes == []
+        service_token = _mint_token(PostgresDb(db_engine=engine), ["agents:chat:run"])
+        assert submit_chat(client, headers=auth(service_token)) == "Recorded"
+        assert submit_chat(client) == "Recorded"
+        assert writes == ["reader", "reader"]

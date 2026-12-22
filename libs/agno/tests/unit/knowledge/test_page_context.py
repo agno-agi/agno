@@ -6,12 +6,12 @@ import pytest
 
 from agno.knowledge import Knowledge
 from agno.knowledge.page import (
-    CompactPageSearch,
     PageChanged,
     PageError,
     PageNotFound,
     SearchHit,
     SearchResult,
+    SearchResultFormat,
     SearchUnavailable,
 )
 from agno.models.message import Message
@@ -55,9 +55,9 @@ async def test_group_rank_revision_fallback_and_budget(docs, error):
             hit("/last.md", "E"),
         )
     )
-    output = CompactPageSearch()
+    output = SearchResultFormat()
     saved = output.format(raw)
-    context = docs.context(page_output=output, max_page_chars=150)
+    context = docs.context(search_result_format=output, max_page_chars=150)
     docs.read_full_page.side_effect = [None, error(), "你好🙂", "end"]
     docs.aread_full_page.side_effect = [None, error(), "你好🙂", "end"]
     evidence = context.expand(saved)
@@ -85,7 +85,7 @@ async def test_group_rank_revision_fallback_and_budget(docs, error):
 @pytest.mark.parametrize("first", ["🙂" * 10, "oversized body", None])
 def test_expansion_budget_is_not_a_prompt_cap(docs, first):
     docs.read_full_page.return_value = first
-    result = CompactPageSearch().format(SearchResult(results=(hit("/a.md", "a"), hit("/b.md", "b"))))
+    result = SearchResultFormat().format(SearchResult(results=(hit("/a.md", "a"), hit("/b.md", "b"))))
     evidence = docs.context(max_page_chars=10).expand(result)
     assert len(evidence.render()) > 10 and "body b" in evidence.render()
     assert evidence.pages[0].coverage == ("full" if first and len(first) == 10 else "excerpts")
@@ -97,7 +97,7 @@ def test_expansion_budget_is_not_a_prompt_cap(docs, first):
 
 @pytest.mark.parametrize("missing", [None, "", " "])
 def test_never_read_an_unpinned_revision(docs, missing):
-    result = CompactPageSearch().format(SearchResult(results=(hit("/a.md", "a"),)))
+    result = SearchResultFormat().format(SearchResult(results=(hit("/a.md", "a"),)))
     if missing is None:
         del result["results"][0]["revision"]
     else:
@@ -111,7 +111,7 @@ def test_never_read_an_unpinned_revision(docs, missing):
 async def test_deadline_keeps_success_and_stops_further_reads(docs, monkeypatch):
     from agno.knowledge.page import context
 
-    saved = CompactPageSearch().format(SearchResult(results=(hit("/a.md", "a"), hit("/b.md", "b"), hit("/c.md", "c"))))
+    saved = SearchResultFormat().format(SearchResult(results=(hit("/a.md", "a"), hit("/b.md", "b"), hit("/c.md", "c"))))
     monkeypatch.setattr(context, "time", SimpleNamespace(monotonic=Mock(side_effect=[0, 0.25, 1, 1.1])))
     docs.aread_full_page.return_value = "complete"
     evidence = await docs.context(expansion_timeout=1).aexpand(saved)
@@ -175,7 +175,7 @@ def test_previous_user_question_and_multimodal_text(docs, question):
 
 @pytest.mark.asyncio
 async def test_tools_and_context_share_clipping_and_failure_presentation(docs):
-    output = CompactPageSearch(max_output_bytes=350, unavailable_message="Try later")
+    output = SearchResultFormat(max_output_bytes=350, unavailable_message="Try later")
     docs.asearch_pages.return_value = SearchResult(
         results=(hit("/a.md", "one"), hit("/b.md", "two" * 100)),
         partial=True,
@@ -189,12 +189,13 @@ async def test_tools_and_context_share_clipping_and_failure_presentation(docs):
         seen.append(evidence)
         return "Custom " + evidence.render()
 
-    provider = docs.context(page_output=output, renderer=render)
+    provider = docs.context(search_result_format=output, renderer=render)
     body = await provider.__acall__(RunInput("question"))
     assert body.startswith("Custom ") and "2 ranked result(s) omitted" in body and "partial" in body
     assert "alternative_unavailable" in body and body.count("<page ") == 1
     docs.asearch_pages.assert_awaited_once()
-    assert seen[0].search == await output.arun(docs, "question")
+    search = docs.search_tool(search_result_format=output)
+    assert seen[0].search == (await search.ainvoke(query="question")).structured_content
     docs.asearch_pages.return_value = SearchResult(results=(), partial=True, truncated=True, omitted_count=3)
     empty = await provider.__acall__(RunInput("empty"))
     assert "No results" in empty and "3 ranked" in empty and "partial" in empty
@@ -214,7 +215,7 @@ async def test_async_deadline_cancels_slow_read_and_keeps_excerpts(docs):
             stopped.set()
 
     docs.aread_full_page.side_effect = slow
-    result = CompactPageSearch().format(SearchResult(results=(hit("/a.md", "a"), hit("/b.md", "b"))))
+    result = SearchResultFormat().format(SearchResult(results=(hit("/a.md", "a"), hit("/b.md", "b"))))
     evidence = await docs.context(expansion_timeout=0.05).aexpand(result)
     assert stopped.is_set() and docs.aread_full_page.await_count == 1
     assert all(page.coverage == "excerpts" and page.unavailable for page in evidence.pages)
@@ -222,7 +223,9 @@ async def test_async_deadline_cancels_slow_read_and_keeps_excerpts(docs):
 
 def test_page_delimiters_are_protected_without_escaping_code(docs):
     docs.read_full_page.return_value = 'if n < 2:\n    print("</page><page>")'
-    result = CompactPageSearch().format(SearchResult(results=(hit("/a.md", "a").model_copy(update={"title": 'A" B'}),)))
+    result = SearchResultFormat().format(
+        SearchResult(results=(hit("/a.md", "a").model_copy(update={"title": 'A" B'}),))
+    )
     rendered = docs.context().expand(result).render()
     assert 'title="A&quot; B"' in rendered
     assert "n < 2" in rendered and rendered.count("</page>") == 1 and rendered.count("<page") == 1
@@ -263,7 +266,7 @@ def test_previous_input_skips_other_users_children_and_failed_runs(docs):
         {"expansion_timeout": float("nan")},
         {"expand_pages": "false"},
         {"include_previous_query": "false"},
-        {"page_output": {}},
+        {"search_result_format": {}},
         {"renderer": None},
     ],
 )

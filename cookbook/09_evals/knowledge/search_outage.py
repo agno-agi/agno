@@ -18,10 +18,7 @@ docs = DocsKnowledge(
 assistant = Agent(
     model="openai:gpt-6.1-terra",
     context=docs.context(),
-    tools=[
-        *docs.get_tools(page_results=True, transport="shared"),
-        docs.filesystem.tools(),
-    ],
+    tools=[docs.search_tool(), docs.filesystem.tool()],
     instructions="""Answer from the published guides. If search is unavailable,
     use query_pages to find and read the relevant Markdown before answering.""",
 )

@@ -71,6 +71,27 @@ def prepare_page_query(query: str, alternatives: Optional[list[str]] = None) -> 
     return primary, distinct or None
 
 
+def _search_pages(knowledge: Knowledge, query: str, alternatives: Optional[list[str]]) -> SearchResult:
+    """Retrieve with the full rich-result budget before applying the output format."""
+    query, alternatives = prepare_page_query(query, alternatives)
+    try:
+        return knowledge.search_pages(query, alternatives=alternatives, max_output_bytes=32_000)
+    except SearchUnavailable:
+        raise
+    except Exception as exc:
+        raise SearchUnavailable() from exc
+
+
+async def _asearch_pages(knowledge: Knowledge, query: str, alternatives: Optional[list[str]]) -> SearchResult:
+    query, alternatives = prepare_page_query(query, alternatives)
+    try:
+        return await knowledge.asearch_pages(query, alternatives=alternatives, max_output_bytes=32_000)
+    except SearchUnavailable:
+        raise
+    except Exception as exc:
+        raise SearchUnavailable() from exc
+
+
 class _Section(TypedDict):
     path: str
     url: str
@@ -105,11 +126,17 @@ class ConfidenceResult(_Completeness):
 PageSearchResult = Union[CompactResult, ConfidenceResult]
 
 
-class CompactPageSearch(BaseModel):
-    """Normalize queries and bound the final JSON shared by tools and context.
+class SearchResultFormat(BaseModel):
+    """Format ranked page sections for search tools and automatic context.
 
-    Use run/arun for a new search or format for a SearchResult already in hand.
-    The default encoding matches json.dumps, including spaces and ASCII escaping.
+    Args:
+        score_field: Name the relevance score "score" or "confidence".
+        score_precision: Decimal places to keep, or None for full precision.
+        max_output_bytes: UTF-8 byte limit for the JSON result. Lower-ranked sections
+            are removed whole until it fits.
+        ensure_ascii: Escape non-ASCII characters in the JSON text.
+        strip_trailing_slash: Remove trailing slashes from citation URLs.
+        unavailable_message: Message to show when search is unavailable.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
@@ -120,9 +147,22 @@ class CompactPageSearch(BaseModel):
     strip_trailing_slash: bool = False
     unavailable_message: str = "search_unavailable"
 
+    @classmethod
+    def _resolve(
+        cls, override: Optional[SearchResultFormat], default: Optional[SearchResultFormat] = None
+    ) -> Optional[SearchResultFormat]:
+        """Keep None for callers that return rich page results by default."""
+        value = default if override is None else override
+        if value is not None and not isinstance(value, cls):
+            raise ValueError("search_result_format must be a SearchResultFormat")
+        return value
+
+    def _error_json(self, message: str) -> str:
+        return json.dumps({"error": message, "results": []}, ensure_ascii=self.ensure_ascii)
+
     @model_validator(mode="after")
-    def _check_failure_message(self) -> CompactPageSearch:
-        error = json.dumps({"error": self.unavailable_message, "results": []}, ensure_ascii=self.ensure_ascii)
+    def _check_failure_message(self) -> SearchResultFormat:
+        error = self._error_json(self.unavailable_message)
         if not self.unavailable_message.strip() or len(error.encode("utf-8")) > self.max_output_bytes:
             raise ValueError("unavailable_message must be nonempty and fit the JSON budget")
         return self
@@ -186,31 +226,3 @@ class CompactPageSearch(BaseModel):
             payload["results"].pop()
             payload["truncated"] = True
             payload["omitted_count"] = payload.get("omitted_count", 0) + 1
-
-    def run(self, knowledge: Knowledge, query: str, *, alternatives: Optional[list[str]] = None) -> PageSearchResult:
-        """Search once using the full rich-result allowance before compact serialization."""
-        return self.format(self._search(knowledge, query, alternatives))
-
-    def _search(self, knowledge: Knowledge, query: str, alternatives: Optional[list[str]]) -> SearchResult:
-        query, alternatives = prepare_page_query(query, alternatives)
-        try:
-            return knowledge.search_pages(query, alternatives=alternatives, max_output_bytes=32_000)
-        except SearchUnavailable:
-            raise
-        except Exception as exc:
-            raise SearchUnavailable() from exc
-
-    async def arun(
-        self, knowledge: Knowledge, query: str, *, alternatives: Optional[list[str]] = None
-    ) -> PageSearchResult:
-        """Search asynchronously on the existing bounded workers."""
-        return self.format(await self._asearch(knowledge, query, alternatives))
-
-    async def _asearch(self, knowledge: Knowledge, query: str, alternatives: Optional[list[str]]) -> SearchResult:
-        query, alternatives = prepare_page_query(query, alternatives)
-        try:
-            return await knowledge.asearch_pages(query, alternatives=alternatives, max_output_bytes=32_000)
-        except SearchUnavailable:
-            raise
-        except Exception as exc:
-            raise SearchUnavailable() from exc

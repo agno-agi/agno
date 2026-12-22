@@ -23,7 +23,7 @@ from uuid import uuid4
 
 from agno.agent import Agent
 from agno.db.base import AsyncBaseDb, BaseDb
-from agno.eval._report import Metadata, resolve_metadata, safe_data
+from agno.eval._report import Metadata, resolve_metadata, resource_id, safe_data
 from agno.eval.agent_as_judge import AgentAsJudgeEval
 from agno.eval.reliability import ReliabilityEval
 from agno.filters import FilterExpr
@@ -38,7 +38,7 @@ from agno.run.team import RunErrorEvent as TeamRunErrorEvent
 from agno.run.team import TeamRunOutput
 from agno.run.workflow import WorkflowErrorEvent
 from agno.scorer.base import Score, Scorer
-from agno.scorer.judge import JudgeScorer
+from agno.scorer.judge import JudgeScorer, _EvidenceError
 from agno.team.team import Team
 from agno.tools._mocks import SearchOutage, ToolMocks, active_mocks, active_outage
 from agno.utils.log import log_debug
@@ -538,7 +538,7 @@ async def _run_case_body(
         if case.mock_tools or case.allow_unmocked_tools is False
         else None
     )
-    token = active_mocks.set(mocks) if mocks is not None else None
+    mock_token = active_mocks.set(mocks) if mocks is not None else None
     outage = None
     if case.mock_search is not None:
         outage = SearchOutage(case.mock_search[0] if isinstance(case.mock_search, tuple) else None)
@@ -610,8 +610,8 @@ async def _run_case_body(
             # Copied contexts in background tasks can outlive a cancelled run.
             outage.active = False
         active_outage.reset(outage_token)
-        if token is not None and mocks is not None:
-            active_mocks.reset(token)
+        if mock_token is not None and mocks is not None:
+            active_mocks.reset(mock_token)
             result.mocked_tools = tuple(mocks.calls)
             for error in dict.fromkeys(mocks.errors):
                 if error not in (result.error or ""):
@@ -674,7 +674,13 @@ async def _run_case_body(
                 result.reliability_passed = reliability.eval_status == "PASSED"
 
     if composed and response is not None:
-        await _score_checks(case, result, response, checks)
+        from agno.scorer.citations import _inspections
+
+        inspection_token = _inspections.set({})
+        try:
+            await _score_checks(case, result, response, checks)
+        finally:
+            _inspections.reset(inspection_token)
         if (
             case.short_circuit
             and not owns_criteria
@@ -752,7 +758,7 @@ async def _score_checks(
         start = time.perf_counter()
         try:
             if isinstance(check, JudgeScorer):
-                item.model_id = getattr(check.model, "id", None)
+                item.model_id = resource_id(check.model)
                 score, metrics = await check._ascore_case(response, case.expected, case)
                 if metrics is not None:
                     result.metrics = result.metrics or RunMetrics()
@@ -776,7 +782,11 @@ async def _score_checks(
         except Exception as exc:
             failed = True
             item.status = "ERROR"
-            item.detail = None
+            item.detail = (
+                {"stage": "evidence", "error": type(exc.__cause__).__name__}
+                if isinstance(exc, _EvidenceError)
+                else None
+            )
             item.reason = safe_data(f"{type(exc).__name__}: {exc}")
             _append_error(result, f"scorer {item.name}: {item.reason}")
         finally:
@@ -1154,6 +1164,7 @@ async def acli(
     argv: Optional[Sequence[str]] = None,
     mcp_tools: Optional[Sequence[Any]] = None,
     metadata: Optional[Metadata] = None,
+    setup: Optional[Callable[[], Any]] = None,
 ) -> int:
     """Async variant of cli() for callers already inside an event loop.
 
@@ -1182,6 +1193,7 @@ async def acli(
         parser.add_argument("--category", help="Run only search cases in this category")
         parser.add_argument("--limit", type=int)
         parser.add_argument("--workers", type=int)
+        parser.add_argument("--no-gate", action="store_true", help="Report search thresholds without enforcing them")
     parser.add_argument("--name", default=None, help="Run only the case with this name")
     parser.add_argument("--tag", default=None, help="Run only cases with this tag")
     parser.add_argument("--timeout", type=int, default=default_timeout, help="Default per-case timeout in seconds")
@@ -1206,7 +1218,16 @@ async def acli(
     selected: List[Case] = []
     if group:
         try:
-            group = _select(group, args.suite, args.name, args.tag, args.limit, args.workers, category=args.category)
+            group = _select(
+                group,
+                args.suite,
+                args.name,
+                args.tag,
+                args.limit,
+                args.workers,
+                not args.no_gate,
+                category=args.category,
+            )
         except ValueError as exc:
             console.print(escape(str(exc)))
             return 2
@@ -1248,6 +1269,13 @@ async def acli(
                 case._validate_ready()
         except ValueError as exc:
             console.print(escape(str(exc)))
+            return 2
+
+    if setup is not None:
+        try:
+            await _call_hook(setup)
+        except Exception as exc:
+            console.print(escape(f"setup: {type(exc).__name__}"))
             return 2
 
     # Connected here, after the --list and no-match early returns, so only an
@@ -1350,6 +1378,7 @@ async def acli(
                 category=args.category,
                 name=args.name,
                 workers=args.workers,
+                gate=not args.no_gate,
                 limit=args.limit,
                 default_timeout=args.timeout,
                 db=db,
@@ -1413,6 +1442,7 @@ def cli(
     argv: Optional[Sequence[str]] = None,
     mcp_tools: Optional[Sequence[Any]] = None,
     metadata: Optional[Metadata] = None,
+    setup: Optional[Callable[[], Any]] = None,
 ) -> int:
     """Run an argparse CLI over the given cases and return the exit code.
 
@@ -1432,5 +1462,6 @@ def cli(
             argv=argv,
             mcp_tools=mcp_tools,
             metadata=metadata,
+            setup=setup,
         )
     )

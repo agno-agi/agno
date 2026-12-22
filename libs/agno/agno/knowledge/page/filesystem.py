@@ -121,6 +121,47 @@ class PageFileSystem:
             result = PageCommandResult(text=code, is_error=True, errors=(code,))
         return result.bounded(max_output_bytes)
 
+    def tool(
+        self,
+        *,
+        name: str = "query_pages",
+        title: Optional[str] = None,
+        description: Optional[str] = None,
+        empty_index_message: Optional[str] = None,
+        unavailable_message: Optional[str] = None,
+        max_output_bytes: int = 32000,
+    ) -> Toolkit:
+        """Build one shared read-only command tool returning ToolResult in both execution modes."""
+        return self.tools(
+            transport="shared",
+            tool_name=name,
+            tool_title=title,
+            description=description,
+            empty_index_message=empty_index_message,
+            unavailable_message=unavailable_message,
+            max_output_bytes=max_output_bytes,
+        )
+
+    async def atool(
+        self,
+        *,
+        name: str = "query_pages",
+        title: Optional[str] = None,
+        description: Optional[str] = None,
+        empty_index_message: Optional[str] = None,
+        unavailable_message: Optional[str] = None,
+        max_output_bytes: int = 32000,
+    ) -> Toolkit:
+        """Async counterpart of tool. Construction does not read any pages."""
+        return self.tool(
+            name=name,
+            title=title,
+            description=description,
+            empty_index_message=empty_index_message,
+            unavailable_message=unavailable_message,
+            max_output_bytes=max_output_bytes,
+        )
+
     def tools(
         self,
         *,
