@@ -36,12 +36,28 @@ class SearchCase:
     metadata: Optional[dict[str, Any]] = None
     expect_empty: bool = False
 
-    def __post_init__(self) -> None:
-        if not isinstance(self.query, str) or not self.query.strip():
+    def __init__(
+        self,
+        query: str,
+        expected: Union[Identifier, Sequence[Identifier]],
+        name: Optional[str] = None,
+        category: Optional[str] = None,
+        tags: Sequence[str] = (),
+        metadata: Optional[dict[str, Any]] = None,
+        expect_empty: bool = False,
+    ) -> None:
+        if not isinstance(query, str) or not query.strip():
             raise ValueError("empty query")
-        if not isinstance(self.expected, (list, tuple)) or not self.expected:
+        keys = expected if isinstance(expected, (list, tuple)) else (expected,)
+        if not keys:
             raise ValueError("expected must contain one or more identifiers")
-        object.__setattr__(self, "expected", tuple(_identifier(key) for key in self.expected))
+        object.__setattr__(self, "query", query)
+        object.__setattr__(self, "expected", tuple(_identifier(key) for key in keys))
+        object.__setattr__(self, "name", name)
+        object.__setattr__(self, "category", category)
+        object.__setattr__(self, "tags", tags)
+        object.__setattr__(self, "metadata", metadata)
+        object.__setattr__(self, "expect_empty", expect_empty)
 
 
 @dataclass
@@ -199,9 +215,20 @@ class SearchEval:
         self.cases = tuple(dataset)
 
     def select(
-        self, *, tag: Optional[str] = None, name: Optional[str] = None, limit: Optional[int] = None
+        self,
+        *,
+        tag: Optional[str] = None,
+        name: Optional[str] = None,
+        category: Optional[str] = None,
+        limit: Optional[int] = None,
     ) -> tuple[SearchCase, ...]:
-        selected = tuple(c for c in self.cases if (tag is None or tag in c.tags) and (name is None or name == c.name))
+        selected = tuple(
+            c
+            for c in self.cases
+            if (tag is None or tag in c.tags)
+            and (name is None or name == c.name)
+            and (category is None or category == c.category)
+        )
         if limit is not None and _positive(limit, "limit") < len(selected):
             return tuple(selected[i * len(selected) // limit] for i in range(limit))
         return selected
@@ -284,17 +311,18 @@ class SearchEval:
         *,
         tag: Optional[str] = None,
         name: Optional[str] = None,
+        category: Optional[str] = None,
         limit: Optional[int] = None,
         workers: Optional[int] = None,
         on_case_end: Optional[Callable[[SearchCase, SearchCaseResult], Any]] = None,
     ) -> SearchEvalResult:
         timestamp = datetime.now(timezone.utc).isoformat()
         start = perf_counter()
-        selected = self.select(tag=tag, name=name, limit=limit)
+        selected = self.select(tag=tag, name=name, category=category, limit=limit)
         if not selected or all(case.expect_empty for case in selected):
             raise ValueError("no retrievable cases selected")
         count = self.workers if workers is None else _positive(workers, "workers")
-        sampled = limit is not None or len(selected) != len(self.cases)
+        sampled = category is not None or limit is not None or len(selected) != len(self.cases)
         metadata = await resolve_metadata(self.metadata)
         revision = None
         if self.corpus is not None:
@@ -342,6 +370,7 @@ class SearchEval:
             metadata,
             {
                 "workers": count,
+                **({"category": category} if category is not None else {}),
                 "timeout_seconds": self.timeout,
                 "deduplicate": self.deduplicate,
                 "match_on": self.match_on
