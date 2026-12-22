@@ -258,6 +258,7 @@ def test_agent_os_registered_python_mocks(target):
     from fastapi.testclient import TestClient
 
     from agno.db.in_memory import InMemoryDb
+    from agno.knowledge.page import SearchUnavailable
     from agno.os import AgentOS
 
     agent, real = target
@@ -268,7 +269,7 @@ def test_agent_os_registered_python_mocks(target):
 
     suite = EvalSuite(
         "payments",
-        [Case("payment", "pay")],
+        [Case("payment", "pay", mock_search=SearchUnavailable())],
         agent=agent,
         scorers=[ToolCallScorer(["write"])],
         mock_tools={"write": private_mock},
@@ -276,6 +277,10 @@ def test_agent_os_registered_python_mocks(target):
     client = TestClient(AgentOS(agents=[agent], db=agent.db, evals=[suite]).get_app())
     assert "mock" not in client.get("/eval-suites").text
     url = "/eval-suites/payments/runs"
+    assert "search_unavailable" not in client.get("/eval-suites").text
+    attempted = client.post(url, json={"mock_search": "untrusted"})
+    assert attempted.status_code in (200, 422)
+    assert "untrusted" not in attempted.text or attempted.status_code == 422
     response = client.post(url, json={"mock_tools": {"write": "http"}})
     if response.status_code == 422:
         response = client.post(url, json={})
@@ -296,3 +301,124 @@ def test_decorated_tool_validates_before_mock():
     assert run_cases([check]).passed == 1
     agent.model.args["feedback"] = "bad"
     assert run_cases([check]).failed == 1
+
+
+def test_search_outage_covers_context_and_tool_but_keeps_page_reads():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from agno.knowledge import Knowledge
+    from agno.knowledge.page import PageFileSystem, PageList, SearchUnavailable
+    from agno.scorer import CitationScorer
+    from tests.unit.agent.test_tool_execution_toolkit import ScriptedModel
+    from tests.unit.knowledge.test_page_filesystem import page
+
+    docs = Knowledge()
+    docs.page_store = object()
+    docs._aensure_page_setup = AsyncMock(side_effect=AssertionError("real retrieval"))
+    docs.list_pages = Mock(return_value=PageList(pages=(page(),)))
+    docs.read_page = Mock(return_value=SimpleNamespace(text="available", next_offset=None, revision="one"))
+    docs.aread_page = AsyncMock(return_value=docs.read_page.return_value)
+    docs.aread_full_page = AsyncMock(return_value="available")
+    files = PageFileSystem(knowledge=docs)
+    (search,) = docs.get_tools(page_results=True, transport="shared")
+    answer = "Available.[1](https://docs.example.com/a)\n\nSources: [A](https://docs.example.com/a)"
+
+    def request(name, **args):
+        return ModelResponse(
+            role="assistant",
+            tool_calls=[{"id": name, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}],
+            response_usage=MessageMetrics(),
+        )
+
+    class InspectModel(ScriptedModel):
+        async def ainvoke_stream(self, messages, **kwargs):
+            assert any("error: search_unavailable" in str(m.content) for m in messages if m.role == "user")
+            async for chunk in super().ainvoke_stream(messages, **kwargs):
+                yield chunk
+
+    model = InspectModel(
+        [
+            request("search_pages", query="q"),
+            request("query_pages", command="cat /a.md"),
+            ModelResponse(role="assistant", content=answer, response_usage=MessageMetrics()),
+        ]
+    )
+    agent = Agent(model=model, context=docs.context(), tools=[search, files.tools()], telemetry=False)
+    suite = EvalSuite(
+        "docs",
+        [Case("down", "question", mock_search=SearchUnavailable())],
+        agent=agent,
+        scorers=[ToolCallScorer(["query_pages"])],
+    )
+    report = run_cases(suite)
+    assert report.passed == 1, report.to_dict()
+    run = report.results[0].response
+    assert run.tools[0].tool_call_error and "search_unavailable" in run.tools[0].result
+    assert "available" in run.tools[1].result
+    docs._aensure_page_setup.assert_not_awaited()
+    assert "mock_search" not in json.dumps(report.to_dict())
+    citations = CitationScorer("https://docs.example.com").inspect(answer)
+    assert asyncio.run(citations.aresolve(docs, max_evidence_chars=100))[0]["text"] == "available"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("end", ["success", "error", "timeout", "cancel"])
+async def test_targeted_outage_isolation_and_cleanup(end):
+    from contextvars import copy_context
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from agno.knowledge import Knowledge
+    from agno.knowledge.page import SearchResult, SearchUnavailable
+    from agno.run.agent import RunOutput
+    from agno.run.base import RunStatus
+    from agno.scorer import OutputScorer
+    from agno.utils.bounded import BoundedWorkers
+
+    docs, other = Knowledge(), Knowledge()
+    for store in (docs, other):
+        store._ensure_page_setup = Mock()
+        store._aensure_page_setup = AsyncMock()
+        store._pages = Mock(return_value=SimpleNamespace(search=Mock(return_value=SearchResult())))
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    contexts = []
+
+    async def answer(**kwargs):
+        contexts.append(copy_context())
+        with pytest.raises(SearchUnavailable):
+            await docs.asearch_pages("q")
+        with pytest.raises(SearchUnavailable):
+            await BoundedWorkers(1, "test").run(lambda budget: docs.search_pages("q"), seconds=2)
+        assert await other.asearch_pages("q") == SearchResult()
+        entered.set()
+        await release.wait()
+        if end == "error":
+            raise ValueError("interrupted")
+        yield RunOutput(content="done", status=RunStatus.completed)
+
+    check = Case(
+        "outage",
+        "question",
+        agent=SimpleNamespace(id="a", arun=answer),
+        mock_search=(docs, SearchUnavailable()),
+        scorer=OutputScorer(required=["done"]),
+        timeout_seconds=1 if end == "timeout" else 10,
+    )
+    task = asyncio.create_task(arun_cases([check]))
+    await asyncio.wait_for(entered.wait(), 3)
+    docs._pages.assert_not_called()
+    assert await docs.asearch_pages("q") == SearchResult()
+    if end == "cancel":
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        if end != "timeout":
+            release.set()
+        row = (await task).results[0]
+        assert row.timed_out == (end == "timeout")
+        assert row.passed == (end == "success")
+    assert contexts[0].run(docs.search_pages, "q") == SearchResult()
+    assert await docs.asearch_pages("q") == SearchResult()

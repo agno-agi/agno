@@ -118,3 +118,11 @@ function and set match_on="path". Replace a combined scorer with a list of check
 and short_circuit=True. Leave criteria on the case. Register a product subset via
 `EvalSuite("product", release.select(tag="product"))` and keep cases with side
 effects local.
+
+## Test a search outage
+
+Run `python search_outage.py --list` offline. With a published index, set
+`DOCS_URL`, `DB_URL` and your model credentials to run the case. Both automatic
+retrieval and the search tool see the outage. Page reads, listing and grep
+stay available. Use `mock_search=(docs, SearchUnavailable())` to affect only
+one Knowledge instance. Other tools still run normally.

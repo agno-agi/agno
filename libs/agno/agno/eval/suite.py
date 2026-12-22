@@ -27,6 +27,8 @@ from agno.eval._report import Metadata, resolve_metadata, safe_data
 from agno.eval.agent_as_judge import AgentAsJudgeEval
 from agno.eval.reliability import ReliabilityEval
 from agno.filters import FilterExpr
+from agno.knowledge import Knowledge
+from agno.knowledge.page import SearchUnavailable
 from agno.metrics import RunMetrics, accumulate_eval_metrics
 from agno.models.base import Model
 from agno.models.message import Message
@@ -38,7 +40,7 @@ from agno.run.workflow import WorkflowErrorEvent
 from agno.scorer.base import Score, Scorer
 from agno.scorer.judge import JudgeScorer
 from agno.team.team import Team
-from agno.tools._mocks import ToolMocks, active_mocks
+from agno.tools._mocks import SearchOutage, ToolMocks, active_mocks, active_outage
 from agno.utils.log import log_debug
 from agno.utils.message import get_text_from_message
 
@@ -135,8 +137,20 @@ class Case:
     short_circuit: Optional[bool] = None
     mock_tools: Mapping[str, Any] = field(default_factory=dict, repr=False)
     allow_unmocked_tools: Optional[bool] = None
+    # Simulate a search outage on all local knowledge or just one instance.
+    mock_search: Optional[Union[SearchUnavailable, Tuple[Knowledge, SearchUnavailable]]] = field(
+        default=None, repr=False
+    )
 
     def __post_init__(self) -> None:
+        if self.mock_search is not None and not isinstance(self.mock_search, SearchUnavailable):
+            if not (
+                isinstance(self.mock_search, tuple)
+                and len(self.mock_search) == 2
+                and isinstance(self.mock_search[0], Knowledge)
+                and isinstance(self.mock_search[1], SearchUnavailable)
+            ):
+                raise TypeError("mock_search expects SearchUnavailable() or (knowledge, SearchUnavailable())")
         if self.agent is not None and self.team is not None:
             raise ValueError(f"case {self.name!r}: provide only one of 'agent' or 'team'")
         # A raw string bypasses the JudgeMode type, so reject an unknown mode and, for NUMERIC, a
@@ -525,6 +539,10 @@ async def _run_case_body(
         else None
     )
     token = active_mocks.set(mocks) if mocks is not None else None
+    outage = None
+    if case.mock_search is not None:
+        outage = SearchOutage(case.mock_search[0] if isinstance(case.mock_search, tuple) else None)
+    outage_token = active_outage.set(outage)
     try:
         async for event in runner.arun(
             input=case.input,
@@ -588,6 +606,10 @@ async def _run_case_body(
         return
 
     finally:
+        if outage is not None:
+            # Copied contexts in background tasks can outlive a cancelled run.
+            outage.active = False
+        active_outage.reset(outage_token)
         if token is not None and mocks is not None:
             active_mocks.reset(token)
             result.mocked_tools = tuple(mocks.calls)

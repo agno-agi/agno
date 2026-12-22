@@ -41,3 +41,13 @@ The import requires pgvector. Database and embedding execution requires prepared
 **Description:** Registered the suite with a shared agent on AgentOS and checked the example Markdown.
 
 **Result:** The citation resolved to /returns and passed. No provider calls.
+
+### search_outage.py
+
+**Status:** PASS
+
+**Description:** Ran the offline listing for the shared guides suite.
+
+**Result:** Listed search-down without calling a provider or reading an index.
+
+---
