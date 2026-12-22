@@ -45,6 +45,39 @@ expect_empty=True for known empty queries. They still count toward ErrorRate.
 If any alternative gains content, update the dataset. Supply JSON-safe metadata
 or a zero-argument resolver for model and index identifiers. Omit secrets.
 
+## Search diagnostics and provenance
+
+Run `python diagnostic.py` offline or use `python evaluate.py --suite products --no-gate`.
+With one search selected, `gate=False` works on run, arun, run_evals and
+arun_evals. A full diagnostic reports DIAGNOSTIC and exits 0 even when
+`would_pass` is false. Inspect metrics and failures for those thresholds.
+A limit, or a filter selecting a subset, still reports SAMPLE with no verdict.
+Combine either mode with `--workers 4`. With gates disabled any search error
+reports ERROR and exits 2, including in samples. Invalid datasets still raise
+in Python or exit 2. Existing gated runs keep their metric policies.
+
+Read `report.configuration` for per-evaluation settings and response and judge
+model IDs. The native reports contain timings, thresholds, per-scorer model IDs
+and run metrics including usage and cost when provided. Automatic fields live
+outside caller `metadata` so even identically named keys remain independent.
+Supply JSON or a sync or async resolver. Keep secrets out of metadata.
+
+A search report's `corpus_revision` identifies the validation catalog only.
+Searches sharing one page store object through the same Knowledge instance
+reuse its setup and catalog within a single run_evals call. Each dataset still
+validates page bodies at pinned revisions. Neither the search backend nor later
+agent evidence reads are pinned to that snapshot. Check `configuration.validation_corpus`
+for its Knowledge and embedding IDs. A custom search function may use a
+different backend. Its model is unknown to Agno.
+
+Use `cli(..., setup=prepare)` or `acli` for a zero-argument sync or async
+preparation step after selection. Help, listing and invalid selectors skip it.
+An application can check `agno.db.postgres.is_local_postgres_url(url, allowed_hosts=["dev-db"])`
+before preparing storage. This helper only inspects explicit targets, without
+connecting. Ambiguous or overridden targets return False. Control driver
+overrides separately. Tunnels and proxies can forward a local port elsewhere.
+Agno imposes no database locality policy.
+
 ## Evaluate answers and search together
 
 Run `python evaluate.py --list` or `python evaluate.py --suite products --workers 2`.

@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Sequence
 
 if TYPE_CHECKING:
     from agno.eval.search import SearchCase
+
+
+# Shared only by the ordered searches of one aggregate run. Page bodies
+# still have to satisfy each dataset's own validation and character budget.
+_catalogs: ContextVar[dict[int, Any] | None] = ContextVar("eval_catalogs", default=None)
 
 
 async def validate_corpus(cases: Sequence[SearchCase], source: Any, max_chars: int) -> str | None:
@@ -25,8 +31,14 @@ async def validate_corpus(cases: Sequence[SearchCase], source: Any, max_chars: i
         from agno.knowledge.chunking.page import PageMarkdownChunking
         from agno.knowledge.page import to_page_path
 
-        await source.asetup()
-        catalog = await source.filesystem.aget_corpus()
+        catalogs = _catalogs.get()
+        if catalogs is not None and id(source) in catalogs:
+            catalog = catalogs[id(source)]
+        else:
+            await source.asetup()
+            catalog = await source.filesystem.aget_corpus()
+            if catalogs is not None:
+                catalogs[id(source)] = catalog
         revision = catalog.stamp
         chunker = PageMarkdownChunking()
         remaining = max_chars
