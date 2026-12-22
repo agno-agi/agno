@@ -139,7 +139,8 @@ def get_tasks_router(
         }
 
     async def _pending_approvals(task: Dict[str, Any], run_id: str) -> List[Dict[str, Any]]:
-        """The approvals a paused run waits on, read from the run: a team's run waits on its members' approvals."""
+        """The approvals a paused run waits on, read from the run: a team's run waits on its members'
+        approvals, and a workflow's run on those of its steps."""
         from agno.company.execution import _call as read
         from agno.company.execution import _task_run_database
         from agno.utils.log import log_warning
@@ -148,8 +149,12 @@ def get_tasks_router(
             # A Task's runs and their approvals can be stored in another database than the Company's.
             store = _task_run_database(agent_os, task) if agent_os is not None else db
             run = await read(store, "get_run", run_id, deserialize=False)
+            data = (run or {}).get("run_data") or {}
+            requirements = list(data.get("requirements") or [])
+            for step in data.get("step_requirements") or []:
+                requirements.extend(step.get("executor_requirements") or [])
             waiting: Dict[str, Dict[str, Any]] = {}
-            for requirement in ((run or {}).get("run_data") or {}).get("requirements") or []:
+            for requirement in requirements:
                 tool = requirement.get("tool_execution") or {}
                 approval_id = tool.get("approval_id")
                 if tool.get("approval_type") != "required" or not approval_id or approval_id in waiting:
