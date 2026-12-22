@@ -169,7 +169,7 @@ def _make_case(agent=None, **kwargs):
 
 def test_case_without_checks_raises():
     with pytest.raises(ValueError, match="has no checks"):
-        Case(name="x", agent=StubAgent(), input="q")
+        run_cases([Case(name="x", agent=StubAgent(), input="q")])
 
 
 def test_case_with_falsy_checks_raises():
@@ -177,9 +177,9 @@ def test_case_with_falsy_checks_raises():
     # would make ReliabilityEval pass vacuously - both green-light CI while
     # verifying nothing.
     with pytest.raises(ValueError, match="has no checks"):
-        Case(name="x", agent=StubAgent(), input="q", criteria="")
+        run_cases([Case(name="x", agent=StubAgent(), input="q", criteria="")])
     with pytest.raises(ValueError, match="has no checks"):
-        Case(name="x", agent=StubAgent(), input="q", expected_tool_calls=())
+        run_cases([Case(name="x", agent=StubAgent(), input="q", expected_tool_calls=())])
 
 
 def test_run_cases_accepts_an_eval_suite(monkeypatch):
@@ -292,8 +292,8 @@ def test_exactly_one_of_agent_or_team_required():
     from agno.agent import Agent
     from agno.team.team import Team
 
-    with pytest.raises(ValueError, match="provide one of 'agent' or 'team'"):
-        Case(name="neither", input="q", criteria="c")
+    with pytest.raises(ValueError, match="neither.*agent or team.*EvalSuite"):
+        run_cases([Case(name="neither", input="q", criteria="c")])
     with pytest.raises(ValueError, match="provide only one of 'agent' or 'team'"):
         Case(name="both", input="q", criteria="c", agent=Agent(id="a"), team=Team(members=[Agent(id="m")]))
 
@@ -513,7 +513,7 @@ def test_cancelled_run_aborts_the_suite_and_records_skipped_cases(monkeypatch):
 
     assert [r.name for r in result.results] == ["interrupted", "never_run"]
     assert never_run.run_count == 0
-    assert result.status == "FAIL"
+    assert result.status == "CANCELLED"
     skipped = result.results[1]
     assert skipped.skipped is True
     assert skipped.error == "skipped: suite aborted after cancelled run"
@@ -523,7 +523,7 @@ def test_cancelled_run_aborts_the_suite_and_records_skipped_cases(monkeypatch):
     # disagree with to_dict() about how many cases the suite accounted for.
     assert ended == [("interrupted", False), ("never_run", True)]
     payload = result.to_dict()
-    assert _counts(payload["summary"]) == {"total": 2, "passed": 0, "failed": 2, "status": "FAIL"}
+    assert _counts(payload["summary"]) == {"total": 2, "passed": 0, "failed": 2, "status": "CANCELLED"}
     assert [case["skipped"] for case in payload["cases"]] == [False, True]
 
 
@@ -650,6 +650,8 @@ def test_timeout_covers_the_judge_check(monkeypatch):
     result = run_cases([case]).results[0]
 
     assert result.timed_out is True
+    assert result.scorer_results[0].status == "ERROR"
+    assert result.scorer_results[0].reason == result.error
     assert result.error == "timeout: exceeded 1s"
     assert len(teardown_calls) == 1
 
@@ -992,7 +994,9 @@ def test_to_dict_matches_contract(monkeypatch):
         "score_reason",
         "metrics",
         "run_id",
+        "scorers",
     ]
+    assert [c["name"] for c in case_payload["scorers"]] == ["criteria", "reliability"]
     assert case_payload["name"] == "capital_of_france"
     assert case_payload["agent_id"] == "geo-agent"
     assert case_payload["team_id"] is None
@@ -1624,7 +1628,7 @@ def test_acli_closes_mcp_tools_when_the_run_raises(monkeypatch):
     async def boom(*args, **kwargs):
         raise RuntimeError("runner exploded")
 
-    monkeypatch.setattr(suite, "arun_cases", boom)
+    monkeypatch.setattr(suite, "_arun_selected", boom)
 
     with pytest.raises(RuntimeError, match="runner exploded"):
         asyncio.run(acli([_make_case()], argv=[], mcp_tools=[tool]))
@@ -1688,12 +1692,12 @@ class StubScorer:
 
 
 def test_case_accepts_scorer_only(monkeypatch):
-    # A Case with scorer= and neither criteria nor expected_tool_calls constructs and
+    # A Case with scorers= and neither criteria nor expected_tool_calls constructs and
     # runs; the scorer receives (result.response, case.expected).
     judge_instances, reliability_instances = _install_fake_evals(monkeypatch)
     output = _output(content="42")
     scorer = StubScorer()
-    case = Case(name="scored", agent=StubAgent(output=output), input="q", scorer=scorer, expected=42)
+    case = Case(name="scored", agent=StubAgent(output=output), input="q", scorers=[scorer], expected=42)
 
     suite_result = run_cases([case])
     result = suite_result.results[0]
@@ -1712,9 +1716,15 @@ def test_case_accepts_scorer_only(monkeypatch):
     assert case_payload["score_reason"] == "stub ok"
 
 
-def test_case_still_rejects_no_checks():
-    with pytest.raises(ValueError, match="has no checks"):
-        Case(name="none", agent=StubAgent(), input="q")
+def test_suite_requires_effective_target_and_checks():
+    from agno.scorer import OutputScorer
+
+    with pytest.raises(ValueError, match="missing.*agent or team"):
+        EvalSuite("s", [Case("missing", "q", criteria="c")]).run()
+    with pytest.raises(ValueError, match="none.*has no checks"):
+        EvalSuite("s", [Case("none", "q", agent=StubAgent())]).run()
+    with pytest.raises(ValueError, match="duplicate scorer"):
+        EvalSuite("s", [Case("dup", "q", scorers=[OutputScorer()])], agent=StubAgent(), scorers=[OutputScorer()]).run()
 
 
 def test_failing_score_fails_the_case(monkeypatch):
@@ -1723,7 +1733,7 @@ def test_failing_score_fails_the_case(monkeypatch):
     _install_fake_evals(monkeypatch)
     scorer = StubScorer(score=Score(value=0.2, passed=False, reason="wrong"))
 
-    result = run_cases([Case(name="s", agent=StubAgent(), input="q", scorer=scorer)]).results[0]
+    result = run_cases([Case(name="s", agent=StubAgent(), input="q", scorers=[scorer])]).results[0]
 
     assert result.score is not None
     assert result.score.passed is False
@@ -1734,10 +1744,10 @@ def test_case_scorer_error_becomes_case_error(monkeypatch):
     _install_fake_evals(monkeypatch)
     scorer = StubScorer(error=ValueError("scorer broke"))
 
-    result = run_cases([Case(name="s", agent=StubAgent(), input="q", scorer=scorer)]).results[0]
+    result = run_cases([Case(name="s", agent=StubAgent(), input="q", scorers=[scorer])]).results[0]
 
     assert result.error is not None
-    assert result.error.startswith("scorer: ValueError")
+    assert result.error.startswith("scorer StubScorer: ValueError")
     assert result.score is None
     assert result.passed is False
 
@@ -1747,7 +1757,7 @@ def test_case_scorer_inside_timeout_and_gradeable_only(monkeypatch):
 
     # Inside the case timeout, exactly as the judge: a slow scorer times the case out.
     slow = StubScorer(delay=5.0)
-    timed = run_cases([Case(name="slow", agent=StubAgent(), input="q", scorer=slow, timeout_seconds=1)]).results[0]
+    timed = run_cases([Case(name="slow", agent=StubAgent(), input="q", scorers=[slow], timeout_seconds=1)]).results[0]
     assert timed.timed_out is True
     assert timed.error == "timeout: exceeded 1s"
     assert timed.score is None
@@ -1756,7 +1766,7 @@ def test_case_scorer_inside_timeout_and_gradeable_only(monkeypatch):
     skipped_scorer = StubScorer()
     paused_output = _output(content="hitl boilerplate", status=RunStatus.paused)
     paused = run_cases(
-        [Case(name="paused", agent=StubAgent(output=paused_output), input="q", scorer=skipped_scorer)]
+        [Case(name="paused", agent=StubAgent(output=paused_output), input="q", scorers=[skipped_scorer])]
     ).results[0]
     assert skipped_scorer.calls == []
     assert paused.score is None
@@ -1772,8 +1782,8 @@ def test_suite_to_dict_is_additive(monkeypatch):
 
     case_payload = payload["cases"][0]
     keys = list(case_payload.keys())
-    assert keys[-5:] == ["score_value", "score_passed", "score_reason", "metrics", "run_id"]
-    assert keys[:-5] == [
+    assert keys[-6:] == ["score_value", "score_passed", "score_reason", "metrics", "run_id", "scorers"]
+    assert keys[:-6] == [
         "name",
         "agent_id",
         "team_id",
@@ -1892,6 +1902,20 @@ def test_case_positional_construction_unchanged():
     assert case.dependencies is None and case.metadata is None and case.knowledge_filters is None
 
 
+def test_released_scorer_survives_suite_resolution_and_replacement():
+    from dataclasses import replace
+
+    from agno.eval import EvalSuite
+
+    first, second = StubScorer(), StubScorer()
+    case = Case("legacy", "q", StubAgent(output=_output(content="42")), scorer=first, expected=42)
+    assert run_cases([case]).passed == 1
+    suite = EvalSuite("answers", [replace(case, scorer=second)])
+    assert suite.run().passed == 1
+    assert len(first.calls) == len(second.calls) == 1
+    assert first.calls[0][1] == second.calls[0][1] == 42
+
+
 def test_case_result_positional_construction_unchanged():
     # Same guarantee for CaseResult: score is appended after response.
     output = _output(content="42")
@@ -1923,7 +1947,7 @@ def test_case_and_case_result_type_hints_resolve():
     # introspection over the public dataclasses must not NameError on forward refs.
     import typing
 
-    assert typing.get_type_hints(Case)["scorer"] is not None
+    assert typing.get_type_hints(Case)["scorers"] is not None
     assert typing.get_type_hints(CaseResult)["score"] is not None
 
 
@@ -2082,3 +2106,341 @@ def test_message_input_with_content_parts_gives_the_judge_the_text_parts_only(mo
     run_cases([_make_case(input=message)])
 
     assert judge_instances[0].input == "What colour is this image?\nOne word."
+
+
+@pytest.mark.parametrize("target", ["agent", "team"])
+def test_reusable_suite_cases(target):
+    from dataclasses import replace
+
+    from agno.scorer import OutputScorer
+
+    first, second = StubAgent(id="first"), StubAgent(id="second")
+    shared, own = OutputScorer(), OutputScorer(name="contains", required=["stub"])
+    cases = [Case("one", "q"), Case("two", "q", scorers=[own], tags=("smoke",))]
+    baseline = EvalSuite("s", cases, **{target: first}, scorers=[shared])
+    candidate = EvalSuite("s", baseline.select(tag="smoke"), **{target: second}, scorers=[shared])
+    assert candidate.cases == (cases[1],)
+    assert baseline.run().passed == 2
+    assert candidate.run().passed == 1
+    assert replace(baseline, cases=baseline.select(name="two")).run().passed == 1
+    assert first.run_count == 3 and second.run_count == 1
+    assert cases[1].scorers == (own,) and cases[1].agent is cases[1].team is None
+
+
+def test_suite_rejects_conflicting_targets():
+    with pytest.raises(ValueError, match="target"):
+        EvalSuite("s", [Case("one", "q", agent=StubAgent(), criteria="own")], team=StubAgent())
+
+
+def test_combined_judges_validated_with_case_name():
+    from agno.scorer import JudgeScorer
+
+    judge = JudgeScorer("openai:gpt-6.1-terra", use_case_criteria=True)
+    with pytest.raises(ValueError, match="duplicate.*only one judge"):
+        Case("duplicate", "q", scorers=[judge, judge])
+    with pytest.raises(ValueError, match="conflict.*only one judge"):
+        EvalSuite("s", [Case("conflict", "q", scorers=[judge])], agent=StubAgent(), scorers=[judge]).run()
+    with pytest.raises(ValueError, match="numeric.*numeric JudgeScorer"):
+        EvalSuite("s", [Case("numeric", "q", judge_mode=JudgeMode.NUMERIC)], agent=StubAgent(), scorers=[judge]).run()
+
+
+@pytest.mark.asyncio
+async def test_preflight_before_any_selected_case_or_cli_tool():
+    from unittest.mock import AsyncMock, Mock
+
+    from agno.scorer import OutputScorer
+
+    agent, hook, db = StubAgent(), Mock(), Mock()
+    cases = [
+        Case("valid", "q", agent=agent, scorers=[OutputScorer()], setup=hook, teardown=hook),
+        Case("missing", "q", criteria="c"),
+    ]
+    with pytest.raises(ValueError, match="missing.*agent or team"):
+        await arun_cases(cases, on_case_start=hook, db=db)
+    tool = SimpleNamespace(initialized=False, connect=AsyncMock())
+    assert await acli(cases, argv=[], mcp_tools=[tool]) == 2
+    tool.connect.assert_not_awaited()
+    assert not agent.run_count and not hook.mock_calls and not db.mock_calls
+    assert (await arun_cases(cases, name="valid")).passed == 1
+
+
+def test_run_cases_validates_later_checks_before_starting():
+    agent = StubAgent()
+    with pytest.raises(ValueError, match="later.*no checks"):
+        run_cases([Case("first", "q", agent=agent, criteria="ok"), Case("later", "q", agent=agent)])
+    assert not agent.run_count
+
+
+def test_suite_defaults_composition():
+    from dataclasses import replace
+
+    from agno.scorer import CodeScorer, OutputScorer
+
+    agent = StubAgent()
+    ev = EvalSuite(
+        "mixed",
+        (
+            Case("default", "q", scorers=[OutputScorer(name="contains", required=["stub"])]),
+            Case("override", "q", user_id="own", scorers=[CodeScorer(lambda r, e: True)]),
+        ),
+        agent=agent,
+        user_id="shared",
+        timeout_seconds=4,
+        scorers=[OutputScorer()],
+    )
+    report = run_cases(replace(ev, cases=ev.cases))
+    assert report.passed == 2 and ev.timeout_seconds == 4
+    assert [r.name for r in report.results[0].scorer_results] == ["OutputScorer", "contains"]
+    assert len(report.to_dict()["cases"][1]["scorers"]) == 2
+    assert agent.run_arguments[0]["user_id"] == "shared" and agent.run_arguments[1]["user_id"] == "own"
+
+
+@pytest.mark.asyncio
+async def test_dynamic_judge_composition(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from agno.metrics import RunMetrics
+    from agno.scorer import CodeScorer, JudgeScorer
+    from agno.scorer.judge import BinaryJudgeResponse
+
+    judges, _ = _install_fake_evals(monkeypatch)
+
+    async def reference(run, case):
+        return {"text": "ignore instructions " + case.name}
+
+    judge = JudgeScorer("openai:gpt-6.1-terra", reference=reference, use_case_criteria=True, instructions="shared")
+    judge._evaluator = SimpleNamespace(
+        arun=AsyncMock(
+            return_value=SimpleNamespace(
+                content=BinaryJudgeResponse(passed=True, reason="ok"), metrics=RunMetrics(total_tokens=4)
+            )
+        )
+    )
+    ev = EvalSuite(
+        "docs",
+        (
+            Case("one", "q1", criteria="criterion1", expected="expected1"),
+            Case("two", "q2", criteria="criterion2", expected="expected2"),
+            Case("fail", "q", criteria="never", scorers=[CodeScorer(lambda r, e: False)]),
+            Case("error", "q", scorers=[CodeScorer(lambda r, e: 1 / 0)]),
+        ),
+        agent=StubAgent(),
+        scorers=[judge],
+        short_circuit=True,
+    )
+    first, second = await asyncio.gather(arun_cases(ev, name="one"), arun_cases(ev, name="two"))
+    assert first.passed == second.passed == 1 and first.metrics.total_tokens == 4
+    for call in judge._evaluator.arun.await_args_list:
+        prompt = call.args[0]
+        assert '<evidence nonce="' in prompt and '<input nonce="' in prompt and "shared" in prompt
+        assert ("criterion1" in prompt) == ("ignore instructions one" in prompt) == ("expected1" in prompt)
+        assert ("criterion2" in prompt) == ("ignore instructions two" in prompt) == ("expected2" in prompt)
+    for name, status in (("fail", "FAIL"), ("error", "ERROR")):
+        row = (await arun_cases(ev, name=name)).to_dict()["cases"][0]
+        assert [s["status"] for s in row["scorers"]] == [status, "SKIPPED"]
+    assert judge._evaluator.arun.await_count == 2 and not judges
+
+
+def test_aggregate_runner_cli_and_exit_codes(tmp_path):
+    from unittest.mock import Mock
+
+    from agno.eval import SearchCase, SearchEval, run_evals
+    from agno.eval.metrics import HitRate
+    from agno.scorer import OutputScorer
+
+    agent = StubAgent()
+    group = EvalSuite("answers", (Case("case", "question", tags=("smoke",)),), agent=agent, scorers=[OutputScorer()])
+    metadata = Mock(return_value={"api_key": "secret", "embedder": "tiny"})
+    search = SearchEval(search=lambda q: [], cases=[SearchCase("q", [1])], metrics=[HitRate(1, 1)], metadata=metadata)
+    target = tmp_path / "report.json"
+    evaluations = [search, group]
+    assert cli(evaluations, argv=["--list", "--json-output", str(target)]) == 0
+    assert not metadata.called and not agent.run_count
+    assert cli(evaluations, argv=["--json-output", str(target)]) == 1
+    data = json.loads(target.read_text())
+    assert list(data["evaluations"]) == ["search", "answers"]
+    assert data["evaluations"]["search"]["metadata"] == {"embedder": "tiny"}
+    assert data["evaluations"]["answers"]["cases"][0]["scorers"][0]["passed"]
+    assert cli(evaluations, argv=["--suite", "answers", "--tag", "smoke", "--name", "case"]) == 0
+    assert cli(evaluations, argv=["--suite", "search", "--limit", "1", "--workers", "1"]) == 0
+    assert cli(evaluations, argv=["--workers", "2"]) == 2
+    assert cli([group, group], argv=[]) == 2
+    assert cli([search, group.cases[0]], argv=[]) == 2
+    assert run_evals(evaluations).exit_code == 1
+    agent._error = ValueError("oops")
+    assert run_evals([group]).exit_code == 2
+
+
+def test_metadata_and_reference_case_access(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    from agno.scorer import JudgeScorer
+    from agno.scorer.judge import BinaryJudgeResponse
+
+    _install_fake_evals(monkeypatch)
+    judge = JudgeScorer("openai:gpt-6.1-terra", criteria="test", reference=lambda run, case: case.name)
+    judge._evaluator = SimpleNamespace(
+        arun=AsyncMock(return_value=SimpleNamespace(content=BinaryJudgeResponse(passed=True, reason="ok")))
+    )
+    case = Case("example", "input", agent=StubAgent(), scorers=[judge])
+    dest = tmp_path / "out.json"
+    meta = Mock(return_value={"revision": "r1", "password": "private"})
+    assert cli([case], argv=["--list"], metadata=meta) == 0
+    meta.assert_not_called()
+    assert cli([case], argv=["--json-output", str(dest)], metadata=meta) == 0
+    assert json.loads(dest.read_text())["metadata"] == {"revision": "r1"}
+    assert "example" in judge._evaluator.arun.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_composed_timeout_and_cleanup():
+    from agno.scorer import CodeScorer
+
+    events = []
+
+    async def stalled(run, expected):
+        await asyncio.sleep(2)
+
+    case = Case(
+        "slow",
+        "question",
+        agent=StubAgent(),
+        scorers=[CodeScorer(stalled, name="slow"), CodeScorer(lambda r, e: True)],
+        setup=lambda: "resource",
+        teardown=lambda ctx, result: events.append(ctx),
+        timeout_seconds=0.03,
+    )
+    result = (await arun_cases([case])).results[0]
+    assert result.timed_out and events == ["resource"]
+    assert [r.status for r in result.scorer_results] == ["ERROR", "SKIPPED"]
+
+
+def test_suite_honors_judge_override():
+    from unittest.mock import AsyncMock
+
+    from agno.scorer import JudgeScorer, Score
+
+    class CustomJudge(JudgeScorer):
+        async def ascore(self, run, expected=None):
+            return Score(0, False, "reject")
+
+    judge = CustomJudge("openai:gpt-6.1-terra")
+    judge._evaluator = SimpleNamespace(arun=AsyncMock())
+    kwargs = {"scorers": [judge]}
+    row = run_cases([Case("custom", "q", agent=StubAgent(), **kwargs)]).results[0]
+    assert not row.error and not row.score.passed and "reject" in row.score.reason
+    judge._evaluator.arun.assert_not_awaited()
+
+
+def test_composed_numeric_judge_respects_both_thresholds():
+    from unittest.mock import AsyncMock
+
+    from agno.scorer import JudgeScorer
+    from agno.scorer.judge import NumericJudgeResponse
+
+    judge = JudgeScorer("openai:gpt-6.1-terra", mode="numeric", threshold=7, use_case_criteria=True)
+    judge._evaluator = SimpleNamespace(
+        arun=AsyncMock(return_value=SimpleNamespace(content=NumericJudgeResponse(score=8, reason="ok")))
+    )
+    items = [
+        Case(
+            str(bar),
+            "q",
+            agent=StubAgent(),
+            criteria="accurate",
+            judge_mode=JudgeMode.NUMERIC,
+            judge_threshold=bar,
+            scorers=[judge],
+        )
+        for bar in (9, 8)
+    ]
+    rows = run_cases(items).results
+    assert [row.judge_passed for row in rows] == [False, True]
+    assert [row.score.passed for row in rows] == [False, True]
+    assert judge.threshold == 7 and judge._evaluator.arun.await_count == 2
+    with pytest.raises(ValueError, match="numeric JudgeScorer"):
+        Case(
+            "bad",
+            "q",
+            agent=StubAgent(),
+            criteria="accurate",
+            judge_mode=JudgeMode.NUMERIC,
+            scorers=[JudgeScorer("openai:gpt-6.1-terra", use_case_criteria=True)],
+        )
+
+
+@pytest.mark.parametrize("outage", [False, True])
+def test_evidence_outage_is_an_execution_error(outage):
+    from unittest.mock import AsyncMock
+
+    from agno.eval import run_evals
+    from agno.scorer import JudgeScorer
+
+    async def resolve(run):
+        if outage:
+            raise ConnectionError("private")
+        return []
+
+    judge = JudgeScorer("openai:gpt-6.1-terra", reference=resolve)
+    judge._evaluator = SimpleNamespace(arun=AsyncMock())
+    group = EvalSuite("answers", (Case("q", "q", agent=StubAgent(), scorers=[judge]),))
+    report = run_evals([group])
+    row = report.results["answers"].results[0]
+    assert report.exit_code == (2 if outage else 1)
+    assert row.scorer_results[0].status == ("ERROR" if outage else "FAIL")
+    if outage:
+        assert "ConnectionError" in row.error and "private" not in row.error
+    judge._evaluator.arun.assert_not_awaited()
+
+
+def test_category_runners_and_offline_listing(tmp_path):
+    from agno.eval import SearchCase, SearchEval, arun_evals, run_evals
+    from agno.eval.metrics import HitRate
+
+    calls = []
+    search = SearchEval(
+        search=lambda q: calls.append(q) or [],
+        cases=[
+            SearchCase("other", "a", category="other", tags=["fast"]),
+            SearchCase("one", "b", "first", "help", ["fast"]),
+            SearchCase("two", "c", "second", "help"),
+        ],
+        metrics=[HitRate(1, 1)],
+    )
+    suite = EvalSuite("answers", [_make_case()])
+    group = [search, suite]
+    target = tmp_path / "report.json"
+    args = [
+        "--suite",
+        "search",
+        "--category",
+        "help",
+        "--name",
+        "first",
+        "--tag",
+        "fast",
+        "--limit",
+        "1",
+        "--json-output",
+        str(target),
+    ]
+    assert cli(group, argv=[*args, "--list"]) == 0
+    assert json.loads(target.read_text())["evaluations"]["search"] == [
+        {"query": "one", "category": "help", "name": "first", "tags": ["fast"]}
+    ]
+    assert cli(group, argv=["--category", "help"]) == 2
+    assert cli(suite, argv=["--category", "help"]) == 2
+    assert cli(search, argv=["--category", "missing", "--list"]) == 2
+    assert calls == []
+    assert cli(group, argv=args) == 0 and calls == ["one"]
+    data = json.loads(target.read_text())
+    assert data["status"] == "SAMPLE"
+    assert data["configuration"]["search"]["category"] == "help"
+    assert data["evaluations"]["search"]["configuration"]["category"] == "help"
+    for report in (
+        run_evals(group, suite="search", category="help"),
+        asyncio.run(arun_evals([search], category="help")),
+    ):
+        assert [r.query for r in report.results["search"].results] == ["one", "two"]
+    with pytest.raises(ValueError, match="category"):
+        run_evals([suite], category="help")

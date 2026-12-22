@@ -18,7 +18,7 @@ def _eval_suite_run_target(request: Request, suite_id: str) -> Optional[Tuple[st
     eval_suite = get_eval_suite_by_id(suite_id, getattr(request.app.state, "eval_suites", None))
     if eval_suite is None:
         return None
-    case = eval_suite.cases[0]
+    case = eval_suite._target
     if case.agent is not None:
         return "agents", cast(str, case.agent.id)
     if case.team is not None:

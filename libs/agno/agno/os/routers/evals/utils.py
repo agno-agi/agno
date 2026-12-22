@@ -259,12 +259,14 @@ def build_registered_suite(
     """Build a registered suite against a copy of its agent or team"""
     # create_fresh, as for the posted-body suite: the cases run on one copy for this request, never the
     # instance shared with live traffic. A registered suite runs exactly one registered agent or team.
-    target = eval_suite.cases[0]
+    target = eval_suite._target
     if target.agent is not None:
         agent_id = cast(str, target.agent.id)
         fresh_agent = get_agent_by_id(agent_id=agent_id, agents=agents, create_fresh=True)
         if fresh_agent is None:
             raise HTTPException(status_code=404, detail=f"Agent with id '{agent_id}' not found")
+        if eval_suite.agent is not None:
+            return replace(eval_suite, agent=cast(Agent, fresh_agent))
         return replace(
             eval_suite, cases=tuple(replace(case, agent=cast(Agent, fresh_agent)) for case in eval_suite.cases)
         )
@@ -272,6 +274,8 @@ def build_registered_suite(
     fresh_team = cast(Team, get_team_by_id(team_id=team_id, teams=teams, create_fresh=True))
     if fresh_team is None:
         raise HTTPException(status_code=404, detail=f"Team with id '{team_id}' not found")
+    if eval_suite.team is not None:
+        return replace(eval_suite, team=fresh_team)
     return replace(eval_suite, cases=tuple(replace(case, team=fresh_team) for case in eval_suite.cases))
 
 
@@ -629,7 +633,7 @@ async def arun_queued_eval_suite(
         raise EvalError(e.detail) from e
     except ValueError as e:
         raise EvalError(str(e)) from e
-    selected = eval_suite.select(tag=payload.get("tag"), name=payload.get("case_name"))
+    selected = eval_suite._resolve(tag=payload.get("tag"), name=payload.get("case_name"))
     if not selected:
         raise EvalError("No cases match the given tag or name")
     selected = apply_case_overrides(selected, payload.get("overrides") or {})

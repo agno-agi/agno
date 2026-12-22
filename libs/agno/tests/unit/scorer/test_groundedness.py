@@ -92,6 +92,54 @@ async def test_standard_knowledge():
 
 
 @pytest.mark.asyncio
+async def test_case_criteria_and_no_evidence_after_failure():
+    from agno.eval import Case, EvalSuite, arun_cases
+    from agno.run.base import RunStatus
+
+    async def answer(**kwargs):
+        yield RunOutput(content=kwargs["input"], status=RunStatus.completed)
+
+    knowledge, judge = fixture()
+    suite = EvalSuite(
+        "checks",
+        (Case("invalid", "missing"), Case("valid", ANSWER)),
+        agent=SimpleNamespace(id="test", arun=answer),
+        criteria="Check the exact parameter",
+        scorers=[judge, CitationScorer(URL)],
+        short_circuit=True,
+    )
+    result = await arun_cases(suite)
+    assert [r.status for r in result.results[0].scorer_results] == ["FAIL", "SKIPPED"]
+    assert [r.status for r in result.results[1].scorer_results] == ["PASS", "FAIL"]
+    assert "Check the exact parameter" in judge._evaluator.arun.await_args.args[0]
+    assert judge._evaluator.arun.await_count == knowledge.aread_full_page.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["agent", "team"])
+async def test_grounding_respects_target_and_case_scope(target):
+    from agno.eval import Case, arun_cases
+    from agno.knowledge.document import Document
+    from agno.run.base import RunStatus
+    from agno.run.team import TeamRunOutput
+
+    async def answer(**kwargs):
+        output = RunOutput if target == "agent" else TeamRunOutput
+        yield output(content="answer", status=RunStatus.completed, user_id="alice")
+
+    component = SimpleNamespace(id="scoped", arun=answer, knowledge_filters={"collection": "guides", "region": "us"})
+    knowledge = SimpleNamespace(asearch=AsyncMock(return_value=[Document(content="proof")]))
+    judge = GroundednessScorer("openai:gpt-6.1-terra", knowledge=knowledge)
+    judge._evaluator = SimpleNamespace(
+        arun=AsyncMock(return_value=SimpleNamespace(content=BinaryJudgeResponse(passed=True, reason="ok")))
+    )
+    case = Case("scoped", "q", **{target: component}, knowledge_filters={"region": "uk"}, scorers=[judge])
+    assert (await arun_cases([case])).passed == 1
+    knowledge.asearch.assert_awaited_once_with("q", user_id="alice", filters={"collection": "guides", "region": "uk"})
+    assert component.knowledge_filters["region"] == "us"
+
+
+@pytest.mark.asyncio
 async def test_page_outage_is_not_a_missing_citation():
     knowledge, judge = fixture()
     knowledge.aread_full_page.side_effect = ConnectionError("private")
@@ -154,6 +202,32 @@ def test_selected_tools_with_and_without_pages(failed):
     scorer.max_evidence_chars = 4
     assert scorer.score(RunOutput(content="Done", tools=tools)).detail["stage"] == "evidence"
     assert stub._evaluator.arun.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_inspection_cache_is_local_to_each_concurrent_case(monkeypatch):
+    import asyncio
+
+    from agno.eval import Case, arun_cases
+    from agno.run.base import RunStatus
+
+    knowledge, judge = fixture()
+    parses = []
+    original = CitationScorer._parse
+
+    def parse(self, text):
+        parses.append(text)
+        return original(self, text)
+
+    monkeypatch.setattr(CitationScorer, "_parse", parse)
+
+    async def answer(**kwargs):
+        yield RunOutput(content=ANSWER, status=RunStatus.completed)
+
+    case = Case("verify", "q", agent=SimpleNamespace(id="test", arun=answer), scorers=[judge.citations, judge])
+    await asyncio.gather(arun_cases([case]), arun_cases([case]))
+    assert parses == [ANSWER, ANSWER]
+    assert knowledge.aread_full_page.await_count == judge._evaluator.arun.await_count == 2
 
 
 def test_optional_reference_does_not_swallow_errors():

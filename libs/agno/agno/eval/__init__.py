@@ -5,14 +5,17 @@ from agno.eval.base import BaseEval
 if TYPE_CHECKING:
     from agno.eval.accuracy import AccuracyAgentResponse, AccuracyEval, AccuracyEvaluation, AccuracyResult
     from agno.eval.agent_as_judge import AgentAsJudgeEval, AgentAsJudgeEvaluation, AgentAsJudgeResult
+    from agno.eval.comparison import SuiteComparison
     from agno.eval.performance import PerformanceEval, PerformanceResult
     from agno.eval.reliability import ReliabilityEval, ReliabilityResult
+    from agno.eval.runner import EvaluationResults, arun_evals, run_evals
     from agno.eval.search import SearchCase, SearchCaseResult, SearchEval, SearchEvalResult
     from agno.eval.suite import (
         Case,
         CaseResult,
         EvalSuite,
         JudgeMode,
+        ScorerResult,
         SuiteResult,
         acli,
         arun_cases,
@@ -29,6 +32,9 @@ __all__ = [
     "AgentAsJudgeEvaluation",
     "AgentAsJudgeResult",
     "BaseEval",
+    "EvaluationResults",
+    "run_evals",
+    "arun_evals",
     "Case",
     "CaseResult",
     "EvalSuite",
@@ -42,6 +48,8 @@ __all__ = [
     "SearchEval",
     "SearchEvalResult",
     "SuiteResult",
+    "SuiteComparison",
+    "ScorerResult",
     "acli",
     "arun_cases",
     "cli",
@@ -51,6 +59,10 @@ __all__ = [
 
 def __getattr__(name: str):
     """Lazy import for eval implementations to avoid circular imports with Agent."""
+    if name == "SuiteComparison":
+        from agno.eval.comparison import SuiteComparison
+
+        return SuiteComparison
     if name in ("AccuracyAgentResponse", "AccuracyEval", "AccuracyEvaluation", "AccuracyResult"):
         from agno.eval import accuracy
 
@@ -67,6 +79,10 @@ def __getattr__(name: str):
         from agno.eval import reliability
 
         return getattr(reliability, name)
+    elif name in ("EvaluationResults", "run_evals", "arun_evals"):
+        from agno.eval import runner
+
+        return getattr(runner, name)
     elif name in ("SearchCase", "SearchCaseResult", "SearchEval", "SearchEvalResult"):
         from agno.eval import search
 
@@ -77,6 +93,7 @@ def __getattr__(name: str):
         "EvalSuite",
         "JudgeMode",
         "SuiteResult",
+        "ScorerResult",
         "arun_cases",
         "run_cases",
         "cli",

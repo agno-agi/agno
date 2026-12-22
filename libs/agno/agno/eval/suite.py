@@ -14,28 +14,49 @@ import asyncio
 import json
 import time
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from enum import Enum
 from inspect import isawaitable, iscoroutine, iscoroutinefunction
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple, Union, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    Literal,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+    cast,
+)
 from uuid import uuid4
 
 from agno.agent import Agent
 from agno.db.base import AsyncBaseDb, BaseDb
-from agno.eval.agent_as_judge import AgentAsJudgeEval
+from agno.eval._report import Metadata, resolve_metadata, resource_id, safe_data
+from agno.eval.agent_as_judge import _DEFAULT_JUDGE_MODEL_ID, AgentAsJudgeEval
+from agno.eval.comparison import SuiteComparison, compare_runs, suite_manifest
 from agno.eval.reliability import ReliabilityEval
 from agno.filters import FilterExpr
-from agno.metrics import RunMetrics
+from agno.knowledge import Knowledge
+from agno.knowledge.page import SearchUnavailable
+from agno.metrics import RunMetrics, accumulate_eval_metrics
 from agno.models.base import Model
 from agno.models.message import Message
+from agno.models.utils import get_model
 from agno.run.agent import RunErrorEvent, RunOutput, RunOutputEvent
 from agno.run.base import RunStatus
 from agno.run.team import RunErrorEvent as TeamRunErrorEvent
 from agno.run.team import TeamRunOutput
 from agno.run.workflow import WorkflowErrorEvent
 from agno.scorer.base import Score, Scorer
+from agno.scorer.judge import JudgeScorer, _EvidenceError
 from agno.team.team import Team
+from agno.tools._mocks import SearchOutage, ToolMocks, active_mocks, active_outage
 from agno.utils.log import log_debug
 from agno.utils.message import get_text_from_message
 
@@ -43,9 +64,12 @@ if TYPE_CHECKING:
     from rich.console import Console
     from rich.status import Status
 
+    from agno.eval.search import SearchEval
+
 __all__ = [
     "Case",
     "CaseResult",
+    "ScorerResult",
     "EvalSuite",
     "JudgeMode",
     "SuiteResult",
@@ -66,17 +90,15 @@ class JudgeMode(str, Enum):
 
 @dataclass(frozen=True)
 class Case:
-    """One eval case: an input to one agent or team, plus optional judge/reliability checks."""
+    """An input and its checks. An EvalSuite can supply the agent or team and shared checks."""
 
     name: str
     # The run input: a str, or a Message, e.g. to attach an image by url or filepath to the turn.
     input: Union[str, Message]
-    # The agent or team under test: pass exactly one of agent= or team= (separate fields,
-    # mirroring AccuracyEval, so a Team never rides in a param named 'agent'). A Team routes
-    # reliability through team_response=.
+    # Retain the released positional order, including setup, teardown and scorer.
     agent: Optional[Agent] = None
     team: Optional[Team] = None
-    tags: Tuple[str, ...] = ()
+    tags: Sequence[str] = ()
     # Per-case timeout in seconds; falls back to the runner's default_timeout
     timeout_seconds: Optional[int] = None
 
@@ -85,7 +107,7 @@ class Case:
     criteria: Optional[str] = None
     # Per-case judge model override; falls back to the runner's judge_model=,
     # then AgentAsJudgeEval's default
-    judge_model: Optional[Model] = None
+    judge_model: Optional[Union[str, Model]] = None
     # Judge scoring mode. BINARY is a pass/fail verdict; NUMERIC grades 1-10 and passes when the
     # score meets judge_threshold.
     judge_mode: JudgeMode = JudgeMode.BINARY
@@ -104,16 +126,8 @@ class Case:
     setup: Optional[Callable[[], Any]] = None
     teardown: Optional[Callable[[Any, "CaseResult"], Any]] = None
 
-    # Scorer check - set `scorer` to score the run in-process (agno.scorer protocol:
-    # anything with `async ascore(run, expected)`). Runs only on gradeable runs,
-    # inside the case timeout, and receives (result.response, case.expected) -- for a
-    # team case that is the TeamRunOutput, so a scorer written against agent content
-    # sees the leader's synthesis. `expected` is the value handed to the scorer.
-    # Field order is load-bearing: these dataclasses are not kw_only, so new fields
-    # must be appended last -- inserting mid-class would silently reassign positional
-    # callers.
     scorer: Optional[Scorer] = None
-    expected: Optional[Any] = None
+    expected: Any = None
 
     # Run arguments - the session, user, state, dependencies, metadata and knowledge filters of
     # the run, forwarded as-is except session_state and dependencies, which are copied per run. session_id runs the
@@ -126,17 +140,48 @@ class Case:
     metadata: Optional[Dict[str, Any]] = None
     knowledge_filters: Optional[Union[Dict[str, Any], List[FilterExpr]]] = None
 
+    scorers: Sequence[Scorer] = ()
+    short_circuit: Optional[bool] = None
+    mock_tools: Mapping[str, Any] = field(default_factory=dict, repr=False)
+    allow_unmocked_tools: Optional[bool] = None
+    # Simulate a search outage on all local knowledge or just one instance.
+    mock_search: Optional[Union[SearchUnavailable, Tuple[Knowledge, SearchUnavailable]]] = field(
+        default=None, repr=False
+    )
+
+    @property
+    def _checks(self) -> Sequence[Scorer]:
+        # Leave the original fields intact so dataclasses.replace can change either one.
+        return self.scorers if self.scorer is None else (*self.scorers, self.scorer)
+
     def __post_init__(self) -> None:
-        # Exactly one of agent/team: neither has anything to run, both is ambiguous.
-        if self.agent is None and self.team is None:
-            raise ValueError(f"case {self.name!r}: provide one of 'agent' or 'team'")
+        if isinstance(self.judge_model, str):
+            object.__setattr__(self, "judge_model", get_model(self.judge_model))
+        if not self.name.strip() or self.name != self.name.strip():
+            raise ValueError("case name must be nonblank without surrounding whitespace")
+        if self.criteria is not None and not isinstance(self.criteria, str):
+            raise TypeError("criteria must be text")
+        if self.criteria and not self.criteria.strip():
+            raise ValueError(f"case {self.name!r}: criteria cannot be whitespace")
+        if isinstance(self.tags, str):
+            raise TypeError("tags must be a sequence of tag names")
+        if isinstance(self.expected_tool_calls, str):
+            raise TypeError("expected_tool_calls must be a sequence of tool names")
+        for check in self._checks:
+            if not callable(getattr(check, "ascore", None)):
+                raise TypeError(f"case {self.name!r}: scorers must implement ascore(). Wrap functions in CodeScorer")
+        object.__setattr__(self, "tags", tuple(self.tags))
+        object.__setattr__(self, "scorers", tuple(self.scorers))
+        if self.mock_search is not None and not isinstance(self.mock_search, SearchUnavailable):
+            if not (
+                isinstance(self.mock_search, tuple)
+                and len(self.mock_search) == 2
+                and isinstance(self.mock_search[0], Knowledge)
+                and isinstance(self.mock_search[1], SearchUnavailable)
+            ):
+                raise TypeError("mock_search expects SearchUnavailable() or (knowledge, SearchUnavailable())")
         if self.agent is not None and self.team is not None:
             raise ValueError(f"case {self.name!r}: provide only one of 'agent' or 'team'")
-        # Truthiness, not `is None`: criteria="" or expected_tool_calls=() would
-        # otherwise construct a case whose checks pass vacuously - a green CI gate
-        # that verified nothing. A scorer instance is always truthy, so `is None`.
-        if not self.criteria and not self.expected_tool_calls and self.scorer is None:
-            raise ValueError(f"case {self.name!r} has no checks: set criteria, expected_tool_calls, and/or scorer")
         # A raw string bypasses the JudgeMode type, so reject an unknown mode and, for NUMERIC, a
         # judge_threshold outside 1-10. Membership accepts the enum members and their equal strings.
         if self.judge_mode not in (JudgeMode.BINARY, JudgeMode.NUMERIC):
@@ -144,15 +189,137 @@ class Case:
         if self.judge_mode == JudgeMode.NUMERIC and not 1 <= self.judge_threshold <= 10:
             raise ValueError(f"case {self.name!r}: judge_threshold must be 1-10, got {self.judge_threshold}")
 
+        judges = [s for s in self._checks if isinstance(s, JudgeScorer) and s.use_case_criteria]
+        if len(judges) > 1:
+            raise ValueError(f"case {self.name!r}: only one judge can handle case criteria")
+        if judges and self.judge_mode == JudgeMode.NUMERIC and judges[0].mode != "numeric":
+            raise ValueError(f"case {self.name!r}: numeric case criteria require a numeric JudgeScorer")
+
+        rubrics = [s.criteria.strip() for s in self._checks if isinstance(s, JudgeScorer) and s.criteria]
+        if self.criteria:
+            rubrics.append(self.criteria.strip())
+        if len(set(rubrics)) != len(rubrics):
+            raise ValueError(f"case {self.name!r}: specify the same criterion only once")
+        names = [_scorer_name(s) for s in self._checks]
+        if self._implicit_judge:
+            names.append("criteria")
+        if self.expected_tool_calls:
+            names.append("reliability")
+        if len(names) != len(set(names)):
+            raise ValueError(f"case {self.name!r}: duplicate scorer name, give each scorer a distinct name=")
+
+    @property
+    def _implicit_judge(self) -> bool:
+        return bool(self.criteria) and not any(isinstance(s, JudgeScorer) and s.use_case_criteria for s in self._checks)
+
+    def _validate_ready(self) -> None:
+        if self.agent is None and self.team is None:
+            raise ValueError(f"case {self.name!r} requires an agent or team on the case or its EvalSuite")
+        if not self.criteria and not self.expected_tool_calls and not self._checks:
+            raise ValueError(f"case {self.name!r} has no checks: set criteria, expected_tool_calls or scorers")
+
+
+def _scorer_name(check: Scorer) -> str:
+    name = getattr(check, "name", None)
+    if name is None:
+        return type(check).__name__
+    if not isinstance(name, str) or not name.strip() or name.strip() != name:
+        raise ValueError("scorer name must be nonblank without surrounding whitespace")
+    return name
+
 
 @dataclass(frozen=True)
 class EvalSuite:
-    """A named set of cases, so AgentOS can list and run the suite by id."""
+    """Reusable definitions. Selection never binds a target or copies shared checks into a case."""
 
     id: str
-    cases: Tuple[Case, ...]
+    cases: Sequence[Case]
     name: Optional[str] = None
     description: Optional[str] = None
+    agent: Optional[Agent] = None
+    team: Optional[Team] = None
+    scorers: Sequence[Scorer] = ()
+    criteria: Optional[str] = None
+    judge_model: Optional[Union[str, Model]] = None
+    user_id: Optional[str] = None
+    timeout_seconds: Optional[int] = None
+    short_circuit: bool = False
+    mock_tools: Mapping[str, Any] = field(default_factory=dict, repr=False)
+    allow_unmocked_tools: bool = True
+
+    def __post_init__(self) -> None:
+        if isinstance(self.judge_model, str):
+            object.__setattr__(self, "judge_model", get_model(self.judge_model))
+        if self.agent is not None and self.team is not None:
+            raise ValueError("provide at most one suite agent or team")
+        object.__setattr__(self, "cases", tuple(self.cases))
+        object.__setattr__(self, "scorers", tuple(self.scorers))
+        if len({c.name for c in self.cases}) != len(self.cases):
+            raise ValueError(f"suite {self.id!r}: duplicate case name")
+        if (self.agent is not None or self.team is not None) and any(
+            c.agent is not None or c.team is not None for c in self.cases
+        ):
+            raise ValueError("set the target on the suite or on standalone cases, not both")
+
+    @property
+    def _target(self) -> Union["EvalSuite", Case]:
+        """AgentOS registers only suites with one validated target."""
+        return self if self.agent is not None or self.team is not None else self.cases[0]
+
+    def _resolve(
+        self,
+        *,
+        tag: Optional[str] = None,
+        name: Optional[str] = None,
+        agent: Optional[Agent] = None,
+        team: Optional[Team] = None,
+    ) -> Tuple[Case, ...]:
+        if not self.id.strip() or self.id.strip() != self.id:
+            raise ValueError("suite id must be nonblank without surrounding whitespace")
+        if agent is not None and team is not None:
+            raise ValueError("provide only one of agent or team")
+        override = agent is not None or team is not None
+        return tuple(
+            replace(
+                c,
+                agent=agent if override else self.agent or c.agent,
+                team=team if override else self.team or c.team,
+                judge_model=c.judge_model if c.judge_model is not None else self.judge_model,
+                user_id=c.user_id if c.user_id is not None else self.user_id,
+                timeout_seconds=c.timeout_seconds if c.timeout_seconds is not None else self.timeout_seconds,
+                criteria=c.criteria if c.criteria is not None else self.criteria,
+                scorers=(*self.scorers, *c.scorers),
+                short_circuit=c.short_circuit if c.short_circuit is not None else self.short_circuit,
+                mock_tools={**self.mock_tools, **c.mock_tools},
+                allow_unmocked_tools=c.allow_unmocked_tools
+                if c.allow_unmocked_tools is not None
+                else self.allow_unmocked_tools,
+            )
+            for c in self.select(tag=tag, name=name)
+        )
+
+    def run(
+        self,
+        *,
+        agent: Optional[Agent] = None,
+        team: Optional[Team] = None,
+        name: Optional[str] = None,
+        tag: Optional[str] = None,
+    ) -> "SuiteResult":
+        """Run this suite or a subset with an optional one-run replacement target."""
+        return asyncio.run(self.arun(agent=agent, team=team, name=name, tag=tag))
+
+    async def arun(
+        self,
+        *,
+        agent: Optional[Agent] = None,
+        team: Optional[Team] = None,
+        name: Optional[str] = None,
+        tag: Optional[str] = None,
+    ) -> "SuiteResult":
+        """Run selected cases asynchronously. Overrides apply only to this run."""
+        selected = self._resolve(tag=tag, name=name, agent=agent, team=team)
+        return await _arun_selected(selected, suite=self)
 
     def select(self, *, tag: Optional[str] = None, name: Optional[str] = None) -> Tuple[Case, ...]:
         """The cases a tag or case name selects."""
@@ -165,8 +332,20 @@ class EvalSuite:
             "name": self.name,
             "description": self.description,
             # No run default exists until a run is started, so a case without its own timeout lists null.
-            "cases": [_case_summary(case, default_timeout=None) for case in self.cases],
+            "cases": [_case_summary(case, default_timeout=None) for case in self._resolve()],
         }
+
+
+@dataclass
+class ScorerResult:
+    name: str
+    status: Literal["PASS", "FAIL", "ERROR", "SKIPPED"] = "SKIPPED"
+    value: Optional[float] = None
+    passed: Optional[bool] = None
+    reason: Optional[str] = None
+    detail: Optional[Dict[str, Any]] = None
+    duration_seconds: float = 0
+    model_id: Optional[str] = None
 
 
 @dataclass
@@ -197,15 +376,45 @@ class CaseResult:
     # Raw run output - full programmatic access to content, tool calls, metrics.
     # Excluded from to_dict(). A team case stores its TeamRunOutput.
     response: Optional[Union[RunOutput, TeamRunOutput]] = None
-    # Scorer verdict; None = check not configured. Stays after response: not
-    # kw_only, so positional construction depends on field order.
+    # Aggregate verdict of the explicit scorers.
     score: Optional[Score] = None
     # A copy of the run's metrics with the judge's added, so a run held by a cached
-    # session is never changed. Appended after score for the same field-order reason.
+    # session is never changed.
     metrics: Optional[RunMetrics] = None
     # The run id of the case's agent or team run, so the case links to its run and trace.
-    # Appended last for the same field-order reason.
     run_id: Optional[str] = None
+    scorer_results: List[ScorerResult] = field(default_factory=list)
+    mocked_tools: Tuple[str, ...] = ()
+    model_id: Optional[str] = None
+    trace_id: Optional[str] = None
+    cancelled: bool = False
+
+    @classmethod
+    def _skipped(cls, case: Case, status: str) -> "CaseResult":
+        return cls(
+            name=case.name,
+            tags=tuple(case.tags),
+            agent_id=resource_id(case.agent),
+            team_id=resource_id(case.team),
+            skipped=True,
+            error=f"skipped: suite aborted after {'cancelled' if status == 'CANCELLED' else 'failed'} run",
+        )
+
+    @classmethod
+    def _from_dict(cls, data: Dict[str, Any]) -> "CaseResult":
+        """Restore a checkpoint without restoring live responses or touching the agent."""
+        fields = {
+            key: value
+            for key, value in data.items()
+            if key in cls.__dataclass_fields__ and key not in ("response", "score", "scorer_results", "metrics")
+        }
+        result = cls(**fields)
+        if data.get("metrics") is not None:
+            result.metrics = RunMetrics.from_dict(data["metrics"])
+        if data.get("score_value") is not None:
+            result.score = Score(data["score_value"], data["score_passed"], data.get("score_reason"))
+        result.scorer_results = [ScorerResult(**item) for item in data.get("scorers", [])]
+        return result
 
     @property
     def passed(self) -> bool:
@@ -222,6 +431,12 @@ class SuiteResult:
     """Results of a suite run. The summary is derived from the per-case results."""
 
     results: List[CaseResult] = field(default_factory=list)
+    manifest: Optional[Dict[str, Any]] = None
+    id: str = field(default_factory=lambda: str(uuid4()))
+
+    def compare(self, baseline: "SuiteResult") -> SuiteComparison:
+        """Align two recorded results. No target or scorer runs during comparison."""
+        return compare_runs(self.id, self.to_dict(), baseline.id, baseline.to_dict())
 
     @property
     def total(self) -> int:
@@ -253,6 +468,8 @@ class SuiteResult:
     def status(self) -> str:
         # An empty suite fails: CI gates compare == "PASS", and a typo'd tag must
         # not green-light a release having run nothing.
+        if any(r.cancelled for r in self.results):
+            return "CANCELLED"
         if not self.results:
             return "FAIL"
         return "PASS" if self.passed == self.total else "FAIL"
@@ -261,6 +478,7 @@ class SuiteResult:
         """Machine-readable payload. This shape is a contract parsed by CI consumers."""
         metrics = self.metrics
         return {
+            **({"manifest": self.manifest} if self.manifest is not None else {}),
             "summary": {
                 "total": self.total,
                 "passed": self.passed,
@@ -279,24 +497,33 @@ class SuiteResult:
                     "session_id": result.session_id,
                     "duration_seconds": result.duration_seconds,
                     "judge_passed": result.judge_passed,
-                    "judge_reason": result.judge_reason,
+                    "judge_reason": safe_data(result.judge_reason),
                     "judge_score": result.judge_score,
                     "reliability_passed": result.reliability_passed,
-                    "output": result.output,
+                    "output": safe_data(result.output),
                     "tools_called": list(result.tools_called),
+                    **({"mocked_tools": list(result.mocked_tools)} if result.mocked_tools else {}),
                     "timed_out": result.timed_out,
                     "skipped": result.skipped,
                     "passed": result.passed,
-                    "error": result.error,
+                    "error": safe_data(result.error),
                     # Appended at the end of the case payload (2.8.0): purely additive
                     # for CI consumers -- all three are null when no scorer is set.
                     "score_value": result.score.value if result.score is not None else None,
                     "score_passed": result.score.passed if result.score is not None else None,
-                    "score_reason": result.score.reason if result.score is not None else None,
+                    "score_reason": safe_data(result.score.reason) if result.score is not None else None,
                     # The run's metrics with the judge's folded in; null when the run produced no output.
                     "metrics": result.metrics.to_dict() if result.metrics is not None else None,
                     # Appended at the end of the case payload: purely additive for CI consumers.
                     "run_id": result.run_id,
+                    **({"model_id": result.model_id} if result.model_id else {}),
+                    **({"trace_id": result.trace_id} if result.trace_id else {}),
+                    **({"cancelled": True} if result.cancelled else {}),
+                    **(
+                        {"scorers": [safe_data(asdict(item)) for item in result.scorer_results]}
+                        if result.scorer_results
+                        else {}
+                    ),
                 }
                 for result in self.results
             ],
@@ -337,7 +564,7 @@ def _input_text(case: Case) -> str:
 
 
 def _component_id(case: Case) -> str:
-    # Exactly one of agent/team is set (enforced at construction); fall back to the case name.
+    # Fall back to the case name for targets without an id.
     if case.agent is not None:
         return case.agent.id or case.name
     if case.team is not None:
@@ -349,8 +576,8 @@ def _case_summary(case: Case, *, default_timeout: Optional[int]) -> Dict[str, An
     """The case as listed, without running it: the --list payload and the suite route share it."""
     return {
         "name": case.name,
-        "agent_id": _component_id(case) if case.agent is not None else None,
-        "team_id": _component_id(case) if case.team is not None else None,
+        "agent_id": resource_id(case.agent),
+        "team_id": resource_id(case.team),
         "tags": list(case.tags),
         "timeout_seconds": case.timeout_seconds if case.timeout_seconds is not None else default_timeout,
     }
@@ -420,6 +647,7 @@ async def _run_case_body(
     result: CaseResult,
     *,
     judge_model: Optional[Model],
+    implicit_checks: Dict[str, ScorerResult],
     db: Optional[Union[BaseDb, AsyncBaseDb]],
     on_run_event: Optional[Callable[[Case, RunOutputEvent], None]],
 ) -> None:
@@ -434,6 +662,16 @@ async def _run_case_body(
         runner = case.team  # type: ignore[assignment]
         component_label = "team"
     forward_events = on_run_event is not None
+    mocks = (
+        ToolMocks(dict(case.mock_tools), case.allow_unmocked_tools is not False)
+        if case.mock_tools or case.allow_unmocked_tools is False
+        else None
+    )
+    mock_token = active_mocks.set(mocks) if mocks is not None else None
+    outage = None
+    if case.mock_search is not None:
+        outage = SearchOutage(case.mock_search[0] if isinstance(case.mock_search, tuple) else None)
+    outage_token = active_outage.set(outage)
     try:
         async for event in runner.arun(
             input=case.input,
@@ -456,6 +694,15 @@ async def _run_case_body(
                 response = event
                 result.response = event
                 result.run_id = event.run_id
+                if case.agent is not None:
+                    result.agent_id = resource_id(getattr(event, "agent_id", None)) or resource_id(case.agent)
+                else:
+                    result.team_id = resource_id(getattr(event, "team_id", None)) or resource_id(case.team)
+                result.model_id = resource_id(event.model)
+                result.trace_id = resource_id(getattr(event, "trace_id", None)) or resource_id(
+                    (event.metadata or {}).get("trace_id")
+                )
+                result.cancelled = event.status == RunStatus.cancelled
                 result.metrics = RunMetrics.from_dict(event.metrics.to_dict()) if event.metrics is not None else None
                 _extract_evidence(result, event)
                 continue
@@ -496,6 +743,20 @@ async def _run_case_body(
         _append_error(result, f"{component_label}: {type(exc).__name__}: {exc}")
         return
 
+    finally:
+        if outage is not None:
+            # Copied contexts in background tasks can outlive a cancelled run.
+            outage.active = False
+        active_outage.reset(outage_token)
+        if mock_token is not None and mocks is not None:
+            active_mocks.reset(mock_token)
+            result.mocked_tools = tuple(mocks.calls)
+            for error in dict.fromkeys(mocks.errors):
+                if error not in (result.error or ""):
+                    _append_error(result, error)
+    if mocks is not None and mocks.errors:
+        return
+
     # Only a completed run is gradeable: paused/cancelled runs carry placeholder
     # content (e.g. HITL boilerplate), and any other status (pending, running,
     # regenerated, ...) is not a real answer either.
@@ -517,6 +778,67 @@ async def _run_case_body(
                 )
         return
 
+    checks = tuple(case._checks)
+    if case.expected_tool_calls:
+        check = implicit_checks["reliability"]
+        check.status = "ERROR"  # A timeout in the check must not look like a skip.
+        # A team's real tool calls live in nested member runs; ReliabilityEval merges those via
+        # team_response= (agent_response= sees only the top-level messages - a team leader's
+        # delegation).
+        try:
+            reliability = await ReliabilityEval(
+                name=case.name,
+                agent_response=response if isinstance(response, RunOutput) else None,
+                team_response=response if isinstance(response, TeamRunOutput) else None,
+                expected_tool_calls=list(case.expected_tool_calls),
+                allow_additional_tool_calls=case.allow_additional_tool_calls,
+                db=db,
+                show_spinner=False,
+                telemetry=False,
+            ).arun()
+        except Exception as exc:
+            _append_error(result, f"reliability: {type(exc).__name__}: {exc}")
+        else:
+            if reliability is None:
+                _append_error(result, "reliability: returned no result")
+            else:
+                result.reliability_passed = check.passed = reliability.eval_status == "PASSED"
+                check.status = "PASS" if check.passed else "FAIL"
+                check.value = float(check.passed)
+                if not check.passed:
+                    check.reason = f"expected {list(case.expected_tool_calls)}, called {list(result.tools_called)}"
+
+    if response is not None:
+        from agno.scorer.citations import _inspections
+
+        inspection_token = _inspections.set({})
+        try:
+            await _score_checks(case, result, response, checks)
+        finally:
+            _inspections.reset(inspection_token)
+        if case._implicit_judge and (
+            not case.short_circuit
+            or (
+                not result.error
+                and result.reliability_passed is not False
+                and (result.score is None or result.score.passed)
+            )
+        ):
+            check = implicit_checks["criteria"]
+            check.status = "ERROR"
+            await _judge(case, result, judge_model, db)
+            if result.judge_passed is not None:
+                check.passed = result.judge_passed
+                check.status = "PASS" if check.passed else "FAIL"
+                check.reason = result.judge_reason
+                check.value = (result.judge_score - 1) / 9 if result.judge_score is not None else float(check.passed)
+                if result.judge_score is not None:
+                    check.detail = {"raw_score": result.judge_score}
+
+
+async def _judge(
+    case: Case, result: CaseResult, judge_model: Optional[Model], db: Optional[Union[BaseDb, AsyncBaseDb]]
+) -> None:
     if case.criteria:
         input_text = _input_text(case)
         if not input_text:
@@ -532,7 +854,7 @@ async def _run_case_body(
                 # cast the str-enum to the Literal scoring_strategy declares; the value is unchanged.
                 scoring_strategy=cast(Literal["binary", "numeric"], case.judge_mode),
                 threshold=case.judge_threshold,
-                model=case.judge_model or judge_model,
+                model=judge_model,
                 db=db,
                 show_spinner=False,
                 # Preserve EvalSuite's existing policy: its internally-created evals
@@ -556,36 +878,63 @@ async def _run_case_body(
             else:
                 _append_error(result, "judge: returned no result")
 
-    if case.expected_tool_calls:
-        # A team's real tool calls live in nested member runs; ReliabilityEval merges those via
-        # team_response= (agent_response= sees only the top-level messages - a team leader's
-        # delegation).
-        try:
-            reliability = await ReliabilityEval(
-                name=case.name,
-                agent_response=response if isinstance(response, RunOutput) else None,
-                team_response=response if isinstance(response, TeamRunOutput) else None,
-                expected_tool_calls=list(case.expected_tool_calls),
-                allow_additional_tool_calls=case.allow_additional_tool_calls,
-                db=db,
-                show_spinner=False,
-                telemetry=False,
-            ).arun()
-        except Exception as exc:
-            _append_error(result, f"reliability: {type(exc).__name__}: {exc}")
-        else:
-            if reliability is None:
-                _append_error(result, "reliability: returned no result")
-            else:
-                result.reliability_passed = reliability.eval_status == "PASSED"
 
-    if case.scorer is not None and response is not None:
-        # Same placement as the judge: inside the case timeout, gradeable runs only
-        # (non-gradeable runs returned above -- the scorer is skipped, not failed).
+async def _score_checks(
+    case: Case, result: CaseResult, response: Union[RunOutput, TeamRunOutput], checks: Tuple[Scorer, ...]
+) -> None:
+    if case.short_circuit:
+        checks = tuple(sorted(checks, key=lambda check: isinstance(check, JudgeScorer)))
+    result.scorer_results = [ScorerResult(_scorer_name(check)) for check in checks]
+    failed = result.reliability_passed is False or bool(result.error)
+    scores = []
+    for check, item in zip(checks, result.scorer_results):
+        if case.short_circuit and failed:
+            item.reason = "previous check failed"
+            continue
+        start = time.perf_counter()
         try:
-            result.score = await case.scorer.ascore(response, case.expected)
+            if isinstance(check, JudgeScorer):
+                item.model_id = resource_id(check.model)
+                score, metrics = await check._ascore_case(response, case.expected, case)
+                if metrics is not None:
+                    result.metrics = result.metrics or RunMetrics()
+                    accumulate_eval_metrics(metrics, result.metrics, prefix="judge")
+                if check.use_case_criteria:
+                    result.judge_passed = score.passed
+                    result.judge_reason = safe_data(score.reason)
+                    result.judge_score = (score.detail or {}).get("raw_score")
+            else:
+                score = await check.ascore(response, case.expected)
+            item.detail = safe_data(score.detail)
+            json.dumps(item.detail, allow_nan=False)
+            item.value, item.passed, item.reason = score.value, score.passed, safe_data(score.reason)
+            item.status = "PASS" if score.passed else "FAIL"
+            failed = failed or not score.passed
+            scores.append(score)
+        except asyncio.CancelledError:
+            item.status = "ERROR"
+            item.reason = "scoring cancelled"
+            raise
         except Exception as exc:
-            _append_error(result, f"scorer: {type(exc).__name__}: {exc}")
+            failed = True
+            item.status = "ERROR"
+            item.detail = (
+                {"stage": "evidence", "error": type(exc.__cause__).__name__}
+                if isinstance(exc, _EvidenceError)
+                else None
+            )
+            item.reason = safe_data(f"{type(exc).__name__}: {exc}")
+            _append_error(result, f"scorer {item.name}: {item.reason}")
+        finally:
+            item.duration_seconds = time.perf_counter() - start
+    if len(checks) == 1 and scores:
+        result.score = scores[0]
+    elif scores:
+        result.score = Score(
+            min((score.value for score in scores), default=0) if len(scores) == len(checks) else 0,
+            len(scores) == len(checks) and all(score.passed for score in scores),
+            "; ".join(f"{r.name}: {r.reason or r.status}" for r in result.scorer_results),
+        )
 
 
 async def _arun_case(
@@ -599,15 +948,23 @@ async def _arun_case(
     start = time.perf_counter()
     result = CaseResult(
         name=case.name,
-        tags=case.tags,
-        agent_id=_component_id(case) if case.agent is not None else None,
-        team_id=_component_id(case) if case.team is not None else None,
+        tags=tuple(case.tags),
+        agent_id=resource_id(case.agent),
+        team_id=resource_id(case.team),
         # Dedicated session per case so eval traffic doesn't pollute the agent or team's history,
         # unless the case names the session to run in. The name is cut to fit a 128-char column and a
         # "/" is replaced so the session route can fetch the id.
         session_id=case.session_id or f"eval-{case.name[:100].replace('/', '-')}-{uuid4().hex[:8]}",
     )
     timeout = case.timeout_seconds if case.timeout_seconds is not None else default_timeout
+    judge_model = cast(Optional[Model], case.judge_model or judge_model)
+    implicit_checks: Dict[str, ScorerResult] = {}
+    if case._implicit_judge:
+        implicit_checks["criteria"] = ScorerResult(
+            "criteria", model_id=resource_id(judge_model) or _DEFAULT_JUDGE_MODEL_ID
+        )
+    if case.expected_tool_calls:
+        implicit_checks["reliability"] = ScorerResult("reliability")
 
     context: Any = None
     setup_completed = True
@@ -622,7 +979,14 @@ async def _arun_case(
         try:
             try:
                 await asyncio.wait_for(
-                    _run_case_body(case, result, judge_model=judge_model, db=db, on_run_event=on_run_event),
+                    _run_case_body(
+                        case,
+                        result,
+                        judge_model=judge_model,
+                        implicit_checks=implicit_checks,
+                        db=db,
+                        on_run_event=on_run_event,
+                    ),
                     timeout=timeout,
                 )
             except asyncio.TimeoutError:
@@ -638,6 +1002,13 @@ async def _arun_case(
                 except Exception as exc:
                     _append_error(result, f"cleanup: {type(exc).__name__}: {exc}")
 
+    # Include implicit and skipped checks in the same named evidence as explicit scorers.
+    if not result.scorer_results:
+        result.scorer_results = [ScorerResult(_scorer_name(s), reason="run did not complete") for s in case._checks]
+    result.scorer_results.extend(implicit_checks.values())
+    for item in result.scorer_results:
+        if item.status in ("ERROR", "SKIPPED") and not item.reason:
+            item.reason = result.error or "previous check failed"
     result.duration_seconds = round(time.perf_counter() - start, 3)
     return result
 
@@ -679,65 +1050,79 @@ async def arun_cases(
     fires on a cancelled RunOutput - a server-side cancel_run, or a KeyboardInterrupt
     agno converts into one.
     """
-    # An EvalSuite is its cases plus an id; the runner only needs the cases.
-    if isinstance(cases, EvalSuite):
-        cases = cases.cases
-    selected = [case for case in cases if _case_matches(case, tag=tag, name=name)]
+    selected = (
+        cases._resolve(tag=tag, name=name)
+        if isinstance(cases, EvalSuite)
+        else tuple(c for c in cases if _case_matches(c, tag=tag, name=name))
+    )
+    return await _arun_selected(
+        selected,
+        suite=cases if isinstance(cases, EvalSuite) else None,
+        default_timeout=default_timeout,
+        judge_model=judge_model,
+        db=db,
+        on_case_start=on_case_start,
+        on_case_end=on_case_end,
+        on_run_event=on_run_event,
+    )
 
-    results: List[CaseResult] = []
+
+async def _arun_selected(
+    selected: Sequence[Case],
+    *,
+    suite: Optional[EvalSuite] = None,
+    results: Optional[List[CaseResult]] = None,
+    checkpoint: Optional[Callable[[], Awaitable[None]]] = None,
+    default_timeout: int = 120,
+    judge_model: Optional[Model] = None,
+    db: Optional[Union[BaseDb, AsyncBaseDb]] = None,
+    on_case_start: Optional[Callable[[Case], None]] = None,
+    on_case_end: Optional[Callable[[Case, CaseResult], None]] = None,
+    on_run_event: Optional[Callable[[Case, RunOutputEvent], None]] = None,
+) -> SuiteResult:
+    """One execution loop for resolved cases. Only AgentOS supplies an awaited checkpoint."""
+    if isinstance(judge_model, str):
+        judge_model = get_model(judge_model)
     for case in selected:
-        start_hook_error: Optional[str] = None
-        if on_case_start is not None:
-            try:
-                _call_presentation_hook(on_case_start, case)
-            except Exception as exc:
-                start_hook_error = f"hook: on_case_start {type(exc).__name__}: {exc}"
-        result = await _arun_case(
-            case,
-            default_timeout=default_timeout,
-            judge_model=judge_model,
-            db=db,
-            on_run_event=on_run_event,
-        )
-        if start_hook_error:
-            _append_error(result, start_hook_error)
-        results.append(result)
-        if on_case_end is not None:
-            try:
-                _call_presentation_hook(on_case_end, case, result)
-            except Exception as exc:
-                _append_error(result, f"hook: on_case_end {type(exc).__name__}: {exc}")
-        if result.response is not None and result.response.status == RunStatus.cancelled:
-            # A server-side cancel_run (and a KeyboardInterrupt agno converts into a cancelled
-            # RunOutput) surfaces as status=cancelled - stop here rather than marching through
-            # the remaining cases. A terminal Ctrl-C under asyncio.run instead propagates
-            # CancelledError, which unwinds the suite before reaching this branch.
-            break
+        case._validate_ready()
+    manifest = suite_manifest(suite, selected, judge_model) if suite else None
 
-    # The unrun remainder (non-empty only after a cancelled-run abort; the cancelled
-    # case's own result was appended before the break) stays visible everywhere a run
-    # case would be: in the payload AND through on_case_end, so hook-driven reporters
-    # cannot silently disagree with to_dict() about the case count.
-    for case in selected[len(results) :]:
-        result = CaseResult(
-            name=case.name,
-            tags=case.tags,
-            agent_id=_component_id(case) if case.agent is not None else None,
-            team_id=_component_id(case) if case.team is not None else None,
-            skipped=True,
-            error="skipped: suite aborted after cancelled run",
-        )
+    if results is None:
+        results = []
+    cancelled = False
+    for case in selected:
+        if cancelled:
+            result = CaseResult._skipped(case, "CANCELLED")
+        else:
+            start_hook_error: Optional[str] = None
+            if on_case_start is not None:
+                try:
+                    _call_presentation_hook(on_case_start, case)
+                except Exception as exc:
+                    start_hook_error = f"hook: on_case_start {type(exc).__name__}: {exc}"
+            result = await _arun_case(
+                case,
+                default_timeout=default_timeout,
+                judge_model=judge_model,
+                db=db,
+                on_run_event=on_run_event,
+            )
+            if start_hook_error:
+                _append_error(result, start_hook_error)
+            cancelled = result.cancelled
         results.append(result)
         if on_case_end is not None:
             try:
                 _call_presentation_hook(on_case_end, case, result)
             except Exception as exc:
                 _append_error(result, f"hook: on_case_end {type(exc).__name__}: {exc}")
+        if checkpoint is not None and not result.skipped:
+            await checkpoint()
 
     # Some toolkit transports schedule async close work after a case finishes.
     # Yielding once before the loop closes avoids "event loop is closed" noise.
     await asyncio.sleep(0)
-    return SuiteResult(results=results)
+    return SuiteResult(results=results, manifest=manifest)
 
 
 def run_cases(
@@ -834,7 +1219,7 @@ class _CliRenderer:
             self._console.print(f"[dim]session: {escape(result.session_id)} · {result.duration_seconds}s[/dim]")
         else:
             self._print_response(result)
-        self._print_verdicts(case, result)
+        self._print_verdicts(result)
 
     def _print_response(self, result: CaseResult) -> None:
         from rich.markup import escape
@@ -849,33 +1234,14 @@ class _CliRenderer:
             names = ", ".join(result.tools_called)
             self._console.print(f"\n[dim]tools fired:[/dim] {escape(names)}")
 
-    def _print_verdicts(self, case: Case, result: CaseResult) -> None:
+    def _print_verdicts(self, result: CaseResult) -> None:
         from rich.markup import escape
 
-        if result.judge_passed is not None:
-            style = "green" if result.judge_passed else "red"
-            verdict = "PASS" if result.judge_passed else "FAIL"
-            self._console.print(f"\n[bold]Judge:[/bold] [{style}]{verdict}[/{style}]")
-            if result.judge_reason:
-                self._console.print(f"[dim]  {escape(result.judge_reason)}[/dim]")
-        if result.reliability_passed is not None:
-            style = "green" if result.reliability_passed else "red"
-            verdict = "PASS" if result.reliability_passed else "FAIL"
-            line = f"\n[bold]Reliability:[/bold] [{style}]{verdict}[/{style}]"
-            if case.expected_tool_calls:
-                expected = ", ".join(case.expected_tool_calls)
-                line += f"  [dim]expected: {escape(expected)}[/dim]"
-            self._console.print(line)
+        for check in result.scorer_results:
+            style = {"PASS": "green", "FAIL": "red", "ERROR": "red", "SKIPPED": "dim"}[check.status]
+            self._console.print(f"{escape(check.name)} [{style}]{check.status}[/{style}] {escape(check.reason or '')}")
         if result.error:
             self._console.print(f"\n[red]error:[/red] {escape(result.error)}")
-
-
-def _check_cell(passed: Optional[bool]) -> str:
-    if passed is None:
-        return "[dim]—[/dim]"
-    style = "green" if passed else "red"
-    verdict = "PASS" if passed else "FAIL"
-    return f"[{style}]{verdict}[/{style}]"
 
 
 def _print_case_list(console: "Console", cases: Sequence[Case], *, default_timeout: int) -> None:
@@ -899,14 +1265,19 @@ def _print_summary(console: "Console", suite: SuiteResult) -> None:
 
     table = Table(title="Eval Summary", title_style="bold sky_blue1", show_header=True, header_style="bold")
     table.add_column("Case", overflow="fold")
-    table.add_column("Judge")
-    table.add_column("Reliability")
+    table.add_column("Checks passed")
     table.add_column("Status")
     for result in suite.results:
         status = "[green]PASS[/green]" if result.passed else "[red]FAIL[/red]"
-        table.add_row(
-            escape(result.name), _check_cell(result.judge_passed), _check_cell(result.reliability_passed), status
-        )
+        if result.skipped:
+            status = "[dim]SKIPPED[/dim]"
+        elif result.cancelled:
+            status = "[yellow]CANCELLED[/yellow]"
+        elif result.error:
+            status = "[red]ERROR[/red]"
+        checks = result.scorer_results
+        passed = sum(item.status == "PASS" for item in checks)
+        table.add_row(escape(result.name), f"{passed}/{len(checks)}" if checks else "—", status)
 
     console.print()
     console.print(table)
@@ -940,13 +1311,15 @@ def _write_json_output(console: "Console", path: Path, payload: Dict[str, Any]) 
 
 
 async def acli(
-    cases: Union[EvalSuite, Sequence[Case]],
+    cases: Union[EvalSuite, Sequence[Case], "SearchEval", Sequence[Union[EvalSuite, "SearchEval"]]],
     *,
     db: Optional[Union[BaseDb, AsyncBaseDb]] = None,
     judge_model: Optional[Model] = None,
     default_timeout: int = 120,
     argv: Optional[Sequence[str]] = None,
     mcp_tools: Optional[Sequence[Any]] = None,
+    metadata: Optional[Metadata] = None,
+    setup: Optional[Callable[[], Any]] = None,
 ) -> int:
     """Async variant of cli() for callers already inside an event loop.
 
@@ -961,7 +1334,21 @@ async def acli(
     from rich.console import Console
     from rich.markup import escape
 
+    from agno.eval.runner import Evaluation, _select, arun_evals
+    from agno.eval.search import SearchEval, SearchEvalResult
+
+    group: List[Evaluation] = []
+    if isinstance(cases, SearchEval):
+        group = [cases]
+    elif not isinstance(cases, EvalSuite) and any(not isinstance(c, Case) for c in cases):
+        group = list(cast(Sequence[Evaluation], cases))
     parser = argparse.ArgumentParser(description="Run the eval suite, or a subset with --name/--tag.")
+    if group:
+        parser.add_argument("--suite")
+        parser.add_argument("--category", help="Run only search cases in this category")
+        parser.add_argument("--limit", type=int)
+        parser.add_argument("--workers", type=int)
+        parser.add_argument("--no-gate", action="store_true", help="Report search thresholds without enforcing them")
     parser.add_argument("--name", default=None, help="Run only the case with this name")
     parser.add_argument("--tag", default=None, help="Run only cases with this tag")
     parser.add_argument("--timeout", type=int, default=default_timeout, help="Default per-case timeout in seconds")
@@ -983,21 +1370,80 @@ async def acli(
         return exc.code if isinstance(exc.code, int) else 2
 
     console = Console()
-    if isinstance(cases, EvalSuite):
-        cases = cases.cases
-    selected = [case for case in cases if _case_matches(case, tag=args.tag, name=args.name)]
-    if not selected:
-        console.print(f"[red]no cases selected[/red] {escape(f'(name={args.name!r}, tag={args.tag!r})')}")
-        console.print(f"  [dim]available:[/dim] {escape(', '.join(case.name for case in cases))}")
-        return 2
+    selected: List[Case] = []
+    registered = cases if isinstance(cases, EvalSuite) else None
+    if group:
+        try:
+            group = _select(
+                group,
+                args.suite,
+                args.name,
+                args.tag,
+                args.limit,
+                args.workers,
+                not args.no_gate,
+                category=args.category,
+            )
+        except ValueError as exc:
+            console.print(escape(str(exc)))
+            return 2
+        if args.list_cases:
+            listing = {}
+            for ev in group:
+                if isinstance(ev, SearchEval):
+                    listing[ev.id] = [
+                        {"query": row.query, "name": row.name, "category": row.category, "tags": list(row.tags)}
+                        for row in ev.select(name=args.name, tag=args.tag, category=args.category, limit=args.limit)
+                    ]
+                else:
+                    try:
+                        resolved = ev._resolve(name=args.name, tag=args.tag)
+                    except (TypeError, ValueError) as exc:
+                        console.print(escape(str(exc)))
+                        return 2
+                    listing[ev.id] = [_case_summary(c, default_timeout=args.timeout) for c in resolved]
+            console.print(listing)
+            if args.json_output and not _write_json_output(console, args.json_output, {"evaluations": listing}):
+                return 2
+            return 0
+    else:
+        if isinstance(cases, EvalSuite):
+            try:
+                selected = list(cases._resolve(tag=args.tag, name=args.name))
+            except (TypeError, ValueError) as exc:
+                console.print(escape(str(exc)))
+                return 2
+            cases = cases.cases
+        else:
+            cases = cast(Sequence[Case], cases)
+            selected = [case for case in cases if _case_matches(case, tag=args.tag, name=args.name)]
+        if not selected:
+            console.print(f"[red]no cases selected[/red] {escape(f'(name={args.name!r}, tag={args.tag!r})')}")
+            console.print(f"  [dim]available:[/dim] {escape(', '.join(case.name for case in cases))}")
+            return 2
 
-    if args.list_cases:
-        _print_case_list(console, selected, default_timeout=args.timeout)
-        if args.json_output is not None:
-            payload = {"cases": [_case_summary(case, default_timeout=args.timeout) for case in selected]}
-            if not _write_json_output(console, args.json_output, payload):
-                return 1
-        return 0
+        if args.list_cases:
+            _print_case_list(console, selected, default_timeout=args.timeout)
+            if args.json_output is not None:
+                payload = {"cases": [_case_summary(case, default_timeout=args.timeout) for case in selected]}
+                if not _write_json_output(console, args.json_output, payload):
+                    return 1
+            return 0
+
+        # Reject incomplete standalone cases before connecting any tools.
+        try:
+            for case in selected:
+                case._validate_ready()
+        except ValueError as exc:
+            console.print(escape(str(exc)))
+            return 2
+
+    if setup is not None:
+        try:
+            await _call_hook(setup)
+        except Exception as exc:
+            console.print(escape(f"setup: {type(exc).__name__}"))
+            return 2
 
     # Connected here, after the --list and no-match early returns, so only an
     # actual run pays for (and has to tear down) live MCP sessions.
@@ -1084,10 +1530,49 @@ async def acli(
         await _close_connected_mcp_tools()
         raise
 
+    if group:
+
+        def progress(case: Any, row: Any) -> None:
+            label = case.name or getattr(case, "query", "")
+            console.print(escape(f"{label}  {row.error or getattr(row, 'scores', getattr(row, 'passed', None))}"))
+            for item in getattr(row, "scorer_results", []):
+                console.print(escape(f"  {item.name} {item.status} {item.reason or ''}"))
+
+        try:
+            aggregate = await arun_evals(
+                group,
+                tag=args.tag,
+                category=args.category,
+                name=args.name,
+                workers=args.workers,
+                gate=not args.no_gate,
+                limit=args.limit,
+                default_timeout=args.timeout,
+                db=db,
+                judge_model=judge_model,
+                on_case_end=progress,
+                metadata=metadata,
+            )
+            for key, report in aggregate.results.items():
+                console.print(escape(f"{key}  {report.status}"))
+                if isinstance(report, SearchEvalResult):
+                    console.print(report.metrics)
+                else:
+                    _print_summary(console, report)
+            if args.json_output and not _write_json_output(console, args.json_output, aggregate.to_dict()):
+                return 2
+            return aggregate.exit_code
+        except Exception as exc:
+            console.print(escape(f"{type(exc).__name__}: {exc}"))
+            return 2
+        finally:
+            await _close_connected_mcp_tools()
+
     renderer = _CliRenderer(console=console, total=len(selected), verbose=args.verbose)
     try:
-        suite = await arun_cases(
+        suite = await _arun_selected(
             selected,
+            suite=registered,
             default_timeout=args.timeout,
             judge_model=judge_model,
             db=db,
@@ -1102,20 +1587,30 @@ async def acli(
 
     _print_summary(console, suite)
 
-    if args.json_output is not None and not _write_json_output(console, args.json_output, suite.to_dict()):
-        return 1
+    if args.json_output is not None:
+        report_payload = suite.to_dict()
+        if metadata is not None:
+            try:
+                report_payload["metadata"] = await resolve_metadata(metadata)
+            except Exception as exc:
+                console.print(escape(f"metadata: {type(exc).__name__}"))
+                return 2
+        if not _write_json_output(console, args.json_output, report_payload):
+            return 1
 
     return 0 if suite.failed == 0 else 1
 
 
 def cli(
-    cases: Union[EvalSuite, Sequence[Case]],
+    cases: Union[EvalSuite, Sequence[Case], "SearchEval", Sequence[Union[EvalSuite, "SearchEval"]]],
     *,
     db: Optional[Union[BaseDb, AsyncBaseDb]] = None,
     judge_model: Optional[Model] = None,
     default_timeout: int = 120,
     argv: Optional[Sequence[str]] = None,
     mcp_tools: Optional[Sequence[Any]] = None,
+    metadata: Optional[Metadata] = None,
+    setup: Optional[Callable[[], Any]] = None,
 ) -> int:
     """Run an argparse CLI over the given cases and return the exit code.
 
@@ -1134,5 +1629,7 @@ def cli(
             default_timeout=default_timeout,
             argv=argv,
             mcp_tools=mcp_tools,
+            metadata=metadata,
+            setup=setup,
         )
     )
