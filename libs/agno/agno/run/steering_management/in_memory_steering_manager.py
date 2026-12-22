@@ -42,6 +42,7 @@ class InMemoryRunSteeringManager(BaseRunSteeringManager):
                 del self._steers[run_id]
 
     def add_steer(self, run_id: str, steer: RunSteer) -> None:
+        """Hold a steer for a run. Raises when it cannot be held."""
         with self._lock:
             self._purge_expired()
             self._steers.setdefault(run_id, {})[steer.id] = steer
@@ -54,9 +55,11 @@ class InMemoryRunSteeringManager(BaseRunSteeringManager):
                 pass  # That loop is closed: nothing is waiting on it any more.
 
     async def aadd_steer(self, run_id: str, steer: RunSteer) -> None:
+        """Hold a steer for a run (async version)."""
         self.add_steer(run_id, steer)
 
     def get_pending_steers(self, run_id: str) -> List[RunSteer]:
+        """The steers a run has not acknowledged, oldest first."""
         with self._lock:
             # The common case, a run nobody steered, stays one dict lookup.
             if run_id not in self._steers:
@@ -65,9 +68,11 @@ class InMemoryRunSteeringManager(BaseRunSteeringManager):
             return list(self._steers.get(run_id, {}).values())
 
     async def aget_pending_steers(self, run_id: str) -> List[RunSteer]:
+        """The steers a run has not acknowledged, oldest first (async version)."""
         return self.get_pending_steers(run_id)
 
     def ack_steers(self, run_id: str, steer_ids: Iterable[str]) -> None:
+        """Drop the steers a run has stored."""
         with self._lock:
             steers = self._steers.get(run_id)
             if steers is None:
@@ -78,13 +83,16 @@ class InMemoryRunSteeringManager(BaseRunSteeringManager):
                 del self._steers[run_id]
 
     async def aack_steers(self, run_id: str, steer_ids: Iterable[str]) -> None:
+        """Drop the steers a run has stored (async version)."""
         self.ack_steers(run_id, steer_ids)
 
     def drop_steers(self, run_id: str) -> int:
+        """Drop every steer held for a run. Returns how many."""
         with self._lock:
             return len(self._steers.pop(run_id, {}))
 
     async def adrop_steers(self, run_id: str) -> int:
+        """Drop every steer held for a run (async version). Returns how many."""
         return self.drop_steers(run_id)
 
     async def await_interrupt(self, run_id: str, seen: Collection[str] = ()) -> List[str]:

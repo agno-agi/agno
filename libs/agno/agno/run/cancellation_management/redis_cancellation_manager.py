@@ -243,7 +243,7 @@ class RedisRunCancellationManager(BaseRunCancellationManager):
         try:
             value = self._ensure_sync_client().get(self._get_key(run_id))
         except Exception as e:
-            log_warning(f"Could not tell whether run {run_id} is executing (Redis fault): {e}")
+            log_warning(f"Executing check unavailable (Redis fault, taking run {run_id} as not executing): {e}")
             return False
         return value in (b"0", "0")
 
@@ -252,7 +252,7 @@ class RedisRunCancellationManager(BaseRunCancellationManager):
         try:
             value = await self._ensure_async_client().get(self._get_key(run_id))
         except Exception as e:
-            log_warning(f"Could not tell whether run {run_id} is executing (Redis fault): {e}")
+            log_warning(f"Executing check unavailable (Redis fault, taking run {run_id} as not executing): {e}")
             return False
         return value in (b"0", "0")
 
@@ -264,7 +264,7 @@ class RedisRunCancellationManager(BaseRunCancellationManager):
                 self._get_owner_key(run_id), json.dumps(asdict(owner)), ex=self.ttl_seconds, nx=True
             )
         except Exception as e:
-            log_warning(f"Could not keep the owner of run {run_id} (Redis fault, failing open): {e}")
+            log_warning(f"Run owner registration unavailable (Redis fault, failing open): {e}")
 
     async def aset_run_owner(self, run_id: str, owner: RunOwner) -> None:
         """Keep who a registered run belongs to (async version)."""
@@ -273,7 +273,7 @@ class RedisRunCancellationManager(BaseRunCancellationManager):
                 self._get_owner_key(run_id), json.dumps(asdict(owner)), ex=self.ttl_seconds, nx=True
             )
         except Exception as e:
-            log_warning(f"Could not keep the owner of run {run_id} (Redis fault, failing open): {e}")
+            log_warning(f"Run owner registration unavailable (Redis fault, failing open): {e}")
 
     @staticmethod
     def _decode_owner(value: Any) -> Optional[RunOwner]:
@@ -293,7 +293,7 @@ class RedisRunCancellationManager(BaseRunCancellationManager):
         try:
             return self._decode_owner(self._ensure_sync_client().get(self._get_owner_key(run_id)))
         except Exception as e:
-            log_warning(f"Could not read the owner of run {run_id} (Redis fault): {e}")
+            log_warning(f"Run owner lookup unavailable (Redis fault, taking run {run_id} as unowned): {e}")
             return None
 
     async def aget_run_owner(self, run_id: str) -> Optional[RunOwner]:
@@ -301,7 +301,7 @@ class RedisRunCancellationManager(BaseRunCancellationManager):
         try:
             return self._decode_owner(await self._ensure_async_client().get(self._get_owner_key(run_id)))
         except Exception as e:
-            log_warning(f"Could not read the owner of run {run_id} (Redis fault): {e}")
+            log_warning(f"Run owner lookup unavailable (Redis fault, taking run {run_id} as unowned): {e}")
             return None
 
     def cleanup_run(self, run_id: str) -> None:
@@ -358,8 +358,9 @@ class RedisRunCancellationManager(BaseRunCancellationManager):
                 key = key.decode("utf-8")
             run_id = key[len(self.key_prefix) :]
 
-            # Skip member-set keys: they hold Redis SETs (see _get_members_key),
-            # not run-status strings, so a GET on them would raise WRONGTYPE.
+            # Skip the keys that are not a run's status: member-set keys hold Redis SETs
+            # (see _get_members_key), so a GET on them would raise WRONGTYPE, and owner keys
+            # (see _get_owner_key) hold who a run belongs to.
             if run_id.startswith(("members:", "owner:")):
                 continue
 
@@ -391,8 +392,9 @@ class RedisRunCancellationManager(BaseRunCancellationManager):
                 key = key.decode("utf-8")
             run_id = key[len(self.key_prefix) :]
 
-            # Skip member-set keys: they hold Redis SETs (see _get_members_key),
-            # not run-status strings, so a GET on them would raise WRONGTYPE.
+            # Skip the keys that are not a run's status: member-set keys hold Redis SETs
+            # (see _get_members_key), so a GET on them would raise WRONGTYPE, and owner keys
+            # (see _get_owner_key) hold who a run belongs to.
             if run_id.startswith(("members:", "owner:")):
                 continue
 

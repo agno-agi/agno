@@ -1259,6 +1259,8 @@ RUNTIME_ONLY_FIELDS = (
     "stop_after_tool_call",
     # Decides whether the other calls of the same model response run, so it comes back with the tool
     "skip_other_tool_calls",
+    # Decides whether a steer sent with interrupt=True may stop the tool, so it comes back with the tool
+    "interruptible",
     "prepare_confirmation",
     "pre_hook",
     "post_hook",

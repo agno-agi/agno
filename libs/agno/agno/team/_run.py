@@ -85,6 +85,7 @@ from agno.run.concurrency import SSE_KEEPALIVE_INTERVAL_SECONDS, background_run_
 from agno.run.messages import RunMessages
 from agno.run.status_persist import apersist_run_transition
 from agno.run.steer import (
+    STOPPED_BY_STEER,
     AsyncToolBatchCallback,
     RunInterrupt,
     ToolBatchCallback,
@@ -92,6 +93,8 @@ from agno.run.steer import (
     ack_steers,
     astored_steers,
     atake_steers,
+    mark_stopped_tool_calls,
+    stopped_by_steer,
     stored_steers,
     take_steers,
 )
@@ -2017,6 +2020,8 @@ def run_dispatch(
     # Validate input against input_schema if provided
     validated_input = validate_input(input, team.input_schema)
 
+    # The run this call registered, for the cleanup when it fails before it is dispatched
+    registered: Optional[TeamRunOutput] = None
     try:
         # Normalise hook & guardrails
         if not team._hooks_normalised:
@@ -2128,6 +2133,7 @@ def run_dispatch(
 
         # Register run for cancellation tracking (after validation succeeds)
         register_run(run_id, _owner_of(team, run_response), run_response)  # type: ignore
+        registered = run_response
 
         run_response.model = team.model.id if team.model is not None else None
         run_response.model_provider = team.model.provider if team.model is not None else None
@@ -2136,7 +2142,8 @@ def run_dispatch(
         run_response.metrics = RunMetrics()
         run_response.metrics.start_timer()
     except Exception:
-        cleanup_run(run_id)
+        # With the run it registered: another run under the same id keeps its registration
+        cleanup_run(run_id, registered)
         raise
 
     if opts.stream:
@@ -4477,6 +4484,9 @@ def _normalize_team_cancellation_reason(
     """Return a non-empty, human-readable reason for a team-run cancellation."""
     if isinstance(error, RunCancelledException):
         return str(error) or f"Run {run_response.run_id} was cancelled"
+    if stopped_by_steer():
+        # A member stopped with its leader's delegation call: nobody cancelled it
+        return STOPPED_BY_STEER
     return "Operation cancelled by user"
 
 
@@ -4527,6 +4537,9 @@ def _handle_team_run_cancellation(
     # Stop the timer for the Run duration
     if run_response.metrics:
         run_response.metrics.stop_timer()
+    if stopped_by_steer():
+        # A member stopped with its leader's delegation call: the calls it was in did not fail
+        mark_stopped_tool_calls(run_response)
     # Clear pause state so cancel wins over a paused HITL run
     if run_response.requirements:
         run_response.requirements = [req for req in run_response.requirements if req.is_resolved()]

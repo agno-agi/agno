@@ -36,7 +36,7 @@ from agno.run import RunContext
 from agno.run.agent import RUN_OUTPUT_EVENT_TYPES, Followups, RunEvent, RunOutput, RunOutputEvent
 from agno.run.messages import RunMessages
 from agno.run.requirement import RunRequirement
-from agno.run.steer import RunInterrupt
+from agno.run.steer import RunInterrupt, without_interrupted_text
 from agno.run.steering_management.base import RunSteer
 from agno.run.team import TEAM_RUN_OUTPUT_EVENT_TYPES, TeamRunOutput, TeamRunOutputEvent
 from agno.session import AgentSession
@@ -1089,7 +1089,7 @@ def handle_model_response_stream(
             stream_events=stream_events,
             events_to_skip=agent.events_to_skip,  # type: ignore
             store_events=agent.store_events,
-        )  # type: ignore
+        )
         # Handle LLM request events and compression events from ModelResponse
         if isinstance(model_response_event, ModelResponse):
             if model_response_event.event == ModelResponseEvent.model_request_started.value:
@@ -1432,8 +1432,6 @@ def handle_model_response_chunk(
             return
         # A steer stopped the model call: its text is not part of the run's content
         if model_response_event.event == ModelResponseEvent.model_request_interrupted.value:
-            from agno.run.steer import without_interrupted_text
-
             model_response.content = without_interrupted_text(model_response.content, model_response_event.content)
             model_response.reasoning_content = without_interrupted_text(
                 model_response.reasoning_content, model_response_event.reasoning_content

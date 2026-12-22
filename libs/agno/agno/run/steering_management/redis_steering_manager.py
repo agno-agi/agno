@@ -113,6 +113,7 @@ class RedisRunSteeringManager(BaseRunSteeringManager):
     # Adding raises: the caller told a person their steer was accepted.
 
     def add_steer(self, run_id: str, steer: RunSteer) -> None:
+        """Hold a steer for a run. Raises when it cannot be held."""
         pipe = self._ensure_sync_client().pipeline()
         pipe.rpush(self._get_key(run_id), self._encode(steer))
         if self.ttl_seconds and self.ttl_seconds > 0:
@@ -120,6 +121,7 @@ class RedisRunSteeringManager(BaseRunSteeringManager):
         pipe.execute()
 
     async def aadd_steer(self, run_id: str, steer: RunSteer) -> None:
+        """Hold a steer for a run (async version)."""
         pipe = self._ensure_async_client().pipeline()
         pipe.rpush(self._get_key(run_id), self._encode(steer))
         if self.ttl_seconds and self.ttl_seconds > 0:
@@ -131,6 +133,7 @@ class RedisRunSteeringManager(BaseRunSteeringManager):
     # unacknowledged one is skipped by its id next time; an undropped one expires.
 
     def get_pending_steers(self, run_id: str) -> List[RunSteer]:
+        """The steers a run has not acknowledged, oldest first."""
         try:
             stored = self._ensure_sync_client().lrange(self._get_key(run_id), 0, -1)
             return [steer for _, steer in self._decode(stored)]  # type: ignore[arg-type]
@@ -139,6 +142,7 @@ class RedisRunSteeringManager(BaseRunSteeringManager):
             return []
 
     async def aget_pending_steers(self, run_id: str) -> List[RunSteer]:
+        """The steers a run has not acknowledged, oldest first (async version)."""
         try:
             stored = await self._ensure_async_client().lrange(self._get_key(run_id), 0, -1)  # type: ignore[misc]
             return [steer for _, steer in self._decode(stored)]
@@ -147,6 +151,7 @@ class RedisRunSteeringManager(BaseRunSteeringManager):
             return []
 
     def ack_steers(self, run_id: str, steer_ids: Iterable[str]) -> None:
+        """Drop the steers a run has stored."""
         ids = set(steer_ids)
         if not ids:
             return
@@ -163,6 +168,7 @@ class RedisRunSteeringManager(BaseRunSteeringManager):
             log_warning(f"Steering acknowledgement unavailable (Redis fault, failing open): {e}")
 
     async def aack_steers(self, run_id: str, steer_ids: Iterable[str]) -> None:
+        """Drop the steers a run has stored (async version)."""
         ids = set(steer_ids)
         if not ids:
             return
@@ -178,6 +184,7 @@ class RedisRunSteeringManager(BaseRunSteeringManager):
             log_warning(f"Steering acknowledgement unavailable (Redis fault, failing open): {e}")
 
     def drop_steers(self, run_id: str) -> int:
+        """Drop every steer held for a run. Returns how many."""
         try:
             pipe = self._ensure_sync_client().pipeline()
             pipe.llen(self._get_key(run_id))
@@ -188,6 +195,7 @@ class RedisRunSteeringManager(BaseRunSteeringManager):
             return 0
 
     async def adrop_steers(self, run_id: str) -> int:
+        """Drop every steer held for a run (async version). Returns how many."""
         try:
             pipe = self._ensure_async_client().pipeline()
             pipe.llen(self._get_key(run_id))

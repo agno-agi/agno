@@ -33,6 +33,7 @@ from typing import (
     TypeVar,
 )
 
+from agno.exceptions import RunInterrupted
 from agno.models.message import Message
 from agno.run.steering_management.base import BaseRunSteeringManager, RunSteer
 from agno.run.steering_management.in_memory_steering_manager import InMemoryRunSteeringManager
@@ -47,7 +48,21 @@ _steering_manager_explicitly_set: bool = False
 
 
 def set_steering_manager(manager: BaseRunSteeringManager) -> None:
-    """Set a custom steering manager."""
+    """Set a custom steering manager.
+
+    Args:
+        manager: A BaseRunSteeringManager instance or subclass. It holds the steers sent to a run
+            until the run takes them in. One that other processes read as well sets
+            ``reaches_other_processes``, so a steer can be sent to a run another process executes.
+
+    Example:
+        ```python
+        class MyCustomManager(BaseRunSteeringManager):
+            ....
+
+        set_steering_manager(MyCustomManager())
+        ```
+    """
     global _steering_manager, _steering_manager_explicitly_set
     _steering_manager = manager
     _steering_manager_explicitly_set = True
@@ -90,10 +105,6 @@ async def asteer_run(run_id: str, input: str, interrupt: bool = False) -> RunSte
     steer = _new_steer(input, interrupt)
     await _steering_manager.aadd_steer(run_id, steer)
     return steer
-
-
-class RunInterrupted(Exception):
-    """Raised inside the model loop when a steer stopped the model call or the tool batch it was in."""
 
 
 class RunInterrupt:
@@ -169,6 +180,9 @@ class _WatchedCall:
 
     def __init__(self, task: Optional["asyncio.Future[Any]"] = None):
         self.task = task
+        # True once a steer cancelled the call, which is how what runs in it tells a steer from
+        # any other cancellation (see stopped_by_steer)
+        self.stopped = False
         self._held = 0
         self._stop_asked = False
 
@@ -176,6 +190,7 @@ class _WatchedCall:
         if self._held:
             self._stop_asked = True
         elif self.task is not None and not self.task.done():
+            self.stopped = True
             self.task.cancel()
 
     def hold(self) -> None:
@@ -191,6 +206,31 @@ class _WatchedCall:
 # The watched calls that the running code executes in, outermost first. A member of a team runs
 # inside its leader's delegation call, so stopping that call stops whatever the member awaits.
 _watched_calls: ContextVar[Tuple[_WatchedCall, ...]] = ContextVar("agno_watched_calls", default=())
+
+
+# What a run records as the reason it ended, when a steer to its team stopped it
+STOPPED_BY_STEER = "Stopped by a new message from the user"
+
+
+def stopped_by_steer() -> bool:
+    """Whether a steer stopped a tool call this code executes in.
+
+    A member of a team is cancelled with its leader's delegation call. This tells that apart from a
+    cancellation nobody sent a message for: a client that disconnected, a process that shuts down.
+    """
+    return any(call.stopped for call in _watched_calls.get())
+
+
+def mark_stopped_tool_calls(run_response: Any) -> None:
+    """Say on the run of a member a steer stopped which of its tool calls had started and never returned.
+
+    The member's task was cancelled, so its model loop gave those calls no result. They are marked
+    as the calls of a run that a steer stops itself are: interrupted, and without a result.
+    """
+    for tool in getattr(run_response, "tools", None) or []:
+        if tool.result is None and tool.tool_call_error is None and not tool.is_paused:
+            tool.interrupted = True
+            tool.tool_call_error = True
 
 
 @contextmanager
@@ -598,6 +638,8 @@ class BaseToolBatchCallback:
         self.checkpoint = checkpoint
         self.db = db
         self.session_id = session_id
+        # How many steers this callback appended to ``messages``
+        self.taken_in = 0
         # True on the callback of a fallback attempt, which holds the steers it took in until its messages are kept.
         self._of_attempt = False
         self._held: List[str] = []
@@ -625,7 +667,10 @@ class ToolBatchCallback(BaseToolBatchCallback):
     """The callback of a sync run. ``checkpoint`` is a plain function."""
 
     def __call__(self, model_response: Any) -> None:
-        self._store(model_response, take_steers(self.run_response, self.messages, self.role, self.steered))
+        before = len(self.messages)
+        taken = take_steers(self.run_response, self.messages, self.role, self.steered)
+        self.taken_in += len(self.messages) - before
+        self._store(model_response, taken)
 
     def steers_wait(self) -> bool:
         """Whether steers wait for the run. Takes none in. False when the manager cannot be asked."""
@@ -643,6 +688,7 @@ class ToolBatchCallback(BaseToolBatchCallback):
         taken = take_steers(self.run_response, self.messages, self.role, self.steered)
         if len(self.messages) == before:
             return False
+        self.taken_in += len(self.messages) - before
         try:
             self._store(model_response, taken)
         except Exception as e:
@@ -673,7 +719,10 @@ class AsyncToolBatchCallback(BaseToolBatchCallback):
     checkpoint: Optional[Callable[[Any, List[Message]], Awaitable[None]]]
 
     async def __call__(self, model_response: Any) -> None:
-        await self._store(model_response, await atake_steers(self.run_response, self.messages, self.role, self.steered))
+        before = len(self.messages)
+        taken = await atake_steers(self.run_response, self.messages, self.role, self.steered)
+        self.taken_in += len(self.messages) - before
+        await self._store(model_response, taken)
 
     async def steers_wait(self) -> bool:
         """Async variant of :meth:`ToolBatchCallback.steers_wait`."""
@@ -691,6 +740,7 @@ class AsyncToolBatchCallback(BaseToolBatchCallback):
         taken = await atake_steers(self.run_response, self.messages, self.role, self.steered)
         if len(self.messages) == before:
             return False
+        self.taken_in += len(self.messages) - before
         try:
             await self._store(model_response, taken)
         except Exception as e:

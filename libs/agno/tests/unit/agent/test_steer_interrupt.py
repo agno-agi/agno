@@ -227,6 +227,8 @@ async def test_interrupt_stops_the_running_tool_and_keeps_the_finished_one(
     results = _tool_results(run)
     assert results["fast"].content == "fast done"
     assert INTERRUPTED in results["slow"].content and results["slow"].tool_call_error is True
+    # The run keeps which call was stopped, also once it is read back from the database.
+    assert {t.tool_name: t.interrupted for t in run.tools} == {"fast": None, "slow": True}
     # Every call has its result, and the steer follows them: the model read both.
     assert _roles(run) == ["user", "assistant", "tool", "tool", "user", "assistant"]
     assert [m.id for m in run.messages].count(steer.id) == 1
@@ -251,7 +253,10 @@ async def test_stream_reports_the_interrupted_call_and_the_steer(component_type:
     # Both calls are reported as ended before the steer, and the model is asked again after it.
     completed = [e for e in events[:steered] if e.event == f"{prefix}ToolCallCompleted"]
     assert sorted(e.tool.tool_name for e in completed) == ["fast", "slow"]
-    assert next(e for e in completed if e.tool.tool_name == "slow").tool.tool_call_error is True
+    # The stopped call has no result, and says that a steer stopped it: it did not fail.
+    by_name = {e.tool.tool_name: e.tool for e in completed}
+    assert (by_name["slow"].tool_call_error, by_name["slow"].interrupted) == (True, True)
+    assert (by_name["fast"].tool_call_error, by_name["fast"].interrupted) == (False, None)
     assert names[steered + 1] == f"{prefix}ModelRequestStarted"
 
 
@@ -288,6 +293,53 @@ async def test_a_tool_that_is_not_interruptible_runs_to_its_end(stream: bool):
     assert _tool_results(run)["payment"].content == "payment done"
     assert model.calls[1][-1] == ("user", STEER)
     assert run.content == "answer to the steer"
+
+
+class _SteeredAsItCalls(_Model):
+    """The steer that asks the run to stop arrives as the model returns its tool calls."""
+
+    async def _steer(self) -> None:
+        if len(self.calls) == 1:
+            await Agent.asteer_run(RUN_ID, STEER, interrupt=True)
+
+    async def ainvoke(self, *args, **kwargs) -> ModelResponse:
+        response = await super().ainvoke(*args, **kwargs)
+        await self._steer()
+        return response
+
+    async def ainvoke_stream(self, *args, **kwargs) -> AsyncIterator[ModelResponse]:
+        async for response in super().ainvoke_stream(*args, **kwargs):
+            await self._steer()
+            yield response
+
+
+@pytest.mark.parametrize("name", ["payment", "slow"])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.asyncio
+async def test_a_batch_a_steer_replaced_before_it_began_is_not_started(name: str, stream: bool):
+    # A tool that is not interruptible is let finish. It was also started for a request the person
+    # had already replaced: the payment was made, and the steer answered after it.
+    signals = _Signals()
+    model = _SteeredAsItCalls(signals, tools=[(name, {})])
+    component = _component(signals, model)
+
+    async def _go() -> Any:
+        if not stream:
+            return await component.arun("go", run_id=RUN_ID, session_id=SESSION_ID)
+        async for _ in component.arun("go", run_id=RUN_ID, session_id=SESSION_ID, stream=True, stream_events=True):
+            pass
+        return component.get_run_output(RUN_ID, SESSION_ID)
+
+    task = asyncio.create_task(_go())
+    done, _ = await asyncio.wait({task}, timeout=2)
+    signals.release.set()
+    run = await asyncio.wait_for(task, 5)
+
+    assert done, "the run waited for a tool it should not have started"
+    assert not signals.waiting.is_set()
+    assert INTERRUPTED in _tool_results(run)[name].content
+    assert run.content == "answer to the steer"
+    assert len(model.calls) == 2
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -347,6 +399,8 @@ async def test_interrupt_is_answered_before_a_finished_tool_ends_the_run(
     assert _tool_results(run)["finish"].content == "finished"
     assert len(model.calls) == 2 and model.calls[1][-1] == ("user", STEER)
     assert [(m.role, m.content) for m in run.messages][-2:] == [("user", STEER), ("assistant", "answer to the steer")]
+    # The tool's result was shown because the run was to end on it. It does not: the answer stands alone.
+    assert run.content == "answer to the steer"
     assert manager.get_pending_steers(RUN_ID) == []
 
 
@@ -373,24 +427,28 @@ async def test_interrupt_is_answered_after_a_protected_batch_that_would_end_the_
     assert _tool_results(run)["payment"].content == "payment done"
     assert _tool_results(run)["finish"].content == "finished"
     assert len(model.calls) == 2 and model.calls[1][-1] == ("user", STEER)
-    # A tool that ends the run shows its result, which is content as any shown result is. The answer follows it.
-    assert run.content.startswith("finished") and run.content.endswith("answer to the steer")
+    # The tool that would have ended the run showed its result as the run's answer. The run did not
+    # end on it, so the result is the tool's and the content is the answer to the steer.
+    assert run.content == "answer to the steer"
     assert manager.get_pending_steers(RUN_ID) == []
 
 
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.asyncio
-async def test_a_finished_tool_still_ends_a_run_that_nothing_interrupted(stream: bool):
+async def test_a_steer_that_does_not_interrupt_waits_for_the_batch_of_a_finishing_tool(stream: bool):
     signals = _Signals()
     model = _Model(signals, tools=[("finish", {}), ("slow", {})])
     component = _component(signals, model)
 
     run, _, _ = await _steer_while_waiting(component, signals, stream=stream, interrupt=False)
 
-    # The steer waited for the batch, and the batch ended the run: it is not taken in.
+    # Nothing is stopped: the steer waits for the batch. It is then answered before the tool ends
+    # the run, as a steer is that was accepted.
     assert _tool_results(run)["slow"].content == "slow done"
-    assert len(model.calls) == 1
-    assert STEER not in [m.content for m in run.messages]
+    assert not any(tool.interrupted for tool in run.tools or [])
+    assert len(model.calls) == 2
+    assert STEER in [m.content for m in run.messages]
+    assert run.content == "answer to the steer"
 
 
 @pytest.mark.asyncio
@@ -523,10 +581,88 @@ async def test_the_run_of_a_member_an_interrupt_stopped_is_recorded(how: str, st
     member_runs = [r for r in stored if r.run_id != RUN_ID]
     assert [(r.agent_id, r.parent_run_id, r.status) for r in member_runs] == [("member", RUN_ID, RunStatus.cancelled)]
     assert [m.role for m in member_runs[0].messages if m.role != "system"] == ["user"]
+    # Nobody cancelled it, and it does not say so.
+    assert member_runs[0].content == steer_module.STOPPED_BY_STEER
     if not stream:
         # The run handed back holds it too; a stored team run does not hold its members' runs.
         assert [m.run_id for m in run.member_responses] == [member_runs[0].run_id]
     assert run.status == RunStatus.completed
+
+
+@pytest.mark.parametrize("how", ["delegate_task_to_member", "delegate_task_to_members", "execute_task"])
+@pytest.mark.asyncio
+async def test_a_stream_is_told_that_the_member_an_interrupt_stopped_has_ended(how: str):
+    signals = _Signals()
+    team, _ = _team_that_delegates(signals, how)
+
+    _, _, events = await _steer_while_waiting(team, signals, stream=True)
+
+    # The member's task was cancelled, so it yields nothing more. The stream goes on without it:
+    # it is told that the member's run ended, which also ends whatever that run had started.
+    of_member = [e for e in events if getattr(e, "agent_id", None) == "member"]
+    assert of_member[0].event == "RunStarted"
+    ended = of_member[-1]
+    assert (ended.event, ended.reason) == ("RunCancelled", steer_module.STOPPED_BY_STEER)
+    assert (ended.run_id, ended.parent_run_id) == (of_member[0].run_id, RUN_ID)
+    assert [e.event for e in of_member].count("RunCancelled") == 1
+
+
+@pytest.mark.parametrize("how", ["delegate_task_to_member", "delegate_task_to_members", "execute_task"])
+@pytest.mark.asyncio
+async def test_a_stream_is_told_that_the_tool_call_of_a_stopped_member_has_ended(how: str):
+    from agno.db.base import SessionType
+
+    signals = _Signals()
+    member = Agent(
+        id="member",
+        name="Member",
+        model=_Model(signals, tools=[("slow", {})]),
+        tools=_tools(signals),
+        telemetry=False,
+    )
+    team, _ = _team_that_delegates(signals, how, member)
+
+    _, _, events = await _steer_while_waiting(team, signals, stream=True)
+
+    # The member was in a tool call. The call is reported as ended and interrupted, not left open
+    # and not as one that failed, and then the member's run as ended.
+    assert signals.cancelled == ["slow"]
+    of_member = [e for e in events if getattr(e, "agent_id", None) == "member"]
+    names = [e.event for e in of_member]
+    assert names.count("ToolCallStarted") == names.count("ToolCallCompleted") == 1
+    assert names[-2:] == ["ToolCallCompleted", "RunCancelled"]
+    ended = of_member[-2]
+    assert (ended.tool.tool_name, ended.tool.interrupted, ended.parent_run_id) == ("slow", True, RUN_ID)
+    # The stored run of the member says the same.
+    stored = team.db.get_session(session_id=SESSION_ID, session_type=SessionType.TEAM).runs
+    member_run = next(r for r in stored if r.run_id != RUN_ID)
+    assert [(t.tool_name, t.interrupted, t.tool_call_error) for t in member_run.tools] == [("slow", True, True)]
+
+
+@pytest.mark.parametrize("how", ["execute_task", "execute_tasks_parallel"])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.asyncio
+async def test_a_task_an_interrupt_stopped_is_handed_back_to_the_leader(how: str, stream: bool):
+    from agno.db.base import SessionType
+    from agno.team._task_tools import STOPPED_TASK_NOTE
+    from agno.team.task import TaskStatus, load_task_list
+
+    signals = _Signals()
+    team, leader = _team_that_delegates(signals, how)
+
+    _, _, events = await _steer_while_waiting(team, signals, stream=stream)
+
+    # Nothing runs the task any more: it is not left in progress, and it says why.
+    session = team.db.get_session(session_id=SESSION_ID, session_type=SessionType.TEAM)
+    task = load_task_list(session.session_data["session_state"]).tasks[0]
+    assert (task.status, task.notes) == (TaskStatus.pending, [STOPPED_TASK_NOTE])
+    # The leader reads that when it is shown the tasks again. It read a task in progress before,
+    # and ran it again after it had answered a steer that asked it to stop.
+    shown = leader.calls[2][-1][1]
+    assert "PENDING" in shown and "IN_PROGRESS" not in shown and STOPPED_TASK_NOTE in shown
+    if stream:
+        updates = [(e.status, e.previous_status) for e in events if e.event == "TeamTaskUpdated"]
+        assert updates[-1] == ("pending", "in_progress")
 
 
 @pytest.mark.parametrize("stream", [False, True])
