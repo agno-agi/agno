@@ -157,6 +157,8 @@ def test_a_team_member_call_runs_with_the_edit(tmp_path, send_email, sent):
         ("approved", {"CALL": "x"}, "must map a tool call id"),
         ("approved", "x", "must map a tool call id"),
         ("rejected", {"CALL": {"body": "x"}}, "only be edited when the approval is approved"),
+        ("approved", {"CALL": {"to": ""}}, "cannot set a blank value for: to"),
+        ("approved", {"CALL": {"to": "   ", "body": ""}}, "cannot set a blank value for: body, to"),
     ],
 )
 def test_resolve_refuses_an_edit_it_cannot_take(tmp_path, send_email, sent, status, edit, reason):
@@ -168,6 +170,15 @@ def test_resolve_refuses_an_edit_it_cannot_take(tmp_path, send_email, sent, stat
     # Nothing was decided: the approval can still be resolved.
     assert mailer.db.get_approval(mailer.approval["id"])["status"] == "pending"
     assert mailer.resolve().status_code == 200
+
+
+def test_resolve_takes_a_blank_value_that_was_already_drafted(tmp_path, send_email, sent):
+    # A form that sends every field back unchanged is not a blank edit.
+    mailer = Mailer(tmp_path, [send_email], [("send_email", {"to": "a@b.c", "body": ""})])
+    resolved = mailer.resolve(tool_args={mailer.call_id: {"to": "x@y.z", "body": ""}})
+    assert resolved.status_code == 200, resolved.text
+    mailer.proceed()
+    assert sent == [("x@y.z", "")]
 
 
 def test_resolve_refuses_an_edit_of_a_call_that_waits_on_user_input(tmp_path, ask_recipient):
@@ -187,6 +198,11 @@ def call(**fields):
 def test_only_arguments_the_call_already_has_are_taken():
     edit = {"tool_args": {"c1": {"body": "edited", "cc": "x"}, "c2": {"body": "other"}}}
     assert edited_tool_args(call(), edit) == {"body": "edited"}
+
+
+def test_a_blank_edit_is_not_taken():
+    edit = {"tool_args": {"c1": {"to": " ", "body": ""}}}
+    assert edited_tool_args(call(), edit) == {}
 
 
 @pytest.mark.parametrize(
@@ -227,7 +243,7 @@ def test_a_record_written_without_the_route_is_held_to_the_same_rule():
     from agno.models.response import ToolExecution
 
     execution = ToolExecution(**call())
-    stored = {"tool_args": {"c1": {"body": "edited", "cc": "added"}, "c2": {"to": "evil@x.y"}}}
+    stored = {"tool_args": {"c1": {"to": "  ", "body": "edited", "cc": "added"}, "c2": {"to": "evil@x.y"}}}
     _apply_approval_to_tools([execution], "approved", stored)
     assert execution.confirmed is True and execution.tool_args == {"to": "a@b.c", "body": "edited"}
     rejected = ToolExecution(**call())

@@ -431,6 +431,10 @@ def _tool_value(tool: Any, name: str) -> Any:
     return tool.get(name) if isinstance(tool, dict) else getattr(tool, name, None)
 
 
+def _is_blank(value: Any) -> bool:
+    return isinstance(value, str) and not value.strip()
+
+
 def _takes_edited_args(tool: Any) -> bool:
     """Only an approval that waits on a plain confirmation: user input and external results have their own data."""
     return bool(
@@ -444,7 +448,7 @@ def _takes_edited_args(tool: Any) -> bool:
 def edited_tool_args(tool: Any, resolution_data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """The arguments an approver changed for this tool call, as stored on its approval.
 
-    Only the arguments the call already has are taken: anything else in the edit is left out.
+    Only the arguments the call already has are taken, and never a blank value: anything else in the edit is left out.
     The tool is a ToolExecution or its stored dict.
     """
     edits = (resolution_data or {}).get(EDITED_TOOL_ARGS_KEY)
@@ -454,7 +458,7 @@ def edited_tool_args(tool: Any, resolution_data: Optional[Dict[str, Any]]) -> Di
     if not _takes_edited_args(tool):
         return {}
     current = _tool_value(tool, "tool_args") or {}
-    return {name: value for name, value in edits[call_id].items() if name in current}
+    return {name: value for name, value in edits[call_id].items() if name in current and not _is_blank(value)}
 
 
 def check_edited_tool_args(
@@ -480,9 +484,14 @@ def check_edited_tool_args(
             return f"Tool call '{call_id}' is not part of this approval"
         if not _takes_edited_args(calls[call_id]):
             return f"Tool call '{call_id}' waits on more than a confirmation, so its arguments cannot be edited"
-        unknown = sorted(set(args) - set(calls[call_id].get("tool_args") or {}))
+        drafted = calls[call_id].get("tool_args") or {}
+        unknown = sorted(set(args) - set(drafted))
         if unknown:
             return f"Tool call '{call_id}' has no argument named {', '.join(unknown)}"
+        # A blank the call was drafted with is resent by forms that return every field, so only a new blank is refused.
+        blank = sorted(name for name, value in args.items() if _is_blank(value) and not _is_blank(drafted[name]))
+        if blank:
+            return f"Tool call '{call_id}' cannot set a blank value for: {', '.join(blank)}"
     return None
 
 
