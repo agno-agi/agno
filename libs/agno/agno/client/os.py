@@ -11,7 +11,7 @@ from agno.client._http import follow_redirects, request_sync
 from agno.client._polling import Wait, poll, poll_sync
 from agno.db.base import SessionType
 from agno.db.schemas.evals import EvalFilterType, EvalType
-from agno.exceptions import RemoteServerUnavailableError, RunWaitTimeout
+from agno.exceptions import RemoteServerUnavailableError, RunWaitError, RunWaitTimeout
 from agno.filters import FilterExpr
 from agno.media import Audio, File, Image, Video
 from agno.media import File as MediaFile
@@ -139,8 +139,11 @@ def _encode_message(message: _RunMessage) -> str:
     if not isinstance(message, (dict, BaseModel)):
         raise TypeError("message must be a string, dictionary or Pydantic model")
     try:
+        # Send the keys the input schema accepts: aliases, without computed fields.
         encoded = (
-            message.model_dump_json() if isinstance(message, BaseModel) else _message_dict.dump_json(message).decode()
+            message.model_dump_json(by_alias=True, round_trip=True)
+            if isinstance(message, BaseModel)
+            else _message_dict.dump_json(message, by_alias=True, round_trip=True).decode()
         )
     except (TypeError, ValueError) as exc:
         raise ValueError("Could not serialize message as JSON") from exc
@@ -628,7 +631,6 @@ class AgentOSClient:
             bool,
             Wait(timeout, poll_interval),
             TimeoutError(f"Timed out waiting for {path} after {timeout}s"),
-            max_retries=None,
         )
 
     def wait_until_ready_sync(
@@ -658,7 +660,6 @@ class AgentOSClient:
             bool,
             Wait(timeout, poll_interval),
             TimeoutError(f"Timed out waiting for {path} after {timeout}s"),
-            max_retries=None,
         )
 
     async def _submit_run(
@@ -684,7 +685,12 @@ class AgentOSClient:
             return ticket
         # Even a terminal idempotency replay may only contain an acceptance ticket.
         assert ticket.run_id and ticket.session_id
-        return await self._wait_for_run(endpoint, ticket.run_id, ticket.session_id, headers, parse, background)
+        try:
+            return await self._wait_for_run(endpoint, ticket.run_id, ticket.session_id, headers, parse, background)
+        except RunWaitTimeout:
+            raise
+        except Exception as exc:
+            raise RunWaitError(ticket.run_id, ticket.session_id, str(exc)) from exc
 
     async def _get_run(
         self,
@@ -727,6 +733,7 @@ class AgentOSClient:
             _stopped,
             wait,
             RunWaitTimeout(run_id, session_id, wait.timeout),
+            max_retries=3 if wait.timeout is None else None,
         )
 
     def _wait_for_run_sync(
@@ -743,6 +750,7 @@ class AgentOSClient:
             _stopped,
             wait,
             RunWaitTimeout(run_id, session_id, wait.timeout),
+            max_retries=3 if wait.timeout is None else None,
         )
 
     # Discovery & Configuration Operations
@@ -900,7 +908,8 @@ class AgentOSClient:
 
         Raises:
             HTTPStatusError: On HTTP errors
-            RunWaitTimeout: Polling expired. Resume with the run_id and session_id on the error.
+            RunWaitError: Polling failed or expired (RunWaitTimeout) after the run was accepted.
+                Resume with the run_id and session_id on the error.
             ValueError: Unserializable message, invalid polling options or malformed background response.
         """
         endpoint = f"/agents/{_segment(agent_id, 'agent_id')}/runs"
@@ -1200,7 +1209,8 @@ class AgentOSClient:
 
         Raises:
             HTTPStatusError: On HTTP errors
-            RunWaitTimeout: Polling expired. Resume with the run_id and session_id on the error.
+            RunWaitError: Polling failed or expired (RunWaitTimeout) after the run was accepted.
+                Resume with the run_id and session_id on the error.
             ValueError: Unserializable message, invalid polling options or malformed background response.
         """
         endpoint = f"/teams/{_segment(team_id, 'team_id')}/runs"
@@ -1532,7 +1542,8 @@ class AgentOSClient:
 
         Raises:
             HTTPStatusError: On HTTP errors
-            RunWaitTimeout: Polling expired. Resume with the run_id and session_id on the error.
+            RunWaitError: Polling failed or expired (RunWaitTimeout) after the run was accepted.
+                Resume with the run_id and session_id on the error.
             ValueError: Unserializable message, invalid polling options or malformed background response.
         """
         endpoint = f"/workflows/{_segment(workflow_id, 'workflow_id')}/runs"
