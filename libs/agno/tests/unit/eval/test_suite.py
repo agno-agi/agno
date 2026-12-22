@@ -2190,3 +2190,47 @@ def test_aggregate_runner_cli_and_exit_codes(tmp_path):
     assert run_evals(evaluations).exit_code == 1
     agent._error = ValueError("oops")
     assert run_evals([group]).exit_code == 2
+
+
+def test_metadata_and_reference_case_access(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    from agno.scorer import JudgeScorer
+    from agno.scorer.judge import BinaryJudgeResponse
+
+    _install_fake_evals(monkeypatch)
+    judge = JudgeScorer("openai:gpt-6.1-terra", criteria="test", reference=lambda run, case: case.name)
+    judge._evaluator = SimpleNamespace(
+        arun=AsyncMock(return_value=SimpleNamespace(content=BinaryJudgeResponse(passed=True, reason="ok")))
+    )
+    case = Case("example", "input", StubAgent(), scorer=judge)
+    dest = tmp_path / "out.json"
+    meta = Mock(return_value={"revision": "r1", "password": "private"})
+    assert cli([case], argv=["--list"], metadata=meta) == 0
+    meta.assert_not_called()
+    assert cli([case], argv=["--json-output", str(dest)], metadata=meta) == 0
+    assert json.loads(dest.read_text())["metadata"] == {"revision": "r1"}
+    assert "example" in judge._evaluator.arun.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_composed_timeout_and_cleanup():
+    from agno.scorer import CodeScorer
+
+    events = []
+
+    async def stalled(run, expected):
+        await asyncio.sleep(2)
+
+    case = Case(
+        "slow",
+        "question",
+        StubAgent(),
+        scorers=[CodeScorer(stalled), CodeScorer(lambda r, e: True)],
+        setup=lambda: "resource",
+        teardown=lambda ctx, result: events.append(ctx),
+        timeout_seconds=0.03,
+    )
+    result = (await arun_cases([case])).results[0]
+    assert result.timed_out and events == ["resource"]
+    assert [r.status for r in result.scorer_results] == ["ERROR", "SKIPPED"]
