@@ -1361,12 +1361,6 @@ def _async_callable(fn: Optional[Callable]) -> Optional[Callable]:
     return None
 
 
-def _run_bound(entrypoint: T) -> T:
-    """Mark a framework closure whose captured run state survives a Function copy."""
-    setattr(entrypoint, "_agno_run_bound", True)
-    return entrypoint
-
-
 class Function(BaseModel):
     """Model for storing functions that can be called by an agent."""
 

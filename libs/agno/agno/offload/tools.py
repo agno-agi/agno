@@ -11,7 +11,8 @@ from typing import Any, Dict, Optional
 
 from agno.offload.store import READ_MAX_CHARS
 from agno.run import RunContext
-from agno.tools.function import Function, _run_bound
+from agno.tools.function import Function
+from agno.utils.callables import _run_bound
 
 OFFLOAD_INSTRUCTION = (
     "Large tool results are stored as files and shown to you as a short preview with a "
