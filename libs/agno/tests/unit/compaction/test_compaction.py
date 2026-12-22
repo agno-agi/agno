@@ -1249,6 +1249,38 @@ def test_a_failing_token_counter_falls_back_to_the_local_estimate(caplog):
     assert any("token_counter failed" in r.message for r in caplog.records)
 
 
+@pytest.mark.parametrize(
+    "value, expected", [(float("inf"), None), (float("-inf"), None), (float("nan"), None), (0, 0), (123, 123)]
+)
+def test_token_counter_result_conversion(value, expected):
+    import asyncio
+
+    from agno.compaction._tokens import acount_request, count_request
+
+    messages = _transcript()
+
+    def counter(messages, tools):
+        return value
+
+    async def async_counter(messages, tools):
+        return value
+
+    assert count_request(counter, messages) == expected
+    assert asyncio.run(acount_request(counter, messages)) == expected
+    assert asyncio.run(acount_request(async_counter, messages)) == expected
+
+
+@pytest.mark.parametrize("value", [float("inf"), float("-inf"), float("nan")])
+def test_should_compact_uses_local_estimate_for_invalid_count(value):
+    from agno.compaction._tokens import estimate_tokens
+
+    messages = _transcript()
+    estimate = estimate_tokens(messages)
+    for threshold, expected in [(estimate, True), (estimate + 1, False)]:
+        compaction = Compaction(compact_at_tokens=threshold, token_counter=lambda messages, tools: value)
+        assert compaction.should_compact(messages) is expected
+
+
 def test_token_counter_must_be_a_function():
     with pytest.raises(TypeError, match="token_counter"):
         Compaction(token_counter=1_000)  # type: ignore[arg-type]
