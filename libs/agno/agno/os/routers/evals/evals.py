@@ -796,6 +796,13 @@ def attach_routes(
         else:
             raise HTTPException(status_code=400, detail="One of agent_id or team_id must be provided")
 
+        # Single evals call arun without a user or session. Bind the request-local copy
+        # to the caller and keep the evaluation out of the target's configured chat.
+        target = agent if agent is not None else team
+        if creator_user_id is not None and isinstance(target, (Agent, Team)):
+            target.user_id = creator_user_id
+            target.session_id = None
+
         # Run the evaluation
         eval_run: Optional[EvalSchema] = None
         if eval_run_input.eval_type == EvalType.ACCURACY:
