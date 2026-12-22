@@ -298,7 +298,11 @@ async def test_registered_search_once_per_case_with_structured_text_and_errors()
         )
 
     queries = ["structured", "text", "empty", "error", "failure"]
-    ev = SearchEval(search=lookup, cases=[SearchCase(q, ["/ok"]) for q in queries], match_on="path")
+    ev = SearchEval(
+        search=lookup,
+        cases=[SearchCase(q, "/ok", category="valid" if q in queries[:2] else "other") for q in queries],
+        match_on="path",
+    )
     assert ev.search is lookup
     report = await ev.arun()
     assert sorted(calls) == sorted(queries)
@@ -306,6 +310,10 @@ async def test_registered_search_once_per_case_with_structured_text_and_errors()
     assert report.error_count == 2 and report.results[2].error is None
     assert "private details" not in json.dumps(report.to_dict())
     assert report.metrics[0].value == 0.4
+    calls.clear()
+    sample = await ev.arun(category="valid")
+    assert sorted(calls) == ["structured", "text"]
+    assert sample.status == "SAMPLE" and sample.metrics[0].value == 1
 
 
 def test_toolkit_selection_and_adapter():
