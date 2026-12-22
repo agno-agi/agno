@@ -45,6 +45,12 @@ class DocsKnowledge(Knowledge):
     and vector_db to adopt existing tables. An explicit transform replaces
     format. Custom callables require a manual index_version. Set allow_local
     only in development for HTTP on loopback or host.docker.internal.
+
+    Use refresh() and its async and streaming variants to update the index.
+    They call the inherited sync_pages() with this collection's url, public_url,
+    transform and index_version. Calling sync_pages() directly with other values
+    is rejected for a different URL and re-embeds the site for a different
+    transform or version.
     """
 
     def __init__(
@@ -207,7 +213,11 @@ class DocsKnowledge(Knowledge):
         validate_discovery: Optional[_Validation] = None,
         on_progress: Optional[Callable[[PageSyncProgress], None]] = None,
     ) -> SyncReport:
-        """Reconcile the site. Validation runs under the namespace lock before publication."""
+        """Reconcile the site using this collection's configured source; prefer this over sync_pages().
+
+        Validation runs under the namespace lock before publication. An
+        incomplete_discovery error logs each offending llms.txt line or link.
+        """
         return self.sync_pages(**self._refresh_args(reindex, validate_discovery), on_progress=on_progress)
 
     async def arefresh(

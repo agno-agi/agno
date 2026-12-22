@@ -95,7 +95,7 @@ The default transport requires public HTTPS on port 443. For local HTTP, set `al
 
 ## Refresh and serve
 
-Construction validates configuration without opening a connection. Run `refresh()` or `await arefresh()` from a job or deployment hook to publish the site. Serving processes prepare storage on the first read without fetching or indexing the site.
+Construction validates configuration without opening a connection. Run `refresh()` or `await arefresh()` from a job or deployment hook to publish the site. `refresh()` is the inherited `Knowledge.sync_pages()` with this collection's `url`, `public_url`, `transform` and `index_version` filled in, so use it instead of calling `sync_pages()` directly. Serving processes prepare storage on the first read without fetching or indexing the site.
 
 Concurrent callers on the same instance share setup. Setup runs separately from refresh jobs. Up to two collections can initialize at once per process. Time spent waiting for a setup worker counts toward the 60-second setup timeout. The read timeout starts after setup finishes. If setup fails, the next request can retry. You can call `setup()` or `await asetup()` at startup to catch a mismatched source or schema before accepting traffic.
 
@@ -116,7 +116,7 @@ Both callbacks are synchronous. Discovery validation runs under the namespace lo
 
 Refresh fetches pages again and checks normalized content and existing vectors. Each page publishes its catalog row, body and sections in a single transaction. A partial run can include successful updates. Retry after resolving errors.
 
-Incomplete discovery and failed pages prevent pruning. Use entries like `- [Tools](tools.md)` in your index. A bare URL, an autolink such as `<https://example.org/tools.md>` or a placeholder such as `[Tools](#)` can trigger `incomplete_discovery`. Links within descriptive prose are ignored. A complete, successful refresh also removes obsolete failed attempts for pages that were never published.
+Incomplete discovery and failed pages prevent pruning. When discovery is incomplete, refresh logs a warning with the total issue count and up to 20 reasons, such as `https://example.org/llms.txt line 42: unsupported entry`. Malformed entries are identified by line number only, and URL credentials and query strings in rejected links are redacted. Use entries like `- [Tools](tools.md)` in your index. A bare URL, an autolink such as `<https://example.org/tools.md>` or a placeholder such as `[Tools](#)` can trigger `incomplete_discovery`. Links within descriptive prose are ignored. A complete, successful refresh also removes obsolete failed attempts for pages that were never published.
 
 Each read checks the source binding in the same database snapshot as the results. After moving a source, update the URL on all serving replicas. Replicas still configured with the previous URL will reject reads. Inspect `inspect_page_source()` and use the dry run of `migrate_page_source()` before an intentional HTTPS relocation with the same index path.
 

@@ -43,7 +43,7 @@ from agno.models.fallback import acall_model_with_fallback, call_model_with_fall
 from agno.models.message import Message
 from agno.models.response import ModelResponse, ToolExecution, merge_tool_executions
 from agno.run import CancellationStage, RunContext, RunStatus
-from agno.run._context import ContextError, ContextResolution, log_run_error
+from agno.run._context import ContextError, ContextResolution, continued_input_index
 from agno.run.agent import (
     RunCancelledEvent as AgentRunCancelledEvent,
 )
@@ -561,7 +561,7 @@ def _run_tasks(
         run_response.events = add_team_error_event(error=run_error, events=run_response.events)
         if run_response.content is None:
             run_response.content = str(e)
-        log_run_error("Team task run", e, team.context)
+        log_error(f"Error in Team task run: {str(e)}")
         _cleanup_and_store(team, run_response=run_response, session=session)
         return run_response
 
@@ -1080,7 +1080,7 @@ def _run_tasks_stream(
         run_response.events = add_team_error_event(error=run_error, events=run_response.events)
         if run_response.content is None:
             run_response.content = str(e)
-        log_run_error("Team task run (stream)", e, team.context)
+        log_error(f"Error in Team task run (stream): {str(e)}")
         _cleanup_and_store(team, run_response=run_response, session=session)
         yield run_error
 
@@ -1440,7 +1440,7 @@ def _run(
                 if run_response.content is None:
                     run_response.content = str(e)
 
-                log_run_error("Team run", e, team.context)
+                log_error(f"Error in Team run: {str(e)}")
 
                 # Cleanup and store the run response and session
                 _cleanup_and_store(team, run_response=run_response, session=session)
@@ -1915,7 +1915,7 @@ def _run_stream(
                 if run_response.content is None:
                     run_response.content = str(e)
 
-                log_run_error("Team run", e, team.context)
+                log_error(f"Error in Team run: {str(e)}")
 
                 _cleanup_and_store(team, run_response=run_response, session=session)
                 yield run_error
@@ -2505,7 +2505,7 @@ async def _arun_tasks(
         run_response.events = add_team_error_event(error=run_error, events=run_response.events)
         if run_response.content is None:
             run_response.content = str(e)
-        log_run_error("Team task run", e, team.context)
+        log_error(f"Error in Team task run: {str(e)}")
         if team_session is not None:
             await _acleanup_and_store(team, run_response=run_response, session=team_session)
         return run_response
@@ -3065,7 +3065,7 @@ async def _arun_tasks_stream(
         run_response.events = add_team_error_event(error=run_error, events=run_response.events)
         if run_response.content is None:
             run_response.content = str(e)
-        log_run_error("Team task run (async stream)", e, team.context)
+        log_error(f"Error in Team task run (async stream): {str(e)}")
         if team_session is not None:
             await _acleanup_and_store(team, run_response=run_response, session=team_session)
         yield run_error
@@ -3473,7 +3473,7 @@ async def _arun(
                 if run_response.content is None:
                     run_response.content = str(e)
 
-                log_run_error("Team run", e, team.context)
+                log_error(f"Error in Team run: {str(e)}")
 
                 # Cleanup and store the run response and session
                 await _acleanup_and_store(team, run_response=run_response, session=team_session)
@@ -4166,7 +4166,7 @@ async def _arun_stream(
                 if run_response.content is None:
                     run_response.content = str(e)
 
-                log_run_error("Team run", e, team.context)
+                log_error(f"Error in Team run: {str(e)}")
 
                 # Cleanup and store the run response and session
                 await _acleanup_and_store(team, run_response=run_response, session=team_session)
@@ -5483,6 +5483,7 @@ def _get_continue_run_messages(
     add_history_to_context: Optional[bool] = None,
     run_context: Optional[RunContext] = None,
     run_response: Optional[TeamRunOutput] = None,
+    context_resolution: Optional[ContextResolution] = None,
 ) -> RunMessages:
     """Build the messages that resume a paused run, reading offloaded media back first.
 
@@ -5493,6 +5494,18 @@ def _get_continue_run_messages(
         from agno.utils.media_offload import refresh_messages_media
 
         refresh_messages_media(run_messages.messages, team.media_storage)
+    # The stored run holds no context message, so a paused run looks it up again when it resumes.
+    if team.context is not None and run_context is not None and run_response is not None:
+        resolution = context_resolution or ContextResolution()
+        if resolution.continues(run_response):
+            resolution.insert(
+                run_messages,
+                continued_input_index(run_messages.messages),
+                team,
+                run_context,
+                run_response.input,
+                session,
+            )
     return run_messages
 
 
@@ -5503,6 +5516,7 @@ async def _aget_continue_run_messages(
     add_history_to_context: Optional[bool] = None,
     run_context: Optional[RunContext] = None,
     run_response: Optional[TeamRunOutput] = None,
+    context_resolution: Optional[ContextResolution] = None,
 ) -> RunMessages:
     """Async variant of :func:`_get_continue_run_messages`."""
     run_messages = _build_continue_run_messages(team, input, session, add_history_to_context, run_context, run_response)
@@ -5510,6 +5524,17 @@ async def _aget_continue_run_messages(
         from agno.utils.media_offload import arefresh_messages_media
 
         await arefresh_messages_media(run_messages.messages, team.media_storage)
+    if team.context is not None and run_context is not None and run_response is not None:
+        resolution = context_resolution or ContextResolution()
+        if resolution.continues(run_response):
+            await resolution.ainsert(
+                run_messages,
+                continued_input_index(run_messages.messages),
+                team,
+                run_context,
+                run_response.input,
+                session,
+            )
     return run_messages
 
 
@@ -5998,6 +6023,13 @@ def _merge_requirement_decision(stored: Any, wire: Any) -> None:
         for attr in ("confirmed", "confirmation_note"):
             if getattr(wire_te, attr, None) is not None:
                 setattr(stored_te, attr, getattr(wire_te, attr))
+        # A declined form: the call is rejected as a declined confirmation is, and never runs. A question an
+        # MCP tool asked mid-call declines through its own path, which tells the tool's server.
+        if wire_te.confirmed is False and stored_te.requires_user_input and not stored_te.pause_source:
+            stored_te.requires_user_input = False
+            stored_te.requires_confirmation = True
+            stored_te.answered = True
+            stored.confirmation = False
         # Dispatch reads only tool_execution's schema, so answers sent at either
         # level have to reach it.
         _fill_user_input_answers(stored_input_schema, wire_te.user_input_schema)
@@ -6161,7 +6193,16 @@ def _backfill_approval_to_requirements(
 
 
 _REQUIREMENT_DECISION_FIELDS = ("confirmation", "confirmation_note", "external_execution_result")
-_TOOL_EXECUTION_DECISION_FIELDS = ("confirmed", "confirmation_note", "answered", "result", "tool_call_error")
+# A declined form also rewrites its pause flags, so a refusal puts them back too
+_TOOL_EXECUTION_DECISION_FIELDS = (
+    "confirmed",
+    "confirmation_note",
+    "answered",
+    "result",
+    "tool_call_error",
+    "requires_user_input",
+    "requires_confirmation",
+)
 
 
 def _requirement_decision_slots(requirements: Optional[List[Any]]) -> Iterator[Tuple[Any, str]]:
@@ -6230,7 +6271,7 @@ def _apply_requirements_payload(
     # newer question. Its answers are read before binding, which marks stored requirements answered.
     from agno.run.requirement import RunRequirement
 
-    mid_call_tools = [tool for tool in old_tools or [] if tool.result is None and tool.is_paused and tool.pause_source]
+    mid_call_tools = [tool for tool in old_tools or [] if tool.is_paused_mid_call]
     decisions = _snapshot_requirement_decisions(old_requirements) + _snapshot_requirement_decisions(
         [RunRequirement(tool_execution=tool) for tool in mid_call_tools]
     )
@@ -6614,9 +6655,7 @@ def _apply_member_requirements(member_run_output: Any, reqs: List[Any]) -> None:
     own_call = isinstance(member_run_output, RunOutput) or all(
         getattr(req, "member_run_id", None) == member_run_output.run_id for req in reqs
     )
-    if own_call and any(
-        tool.result is None and tool.is_paused and tool.pause_source for tool in member_run_output.tools or []
-    ):
+    if own_call and any(tool.is_paused_mid_call for tool in member_run_output.tools or []):
         from agno.agent._run import _apply_requirement_tools
 
         _apply_requirement_tools(member_run_output, reqs)
@@ -9732,6 +9771,7 @@ async def _acontinue_run(
 
     try:
         num_attempts = team.retries + 1
+        context_resolution = ContextResolution() if team.context is not None else None
         for attempt in range(num_attempts):
             try:
                 # Bind run_messages early — cancellation can fire before run_messages
@@ -10014,6 +10054,7 @@ async def _acontinue_run(
                         ),
                         run_context=run_context,
                         run_response=run_response,
+                        context_resolution=context_resolution,
                     )
 
                     messages_before = len(run_messages.messages)
@@ -10080,6 +10121,7 @@ async def _acontinue_run(
                         ),
                         run_context=run_context,
                         run_response=run_response,
+                        context_resolution=context_resolution,
                     )
 
                     # Prepare for member HITL continuation
@@ -10266,6 +10308,7 @@ async def _acontinue_run_stream(
 
     try:
         num_attempts = team.retries + 1
+        context_resolution = ContextResolution() if team.context is not None else None
         for attempt in range(num_attempts):
             try:
                 # Bind run_messages early — cancellation can fire before run_messages
@@ -10554,6 +10597,7 @@ async def _acontinue_run_stream(
                         ),
                         run_context=run_context,
                         run_response=run_response,
+                        context_resolution=context_resolution,
                     )
 
                     run_response.status = RunStatus.running
@@ -10706,6 +10750,7 @@ async def _acontinue_run_stream(
                         ),
                         run_context=run_context,
                         run_response=run_response,
+                        context_resolution=context_resolution,
                     )
 
                     # Prepare for member HITL continuation

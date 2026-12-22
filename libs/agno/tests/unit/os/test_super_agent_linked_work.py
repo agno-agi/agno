@@ -626,10 +626,11 @@ def test_a_change_shown_to_a_run_that_pauses_is_shown_once_more_after_it_continu
     chat.os.manager.model = model
     with authorization_scope(person):
         continued = asyncio.run(chat.os.manager.acontinue_run(run_response=paused, user_id="alice"))
-    # The continued run is the same run. It is rebuilt from the stored run, which holds no block: a
-    # model that replays its context is not sent the block again, and no second mark is given.
+    # The continued run is the same run. The stored run holds no block, so it is read again: a model
+    # that replays its context is sent it once, with the same mark, and no second mark is given.
     assert continued.run_id == paused.run_id
-    assert all(blocks(request) == [] for request in model.requests)
+    assert all(len(blocks(request)) == 1 for request in model.requests)
+    assert all(blocks(request)[0].count(CHANGED) == 1 for request in model.requests)
     assert [entry["id"] for entry in linked(chat)] == [first["id"], other["id"]]
     assert linked(chat)[0]["changed_in"] == paused.run_id
 

@@ -614,7 +614,8 @@ class AgentOS:
             settings: AgentOSSettings for this instance. By default, AgentOS reads settings from the environment.
             docs_enabled: Serve Swagger UI at ``/docs``, ReDoc at ``/redoc`` and the schema at ``/openapi.json``.
                 Overrides ``settings.docs_enabled``, which defaults to ``DOCS_ENABLED`` or ``True`` if unset.
-                Passing ``False`` also disables FastAPI's built-in docs on a supplied ``base_app``.
+                Passing ``False`` also disables FastAPI's built-in docs on a supplied ``base_app`` and puts
+                those paths behind authentication.
             lifespan: Optional lifespan context manager for the FastAPI app
             mcp: Serve the OS over MCP (Model Context Protocol) at ``/mcp``. Pass
                 ``True`` for the default surface (all default tools), or an
@@ -3098,12 +3099,10 @@ class AgentOS:
         # (e.g. A2A) stay behind AuthMiddleware, so enabling authentication protects them
         # too. Passing excluded_route_paths replaces the middleware defaults, so custom,
         # interface, and MCP exclusions are merged with the defaults here.
-        # A base app can keep its built-in docs even when DOCS_ENABLED is false.
         public_paths = ["/", "/health", "/info"]
-        default_docs_paths = {"/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"}
-        public_paths.extend(
-            route.path for route in _fastapi_docs_routes(fastapi_app) if route.path in default_docs_paths
-        )
+        # The docs paths stay public unless the caller passed docs_enabled=False.
+        if self._docs_enabled is not False:
+            public_paths += ["/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"]
         interface_prefixes: List[str] = []
         if self.interfaces:
             interface_prefixes = [

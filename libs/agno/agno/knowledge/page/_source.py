@@ -10,7 +10,7 @@ from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 from urllib.parse import SplitResult, quote, unquote, urljoin, urlsplit, urlunsplit
 
 import httpx
@@ -19,6 +19,15 @@ from agno.fs._paths import normalize_path
 from agno.knowledge.page.types import PageMoved, PageNotMarkdown, SyncFailed
 from agno.knowledge.reader.llms_txt_reader import LLMsTxtReader
 from agno.utils.bounded import WorkBudget
+
+_URL_USERINFO = re.compile(r"(?i)(https?://)[^\s/@<>'\"]+@")
+_URL_QUERY = re.compile(r"(?i)(https?://[^\s?#<>'\"]*)[?#](?!<redacted>)[^\s<>'\"]*")
+
+
+def _loggable(text: object, limit: int = 200) -> str:
+    """Drop URL credentials, queries and fragments, which can carry tokens, and bound the length."""
+    text = _URL_QUERY.sub(r"\1?<redacted>", _URL_USERINFO.sub(r"\1", str(text)))
+    return text if len(text) <= limit else text[:limit] + "..."
 
 
 def page_path(path: str) -> str:
@@ -164,7 +173,16 @@ class PageSource:
         self.origin = parts.netloc
         self.budget = budget
         self.complete = True
+        self.issues: List[str] = []
+        self.issue_count = 0
         self.reader = LLMsTxtReader(skip_optional=False)
+
+    def _incomplete(self, issue: str) -> None:
+        """Mark discovery incomplete and keep a bounded sample of reasons for the warning."""
+        self.complete = False
+        self.issue_count += 1
+        if len(self.issues) < 20:
+            self.issues.append(_loggable(issue, limit=1000))
 
     def _target(self, url: str) -> str:
         target = source_url(url, allow_local=self.local_origin is not None)
@@ -295,19 +313,21 @@ class PageSource:
             if index in visited:
                 return
             if depth > self.max_depth or len(visited) >= self.max_indexes:
-                self.complete = False
+                self._incomplete(f"{index}: skipped, nested index limit reached")
                 return
             visited.add(index)
             try:
                 content = self.fetch(index, self.max_index_bytes)
-            except Exception:
-                self.complete = False
+            except Exception as exc:
+                self._incomplete(f"{index}: fetch failed ({type(exc).__name__}: {_loggable(exc)})")
                 return
             # The reader's parser accepts sectioned indexes. A leading section also
             # exposes flat indexes without dropping their links as overview text.
-            _, entries, complete = self.reader._parse_index("## Pages\n" + content, index)
-            if not complete or not entries:
-                self.complete = False
+            _, entries, issues = self.reader._parse_index("## Pages\n" + content, index, line_offset=-1)
+            for issue in issues:
+                self._incomplete(f"{index} {issue}")
+            if not entries:
+                self._incomplete(f"{index}: no page links found")
             for entry in entries:
                 if is_non_page_file(entry.url):
                     continue
@@ -353,11 +373,11 @@ class PageSource:
                         del pages[path]
                         raise ValueError("page_path_collision")
                     if len(pages) >= self.max_pages and path not in pages:
-                        self.complete = False
+                        self._incomplete(f"page limit of {self.max_pages} reached at {_loggable(entry.url)}")
                         continue
                     pages[path] = page
-                except Exception:
-                    self.complete = False
+                except Exception as exc:
+                    self._incomplete(f"{index}: {_loggable(entry.url)} rejected ({_loggable(exc)})")
 
         # Breadth-first, so each nested index is reached at its shallowest depth: a root
         # that lists every sub-index directly stays within max_depth however deep the

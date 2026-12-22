@@ -441,7 +441,8 @@ class MCPTools(Toolkit):
                 The server must ask through InputRequiredResult, so this uses
                 ``protocol_mode="auto"`` (set for you when left unset); answers reach it only while its request state is
                 valid. Works for an agent's run and a team's, the team's own tool or a member's (the member's
-                question is lifted to the team run); not for a workflow step. Not
+                question is lifted to the team run), and for a workflow step's agent or team (the workflow
+                pauses and its acontinue_run routes the answer back), except inside a Parallel. Not
                 supported with ``elicitation_handler``, ``enable_tasks`` or ``session``.
         """
         # Extract these before super().__init__() to bypass early validation

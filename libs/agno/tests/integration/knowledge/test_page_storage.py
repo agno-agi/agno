@@ -3682,6 +3682,11 @@ def test_docs_knowledge_prunes_obsolete_unpublished_failures_only_after_complete
         "[Tools](tools.md)",
         "- https://example.org/guide/tools.md",
         "- <https://example.org/guide/tools.md>",
+        "- https://example.org/guide/tools.md: Tools",
+        "- <https://example.org/guide/tools.md> Tools",
+        "- https://example.org/guide/tools.md - Tools",
+        "- **https://example.org/guide/tools.md**: Tools",
+        "- `https://example.org/guide/tools.md`: Tools",
     ],
 )
 def test_docs_knowledge_malformed_discovery_preserves_published_pages(docs_site, line):

@@ -17,13 +17,13 @@ agent = Agent(
 )
 ```
 
-Pass a string or a function that returns a string. A function can request `run_input`, `run_context`, `session`, `session_state` and `agent` by name. Read the question from `run_input.input_content` and resolved dependencies from `run_context.dependencies`. Use `arun()` or `aprint_response()` for an async function.
+Pass a string or a function that returns a string. A function can request `run_input`, `run_context`, `session`, `session_state` and `agent` by name. Any other required parameter stops the run with an error that names it. Read the question from `run_input.input_content` and resolved dependencies from `run_context.dependencies`. Use `arun()` or `aprint_response()` for an async function.
 
 Agno resolves context once after loading the session and running pre-hooks. It sends the result inside a `<context>` block immediately before the current user message, after history. When you supply a list of messages, Agno looks for the last user message after the last assistant reply. It skips the lookup if there's no such message. Retries and tool calls reuse this turn's context. A new turn gets a fresh lookup.
 
-If a tool pauses for confirmation, Agno leaves the context message out of the saved run. When you call `continue_run()` or `acontinue_run()`, Agno neither resends that message nor repeats the lookup. A provider that manages conversation history may still have the earlier context.
+If a tool pauses for confirmation, Agno leaves the context message out of the saved run. When you resume it with `continue_run()` or `acontinue_run()`, Agno runs the lookup again and sends the result before the original message. If that lookup fails, the call raises and the run stays paused. Other continuations, such as a follow-up `input` on a finished run or a retry of a failed one, send no context message. A provider that manages conversation history is not sent the new message and may still have the earlier context.
 
-Return `None` or blank text to skip the message. A lookup error stops the run. If retrieval is optional, handle the expected error in your function.
+Return `None` or blank text to skip the message. A lookup error stops the run. The log names the function, the error type and the line that failed. Set `AGNO_LOG_TRACEBACKS=true` to log the full traceback. If retrieval is optional, handle the expected error in your function.
 
 | Parameter | Use it for |
 | --- | --- |
@@ -45,6 +45,33 @@ OpenAI Chat and Responses receive separate user messages. Claude and Gemini's ge
 Provider-managed history can retain earlier context. With OpenAI Responses, a request that uses `previous_response_id` can refer to the earlier context even though Agno didn't save the message. To replay only Agno's history, use `OpenAIResponses(store=False)` for foreground runs or set `use_previous_response_id=False` to disable automatic chaining independently of storage. Background mode requires storage.
 
 Other providers may also carry opaque state between turns, such as Gemini thought signatures. Treat anything sent to the model as visible to that provider. Model request traces and assistant replies may also contain the data.
+
+### Prompt caching
+
+Agno sends the context message every turn and never stores it, so the next turn's prompt doesn't begin with the previous one. What that costs depends on how the provider caches.
+
+| Model | Cached with `context` |
+| --- | --- |
+| `OpenAIResponses` (default) | Same as without. Agno sends only the new messages with `previous_response_id`, and OpenAI keeps each earlier context block. |
+| `OpenAIResponses(store=False)`, `OpenAIChat` | The system prompt only. History is never read from cache on the first request of a turn. |
+| `Claude` | Same as without. Agno caches the system prompt and tools, and the context message comes after both. |
+| `Gemini` | Same as without from the third turn. The second turn misses the cache. |
+
+Requests inside one turn are unaffected. Agno resolves context once per run, so every tool-loop request after the first starts with the request before it.
+
+Measured on 2026-12-21: one session, four turns, a system prompt of about 7,000 tokens, about 900 tokens added each turn and a context that changed every turn. Cached input tokens on the fourth turn:
+
+| Model | Without `context` | With `context` |
+| --- | --- | --- |
+| `OpenAIResponses(id="gpt-5.6-luna")` | 9,571 of 10,456 | 9,719 of 10,631 |
+| `OpenAIResponses(id="gpt-5.6-luna", store=False)` | 9,573 of 10,448 | 6,966 of 10,527 |
+| `OpenAIChat(id="gpt-5.6-luna")` | 9,568 of 10,443 | 6,967 of 10,482 |
+| `Claude(id="claude-haiku-4-5", cache_system_prompt=True)` | 8,619 | 8,616 |
+| `Gemini(id="gemini-3.7-flash")` | 10,334 of 12,509 | 10,352 of 12,567 |
+
+`gpt-5.6-luna` reads from cache only when an earlier prompt is a prefix of the new one. Sending the context after the user message gave the same 6,966. `gpt-4.1-mini` matches partial prefixes and runs one turn behind instead: 9,088 cached on the fifth turn against 10,240 without `context`.
+
+Azure OpenAI and caching on other providers were not measured.
 
 ## Files
 - [static_context.py](static_context.py) - Describe the environment with a string.

@@ -376,7 +376,30 @@ def _find_paused_executor_run(
     )
 
 
-def _apply_requirements_to_run_response(run_response: Any, requirements: list) -> None:
+def _has_mid_call_pause(run_response: Any) -> bool:
+    """True when an agent's or a team's own call is paused after asking its user mid-call."""
+    from agno.run.agent import RunOutput
+    from agno.run.team import TeamRunOutput
+
+    return isinstance(run_response, (RunOutput, TeamRunOutput)) and any(
+        tool.is_paused_mid_call for tool in run_response.tools or []
+    )
+
+
+def _refuse_mid_call_pauses(run_response: Any) -> None:
+    """Refuse a sync continue when the executor's run, or a team member's run in it, is paused mid-call."""
+    from agno.agent._tools import _refuse_mid_call_pause
+    from agno.run.agent import RunOutput
+    from agno.run.team import TeamRunOutput
+
+    if isinstance(run_response, (RunOutput, TeamRunOutput)):
+        _refuse_mid_call_pause(run_response)  # type: ignore[arg-type]
+    if isinstance(run_response, TeamRunOutput):
+        for member_run in run_response.member_responses or []:
+            _refuse_mid_call_pauses(member_run)
+
+
+def _apply_requirements_to_run_response(run_response: Any, requirements: list) -> Optional[list]:
     """Apply resolved requirements to a paused run_response before continuing.
 
     This mirrors the logic in agent/_run.py continue_run (run_id branch):
@@ -384,7 +407,29 @@ def _apply_requirements_to_run_response(run_response: Any, requirements: list) -
     agent knows which tools are confirmed/answered.
     """
     if not requirements:
-        return
+        return None
+
+    from agno.run.team import TeamRunOutput
+
+    if isinstance(run_response, TeamRunOutput):
+        from agno.team._run import _apply_requirements_payload
+
+        # A team binds the reply to its stored requirements, its members' included, as its own continue does:
+        # a client may send only the field values, and the stored call then reads as answered
+        _apply_requirements_payload(run_response, requirements)
+        sent = {getattr(req, "id", None) for req in requirements}
+        return [req.to_dict() for req in run_response.requirements or [] if req.id in sent]
+
+    if _has_mid_call_pause(run_response):
+        from agno.agent._run import _apply_requirement_tools
+
+        # An agent's call paused mid-call (an MCP tool asking its user) keeps its stored tool and takes only
+        # an answer to its current round, as the agent's own continue applies it
+        _apply_requirement_tools(run_response, requirements)
+        # The step requirement records the run's requirements, answered as applied: a client may send only
+        # the field values, and its copy would still read as open
+        sent = {getattr(req, "id", None) for req in requirements}
+        return [req.to_dict() for req in run_response.requirements or [] if req.id in sent]
 
     run_response.requirements = requirements
     updated_tools = [req.tool_execution for req in requirements if req.tool_execution is not None]
@@ -393,6 +438,7 @@ def _apply_requirements_to_run_response(run_response: Any, requirements: list) -
         run_response.tools = [updated_tools_map.get(tool.tool_call_id, tool) for tool in run_response.tools]
     elif updated_tools:
         run_response.tools = updated_tools
+    return None
 
 
 def _create_skipped_step_output(
@@ -6702,13 +6748,9 @@ class Workflow:
             self.id = run_response.workflow_id
         self.initialize_workflow()
 
-        # Update step requirements if provided
-        if step_requirements is not None:
-            run_response.step_requirements = step_requirements
-
         # The active requirement is the last one in the list (earlier entries are
         # resolved history from previous pause/continue cycles).
-        _all_reqs = run_response.step_requirements or []
+        _all_reqs = (step_requirements if step_requirements is not None else run_response.step_requirements) or []
         _active_reqs = _all_reqs[-1:] if _all_reqs else []
 
         # Check for executor HITL requirements (these bypass normal resolution checks)
@@ -6717,6 +6759,18 @@ class Workflow:
             if step_req.requires_executor_input:
                 executor_step_req = step_req
                 break
+        if executor_step_req is not None:
+            try:
+                paused_executor_run = _find_paused_executor_run(run_response, executor_step_req.executor_run_id)
+            except ValueError:
+                # No stored run to check: the continue fails or finishes later, as it would without this check
+                paused_executor_run = None
+            # A call paused mid-call resumes only on acontinue_run: refuse before the run changes
+            _refuse_mid_call_pauses(paused_executor_run)
+
+        # Update step requirements if provided, once the run may be continued
+        if step_requirements is not None:
+            run_response.step_requirements = step_requirements
 
         # Check for timeout on active requirements
         for step_req in _active_reqs:
@@ -7601,7 +7655,9 @@ class Workflow:
                     requirements.append(req_data)
 
         # Apply resolved requirements to the paused run_response (update tool states)
-        _apply_requirements_to_run_response(paused_run_response, requirements)
+        applied = _apply_requirements_to_run_response(paused_run_response, requirements)
+        if applied is not None:
+            step_req.executor_requirements = applied
         self._refresh_executor_run_media(executor, paused_run_response)
 
         # Call executor's continue_run with the stored run_response
@@ -7662,7 +7718,9 @@ class Workflow:
 
         # Find the paused executor run and apply resolved requirements
         paused_run_response = _find_paused_executor_run(workflow_run_response, step_req.executor_run_id)
-        _apply_requirements_to_run_response(paused_run_response, requirements)
+        applied = _apply_requirements_to_run_response(paused_run_response, requirements)
+        if applied is not None:
+            step_req.executor_requirements = applied
         self._refresh_executor_run_media(executor, paused_run_response)
 
         # Call executor's continue_run with the stored run_response (streaming).
@@ -7752,7 +7810,9 @@ class Workflow:
 
         # Find the paused executor run and apply resolved requirements
         paused_run_response = _find_paused_executor_run(workflow_run_response, step_req.executor_run_id)
-        _apply_requirements_to_run_response(paused_run_response, requirements)
+        applied = _apply_requirements_to_run_response(paused_run_response, requirements)
+        if applied is not None:
+            step_req.executor_requirements = applied
         await self._arefresh_executor_run_media(executor, paused_run_response)
 
         # Call executor's acontinue_run with the stored run_response (streaming).
@@ -7842,7 +7902,9 @@ class Workflow:
 
         # Find the paused executor run and apply resolved requirements
         paused_run_response = _find_paused_executor_run(workflow_run_response, step_req.executor_run_id)
-        _apply_requirements_to_run_response(paused_run_response, requirements)
+        applied = _apply_requirements_to_run_response(paused_run_response, requirements)
+        if applied is not None:
+            step_req.executor_requirements = applied
         await self._arefresh_executor_run_media(executor, paused_run_response)
 
         # Call executor's acontinue_run with the stored run_response
