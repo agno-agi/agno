@@ -156,7 +156,7 @@ try:
     from sqlalchemy import cast as sa_cast
     from sqlalchemy.dialects import postgresql
     from sqlalchemy.dialects.postgresql import TIMESTAMP
-    from sqlalchemy.engine import Engine, create_engine
+    from sqlalchemy.engine import Connection, Engine, create_engine
     from sqlalchemy.exc import DBAPIError, IntegrityError, ProgrammingError
     from sqlalchemy.orm import scoped_session, sessionmaker
     from sqlalchemy.schema import Column, MetaData, Table
@@ -4381,11 +4381,24 @@ class PostgresDb(BaseDb):
             log_error(f"Exception deleting knowledge content: {str(e)}")
             raise e
 
-    def get_knowledge_content(self, id: str, user_id: Optional[str] = None) -> Optional[KnowledgeRow]:
+    @staticmethod
+    def _page_namespace_filter(session: Any, table: Table, page_scope: Callable[[Connection], str]):
+        conn = session.connection(execution_options={"isolation_level": "REPEATABLE READ", "postgresql_readonly": True})
+        namespace = page_scope(conn)
+        metadata = table.c.metadata["_agno"]
+        return and_(
+            table.c.type.in_(("source", "page")),
+            func.coalesce(metadata["page"]["namespace"].as_string(), metadata["namespace"].as_string()) == namespace,
+        )
+
+    def get_knowledge_content(
+        self, id: str, user_id: Optional[str] = None, *, page_scope: Optional[Callable[[Connection], str]] = None
+    ) -> Optional[KnowledgeRow]:
         """Get a knowledge row from the database.
 
         Args:
             id (str): The ID of the knowledge row to get.
+            page_scope: Validate the page binding and return its namespace within the catalog snapshot.
             user_id (Optional[str]): When set, only return the row if owned by this user or shared
                 (``user_id IS NULL``).
 
@@ -4399,6 +4412,8 @@ class PostgresDb(BaseDb):
 
             with self.Session() as sess, sess.begin():
                 stmt = select(table).where(table.c.id == id)
+                if page_scope is not None:
+                    stmt = stmt.where(self._page_namespace_filter(sess, table, page_scope))
                 if user_id is not None:
                     stmt = stmt.where(or_(table.c.user_id == user_id, table.c.user_id.is_(None)))
                 result = sess.execute(stmt).fetchone()
@@ -4419,6 +4434,8 @@ class PostgresDb(BaseDb):
         sort_order: Optional[str] = None,
         linked_to: Optional[str] = None,
         user_id: Optional[str] = None,
+        *,
+        page_scope: Optional[Callable[[Connection], str]] = None,
     ) -> Tuple[List[KnowledgeRow], int]:
         """Get all knowledge contents from the database.
 
@@ -4428,6 +4445,7 @@ class PostgresDb(BaseDb):
             sort_by (Optional[str]): The column to sort by.
             sort_order (Optional[str]): The order to sort by.
             linked_to (Optional[str]): Filter by linked_to value (knowledge instance name).
+            page_scope: Validate the page binding and return its namespace within the catalog snapshot.
             user_id (Optional[str]): When set, return rows owned by this user plus shared
                 (``user_id IS NULL``) rows.
 
@@ -4449,6 +4467,9 @@ class PostgresDb(BaseDb):
                 # Apply linked_to filter if provided
                 if linked_to is not None:
                     stmt = stmt.where(table.c.linked_to == linked_to)
+
+                if page_scope is not None:
+                    stmt = stmt.where(self._page_namespace_filter(sess, table, page_scope))
 
                 # Apply owner scoping if provided
                 if user_id is not None:
@@ -8619,11 +8640,24 @@ class PostgresDb(BaseDb):
             log_error(f"Error stamping schedule provenance: {e}")
             raise
 
-    def claim_due_schedule(self, worker_id: str, lock_grace_seconds: int = 300) -> Optional[Dict[str, Any]]:
+    def claim_due_schedule(
+        self,
+        worker_id: str,
+        lock_grace_seconds: int = 300,
+        *,
+        exclude_managed_by: Optional[str] = None,
+        exclude_schedule_id: Optional[str] = None,
+        allowed_endpoints_by_owner: Optional[Dict[str, List[str]]] = None,
+    ) -> Optional[Dict[str, Any]]:
         try:
             table = self._get_table(table_type="schedules")
             if table is None:
                 return None
+            from agno.db.sql.scheduler import schedule_claim_filters
+
+            claim_filters = schedule_claim_filters(
+                table, exclude_managed_by, exclude_schedule_id, allowed_endpoints_by_owner
+            )
             now = int(time.time())
             stale_lock_threshold = now - lock_grace_seconds
 
@@ -8634,6 +8668,7 @@ class PostgresDb(BaseDb):
                     .where(
                         table.c.enabled == True,  # noqa: E712
                         table.c.next_run_at <= now,
+                        *claim_filters,
                         or_(
                             table.c.locked_by.is_(None),
                             table.c.locked_at <= stale_lock_threshold,
@@ -10684,14 +10719,16 @@ class PostgresDb(BaseDb):
             row = sess.execute(select(table).where(table.c.id == "company")).first()
             return dict(row._mapping) if row is not None else None
 
-    def initialize_company(self, name: str = "Company", description: Optional[str] = None) -> Dict[str, Any]:
+    def initialize_company(
+        self, name: str = "Company", description: Optional[str] = None, *, update_existing: bool = True
+    ) -> Dict[str, Any]:
         from agno.db.sql.company import initialize_company_details
 
         table = self._get_table(table_type="company", create_table_if_not_found=True)
         if table is None:
             raise RuntimeError("Company details table is unavailable after provisioning")
         with self.Session() as sess, sess.begin():
-            return initialize_company_details(sess, table, name, description)
+            return initialize_company_details(sess, table, name, description, update_existing=update_existing)
 
     def update_company(self, expected_updated_at: int, **fields: Any) -> Optional[Dict[str, Any]]:
         from agno.db.sql.company import update_company_details

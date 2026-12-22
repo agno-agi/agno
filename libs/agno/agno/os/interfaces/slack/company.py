@@ -51,6 +51,12 @@ class CompanyBridge:
         return manager is not None and manager.config.report_finished_work
 
     @property
+    def decision_model(self) -> Any:
+        """The decision model asked whether an untagged thread reply needs an answer; None when not set."""
+        manager = getattr(self.agent_os, "_manager", None)
+        return manager.config.decision_model if manager is not None else None
+
+    @property
     def app(self) -> Any:
         return getattr(self.agent_os, "_company_app", None)
 

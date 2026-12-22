@@ -5,15 +5,21 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from uuid import NAMESPACE_URL, uuid5
 
 import httpx
+from slack_sdk.errors import SlackApiError
 
 from agno.exceptions import InputCheckError, UnsupportedMediaError
 from agno.media import Audio, File, Image, Video
+from agno.os.interfaces.slack.builders import build_dismissible_blocks
 from agno.utils.log import log_error, log_warning
 
 DEFAULT_SUGGESTED_PROMPTS: List[Dict[str, str]] = [{"title": "Get started", "message": "What can you help me with?"}]
 # Slack error codes a users.info or bots.info lookup fails with on every attempt: no users:read scope,
 # no such user, no such bot, or a token whose own user or workspace is deactivated
 _PERMANENT_LOOKUP_ERRORS = frozenset({"missing_scope", "user_not_found", "bot_not_found", "account_inactive"})
+# Codes Slack gives a layout it refuses; the message is then posted again as text
+REJECTED_LAYOUT_CODES = frozenset(
+    {"invalid_blocks", "invalid_blocks_format", "msg_blocks_too_long", "invalid_arguments"}
+)
 # Slack's streaming_state of a message whose stream is still open
 _STREAMING = "in_progress"
 
@@ -520,11 +526,22 @@ async def upload_response_media_async(async_client: Any, response: Any, channel_
                 log_error(f"Failed to upload {attr.rstrip('s')}: {str(e)}")
 
 
-async def post_ephemeral(client: Any, channel: str, user: str, text: str, thread_ts: Optional[str] = None) -> None:
+async def post_ephemeral(client: Any, channel: str, user: str, text: str, thread_ts: Optional[str] = None) -> bool:
+    # Rich text shows the note as typed: only <@U…> mentions and "* " lines are converted, other markup stays literal
+    kwargs: Dict[str, Any] = dict(channel=channel, user=user, text=text, thread_ts=thread_ts)
     try:
-        await client.chat_postEphemeral(channel=channel, user=user, text=text, thread_ts=thread_ts)
+        try:
+            # A private note stays in the channel until reload, so it carries a Dismiss button to close it
+            await client.chat_postEphemeral(**kwargs, blocks=build_dismissible_blocks(text))
+        except SlackApiError as exc:
+            # A layout Slack refuses, e.g. a very long note, is still shown as its text
+            if slack_error_code(exc) not in REJECTED_LAYOUT_CODES:
+                raise
+            await client.chat_postEphemeral(**kwargs)
+        return True
     except Exception as exc:
         log_error(f"[HITL] chat_postEphemeral failed: {exc}")
+        return False
 
 
 async def update_message(client: Any, channel: str, ts: str, text: str, blocks: List[Dict[str, Any]]) -> bool:
