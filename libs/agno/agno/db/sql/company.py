@@ -848,23 +848,34 @@ def update_goal_row(
     return dict(result._mapping) if result else None
 
 
-def initialize_company_details(sess: Any, table: Any, name: str, description: Optional[str]) -> Dict[str, Any]:
-    """Keep one row: configuration fills or updates it until a human edits it, then never overwrites.
-
-    An edit always moves updated_at past created_at, so equal timestamps mean never edited.
-    """
+def insert_company_if_missing(conn: Any, table: Any, name: str, description: Optional[str]) -> None:
+    """Claim the singleton on the caller's transaction without changing an existing row."""
     validate_company_details({"name": name, "description": description})
     from sqlalchemy.dialects.postgresql import insert as pg_insert
     from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-    insert = pg_insert if sess.bind.dialect.name == "postgresql" else sqlite_insert
+    insert = pg_insert if conn.dialect.name == "postgresql" else sqlite_insert
     now = int(time.time())
-    sess.execute(
+    conn.execute(
         insert(table)
         .values(id="company", name=name, description=description, created_at=now, updated_at=now)
         .on_conflict_do_nothing(index_elements=[table.c.id])
     )
+
+
+def initialize_company_details(
+    sess: Any, table: Any, name: str, description: Optional[str], *, update_existing: bool = True
+) -> Dict[str, Any]:
+    """Keep one row: configuration fills or updates it until a human edits it, then never overwrites.
+
+    An edit always moves updated_at past created_at, so equal timestamps mean never edited.
+    """
+    insert_company_if_missing(sess.connection(), table, name, description)
+    now = int(time.time())
     current = sess.execute(select(table).where(table.c.id == "company")).one()._mapping
+    # A manager without explicit settings may create the row, but never replace another deployment's settings.
+    if not update_existing:
+        return dict(current)
     if current["created_at"] != current["updated_at"] or (current["name"], current["description"]) == (
         name,
         description,

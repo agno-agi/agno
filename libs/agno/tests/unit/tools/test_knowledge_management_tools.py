@@ -574,6 +574,7 @@ def test_remove_content_error_returns_envelope():
 
 def _mock_router_knowledge() -> MagicMock:
     mock = MagicMock(spec=Knowledge)
+    mock.page_store = None
     mock.name = "test-kb"
     mock.id = "test-kb-id"
     mock.db_id = "test-db"
