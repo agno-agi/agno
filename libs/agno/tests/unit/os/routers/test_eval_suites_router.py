@@ -20,12 +20,14 @@ from agno.db.base import BaseDb
 from agno.db.in_memory import InMemoryDb
 from agno.db.schemas.evals import EvalRunRecord, EvalType
 from agno.db.schemas.scheduler import SCHEDULE_OWNER_HEADER
+from agno.db.sqlite import SqliteDb
 from agno.eval import Case, EvalSuite, SuiteResult
 from agno.exceptions import RunCancelledException
 from agno.job_queue.config import QueueConfig
 from agno.job_queue.store import InMemoryQueueStore
 from agno.models.response import ToolExecution
 from agno.os import AgentOS, AgentOSSettings
+from agno.os.authz import PLATFORM, READ, RUN, Authorization, Role
 from agno.os.config import AuthorizationConfig
 from agno.os.job_queue import QueueWorker
 from agno.os.routers.evals.utils import arun_queued_eval_suite
@@ -202,6 +204,86 @@ def test_run_eval_suite_selects_by_tag_or_name(client, db):
     assert none.status_code == 400
     _, total = db.get_eval_runs(deserialize=False)
     assert total == 2
+
+
+@pytest.fixture
+def role_client(tmp_path):
+    db = SqliteDb(db_file=str(tmp_path / "roles.db"))
+    authz = Authorization(
+        db=db,
+        verification_keys=[JWT_SECRET],
+        algorithm="HS256",
+        roles=[
+            Role("platform", scopes=READ + RUN + PLATFORM),
+            Role("member", scopes=READ + RUN),
+            Role("reviewer", scopes=READ + PLATFORM),
+        ],
+    )
+    authz.assign("alice", "platform")
+    authz.assign("bob", "platform")
+    authz.assign("carol", "member")
+    authz.assign("dan", "reviewer")
+    agent = Agent(id="assistant", db=db)
+    suite = EvalSuite(
+        id="math",
+        agent=agent,
+        cases=(Case(name="multiply", input="10 times 5", criteria="Answers 50", user_id="bob"),),
+    )
+    agent_os = AgentOS(
+        id=TEST_OS_ID, agents=[agent], evals=[suite], db=db, authorization=authz, user_isolation=True, telemetry=False
+    )
+    return TestClient(agent_os.get_app())
+
+
+def _role_header(user_id):
+    return {"Authorization": f"Bearer {create_token(user_id, scopes=[])}"}
+
+
+def test_platform_user_can_run_a_registered_suite_from_empty_history(role_client):
+    alice, bob = _role_header("alice"), _role_header("bob")
+    assert role_client.get("/eval-runs", headers=alice).json()["data"] == []
+    assert [suite["id"] for suite in role_client.get("/eval-suites", headers=alice).json()] == ["math"]
+
+    verdict = SimpleNamespace(results=[SimpleNamespace(passed=True, reason="Correct")])
+    with (
+        patch.object(Agent, "arun", side_effect=_tool_run) as run,
+        patch("agno.eval.suite.AgentAsJudgeEval.arun", return_value=verdict),
+    ):
+        response = role_client.post("/eval-suites/math/runs?background=true", headers=alice, json={})
+    assert response.status_code == 202
+    assert run.call_args.kwargs["user_id"] == "alice"
+    run_id = response.json()["id"]
+    path = f"/eval-runs/{run_id}"
+    saved = role_client.get(path, headers=alice).json()
+    assert saved["user_id"] == "alice"
+    assert saved["eval_data"]["summary"]["status"] == "PASS"
+    assert role_client.get("/eval-runs", headers=bob).json()["data"] == []
+    assert role_client.get(path, headers=bob).status_code == 404
+    assert role_client.patch(path, headers=bob, json={"name": "changed"}).status_code == 404
+    assert role_client.post(f"{path}/cancel", headers=bob).status_code == 404
+    assert (
+        role_client.request("DELETE", "/eval-runs", headers=alice, json={"eval_run_ids": [run_id]}).status_code == 403
+    )
+
+
+def test_platform_bundle_still_requires_target_run_access(role_client):
+    reviewer = _role_header("dan")
+    assert role_client.get("/eval-suites/math", headers=reviewer).status_code == 200
+    with patch.object(Agent, "arun") as run:
+        response = role_client.post("/eval-suites/math/runs?background=true", headers=reviewer, json={})
+    assert response.status_code == 403
+    run.assert_not_called()
+    assert role_client.get("/eval-runs", headers=reviewer).json()["data"] == []
+
+
+@pytest.mark.parametrize("user_id, status", [(None, 401), ("carol", 403)])
+def test_anonymous_and_member_cannot_access_evals(role_client, user_id, status):
+    headers = _role_header(user_id) if user_id else {}
+    assert role_client.get("/eval-suites", headers=headers).status_code == status
+    assert role_client.get("/eval-runs", headers=headers).status_code == status
+    with patch.object(Agent, "arun") as run:
+        assert role_client.post("/eval-suites/math/runs", headers=headers, json={}).status_code == status
+    run.assert_not_called()
 
 
 def test_run_eval_suite_requires_run_access_on_the_target(client, db):
