@@ -18,6 +18,12 @@ class OutputScorer:
     max_tool_calls: Optional[int] = None
     min_followups: int = 0
 
+    def __post_init__(self) -> None:
+        for name in ("required", "forbidden", "required_patterns", "forbidden_patterns"):
+            value = getattr(self, name)
+            if isinstance(value, str):
+                object.__setattr__(self, name, (value,))
+
     def score(self, run: AnyRunOutput, expected: Any = None) -> Score:
         text = run.get_content_as_string() if run.content is not None else ""
         problems = [] if text.strip() else ["empty answer"]

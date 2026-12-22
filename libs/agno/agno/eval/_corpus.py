@@ -46,6 +46,10 @@ async def validate_corpus(cases: Sequence[SearchCase], source: Any, max_chars: i
     else:
         for key in paths:
             content = await source.aget_content_by_id(key)
+            status = getattr(content, "status", None)
+            if status in ("failed", "processing"):
+                raise ValueError(f"invalid corpus: {key} is {status}")
+            # Partial ingestion still has searchable chunks. Older records may lack a status.
             states[key] = None if content is None else getattr(content, "size", None) != 0
 
     problems = []

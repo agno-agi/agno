@@ -201,3 +201,27 @@ def test_result_predicate_and_output_checks():
         OutputScorer(required=["Lamp"], required_patterns=[r"\d+"], min_followups=1, max_tool_calls=1).score(run).passed
     )
     assert not OutputScorer(forbidden=["Lamp"], forbidden_patterns=["123"], max_tool_calls=0).score(run).passed
+
+
+def test_output_treats_bare_strings_as_single_requirements():
+    from agno.scorer import OutputScorer
+
+    run = RunOutput(content="act")
+    assert not OutputScorer(required="cat").score(run).passed
+    assert OutputScorer(forbidden="cat").score(run).passed
+    assert not OutputScorer(required_patterns="cat").score(run).passed
+    assert OutputScorer(forbidden_patterns="cat").score(run).passed
+
+
+@pytest.mark.asyncio
+async def test_awaitable_result_predicates():
+    async def accepted(tool):
+        return tool.result == "ok"
+
+    run = _run_with(ToolExecution(tool_name="lookup", result="error"))
+    for predicate in (accepted, lambda tool: accepted(tool)):
+        scorer = ToolCallScorer(["lookup"], result_predicate=predicate)
+        assert not (await scorer.ascore(run)).passed
+        with pytest.raises(TypeError, match="ascore"):
+            scorer.score(run)
+        assert (await scorer.ascore(_run_with(ToolExecution(tool_name="lookup", result="ok")))).passed

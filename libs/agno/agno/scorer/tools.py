@@ -1,8 +1,9 @@
 """ToolCallScorer: deterministic tool-call checking against executions."""
 
 import hashlib
+import inspect
 import json
-from typing import Any, Callable, Dict, List, Optional, Sequence, Union
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Union
 
 from agno.models.response import ToolExecution
 from agno.run.team import TeamRunOutput
@@ -58,7 +59,7 @@ class ToolCallScorer:
         *,
         arguments: Optional[Dict[str, Union[Dict[str, Any], List[Dict[str, Any]]]]] = None,
         allow_additional: bool = True,
-        result_predicate: Optional[Callable[[ToolExecution], bool]] = None,
+        result_predicate: Optional[Callable[[ToolExecution], Union[bool, Awaitable[bool]]]] = None,
     ) -> None:
         if isinstance(expected_tools, str):
             raise TypeError(f"expected_tools must be a sequence of tool names, not the bare string {expected_tools!r}")
@@ -79,16 +80,29 @@ class ToolCallScorer:
         if not self.expected_tools and n_spec_checks == 0:
             raise ValueError("ToolCallScorer needs expected_tools and/or arguments; with neither there is no check")
 
-    def score(self, run: AnyRunOutput, expected: Any = None) -> Score:
-        executions: List[ToolExecution] = list(run.tools or [])
+    @staticmethod
+    def _clean(run: AnyRunOutput) -> List[ToolExecution]:
         # A clean execution actually ran. Exclude rejected/errored calls
         # (tool_call_error) and still-paused calls that never executed (is_paused, true
         # only while awaiting confirmation/input/external-execution; cleared on resume).
         # A refused call never enters run.tools at all.
-        clean = [t for t in executions if not t.tool_call_error and not t.is_paused]
+        return [t for t in run.tools or [] if not t.tool_call_error and not t.is_paused]
+
+    def score(self, run: AnyRunOutput, expected: Any = None) -> Score:
+        clean = self._clean(run)
         rejected = []
         if self.result_predicate is not None:
-            rejected = [t.tool_name for t in clean if not self.result_predicate(t)]
+            for tool in clean:
+                accepted = self.result_predicate(tool)
+                if inspect.isawaitable(accepted):
+                    if inspect.iscoroutine(accepted):
+                        accepted.close()
+                    raise TypeError("Use ascore() with an async result_predicate")
+                if not accepted:
+                    rejected.append(tool.tool_name)
+        return self._score(run, clean, rejected)
+
+    def _score(self, run: AnyRunOutput, clean: List[ToolExecution], rejected: List[Optional[str]]) -> Score:
         clean_names = {t.tool_name for t in clean if t.tool_name}
 
         notes: List[str] = []
@@ -127,7 +141,7 @@ class ToolCallScorer:
             passed = False
             notes.append(f"additional tool calls not allowed: {additional}")
 
-        if not executions:
+        if not run.tools:
             notes.insert(0, "run has no tool executions")
         if isinstance(run, TeamRunOutput) and _members_carry_tools(run):
             notes.append("member tool executions were not inspected (member matching is out of scope for 2.8.0)")
@@ -137,7 +151,17 @@ class ToolCallScorer:
         return Score(value=value, passed=passed, reason="; ".join(notes) if notes else None)
 
     async def ascore(self, run: AnyRunOutput, expected: Any = None) -> Score:
-        return self.score(run, expected)
+        if self.result_predicate is None:
+            return self.score(run, expected)
+        clean = self._clean(run)
+        rejected = []
+        for tool in clean:
+            accepted = self.result_predicate(tool)
+            if inspect.isawaitable(accepted):
+                accepted = await accepted
+            if not accepted:
+                rejected.append(tool.tool_name)
+        return self._score(run, clean, rejected)
 
     def digest(self) -> str:
         """sha256 hex over the scorer's expectations, for `env_fingerprint`."""
