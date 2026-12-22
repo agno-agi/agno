@@ -13,7 +13,11 @@ from agno.eval.metrics import (
 
 
 def search_products(query: str):
-    return [{"sku": "A1"}, {"sku": "A1"}, {"sku": "B2"}] if "lamp" in query else []
+    return (
+        [{"sku": "A1"}, {"sku": "A1"}, {"sku": "B2"}]
+        if "lamp" in query
+        else [{"sku": "C1"}]
+    )
 
 
 class ReturnedResults(Metric):
@@ -27,7 +31,10 @@ products = SearchEval(
     id="products",
     search=search_products,
     match_on="sku",
-    cases=[SearchCase("desk lamp", ["B2", "B3"], category="lighting")],
+    cases=[
+        SearchCase("oak desk", "C1", category="furniture"),
+        SearchCase("desk lamp", ["B2", "B3"], category="lighting"),
+    ],
     metrics=[
         HitRate(2, min_score=1),
         Recall(2),
@@ -41,3 +48,4 @@ products = SearchEval(
 
 if __name__ == "__main__":
     print(products.run().to_dict())
+    print(products.run(category="lighting").to_dict())

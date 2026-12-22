@@ -34,6 +34,16 @@ The import requires pgvector. Database and embedding execution requires prepared
 
 ---
 
+### search.py
+
+**Status:** PASS
+
+**Description:** Ran the full lookup and the lighting category offline.
+
+**Result:** The scalar and multiple identifiers matched. The category run reported SAMPLE.
+
+---
+
 ### grounded.py
 
 **Status:** PASS
