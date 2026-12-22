@@ -72,8 +72,15 @@ def command_mcp_tools(
     def unavailable() -> ToolResult:
         return ToolResult(content=unavailable_message or "page_unavailable", is_error=True)
 
-    def present(result: PageCommandResult) -> PageCommandResult | ToolResult:
+    def present(result: PageCommandResult, run_context: Any) -> PageCommandResult | ToolResult:
         if shared:
+            from agno.knowledge.page.context import _observation
+            from agno.knowledge.page.search import to_site_path
+
+            observation = _observation(run_context)
+            if observation is not None and not result.is_error:
+                for path, revision in result.read_revisions.items():
+                    observation.record(to_site_path(path), revision)
             if result.empty_index:
                 return ToolResult(content=empty_index_message or EMPTY_INDEX, is_error=True)
             if "page_unavailable" in result.errors or "command_failed" in result.errors:
@@ -93,23 +100,23 @@ def command_mcp_tools(
             raise ToolError(result.text)
         return result
 
-    def query_pages(command: str) -> Any:
+    def query_pages(command: str, *, run_context: Any = None) -> Any:
         try:
             result = files.run_command_result(command, max_output_bytes=max_output_bytes)
         except Exception:
             if not shared:
                 raise
             return unavailable()
-        return present(result)
+        return present(result, run_context)
 
-    async def aquery_pages(command: str) -> Any:
+    async def aquery_pages(command: str, *, run_context: Any = None) -> Any:
         try:
             result = await files.arun_command_result(command, max_output_bytes=max_output_bytes)
         except Exception:
             if not shared:
                 raise
             return unavailable()
-        return present(result)
+        return present(result, run_context)
 
     for entrypoint in (query_pages, aquery_pages):
         entrypoint.__annotations__["return"] = ToolResult if shared else PageCommandResult

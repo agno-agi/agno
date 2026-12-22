@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from dataclasses import dataclass
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from html import escape
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Literal, Optional, Union
 
@@ -75,6 +76,31 @@ class PageEvidence:
                 f'path="{escape(page.path)}" coverage="{page.coverage}">\n{body}\n</page>'
             )
         return "\n\n".join(blocks)
+
+
+@dataclass
+class _PageObservation:
+    """Transient, private to one turn. Neither the evidence nor the rendered text goes into session metadata."""
+
+    evidence: Optional[PageEvidence] = None
+    rendered: Optional[str] = None
+    duration_ms: Optional[float] = None
+    revisions: dict[str, set[str]] = field(default_factory=dict)
+
+    def record(self, path: str, revision: Optional[str]) -> None:
+        if revision and (path in self.revisions or len(self.revisions) < 256):
+            self.revisions.setdefault(path, set()).add(revision)
+
+
+# A child task inherits the scope, but never the parent's observation.
+_observations: ContextVar[Optional[dict[str, _PageObservation]]] = ContextVar("page_observations", default=None)
+
+
+def _observation(run_context: Any) -> Optional[_PageObservation]:
+    observations = _observations.get()
+    if observations is None or not getattr(run_context, "run_id", None):
+        return None
+    return observations.setdefault(run_context.run_id, _PageObservation())
 
 
 def _group(result: PageSearchResult) -> PageEvidence:
@@ -237,22 +263,39 @@ class PageContext:
                 page._complete(text, remaining)
         return evidence
 
+    def _render(self, evidence: PageEvidence, run_context: Optional[RunContext], started: float) -> str:
+        text = self.renderer(evidence)
+        observation = _observation(run_context)
+        if observation is not None and observation.evidence is None:
+            observation.duration_ms = (time.perf_counter() - started) * 1000
+            observation.evidence = evidence
+            observation.rendered = text
+            for page in evidence.pages:
+                observation.record(page.path, page.revision)
+        return text
+
     def __call__(self, run_input: Any, session: Any = None, run_context: Optional[RunContext] = None) -> str:
+        started = time.perf_counter()
         query, alternatives = self._query(run_input, session, run_context)
         if not query:
             return ""
         try:
             result = self.search_result_format.format(_search_pages(self.knowledge, query, alternatives))
         except SearchUnavailable:
-            return self.renderer(PageEvidence(error=self.search_result_format.unavailable_message))
-        return self.renderer(self.expand(result))
+            evidence = PageEvidence(error=self.search_result_format.unavailable_message)
+        else:
+            evidence = self.expand(result)
+        return self._render(evidence, run_context, started)
 
     async def __acall__(self, run_input: Any, session: Any = None, run_context: Optional[RunContext] = None) -> str:
+        started = time.perf_counter()
         query, alternatives = self._query(run_input, session, run_context)
         if not query:
             return ""
         try:
             result = self.search_result_format.format(await _asearch_pages(self.knowledge, query, alternatives))
         except SearchUnavailable:
-            return self.renderer(PageEvidence(error=self.search_result_format.unavailable_message))
-        return self.renderer(await self.aexpand(result))
+            evidence = PageEvidence(error=self.search_result_format.unavailable_message)
+        else:
+            evidence = await self.aexpand(result)
+        return self._render(evidence, run_context, started)
