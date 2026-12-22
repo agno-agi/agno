@@ -2108,6 +2108,11 @@ class Function(BaseModel):
             key_str = f"{self.name}:{identity_str}:{args_str}:{kwargs_str}"
         else:
             key_str = f"{self.name}:{args_str}:{kwargs_str}"
+        if self.output_schema is not None:
+            # A text-only entry or a payload from an earlier contract must
+            # not turn every call into a validation failure until its TTL.
+            schema, _ = _tool_output_schema(self.output_schema)
+            key_str += ":output_schema:" + json.dumps(schema, sort_keys=True)
         return md5(key_str.encode()).hexdigest()
 
     def _get_cache_file_path(self, cache_key: str) -> str:
@@ -2725,8 +2730,8 @@ class FunctionCall(BaseModel):
         """Record an expected failure before post hooks and the model see the call."""
         if self.function.output_schema is not None:
             self.result = _validated_tool_result(self.result, self.function.output_schema)
-        if isinstance(self.result, ToolResult) and self.result.is_error:
-            self.error = self.result.content
+        self.error = self.result.content if isinstance(self.result, ToolResult) and self.result.is_error else None
+        if self.error is not None:
             return FunctionExecutionResult(
                 status="failure", result=self.result, error=self.error, updated_session_state=updated_session_state
             )
@@ -2869,9 +2874,7 @@ class FunctionCall(BaseModel):
                 # session_state is passed by reference, so mutations made during
                 # generator iteration are already reflected in the original dict.
                 # Returning None prevents stale state from being merged later.
-                execution_result = FunctionExecutionResult(
-                    status="success", result=self.result, updated_session_state=None
-                )
+                execution_result = self._execution_result(updated_session_state=None)
             else:
                 self.result = result
 
@@ -3277,16 +3280,39 @@ def _tool_output_schema(output_type: Any) -> Tuple[Dict[str, Any], Callable[[Any
 @lru_cache(maxsize=128)
 def _compile_tool_output(adapter: Any) -> Tuple[Dict[str, Any], Callable[[Any], bool]]:
     """Compile the public contract once. Check the serialized object without rebuilding it."""
-    schema = adapter.json_schema(mode="serialization")
+    from pydantic.json_schema import GenerateJsonSchema
+
+    class PublicOutputSchema(GenerateJsonSchema):
+        def model_schema(self, schema: Any) -> Dict[str, Any]:
+            # A subclass or raw dictionary can carry fields a public model
+            # would discard on input. Reject them instead of publishing them.
+            public = super().model_schema(schema)
+            if "properties" in public:
+                public.setdefault("additionalProperties", False)
+            return public
+
+    schema = adapter.json_schema(mode="serialization", schema_generator=PublicOutputSchema)
     if schema.get("type") != "object":
         raise ValueError("output_schema must describe a JSON object")
     try:
         from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
     except ImportError:
-        # Bare Agno installations do not require the MCP/AgentOS dependencies.
+        # A bare SDK install has Pydantic but no MCP dependencies. Prefer
+        # the original type for strict JSON validation (including dates and
+        # NotRequired). Serialization-only aliases and excluded fields can
+        # make the public shape different from the constructor's inputs.
         import json
 
+        if adapter.json_schema(mode="validation", schema_generator=PublicOutputSchema) != schema:
+            from pydantic import TypeAdapter
+
+            from agno.utils.models.json_schema_model import json_schema_to_model
+
+            adapter = TypeAdapter(json_schema_to_model(schema))
+
         def is_valid(payload: Any) -> bool:
+            if schema.get("additionalProperties") is False and payload.keys() - schema.get("properties", {}).keys():
+                return False
             adapter.validate_json(json.dumps(payload), strict=True)
             return True
 

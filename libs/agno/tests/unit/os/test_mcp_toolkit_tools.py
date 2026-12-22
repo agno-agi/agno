@@ -17,7 +17,7 @@ pytest.importorskip("fastmcp")
 import json  # noqa: E402
 import tempfile  # noqa: E402
 from base64 import b64decode  # noqa: E402
-from typing import Annotated, List, Optional, Union  # noqa: E402
+from typing import Annotated, Any, List, Optional, Union  # noqa: E402
 
 from fastmcp import Client, Context  # noqa: E402
 from pydantic import Field  # noqa: E402
@@ -1325,3 +1325,85 @@ async def test_ordinary_return_types_still_use_fastmcp_schemas():
         assert (await client.call_tool("text", {})).content[0].text == "ok"
         assert (await client.call_tool("mapping", {})).structured_content == {"value": 1}
         assert (await client.call_tool("model", {})).structured_content == {"value": 2}
+
+
+async def test_approval_on_raw_callable_is_refused_even_after_wrapping():
+    from functools import partial
+
+    from agno.approval import approval
+
+    @approval
+    def publish(name: str) -> ToolResult:
+        raise AssertionError("The body must never run")
+
+    for entry in (
+        publish,
+        partial(publish, "book"),
+        Function.from_callable(publish),
+        Toolkit(name="library", tools=[publish]),
+    ):
+        with pytest.raises(ValueError, match="approval_type"):
+            build_mcp_server(_os(entry))
+
+
+async def test_union_partial_and_callable_instance_preserve_tool_result_status():
+    from functools import partial
+
+    def find(prefix: str, query: str) -> Optional[ToolResult]:
+        """Look up an entry."""
+        return ToolResult(content=prefix + query, metadata={"internal": True}, is_error=True, mcp_error="Unavailable")
+
+    class Reader:
+        async def __call__(self, ctx: RunContext, query: str) -> Union[ToolResult, str]:
+            if query == "ok":
+                return "ordinary text"
+            return ToolResult(content="Unavailable", metadata={"internal": True}, is_error=True)
+
+    async with Client(build_mcp_server(_os(partial(find, "prefix"), Reader()))) as client:
+        catalog = {t.name: t for t in await client.list_tools()}
+        assert set(catalog) == {"find", "Reader"}
+        for name, entry in catalog.items():
+            assert entry.output_schema is None
+            assert set(entry.input_schema["properties"]) == {"query"}
+            failed = await client.call_tool(name, {"query": "fail"}, raise_on_error=False)
+            assert failed.is_error and failed.content[0].text == "Unavailable"
+            assert failed.structured_content is None and "internal" not in str(failed)
+        ok = await client.call_tool("Reader", {"query": "ok"})
+        assert not ok.is_error and ok.content[0].text == "ordinary text"
+
+
+async def test_declared_public_model_rejects_undeclared_subclass_fields():
+    from pydantic import BaseModel
+
+    class Public(BaseModel):
+        title: str
+
+    class Record(Public):
+        internal: str
+
+    @tool(output_schema=Public)
+    def read() -> ToolResult:
+        return ToolResult(content="found", structured_content=Record(title="Guide", internal="private value"))
+
+    async with Client(build_mcp_server(_os(read))) as client:
+        (published,) = await client.list_tools()
+        assert published.output_schema["additionalProperties"] is False
+        result = await client.call_tool("read", {}, raise_on_error=False)
+        assert result.is_error and "private value" not in str(result)
+        assert result.structured_content is None
+
+
+async def test_postponed_return_annotation_is_independent_of_hidden_parameter_types():
+    @tool
+    def lookup(agent: "TypeCheckingOnly" = None) -> "ToolResult":  # noqa: F821
+        return ToolResult(content="Try again", is_error=True)
+
+    def dynamic() -> "Any":
+        return ToolResult(content="Try again", is_error=True)
+
+    async with Client(build_mcp_server(_os(lookup, dynamic))) as client:
+        for entry in await client.list_tools():
+            assert entry.output_schema is None
+            assert entry.input_schema["properties"] == {}
+            result = await client.call_tool(entry.name, {}, raise_on_error=False)
+            assert result.is_error and result.content[0].text == "Try again"

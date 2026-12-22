@@ -223,8 +223,11 @@ and omits unset model fields. To include defaults, pass the result of
 `@tool(output_schema=Book)` publishes the successful response schema and
 validates the object without rewriting it. A Pydantic model or a
 `typing_extensions.TypedDict` with `NotRequired` fields works. A missing or
-invalid object fails the call. Only put public fields in the object. Agno
-keeps metadata separate when an object is supplied. Without one, a successful
+invalid object fails the call. Pydantic models reject undeclared output fields
+unless configured to allow extras. A TypedDict can retain extra keys, so only
+include public data. Changing the schema also changes the tool cache key.
+
+Agno keeps metadata separate when an object is supplied. Without one, a successful
 untyped result still publishes `content` and any nonempty `metadata` together.
 
 For an expected failure, return `ToolResult(content="No match", is_error=True)`.

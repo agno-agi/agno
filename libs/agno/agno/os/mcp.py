@@ -8,6 +8,7 @@ import re
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
+from types import SimpleNamespace
 from typing import (
     TYPE_CHECKING,
     Annotated,
@@ -342,6 +343,16 @@ def _toolkit_clause(toolkit: Any, method: "Optional[str]") -> str:
     return f' (or drop it from toolkit "{toolkit.name}" with exclude_tools=["{method}"])'
 
 
+def _tool_callable(fn: Callable) -> Callable:
+    """Resolve annotations and coroutine status where the callable was defined.
+
+    Keep inspecting the original signature for the arguments still unbound.
+    """
+    while isinstance(fn, functools.partial):
+        fn = fn.func
+    return fn if inspect.isroutine(fn) else getattr(fn, "__call__", fn)
+
+
 def _mcp_hidden_params(
     fn: Callable,
     owner: "Optional[str]",
@@ -416,7 +427,7 @@ def _mcp_hidden_params(
             claim(param_name, _Hidden(bind=lambda: None, always=True))
 
     try:
-        hints = get_type_hints(fn)
+        hints = get_type_hints(_tool_callable(fn))
     except Exception:
         # One unreadable annotation fails the whole walk. The reserved names above still
         # stand; the typed rule is skipped rather than guessed at by evaluating
@@ -457,6 +468,16 @@ def _reject_gated_function(tool: Any, name: "Optional[str]", toolkit: Any) -> No
     ``run_command`` on the wire ungated. Refused at startup rather than downgraded.
     """
     gates = [gate for gate in _MCP_UNSUPPORTED_GATES if getattr(tool, gate, None)]
+    # A standalone @approval stamps the callable. A Toolkit can wrap it in a
+    # Function without copying that marker onto the Function itself.
+    entrypoint = getattr(tool, "entrypoint", None)
+    if not callable(entrypoint):
+        entrypoint = tool
+    if "approval_type" not in gates and (
+        getattr(entrypoint, "_agno_approval_type", None)
+        or getattr(_tool_callable(entrypoint), "_agno_approval_type", None)
+    ):
+        gates.append("approval_type")
     if not gates:
         return
     raise ValueError(
@@ -646,6 +667,7 @@ def _register_custom_tool(
             )
     elif callable(tool):
         # Plain callable: name/description inferred from ``__name__``/docstring.
+        _reject_gated_function(tool, getattr(tool, "__name__", None), toolkit)
         hidden = _mcp_hidden_params(tool, owner=getattr(tool, "__name__", "custom tool"), drop_var_keyword=True)
         returns_tool_result = _returns_tool_result(tool)
         tool_obj = Tool.from_function(
@@ -680,6 +702,20 @@ def _register_custom_tool(
     return tool_obj.name
 
 
+def _tool_return_hint(fn: Callable) -> Any:
+    # Resolve the return on its own. A hidden parameter's type may only
+    # exist under TYPE_CHECKING and must not break the public result schema.
+    target = _tool_callable(fn)
+    hint = getattr(target, "__annotations__", {}).get("return", inspect.Signature.empty)
+    if isinstance(hint, str):
+        only_return = SimpleNamespace(__annotations__={"return": hint})
+        try:
+            return get_type_hints(only_return, globalns=getattr(inspect.unwrap(target), "__globals__", {}))["return"]
+        except Exception:
+            pass
+    return hint
+
+
 def _returns_tool_result(fn: Callable) -> bool:
     """Whether the callable declares an Agno ``ToolResult`` return.
 
@@ -689,13 +725,11 @@ def _returns_tool_result(fn: Callable) -> bool:
     ``tools/list`` advertises a ToolResult-shaped ``outputSchema`` describing something
     the tool never sends.
     """
-    from agno.tools.function import ToolResult
+    from agno.tools.function import ToolResult, _member_names_type
 
-    try:
-        hint = get_type_hints(fn).get("return")
-    except Exception:
-        hint = getattr(fn, "__annotations__", {}).get("return")
-    return isinstance(hint, type) and issubclass(hint, ToolResult)
+    # A direct union arm can be the entire result. Nested ToolResults inside
+    # containers, on the other hand, are data and keep the container schema.
+    return _member_names_type(_tool_return_hint(fn), (ToolResult,))
 
 
 def _converted_result(value: Any, output_type: Optional[type]) -> Any:
@@ -733,7 +767,7 @@ def _build_mcp_wrapper(
     sig = inspect.signature(fn)
     # An unannotated callable may also return a ToolResult. Leave FastMCP's
     # schema inference and exception handling alone for those callables.
-    dynamic_result = sig.return_annotation is inspect.Signature.empty or sig.return_annotation is Any
+    dynamic_result = sig.return_annotation is inspect.Signature.empty or _tool_return_hint(fn) is Any
     if not hidden and not convert_result and validate is None and not dynamic_result:
         return fn
 
@@ -742,7 +776,7 @@ def _build_mcp_wrapper(
     # strings even though its annotations have already been resolved at binding.
     if convert_result:
         try:
-            hints = get_type_hints(fn, include_extras=True)
+            hints = get_type_hints(_tool_callable(fn), include_extras=True)
         except Exception:
             hints = {}
         visible = [p.replace(annotation=hints.get(p.name, p.annotation)) for p in visible]
@@ -806,7 +840,7 @@ def _build_mcp_wrapper(
             logger.exception("ToolResult call failed")
             raise ToolError("The tool could not complete the request.") from None
 
-    if inspect.iscoroutinefunction(fn):
+    if inspect.iscoroutinefunction(_tool_callable(fn)):
 
         @functools.wraps(fn)
         async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
@@ -814,19 +848,26 @@ def _build_mcp_wrapper(
                 result = await fn(*prepare(args, kwargs), **kwargs)
                 return _converted_result(result, output_type)
 
-        async_wrapper.__signature__ = new_sig  # type: ignore[attr-defined]
-        async_wrapper.__annotations__ = visible_annotations()
-        return async_wrapper
+        wrapped: Any = async_wrapper
+    else:
 
-    @functools.wraps(fn)
-    def wrapper(*args: Any, **kwargs: Any) -> Any:
-        with protect_result():
-            result = fn(*prepare(args, kwargs), **kwargs)
-            return _converted_result(result, output_type)
+        @functools.wraps(fn)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            with protect_result():
+                result = fn(*prepare(args, kwargs), **kwargs)
+                return _converted_result(result, output_type)
 
-    wrapper.__signature__ = new_sig  # type: ignore[attr-defined]
-    wrapper.__annotations__ = visible_annotations()
-    return wrapper
+        wrapped = wrapper
+
+    # functools.wraps cannot copy a missing name. Match FastMCP's names for
+    # partials and callable instances instead of publishing every one as wrapper.
+    target = fn.func if isinstance(fn, functools.partial) else fn
+    wrapped.__name__ = getattr(fn, "__name__", None) or getattr(target, "__name__", type(target).__name__)
+    if isinstance(fn, functools.partial) and "__doc__" not in fn.__dict__:
+        wrapped.__doc__ = target.__doc__
+    wrapped.__signature__ = new_sig
+    wrapped.__annotations__ = visible_annotations()
+    return wrapped
 
 
 def _resolve_user_id(caller_user_id: Optional[str]) -> Optional[str]:
@@ -3048,6 +3089,8 @@ def _register_tool_run_endpoint(
             _stop_run_with_the_call.reset(stopping)
 
         payload = _tool_result_payload(result)
+        if payload["isError"]:
+            payload["error"] = "tool_error"
         payload["durationMs"] = round((time.perf_counter() - started) * 1000)
         return _json(payload)
 

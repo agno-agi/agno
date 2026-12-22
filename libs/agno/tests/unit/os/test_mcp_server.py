@@ -2763,5 +2763,6 @@ async def test_http_explicit_tool_results():
             assert response.status_code == 200
             body = response.json()
             assert body["isError"] is (value < 0)
+            assert body.get("error") == ("tool_error" if value < 0 else None)
             assert body["content"][0]["text"] == ("No match" if value < 0 else "Found")
             assert body.get("structuredContent") == (None if value < 0 else {"value": value})

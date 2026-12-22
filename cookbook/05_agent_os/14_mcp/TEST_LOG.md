@@ -528,6 +528,7 @@ An in-memory FastMCP client requested one known and one missing book.
 
 **Result:** The client received readable text and the title and shelf object
 for the known book. The missing book returned the expected message with
-`is_error=True`. No model calls were made.
+`is_error=True`. Repeated after the registration and schema validation fixes
+with the same outcome. No model calls were made.
 
 ---
