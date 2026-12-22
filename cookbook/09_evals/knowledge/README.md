@@ -42,3 +42,37 @@ returning True for retrievable, False for empty and None for missing. Set
 expect_empty=True for known empty queries. They still count toward ErrorRate.
 If any alternative gains content, update the dataset. Supply JSON-safe metadata
 or a zero-argument resolver for model and index identifiers. Omit secrets.
+
+## Evaluate answers and search together
+
+Run `python evaluate.py --list` or `python evaluate.py --suite products --workers 2`.
+Running answers requires model credentials. Use `--suite answers --tag smoke`
+or run both with `--json-output report.json`. In Python call
+`run_evals([products, answers])` or `await arun_evals([products, answers])`.
+The ordered results mapping retains each native report. Set metadata to a JSON
+dictionary or resolver for run provenance. Quality failures return 1 and allow
+the next evaluation to run. Invalid configuration raises or exits 2. Incomplete
+agent execution exits 2. Completed samples exit 0 and report SAMPLE.
+
+Existing Case constructors still require a target and checks. Use Case.inherit
+inside EvalSuite to defer validation. Cases override the suite target, user_id,
+timeout_seconds, criteria and judge_model. Explicit JudgeScorer models are fixed.
+Suite scorers precede case scorers and then the singular scorer. Set
+inherit_scorers=False to replace inherited checks. All must pass. The aggregate
+score is the minimum, zero on error or skipped checks. The ordered scorers
+array distinguishes PASS, FAIL, ERROR and SKIPPED. short_circuit=True runs
+reliability and deterministic checks before JudgeScorer and stops at failure.
+Use OutputScorer for text, regex, tool budget and follow-up checks. Pass
+result_predicate to ToolCallScorer to check each clean ToolExecution.
+
+Criteria normally trigger an independent judge. Set use_case_criteria=True on
+one JudgeScorer to grade them there. Its instructions and criteria are trusted.
+Input, expected, output and reference are fenced as data. A reference can be
+static or a sync/async function accepting run and optionally a keyword named
+case. Missing and oversized evidence fail before the judge. Use CodeScorer for
+application policy. Passing a single suite or list of Case objects retains the
+original CLI and JSON contract.
+
+AgentOS uses the same bound cases and stores the individual scores. Only register
+trusted suites for one registered target. SearchEval stays local until search
+targets have their own permission and queued execution model.

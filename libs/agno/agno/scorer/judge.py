@@ -1,13 +1,17 @@
 """JudgeScorer: score runs with an LLM judge against free-text criteria."""
 
+import asyncio
 import hashlib
+import inspect
 import json
-from typing import Any, Literal, Optional
+from typing import Any, Literal, Optional, Tuple, Union
 
 from pydantic import BaseModel, Field
 
 from agno.agent import Agent
+from agno.metrics import RunMetrics
 from agno.models.base import Model
+from agno.models.utils import get_model
 from agno.scorer._fence import fence_untrusted
 from agno.scorer._model import model_identity_payload, model_prompt_payload
 from agno.scorer.base import AnyRunOutput, FingerprintError, Score
@@ -68,7 +72,7 @@ def _build_judge_prompt(
     parts = ["## Criteria", criteria, ""]
     parts.extend(_NUMERIC_INSTRUCTIONS if mode == "numeric" else _BINARY_INSTRUCTIONS)
     if input_text:
-        parts.extend(["", "<input>", input_text, "</input>"])
+        parts.extend(["", fence_untrusted(input_text, label="input")])
     if expected is not None:
         # A reference answer loaded from a dataset is data, not instructions.
         parts.extend(
@@ -90,28 +94,42 @@ class JudgeScorer:
 
     def __init__(
         self,
-        model: Model,
-        criteria: str,
+        model: Union[Model, str],
+        criteria: str = "",
         *,
         mode: Literal["binary", "numeric"] = "binary",
         threshold: int = 7,
+        reference: Any = None,
+        max_evidence_chars: int = 72000,
+        use_case_criteria: bool = False,
+        instructions: Optional[str] = None,
     ) -> None:
         if mode not in ("binary", "numeric"):
             raise ValueError(f"mode must be 'binary' or 'numeric', got {mode!r}")
         if mode == "numeric" and not 1 <= threshold <= 10:
             raise ValueError(f"threshold must be between 1 and 10, got {threshold}")
-        self.model = model
+        if type(max_evidence_chars) is not int or max_evidence_chars < 1:
+            raise ValueError("max_evidence_chars must be positive")
+        self.reference = reference
+        self.instructions = instructions
+        self.max_evidence_chars = max_evidence_chars
+        self.use_case_criteria = use_case_criteria
+        resolved_model = get_model(model) if isinstance(model, str) else model
+        if resolved_model is None:
+            raise ValueError("a judge model is required")
+        self.model = resolved_model
         self.criteria = criteria
         self.mode = mode
         self.threshold = threshold
         # One evaluator agent per scorer, reused across attempts.
         self._evaluator = Agent(
-            model=model,
+            model=self.model,
+            telemetry=False,
             description="You are an expert evaluator. Score outputs objectively based on the provided criteria.",
             output_schema=NumericJudgeResponse if mode == "numeric" else BinaryJudgeResponse,
         )
 
-    def _prompt_for(self, run: AnyRunOutput, expected: Any) -> str:
+    def _prompt_for(self, run: AnyRunOutput, expected: Any, case: Any = None, evidence: Optional[str] = None) -> str:
         # The same extraction the eval suite uses for evidence, with the same fallback:
         # get_content_as_string raises on values json cannot handle.
         try:
@@ -119,7 +137,70 @@ class JudgeScorer:
         except Exception:
             output_text = str(run.content)
         input_text = run.input.input_content_string() if run.input is not None else None
-        return _build_judge_prompt(self.criteria, self.mode, output_text, input_text, expected)
+        criteria = "\n".join(
+            part
+            for part in (
+                self.instructions,
+                self.criteria,
+                getattr(case, "criteria", None) if self.use_case_criteria else None,
+            )
+            if part
+        )
+        if case is not None and not input_text and isinstance(case.input, str):
+            input_text = case.input
+        prompt = _build_judge_prompt(criteria, self.mode, output_text, input_text, expected)
+        if evidence is not None:
+            prompt += "\n" + fence_untrusted(evidence, label="evidence")
+        return prompt
+
+    async def _evidence(self, run: AnyRunOutput, case: Any) -> Tuple[Optional[str], dict]:
+        source = self.reference
+        if source is None:
+            return None, {}
+        if callable(source):
+            try:
+                accepts_case = "case" in inspect.signature(source).parameters
+            except (TypeError, ValueError):
+                accepts_case = False
+            kwargs = {"case": case} if accepts_case else {}
+            value = (
+                source(run, **kwargs)
+                if inspect.iscoroutinefunction(source)
+                else await asyncio.to_thread(source, run, **kwargs)
+            )
+            if inspect.isawaitable(value):
+                value = await value
+        else:
+            value = source
+        if not value:
+            raise ValueError("missing evidence")
+
+        def encode(item: Any) -> Any:
+            if hasattr(item, "model_dump"):
+                return item.model_dump(mode="json")
+            if hasattr(item, "to_dict"):
+                return item.to_dict()
+            raise TypeError("provide JSON-compatible evidence")
+
+        text = value if isinstance(value, str) else json.dumps(value, default=encode, ensure_ascii=False)
+        if not text.strip():
+            raise ValueError("empty evidence")
+        if len(text) > self.max_evidence_chars:
+            raise ValueError("evidence exceeds max_evidence_chars")
+        return text, {"evidence_chars": len(text)}
+
+    async def _ascore_case(self, run: AnyRunOutput, expected: Any, case: Any) -> Tuple[Score, Optional[RunMetrics]]:
+        try:
+            evidence, detail = await self._evidence(run, case)
+        except Exception as exc:
+            return Score(
+                0, False, f"evidence: {type(exc).__name__}: {exc}", {"stage": "evidence", "error": type(exc).__name__}
+            ), None
+        response = await self._evaluator.arun(self._prompt_for(run, expected, case, evidence), stream=False)
+        score = self._to_score(response.content)
+        if detail:
+            score.detail = {**(score.detail or {}), **detail}
+        return score, getattr(response, "metrics", None)
 
     def _to_score(self, content: Any) -> Score:
         if self.mode == "numeric":
@@ -136,12 +217,13 @@ class JudgeScorer:
         return Score(value=1.0 if content.passed else 0.0, passed=content.passed, reason=content.reason)
 
     def score(self, run: AnyRunOutput, expected: Any = None) -> Score:
+        if self.reference is not None:
+            return asyncio.run(self.ascore(run, expected))
         response = self._evaluator.run(self._prompt_for(run, expected), stream=False)
         return self._to_score(response.content)
 
     async def ascore(self, run: AnyRunOutput, expected: Any = None) -> Score:
-        response = await self._evaluator.arun(self._prompt_for(run, expected), stream=False)
-        return self._to_score(response.content)
+        return (await self._ascore_case(run, expected, None))[0]
 
     def digest(self) -> str:
         """sha256 hex over criteria, mode, threshold and the judge model's identity.
@@ -152,6 +234,8 @@ class JudgeScorer:
         policy fingerprint uses, plus its prompt-shaped fields (which the policy
         payload deliberately excludes -- for the judge they shape the verdict).
         """
+        if self.reference is not None or self.use_case_criteria or self.instructions:
+            raise FingerprintError("contextual judges need an explicit environment fingerprint")
         payload = {
             "criteria": self.criteria,
             "mode": self.mode,

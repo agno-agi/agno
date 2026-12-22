@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from typing import Any, Dict, List, Optional, Sequence, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Union
 
 from agno.models.response import ToolExecution
 from agno.run.team import TeamRunOutput
@@ -58,12 +58,14 @@ class ToolCallScorer:
         *,
         arguments: Optional[Dict[str, Union[Dict[str, Any], List[Dict[str, Any]]]]] = None,
         allow_additional: bool = True,
+        result_predicate: Optional[Callable[[ToolExecution], bool]] = None,
     ) -> None:
         if isinstance(expected_tools, str):
             raise TypeError(f"expected_tools must be a sequence of tool names, not the bare string {expected_tools!r}")
         # Dedupe preserving declaration order: duplicate expected names are one check.
         self.expected_tools = list(dict.fromkeys(expected_tools))
         self.arguments = arguments
+        self.result_predicate = result_predicate
         self.allow_additional = allow_additional
         # A scorer with zero checks would vacuously green every run. Count the checks
         # exactly as score() will: an arguments entry whose spec list is empty
@@ -84,6 +86,9 @@ class ToolCallScorer:
         # only while awaiting confirmation/input/external-execution; cleared on resume).
         # A refused call never enters run.tools at all.
         clean = [t for t in executions if not t.tool_call_error and not t.is_paused]
+        rejected = []
+        if self.result_predicate is not None:
+            rejected = [t.tool_name for t in clean if not self.result_predicate(t)]
         clean_names = {t.tool_name for t in clean if t.tool_name}
 
         notes: List[str] = []
@@ -115,7 +120,9 @@ class ToolCallScorer:
         allowed_names = set(self.expected_tools) | set(self.arguments or {})
         additional = [name for name in sorted(clean_names) if name not in allowed_names]
         all_satisfied = n_satisfied == n_checks
-        passed = all_satisfied
+        passed = all_satisfied and not rejected
+        if rejected:
+            notes.append(f"tool results rejected: {rejected}")
         if not self.allow_additional and additional:
             passed = False
             notes.append(f"additional tool calls not allowed: {additional}")
@@ -134,6 +141,8 @@ class ToolCallScorer:
 
     def digest(self) -> str:
         """sha256 hex over the scorer's expectations, for `env_fingerprint`."""
+        if self.result_predicate is not None:
+            raise FingerprintError("tool result predicates require an explicit fingerprint")
         payload = {
             "expected_tools": sorted(self.expected_tools),
             "arguments": self.arguments,

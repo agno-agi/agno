@@ -1537,6 +1537,11 @@ class AgentOS:
         registered: List[EvalSuite] = []
         seen_ids: set[str] = set()
         for eval_suite in self.evals or []:
+            if not isinstance(eval_suite, EvalSuite):
+                log_warning(
+                    f"{type(eval_suite).__name__} is not served: AgentOS requires an EvalSuite targeting a registered agent or team."
+                )
+                continue
             if not eval_suite.id or not eval_suite.cases:
                 log_warning(f"Eval suite '{eval_suite.id}' is not served: it needs an id and at least one case.")
                 continue
