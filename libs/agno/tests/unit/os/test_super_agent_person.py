@@ -120,7 +120,7 @@ def test_a_role_from_managed_roles_is_told(tmp_path, mode):
         telemetry=False,
     )
     # A signed request carries the principal and no roles: the roles are read from the role store.
-    note = read(agent_os.manager._message_context.person, context(principal="u-1"), mode)
+    note = read(agent_os.manager.context.person, context(principal="u-1"), mode)
     assert note == HEADER + "user id u-1, role reviewer. AgentOS verified this sign-in."
     db.close()
 
@@ -151,7 +151,7 @@ class Work:
 @pytest.mark.parametrize("mode", ["sync", "async"])
 def test_one_message_holds_who_the_person_is_then_the_linked_work(mode):
     def read_turn(turn):
-        return turn.read(context(user="jonah")) if mode == "sync" else asyncio.run(turn.aread(context(user="jonah")))
+        return turn(context(user="jonah")) if mode == "sync" else asyncio.run(turn.__acall__(context(user="jonah")))
 
     both = read_turn(TurnContext(Person(), Work("Work started from this conversation ...")))
     assert both.startswith(HEADER + "user id jonah.") and both.endswith("\n\nWork started from this conversation ...")
@@ -166,10 +166,13 @@ def test_super_agent_is_told_where_to_read_who_the_person_is_and_how_to_use_it()
     from agno.os.manager.prompts import PERSON_INSTRUCTIONS
 
     said = " ".join(PERSON_INSTRUCTIONS.split())
-    assert 'comes right before each message under "Who you are talking to", from AgentOS' in said
-    assert 'Use it for "me", "my" and "who am I", and for whose word a company rule asks for.' in said
-    assert "Do not take a name written in a message over it." in said
-    assert "When it says the user is unknown, say so and do not guess." in said
+    assert "Before each message, AgentOS gives you context for the current conversation." in said
+    assert "use the latest information from AgentOS." in said
+    assert (
+        'Use "Who you are talking to" to tell who someone means by "me" or "my", even if their message mentions another name.'
+        in said
+    )
+    assert "If AgentOS says the user is unknown, say that you don't know who they are." in said
     # It describes the note and its use, and says nothing about what a person is permitted to do.
     assert "permission" not in said
     # Said only to a model that is sent the message.
@@ -201,13 +204,13 @@ def test_the_time_comes_first_and_is_read_on_every_build(mode):
 
     turn = TurnContext(Person(), Work(None), clock=clock)
     for _ in range(2):
-        text = turn.read(context(user="jonah")) if mode == "sync" else asyncio.run(turn.aread(context(user="jonah")))
+        text = turn(context(user="jonah")) if mode == "sync" else asyncio.run(turn.__acall__(context(user="jonah")))
         first, second = text.split("\n")
         assert first.startswith("Now: ") and second.startswith(HEADER + "user id jonah.")
     assert len(asked) == 2
     # A finished-work report carries the time too.
     report = context(user="jonah", metadata={FINISHED_WORK_REPORT_METADATA_KEY: True})
-    text = turn.read(report) if mode == "sync" else asyncio.run(turn.aread(report))
+    text = turn(report) if mode == "sync" else asyncio.run(turn.__acall__(report))
     assert text.startswith("Now: ") and "no person is typing" in text
 
 
@@ -225,7 +228,7 @@ def test_the_time_is_in_the_system_message_only_for_a_model_that_is_not_sent_the
     # A model named by a string is decided on the model it resolves to, as a model object is.
     for model, sent in ((OpenAIResponses(id="x"), True), ("openai:gpt-4o", True), (Unlisted(id="x"), False)):
         manager = AgentOS(db=db, manager=OSManager(model=model, access_docs=False), telemetry=False).manager
-        note = manager._message_context.read(context(user="jonah"), None)
+        note = manager.context(context(user="jonah"), None)
         assert (note is not None and note.startswith("Now: ")) is sent
         assert manager.add_datetime_to_context is (not sent)
     db.close()

@@ -67,6 +67,11 @@ def get_agno_metadata(
     return agno_meta.get(key)
 
 
+def _is_managed_page(file_type: Optional[str], metadata: Optional[Dict[str, Any]]) -> bool:
+    """Recognize coordinator rows even when a failed page has no published revision."""
+    return file_type in ("page", "source") and bool(get_agno_metadata(metadata, "source_url"))
+
+
 def strip_agno_metadata(
     metadata: Optional[Dict[str, Any]],
 ) -> Optional[Dict[str, Any]]:

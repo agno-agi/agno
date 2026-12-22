@@ -360,6 +360,55 @@ def test_a_person_retries_a_failed_task_in_review_from_chat(system):
     assert "waiting for review" in system.start_from_chat(task["id"])
 
 
+def reply_to_a_post_about(task_id, attempt):
+    """The run of a reply in the Slack thread of a proactive post about this Task's failed attempt."""
+    from agno.os.manager.proactive import PROACTIVE_THREAD_DEPENDENCY
+
+    thread = {"item id": task_id, "failed attempt": attempt, "requested action": "Retry it"}
+    return RunContext(
+        run_id="chat-run",
+        session_id="chat-session",
+        user_id="alice",
+        dependencies={PROACTIVE_THREAD_DEPENDENCY: thread},
+    )
+
+
+def test_two_replies_about_one_failed_attempt_start_one_retry_and_never_the_attempt_after_it(system):
+    from agno.db.schemas.tasks import task_attempt
+
+    task, _ = failed(system)
+    tools = CompanyTaskTools(system.os)
+    seen = reply_to_a_post_about(task["id"], 1)
+    # Two people saw attempt 1 fail. The first reply queues attempt 2, and it fails quickly.
+    first = asyncio.run(tools.astart_company_task(task["id"], failed_attempt=1, _agno_run_context=seen))
+    assert first.startswith("Queued 'Draft'") and task_run_id(task["id"], 2) in first, first
+    system.model.down = True
+    assert system.execute()["status"] == "failed"
+    system.model.down = False
+    assert task_attempt(system.task(task["id"])) == 2
+    # The second reply is about attempt 1 too, whether or not the model passes the attempt on.
+    for passed in ({}, {"failed_attempt": 1}):
+        second = asyncio.run(tools.astart_company_task(task["id"], _agno_run_context=seen, **passed))
+        assert second.startswith("Not started: the retry is for attempt 1 of 'Draft', which is on attempt 2"), second
+    assert task_attempt(system.task(task["id"])) == 2 and system.claim() is None
+    # A person who saw attempt 2 fail and asks again retries that one.
+    third = asyncio.run(tools.astart_company_task(task["id"], failed_attempt=2, _agno_run_context=seen))
+    assert third.startswith("Queued 'Draft'") and task_run_id(task["id"], 3) in third, third
+
+
+def test_a_reply_about_a_failed_attempt_does_not_restart_a_retry_from_agentos(system):
+    task, _ = failed(system)
+    # The person retried from AgentOS, and attempt 2 is running when the Slack reply arrives.
+    assert system.client.post(f"/company/tasks/{task['id']}/runs").status_code == 202
+    reply = asyncio.run(
+        CompanyTaskTools(system.os).astart_company_task(
+            task["id"], _agno_run_context=reply_to_a_post_about(task["id"], 1)
+        )
+    )
+    assert reply.startswith("Not started: the retry is for attempt 1 of 'Draft', which is on attempt 2"), reply
+    assert system.execute()["status"] == "completed" and system.claim() is None
+
+
 def test_naming_the_failed_attempt_joins_its_run_and_starts_nothing(system):
     task, run_id = failed(system)
     again = system.client.post(f"/company/tasks/{task['id']}/runs", json={"attempt": 1})

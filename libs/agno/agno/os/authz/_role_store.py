@@ -62,6 +62,10 @@ class RoleChangeRefused(ValueError):
     409, not 422, since the request was well formed."""
 
 
+class RoleNameIsUser(RoleChangeRefused):
+    """A new role would share a name with an existing user."""
+
+
 _LAST_ADMIN_MSG = (
     "Refused: this change would leave no subject holding a role that confers 'agent_os:admin', "
     "so nobody could administer authorization afterwards. Grant another subject an admin role first."
@@ -425,7 +429,7 @@ class RoleStore:
             return
         _validate_role_slug(slug)
         if self._is_directory_user(slug) or self._engine.roles_of(slug):
-            raise RoleChangeRefused(_ROLE_NAMED_AFTER_USER_MSG.format(slug=slug))
+            raise RoleNameIsUser(_ROLE_NAMED_AFTER_USER_MSG.format(slug=slug))
 
     def _refuse_user_as_role(self, role: str) -> None:
         """Refuse assigning a ROLE argument that is a user: a directory user, or a subject with
@@ -947,7 +951,7 @@ class RoleStore:
             return
         _validate_role_slug(slug)
         if await self._ais_directory_user(slug) or await self._engine.aroles_of(slug):
-            raise RoleChangeRefused(_ROLE_NAMED_AFTER_USER_MSG.format(slug=slug))
+            raise RoleNameIsUser(_ROLE_NAMED_AFTER_USER_MSG.format(slug=slug))
 
     async def _arefuse_user_as_role(self, role: str) -> None:
         """Async twin of :meth:`_refuse_user_as_role`."""

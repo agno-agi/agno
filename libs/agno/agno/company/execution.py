@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from uuid import uuid4
 
 from agno.db.base import AsyncBaseDb
-from agno.db.schemas.tasks import task_run_id, task_worker
+from agno.db.schemas.tasks import NEEDS_INPUT_KEY, task_run_id, task_worker
 from agno.exceptions import ComponentRehydrationError, InputCheckError
 from agno.registry._reserved import MINI_AGENT_ID, RESERVED_MANAGER_IDS
 from agno.run.authorization import RunAuthorization
@@ -70,18 +70,102 @@ def _registered_component(registry: Any, executor_type: str, executor_id: Option
         raise ValueError(str(exc)) from exc
 
 
-def _executor(registry: Any, executor_type: Optional[str], executor_id: Optional[str], accepting: bool = False) -> Any:
+def _served_routine_endpoints(agent_os: Any) -> Dict[str, List[str]]:
+    """Refresh the worker's routes each poll, including published Studio components."""
+    from agno.db.schemas.scheduler import build_run_endpoint
+
+    endpoints = ["/company/attention"]
+    registry = agent_os.registry
+    kinds = ("agent", "team", "workflow")
+
+    def add(kind: str, executor_id: str) -> None:
+        endpoint = build_run_endpoint(kind, executor_id)
+        endpoints.extend((endpoint, endpoint + "/"))
+
+    for kind in kinds:
+        for component in getattr(agent_os, kind + "s") or []:
+            executor_id = getattr(component, "id", None)
+            if not executor_id:
+                continue
+            registered = getattr(registry, "get_" + kind)(executor_id)
+            if registered is None or component is registered:
+                add(kind, executor_id)
+
+    catalog = registry.component_db
+    if catalog is not None:
+        offset = 0
+        while True:
+            try:
+                rows, total = catalog.list_components(limit=500, offset=offset)
+            except Exception as exc:
+                # Leave unknown Studio work for another poll without stopping ordinary schedules.
+                from agno.utils.log import log_warning
+
+                log_warning(f"Could not list published Routine executors: {exc}")
+                break
+            for row in rows:
+                kind, executor_id = row["component_type"], row["component_id"]
+                if (
+                    kind in kinds
+                    and row.get("current_version") is not None
+                    and getattr(registry, "get_" + kind)(executor_id) is None
+                ):
+                    add(kind, executor_id)
+            offset += len(rows)
+            if not rows or offset >= total:
+                break
+    return {"company": endpoints}
+
+
+def _unserved_executor_reason(agent_os: Any, kind: Optional[str], executor_id: Optional[str]) -> Optional[str]:
+    """Only implicit Goals leave code-defined registry entries off the run routes.
+
+    Check the owning OS, since several deployments can share a registry. Published
+    Studio components are loaded by the run routes separately from code entries.
+    """
+    if not getattr(agent_os, "_implicit_goals", False) or not executor_id or kind not in ("agent", "team", "workflow"):
+        return None
+    component = getattr(agent_os.registry, "get_" + kind)(executor_id)
+    if component is None:
+        if any(getattr(served, "id", None) == executor_id for served in getattr(agent_os, kind + "s") or []):
+            return None
+        from agno.db.base import ComponentType
+
+        catalog = agent_os.registry.component_db
+        row = catalog.get_component(executor_id, component_type=ComponentType(kind)) if catalog is not None else None
+        if row and row.get("current_version") is not None:
+            return None
+        return f"The {kind} '{executor_id}' is not served by this AgentOS."
+    if any(component is served for served in getattr(agent_os, kind + "s") or []):
+        return None
+    return (
+        f"The {kind} '{executor_id}' is registered but not served by this AgentOS. "
+        f"Include it in AgentOS({kind}s=[...]) or select a served executor."
+    )
+
+
+def _executor(
+    registry: Any,
+    executor_type: Optional[str],
+    executor_id: Optional[str],
+    accepting: bool = False,
+    *,
+    agent_os: Any = None,
+) -> Any:
     if (executor_type, executor_id) == ("agent", MINI_AGENT_ID):
         # Among framework IDs only Mini Agent executes Tasks. It is served for Company runs, outside the registry lists.
         component = getattr(registry, "_mini_agent", None)
         if component is None:
-            raise ValueError("Mini Agent is unavailable: configure CompanyConfig(model=...) or name another executor")
+            raise ValueError("Mini Agent is unavailable: configure GoalsConfig(model=...) or name another executor")
         return component
     if executor_type not in {"agent", "team", "workflow"} or executor_id in RESERVED_MANAGER_IDS:
         raise ValueError("Select a registered agent, team or workflow executor")
     component = _registered_component(registry, executor_type, executor_id)
     if component is None:
         raise ValueError("Task executor is missing from the registry")
+    reason = _unserved_executor_reason(agent_os, executor_type, executor_id)
+    if reason:
+        raise ValueError(reason)
     if not accepting:
         from agno.agent import RemoteAgent
         from agno.team import RemoteTeam
@@ -139,6 +223,7 @@ async def _reserve_task(db: Any, job: Dict[str, Any]) -> Optional[Dict[str, Any]
             user_id=payload.get("company_started_by", job.get("user_id")),
             run_db_id=payload["company_run_db_id"],
             session_user_id=job.get("user_id"),
+            automatic_dispatch=payload.get("company_automatic_dispatch"),
             **({"requested_from": payload["company_requested_from"]} if payload.get("company_requested_from") else {}),
             **({"context_sent": payload["company_context_sent"]} if payload.get("company_context_sent") else {}),
         )
@@ -391,6 +476,9 @@ async def _reconcile_task_run(
     invoked = _invoked_components(data)
     if invoked:
         result["invoked"] = invoked
+    question = _needs_input(task, data, invoked) if run["status"] == "COMPLETED" else None
+    if question:
+        result[NEEDS_INPUT_KEY] = question
     updated = await _call(
         db,
         "complete_task_run",
@@ -453,6 +541,7 @@ async def _enqueue_ticket(worker: Any, job: Dict[str, Any]) -> Dict[str, Any]:
             "company_task_attempt": submission["attempt"],
             "company_run_db_id": submission["run_db_id"],
             "company_started_by": submission.get("started_by"),
+            "company_automatic_dispatch": submission["automatic_dispatch"],
             **({"company_requested_from": submission["requested_from"]} if submission.get("requested_from") else {}),
             **({"company_context_sent": submission["context_sent"]} if submission.get("context_sent") else {}),
         },
@@ -579,6 +668,9 @@ async def _project_run(worker: Any, job: Dict[str, Any], status: str, error: Opt
         invoked = _invoked_components(data)
         if invoked:
             result["invoked"] = invoked
+        question = _needs_input(task, data, invoked)
+        if question:
+            result[NEEDS_INPUT_KEY] = question
     await _call(
         db,
         "complete_task_run",
@@ -642,7 +734,9 @@ async def _reservation_recorded(worker: Any, job: Dict[str, Any]) -> bool:
     return task is not None and task.get("job_id") == job["id"]
 
 
-async def _task_input(manager: Any, task: Dict[str, Any], *, accepted_execution: bool = False) -> str:
+async def _task_input(
+    manager: Any, task: Dict[str, Any], *, accepted_execution: bool = False, approved_pr_repo: Optional[str] = None
+) -> str:
     from agno.company.context import _task_context
 
     # Every executor starts with the brief and the evidence. No wiki page, Goal page, Source credential or
@@ -667,17 +761,35 @@ async def _task_input(manager: Any, task: Dict[str, Any], *, accepted_execution:
                 "status": previous.get("status"),
                 "content": content[:4000] if isinstance(content, str) else content,
             }
+            if previous.get(NEEDS_INPUT_KEY):
+                payload["previous_result"][NEEDS_INPUT_KEY] = previous[NEEDS_INPUT_KEY]
+        answered = [entry for entry in _review_replies(task) if entry.get("answers")]
+        if answered:
+            # The question an earlier attempt asked, with the answer a person gave to that attempt.
+            payload["answered_question"] = {
+                "question": answered[-1]["answers"]["question"],
+                "answer": answered[-1]["reason"],
+            }
     # Only the authorized execution route supplies this flag; a Task dictionary
     # or its brief alone does not establish acceptance.
     if accepted_execution:
+        scope = "Preserve the brief's scope and restrictions; acceptance grants no additional permissions."
+        if approved_pr_repo:
+            scope = (
+                f"The person approved delivering this change as a PR in {approved_pr_repo} only. "
+                "Respect any narrower limits in the brief and company rules. Verify the target, investigate, "
+                "implement, test and review the change. Push a dedicated branch and open or update its PR "
+                "without asking again. Address in-scope CI failures and review feedback available during this run. "
+                "Return the verified PR URL, summary and test results. Never merge or deploy."
+            )
         payload["execution_context"] = {
             "stage": "accepted_task_execution",
             "task_id": task["id"],
             "instructions": (
                 "Execute this accepted Task and return its deliverable with verification evidence. "
                 "This is execution, not a request to acknowledge or propose the Task. "
-                "This Task has been started: a line in the brief about waiting until someone starts the Task is met. "
-                "Preserve the brief's scope and restrictions; acceptance grants no additional permissions. "
+                "This Task has been started: any line about waiting until someone starts the Task is met. "
+                f"{scope} "
                 "If instructions conflict or the work cannot be completed within those bounds, "
                 "report the precise blocker and what remains undone. "
                 "State what you checked and how. If a person must decide before you can continue, "
@@ -685,6 +797,11 @@ async def _task_input(manager: Any, task: Dict[str, Any], *, accepted_execution:
                 + (
                     " This continues the same Task: act on review_feedback, a person's reply to "
                     + ("previous_result." if "previous_result" in payload else "its last attempt.")
+                    + (
+                        " answered_question holds the question an earlier attempt asked and the person's answer."
+                        if "answered_question" in payload
+                        else ""
+                    )
                     if feedback
                     else ""
                 )
@@ -700,7 +817,7 @@ def _review_feedback(task: Dict[str, Any]) -> Optional[str]:
     A return from review answers a result. A return from In progress is a reply only when it
     answered a run that failed or was cancelled, which its entry records as ended_run: the same move
     withdraws a queued attempt, and the reason of that is a note. A return to Backlog withdraws the
-    acceptance, and the work that is accepted next starts without the earlier replies. A run that failed
+    acceptance, and the work that is accepted next still starts with the earlier replies. A run that failed
     or was cancelled also moves the Task to review, with ended_run on that entry: it acted on no reply,
     so the replies are kept for the next attempt.
 
@@ -709,15 +826,22 @@ def _review_feedback(task: Dict[str, Any]) -> Optional[str]:
     hands: it is a note for people who read the Task's history, never an instruction to the new
     executor.
     """
-    replies: List[str] = []
+    return "\n\n".join(entry["reason"] for entry in _review_replies(task)) or None
+
+
+def _review_replies(task: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The history entries whose reasons are the review feedback of the Task's next attempt, oldest first."""
+    replies: List[Dict[str, Any]] = []
     for entry in task.get("transitions") or []:
         origin, target = entry.get("from"), entry.get("target")
-        if target == "backlog" or entry.get("worker_changed") or (target == "in_review" and not entry.get("ended_run")):
+        # Returning Ready work to review on the board leaves its reply for the next attempt.
+        finished_attempt = origin == "in_progress" and target == "in_review" and not entry.get("ended_run")
+        if entry.get("worker_changed") or finished_attempt:
             replies = []
         elif target == "ready" and (origin == "in_review" or (origin == "in_progress" and entry.get("ended_run"))):
             if entry.get("reason"):
-                replies.append(entry["reason"])
-    return "\n\n".join(replies) or None
+                replies.append(entry)
+    return replies
 
 
 _RUN_TOOLS = {"run_agent": "agent", "run_team": "team", "run_workflow": "workflow"}
@@ -759,6 +883,34 @@ def _invoked_components(run: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
             entry["status"] = result.get("status")
         invoked.append(entry)
     return invoked
+
+
+# The tool Mini Agent calls in a Task run to ask a person a question and end the attempt.
+ASK_A_PERSON_TOOL = "ask_a_person"
+_QUESTION_LENGTH = 1000
+
+
+def _needs_input(task: Dict[str, Any], run: Optional[Dict[str, Any]], invoked: List[Dict[str, Any]]) -> Optional[str]:
+    """The question a completed Mini Agent Task run left for a person, or None when it left none.
+
+    It is the question the run asked with its tool. A run that asked none and started a component that
+    paused is waiting on a person too, and says so. Runs of every other executor are not read.
+    """
+    if (task.get("executor_type"), task.get("executor_id")) != ("agent", MINI_AGENT_ID):
+        return None
+    for call in reversed((run or {}).get("tools") or []):
+        # A call that failed, such as one with an argument missing, ended the run too: its question is kept.
+        if call.get("tool_name") == ASK_A_PERSON_TOOL:
+            question = str((call.get("tool_args") or {}).get("question") or "").strip()
+            if question:
+                return question[:_QUESTION_LENGTH]
+    paused = [entry for entry in invoked if entry.get("status") == "PAUSED"]
+    if paused:
+        return (
+            f"The {paused[-1]['type']} {paused[-1]['id']} paused for a person's confirmation, which it cannot "
+            "get inside a Task run. How should this work go on?"
+        )
+    return None
 
 
 def _validate_executor_tools(component: Any) -> None:

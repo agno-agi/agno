@@ -112,6 +112,13 @@ _CLAUDE_LIMITS = {
 _EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 # AssistantMessage.error values that fail the same way on every attempt.
 _PERMANENT_ASSISTANT_ERRORS = {"authentication_failed", "billing_error", "invalid_request"}
+# Claude Code settings for every run. A run ends when Claude Code ends its turn, and nothing calls
+# Claude Code again when background work finishes. With the first setting Claude Code has no
+# background option on its Bash and subagent tools, and a command that reaches its time limit is
+# stopped. With the second Claude Code may give one foreground command a time limit of up to two
+# hours; its own maximum is ten minutes. A run in a sandbox is still bounded by the sandbox's
+# execution_timeout, which covers the whole turn.
+_FOREGROUND_ENV = {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1", "BASH_MAX_TIMEOUT_MS": "7200000"}
 
 
 class ClaudeResultError(RuntimeError):
@@ -180,6 +187,10 @@ class ClaudeAgent(BaseExternalAgent):
 
     The Claude Agent SDK runs Claude Code as a subprocess. Tool execution is handled
     internally by the SDK. tools selects built-in tools; allowed_tools pre-approves calls.
+
+    A run ends when Claude Code ends its turn, so Claude Code runs every command and subagent in
+    the foreground and the run waits for it. Claude Code may give one command a time limit of up
+    to two hours. A run in a sandbox is still bounded by the sandbox's execution_timeout.
 
     Args:
         name: Display name for this agent.
@@ -533,6 +544,16 @@ class ClaudeAgent(BaseExternalAgent):
                 **{name: "" for name in self._subscription_blocked_env},
                 **subscription,
             }
+        # A variable set in the agent's options or in this process's environment keeps its value.
+        # An empty value is one Claude Code does not use, so it counts as not set.
+        env = dict(opts.get("env") or {})
+        for name, value in _FOREGROUND_ENV.items():
+            preset = env[name] if name in env else os.environ.get(name)
+            if not preset:
+                env[name] = value
+            elif preset != value:
+                log_debug(f"ClaudeAgent keeps {name}={preset}; its own setting would be {value}")
+        opts["env"] = env
         partial = opts.get("include_partial_messages", False)
         if (partial and not streaming) or ("include_partial_messages" in self.options_kwargs and partial != streaming):
             raise ValueError("ClaudeAgent manages include_partial_messages; use run/arun(stream=...).")
@@ -868,6 +889,20 @@ class ClaudeAgent(BaseExternalAgent):
         tool result that is later in the transcript than every tool result before it and earlier
         than every tool result after it.
         """
+        # The stream includes progress before tool calls. When the SDK identifies the final
+        # answer in that stream, keep the progress in the events, out of the completed reply.
+        answer = run_state.get("stream_result")
+        if (
+            run.status == RunStatus.completed
+            and isinstance(run.content, str)
+            and answer
+            and answer == run_state.get("last_assistant_text")
+            and run.content != answer
+            and run.content.endswith(answer)
+            and run.messages
+            and run.messages[-1].content == run.content
+        ):
+            run.content = run.messages[-1].content = answer
         sdk_session_id = run_state.get("session_id")
         if not sdk_session_id or not run.messages:
             return
@@ -1548,6 +1583,9 @@ class ClaudeAgent(BaseExternalAgent):
                     yield ExternalRunStructuredOutputEvent(
                         run_id=run_id, agent_id=self.get_id(), structured_output=structured_output
                     )
+                elif got_text and isinstance(message.result, str) and message.result.strip():
+                    if kwargs.get("run_state") is not None:
+                        kwargs["run_state"]["stream_result"] = message.result
                 elif not got_text and message.result:
                     yield RunContentEvent(
                         run_id=run_id,
@@ -1557,6 +1595,10 @@ class ClaudeAgent(BaseExternalAgent):
                     )
 
             elif isinstance(message, sdk.AssistantMessage):
+                if kwargs.get("run_state") is not None and not getattr(message, "parent_tool_use_id", None):
+                    kwargs["run_state"]["last_assistant_text"] = "".join(
+                        block.text for block in message.content if isinstance(block, sdk.TextBlock)
+                    )
                 # Always extract tool calls from complete AssistantMessage
                 # (has full name + args). For text, only use if no StreamEvents.
                 for block in message.content:

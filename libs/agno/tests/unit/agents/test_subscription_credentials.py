@@ -190,10 +190,13 @@ class ClaudeOptions:
 def test_claude_on_the_host_is_started_without_the_api_key(monkeypatch):
     monkeypatch.setattr(claude_module, "_sdk", lambda: SimpleNamespace(ClaudeAgentOptions=ClaudeOptions))
     monkeypatch.setenv("CLAUDE_CODE_USE_VERTEX", "1")
+    for name in claude_module._FOREGROUND_ENV:
+        monkeypatch.delenv(name, raising=False)
     native = ClaudeOptions(env={"ANTHROPIC_API_KEY": "option-key", "KEEP": "1"})
     options = ClaudeAgent(id="claude-1", oauth_token="oauth-token-1", options=native)._build_options()
     # Claude Code inherits the host's environment, so each of these is overridden with nothing.
     assert options.env == {
+        **claude_module._FOREGROUND_ENV,
         "KEEP": "1",
         "ANTHROPIC_API_KEY": "",
         "ANTHROPIC_AUTH_TOKEN": "",

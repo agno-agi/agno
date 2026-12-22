@@ -1,6 +1,6 @@
 """Do Company work through Super Agent and exercise its Company tools without a model call.
 
-With CompanyConfig set, Super Agent holds the Company tools itself: company details,
+By default, Super Agent has tools to manage company details,
 Goals, Projects, Tasks, Sources, playbook and Routines. A Routine with no
 executor runs on Mini Agent, a restricted agent that can only propose work.
 
@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 
 from agno.db.sqlite import SqliteDb
 from agno.models.openai import OpenAIResponses
-from agno.os import AgentOS, CompanyConfig, OSManager
+from agno.os import AgentOS, OSManager
 from agno.run import RunContext
 from agno.tools.company import CompanyTools
 from fastapi.testclient import TestClient
@@ -26,7 +26,6 @@ if __name__ == "__main__":
         agent_os = AgentOS(
             db=db,
             manager=OSManager(model=model, access_docs=False),
-            company=CompanyConfig(model=model),
             user_isolation=True,
             telemetry=False,
         )
@@ -85,7 +84,7 @@ if __name__ == "__main__":
                 )
             )
             assert proposal["status"] == "backlog" and proposal["user_id"] == "alice"
-            # The file tree tools write a Goal's pages. Status is one of them.
+            # The file tree tools write a Goal's pages. Status is one of them, created by its first write.
             files = next(
                 t
                 for t in super_agent.tools
@@ -94,7 +93,7 @@ if __name__ == "__main__":
             files.write_company_file(
                 path="goals/" + goal["id"] + "/status.md",
                 content="# Status\n\nRelease notes proposed.\n",
-                expected_version=1,
+                expected_version=0,
                 _agno_run_context=context,
             )
 
