@@ -55,7 +55,13 @@ from agno.knowledge.remote_content.remote_content import (
 from agno.knowledge.remote_knowledge import RemoteKnowledge
 from agno.knowledge.reranker.base import Reranker
 from agno.knowledge.types import ContentType
-from agno.knowledge.utils import get_agno_metadata, merge_user_metadata, set_agno_metadata, strip_agno_metadata
+from agno.knowledge.utils import (
+    _is_managed_page,
+    get_agno_metadata,
+    merge_user_metadata,
+    set_agno_metadata,
+    strip_agno_metadata,
+)
 from agno.utils.http import async_fetch_with_retry
 from agno.utils.knowledge import strict_user_id_kwarg
 from agno.utils.log import log_debug, log_error, log_info, log_warning
@@ -198,6 +204,12 @@ class Knowledge(RemoteKnowledge):
             self.vector_db.create()
 
         self.construct_readers()
+
+    def _ensure_page_setup(self) -> None:
+        """Hook for collections that support automatic setup before a page operation."""
+
+    async def _aensure_page_setup(self) -> None:
+        """Async setup hook, called before reserving a read worker."""
 
     def _pages(self):
         from agno.knowledge.page._coordinator import PageCoordinator
@@ -366,6 +378,7 @@ class Knowledge(RemoteKnowledge):
         on_progress is a short synchronous observer; failures disable observation
         without failing publication. Use stream_sync_pages for bounded iteration.
         """
+        self._ensure_page_setup()
         return self._pages().sync(
             url=url,
             public_url=public_url,
@@ -394,6 +407,7 @@ class Knowledge(RemoteKnowledge):
         """
         from agno.knowledge.page._coordinator import SYNC_WORKERS
 
+        await self._aensure_page_setup()
         return await SYNC_WORKERS.run(
             self._pages().sync,
             url=url,
@@ -418,6 +432,7 @@ class Knowledge(RemoteKnowledge):
 
         if "on_progress" in kwargs:
             raise ValueError("stream_sync_pages manages its own progress observer")
+        self._ensure_page_setup()
         yield from SYNC_WORKERS.stream(self._pages().sync, seconds=3900, **kwargs)
 
     async def astream_sync_pages(self, **kwargs: Any) -> AsyncIterator[Union[PageSyncProgress, SyncReport]]:
@@ -427,6 +442,7 @@ class Knowledge(RemoteKnowledge):
 
         if "on_progress" in kwargs:
             raise ValueError("astream_sync_pages manages its own progress observer")
+        await self._aensure_page_setup()
         events = SYNC_WORKERS.astream(self._pages().sync, seconds=3900, **kwargs)
         # try/finally rather than contextlib.aclosing, which does not exist on Python 3.9.
         try:
@@ -439,12 +455,14 @@ class Knowledge(RemoteKnowledge):
         """Inspect the namespace's current storage/source binding without mutations."""
         from agno.knowledge.page._coordinator import READ_WORKERS
 
+        self._ensure_page_setup()
         return READ_WORKERS.run_sync(self._pages().inspect_source, seconds=5)
 
     async def ainspect_page_source(self) -> PageSourceBinding:
         """Async inspect_page_source on bounded workers."""
         from agno.knowledge.page._coordinator import READ_WORKERS
 
+        await self._aensure_page_setup()
         return await READ_WORKERS.run(self._pages().inspect_source, seconds=5)
 
     def migrate_page_source(
@@ -464,6 +482,7 @@ class Knowledge(RemoteKnowledge):
         """
         from agno.knowledge.page._coordinator import READ_WORKERS
 
+        self._ensure_page_setup()
         return READ_WORKERS.run_sync(
             self._pages().migrate_source,
             expected_source=expected_source,
@@ -478,6 +497,7 @@ class Knowledge(RemoteKnowledge):
         """Async migrate_page_source; cancellation retains capacity until transaction cleanup."""
         from agno.knowledge.page._coordinator import READ_WORKERS
 
+        await self._aensure_page_setup()
         return await READ_WORKERS.run(
             self._pages().migrate_source,
             expected_source=expected_source,
@@ -499,6 +519,7 @@ class Knowledge(RemoteKnowledge):
         max_output_bytes bounds the UTF-8 serialized SearchResult, including metadata,
         from 24,000 through 32,000 bytes. It controls output clipping, not ranking.
         """
+        self._ensure_page_setup()
         return self._pages().search(query, alternatives=alternatives, limit=limit, max_output_bytes=max_output_bytes)
 
     async def asearch_pages(
@@ -518,6 +539,7 @@ class Knowledge(RemoteKnowledge):
         from agno.knowledge.page._coordinator import READ_WORKERS
 
         try:
+            await self._aensure_page_setup()
             return await READ_WORKERS.run(
                 self._pages().search,
                 query,
@@ -539,6 +561,7 @@ class Knowledge(RemoteKnowledge):
         from agno.knowledge.page import PageError
 
         try:
+            self._ensure_page_setup()
             return self._pages().read(path, revision=revision, offset=offset, max_chars=max_chars)
         except (TimeoutError, asyncio.TimeoutError, PoolTimeout, DBAPIError) as exc:
             raise PageError() from exc
@@ -554,6 +577,7 @@ class Knowledge(RemoteKnowledge):
         from agno.knowledge.page._coordinator import READ_WORKERS
 
         try:
+            await self._aensure_page_setup()
             return await READ_WORKERS.run(
                 self._pages().read, path, revision=revision, offset=offset, max_chars=max_chars, seconds=2
             )
@@ -586,6 +610,7 @@ class Knowledge(RemoteKnowledge):
         if max_chars == 0:
             return None
         try:
+            self._ensure_page_setup()
             return READ_WORKERS.run_sync(
                 self._pages().read_full, path, revision=revision, max_chars=max_chars, seconds=timeout
             )
@@ -610,6 +635,7 @@ class Knowledge(RemoteKnowledge):
         if max_chars == 0:
             return None
         try:
+            await self._aensure_page_setup()
             return await READ_WORKERS.run(
                 self._pages().read_full, path, revision=revision, max_chars=max_chars, seconds=timeout
             )
@@ -624,6 +650,7 @@ class Knowledge(RemoteKnowledge):
         from agno.knowledge.page import PageError
 
         try:
+            self._ensure_page_setup()
             return self._pages().grep(query, prefix=prefix, ignore_case=ignore_case, limit=limit)
         except (TimeoutError, asyncio.TimeoutError, PoolTimeout, DBAPIError) as exc:
             raise PageError() from exc
@@ -639,6 +666,7 @@ class Knowledge(RemoteKnowledge):
         from agno.knowledge.page._coordinator import READ_WORKERS
 
         try:
+            await self._aensure_page_setup()
             return await READ_WORKERS.run(
                 self._pages().grep, query, prefix=prefix, ignore_case=ignore_case, limit=limit, seconds=2
             )
@@ -653,6 +681,7 @@ class Knowledge(RemoteKnowledge):
         from agno.knowledge.page import PageError
 
         try:
+            self._ensure_page_setup()
             return self._pages().list(prefix=prefix, cursor=cursor, limit=limit)
         except (TimeoutError, asyncio.TimeoutError, PoolTimeout, DBAPIError) as exc:
             raise PageError() from exc
@@ -666,6 +695,7 @@ class Knowledge(RemoteKnowledge):
         from agno.knowledge.page._coordinator import READ_WORKERS
 
         try:
+            await self._aensure_page_setup()
             return await READ_WORKERS.run(self._pages().list, prefix=prefix, cursor=cursor, limit=limit, seconds=2)
         except (TimeoutError, asyncio.TimeoutError, PoolTimeout, DBAPIError) as exc:
             raise PageError() from exc
@@ -1202,6 +1232,8 @@ class Knowledge(RemoteKnowledge):
             if filters:
                 raise ValueError("Page knowledge does not support filters")
             page_limit = max_results if max_results is not None else self.max_results
+            if page_limit == 0:
+                return []
             # The transform applies here too: it is configured on Knowledge, not on a store.
             # Passed as an alternative phrasing rather than replacing the query, so the
             # lexical half still ranks the question as asked.
@@ -1227,7 +1259,9 @@ class Knowledge(RemoteKnowledge):
 
             search_filters = self._inject_instance_scope_filter(filters)
 
-            _max_results = max_results or self.max_results
+            _max_results = max_results if max_results is not None else self.max_results
+            if _max_results == 0:
+                return []
             log_debug(f"Getting {_max_results} relevant documents for query: {query}")
             # The transform changes what is searched for; reranking still scores against
             # the question the caller asked, not an invented stand-in for it.
@@ -1269,6 +1303,8 @@ class Knowledge(RemoteKnowledge):
             if filters:
                 raise ValueError("Page knowledge does not support filters")
             page_limit = max_results if max_results is not None else self.max_results
+            if page_limit == 0:
+                return []
             # See the matching comment in ``search``.
             # See the matching comment in ``search``.
             transformed = await self._atransformed_query(query, run_response)
@@ -1292,7 +1328,9 @@ class Knowledge(RemoteKnowledge):
 
             search_filters = self._inject_instance_scope_filter(filters)
 
-            _max_results = max_results or self.max_results
+            _max_results = max_results if max_results is not None else self.max_results
+            if _max_results == 0:
+                return []
             log_debug(f"Getting {_max_results} relevant documents for query: {query}")
             search_limit = self._search_limit(_max_results)
             # See the matching comment in ``search``.
@@ -1333,6 +1371,9 @@ class Knowledge(RemoteKnowledge):
     # PUBLIC API - CONTENT MANAGEMENT METHODS
     # ==========================================
 
+    def _catalog_filters(self, *, listing: bool = False) -> Dict[str, Any]:
+        return {"linked_to": self.name} if listing else {}
+
     def get_content(
         self,
         limit: Optional[int] = None,
@@ -1347,13 +1388,14 @@ class Knowledge(RemoteKnowledge):
         if isinstance(self.contents_db, AsyncBaseDb):
             raise ValueError("get_content() is not supported for async databases. Please use aget_content() instead.")
 
+        self._ensure_page_setup()
         # A scoped read returns the caller's rows plus shared ones (user_id IS NULL)
         contents, count = self.contents_db.get_knowledge_contents(
             limit=limit,
             page=page,
             sort_by=sort_by,
             sort_order=sort_order,
-            linked_to=self.name,
+            **self._catalog_filters(listing=True),
             user_id=user_id,
         )
         return [self._content_row_to_content(row) for row in contents], count
@@ -1369,13 +1411,15 @@ class Knowledge(RemoteKnowledge):
         if self.contents_db is None:
             raise ValueError("No contents db provided")
 
+        await self._aensure_page_setup()
+        filters = self._catalog_filters(listing=True)
         if isinstance(self.contents_db, AsyncBaseDb):
             contents, count = await self.contents_db.get_knowledge_contents(
                 limit=limit,
                 page=page,
                 sort_by=sort_by,
                 sort_order=sort_order,
-                linked_to=self.name,
+                **filters,
                 user_id=user_id,
             )
         else:
@@ -1384,7 +1428,7 @@ class Knowledge(RemoteKnowledge):
                 page=page,
                 sort_by=sort_by,
                 sort_order=sort_order,
-                linked_to=self.name,
+                **filters,
                 user_id=user_id,
             )
         return [self._content_row_to_content(row) for row in contents], count
@@ -1398,7 +1442,8 @@ class Knowledge(RemoteKnowledge):
                 "get_content_by_id() is not supported for async databases. Please use aget_content_by_id() instead."
             )
 
-        content_row = self.contents_db.get_knowledge_content(content_id, user_id=user_id)
+        self._ensure_page_setup()
+        content_row = self.contents_db.get_knowledge_content(content_id, user_id=user_id, **self._catalog_filters())
         if content_row is None:
             return None
         return self._content_row_to_content(content_row)
@@ -1407,10 +1452,12 @@ class Knowledge(RemoteKnowledge):
         if self.contents_db is None:
             raise ValueError("No contents db provided")
 
+        await self._aensure_page_setup()
+        filters = self._catalog_filters()
         if isinstance(self.contents_db, AsyncBaseDb):
-            content_row = await self.contents_db.get_knowledge_content(content_id, user_id=user_id)
+            content_row = await self.contents_db.get_knowledge_content(content_id, user_id=user_id, **filters)
         else:
-            content_row = self.contents_db.get_knowledge_content(content_id, user_id=user_id)
+            content_row = self.contents_db.get_knowledge_content(content_id, user_id=user_id, **filters)
 
         if content_row is None:
             return None
@@ -1427,7 +1474,8 @@ class Knowledge(RemoteKnowledge):
                 "get_content_status() is not supported for async databases. Please use aget_content_status() instead."
             )
 
-        content_row = self.contents_db.get_knowledge_content(content_id, user_id=user_id)
+        self._ensure_page_setup()
+        content_row = self.contents_db.get_knowledge_content(content_id, user_id=user_id, **self._catalog_filters())
         if content_row is None:
             return None, "Content not found"
 
@@ -1439,10 +1487,12 @@ class Knowledge(RemoteKnowledge):
         if self.contents_db is None:
             raise ValueError("No contents db provided")
 
+        await self._aensure_page_setup()
+        filters = self._catalog_filters()
         if isinstance(self.contents_db, AsyncBaseDb):
-            content_row = await self.contents_db.get_knowledge_content(content_id, user_id=user_id)
+            content_row = await self.contents_db.get_knowledge_content(content_id, user_id=user_id, **filters)
         else:
-            content_row = self.contents_db.get_knowledge_content(content_id, user_id=user_id)
+            content_row = self.contents_db.get_knowledge_content(content_id, user_id=user_id, **filters)
 
         if content_row is None:
             return None, "Content not found"
@@ -1488,6 +1538,8 @@ class Knowledge(RemoteKnowledge):
 
         if content is None and self.contents_db is not None:
             content = self.get_content_by_id(content_id, user_id=user_id)
+        if content is not None and _is_managed_page(content.file_type, content.metadata):
+            return False
 
         # A site row owns its page rows: deleting it deletes them and their vectors.
         # ``_seen`` guards against a metadata cycle and marks the cascade for the
@@ -1587,6 +1639,8 @@ class Knowledge(RemoteKnowledge):
 
         if content is None and self.contents_db is not None:
             content = await self.aget_content_by_id(content_id, user_id=user_id)
+        if content is not None and _is_managed_page(content.file_type, content.metadata):
+            return False
 
         # See the matching cascade in ``remove_content_by_id``.
         seen = _seen if _seen is not None else set()
@@ -1642,6 +1696,8 @@ class Knowledge(RemoteKnowledge):
         contents, _ = self.get_content(user_id=user_id)
         all_removed = True
         for content in contents:
+            if _is_managed_page(content.file_type, content.metadata):
+                continue
             if content.id is not None and not self._content_is_shared(content, user_id):
                 if self.get_content_by_id(content.id, user_id=user_id) is None:
                     continue  # already removed by an earlier row's cascade
@@ -1656,6 +1712,8 @@ class Knowledge(RemoteKnowledge):
         contents, _ = await self.aget_content(user_id=user_id)
         all_removed = True
         for content in contents:
+            if _is_managed_page(content.file_type, content.metadata):
+                continue
             if content.id is not None and not self._content_is_shared(content, user_id):
                 if await self.aget_content_by_id(content.id, user_id=user_id) is None:
                     continue  # already removed by an earlier row's cascade
@@ -4826,6 +4884,8 @@ class Knowledge(RemoteKnowledge):
             if content_row is None:
                 log_warning(f"Content row not found for id: {content.id}, cannot update status")
                 return None
+            if _is_managed_page(content_row.type, content_row.metadata):
+                return None
             if user_id is not None and content_row.user_id is None:
                 # Shared content is readable by a scoped caller but not theirs to change
                 log_debug(f"Skipping update of content {content.id}: shared content is not owned by {user_id}")
@@ -4880,6 +4940,8 @@ class Knowledge(RemoteKnowledge):
                 content_row = self.contents_db.get_knowledge_content(content.id, user_id=user_id)
             if content_row is None:
                 log_warning(f"Content row not found for id: {content.id}, cannot update status")
+                return None
+            if _is_managed_page(content_row.type, content_row.metadata):
                 return None
             if user_id is not None and content_row.user_id is None:
                 # See the matching guard in ``_update_content``.

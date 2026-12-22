@@ -21,7 +21,6 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from agno.db.base import BaseDb, SessionType
-from agno.db.schemas.jobs import QueuedJob
 from agno.exceptions import (
     ComponentRehydrationError,
     InputCheckError,
@@ -40,10 +39,9 @@ from agno.os.auth import (
 from agno.os.event_streams import get_event_stream
 from agno.os.job_queue import (
     _new_queued_run_id,
+    aaccept_queued_run,
     aattach_waiting_on,
     acontinue_via_queue,
-    aenqueue_ticket,
-    aprepare_accepted_or_abort,
     araise_if_ticket_owns_continue,
     aticket_poll_fallback,
     component_is_queueable,
@@ -53,7 +51,6 @@ from agno.os.job_queue import (
     resolve_queue_scope,
     ticket_status_to_api,
     validate_seam_input,
-    wake_queue_worker,
 )
 from agno.os.middleware.user_scope import (
     MISSING_USER_IDENTITY,
@@ -75,10 +72,14 @@ from agno.os.routers.workflows.schema import WorkflowResponse
 from agno.os.schema import (
     BadRequestResponse,
     InternalServerErrorResponse,
+    ListSource,
     NotFoundResponse,
+    PaginatedResponse,
+    StoredComponentRef,
     UnauthenticatedResponse,
     ValidationErrorResponse,
     WorkflowSummaryResponse,
+    paginate_list,
 )
 from agno.os.settings import AgnoAPISettings
 from agno.os.utils import (
@@ -93,7 +94,9 @@ from agno.os.utils import (
     get_workflow_by_id,
     get_workflow_by_id_async,
     is_form_field_omitted,
+    is_served_from_code,
     no_stored_events_replay_meta,
+    public_payload,
     queued_run_tail_streamer,
     replayed_payload_to_sse,
     resolve_workflow,
@@ -486,17 +489,21 @@ async def handle_workflow_via_websocket(
                 session_id=session_id,
                 factory_input=factory_input,
             )
-            job = QueuedJob(
-                id=queued_run_id,
-                component_type="workflow",
-                component_id=getattr(workflow, "id", None) or workflow_id,
-                session_id=session_id,
-                user_id=user_id,
-                payload=queued_ws_payload,
-                max_attempts=queue_worker.config.max_attempts,
-                deployment_id=queue_worker.config.deployment_id,
-            ).to_dict()
-            enqueue_result = await aenqueue_ticket(queue_worker, job, workflow)
+            try:
+                enqueue_result = await aaccept_queued_run(
+                    queue_worker,
+                    workflow,
+                    "workflow",
+                    getattr(workflow, "id", None) or workflow_id,
+                    run_id=queued_run_id,
+                    session_id=session_id,
+                    user_id=user_id,
+                    payload=queued_ws_payload,
+                )
+            except HTTPException as he:
+                # The run row could not be prepared: the ticket is already cancelled
+                await websocket.send_text(json.dumps({"event": "error", "error": str(he.detail)}))
+                return
             if not enqueue_result["accepted"]:
                 # No Idempotency-Key over WS, so "duplicate" cannot legitimately
                 # happen on a fresh uuid - either way nothing was enqueued and
@@ -512,18 +519,6 @@ async def handle_workflow_via_websocket(
                         }
                     )
                 )
-                return
-            with contextlib.suppress(Exception):
-                # Fail-open: the queue row is already committed - a Redis blip
-                # must not kill an accepted submission (tails degrade gracefully)
-                await get_event_stream().register_run(queued_run_id, RunStatus.pending)
-            try:
-                await aprepare_accepted_or_abort(
-                    queue_worker, workflow, "workflow", queued_run_id, session_id, user_id, user_message
-                )
-                wake_queue_worker(queue_worker)
-            except HTTPException as he:
-                await websocket.send_text(json.dumps({"event": "error", "error": str(he.detail)}))
                 return
             await websocket.send_text(
                 json.dumps({"event": "queued", "run_id": queued_run_id, "session_id": session_id})
@@ -1238,7 +1233,7 @@ async def workflow_response_streamer(
                 yield format_sse_event(paused_event)
 
                 # Legacy WorkflowRunOutput event for backwards compatibility
-                run_dict = _last_run.to_dict()
+                run_dict = public_payload(_last_run.to_dict())
                 run_json = json.dumps(run_dict, default=json_serializer, separators=(",", ":"))
                 yield f"event: WorkflowRunOutput\ndata: {run_json}\n\n"
 
@@ -1415,7 +1410,7 @@ async def workflow_continue_response_streamer(
                 yield format_sse_event(paused_event)
 
                 # Legacy WorkflowRunOutput event for backwards compatibility
-                run_dict = _last_run.to_dict()
+                run_dict = public_payload(_last_run.to_dict())
                 run_json = json.dumps(run_dict, default=json_serializer, separators=(",", ":"))
                 yield f"event: WorkflowRunOutput\ndata: {run_json}\n\n"
 
@@ -1590,7 +1585,7 @@ def get_workflow_router(
 
     @router.get(
         "/workflows",
-        response_model=List[WorkflowSummaryResponse],
+        response_model=Union[List[WorkflowSummaryResponse], PaginatedResponse[WorkflowSummaryResponse]],
         response_model_exclude_none=True,
         tags=["Workflows"],
         operation_id="get_workflows",
@@ -1601,7 +1596,13 @@ def get_workflow_router(
             "- Workflow metadata (ID, name, description)\n"
             "- Input schema requirements\n"
             "- Step sequence and execution flow\n"
-            "- Associated agents and teams"
+            "- Associated agents and teams\n\n"
+            "**Filtering:** `source=code` lists only workflows defined in code, `source=studio` only "
+            "stored (Studio-built) components. Default and `source=all`: both. `published_only=true` leaves "
+            "out stored components that have no published version.\n\n"
+            "**Pagination (opt-in):** pass `page` and/or `limit` to get a `PaginatedResponse` "
+            "(`{data, meta}`). Without them the full list is returned as a plain array. At most 1000 "
+            "stored components are listed, so `total_count` stops there."
         ),
         responses={
             200: {
@@ -1621,7 +1622,17 @@ def get_workflow_router(
             }
         },
     )
-    async def get_workflows(request: Request) -> List[WorkflowSummaryResponse]:
+    async def get_workflows(
+        request: Request,
+        source: Optional[ListSource] = Query(
+            default=None, description="`code`, `studio` or `all` (default): which workflows to list."
+        ),
+        page: Optional[int] = Query(default=None, ge=1, description="Page number (1-indexed). Opt-in pagination."),
+        limit: Optional[int] = Query(default=None, ge=1, le=100, description="Workflows per page. Opt-in pagination."),
+        published_only: bool = Query(
+            default=False, description="Leave out stored components that have no published version."
+        ),
+    ) -> Union[List[WorkflowSummaryResponse], PaginatedResponse[WorkflowSummaryResponse]]:
         # Filter workflows based on user's scopes (only if authorization is enabled)
         if getattr(request.state, "authorization_enabled", False):
             from agno.os.auth import (
@@ -1643,13 +1654,17 @@ def get_workflow_router(
         else:
             accessible_workflows = os.workflows or []
 
-        workflows: List[WorkflowSummaryResponse] = []
-        if accessible_workflows:
+        # Code workflows first, then stored ones: one ordered list, filtered by
+        # source before slicing, so a page never overlaps or skips across the
+        # two and total_count only counts what the tab shows.
+        entries: List[Any] = []
+        if source != "studio":
             for workflow in accessible_workflows:
-                workflows.append(WorkflowSummaryResponse.from_workflow(workflow=workflow, is_component=False))
+                entries.append(WorkflowSummaryResponse.from_workflow(workflow=workflow, is_component=False))
 
-        if os.db and isinstance(os.db, BaseDb):
-            from agno.workflow.workflow import get_workflows
+        scoped_user_id = get_scoped_user_id(request)
+        if source != "code" and os.db and isinstance(os.db, BaseDb):
+            from agno.workflow.workflow import list_workflow_components
 
             # Exclude the ids this OS actually serves, which is exactly what
             # the code objects above render: a stored row sharing one of them
@@ -1658,20 +1673,37 @@ def get_workflow_router(
             # subtracting it instead would drop a stored workflow with nothing
             # left to list it back.
             exclude_ids = {wid for w in os.workflows or [] if (wid := getattr(w, "id", None)) is not None}
-            db_workflows = get_workflows(
-                db=os.db,
-                registry=os.registry,
-                exclude_component_ids=exclude_ids or None,
-                user_id=get_scoped_user_id(request),
+            # A stored component is published once it has a current version; code ones always list.
+            stored = [
+                StoredComponentRef(id=row["component_id"], row=row)
+                for row in list_workflow_components(
+                    db=os.db,
+                    exclude_component_ids=exclude_ids or None,
+                    user_id=scoped_user_id,
+                )
+                if not published_only or row.get("current_version") is not None
+            ]
+            # Apply the same RBAC filtering to stored workflows: without it, a
+            # caller whose scope excludes a workflow still saw its config here
+            # (the agents endpoint already filters)
+            if stored and getattr(request.state, "authorization_enabled", False):
+                stored = await afilter_resources_by_access(request, stored, "workflows")
+            entries.extend(stored)
+
+        # Slice before rebuilding: a stored workflow costs a config read and a rehydration.
+        page_entries, meta = paginate_list(entries, page, limit)
+
+        workflows: List[WorkflowSummaryResponse] = [
+            entry for entry in page_entries if isinstance(entry, WorkflowSummaryResponse)
+        ]
+        page_rows = [entry.row for entry in page_entries if isinstance(entry, StoredComponentRef)]
+        if page_rows and isinstance(os.db, BaseDb):
+            from agno.workflow.workflow import get_workflows_from_components
+
+            db_workflows = get_workflows_from_components(
+                db=os.db, components=page_rows, registry=os.registry, user_id=scoped_user_id
             )
-            if db_workflows:
-                # Apply the same RBAC filtering to DB-loaded workflows:
-                # without it, a caller whose scope excludes a workflow
-                # still saw its config here (the agents endpoint already
-                # filters)
-                if getattr(request.state, "authorization_enabled", False):
-                    db_workflows = await afilter_resources_by_access(request, db_workflows, "workflows")
-            for db_workflow in db_workflows or []:
+            for db_workflow in db_workflows:
                 try:
                     workflows.append(WorkflowSummaryResponse.from_workflow(workflow=db_workflow, is_component=True))
                 except Exception:
@@ -1679,7 +1711,9 @@ def get_workflow_router(
                     logger.exception(f"Error converting workflow {workflow_id} to response")
                     continue
 
-        return workflows
+        if meta is None:
+            return workflows
+        return PaginatedResponse(data=workflows, meta=meta)
 
     @router.get(
         "/workflows/{workflow_id}",
@@ -1749,7 +1783,10 @@ def get_workflow_router(
         if isinstance(workflow, RemoteWorkflow):
             return await workflow.get_workflow_config()
         else:
-            return await WorkflowResponse.from_workflow(workflow=workflow)
+            # As in the listing: one this OS was given is not a component, even when it was loaded from the db.
+            return await WorkflowResponse.from_workflow(
+                workflow=workflow, is_component=not is_served_from_code(workflow_id, os.workflows)
+            )
 
     @router.post(
         "/workflows/{workflow_id}/runs",
@@ -1927,8 +1964,6 @@ def get_workflow_router(
                     # 202/stream-accept must honor input_schema like the inline path (400)
                     validate_seam_input(workflow, message)
                     assert queue_worker is not None  # narrowed by stream_queueable
-                    from agno.run.base import RunStatus as _RS
-
                     queued_run_id = _new_queued_run_id()
                     queued_session_id = session_id  # non-empty: defaulted at the top of the endpoint
                     queued_stream_payload["scope"] = resolve_queue_scope(
@@ -1942,18 +1977,18 @@ def get_workflow_router(
                         session_id=queued_session_id,
                         factory_input=factory_input,
                     )
-                    job = QueuedJob(
-                        id=queued_run_id,
-                        component_type="workflow",
-                        component_id=getattr(workflow, "id", None) or workflow_id,
+                    queued_component_id = getattr(workflow, "id", None) or workflow_id
+                    enqueue_result = await aaccept_queued_run(
+                        queue_worker,
+                        workflow,
+                        "workflow",
+                        queued_component_id,
+                        run_id=queued_run_id,
                         session_id=queued_session_id,
                         user_id=user_id,
                         payload=queued_stream_payload,
-                        max_attempts=queue_worker.config.max_attempts,
-                        deployment_id=queue_worker.config.deployment_id,
                         idempotency_key=normalize_idempotency_key(request.headers.get("idempotency-key")),
-                    ).to_dict()
-                    enqueue_result = await aenqueue_ticket(queue_worker, job, workflow)
+                    )
                     if enqueue_result["reason"] == "queue_full":
                         raise HTTPException(status_code=429, detail="Job queue is full")
                     if enqueue_result["reason"] == "duplicate":
@@ -1963,7 +1998,7 @@ def get_workflow_router(
                                 status_code=409,
                                 detail="Idempotency-Key was already used but the original run could not be retrieved",
                             )
-                        ensure_duplicate_matches_component(existing, "workflow", job["component_id"], version=version)
+                        ensure_duplicate_matches_component(existing, "workflow", queued_component_id, version=version)
                         if not (existing.get("payload") or {}).get("stream"):
                             # The key was used by a NON-stream submission: its
                             # run never registers in the event stream, so a
@@ -1989,14 +2024,6 @@ def get_workflow_router(
                             ),
                             media_type="text/event-stream",
                         )
-                    with contextlib.suppress(Exception):
-                        # Fail-open: the queue row is already committed - a Redis blip
-                        # must not 500 an accepted submission (tails degrade gracefully)
-                        await get_event_stream().register_run(queued_run_id, _RS.pending)
-                    await aprepare_accepted_or_abort(
-                        queue_worker, workflow, "workflow", queued_run_id, queued_session_id, user_id, message
-                    )
-                    wake_queue_worker(queue_worker)
                     return StreamingResponse(queued_run_tail_streamer(queued_run_id), media_type="text/event-stream")
                 if queue_worker is not None:
                     log_warning(
@@ -2052,27 +2079,28 @@ def get_workflow_router(
                     session_id=queued_session_id,
                     factory_input=factory_input,
                 )
-                job = QueuedJob(
-                    id=queued_run_id,
-                    component_type="workflow",
-                    component_id=getattr(workflow, "id", None) or workflow_id,
+                queued_component_id = getattr(workflow, "id", None) or workflow_id
+                # Enqueue FIRST: the committed queue row is the acceptance.
+                # Rejected or duplicate submissions must leave no phantom
+                # PENDING run behind in the session. An accepted one gets its
+                # PENDING run row so pollers find it; a worker that already
+                # claimed the job wins.
+                enqueue_result = await aaccept_queued_run(
+                    queue_worker,
+                    workflow,
+                    "workflow",
+                    queued_component_id,
+                    run_id=queued_run_id,
                     session_id=queued_session_id,
                     user_id=user_id,
                     payload=queued_payload,
-                    max_attempts=queue_worker.config.max_attempts,
-                    deployment_id=queue_worker.config.deployment_id,
                     idempotency_key=normalize_idempotency_key(request.headers.get("idempotency-key")),
-                ).to_dict()
-
-                # Enqueue FIRST: the committed queue row is the acceptance.
-                # Rejected or duplicate submissions must leave no phantom
-                # PENDING run behind in the session.
-                enqueue_result = await aenqueue_ticket(queue_worker, job, workflow)
+                )
                 if enqueue_result["reason"] == "queue_full":
                     raise HTTPException(status_code=429, detail="Job queue is full")
                 if enqueue_result["reason"] == "duplicate" and enqueue_result["job"] is not None:
                     existing = enqueue_result["job"]
-                    ensure_duplicate_matches_component(existing, "workflow", job["component_id"], version=version)
+                    ensure_duplicate_matches_component(existing, "workflow", queued_component_id, version=version)
                     return JSONResponse(
                         status_code=202,
                         content={
@@ -2092,12 +2120,6 @@ def get_workflow_router(
                         status_code=409,
                         detail="Idempotency-Key was already used but the original run could not be retrieved",
                     )
-                # Accepted: persist the PENDING run row so pollers find it.
-                # Idempotent - a worker that already claimed the job wins.
-                await aprepare_accepted_or_abort(
-                    queue_worker, workflow, "workflow", queued_run_id, queued_session_id, user_id, message
-                )
-                wake_queue_worker(queue_worker)
                 return JSONResponse(
                     status_code=202,
                     content={"run_id": queued_run_id, "session_id": queued_session_id, "status": "PENDING"},
@@ -2182,7 +2204,7 @@ def get_workflow_router(
                     background_tasks=background_tasks,
                     **kwargs,
                 )
-                return run_response.to_dict()
+                return public_payload(run_response.to_dict())
 
         except InputCheckError as e:
             raise HTTPException(status_code=400, detail=str(e))
@@ -2492,7 +2514,7 @@ def get_workflow_router(
                     stream=False,
                     background_tasks=background_tasks,
                 )
-                return run_response.to_dict()
+                return public_payload(run_response.to_dict())
             # Same typed mapping as the agents continue endpoint: a
             # race-losing continue (the run moved past PAUSED between the
             # pre-check and dispatch) must answer 404/409/400 like the
@@ -2762,6 +2784,13 @@ def get_workflow_router(
             media_type="text/event-stream",
         )
 
+    async def require_poll_access(request: Request) -> None:
+        # Bounded workflow requests and verified service accounts poll with read permission.
+        public_workflow = getattr(request.state, "_agno_public_workflow_app", None) is request.app
+        service_account = getattr(request.state, "_agno_verified_pat_app", None) is request.app
+        action = "read" if public_workflow or service_account else "run"
+        await require_resource_access("workflows", action, "workflow_id")(request)
+
     @router.get(
         "/workflows/{workflow_id}/runs/{run_id}",
         tags=["Workflows"],
@@ -2775,7 +2804,7 @@ def get_workflow_router(
             200: {"description": "Run output retrieved successfully"},
             404: {"description": "Workflow or run not found", "model": NotFoundResponse},
         },
-        dependencies=[Depends(require_resource_access("workflows", "run", "workflow_id"))],
+        dependencies=[Depends(require_poll_access)],
     )
     async def get_workflow_run(
         request: Request,
@@ -2863,7 +2892,9 @@ def get_workflow_router(
         if not run_matches_component(run_output, "workflows", workflow_id):
             raise HTTPException(status_code=404, detail="Run not found")
 
-        return await aattach_waiting_on(getattr(request.app.state, "queue_worker", None), run_id, run_output.to_dict())
+        return await aattach_waiting_on(
+            getattr(request.app.state, "queue_worker", None), run_id, public_payload(run_output.to_dict())
+        )
 
     @router.get(
         "/workflows/{workflow_id}/runs",
@@ -2940,7 +2971,7 @@ def get_workflow_router(
         for run in runs:
             if not run_matches_component(run, "workflows", workflow_id):
                 continue
-            run_dict = run.to_dict()
+            run_dict = public_payload(run.to_dict())
             if status and run_dict.get("status") != status:
                 continue
             result.append(WorkflowRunSchema.from_dict(run_dict))

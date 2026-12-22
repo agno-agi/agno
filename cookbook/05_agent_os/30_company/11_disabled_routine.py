@@ -8,16 +8,16 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from agno.agent import Agent
-from agno.company import Product, Routine
 from agno.db.sqlite import SqliteDb
-from agno.os import AgentOS, CompanyConfig
+from agno.goals import Goal, Routine
+from agno.os import AgentOS
 from fastapi.testclient import TestClient
 
 if __name__ == "__main__":
     with TemporaryDirectory() as directory:
         db = SqliteDb(db_file=str(Path(directory) / "company.db"))
         reviewer = Agent(id="reviewer", db=db, telemetry=False)
-        product = Product(
+        goal = Goal(
             id="documentation",
             name="Documentation",
             routines=[
@@ -26,7 +26,7 @@ if __name__ == "__main__":
                     executor_type="agent",
                     executor_id="reviewer",
                     instructions="Review documentation and propose useful improvements.",
-                    cron_expr="0 9 * * *",
+                    cron="0 9 * * *",
                     enabled=False,
                 ),
             ],
@@ -34,7 +34,7 @@ if __name__ == "__main__":
         agent_os = AgentOS(
             db=db,
             agents=[reviewer],
-            company=CompanyConfig(products=[product]),
+            goals=[goal],
             telemetry=False,
         )
         with TestClient(agent_os.get_app()) as client:

@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from agno.agent.agent import Agent
     from agno.offload.store import ResultStore
 
+from agno.agent._init import chat_model
 from agno.agent.followup import FollowupConfig, model_identity
 from agno.db.base import BaseDb, ComponentType, SessionType
 from agno.db.schemas.scheduler import strip_reserved_run_metadata
@@ -28,6 +29,7 @@ from agno.db.utils import resolve_db_from_config
 from agno.exceptions import ComponentRehydrationError
 from agno.metrics import SessionMetrics
 from agno.models.base import Model
+from agno.models.decision.base import DecisionModel
 from agno.models.message import Message
 from agno.registry._reserved import RESERVED_MANAGER_IDS, _reserved_manager_id_message
 from agno.registry.registry import Registry, _memory_manager_resource_name
@@ -44,6 +46,7 @@ from agno.utils.agent import (
 from agno.utils.db_fallback import require_db_fallback_matches
 from agno.utils.log import log_debug, log_error, log_warning
 from agno.utils.merge_dict import merge_dictionaries
+from agno.utils.models.json_schema_model import rehydrate_inline_output_schema, serialize_output_schema
 from agno.utils.string import generate_id_from_name
 
 # MemoryManager.__init__ (agno/memory/manager.py) auto-generates
@@ -816,7 +819,7 @@ def to_dict(agent: Agent) -> Dict[str, Any]:
 
     # --- Agent Settings ---
     if agent.model is not None:
-        if isinstance(agent.model, Model):
+        if isinstance(agent.model, (Model, DecisionModel)):
             config["model"] = agent.model.to_dict()
         else:
             config["model"] = str(agent.model)
@@ -970,7 +973,7 @@ def to_dict(agent: Agent) -> Dict[str, Any]:
     if agent.model is not None and agent.tools and isinstance(agent.tools, list):
         _tools = parse_tools(
             agent,
-            model=agent.model,
+            model=chat_model(agent),
             tools=agent.tools,
         )
         _claimed_names: Set[str] = set()
@@ -1038,6 +1041,8 @@ def to_dict(agent: Agent) -> Dict[str, Any]:
     # --- Default tools settings ---
     if agent.read_chat_history:
         config["read_chat_history"] = agent.read_chat_history
+    if agent.search_chat_history:
+        config["search_chat_history"] = agent.search_chat_history
     if agent.update_knowledge:
         config["update_knowledge"] = agent.update_knowledge
     if agent.read_tool_call_history:
@@ -1073,6 +1078,8 @@ def to_dict(agent: Agent) -> Dict[str, Any]:
         # Skip if callable
     if agent.expected_output is not None:
         config["expected_output"] = agent.expected_output
+    if isinstance(agent.context, str):
+        config["context"] = agent.context
     if agent.additional_context is not None:
         config["additional_context"] = agent.additional_context
     if agent.markdown:
@@ -1115,10 +1122,9 @@ def to_dict(agent: Agent) -> Dict[str, Any]:
         elif isinstance(agent.input_schema, dict):
             config["input_schema"] = agent.input_schema
     if agent.output_schema is not None:
-        if isinstance(agent.output_schema, type) and issubclass(agent.output_schema, BaseModel):
-            config["output_schema"] = agent.output_schema.__name__
-        elif isinstance(agent.output_schema, dict):
-            config["output_schema"] = agent.output_schema
+        stored_schema = serialize_output_schema(agent.output_schema)
+        if stored_schema is not None:
+            config["output_schema"] = stored_schema
 
     # --- Parser and output settings ---
     if agent.parser_model is not None:
@@ -1356,6 +1362,8 @@ def from_dict(
             log_warning(f"Input schema {config['input_schema']} not found in registry, skipping.")
             del config["input_schema"]
 
+    if "output_schema" in config and isinstance(config["output_schema"], dict):
+        rehydrate_inline_output_schema(config, component_label)
     if "output_schema" in config and isinstance(config["output_schema"], str):
         schema_cls = registry.get_schema(config["output_schema"]) if registry else None
         if schema_cls:
@@ -1489,6 +1497,7 @@ def from_dict(
         followup_model=config.get("followup_model"),
         # --- Default tools settings ---
         read_chat_history=config.get("read_chat_history", False),
+        search_chat_history=config.get("search_chat_history", False),
         search_knowledge=config.get("search_knowledge", True),
         add_search_knowledge_instructions=config.get("add_search_knowledge_instructions", True),
         update_knowledge=config.get("update_knowledge", False),
@@ -1505,6 +1514,7 @@ def from_dict(
         description=config.get("description"),
         instructions=config.get("instructions"),
         expected_output=config.get("expected_output"),
+        context=config.get("context") if isinstance(config.get("context"), str) else None,
         additional_context=config.get("additional_context"),
         markdown=config.get("markdown", False),
         add_name_to_context=config.get("add_name_to_context", False),

@@ -68,9 +68,34 @@ class ToolExecution:
     # Enclosing tool invocation, when an external harness delegates work to a subagent.
     parent_tool_call_id: Optional[str] = None
 
+    # A tool's own record of a call it paused mid-call to ask the user, handed back on resume.
+    # Owned by the run: continue keeps the stored copy, never a client's.
+    resume_state: Optional[Dict[str, Any]] = None
+    # What paused the call mid-way, such as "mcp_elicitation". Such a call can pause again after it is
+    # answered, each time with a new requirement id, so a UI keys its forms on the requirement id.
+    pause_source: Optional[str] = None
+    # Names the current round of a mid-call pause. A client sends it back with its answers, so an
+    # answer to an earlier round (even one asking the same question) cannot answer this one.
+    pause_id: Optional[str] = None
+
+    # A mid-call pause that asks the user to open links, each {"url", "message"}, instead of a form
+    requires_url_action: Optional[bool] = None
+    # Answered like a confirmation: confirmed=True retries the tool (accept), confirmed=False declines
+    url_requests: Optional[List[Dict[str, str]]] = None
+
+    @property
+    def is_paused_mid_call(self) -> bool:
+        """Paused partway through by the tool itself, such as an MCP question: continuing resumes the same call."""
+        return self.result is None and self.is_paused and bool(self.pause_source)
+
     @property
     def is_paused(self) -> bool:
-        return bool(self.requires_confirmation or self.requires_user_input or self.external_execution_required)
+        return bool(
+            self.requires_confirmation
+            or self.requires_user_input
+            or self.external_execution_required
+            or self.requires_url_action
+        )
 
     def to_dict(self) -> Dict[str, Any]:
         _dict = asdict(self)
@@ -112,9 +137,51 @@ class ToolExecution:
             external_execution_silent=data.get("external_execution_silent"),
             approval_type=data.get("approval_type"),
             approval_id=data.get("approval_id"),
+            resume_state=data.get("resume_state"),
+            pause_source=data.get("pause_source"),
+            pause_id=data.get("pause_id"),
+            requires_url_action=data.get("requires_url_action"),
+            url_requests=data.get("url_requests"),
             metrics=ToolCallMetrics.from_dict(data["metrics"]) if data.get("metrics") else None,
             **{"created_at": data["created_at"]} if "created_at" in data else {},
         )
+
+
+def merge_tool_executions(current: Optional[List[ToolExecution]], incoming: List[ToolExecution]) -> List[ToolExecution]:
+    """Merge tool executions into a run's list.
+
+    An incoming entry replaces the stored one in place and a new one is appended. Entries the
+    incoming list does not carry stay: a streamed run and a continued run hold executions the
+    model response never saw. A stored child_run_id is kept when the incoming entry has none.
+
+    Matched on the call, not on tool_call_id alone: ids can repeat across turns (some providers
+    send none and a fallback like call_{i} is used), and each stored entry is matched at most once.
+    """
+    if current is None:
+        return list(incoming)
+    unmatched = list(range(len(current)))
+    for tool in incoming:
+        index = next((i for i in unmatched if _is_same_call(current[i], tool)), None)
+        if index is None:
+            current.append(tool)
+            continue
+        unmatched.remove(index)
+        if tool.child_run_id is None:
+            tool.child_run_id = current[index].child_run_id
+        current[index] = tool
+    return current
+
+
+def _is_same_call(stored: ToolExecution, incoming: ToolExecution) -> bool:
+    """Whether two tool executions are the same call."""
+    if stored is incoming:
+        return True
+    return (
+        bool(incoming.tool_call_id)
+        and stored.tool_call_id == incoming.tool_call_id
+        and stored.tool_name == incoming.tool_name
+        and stored.tool_args == incoming.tool_args
+    )
 
 
 @dataclass

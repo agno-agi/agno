@@ -316,6 +316,17 @@ class TestFormatMessagesEmptyParts:
         roles = [msg.role for msg in formatted]
         assert roles == ["user", "model", "user"]
 
+    def test_trailing_model_turn_gets_user_turn(self):
+        """A request ending with a model turn gets a trailing user turn, because Gemini rejects it otherwise."""
+        model = self._make_model()
+        messages = [
+            Message(role="user", content="What is 12 * 8?"),
+            Message(role="assistant", content="<thinking>\n12 * 8 = 96\n</thinking>"),
+        ]
+        formatted, _ = model._format_messages(messages)
+        assert [msg.role for msg in formatted] == ["user", "model", "user"]
+        assert formatted[-1].parts[0].text == "continue"
+
 
 def test_format_messages_nests_tool_result_media_in_function_response():
     model = Gemini(api_key="test-key")
@@ -965,3 +976,23 @@ def test_explicit_field_still_overrides_generation_config():
 
     assert config.temperature == 0.9
     assert config.top_k == 5
+
+
+def test_gemini_api_error_message_skips_an_aiohttp_text_method():
+    """The async client's error carries an aiohttp response, whose ``text`` is a coroutine method."""
+
+    class Response:
+        async def text(self):
+            return "unused"
+
+    error = RuntimeError("503 UNAVAILABLE. The model is overloaded.")
+    error.response = Response()  # type: ignore[attr-defined]
+
+    assert Gemini._format_api_error(error) == "503 UNAVAILABLE. The model is overloaded."
+
+
+def test_gemini_api_error_message_uses_a_response_body():
+    error = RuntimeError("400 INVALID_ARGUMENT")
+    error.response = MagicMock(text='{"error": {"message": "Unknown field"}}')  # type: ignore[attr-defined]
+
+    assert Gemini._format_api_error(error) == '{"error": {"message": "Unknown field"}}'

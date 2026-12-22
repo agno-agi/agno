@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from functools import partial
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -36,9 +37,16 @@ from agno.os.interfaces.slack.interactions import (
     parse_submit_payload,
     synthetic_submit_payload,
 )
-from agno.os.interfaces.slack.security import authorize_run, authorize_unmapped, can_act
+from agno.os.interfaces.slack.security import (
+    arecord_click,
+    authorize_run,
+    authorize_sender_again,
+    authorize_unmapped,
+    can_act,
+)
 from agno.os.interfaces.slack.types import ParsedDecision, RowActionContext, SubmitContext
 from agno.run.approval import aresolve_approval
+from agno.run.authorization import _confirmation_scope
 from agno.run.base import RunStatus
 from agno.run.requirement import RunRequirement
 from agno.utils.log import log_error, log_info
@@ -108,6 +116,7 @@ async def _decider_context(
     awaiting_ts: Optional[str],
     card_blocks: List[Dict[str, Any]],
     team_id: Optional[str] = None,
+    record: bool = True,
 ) -> Optional[EventContext]:
     """The paused event context of run_id when user may decide on it; posts the ephemeral and returns None otherwise."""
     # Remote entities keep their runs on the remote AgentOS
@@ -139,19 +148,28 @@ async def _decider_context(
 
     if not await can_act(ctx, user, event_context, client):
         await post_ephemeral(client, channel, user, _NOT_ALLOWED_MESSAGE, thread_ts)
+        # Only a click that submits is recorded, so repeated row clicks do not flood the decision log
+        if record:
+            await arecord_click(ctx, event_context, user, allowed=False, action="continue", client=client)
         return None
 
     # The owner's authority is checked again on every decision: a disabled or revoked owner's run does not resume
     if ctx.users is not None and ctx.users.get(event_context.owner) is not None:
-        if not await authorize_run(ctx, event_context, event_context.user_id, client, user, thread_ts):
+        if not await authorize_run(
+            ctx, event_context, event_context.user_id, client, user, thread_ts, action="continue"
+        ):
             return None
-    elif not await authorize_unmapped(ctx, event_context, client, user, thread_ts):
+    elif ctx.authorize_senders:
+        # The run's user is asked again as they are now: disabled, or moved to a role that no longer covers it
+        if not await authorize_sender_again(ctx, event_context, client, user, thread_ts, action="continue"):
+            return None
+    elif not await authorize_unmapped(ctx, event_context, client, user, thread_ts, action="continue"):
         return None
     return event_context
 
 
 async def _decidable_row(
-    payload: Dict[str, Any], client: AsyncWebClient, ctx: SlackContext
+    payload: Dict[str, Any], client: AsyncWebClient, ctx: SlackContext, approve: bool = False
 ) -> Optional[RowActionContext]:
     """The clicked row when its user may decide on the run; None otherwise."""
     row = extract_row_action_context(payload)
@@ -159,6 +177,10 @@ async def _decidable_row(
         return None
     user = (payload.get("user") or {}).get("id") or ""
     thread_ts = (payload.get("message") or {}).get("thread_ts") or row.card_ts
+    # A row click submits nothing, unless it is the Approve that completes the card and submits it
+    submits = (
+        approve and select_confirmation_row(row, selected="approve", include_reason_input=False).should_auto_submit
+    )
     event_context = await _decider_context(
         client,
         ctx,
@@ -170,6 +192,7 @@ async def _decidable_row(
         card_ts=row.card_ts,
         awaiting_ts=row.awaiting_ts,
         card_blocks=(payload.get("message") or {}).get("blocks") or [],
+        record=submits,
     )
     if event_context is None:
         return None
@@ -298,7 +321,7 @@ def _replace_admin_card(blocks: List[Dict[str, Any]], card: Dict[str, Any]) -> L
 
 
 async def handle_row_approve(payload: Dict[str, Any], client: AsyncWebClient, ctx: SlackContext) -> None:
-    row = await _decidable_row(payload, client, ctx)
+    row = await _decidable_row(payload, client, ctx, approve=True)
     if row is None:
         return
 
@@ -319,6 +342,40 @@ async def handle_row_reject(payload: Dict[str, Any], client: AsyncWebClient, ctx
     result = select_confirmation_row(row, selected="deny", include_reason_input=True)
     blocks = append_submit_if_needed(result.blocks, row.run_id, row.awaiting_ts, row.owner)
     await update_message(client, row.channel, row.card_ts, "Rejection pending", blocks)
+
+
+async def _pr_decision(
+    ctx: SlackContext, event: EventContext, client: Any, user: str, requirements: List[RunRequirement]
+) -> Optional[Dict[str, Any]]:
+    """Resolve the person approving publication independently of the conversation owner."""
+    from agno.os.interfaces.slack.handlers import _authorize_event
+
+    if user == event.owner:
+        return None
+    approved = [
+        tool.tool_args
+        for req in requirements
+        if (tool := req.tool_execution)
+        and tool.tool_name == "accept_company_task"
+        and tool.confirmed
+        and tool.tool_args
+        and tool.tool_args.get("start_and_open_pr_in")
+    ]
+    if not approved:
+        return None
+    principal = user
+    if ctx.resolve_user_identity and not (ctx.users or {}).get(user):
+        principal, _ = await ctx.lookup_cache.user_identity(client, user)
+    decider = replace(event, owner=user, user_id=principal, event={"user": user}, display_name=None, authority=None)
+    if not await _authorize_event(decider, client, ctx):
+        # The sender check already explained the refusal in Slack.
+        raise PermissionError
+    return {
+        "run_id": event.run_id,
+        "user_id": decider.user_id,
+        "approved": approved,
+        "authority": decider.authority.snapshot() if decider.authority is not None else None,
+    }
 
 
 async def handle_submit(payload: Dict[str, Any], client: AsyncWebClient, ctx: SlackContext) -> None:
@@ -371,17 +428,24 @@ async def handle_submit(payload: Dict[str, Any], client: AsyncWebClient, ctx: Sl
 
         readonly_blocks = response_blocks(original_blocks, sctx.state_values, requirements)
 
+        # Recorded as the HTTP gate records a permitted /continue: before it runs, so a refused continue keeps its row
+        await arecord_click(ctx, event_context, sctx.user_id, allowed=True, action="continue", client=client)
         try:
-            resumed = await continue_run(
-                event_context,
-                client,
-                ctx,
-                requirements,
-                decisions=decisions,
-                before_continue=partial(_record_approvals, ctx, sctx, decisions, requirements),
-                on_accepted=partial(_freeze_form, client, sctx, original_blocks, readonly_blocks),
-                clicker=sctx.user_id,
-            )
+            decision = await _pr_decision(ctx, event_context, client, sctx.user_id, requirements)
+        except PermissionError:
+            return
+        try:
+            with _confirmation_scope(decision):
+                resumed = await continue_run(
+                    event_context,
+                    client,
+                    ctx,
+                    requirements,
+                    decisions=decisions,
+                    before_continue=partial(_record_approvals, ctx, sctx, decisions, requirements),
+                    on_accepted=partial(_freeze_form, client, sctx, original_blocks, readonly_blocks),
+                    clicker=sctx.user_id,
+                )
         except DecisionRefused as exc:
             # The card stays live: the decision never reached the run
             await post_ephemeral(
@@ -499,6 +563,8 @@ async def handle_check_status(payload: Dict[str, Any], client: AsyncWebClient, c
             decided.reject(((approval or {}).get("resolution_data") or {}).get("note"))
             decided_text, decided_blocks = "Status: rejected", _replace_admin_card(blocks, card.to_dict())
 
+        # Recorded once the admin has decided, as a permitted /continue; a click on a pending approval writes no row
+        await arecord_click(ctx, event_context, user, allowed=True, action="continue", client=client)
         try:
             resumed = await continue_run(
                 event_context,

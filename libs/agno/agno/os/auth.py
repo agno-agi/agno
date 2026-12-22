@@ -2,7 +2,7 @@ import asyncio
 import hmac
 from functools import lru_cache
 from os import getenv
-from typing import Any, Dict, List, Literal, Optional, Set
+from typing import Any, Dict, Iterator, List, Literal, Optional, Set
 
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -29,6 +29,8 @@ def verify_internal_service_request(request: Request) -> bool:
     if len(headers) != 1 or not headers[0].lower().startswith("bearer "):
         return False
     token = headers[0][7:]
+    if getattr(request.state, "_agno_scheduler_account", None) is not None:
+        return hmac.compare_digest(token.encode(), request.app.state.scheduler_token.encode())
     internal = getattr(request.app.state, "internal_service_token", None)
     if not internal or not hmac.compare_digest(token, internal):
         return False
@@ -39,8 +41,18 @@ def verify_internal_service_request(request: Request) -> bool:
     return True
 
 
+async def _verify_public_run_token(request: Request) -> bool:
+    """A DB-only deployment has no outer auth middleware. Verify a supplied PAT here."""
+    if getattr(request.state, "_agno_verified_pat_app", None) is request.app:
+        return True
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not token.startswith(SERVICE_ACCOUNT_TOKEN_PREFIX):
+        return False
+    return await _authenticate_service_account(request, token, treat_unverifiable_as_anonymous=False)
+
+
 async def require_verified_public_workflow(request: Request, settings: AgnoAPISettings, workflow_id: str) -> None:
-    """Require real bearer verification on selected workflows, including open instances."""
+    """Require real bearer verification on bounded workflow routes, including open instances."""
     headers = request.headers.getlist("authorization")
     if len(headers) != 1 or not headers[0].lower().startswith("bearer ") or not headers[0][7:]:
         raise HTTPException(status_code=401, detail="Authorization required")
@@ -62,7 +74,7 @@ async def require_verified_public_workflow(request: Request, settings: AgnoAPISe
         action = "read" if request.method == "GET" else "run"
         if not await acheck_resource_access(request, workflow_id, "workflows", action):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
-    request.state._agno_public_workflow = True
+    request.state._agno_public_workflow_app = request.app
 
 
 @lru_cache(maxsize=1)
@@ -145,12 +157,12 @@ def provision_user_with_default_role(
     Shared by the three provisioning choke points (HTTP middleware, WebSocket connect, MCP
     identity bridge) so the behaviour is identical wherever a token first arrives.
 
-    Single-role model (a subject holds one role). The default is the role flagged
-    ``define_role(..., default=True)`` in the role store. If none is flagged and a role store is present,
-    the new user is left inert -- denied until an admin assigns a role -- and a warning is
-    logged, never a silent grant. With no role store (the scope plane) roles do not apply, so
-    nothing is granted and nothing is warned. Granting happens only on first creation, so a
-    later login never re-grants and never fights an admin who removed the role.
+    Single-role model (a subject holds one role). The default is the role flagged default in the
+    role store, by ``UserDirectory(default_role=...)`` or ``define_role(..., default=True)``. With
+    none flagged the new user gets no role: their token scopes still count, and an admin can assign
+    a role later. With no role store roles do not apply, so nothing is granted. Granting happens
+    only on first creation, so a later login never re-grants and never fights an admin who removed
+    the role.
 
     Returns the provisioned user row (so the caller can read ``disabled`` off it without a
     second query).
@@ -180,12 +192,6 @@ def provision_user_with_default_role(
                 role_store.assign(subject, role, actor="system:jit")
             except Exception as e:
                 log_warning(f"could not grant default role {role!r} to provisioned user {subject!r}: {e}")
-        else:
-            log_warning(
-                f"auto-provisioned user {subject!r} has no default role "
-                "(flag one with define_role(..., default=True)); "
-                "they are denied until a role is assigned"
-            )
     return user
 
 
@@ -244,12 +250,6 @@ async def aprovision_user_with_default_role(
                     await asyncio.to_thread(role_store.assign, subject, role, actor="system:jit")
             except Exception as e:
                 log_warning(f"could not grant default role {role!r} to provisioned user {subject!r}: {e}")
-        else:
-            log_warning(
-                f"auto-provisioned user {subject!r} has no default role "
-                "(flag one with define_role(..., default=True)); "
-                "they are denied until a role is assigned"
-            )
     return user
 
 
@@ -289,7 +289,8 @@ def create_dev_token(
     Args:
         sub: the user id this token authenticates as (the JWT ``sub``).
         secret: the signing key -- must match a value in ``verification_keys``.
-        scopes: optional scope strings (only meaningful on the scope plane; managed roles ignore them).
+        scopes: optional scope strings. They count beside managed roles too, unless the OS sets
+            ``Authorization(trust_token_scopes=False)``.
         audience: the ``aud`` claim; set it to your ``os_id`` when ``verify_audience=True``.
         email / name: written as claims so ``auto_provision`` can populate the directory row.
         expires_in: token lifetime in seconds (default 1 hour).
@@ -368,6 +369,21 @@ def caller_scopes_are_authoritative(request: Any) -> bool:
     return _caller_is_service_account(request) or token_scopes_are_authoritative(request)
 
 
+def planes_beside_token_scopes(request: Any) -> bool:
+    """Whether another plane decides beside the token's scopes for this caller.
+
+    True where AgentOS runs several planes at once (managed roles with token scopes trusted, or a
+    list of providers): a request the token's scopes do not allow may still be allowed by a stored
+    role. A gate that measures the caller by token scopes asks the provider as well, then. False
+    for a service account, which is measured by its own scopes alone, and on any single plane,
+    where the token's scopes either are the whole answer or are not consulted at all."""
+    from agno.os.authz._composite import CompositeAuthorizationProvider
+
+    if _caller_is_service_account(request):
+        return False
+    return isinstance(resolve_authorization_provider(request), CompositeAuthorizationProvider)
+
+
 def _provider_for(request: Any) -> AuthorizationProvider:
     """The provider that decides for *this caller*.
 
@@ -399,6 +415,17 @@ def _authorization_context(
     """
     admin_scope_raw = getattr(request.state, "admin_scope", None)
     admin_scope = admin_scope_raw if isinstance(admin_scope_raw, str) else None
+    scheduler = getattr(request.state, "_agno_scheduler_account", None)
+    if scheduler is not None:
+        from agno.os.service_accounts import get_principal
+
+        return AuthorizationContext(
+            principal_id=get_principal(scheduler.name),
+            roles=[scheduler.role.id],
+            resource_type=resource_type,
+            resource_id=resource_id,
+            action=action,
+        )
     return AuthorizationContext(
         principal_id=getattr(request.state, "user_id", None),
         scopes=list(getattr(request.state, "scopes", None) or []),
@@ -431,6 +458,41 @@ INTERNAL_SERVICE_SCOPES: List[str] = [
     "workflows:run",
     "schedules:read",
 ]
+
+
+def internal_http_scopes(method: str, path: str) -> List[str]:
+    if method == "POST" and path.startswith("/company/tasks/"):
+        from agno.company.execution import _automatic_task
+
+        task = _automatic_task.get()
+        if task is not None and path == f"/company/tasks/{task['id']}/runs":
+            return [*INTERNAL_SERVICE_SCOPES, "tasks:write", "wiki:read"]
+    return INTERNAL_SERVICE_SCOPES.copy()
+
+
+def scheduler_http_scopes(app: Any, method: str, path: str, required: List[str]) -> List[str]:
+    """Return the live grants needed for a dispatchable route. An empty result denies dispatch."""
+    from fastapi.routing import APIRoute
+    from starlette.routing import Match, Mount
+
+    def resolve(routes: Any, scope: Dict[str, Any], framework: bool = False) -> List[str]:
+        for entry in routes:
+            framework_owned = framework or getattr(entry, "_agno_framework_route", False)
+            # FastAPI's included routers expose effective matchers with their mount prefixes applied.
+            contexts = getattr(entry, "effective_route_contexts", None)
+            for matcher in contexts() if contexts else (entry,):
+                match, child = matcher.matches(scope)
+                if match != Match.FULL:
+                    continue
+                route = getattr(matcher, "original_route", matcher)
+                if isinstance(route, Mount):
+                    return resolve(route.routes, {**scope, **child}, framework_owned)
+                if required:
+                    return required if set(required).issubset(internal_http_scopes(method, path)) else []
+                return ["schedules:run"] if isinstance(route, APIRoute) and not framework_owned else []
+        return []
+
+    return resolve(app.routes, {"type": "http", "method": method, "path": path, "root_path": "", "headers": []})
 
 
 def get_auth_token_from_request(request: Request) -> Optional[str]:
@@ -548,12 +610,12 @@ def _has_jwt_middleware(app: Any) -> bool:
     return False
 
 
-def _has_authorization_middleware(app: Any) -> bool:
-    """Whether an agno auth middleware on the app, such as one added to a base_app, enforces authorization."""
+def _authorization_middlewares(app: Any) -> Iterator[Any]:
+    """The installed Agno middleware layers that enforce route permissions."""
     try:
         from agno.os.middleware.jwt import AuthMiddleware, jwt_kwargs_enable_authorization, jwt_kwargs_have_key_source
     except ImportError:
-        return False
+        return
     jwt_env_configured = _is_jwt_configured()
     for mw in getattr(app, "user_middleware", None) or []:
         cls = getattr(mw, "cls", None)
@@ -564,8 +626,11 @@ def _has_authorization_middleware(app: Any) -> bool:
         if not jwt_env_configured and not jwt_kwargs_have_key_source(kwargs):
             continue
         if jwt_kwargs_enable_authorization(kwargs):
-            return True
-    return False
+            yield mw
+
+
+def _has_authorization_middleware(app: Any) -> bool:
+    return next(_authorization_middlewares(app), None) is not None
 
 
 def _authorization_enforced(app: Any) -> bool:
@@ -630,6 +695,13 @@ def get_authentication_dependency(settings: AgnoAPISettings):
     """
 
     async def auth_dependency(request: Request, credentials: HTTPAuthorizationCredentials = Depends(security)) -> bool:
+        # A DB-only child has no AuthMiddleware to recheck a parent's PAT against its own route and database.
+        pat_app = getattr(request.state, "_agno_verified_pat_app", None)
+        if pat_app is not None and pat_app is not request.app:
+            if not credentials or not credentials.credentials.startswith(SERVICE_ACCOUNT_TOKEN_PREFIX):
+                raise HTTPException(status_code=401, detail="Invalid authentication token")
+            return await _authenticate_service_account(request, credentials.credentials)
+
         # If JWT authorization is enabled via settings (authorization=True on AgentOS)
         if settings and settings.authorization_enabled:
             return True
@@ -914,7 +986,9 @@ def check_resource_access(request: Request, resource_id: str, resource_type: str
     # security-key dependency) AFTER a constant-time token match; it lives on
     # request.state, which is server-populated per request and cannot be set by a client
     # (no header/body maps onto it), so it is unforgeable.
-    if getattr(request.state, "is_internal_service", False):
+    if getattr(request.state, "is_internal_service", False) and not getattr(
+        request.state, "_agno_scheduler_account", None
+    ):
         return True
 
     ctx = _authorization_context(
@@ -928,7 +1002,9 @@ def check_resource_access(request: Request, resource_id: str, resource_type: str
 
 async def acheck_resource_access(request: Request, resource_id: str, resource_type: str, action: str = "read") -> bool:
     """Async twin of :func:`check_resource_access` (awaits the provider off the loop)."""
-    if getattr(request.state, "is_internal_service", False):
+    if getattr(request.state, "is_internal_service", False) and not getattr(
+        request.state, "_agno_scheduler_account", None
+    ):
         return True
     ctx = _authorization_context(
         request,
@@ -997,18 +1073,7 @@ def require_resource_access(resource_type: str, action: str, resource_id_param: 
 
         # Get the resource_id from path parameters
         resource_id = request.path_params.get(resource_id_param)
-        # A verified public workflow GET is authorized as a read, even where the route's
-        # nominal action is stricter (main's public-workflow path).
-        effective_action = (
-            "read"
-            if (
-                getattr(request.state, "_agno_public_workflow", False)
-                and resource_type == "workflows"
-                and request.method == "GET"
-            )
-            else action
-        )
-        if resource_id and not await acheck_resource_access(request, resource_id, resource_type, effective_action):
+        if resource_id and not await acheck_resource_access(request, resource_id, resource_type, action):
             # Record the per-resource DENY. The route gate already logged an allow for
             # this request (with the concrete resource in the path), so a per-resource
             # ALLOW would only duplicate it -- but a per-resource DENY is otherwise
@@ -1022,7 +1087,7 @@ def require_resource_access(resource_type: str, action: str, resource_id_param: 
                 allowed=False,
                 target=f"{request.method} /{resource_type}/{resource_id}",
                 principal=getattr(request.state, "user_id", None),
-                required_scopes=[f"{resource_type}:{resource_id}:{effective_action}"],
+                required_scopes=[f"{resource_type}:{resource_id}:{action}"],
                 scopes=list(getattr(request.state, "scopes", None) or []),
                 claims=getattr(request.state, "claims", None),
                 reason="resource_access_denied",
@@ -1063,6 +1128,41 @@ def require_approval_resolved(db: Any) -> Any:
     return dependency
 
 
+def scopes_left_for_the_provider(request: Any, scopes: Optional[List[str]]) -> List[str]:
+    """The token scopes a gate hands the provider after its own token-scope rule has decided.
+
+    A gate that measures the caller by token scopes first has already given those scopes their
+    answer. When it then asks the provider, because another plane decides beside them, the scopes
+    are left out: the scope plane matches more loosely than a gate's own rule, and must not grant
+    what the gate has just refused. Where token scopes are not the caller's authority the gate
+    never measured them, and they are passed on as before for the provider to use or ignore."""
+    return [] if caller_scopes_are_authoritative(request) else list(scopes or [])
+
+
+def _approval_admin_question(request: Any, user_scopes: List[str]) -> Any:
+    """The answer the token's scopes give about approval-admin authority, or the context to ask
+    the provider with when they do not settle it."""
+    if request is None or caller_scopes_are_authoritative(request):
+        if has_required_scopes(list(user_scopes or []), ["approvals:write"]):
+            return True
+        # Another plane beside the token's scopes may hold the grant: an approver by stored role
+        # carries no scope on the token.
+        if request is None or not planes_beside_token_scopes(request):
+            return False
+    from agno.os.authz.provider import AuthorizationContext
+
+    admin_scope_raw = getattr(getattr(request, "state", None), "admin_scope", None)
+    return AuthorizationContext(
+        principal_id=getattr(request.state, "user_id", None),
+        scopes=scopes_left_for_the_provider(request, user_scopes),
+        claims=getattr(request.state, "claims", None) or {},
+        resource_type="approvals",
+        resource_id="*",
+        action="write",
+        admin_scope=admin_scope_raw if isinstance(admin_scope_raw, str) else None,
+    )
+
+
 def _caller_is_approval_admin(request: Any, user_scopes: List[str]) -> bool:
     """Does the caller hold approval-admin authority (``approvals:write``)?
 
@@ -1072,22 +1172,18 @@ def _caller_is_approval_admin(request: Any, user_scopes: List[str]) -> bool:
     the gate, AND a genuine admin-role holder (whose token carries no scopes claim) is not
     wrongly blocked from ever resolving an approval.
     """
-    if request is None or caller_scopes_are_authoritative(request):
-        return has_required_scopes(list(user_scopes or []), ["approvals:write"])
-    from agno.os.authz.provider import AuthorizationContext
+    question = _approval_admin_question(request, user_scopes)
+    if isinstance(question, bool):
+        return question
+    return resolve_authorization_provider(request).check(question)
 
-    admin_scope_raw = getattr(getattr(request, "state", None), "admin_scope", None)
-    provider = resolve_authorization_provider(request)
-    ctx = AuthorizationContext(
-        principal_id=getattr(request.state, "user_id", None),
-        scopes=list(user_scopes or []),
-        claims=getattr(request.state, "claims", None) or {},
-        resource_type="approvals",
-        resource_id="*",
-        action="write",
-        admin_scope=admin_scope_raw if isinstance(admin_scope_raw, str) else None,
-    )
-    return provider.check(ctx)
+
+async def _acaller_is_approval_admin(request: Any, user_scopes: List[str]) -> bool:
+    """Async twin of :func:`_caller_is_approval_admin`, so a role store on an async database answers."""
+    question = _approval_admin_question(request, user_scopes)
+    if isinstance(question, bool):
+        return question
+    return await resolve_authorization_provider(request).acheck(question)
 
 
 async def run_continuation_blocked_reason(
@@ -1117,7 +1213,7 @@ async def run_continuation_blocked_reason(
     # Approval-admins (approvals:write) bypass this gate — they can force-continue a run
     # for operational or debugging purposes. Decided provider-aware (see helper) so the
     # bypass can't be spoofed by a raw token scope under a managed-roles plane.
-    if _caller_is_approval_admin(request, user_scopes):
+    if await _acaller_is_approval_admin(request, user_scopes):
         return None
 
     fn = getattr(db, "get_approvals", None)

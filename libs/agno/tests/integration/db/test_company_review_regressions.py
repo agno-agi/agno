@@ -156,7 +156,9 @@ async def test_denied_ready_task_returns_to_backlog_once(system, monkeypatch, ht
             async def arequire(self, *args):
                 raise PermissionError("Missing agents:run permission")
 
-        monkeypatch.setattr("agno.os.authz.run_context.restore_authorization", lambda *args: DeniedAuthority())
+        monkeypatch.setattr(
+            "agno.os.authz.run_context.restore_authorization", lambda *args, **kwargs: DeniedAuthority()
+        )
     result = await tick(executor, db)
     assert result["status"] == "failed", result
     saved = await _call(db, "get_task", task["id"])
@@ -205,9 +207,10 @@ async def test_managed_role_revocation_withdraws_ready_task(system, tmp_path, is
     _, db, worker, _, components = system
     auth_db = SqliteDb(db_file=str(tmp_path / "revocation.db"))
     secret = "ready-revocation-tests-secret-at-least-32-bytes"
-    scopes = [
-        f"{resource}:{action}" for resource in ("products", "projects", "tasks") for action in ("read", "write")
-    ] + ["agents:writer:run", "wiki:read"]
+    scopes = [f"{resource}:{action}" for resource in ("goals", "projects", "tasks") for action in ("read", "write")] + [
+        "agents:writer:run",
+        "wiki:read",
+    ]
     authz = Authorization(db=auth_db, verification_keys=[secret], algorithm="HS256")
     authz.define_role("admin", ["agent_os:admin"])
     authz.define_role("runner", scopes)
@@ -248,3 +251,61 @@ async def test_managed_role_revocation_withdraws_ready_task(system, tmp_path, is
             assert (await _call(db, "get_schedule_runs", schedule["id"]))[1] == 1
     finally:
         auth_db.close()
+
+
+@pytest.mark.asyncio
+async def test_scheduler_executor_denial_preserves_ready_acceptance(system, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    client, db, _, os, _ = system
+    task = await accepted(client)
+    before = await _call(db, "get_task", task["id"])
+    executor, _ = await automation(system)
+
+    async def require_dispatch(db, provider, scopes, *resource):
+        if "agents:run" in scopes:
+            raise PermissionError("Scheduler role lacks the executor grant")
+
+    monkeypatch.setattr(os, "_scheduler_account", SimpleNamespace(_require_dispatch=require_dispatch))
+    monkeypatch.setattr(os, "_authz_role_store", SimpleNamespace(provider=AsyncMock()))
+    result = await tick(executor, db)
+    assert "Scheduler role lacks the executor grant" in str(result), result
+    current = await _call(db, "get_task", task["id"])
+    assert current["status"] == "ready" and current["transitions"] == before["transitions"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interrupt_at", ["role", "activation"])
+async def test_interrupted_scheduler_setup_resumes_once(system, monkeypatch, interrupt_at):
+    from unittest.mock import AsyncMock, Mock
+
+    from agno.os.authz import SCHEDULER, Authorization
+
+    _, db, _, _, _ = system
+
+    def startup():
+        auth = Authorization(db=db)
+        auth._wire(db)
+        account = auth._configure_scheduler_account(provision=True)
+        return auth, account
+
+    first, account = startup()
+    with monkeypatch.context() as patch:
+        if interrupt_at == "role":
+            patch.setattr(first, "aset_role_scopes", AsyncMock(side_effect=RuntimeError("interrupted")))
+        else:
+            mock = AsyncMock if isinstance(db, AsyncBaseDb) else Mock
+            patch.setattr(db, "_finish_scheduler_account_setup", mock(side_effect=RuntimeError("interrupted")))
+        with pytest.raises(RuntimeError, match="interrupted"):
+            await first._aprovision_service_accounts(db)
+    assert await account._status(db) == "unavailable"
+
+    restarted, account = startup()
+    await restarted._aprovision_service_accounts(db)
+    assert await account._status(db) == "active"
+    assert await restarted.aget_role_scopes("scheduler") == sorted(SCHEDULER)
+
+    await restarted.aremove_role("scheduler")
+    restarted, _ = startup()
+    await restarted._aprovision_service_accounts(db)
+    assert await restarted.aget_role("scheduler") is None

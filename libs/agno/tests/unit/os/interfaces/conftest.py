@@ -19,6 +19,11 @@ BOT_USER_ID = "U_SELF"
 SLACK_LIMIT = 12_000
 
 
+@pytest.fixture(autouse=True)
+def _no_refusal_note_wait(monkeypatch):
+    monkeypatch.setattr("agno.os.interfaces.slack.security._REFUSAL_NOTE_SECONDS", 0)
+
+
 def sign(body: bytes, timestamp: str, signing_secret: str = SIGNING_SECRET) -> str:
     sig_base = f"v0:{timestamp}:{body.decode()}"
     return "v0=" + hmac.new(signing_secret.encode(), sig_base.encode(), hashlib.sha256).hexdigest()
@@ -95,6 +100,7 @@ def make_async_client_mock():
             "user": {
                 "id": "U123",
                 "name": "testuser",
+                "is_email_confirmed": True,
                 "profile": {
                     "email": "test@example.com",
                     "display_name": "Test User",
