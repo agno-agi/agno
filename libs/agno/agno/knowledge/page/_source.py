@@ -17,7 +17,6 @@ import httpx
 
 from agno.fs._paths import normalize_path
 from agno.knowledge.page.types import PageMoved, PageNotMarkdown, SyncFailed
-from agno.knowledge.reader.llms_txt_reader import LLMsTxtReader
 from agno.utils.bounded import WorkBudget
 
 _URL_USERINFO = re.compile(r"(?i)(https?://)[^\s/@<>'\"]+@")
@@ -161,6 +160,8 @@ class PageSource:
     attempt_timeout_seconds = 10.0
 
     def __init__(self, url: str, public_url: Optional[str], budget: WorkBudget, *, local_origin: Optional[str] = None):
+        from agno.knowledge.reader.llms_txt_reader import LLMsTxtReader
+
         self.local_origin = local_origin
         # Keep the index spelling used by existing source bindings.
         self.url = source_url(url, allow_local=local_origin is not None)

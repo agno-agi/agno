@@ -107,3 +107,13 @@ an explicit setup call.
 **Result:** The first refresh returned `unchanged`, preserved the page revision and made no embedding calls.
 
 ---
+
+### 10_page_context.py
+
+**Status:** PASS
+
+**Description:** Ran the standalone search and both conversation turns against disposable PostgreSQL with a local site fixture, deterministic embeddings and a recording model.
+
+**Result:** The compact JSON included a citation URL and revision. Both requests received complete pages. The follow-up searched the current question, the previous one and both together.
+
+---

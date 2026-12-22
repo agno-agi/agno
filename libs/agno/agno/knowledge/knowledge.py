@@ -35,7 +35,10 @@ from agno.filters import EQ, FilterExpr
 from agno.knowledge.content import Content, ContentAuth, ContentStatus, FileData
 from agno.knowledge.document import Document
 from agno.knowledge.page import (
+    CompactPageSearch,
     GrepResult,
+    PageContext,
+    PageEvidence,
     PageList,
     PageRead,
     PageSearchConfig,
@@ -205,7 +208,7 @@ class Knowledge(RemoteKnowledge):
 
         self.construct_readers()
 
-    def _ensure_page_setup(self) -> None:
+    def _ensure_page_setup(self, *, timeout: float = 60) -> None:
         """Hook for collections that support automatic setup before a page operation."""
 
     async def _aensure_page_setup(self) -> None:
@@ -504,6 +507,42 @@ class Knowledge(RemoteKnowledge):
             target_source=target_source,
             dry_run=dry_run,
             seconds=5,
+        )
+
+    def context(
+        self,
+        *,
+        page_output: Optional[CompactPageSearch] = None,
+        include_previous_query: bool = False,
+        expand_pages: bool = True,
+        max_page_chars: int = 24_000,
+        expansion_timeout: Optional[float] = None,
+        renderer: Callable[[PageEvidence], str] = PageEvidence.render,
+    ) -> PageContext:
+        """Build a sync/async context provider for Agent or Team, without retrieving anything yet.
+
+        Set include_previous_query to search follow-ups with the previous and combined questions.
+        max_page_chars budgets expansion only. Later excerpts remain even after that budget or
+        expansion_timeout (seconds across all reads) runs out. Pass the same page_output to
+        get_tools(page_results=True, ...) to share query preparation and JSON limits.
+        """
+        if self.page_store is None:
+            raise ValueError("Page context requires a page_store")
+        _validate_full_page_read(max_page_chars, 2.0 if expansion_timeout is None else expansion_timeout)
+        if not isinstance(include_previous_query, bool) or not isinstance(expand_pages, bool):
+            raise ValueError("include_previous_query and expand_pages must be booleans")
+        if page_output is not None and not isinstance(page_output, CompactPageSearch):
+            raise ValueError("page_output must be a CompactPageSearch")
+        if not callable(renderer):
+            raise ValueError("renderer must be callable")
+        return PageContext(
+            knowledge=self,
+            page_output=page_output or CompactPageSearch(),
+            include_previous_query=include_previous_query,
+            expand_pages=expand_pages,
+            max_page_chars=max_page_chars,
+            expansion_timeout=expansion_timeout,
+            renderer=renderer,
         )
 
     def search_pages(
@@ -5447,6 +5486,7 @@ Make sure to pass the filters as [Dict[str: Any]] to the tool. FOLLOW THIS STRUC
         tool_description: Optional[str] = None,
         transport: Literal["chat", "mcp"] = "chat",
         max_output_bytes: int = 32000,
+        page_output: Optional[CompactPageSearch] = None,
         **kwargs,
     ) -> List[Any]:
         """Get tools to expose to the Agent or Team.
@@ -5464,7 +5504,8 @@ Make sure to pass the filters as [Dict[str: Any]] to the tool. FOLLOW THIS STRUC
             tool_name: Page search tool name when page_results is enabled.
             tool_description: Optional product description for the page search tool.
             transport: chat returns JSON text; mcp exposes SearchResult schema and execution errors.
-            max_output_bytes: Final page-search JSON bound (24000 through 32000 UTF-8 bytes).
+            max_output_bytes: Rich page-search JSON bound (24000 through 32000 UTF-8 bytes).
+            page_output: Opt into normalized queries and compact JSON with its own byte budget.
             **kwargs: Additional context.
 
         Returns:
@@ -5472,6 +5513,10 @@ Make sure to pass the filters as [Dict[str: Any]] to the tool. FOLLOW THIS STRUC
         """
         if self.page_store is not None and (knowledge_filters or enable_agentic_filters):
             raise ValueError("Page knowledge does not support filters")
+        if page_output is not None and not isinstance(page_output, CompactPageSearch):
+            raise ValueError("page_output must be a CompactPageSearch")
+        if page_output is not None and (not page_results or max_output_bytes != 32000):
+            raise ValueError("Use page_results=True and set the compact byte budget on page_output")
         if page_results:
             if self.page_store is None:
                 raise ValueError("page_results requires a page_store")
@@ -5484,6 +5529,7 @@ Make sure to pass the filters as [Dict[str: Any]] to the tool. FOLLOW THIS STRUC
                     transport=transport,
                     tool_name=tool_name,
                     description=tool_description,
+                    page_output=page_output,
                     max_output_bytes=max_output_bytes,
                     run_response=run_response,
                 )

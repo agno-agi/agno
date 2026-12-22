@@ -167,10 +167,10 @@ class DocsKnowledge(Knowledge):
             self._pending_setup = _SETUP_EXECUTOR.submit(copy_context().run, prepare)
             return self._pending_setup
 
-    def _ensure_page_setup(self, *, force: bool = False) -> None:
+    def _ensure_page_setup(self, *, force: bool = False, timeout: float = _SETUP_TIMEOUT) -> None:
         pending = self._start_setup(force=force)
         if pending is not None:
-            pending.result(timeout=_SETUP_TIMEOUT)
+            pending.result(timeout=min(timeout, _SETUP_TIMEOUT))
 
     async def _aensure_page_setup(self, *, force: bool = False) -> None:
         pending = self._start_setup(force=force)

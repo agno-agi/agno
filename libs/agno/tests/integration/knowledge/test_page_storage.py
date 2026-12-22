@@ -3898,3 +3898,44 @@ def test_docs_shared_url_database_and_studio_restart(engine, docs_site):
     finally:
         docs._pages().engine.dispose()
         db.db_engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_compact_context_retains_sections_across_republication(docs_site, monkeypatch):
+    from agno.knowledge.page import CompactPageSearch
+
+    docs, site = docs_site
+    assert docs.refresh().updated == 2
+    search = CompactPageSearch(score_field="confidence", score_precision=3)
+    context = docs.context(page_output=search)
+    saved = await search.arun(docs, " Agent  ", alternatives=["agent"])
+    hit = saved["results"][0]
+    assert hit["url"] == "https://public.example.org/docs/agent" and hit["path"] == "/agent"
+    assert docs.vector_db.embedder.calls[2:] == ["Agent"]
+    assert context.expand(saved).pages[0].body == site[docs.url + "/agent.md"]
+    site[docs.url + "/agent.md"] = "# Agent\n\nNewer version.\n"
+    assert (await docs.arefresh()).updated == 1
+
+    def unexpected_fetch(*args, **kwargs):
+        pytest.fail("reading the published index must not fetch the site")
+
+    monkeypatch.setattr(PageSource, "fetch", unexpected_fetch)
+    for evidence in (context.expand(saved), await context.aexpand(saved)):
+        first = evidence.pages[0]
+        assert first.unavailable and first.coverage == "excerpts" and first.revision == hit["revision"]
+        assert hit["content"] in first.body and "Newer version" not in evidence.render()
+        assert evidence.pages[1].coverage == "full"
+    fresh = search.run(docs, "Agent")
+    assert fresh["results"][0]["revision"] != hit["revision"]
+    assert "Newer version" in (await context.aexpand(fresh)).pages[0].body
+    before = len(docs.vector_db.embedder.calls)
+    for args in (
+        {"query": "x" * 501},
+        {"query": "x", "alternatives": ["a"] * 4},
+        {"query": "x", "alternatives": [" "]},
+    ):
+        with pytest.raises(ValueError):
+            docs.search_pages(**args)
+        with pytest.raises(ValueError):
+            await docs.asearch_pages(**args)
+    assert len(docs.vector_db.embedder.calls) == before
