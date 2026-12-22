@@ -3014,7 +3014,7 @@ def component_config_without_credentials(value: Any, *, public: bool = False, ap
             )
         ):
             result[key] = db_reference(item, public=public)
-        elif key == "db_url" and not isinstance(item, dict):
+        elif key == "db_url" and not isinstance(item, dict) and not (application_state and isinstance(item, str)):
             # A SQLAlchemy URL is a tuple. Walking it would expose the password as a list element.
             continue
         elif key == "db" and (
