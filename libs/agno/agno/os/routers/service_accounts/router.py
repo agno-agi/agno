@@ -8,7 +8,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 
-from agno.db.schemas.service_accounts import ServiceAccount
+from agno.db.schemas.service_accounts import ServiceAccount, ServiceAccountType
 from agno.os.middleware.user_scope import get_scoped_user_id
 from agno.os.routers.service_accounts.schema import (
     ServiceAccountCreate,
@@ -277,7 +277,12 @@ def get_service_accounts_router(os_db: Any, settings: Any) -> APIRouter:
             return item
         account = store.service_accounts.get(item.name)
         if account and account._id == item.id:
-            item.managed_by = "scheduler" if account == store.scheduler_service_account else "deployment"
+            account_type = (
+                ServiceAccountType.SCHEDULER
+                if account == store.scheduler_service_account
+                else ServiceAccountType.DECLARED
+            )
+            item.managed_by = account_type.managed_by
             item.role = account.role.id
         return item
 

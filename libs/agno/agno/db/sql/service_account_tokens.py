@@ -14,6 +14,7 @@ from agno.db.schemas.service_account_tokens import (
     credential_audit_table,
     credential_token_table,
 )
+from agno.db.schemas.service_accounts import ServiceAccountType
 
 
 class CredentialConflict(Exception):
@@ -180,7 +181,7 @@ class CredentialStore:
                 a.update()
                 .where(
                     a.c.id == account_id,
-                    a.c.managed_by == "deployment",
+                    a.c.managed_by == ServiceAccountType.DECLARED.managed_by,
                     a.c.retired_at.is_(None),
                     a.c.deployment_id == self.deployment_id,
                     a.c.revoked_at.is_(None),
@@ -227,7 +228,9 @@ class CredentialStore:
             if account_id is not None:
                 summary = summary.where(t.c.service_account_id == account_id)
             stats = summary.subquery()
-            managed = (a.c.deployment_id == self.deployment_id) & (a.c.managed_by == "deployment")
+            managed = (a.c.deployment_id == self.deployment_id) & (
+                a.c.managed_by == ServiceAccountType.DECLARED.managed_by
+            )
             last_used = case((managed, stats.c.last_used), else_=a.c.last_used_at)
             count = case((managed, func.coalesce(stats.c.active_count, 0)))
             query = base.outerjoin(stats, stats.c.service_account_id == a.c.id).add_columns(
@@ -264,7 +267,7 @@ class CredentialStore:
                     t.c.token_hash == digest if digest is not None else t.c.id == token_id,
                     t.c.revoked_at.is_(None),
                     t.c.expires_at > now,
-                    a.c.managed_by == "deployment",
+                    a.c.managed_by == ServiceAccountType.DECLARED.managed_by,
                     a.c.retired_at.is_(None),
                     a.c.deployment_id == self.deployment_id,
                     a.c.disabled_at.is_(None),
@@ -348,7 +351,7 @@ class CredentialStore:
                 .where(
                     a.c.id == account_id,
                     a.c.deployment_id == self.deployment_id,
-                    a.c.managed_by == "deployment",
+                    a.c.managed_by == ServiceAccountType.DECLARED.managed_by,
                     a.c.retired_at.is_(None),
                     a.c.role_id == role_id,
                     a.c.revoked_at.is_(None),

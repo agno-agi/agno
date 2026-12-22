@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
+from agno.db.schemas.service_accounts import ServiceAccountType
 from agno.os.schema import ScopeItem, ScopeSchema
 from agno.os.service_accounts import (
     DEFAULT_EXPIRY_DAYS,
@@ -104,7 +105,7 @@ class ServiceAccountResponse(BaseModel):
     def from_dict(cls, data: Dict[str, Any]) -> "ServiceAccountResponse":
         return cls(
             id=data["id"],
-            managed_by=data.get("managed_by") or "api",
+            managed_by=data.get("managed_by") or ServiceAccountType.API.managed_by,
             role=data.get("role_id"),
             disabled_at=data.get("disabled_at"),
             retired_at=data.get("retired_at"),
