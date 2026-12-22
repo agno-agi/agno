@@ -1099,6 +1099,7 @@ class BaseDb(ABC):
         eval_type: Optional[List[EvalType]] = None,
         deserialize: Optional[bool] = True,
         user_id: Optional[str] = None,
+        status: Optional[str] = None,
     ) -> Union[List[EvalRunRecord], Tuple[List[Dict[str, Any]], int]]:
         raise NotImplementedError
 
@@ -1109,6 +1110,9 @@ class BaseDb(ABC):
         raise NotImplementedError
 
     def update_eval_run_user_id(self, eval_run_id: str, user_id: str) -> None:
+        raise NotImplementedError
+
+    def update_eval_run_data(self, eval_run_id: str, eval_data: Dict[str, Any]) -> None:
         raise NotImplementedError
 
     # --- Traces ---
@@ -3666,6 +3670,7 @@ class AsyncBaseDb(ABC):
         eval_type: Optional[List[EvalType]] = None,
         deserialize: Optional[bool] = True,
         user_id: Optional[str] = None,
+        status: Optional[str] = None,
     ) -> Union[List[EvalRunRecord], Tuple[List[Dict[str, Any]], int]]:
         raise NotImplementedError
 
@@ -3676,6 +3681,9 @@ class AsyncBaseDb(ABC):
         raise NotImplementedError
 
     async def update_eval_run_user_id(self, eval_run_id: str, user_id: str) -> None:
+        raise NotImplementedError
+
+    async def update_eval_run_data(self, eval_run_id: str, eval_data: Dict[str, Any]) -> None:
         raise NotImplementedError
 
     # --- Traces ---
