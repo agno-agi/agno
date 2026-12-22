@@ -505,6 +505,7 @@ def _determine_tools_for_model(
                 log_warning(f"Could not add tool {tool}: {str(e)}")
 
     if _functions:
+        run_context._bind_references(run_response)
         # Check if any functions need media before collecting
         needs_media = any(
             entrypoint_accepts_media(func.entrypoint)
