@@ -372,6 +372,17 @@ class CaseResult:
     cancelled: bool = False
 
     @classmethod
+    def _skipped(cls, case: Case, status: str) -> "CaseResult":
+        return cls(
+            name=case.name,
+            tags=tuple(case.tags),
+            agent_id=resource_id(case.agent),
+            team_id=resource_id(case.team),
+            skipped=True,
+            error=f"skipped: suite aborted after {'cancelled' if status == 'CANCELLED' else 'failed'} run",
+        )
+
+    @classmethod
     def _from_dict(cls, data: Dict[str, Any]) -> "CaseResult":
         """Restore a checkpoint without restoring live responses or touching the agent."""
         fields = {
@@ -1042,7 +1053,8 @@ async def _arun_selected(
     selected: Sequence[Case],
     *,
     suite: Optional[EvalSuite] = None,
-    checkpoint: Optional[Callable[[CaseResult], Awaitable[None]]] = None,
+    results: Optional[List[CaseResult]] = None,
+    checkpoint: Optional[Callable[[], Awaitable[None]]] = None,
     default_timeout: int = 120,
     judge_model: Optional[Model] = None,
     db: Optional[Union[BaseDb, AsyncBaseDb]] = None,
@@ -1057,57 +1069,37 @@ async def _arun_selected(
         case._validate_ready()
     manifest = suite_manifest(suite, selected, judge_model) if suite else None
 
-    results: List[CaseResult] = []
+    if results is None:
+        results = []
+    cancelled = False
     for case in selected:
-        start_hook_error: Optional[str] = None
-        if on_case_start is not None:
-            try:
-                _call_presentation_hook(on_case_start, case)
-            except Exception as exc:
-                start_hook_error = f"hook: on_case_start {type(exc).__name__}: {exc}"
-        result = await _arun_case(
-            case,
-            default_timeout=default_timeout,
-            judge_model=judge_model,
-            db=db,
-            on_run_event=on_run_event,
-        )
-        if start_hook_error:
-            _append_error(result, start_hook_error)
+        if cancelled:
+            result = CaseResult._skipped(case, "CANCELLED")
+        else:
+            start_hook_error: Optional[str] = None
+            if on_case_start is not None:
+                try:
+                    _call_presentation_hook(on_case_start, case)
+                except Exception as exc:
+                    start_hook_error = f"hook: on_case_start {type(exc).__name__}: {exc}"
+            result = await _arun_case(
+                case,
+                default_timeout=default_timeout,
+                judge_model=judge_model,
+                db=db,
+                on_run_event=on_run_event,
+            )
+            if start_hook_error:
+                _append_error(result, start_hook_error)
+            cancelled = result.cancelled
         results.append(result)
         if on_case_end is not None:
             try:
                 _call_presentation_hook(on_case_end, case, result)
             except Exception as exc:
                 _append_error(result, f"hook: on_case_end {type(exc).__name__}: {exc}")
-        if checkpoint is not None:
-            await checkpoint(result)
-        if result.response is not None and result.response.status == RunStatus.cancelled:
-            # A server-side cancel_run (and a KeyboardInterrupt agno converts into a cancelled
-            # RunOutput) surfaces as status=cancelled - stop here rather than marching through
-            # the remaining cases. A terminal Ctrl-C under asyncio.run instead propagates
-            # CancelledError, which unwinds the suite before reaching this branch.
-            break
-
-    # The unrun remainder (non-empty only after a cancelled-run abort; the cancelled
-    # case's own result was appended before the break) stays visible everywhere a run
-    # case would be: in the payload AND through on_case_end, so hook-driven reporters
-    # cannot silently disagree with to_dict() about the case count.
-    for case in selected[len(results) :]:
-        result = CaseResult(
-            name=case.name,
-            tags=tuple(case.tags),
-            agent_id=resource_id(case.agent),
-            team_id=resource_id(case.team),
-            skipped=True,
-            error="skipped: suite aborted after cancelled run",
-        )
-        results.append(result)
-        if on_case_end is not None:
-            try:
-                _call_presentation_hook(on_case_end, case, result)
-            except Exception as exc:
-                _append_error(result, f"hook: on_case_end {type(exc).__name__}: {exc}")
+        if checkpoint is not None and not result.skipped:
+            await checkpoint()
 
     # Some toolkit transports schedule async close work after a case finishes.
     # Yielding once before the loop closes avoids "event loop is closed" noise.
