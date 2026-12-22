@@ -285,6 +285,76 @@ async def test_a_queued_run_is_handed_back_while_the_run_it_was_sent_to_cannot_b
     assert queue.tool_calls == ["work"]
 
 
+class _SteeredAsItAnswers(_TranscriptModel):
+    """Answers without a tool. The steer arrives during its first call, and its second call fails."""
+
+    def __init__(self, steer: Any):
+        super().__init__([], fail_on_call=2)
+        self._steer = steer
+
+    async def ainvoke(self, *args: Any, **kwargs: Any) -> Any:
+        if self.calls == 0:
+            await self._steer()
+        return self._next(args, kwargs)
+
+
+@pytest.mark.parametrize("checkpoint", [None, "tool-batch"])
+@pytest.mark.asyncio
+async def test_a_queued_run_a_failed_run_stores_without_a_tool_result_does_not_execute(
+    manager, checkpoint: Optional[str]
+):
+    # The run answers, takes the steer in after its answer, and fails on the model call that
+    # would answer it. A person who continues the failed run continues from its whole transcript,
+    # the steer included: the queued run must not run the same message as well.
+    from agno.db.schemas.jobs import QueuedJob
+
+    queue = _Queue(plan=[])
+    responses: List[httpx.Response] = []
+
+    async def _send() -> None:
+        responses.append(await queue.steer(queued_run_id=QUEUED))
+
+    queue.component.model = _SteeredAsItAnswers(_send)
+    queue.component.checkpoint = checkpoint
+    # One attempt: the failure is final, and what is left is a person continuing the run.
+    await queue.store.enqueue_job(
+        QueuedJob(
+            id=RUNNING,
+            component_type="agent",
+            component_id="component-1",
+            session_id=SESSION_ID,
+            payload={"input": "go", "kwargs": {}, "serialize_session": True},
+            max_attempts=1,
+        ).to_dict()
+    )
+    await queue.accept(QUEUED, MESSAGE)
+
+    assert await queue.run_next() == RUNNING
+
+    assert [r.status_code for r in responses] == [202]
+    assert (await queue.ticket(RUNNING))["status"] == "failed"
+    failed = await queue.run(RUNNING)
+    assert failed.status == RunStatus.error
+    assert [m.role for m in failed.messages] == ["user", "assistant", "user"]
+    assert len(_steer_messages(failed)) == 1
+
+    assert await queue.run_next() == QUEUED
+
+    assert (await queue.ticket(QUEUED))["status"] == "cancelled"
+    assert (await queue.run(QUEUED)).status == RunStatus.cancelled
+    # A checkpointed run acknowledges a steer once a retry would resume with it, which this one
+    # would not. The steer is not taken from it: started over from its input, which drops what it
+    # stored, the run takes the message in again.
+    assert [s.id for s in manager.get_pending_steers(RUNNING)] == ([QUEUED] if checkpoint else [])
+
+    # Continued, the failed run answers the steer, which it holds once.
+    queue.component.model = _TranscriptModel([])
+    continued = await queue.component.acontinue_run(run_id=RUNNING, session_id=SESSION_ID)
+    assert continued.status == RunStatus.completed
+    assert len(_steer_messages(continued)) == 1
+    assert manager.get_pending_steers(RUNNING) == []
+
+
 class _AnswersNothing:
     """A database that answers a read it could not make with nothing, as AsyncPostgresDb does."""
 

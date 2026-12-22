@@ -521,17 +521,12 @@ async def astored_steers(
         return []
 
 
-# A run with one of these statuses is not executed again: what it stores is all it will ever hold.
-_FINAL_STATUSES = ("COMPLETED", "CANCELLED", "REGENERATED")
-
-
 def _holds_steer(run: Any, steer_id: str) -> bool:
+    # Whatever the run's status. A failed run that is continued starts from its whole transcript,
+    # so a steer it stores is one it will answer. This is not the rule of _steers_in(), which says
+    # what a retry of the queue resumes from, and so what may be acknowledged.
     if run is None:
         return False
-    status = run.get("status") if isinstance(run, dict) else getattr(run, "status", None)
-    if str(getattr(status, "value", status)).upper() not in _FINAL_STATUSES:
-        # A run that can be executed again holds the steer only if that execution starts from it.
-        return bool(_steers_in(run, [steer_id]))
     messages = (run.get("messages") if isinstance(run, dict) else getattr(run, "messages", None)) or []
     return any(
         (message.get("id") if isinstance(message, dict) else getattr(message, "id", None)) == steer_id
@@ -566,8 +561,9 @@ def holds_steer(
 ) -> bool:
     """Whether the stored run holds the steer, for a run that has stopped executing.
 
-    A completed or cancelled run holds a steer it stores as a message. A run that can be
-    executed again (a failed one) holds it only when that execution would start from it.
+    A run holds a steer it stores as a message, whatever its status: a failed run that is
+    continued starts from everything it stores, with or without a tool result. That is not the
+    rule of :func:`stored_steers`, which says what a retry of the queue resumes from.
     Unlike :func:`stored_steers` this does not catch what the database raises: the caller decides
     from the answer whether the steer's message still has to run, and must not take a failed read for a no.
 

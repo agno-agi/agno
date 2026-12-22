@@ -1101,9 +1101,10 @@ def _stored(status: str, *roles_and_ids: tuple) -> Dict[str, Any]:
         (_stored("CANCELLED", ("user", "in"), ("user", "steer-1")), True),
         (_stored("REGENERATED", ("user", "in"), ("user", "steer-1")), True),
         (_stored("COMPLETED", ("user", "in"), ("assistant", "out")), False),
-        # A failed run is continued from its last tool result; before one, it starts over without the steer.
+        # A failed run that is continued starts from all it stores, with or without a tool result.
         (_stored("ERROR", ("user", "in"), ("tool", "t1"), ("user", "steer-1")), True),
-        (_stored("ERROR", ("user", "in"), ("user", "steer-1")), False),
+        (_stored("ERROR", ("user", "in"), ("assistant", "out"), ("user", "steer-1")), True),
+        (_stored("ERROR", ("user", "in"), ("user", "steer-1")), True),
         (_stored("ERROR", ("user", "in"), ("tool", "t1")), False),
         (None, False),
     ],

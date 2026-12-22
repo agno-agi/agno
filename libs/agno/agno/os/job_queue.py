@@ -2571,13 +2571,19 @@ class QueueWorker:
         run did not take the message in. True when this claim must not execute the run.
 
         The run it was sent to has stopped executing: this ticket waited behind it in its session,
-        so what that run stores is all it took in. The steer is withdrawn before the stored run is
-        read, so a later continue of that run cannot take in a message this ticket ran.
+        so what that run stores is all it took in, and it takes in nothing more while this claim
+        holds the session.
 
         Delivered: the run row is cancelled as one that never started and the ticket is settled
-        with it. Not delivered: the run executes as any other. When the steer cannot be withdrawn
-        or the stored run cannot be read, the ticket is handed back and claimed again shortly,
-        without counting as an attempt: executing on a guess would answer the message twice.
+        with it. The steer is left as it is: a checkpointed run that failed before its first tool
+        result stores the steer and has not acknowledged it, so it takes the message in again if it
+        is started over from its input, and skips the id it already holds if it is continued.
+        Not delivered: the steer is withdrawn, so a later continue of that run cannot take in a
+        message this ticket ran, and the run executes as any other.
+
+        When the stored run cannot be read or the steer cannot be withdrawn, the ticket is handed
+        back and claimed again shortly, without counting as an attempt: executing on a guess would
+        answer the message twice.
         """
         from agno.db.schemas.jobs import STEERED_INTO_PAYLOAD_KEY
 
@@ -2591,15 +2597,16 @@ class QueueWorker:
 
         job_id = job["id"]
         try:
-            # A withdrawal that raises when the steer may still be held, where acknowledging would not.
-            await awithdraw_steers(target, [job_id])
             # This run's own row was made durable above, in the session of the run it was sent to:
             # a read that shows neither run is a failed read, not a run that took nothing in.
             delivered = await aholds_steer(db, target, job["session_id"], job_id, stored_run_id=job_id)
+            if not delivered:
+                # A withdrawal that raises when the steer may still be held, where acknowledging would not.
+                await awithdraw_steers(target, [job_id])
         except Exception as e:
             log_warning(
-                f"Job queue: could not withdraw the steer of job {job_id} from run {target}, or tell whether "
-                f"the run took it in ({e}); handing the ticket back to decide on its next claim"
+                f"Job queue: could not tell whether run {target} took in the steer of job {job_id}, or "
+                f"withdraw it ({e}); handing the ticket back to decide on its next claim"
             )
             if not await self._arelease_ticket(component, job):
                 log_error(
