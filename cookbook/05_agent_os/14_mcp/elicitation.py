@@ -2,10 +2,12 @@
 Ask the MCP client's user to resolve paused runs
 ================================================
 
-When an agent or team served over MCP pauses for a tool confirmation or for
-user input, AgentOS asks the client's user through MCP elicitation and continues
-the run, instead of returning a PAUSED result for continue_run. A team asks
-about its members' pauses too, and the question names the member that asks.
+When an agent, team or workflow served over MCP pauses for a tool confirmation
+or for user input, AgentOS asks the client's user through MCP elicitation and
+continues the run, instead of returning a PAUSED result for continue_run. A team
+asks about its members' pauses too, and the question names the member that asks.
+A workflow asks about its steps (a confirmation, a form, a route or an output
+review) and about an agent or team paused inside a step, naming the step.
 
 It asks only when the client supports elicitation. Other clients still get the
 PAUSED result. Set MCPConfig(elicit_on_pause=False) to always return it.
@@ -23,6 +25,14 @@ from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
 from agno.team import Team
 from agno.tools import tool
+from agno.workflow import Step, Workflow
+from agno.workflow.types import (
+    HumanReview,
+    OnReject,
+    StepInput,
+    StepOutput,
+    UserInputField,
+)
 
 # ---------------------------------------------------------------------------
 # Create an MCP-enabled AgentOS
@@ -81,12 +91,66 @@ operations_team = Team(
     ),
 )
 
+
+# A workflow asks for the version with a form, confirms the deploy step, and lets its
+# agent step ask before restart_service runs
+def prepare_release(step_input: StepInput) -> StepOutput:
+    user_input = (step_input.additional_data or {}).get("user_input") or {}
+    return StepOutput(
+        content=f"Prepared release {user_input.get('version')} of the payments service"
+    )
+
+
+def deploy_release(step_input: StepInput) -> StepOutput:
+    return StepOutput(content=f"Deployed. {step_input.previous_step_content}")
+
+
+release_agent = Agent(
+    id="release-agent",
+    name="Release Agent",
+    model=OpenAIResponses(id="gpt-5.6-luna"),
+    tools=[restart_service],
+    instructions=(
+        "Restart the payments service with restart_service right away. "
+        "Do not ask for confirmation in chat: the tool asks the user."
+    ),
+)
+
+release_workflow = Workflow(
+    id="release-workflow",
+    name="Release Workflow",
+    db=db,
+    steps=[
+        Step(
+            name="prepare",
+            executor=prepare_release,
+            human_review=HumanReview(
+                requires_user_input=True,
+                user_input_message="Which version should be released?",
+                user_input_schema=[UserInputField(name="version", field_type="str")],
+            ),
+        ),
+        Step(
+            name="deploy",
+            executor=deploy_release,
+            human_review=HumanReview(
+                requires_confirmation=True,
+                confirmation_message="Deploy this release to production?",
+                # Refusing the deploy stops the release; the default skips the step and goes on
+                on_reject=OnReject.cancel,
+            ),
+        ),
+        Step(name="restart", agent=release_agent),
+    ],
+)
+
 agent_os = AgentOS(
     id="mcp-elicitation-os",
     description="AgentOS that asks the MCP client's user to resolve paused runs.",
     db=db,
     agents=[operations_agent],
     teams=[operations_team],
+    workflows=[release_workflow],
     mcp=True,
 )
 app = agent_os.get_app()

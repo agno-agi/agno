@@ -11,6 +11,7 @@ import base64
 import binascii
 import json
 import logging
+from collections import OrderedDict
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -49,7 +50,27 @@ _HANDLE_VERSION = 1
 
 # The components a task can run. A task id names its component by REST path segment ("agents"), as ids already
 # handed out do; queue tickets and messages use the enum's value ("agent")
-_TASK_COMPONENTS = (ComponentType.AGENT, ComponentType.TEAM)
+_TASK_COMPONENTS = (ComponentType.AGENT, ComponentType.TEAM, ComponentType.WORKFLOW)
+
+# How many declined questions a worker remembers before it forgets the oldest
+_DECLINED_LIMIT = 1024
+
+# Questions a task's user declined, by run id and pause id. A workflow step that needs an answer stays paused
+# when its question is declined, so the task stops asking it and hands the run to continue_run. Kept in memory
+# on this worker only, never written to the run: a poll another worker serves, or one after a restart, asks again
+_declined: "OrderedDict[Tuple[str, str], None]" = OrderedDict()
+
+
+def _remember_declined(run_id: str, pause_ids: List[str]) -> None:
+    for pause_id in pause_ids:
+        _declined[(run_id, pause_id)] = None
+        _declined.move_to_end((run_id, pause_id))
+    while len(_declined) > _DECLINED_LIMIT:
+        _declined.popitem(last=False)
+
+
+def _was_declined(run_id: str, asked: List[Any]) -> bool:
+    return any((run_id, requirement.id) in _declined for requirement, _, _ in asked)
 
 
 class _TaskFields(BaseModel):
@@ -103,7 +124,6 @@ class UpdateTaskParams(RequestParams):
 class TaskHandle:
     """The run a task id names. Every tasks method checks the caller may reach it, as cancel_run does."""
 
-    # Only agent and team runs are tasks: a hand-built id for a workflow run is not found
     component_type: ComponentType
     component_id: str
     session_id: str
@@ -269,8 +289,10 @@ class TaskDeps:
 
 
 def _registry(os: "AgentOS", component_type: ComponentType) -> Any:
-    """The agents or teams the AgentOS serves, as the durable queue re-resolves them."""
-    return os.agents if component_type == ComponentType.AGENT else os.teams
+    """The agents, teams or workflows the AgentOS serves, as the durable queue re-resolves them."""
+    return {ComponentType.AGENT: os.agents, ComponentType.TEAM: os.teams, ComponentType.WORKFLOW: os.workflows}[
+        component_type
+    ]
 
 
 async def start_run_task(
@@ -283,7 +305,7 @@ async def start_run_task(
     user_id: Optional[str],
     session_id: str,
 ) -> "Optional[CreateTaskResult]":
-    """Start an agent's or team's run as a background run and name it as a task, or None when it cannot be one.
+    """Start an agent's, team's or workflow's run as a background run and name it as a task, or None when it cannot be one.
 
     The run takes the path a REST background run takes: a ticket on the durable queue when one is
     configured and can re-resolve the component, else the accepting process. The queue stamps the
@@ -300,9 +322,12 @@ async def start_run_task(
     )
 
     from agno.team.team import Team
+    from agno.workflow.workflow import Workflow
 
     # Only a stored run can be read by a later tasks/get
-    expected = Agent if component_type == ComponentType.AGENT else Team
+    expected: Any = {ComponentType.AGENT: Agent, ComponentType.TEAM: Team, ComponentType.WORKFLOW: Workflow}[
+        component_type
+    ]
     if not isinstance(component, expected) or not deps.run_is_stored(component):
         return None
     registry = _registry(os, component_type)
@@ -390,18 +415,21 @@ def _task_last_updated(row: Optional[Dict[str, Any]], run: Any) -> str:
     return iso_time(stamp or getattr(run, "created_at", None))
 
 
-def _handed_off_message(handle: "TaskHandle", on_queue: bool) -> str:
-    """How to continue a pause the task cannot ask about: everything the continue call needs."""
+def _handed_off_message(handle: "TaskHandle", on_queue: bool, declined: bool = False) -> str:
+    """How to continue a pause the task cannot ask about, or no longer asks: everything the continue call needs."""
     pause = (
-        "The run is paused for something this task cannot ask about, such as an admin approval or an "
+        "The user declined the run's question, so the run stays paused and this task does not ask it again. "
+        "Continue the run with the answer, and this task completes with its result. "
+        if declined
+        else "The run is paused for something this task cannot ask about, such as an admin approval or an "
         "external tool result. Resolve it, then continue the run, and this task completes with its result. "
     )
-    # The agent route takes the resolved tool calls; the team route takes the resolved requirements
-    field = (
-        "tools holding the resolved tool calls"
-        if handle.component_type == ComponentType.AGENT
-        else ("requirements holding the resolved requirements")
-    )
+    # Each continue route takes its own field: an agent's tool calls, a team's or a workflow's requirements
+    field = {
+        ComponentType.AGENT: "tools holding the resolved tool calls",
+        ComponentType.TEAM: "requirements holding the resolved requirements",
+        ComponentType.WORKFLOW: "step_requirements holding the resolved step requirements",
+    }[handle.component_type]
     rest = (
         f"POST /{path_segment(handle.component_type)}/{handle.component_id}/runs/{handle.run_id}/continue with session_id "
         f"{handle.session_id}, background=true and {field} (an approved admin approval needs none)"
@@ -432,14 +460,16 @@ async def _ticket_status(run_id: str) -> Optional[str]:
 
 
 def _task_questions(deps: "TaskDeps", os: "AgentOS", component: Any, run: Any) -> Optional[List[Any]]:
-    """The questions a paused agent or team run asks through its task, or None when it is not asked there.
+    """The questions a paused run asks through its task, or None when it is not asked there.
 
-    A team asks its members' questions too, each naming the member.
+    A team asks its members' questions too, each naming the member, and a workflow those of an agent or
+    team paused inside a step, each naming the step.
     """
     from agno.agent.agent import Agent
     from agno.team.team import Team
+    from agno.workflow.workflow import Workflow
 
-    if not isinstance(component, (Agent, Team)) or not deps.elicits_paused_runs(os):
+    if not isinstance(component, (Agent, Team, Workflow)) or not deps.elicits_paused_runs(os):
         return None
     return mcp_elicitation.questions(run)
 
@@ -532,6 +562,9 @@ def make_task_methods(
             if ticket in ("queued", "running") or deps.is_continuing(handle.run_id):
                 return GetTaskResult(status="working", **fields)
             asked = _task_questions(deps, os, component, run)
+            if asked is not None and _was_declined(handle.run_id, asked):
+                handoff = _handed_off_message(handle, on_queue=ticket is not None, declined=True)
+                return GetTaskResult(status="working", status_message=handoff, **fields)
             if asked is not None:
                 return GetTaskResult(status="input_required", input_requests=_input_requests(asked), **fields)
             # Not this client's to answer (an admin approval, say): the run, and so the task, goes on
@@ -584,6 +617,15 @@ def make_task_methods(
                 if responses[requirement.id].action == "accept" and not requirement.is_resolved()
             ]
             if not problems:
+                # A declined question the run still waits on (a workflow step's form) is not asked again here
+                _remember_declined(
+                    handle.run_id,
+                    [
+                        requirement.id
+                        for requirement, _, _ in asked
+                        if responses[requirement.id].action == "decline" and not requirement.is_resolved()
+                    ],
+                )
                 return UpdateTaskResult()
         if problems:
             from mcp.shared.exceptions import MCPError
@@ -669,12 +711,14 @@ async def _continue_through_queue(os: "AgentOS", component: Any, handle: "TaskHa
     if queue_worker is None:
         return False
     # What each REST continue route stores: an agent's resolved tool calls, a team's resolved requirements,
-    # which carry the member each one is routed to
-    payload: Dict[str, Any] = (
-        {"updated_tools": [requirement.tool_execution.to_dict() for requirement, _, _ in asked], "kwargs": {}}
-        if handle.component_type == ComponentType.AGENT
-        else {"requirements": mcp_elicitation.answered_requirements(asked), "kwargs": {}}
-    )
+    # which carry the member each one is routed to, and a workflow's step requirements
+    payload: Dict[str, Any]
+    if handle.component_type == ComponentType.AGENT:
+        payload = {"updated_tools": [requirement.tool_execution.to_dict() for requirement, _, _ in asked], "kwargs": {}}
+    elif handle.component_type == ComponentType.TEAM:
+        payload = {"requirements": mcp_elicitation.answered_requirements(asked), "kwargs": {}}
+    else:
+        payload = {"step_requirements": mcp_elicitation.answered_requirements(asked)}
     # The checks the REST continue route makes before it requeues a ticket
     registry = _registry(os, handle.component_type)
     if not (component_is_queueable(component, handle.component_id, registry, os.db) and payload_is_queueable(payload)):
