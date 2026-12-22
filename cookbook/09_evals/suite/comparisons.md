@@ -133,3 +133,20 @@ These examples omit optional fields and shorten IDs.
   ]
 }
 ```
+
+## Compare saved files offline
+
+Use `python history.py --compare before.json after.json` in the knowledge
+example, adding `--suite ID` for files containing multiple evaluations.
+In Python use `candidate.compare(baseline)` or pass the two loaded JSON
+objects to `agno.eval.comparison.compare_saved(candidate, baseline)`.
+Neither path invokes search, agents or judges.
+
+Review changed settings and excluded cases first. A change to the rubric or
+retrieval labels excludes the case. Changed page revisions, coverage and tool
+recovery stay visible alongside the outcome. A filtered run is marked as a
+sample. Compare pass counts only over comparable questions. Timing pairs
+require two passes and two complete streams. Each measurement reports its
+own pair count. The delta column summarizes candidate minus baseline per
+question, so the p95 delta may differ from the difference between two p95s.
+Inspect `comparison.cases` or add `-v` to investigate individual changes.

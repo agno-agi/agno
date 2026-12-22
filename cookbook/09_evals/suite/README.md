@@ -79,5 +79,4 @@ Existing positional calls and `Case(..., scorer=check, expected=value)` still wo
 Use `scorers=[...]` for multiple checks. Shared checks run first, followed by
 case checks and then the single `scorer` when supplied. Use distinct names for
 checks on the same case. `select()` returns the original case definitions.
-Use `dataclasses.replace(suite, cases=suite.select(tag="smoke"))` to retain
-the target and defaults on a subset.
+Use `suite.run(tag="smoke")` for a sample that keeps the target and defaults.

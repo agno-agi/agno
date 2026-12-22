@@ -3,6 +3,7 @@ from typing import TYPE_CHECKING
 from agno.eval.base import BaseEval
 
 if TYPE_CHECKING:
+    from agno.eval._observations import RetrievalExpectation as RetrievalExpectation
     from agno.eval.accuracy import AccuracyAgentResponse, AccuracyEval, AccuracyEvaluation, AccuracyResult
     from agno.eval.agent_as_judge import AgentAsJudgeEval, AgentAsJudgeEvaluation, AgentAsJudgeResult
     from agno.eval.comparison import SuiteComparison
@@ -41,6 +42,7 @@ __all__ = [
     "JudgeMode",
     "PerformanceEval",
     "PerformanceResult",
+    "RetrievalExpectation",
     "ReliabilityEval",
     "ReliabilityResult",
     "SearchCase",
@@ -59,6 +61,10 @@ __all__ = [
 
 def __getattr__(name: str):
     """Lazy import for eval implementations to avoid circular imports with Agent."""
+    if name == "RetrievalExpectation":
+        from agno.eval._observations import RetrievalExpectation
+
+        return RetrievalExpectation
     if name == "SuiteComparison":
         from agno.eval.comparison import SuiteComparison
 
