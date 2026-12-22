@@ -191,3 +191,96 @@ async def test_worker_cannot_return_an_allowance_after_response():
         resume.set()
     with pytest.raises(RuntimeError, match="active PublicSurface request"):
         await workers[0]
+
+
+@pytest.mark.parametrize("stop", ["disconnect", "cancel"])
+async def test_stream_cleanup_cannot_spend_public_quota(stop):
+    from anyio import CancelScope
+    from starlette.responses import StreamingResponse
+
+    streaming = asyncio.Event()
+    cleaned = asyncio.Event()
+    release = Event()
+    worker_started = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    def worker():
+        loop.call_soon_threadsafe(worker_started.set)
+        assert release.wait(5)
+        with pytest.raises(RuntimeError, match="active PublicSurface request"):
+            consume_public_limit("feedback")
+
+    async def stream():
+        yield b"event: RunContent\ndata: {}\n\n"
+        pending = asyncio.create_task(asyncio.to_thread(worker))
+        await worker_started.wait()
+        streaming.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            # Exercise the copied context while the response is still unwinding.
+            release.set()
+            with CancelScope(shield=True):
+                await pending
+                with pytest.raises(RuntimeError, match="active PublicSurface request"):
+                    await aconsume_public_limit("feedback")
+                cleaned.set()
+
+    async def endpoint(scope, receive, send):
+        await StreamingResponse(stream(), media_type="text/event-stream")(scope, receive, send)
+
+    app = middleware(endpoint)
+    app.surface.max_run_seconds = 10
+    limiter = app.surface.limiter = Mock(aconsume=AsyncMock(return_value=Admission(True)))
+
+    async def request(scope, receive, send):
+        body = await receive()
+
+        async def incoming():
+            nonlocal body
+            if body is not None:
+                message, body = body, None
+                return message
+            if stop == "cancel":
+                await asyncio.Event().wait()
+            await streaming.wait()
+            return {"type": "http.disconnect"}
+
+        await app(scope, incoming, send)
+
+    task = asyncio.create_task(invoke(request))
+    await asyncio.wait_for(streaming.wait(), 3)
+    if stop == "cancel":
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        await task
+    assert cleaned.is_set()
+    assert app.active_runs == 0
+    limiter.consume.assert_not_called()
+    limiter.aconsume.assert_awaited_once_with("run", client_id="127.0.0.1")
+
+
+async def test_stream_send_disconnect_revokes_quota_before_error_handler():
+    # ASGI 2.4 can signal a disconnected client by raising on send.
+    observed = []
+
+    async def endpoint(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"text/event-stream")]})
+        try:
+            await send({"type": "http.response.body", "body": b"data: {}\n\n", "more_body": True})
+        except BrokenPipeError:
+            with pytest.raises(RuntimeError, match="active PublicSurface request"):
+                await aconsume_public_limit("feedback")
+            observed.append("disconnected")
+
+    async def send(message):
+        if message["type"] == "http.response.body":
+            raise BrokenPipeError()
+
+    async def request(scope, receive, _send):
+        await middleware(endpoint)(scope, receive, send)
+
+    await invoke(request)
+    assert observed == ["disconnected"]
