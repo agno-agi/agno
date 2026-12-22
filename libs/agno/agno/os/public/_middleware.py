@@ -8,6 +8,7 @@ import json
 import zlib
 from ipaddress import IPv6Address, ip_address, ip_network
 from pathlib import PurePath
+from time import monotonic
 from typing import Any, Optional
 from urllib.parse import parse_qsl
 from uuid import UUID, uuid4
@@ -18,6 +19,7 @@ from starlette.datastructures import UploadFile
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from agno.os._public_context import _public_request, _PublicRequest
 from agno.os.auth import _verify_public_run_token, require_verified_public_workflow, verify_internal_service_request
 from agno.os.authz.audit import arecord_decision
 from agno.os.middleware.cors import OriginPolicy
@@ -248,6 +250,7 @@ class PublicMiddleware:
         error_headers = {}
         capacity = None
         identity_token = None
+        admitted = None
         mcp = False
         public_run = False
         decoder = None
@@ -293,6 +296,9 @@ class PublicMiddleware:
                     return
                 started = True
             elif message["type"] == "http.response.body":
+                if admitted is not None and not message.get("more_body", False):
+                    # ASGI background tasks can run after the final response body.
+                    admitted.limiter = None
                 if error_status is not None:
                     if not message.get("more_body", False):
                         await error(error_status, "request_failed", error_headers)
@@ -499,7 +505,8 @@ class PublicMiddleware:
             scope.setdefault("state", {})["public_client_id"] = identity
             identity_token = _client_id.set(identity)
             bucket = "mcp" if mcp else "cancel" if cancellation else "run"
-            decision = await self.surface.limiter.aconsume(bucket, client_id=identity)
+            limiter = self.surface.limiter
+            decision = await limiter.aconsume(bucket, client_id=identity)
             if not decision.allowed:
                 await error(429, "rate_limited", {"Retry-After": str(decision.retry_after)})
                 return
@@ -534,9 +541,14 @@ class PublicMiddleware:
                     return {"type": "http.request", "body": body, "more_body": False}
                 return await receive()
 
-            await asyncio.wait_for(
-                self.app(scope, replay, bounded_send), timeout=60 if mcp else self.surface.max_run_seconds
-            )
+            timeout = 60 if mcp else self.surface.max_run_seconds
+            admitted = _PublicRequest(limiter, monotonic() + timeout)
+            token = _public_request.set(admitted)
+            try:
+                await asyncio.wait_for(self.app(scope, replay, bounded_send), timeout=timeout)
+            finally:
+                admitted.limiter = None
+                _public_request.reset(token)
         except HTTPException as exc:
             await error(
                 exc.status_code,

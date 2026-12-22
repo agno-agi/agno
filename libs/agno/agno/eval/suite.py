@@ -18,12 +18,12 @@ from dataclasses import InitVar, asdict, dataclass, field, replace
 from enum import Enum
 from inspect import isawaitable, iscoroutine, iscoroutinefunction
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple, Union, cast
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Literal, Mapping, Optional, Sequence, Tuple, Union, cast
 from uuid import uuid4
 
 from agno.agent import Agent
 from agno.db.base import AsyncBaseDb, BaseDb
-from agno.eval._report import Metadata, resolve_metadata, safe_data
+from agno.eval._report import Metadata, resolve_metadata, resource_id, safe_data
 from agno.eval.agent_as_judge import AgentAsJudgeEval
 from agno.eval.reliability import ReliabilityEval
 from agno.filters import FilterExpr
@@ -38,6 +38,7 @@ from agno.run.workflow import WorkflowErrorEvent
 from agno.scorer.base import Score, Scorer
 from agno.scorer.judge import JudgeScorer, _EvidenceError
 from agno.team.team import Team
+from agno.tools._mocks import ToolMocks, active_mocks
 from agno.utils.log import log_debug
 from agno.utils.message import get_text_from_message
 
@@ -132,6 +133,8 @@ class Case:
     scorers: Sequence[Scorer] = ()
     inherit_scorers: bool = True
     short_circuit: Optional[bool] = None
+    mock_tools: Mapping[str, Any] = field(default_factory=dict, repr=False)
+    allow_unmocked_tools: Optional[bool] = None
 
     def __post_init__(self) -> None:
         if self.agent is not None and self.team is not None:
@@ -180,6 +183,8 @@ class EvalSuite:
     criteria: InitVar[Optional[str]] = None
     scorers: InitVar[Sequence[Scorer]] = ()
     short_circuit: InitVar[bool] = False
+    mock_tools: InitVar[Optional[Mapping[str, Any]]] = None
+    allow_unmocked_tools: InitVar[bool] = True
 
     def __post_init__(
         self,
@@ -191,6 +196,8 @@ class EvalSuite:
         criteria: Optional[str],
         scorers: Sequence[Scorer],
         short_circuit: bool,
+        mock_tools: Optional[Mapping[str, Any]],
+        allow_unmocked_tools: bool,
     ) -> None:
         if agent is not None and team is not None:
             raise ValueError("provide at most one suite agent or team")
@@ -207,6 +214,10 @@ class EvalSuite:
                 criteria=case.criteria if case.criteria is not None else criteria,
                 scorers=(*scorers, *case.scorers) if case.inherit_scorers else tuple(case.scorers),
                 short_circuit=case.short_circuit if case.short_circuit is not None else short_circuit,
+                mock_tools={**(mock_tools or {}), **case.mock_tools},
+                allow_unmocked_tools=case.allow_unmocked_tools
+                if case.allow_unmocked_tools is not None
+                else allow_unmocked_tools,
             )
             effective._validate_ready()
             resolved.append(effective)
@@ -277,6 +288,7 @@ class CaseResult:
     # Appended last for the same field-order reason.
     run_id: Optional[str] = None
     scorer_results: List[ScorerResult] = field(default_factory=list)
+    mocked_tools: Tuple[str, ...] = ()
 
     @property
     def passed(self) -> bool:
@@ -355,6 +367,7 @@ class SuiteResult:
                     "reliability_passed": result.reliability_passed,
                     "output": result.output,
                     "tools_called": list(result.tools_called),
+                    **({"mocked_tools": list(result.mocked_tools)} if result.mocked_tools else {}),
                     "timed_out": result.timed_out,
                     "skipped": result.skipped,
                     "passed": result.passed,
@@ -506,6 +519,12 @@ async def _run_case_body(
         runner = case.team  # type: ignore[assignment]
         component_label = "team"
     forward_events = on_run_event is not None
+    mocks = (
+        ToolMocks(dict(case.mock_tools), case.allow_unmocked_tools is not False)
+        if case.mock_tools or case.allow_unmocked_tools is False
+        else None
+    )
+    mock_token = active_mocks.set(mocks) if mocks is not None else None
     try:
         async for event in runner.arun(
             input=case.input,
@@ -568,6 +587,16 @@ async def _run_case_body(
         _append_error(result, f"{component_label}: {type(exc).__name__}: {exc}")
         return
 
+    finally:
+        if mock_token is not None and mocks is not None:
+            active_mocks.reset(mock_token)
+            result.mocked_tools = tuple(mocks.calls)
+            for error in dict.fromkeys(mocks.errors):
+                if error not in (result.error or ""):
+                    _append_error(result, error)
+    if mocks is not None and mocks.errors:
+        return
+
     # Only a completed run is gradeable: paused/cancelled runs carry placeholder
     # content (e.g. HITL boilerplate), and any other status (pending, running,
     # regenerated, ...) is not a real answer either.
@@ -625,11 +654,11 @@ async def _run_case_body(
     if composed and response is not None:
         from agno.scorer.citations import _inspections
 
-        token = _inspections.set({})
+        inspection_token = _inspections.set({})
         try:
             await _score_checks(case, result, response, checks)
         finally:
-            _inspections.reset(token)
+            _inspections.reset(inspection_token)
         if (
             case.short_circuit
             and not owns_criteria
@@ -707,7 +736,7 @@ async def _score_checks(
         start = time.perf_counter()
         try:
             if isinstance(check, JudgeScorer):
-                item.model_id = getattr(check.model, "id", None)
+                item.model_id = resource_id(check.model)
                 score, metrics = await check._ascore_case(response, case.expected, case)
                 if metrics is not None:
                     result.metrics = result.metrics or RunMetrics()
@@ -1113,6 +1142,7 @@ async def acli(
     argv: Optional[Sequence[str]] = None,
     mcp_tools: Optional[Sequence[Any]] = None,
     metadata: Optional[Metadata] = None,
+    setup: Optional[Callable[[], Any]] = None,
 ) -> int:
     """Async variant of cli() for callers already inside an event loop.
 
@@ -1141,6 +1171,7 @@ async def acli(
         parser.add_argument("--category", help="Run only search cases in this category")
         parser.add_argument("--limit", type=int)
         parser.add_argument("--workers", type=int)
+        parser.add_argument("--no-gate", action="store_true", help="Report search thresholds without enforcing them")
     parser.add_argument("--name", default=None, help="Run only the case with this name")
     parser.add_argument("--tag", default=None, help="Run only cases with this tag")
     parser.add_argument("--timeout", type=int, default=default_timeout, help="Default per-case timeout in seconds")
@@ -1165,7 +1196,16 @@ async def acli(
     selected: List[Case] = []
     if group:
         try:
-            group = _select(group, args.suite, args.name, args.tag, args.limit, args.workers, category=args.category)
+            group = _select(
+                group,
+                args.suite,
+                args.name,
+                args.tag,
+                args.limit,
+                args.workers,
+                not args.no_gate,
+                category=args.category,
+            )
         except ValueError as exc:
             console.print(escape(str(exc)))
             return 2
@@ -1207,6 +1247,13 @@ async def acli(
                 case._validate_ready()
         except ValueError as exc:
             console.print(escape(str(exc)))
+            return 2
+
+    if setup is not None:
+        try:
+            await _call_hook(setup)
+        except Exception as exc:
+            console.print(escape(f"setup: {type(exc).__name__}"))
             return 2
 
     # Connected here, after the --list and no-match early returns, so only an
@@ -1309,6 +1356,7 @@ async def acli(
                 category=args.category,
                 name=args.name,
                 workers=args.workers,
+                gate=not args.no_gate,
                 limit=args.limit,
                 default_timeout=args.timeout,
                 db=db,
@@ -1372,6 +1420,7 @@ def cli(
     argv: Optional[Sequence[str]] = None,
     mcp_tools: Optional[Sequence[Any]] = None,
     metadata: Optional[Metadata] = None,
+    setup: Optional[Callable[[], Any]] = None,
 ) -> int:
     """Run an argparse CLI over the given cases and return the exit code.
 
@@ -1391,5 +1440,6 @@ def cli(
             argv=argv,
             mcp_tools=mcp_tools,
             metadata=metadata,
+            setup=setup,
         )
     )

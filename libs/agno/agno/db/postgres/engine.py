@@ -1,8 +1,9 @@
 """PostgreSQL engines with Agno's connection-pool and JSON defaults."""
 
 from importlib.util import find_spec
+from ipaddress import ip_address
 from os import getenv
-from typing import Any, Dict, Literal, Optional, Union
+from typing import Any, Dict, Literal, Optional, Sequence, Union
 
 from sqlalchemy import create_engine
 from sqlalchemy.engine import URL, Engine, make_url
@@ -72,6 +73,39 @@ def _postgres_url(db_url: Union[str, URL], *, asynchronous: bool = False) -> URL
     if url.get_backend_name() != "postgresql":
         raise ValueError("Expected a PostgreSQL URL")
     return url
+
+
+def is_local_postgres_url(db_url: Union[str, URL], *, allowed_hosts: Sequence[str] = ()) -> bool:
+    """Check an explicit PostgreSQL target without connecting or resolving DNS.
+
+    Callers must separately control driver overrides such as connect_args and
+    tunnels. A loopback address does not prove where the server is hosted.
+    """
+    try:
+        url = _postgres_url(db_url)
+    except ValueError:
+        return False
+    host = (url.host or "").lower()
+    if not host or "," in host or "/" in host or isinstance(allowed_hosts, str):
+        return False
+    if url.drivername not in (
+        "postgresql+psycopg",
+        "postgresql+psycopg2",
+        "postgresql+asyncpg",
+        "postgresql+psycopg_async",
+    ):
+        return False
+    overrides = {"host", "hostaddr", "service", "dsn", "conninfo", "unix_sock"}
+    if overrides.intersection(k.lower() for k in url.query) or getenv("PGHOSTADDR") or getenv("PGSERVICE"):
+        return False
+    if url.port is not None and not 0 < url.port <= 65535:
+        return False
+    if host == "localhost" or host in {h.lower() for h in allowed_hosts}:
+        return True
+    try:
+        return ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def _serialized_url(db_url: Union[str, URL, None]) -> Union[str, URL, None]:

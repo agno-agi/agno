@@ -1,3 +1,13 @@
+### diagnostic.py
+
+**Status:** PASS
+
+**Description:** Ran `python cookbook/09_evals/knowledge/diagnostic.py` offline.
+
+**Result:** Both queries ran. HitRate was 0.5 against 0.9. The diagnostic returned 0 with would_pass false.
+
+---
+
 ### search.py
 
 **Status:** PASS
@@ -48,16 +58,6 @@ The import requires pgvector. Database and embedding execution requires prepared
 
 **Description:** Ran `python cookbook/09_evals/knowledge/optional_grounding.py --list`.
 
-**Result:** Listed all three cases with the suite agent and shared checks offline. Judge tests use deterministic responses.
-
----
-
-### optional_grounding.py
-
-**Status:** PASS
-
-**Description:** Listed the delivery suite with a typed order lookup and shared result validation.
-
-**Result:** All three cases constructed offline. The model-backed suite was not run.
+**Result:** Listed all three cases with the suite agent and typed order lookup validation offline. Judge tests use deterministic responses.
 
 ---

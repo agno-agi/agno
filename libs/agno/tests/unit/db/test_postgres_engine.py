@@ -375,3 +375,32 @@ def test_bounded_connect_parameters_leave_application_engine_unchanged(mode, tim
     finally:
         bounded.dispose()
         source.dispose()
+
+
+def test_local_postgres_url(monkeypatch, capsys):
+    from agno.db.postgres import is_local_postgres_url
+
+    for name in ("PGHOSTADDR", "PGSERVICE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("PGHOST", "elsewhere")
+    for host in ("localhost", "127.0.0.1", "127.0.1.2", "[::1]"):
+        assert is_local_postgres_url(f"postgresql://{host}/db")
+    assert is_local_postgres_url(URL.create("postgresql+asyncpg", host="::1", password="private"))
+    assert is_local_postgres_url("postgres://worker/db", allowed_hosts=["worker"])
+    for url in (
+        "postgres://worker/db",
+        "postgresql:///db",
+        "postgresql://localhost:bad/db",
+        "sqlite://localhost/db",
+        "invalid private",
+        "postgresql://127.0.0.1,remote/db",
+    ):
+        assert not is_local_postgres_url(url)
+    url = "postgresql://name:private@localhost/db"
+    for key in ("host", "hostaddr", "service", "conninfo", "dsn"):
+        assert not is_local_postgres_url(f"{url}?{key}=remote")
+    for name in ("PGHOSTADDR", "PGSERVICE"):
+        monkeypatch.setenv(name, "other")
+        assert not is_local_postgres_url(url)
+        monkeypatch.delenv(name)
+    assert "private" not in str(capsys.readouterr())
