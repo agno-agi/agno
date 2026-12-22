@@ -1,0 +1,349 @@
+"""Evaluate retrieval independently of generation."""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+import json
+import math
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
+from dataclasses import asdict, dataclass, field, replace
+from datetime import datetime, timezone
+from time import perf_counter
+from typing import Any, Callable, Mapping, Optional, Sequence, Union
+
+from agno.eval._corpus import validate_corpus
+from agno.eval._report import Metadata, resolve_metadata, safe_data
+from agno.eval.metrics import MRR, ErrorRate, HitRate, Latency, Metric, MetricResult
+
+Identifier = Union[str, int]
+
+
+def _identifier(value: Any) -> Identifier:
+    if type(value) is int or (isinstance(value, str) and value.strip()):
+        return value
+    raise ValueError("expected a non-empty string or integer identifier")
+
+
+@dataclass(frozen=True)
+class SearchCase:
+    query: str
+    expected: Sequence[Identifier]
+    name: Optional[str] = None
+    category: Optional[str] = None
+    tags: Sequence[str] = ()
+    metadata: Optional[dict[str, Any]] = None
+    expect_empty: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.query, str) or not self.query.strip():
+            raise ValueError("empty query")
+        if not isinstance(self.expected, (list, tuple)) or not self.expected:
+            raise ValueError("expected must contain one or more identifiers")
+        object.__setattr__(self, "expected", tuple(_identifier(key) for key in self.expected))
+
+
+@dataclass
+class SearchCaseResult:
+    query: str
+    expected: Sequence[Identifier]
+    name: Optional[str]
+    category: Optional[str]
+    tags: Sequence[str]
+    metadata: Optional[dict[str, Any]]
+    expect_empty: bool
+    ranked: list[Identifier]
+    first_rank: Optional[int]
+    latency_ms: float
+    error: Optional[str]
+    scores: list[Optional[float]] = field(default_factory=list)
+
+
+@dataclass
+class SearchEvalResult:
+    id: str
+    name: Optional[str]
+    timestamp: str
+    results: list[SearchCaseResult]
+    metrics: list[MetricResult]
+    by_category: dict[str, list[MetricResult]]
+    duration_seconds: float
+    sampled: bool
+    corpus_revision: Optional[str]
+    metadata: dict[str, Any]
+    configuration: dict[str, Any]
+
+    @property
+    def total(self) -> int:
+        return len(self.results)
+
+    @property
+    def error_count(self) -> int:
+        return sum(row.error is not None for row in self.results)
+
+    @property
+    def failures(self) -> list[MetricResult]:
+        return [m for m in self.metrics if m.passed is False]
+
+    @property
+    def status(self) -> str:
+        return "SAMPLE" if self.sampled else "FAIL" if self.failures else "PASS"
+
+    def misses(self, k: int) -> list[SearchCaseResult]:
+        """Includes near misses (first_rank > k), complete misses and search errors."""
+        return [r for r in self.results if not r.expect_empty and (r.first_rank is None or r.first_rank > k)]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            **asdict(self),
+            "total": self.total,
+            "error_count": self.error_count,
+            "status": self.status,
+            "failures": [asdict(m) for m in self.failures],
+            "misses": {
+                str(m.parameters["k"]): [r.query for r in self.misses(m.parameters["k"])]
+                for m in self.metrics
+                if "k" in m.parameters
+            },
+        }
+
+
+def _get(obj: Any, key: str) -> Any:
+    return obj.get(key) if isinstance(obj, Mapping) else getattr(obj, key, None)
+
+
+def _results(raw: Any) -> Sequence[Any]:
+    if _get(raw, "is_error") or _get(raw, "tool_call_error"):
+        raise ValueError("tool reported an error")
+    if hasattr(raw, "structured_content"):
+        raw = raw.structured_content if raw.structured_content is not None else raw.content
+    if isinstance(raw, str):
+        raw = json.loads(raw)
+    if _get(raw, "error") or _get(raw, "is_error") or _get(raw, "errors"):
+        raise ValueError("search returned an error payload")
+    if not isinstance(raw, (list, tuple)):
+        raw = _get(raw, "results")
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError("expected a sequence or a results collection")
+    return raw
+
+
+def _positive(value: int, label: str) -> int:
+    if type(value) is not int or value < 1:
+        raise ValueError(f"{label} must be a positive integer")
+    return value
+
+
+class SearchEval:
+    """Supply one knowledge source or search callable. Corpus checks are opt-in."""
+
+    def __init__(
+        self,
+        *,
+        cases: Sequence[Union[SearchCase, dict[str, Any]]],
+        knowledge: Any = None,
+        search: Optional[Callable[[str], Any]] = None,
+        id: str = "search",
+        name: Optional[str] = None,
+        match_on: Union[str, Callable[[Any], Identifier], None] = None,
+        deduplicate: bool = True,
+        result_adapter: Optional[Callable[[Any], Sequence[Any]]] = None,
+        metrics: Optional[Sequence[Metric]] = None,
+        workers: int = 4,
+        timeout: float = 30,
+        corpus: Any = None,
+        max_corpus_chars: int = 64_000_000,
+        corpus_timeout: float = 300,
+        metadata: Optional[Metadata] = None,
+    ) -> None:
+        if (knowledge is None) == (search is None):
+            raise ValueError("provide exactly one of knowledge or search")
+        search_fn = (
+            search if search is not None else getattr(knowledge, "asearch", None) or getattr(knowledge, "search", None)
+        )
+        if not callable(search_fn):
+            raise ValueError("search must be callable")
+        self.search: Callable[[str], Any] = search_fn
+        if match_on is not None and not (callable(match_on) or isinstance(match_on, str) and match_on.strip()):
+            raise ValueError("match_on must be a field name or callable")
+        self.id, self.name, self.metadata = id, name, metadata
+        self.match_on, self.deduplicate, self.result_adapter = match_on, deduplicate, result_adapter
+        self._pages = getattr(knowledge, "page_store", None) is not None
+        self._knowledge = knowledge is not None
+        self.workers = _positive(workers, "workers")
+        for seconds in (timeout, corpus_timeout):
+            if type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds <= 0:
+                raise ValueError("timeouts must be positive seconds")
+        self.timeout, self.corpus_timeout = timeout, corpus_timeout
+        self.corpus, self.max_corpus_chars = corpus, _positive(max_corpus_chars, "max_corpus_chars")
+        self.metrics = tuple(metrics) if metrics is not None else (HitRate(5), MRR(10), Latency(), ErrorRate())
+        if not self.metrics or not cases or not id:
+            raise ValueError("search requires an id, cases and metrics")
+        seen = set()
+        dataset = []
+        for item in cases:
+            case = SearchCase(**item) if isinstance(item, dict) else item
+            key = case.query.strip().casefold()
+            if key in seen:
+                raise ValueError(f"duplicate query: {case.query}")
+            seen.add(key)
+            if self._pages and match_on is None:
+                from agno.knowledge.page import to_page_path, to_site_path
+
+                case = replace(case, expected=[to_site_path(to_page_path(_site(key))) for key in case.expected])
+            dataset.append(case)
+        self.cases = tuple(dataset)
+
+    def select(
+        self, *, tag: Optional[str] = None, name: Optional[str] = None, limit: Optional[int] = None
+    ) -> tuple[SearchCase, ...]:
+        selected = tuple(c for c in self.cases if (tag is None or tag in c.tags) and (name is None or name == c.name))
+        if limit is not None and _positive(limit, "limit") < len(selected):
+            return tuple(selected[i * len(selected) // limit] for i in range(limit))
+        return selected
+
+    def _key(self, item: Any) -> Identifier:
+        if callable(self.match_on):
+            return _identifier(self.match_on(item))
+        if self.match_on:
+            return _identifier(_get(item, self.match_on))
+        if self._pages:
+            from agno.knowledge.page import to_site_path
+
+            return to_site_path(_site(_get(_get(item, "meta_data"), "path")))
+        if self._knowledge and _get(item, "content_id") is not None:
+            return _identifier(_get(item, "content_id"))
+        return _identifier(_get(item, "id"))
+
+    async def _one(self, case: SearchCase, pool: ThreadPoolExecutor) -> SearchCaseResult:
+        async def invoke() -> Any:
+            if inspect.iscoroutinefunction(self.search):
+                return await self.search(case.query)
+            raw = await asyncio.get_running_loop().run_in_executor(
+                pool, copy_context().run, lambda: self.search(case.query)
+            )
+            return await raw if inspect.isawaitable(raw) else raw
+
+        start = perf_counter()
+        error = None
+        ranked = []
+        try:
+            raw = await asyncio.wait_for(invoke(), self.timeout)
+            elapsed = perf_counter() - start
+            items = _results(self.result_adapter(raw) if self.result_adapter else raw)
+            for position, item in enumerate(items, 1):
+                try:
+                    ranked.append(self._key(item))
+                except Exception as exc:
+                    raise ValueError(
+                        f"invalid identifier at result {position} for {self.match_on if isinstance(self.match_on, str) else 'match_on'}"
+                    ) from exc
+            if self.deduplicate:
+                ranked = list(dict.fromkeys(ranked))
+        except Exception as exc:
+            elapsed = perf_counter() - start
+            ranked = []
+            error = safe_data(f"{type(exc).__name__}: {exc}") if isinstance(exc, ValueError) else type(exc).__name__
+        first = next((i for i, key in enumerate(ranked, 1) if key in case.expected), None)
+        row = SearchCaseResult(
+            case.query,
+            case.expected,
+            case.name,
+            case.category,
+            case.tags,
+            safe_data(case.metadata),
+            case.expect_empty,
+            ranked,
+            first,
+            round(elapsed * 1000, 3),
+            error,
+        )
+        row.scores = [metric.score(row) for metric in self.metrics]
+        return row
+
+    async def arun(
+        self,
+        *,
+        tag: Optional[str] = None,
+        name: Optional[str] = None,
+        limit: Optional[int] = None,
+        workers: Optional[int] = None,
+        on_case_end: Optional[Callable[[SearchCase, SearchCaseResult], Any]] = None,
+    ) -> SearchEvalResult:
+        timestamp = datetime.now(timezone.utc).isoformat()
+        start = perf_counter()
+        selected = self.select(tag=tag, name=name, limit=limit)
+        if not selected or all(case.expect_empty for case in selected):
+            raise ValueError("no retrievable cases selected")
+        count = self.workers if workers is None else _positive(workers, "workers")
+        sampled = limit is not None or len(selected) != len(self.cases)
+        metadata = await resolve_metadata(self.metadata)
+        revision = None
+        if self.corpus is not None:
+            revision = await asyncio.wait_for(
+                validate_corpus(selected, self.corpus, self.max_corpus_chars), self.corpus_timeout
+            )
+
+        pool = ThreadPoolExecutor(max_workers=count)
+        gate = asyncio.Semaphore(count)
+
+        async def run_one(case: SearchCase) -> SearchCaseResult:
+            async with gate:
+                row = await self._one(case, pool)
+                if on_case_end:
+                    on_case_end(case, row)
+                return row
+
+        tasks = [asyncio.create_task(run_one(case)) for case in selected]
+        try:
+            rows = list(await asyncio.gather(*tasks))
+        finally:
+            for task in tasks:
+                task.cancel()
+            pool.shutdown(wait=False, cancel_futures=True)
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+        groups: dict[str, list[SearchCaseResult]] = {}
+        for row in rows:
+            if row.category is not None:
+                groups.setdefault(row.category, []).append(row)
+        measured = [m.measure(rows, i, gate=not sampled) for i, m in enumerate(self.metrics)]
+        categories = {
+            key: [m.measure(group, i, gate=False) for i, m in enumerate(self.metrics)] for key, group in groups.items()
+        }
+        return SearchEvalResult(
+            self.id,
+            self.name,
+            timestamp,
+            rows,
+            measured,
+            categories,
+            perf_counter() - start,
+            sampled,
+            revision,
+            metadata,
+            {
+                "workers": count,
+                "timeout_seconds": self.timeout,
+                "deduplicate": self.deduplicate,
+                "match_on": self.match_on
+                if isinstance(self.match_on, str)
+                else "callable"
+                if self.match_on
+                else "path"
+                if self._pages
+                else "content_id or id"
+                if self._knowledge
+                else "id",
+            },
+        )
+
+    def run(self, **kwargs: Any) -> SearchEvalResult:
+        return asyncio.run(self.arun(**kwargs))
+
+
+def _site(key: Any) -> str:
+    if not isinstance(key, str):
+        raise ValueError("expected a page path")
+    return key
