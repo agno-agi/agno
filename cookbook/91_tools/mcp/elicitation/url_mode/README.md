@@ -9,6 +9,8 @@ Pause the agent's run when an MCP tool asks the user to open a link instead of f
 - `link_agentos.py`: the same agent served by AgentOS, to see how the AgentOS UI shows the pause.
 - `team_link_run.py`: the same tool on a member of a team: the link pauses the team's run, and the reply is routed back to the member.
 - `team_link_handler.py`: the same tool on a member of a team, answered in code by `elicitation_handler`: the handler shows the link and returns accept or decline, and nothing pauses.
+- `workflow_link_run.py`: the same tool on a workflow step's agent: the link pauses the workflow, and the reply is routed back to the step.
+- `workflow_link_handler.py`: the same tool on a workflow step's agent, answered in code by `elicitation_handler`: nothing pauses.
 
 ## How it works
 
@@ -34,7 +36,15 @@ See the parent [README](../README.md) for `pause_on_elicitation` and form pauses
 ## Run
 
 ```bash
-.venvs/demo/bin/python cookbook/91_tools/mcp/elicitation/url_mode/link_run.py
+python cookbook/91_tools/mcp/elicitation/url_mode/link_run.py
+```
+
+```bash
+python cookbook/91_tools/mcp/elicitation/url_mode/workflow_link_run.py
+```
+
+```bash
+python cookbook/91_tools/mcp/elicitation/url_mode/workflow_link_handler.py
 ```
 
 ```bash
