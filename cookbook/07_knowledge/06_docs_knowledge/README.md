@@ -37,6 +37,7 @@ Set `OPENAI_API_KEY` before running. **The first refresh embeds the entire site.
 | [07_full_page.py](07_full_page.py) | Read the exact revision that produced a hit. |
 | [08_filesystem.py](08_filesystem.py) | Browse files and give an agent read-only tools. |
 | [09_local.py](09_local.py) | Index a development server and cite its browser URL. |
+| [10_page_context.py](10_page_context.py) | Share compact search between a tool and conversation-aware context. |
 
 ## Configure the site
 
@@ -90,6 +91,54 @@ print(result.text, result.errors)
 ```
 
 The default tool transport is chat. The adapter caches bounded bodies per instance and checks current publication before reuse. PostgreSQL remains authoritative across replicas.
+
+## Compact results and context
+
+`docs.search_pages()` returns a rich `SearchResult` with storage paths, chunk IDs and ranks.
+Use `CompactPageSearch` to return JSON-ready dictionaries with site paths, citation URLs,
+titles, text, revisions and scores in rank order. This is opt-in. Existing tools keep their rich output.
+
+```python
+from agno.knowledge.page import CompactPageSearch
+
+search = CompactPageSearch(score_precision=3)
+result = await search.arun(docs, "How do I add memory?", alternatives=["agent memory"])
+context = docs.context(page_output=search, include_previous_query=True)
+evidence = await context.aexpand(result)
+print(evidence.render())
+mcp_tools = docs.get_tools(page_results=True, page_output=search, transport="mcp", async_mode=True)
+```
+
+Use `run()` and `expand()` in synchronous code. For an existing rich result, use
+`search.format(result)`. Formatting and expansion never run a second search.
+`to_site_path("/foo.md.md")` returns `"/foo.md"` and `to_page_path("/foo.md")` reverses it.
+Both helpers live in `agno.knowledge.page`. Cite the returned URL, which includes the public site's prefix.
+
+The compact search normalizes whitespace, limits each phrase to 500 characters and keeps the
+first three distinct alternatives. Direct rich searches retain strict validation. The compact
+search requests the full 32,000-byte rich allowance, then drops whole sections from the tail
+until `search.dumps(result)` fits `max_output_bytes` (24,000 by default). The default matches
+`json.dumps` escaping. Set `ensure_ascii=False` for UTF-8 text. Check `partial`, `warnings`,
+`truncated` and `omitted_count` even when all sections were omitted. For clients that call
+the retrieval score `confidence`, set `score_field="confidence"`. This score measures relevance.
+
+Pass `context` to an Agent or Team to retrieve evidence once per turn. The previous question
+and both questions together become alternatives when `include_previous_query=True`.
+Give the agent a database for conversation history. Leave automatic knowledge retrieval off
+when using this provider. The [example](10_page_context.py) adds a tool for further searches.
+
+By default each page is read once at its search revision, in order of first appearance.
+Changed, missing or unavailable pages keep their retrieved sections. Each complete page
+or excerpt group consumes its body length from `max_page_chars` (24,000 by default).
+Later excerpts remain even when the budget runs out, so the prompt can be longer.
+Use `expand_pages=False` for excerpts alone or set `expansion_timeout` in seconds to
+share a deadline across reads. Individual reads still have a two-second limit.
+
+Pass `renderer=` a function that receives `PageEvidence` and returns text. It can inspect
+`error`, the original compact `search`, and each page's `coverage`, `unavailable` flag and
+`body`. Call `evidence.render()` for the default format. Direct search raises
+`SearchUnavailable` on an outage. Set `unavailable_message` on the search to customize
+the safe message used by context, chat and MCP.
 
 ## Normalization and reindexing
 

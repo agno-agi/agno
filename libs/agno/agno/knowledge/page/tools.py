@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, Optional
 from pydantic import Field
 
 from agno.knowledge.page.search import CompactPageSearch, CompactResult, ConfidenceResult
-
 from agno.knowledge.page.types import PageCommandResult, PageError, SearchResult, tool_error
 
 if TYPE_CHECKING:
@@ -72,7 +71,8 @@ def page_search_tool(
         if page_output is not None:
             compact = page_output.format(result)
             # References describe exactly the sections the model received.
-            result = result.model_copy(update={"results": result.results[: len(compact["results"])]})
+            if run_response is not None:
+                result = result.model_copy(update={"results": result.results[: len(compact["results"])]})
             value: Any = compact if transport == "mcp" else page_output.dumps(compact)
         else:
             value = result if transport == "mcp" else result.model_dump_json()
@@ -96,7 +96,7 @@ def page_search_tool(
 
             raise ToolError(message) from exc
         if page_output is not None:
-            return json.dumps({"error": message, "results": []})
+            return json.dumps({"error": message, "results": []}, ensure_ascii=page_output.ensure_ascii)
         return tool_error(exc)
 
     def search_pages(query: str, alternatives: Optional[list[str]] = None) -> Any:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Annotated, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from typing_extensions import TypedDict
 
 from agno.knowledge.page.types import SearchResult, SearchUnavailable
@@ -112,6 +112,13 @@ class CompactPageSearch(BaseModel):
     strip_trailing_slash: bool = False
     unavailable_message: str = "search_unavailable"
 
+    @model_validator(mode="after")
+    def _check_failure_message(self) -> CompactPageSearch:
+        error = json.dumps({"error": self.unavailable_message, "results": []}, ensure_ascii=self.ensure_ascii)
+        if not self.unavailable_message.strip() or len(error.encode("utf-8")) > self.max_output_bytes:
+            raise ValueError("unavailable_message must be nonempty and fit the JSON budget")
+        return self
+
     def dumps(self, result: PageSearchResult) -> str:
         """Serialize using the exact encoding used to select the ranked prefix."""
         return json.dumps(result, ensure_ascii=self.ensure_ascii)
@@ -160,6 +167,8 @@ class CompactPageSearch(BaseModel):
         query, alternatives = prepare_page_query(query, alternatives)
         try:
             return knowledge.search_pages(query, alternatives=alternatives, max_output_bytes=32_000)
+        except SearchUnavailable:
+            raise
         except Exception as exc:
             raise SearchUnavailable() from exc
 
@@ -173,5 +182,7 @@ class CompactPageSearch(BaseModel):
         query, alternatives = prepare_page_query(query, alternatives)
         try:
             return await knowledge.asearch_pages(query, alternatives=alternatives, max_output_bytes=32_000)
+        except SearchUnavailable:
+            raise
         except Exception as exc:
             raise SearchUnavailable() from exc

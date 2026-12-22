@@ -161,3 +161,60 @@ async def test_compact_registered_transports(monkeypatch, async_mode, field):
         assert json.loads(error) == {"error": "Try later", "results": []}
         with pytest.raises(SearchUnavailable):
             await output.arun(docs, **args) if async_mode else output.run(docs, **args)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("async_mode", [False, True])
+async def test_compact_chat_through_agent_tool_loop(async_mode):
+    from agno.metrics import MessageMetrics
+    from agno.models.response import ModelResponse
+    from tests.unit.compaction.test_compaction import _RecordingModel
+
+    docs = Knowledge()
+    docs.page_store = object()
+    result = SearchResult(results=(HIT,))
+    search = (AsyncMock if async_mode else Mock)(return_value=result)
+    if async_mode:
+        docs.asearch_pages = search
+    else:
+        docs.search_pages = search
+    output = CompactPageSearch()
+    model = _RecordingModel.build()
+
+    def reply():
+        if len(model.requests) > 1:
+            return ModelResponse(role="assistant", content="Done", response_usage=MessageMetrics())
+        return ModelResponse(
+            role="assistant",
+            tool_calls=[
+                {
+                    "id": "find",
+                    "type": "function",
+                    "function": {
+                        "name": "find_page",
+                        "arguments": json.dumps({"query": " a  b ", "alternatives": ["A b", "X"]}),
+                    },
+                }
+            ],
+            response_usage=MessageMetrics(),
+        )
+
+    model._reply = reply
+    tools = docs.get_tools(page_results=True, page_output=output, async_mode=async_mode, tool_name="find_page")
+    agent = Agent(model=model, tools=tools, telemetry=False)
+    response = await agent.arun("Find it") if async_mode else agent.run("Find it")
+    assert response.content == "Done"
+    search.assert_called_once_with("a b", alternatives=["X"], max_output_bytes=32000)
+    (tool_message,) = [m for m in model.requests[-1] if m.role == "tool"]
+    assert tool_message.content == output.dumps(output.format(result))
+
+
+def test_compact_configuration_rejects_unbounded_or_ambiguous_limits():
+    with pytest.raises(ValueError):
+        CompactPageSearch(max_output_bytes=32_001)
+    with pytest.raises(ValueError):
+        CompactPageSearch(max_output_bytes=128, unavailable_message="🙂" * 15)
+    docs = Knowledge()
+    docs.page_store = object()
+    with pytest.raises(ValueError):
+        docs.get_tools(page_results=True, page_output=CompactPageSearch(), max_output_bytes=24_000)

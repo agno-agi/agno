@@ -37,6 +37,8 @@ from agno.knowledge.document import Document
 from agno.knowledge.page import (
     CompactPageSearch,
     GrepResult,
+    PageContext,
+    PageEvidence,
     PageList,
     PageRead,
     PageSearchConfig,
@@ -505,6 +507,36 @@ class Knowledge(RemoteKnowledge):
             target_source=target_source,
             dry_run=dry_run,
             seconds=5,
+        )
+
+    def context(
+        self,
+        *,
+        page_output: Optional[CompactPageSearch] = None,
+        include_previous_query: bool = False,
+        expand_pages: bool = True,
+        max_page_chars: int = 24_000,
+        expansion_timeout: Optional[float] = None,
+        renderer: Callable[[PageEvidence], str] = PageEvidence.render,
+    ) -> PageContext:
+        """Build a sync/async context provider for Agent or Team, without retrieving anything yet.
+
+        Set include_previous_query to search follow-ups with the previous and combined questions.
+        max_page_chars budgets expansion only. Later excerpts remain even after that budget or
+        expansion_timeout (seconds across all reads) runs out. Pass the same page_output to
+        get_tools(page_results=True, ...) to share query preparation and JSON limits.
+        """
+        if self.page_store is None:
+            raise ValueError("Page context requires a page_store")
+        _validate_full_page_read(max_page_chars, 2.0 if expansion_timeout is None else expansion_timeout)
+        return PageContext(
+            knowledge=self,
+            page_output=page_output or CompactPageSearch(),
+            include_previous_query=include_previous_query,
+            expand_pages=expand_pages,
+            max_page_chars=max_page_chars,
+            expansion_timeout=expansion_timeout,
+            renderer=renderer,
         )
 
     def search_pages(
