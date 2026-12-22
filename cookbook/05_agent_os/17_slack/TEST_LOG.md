@@ -115,6 +115,26 @@ the streaming paths it teaches on a test server.
 
 ---
 
+### sources.py
+
+**Status:** PASS
+
+**Description:** Cited answers on 2026-12-20, with signed delivery and real web
+search in a real Slack workspace, `slack_bolt` 1.30 and `slack_sdk` 3.47.
+
+**Result:**
+- The question in the docstring was answered with a closed "3 sources" line under
+  the answer. One click in the Slack app showed the three pages, each with its
+  title and site, and no pop-up.
+- A follow-up in the same thread had its own "5 sources" line, and the first one
+  stayed as it was.
+- Ten capitals with a page for each listed 10 sources, none twice.
+- A mention in a channel was answered in a thread with "1 source".
+- "What is 2 + 2?" showed no sources line, and neither did a report stopped before it
+  cited a page. One stopped later listed the sources so far.
+
+---
+
 ### slack_tools.py
 
 **Status:** PASS

@@ -357,6 +357,25 @@ class TestStopSignals:
         assert fake.joined() == "a" * 200 + "tail"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "text, ended",
+        [("a" * 200, False), ("a" * 200, True), ("a line\n" * 2_000, True)],
+        ids=["blocks_refused", "stream_slack_ended", "continued_reply_slack_ended"],
+    )
+    async def test_blocks_the_stop_could_not_carry_are_left_to_the_caller(self, text, ended):
+        fake = FakeSlack()
+        stream = make_stream(fake)
+        await stream.append(markdown_text=text)
+        *_, last = fake.msgs
+        if ended:
+            fake.msgs[last]["stopped"] = True
+        else:
+            fake.fail_next = {"stop": ["invalid_blocks"]}
+        await stream.stop(blocks=[{"type": "context", "elements": []}])
+        # The caller adds them to the reply's last message
+        assert stream.dropped_blocks and stream.message["ts"] == last
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("code", ["stopped_by_user", "message_not_in_streaming_state", "invalid_ts"])
     async def test_stop_tolerates_an_ended_stream(self, code):
         fake = FakeSlack()

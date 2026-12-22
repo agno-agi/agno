@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional
 from agno.os.interfaces.slack.company import _WorkDelivery
 from agno.os.interfaces.slack.context import SlackContext
 from agno.os.interfaces.slack.delivery import Key
-from agno.os.interfaces.slack.helpers import slack_run_id, thread_of_session
+from agno.os.interfaces.slack.helpers import answer_sources, attach_sources, slack_run_id, thread_of_session
 from agno.os.interfaces.slack.results import result_body, result_text
 from agno.os.job_queue import QueueWorker
 from agno.os.manager.linked_work import RUN_STATUS_MEANING, _SlackReceipts, aget_stored_run, run_entry, stored_run
@@ -205,12 +205,15 @@ class BackgroundDelivery(_WorkDelivery):
             content,
             "Full result in the AgentOS run.",
         )
-        await client.chat_postMessage(
+        response = await client.chat_postMessage(
             channel=channel,
             thread_ts=thread_ts,
             metadata={"event_type": self.event_type, "event_payload": mark},
             **result_body(self.ctx, text),
         )
+        if status == "COMPLETED":
+            sources = await answer_sources(self.ctx, result["run_data"])
+            await attach_sources(client, channel, thread_ts, sources, response.get("message"))
         if not paused:
             await receipts.arecord(key[0])
         return True

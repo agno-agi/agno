@@ -12,6 +12,7 @@ from agno.os.interfaces.slack.helpers import (
     BotNameResolver,
     EventDeduplicator,
     LookupCache,
+    Source,
     extract_event_context,
     resolve_session_id,
     slack_run_id,
@@ -186,6 +187,10 @@ class EventContext:
     choice: Optional[int] = None
     # This bot's user id as the event names it, so a mention is known while auth.test has not answered
     bot_user_id: Optional[str] = None
+    # Sources of the answer shown so far, for a Stop, or for the reply after a pause
+    sources: Dict[str, Source] = field(default_factory=dict)
+    # The answer's message before a pause, which lists them when the run ends without a word after it
+    paused_message: Optional[Dict[str, Any]] = None
 
 
 def new_event_context(body: Dict[str, Any], ctx: SlackContext, choice: Optional[int] = None) -> EventContext:

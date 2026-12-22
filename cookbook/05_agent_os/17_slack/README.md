@@ -24,6 +24,7 @@ hands each event to the interface. The demo environment installs both.
 | `thread_followups.py` | Choose which untagged replies to answer after a mention |
 | `thread_followups_decision_model.py` | Super Agent asks a decision model which untagged replies need an answer before it runs |
 | `streaming_ux.py` | Loading messages, suggested prompts, task cards, long replies, and Stop |
+| `sources.py` | Web search with every cited page listed under the answer |
 | `slack_tools.py` | Channel history, threads, workspace search, and file transfer |
 | `user_memory.py` | Cross-thread user memory with resolved Slack identity |
 | `team.py` | A specialist support Team with workspace search |
@@ -264,6 +265,23 @@ Streaming is on by default. `streaming_ux.py` shows the controls:
 
 A reply longer than one Slack message, or a run longer than nine minutes,
 continues in a new message in the same thread; open task cards move with it.
+
+**Sources.** When the model cites web pages, e.g. `OpenAIResponses` with
+`tools=[{"type": "web_search_preview"}]`, the reply ends with a closed line,
+e.g. "20 sources". Click it and the message shows every page once, linked by its
+title, and the knowledge the agent was given, a file by its name and a web page
+by its address, each marked "knowledge". `sources.py` shows it. The line stands
+under the answer, in the same message, streamed or not, and under a generated
+view. It shows 30 sources at most. When the end of a long streamed answer has no
+room for them, they are added a moment later, and the tool calls above such an
+answer become one line of text.
+A Team also lists what its members cited, and a Workflow what its steps cited.
+A streamed Team or Super Agent that searches the web itself lists only the last
+page it cited. A stopped answer lists the sources so far, and a Task or
+background run that Super Agent reports later lists its own. Super Agent also
+lists the sources of the agents it ran for its answer. A company page, a Goal's
+Source document or a Finding that a Company tool read is listed as well. Pages
+of the Agno docs that Super Agent searched up or read are listed too.
 
 **Stop.** Pressing Stop on a streaming reply cancels the run and ends the
 message with "Stopped". Stop works for Agents, Teams, Workflows, and external

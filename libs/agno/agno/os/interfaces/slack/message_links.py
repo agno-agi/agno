@@ -7,6 +7,7 @@ from urllib.parse import parse_qs
 
 from agno.company.slack_source import slack_message_text
 from agno.os.interfaces.slack.helpers import slack_error_code
+from agno.os.interfaces.slack.ids import SOURCES_BLOCK_ID
 from agno.utils.log import log_warning
 
 _MAX_QUOTE_CHARS = 6000
@@ -26,6 +27,15 @@ def _timestamp(match: re.Match[str]) -> str:
     return f"{match['seconds']}.{match['micros']}"
 
 
+def _message_text(message: dict) -> str:
+    """The text of a linked message, with each row of the sources it lists, as Slack's own text only counts them."""
+    lines = [slack_message_text(message)]
+    for block in message.get("blocks") or []:
+        if block.get("block_id") == SOURCES_BLOCK_ID:
+            lines.extend(slack_message_text({"blocks": [task.get("details")]}) for task in block.get("tasks") or [])
+    return "\n".join(lines)
+
+
 def _preview_text(preview: dict) -> str:
     blocks = list(preview.get("blocks") or [])
     for entry in preview.get("message_blocks") or []:
@@ -37,7 +47,7 @@ def _preview_text(preview: dict) -> str:
         message = entry.get("message")
         if isinstance(message, dict):
             blocks.extend(message.get("blocks") or [])
-    return slack_message_text({**preview, "blocks": blocks})
+    return _message_text({**preview, "blocks": blocks})
 
 
 async def with_linked_messages(text: str, channel: str, client: Any, attachments: Optional[list] = None) -> str:
@@ -99,7 +109,7 @@ async def _read_message(client: Any, channel: str, ts: str, thread_ts: str) -> s
         if message:
             if message.get("hidden") or message.get("subtype") in ("tombstone", "message_deleted"):
                 return "[Message unavailable]"
-            return slack_message_text(message)
+            return _message_text(message)
     except Exception as exc:
         log_warning(f"Slack linked message lookup failed: {type(exc).__name__} ({slack_error_code(exc)})")
     return ""

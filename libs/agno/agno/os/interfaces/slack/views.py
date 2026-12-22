@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
+import re
 from functools import partial
-from typing import TYPE_CHECKING, Annotated, Any, Dict, List, Literal, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Annotated, Any, Container, Dict, List, Literal, Optional, Tuple, Union
 
 from pydantic import (
     AfterValidator,
@@ -34,6 +35,7 @@ from slack_sdk.models.blocks.block_elements import ButtonElement
 from agno.os.interfaces.slack.helpers import (
     REJECTED_LAYOUT_CODES,
     escape_slack_text,
+    page_url,
     slack_delivery_kwargs,
     slack_error_code,
 )
@@ -58,8 +60,14 @@ VIEW_FORMAT = (
     '"question":"...","choices":["Option A","Option B"]}. Only title required. Omit unused fields. '
     "Plain strings, no Markdown inside. Use only known data. Up to two bar/line/area/pie charts, 20 labels, "
     "20 characters per label or series name. Pie: one positive series, up to 12 labels. "
-    "Choices are 2-5 short conversational answers (30 characters each) to a question, never approvals or commands."
+    "Choices are 2-5 short conversational answers (30 characters each) to a question, never approvals or commands. "
+    "When facts come from web pages, cite each page in the summary, as in ordinary text. Never add a section or text "
+    "that only names sources: the cited pages are listed under the view."
 )
+_CITED_URL = r'https?://(?:[^"\s()]|\([^"\s()]*\))*'
+_CITED_LINK = rf'\[[^\]"]*\]\({_CITED_URL}\)'
+# A model's citation inside a text, e.g. " ([a.example](https://a.example/x))"; the page is listed under the view
+_CITATION = re.compile(rf" ?\({_CITED_LINK}(?:[,;] {_CITED_LINK})*\)")
 
 # Slack rejects a longer label or title, so it is shortened instead of losing the whole view.
 _LABEL_LIMIT = 20
@@ -266,18 +274,24 @@ def _fallback_text(data: Any) -> str:
     return escape_slack_text("\n• ".join(filter(None, lines)))
 
 
-def parse_view(content: str) -> Tuple[Union[SlackView, str, None], str]:
+def _drop_listed(listed: Container[str], citation: "re.Match[str]") -> str:
+    """Nothing for a citation whose pages are all listed under the view; any other link stays as written."""
+    urls = re.findall(rf"\]\(({_CITED_URL})\)", citation[0])
+    return "" if all(page_url(url) in listed for url in urls) else citation[0]
+
+
+def parse_view(content: str, listed: Container[str] = ()) -> Tuple[Union[SlackView, str, None], str]:
     """Only an entire marked reply can render controls. Examples inside prose remain code.
 
     A view Slack cannot show returns its plain text instead. The text after the view's closing fence is
-    returned with it.
+    returned with it. ``listed`` holds the pages shown under the view, so their citations leave its text.
     """
     body = content.strip()
     if not body.startswith((VIEW_FENCE + "\n", VIEW_FENCE + "\r")):
         return None, ""
     source = body[len(VIEW_FENCE) :].strip()
     try:
-        data, end = json.JSONDecoder().raw_decode(source)
+        _, end = json.JSONDecoder().raw_decode(source)
     except ValueError:
         # A closed view that is not JSON still reaches the reader as text.
         return (escape_slack_text(source[:-3].strip()) if body.endswith("```") else _INCOMPLETE_VIEW), ""
@@ -285,11 +299,12 @@ def parse_view(content: str) -> Tuple[Union[SlackView, str, None], str]:
     after = source[end:].lstrip()
     if not after.startswith("```"):
         return _INCOMPLETE_VIEW, ""
+    view = _CITATION.sub(partial(_drop_listed, listed), source[:end])
     try:
-        return SlackView.model_validate_json(source[:end]), after[3:].strip()
+        return SlackView.model_validate_json(view), after[3:].strip()
     except ValidationError:
         # Never post malformed model output as controls; its data still reaches the reader as text.
-        return _fallback_text(data), after[3:].strip()
+        return _fallback_text(json.loads(view)), after[3:].strip()
 
 
 def choice_owner(message: Dict[str, Any]) -> Optional[str]:
@@ -303,8 +318,8 @@ def choice_owner(message: Dict[str, Any]) -> Optional[str]:
 
 async def post_view(
     client: Any, event: EventContext, view: Union[SlackView, str], metadata: Optional[Dict[str, Any]]
-) -> None:
-    """Retry without blocks only if Slack explicitly rejected the layout."""
+) -> Optional[Dict[str, Any]]:
+    """Retry without blocks only if Slack explicitly rejected the layout. Returns the message Slack stored."""
     kwargs: Dict[str, Any] = dict(
         channel=event.channel,
         thread_ts=event.thread_ts,
@@ -314,11 +329,10 @@ async def post_view(
     if metadata:
         kwargs["metadata"] = metadata
     if isinstance(view, str):
-        await client.chat_postMessage(**kwargs)
-        return
+        return (await client.chat_postMessage(**kwargs)).get("message")
     try:
-        await client.chat_postMessage(**kwargs, blocks=view.blocks(event.owner))
+        return (await client.chat_postMessage(**kwargs, blocks=view.blocks(event.owner))).get("message")
     except SlackApiError as exc:
         if slack_error_code(exc) not in REJECTED_LAYOUT_CODES:
             raise
-        await client.chat_postMessage(**kwargs)
+        return (await client.chat_postMessage(**kwargs)).get("message")

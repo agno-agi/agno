@@ -375,6 +375,7 @@ def sent(row):
         "legacy",
         "legacy_session",
         "wrong_channel",
+        "cited",
     ],
 )
 def test_slack_background_run_returns_to_its_thread(system, monkeypatch, outcome):
@@ -407,6 +408,11 @@ def test_slack_background_run_returns_to_its_thread(system, monkeypatch, outcome
         system.writer.output_schema = Report
         report = Report(summary="The patch is ready.", pull_request=url)
         monkeypatch.setattr(Gated, "invoke", lambda *a, **kw: ModelResponse(content=report.model_dump_json()))
+    elif outcome == "cited":
+        from agno.models.message import Citations, UrlCitation
+
+        cited = Citations(urls=[UrlCitation(url=url, title="PR")])
+        monkeypatch.setattr(Gated, "invoke", lambda *a, **kw: ModelResponse(content=f"See {url}", citations=cited))
     else:
         monkeypatch.setattr(Gated, "invoke", lambda *a, **kw: ModelResponse(content="Report " * 500 + url))
 
@@ -493,6 +499,9 @@ def test_slack_background_run_returns_to_its_thread(system, monkeypatch, outcome
         return
     assert recorded == [run_id]
     (post,) = slack.posted()
+    assert [plan["title"] for call in slack.chat_update.await_args_list for plan in call.kwargs["blocks"]] == (
+        ["1 source"] if outcome == "cited" else []
+    )
     assert (post["channel"], post["thread_ts"]) == ("C123", THREAD)
     assert post["metadata"]["event_payload"] == {"run_id": run_id}
     if outcome == "error":
@@ -502,6 +511,31 @@ def test_slack_background_run_returns_to_its_thread(system, monkeypatch, outcome
         assert url in post["markdown_text"]
         if outcome == "structured":
             assert "The patch is ready." in post["markdown_text"]
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+def test_slack_answer_lists_the_sources_of_an_agent_it_ran(system, monkeypatch, streaming):
+    pytest.importorskip("slack_bolt")
+    from agno.models.message import Citations, UrlCitation
+    from agno.models.response import ModelResponse
+    from agno.os.interfaces.slack.executor import run_event
+    from tests.unit.os.interfaces.conftest import make_client, make_ctx, make_message_event_context
+    from tests.unit.os.interfaces.test_slack_company import FakeSlack, _delivery
+
+    cited = Citations(urls=[UrlCitation(url="https://a.example", title="A")])
+    monkeypatch.setattr(Gated, "invoke", lambda *a, **kw: ModelResponse(content="Found it", citations=cited))
+    ctx = make_ctx(agent=None, team=system.os.manager, streaming=streaming)
+    ctx.company = _delivery(system.os, system.db, FakeSlack()).ctx.company
+    client = make_client()
+
+    async def steps():
+        GATES["writer"].set()
+        system.chat.scripts.append([("run_agent", {"agent_id": "writer", "message": "Look it up"})])
+        await run_event(make_message_event_context(ctx), client, ctx)
+
+    scenario(steps)
+    call = client.chat_stopStream if streaming else client.chat_update
+    assert call.await_args.kwargs["blocks"][-1]["title"] == "1 source"
 
 
 @pytest.mark.parametrize("case", ["approval", "plain", "stream", "failed_reply", "stop_plain", "stop_stream"])

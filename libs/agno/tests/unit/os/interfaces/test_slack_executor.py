@@ -12,6 +12,7 @@ from agno.agent import Agent
 from agno.db.sqlite import AsyncSqliteDb
 from agno.media import Image
 from agno.models.base import Model
+from agno.models.message import Citations, MessageReferences, UrlCitation
 from agno.models.response import ModelResponse, ToolExecution
 from agno.os.interfaces.slack import executor
 from agno.os.interfaces.slack import helpers as helpers_module
@@ -20,6 +21,7 @@ from agno.os.interfaces.slack.context import EventContext
 from agno.os.interfaces.slack.events import STOPPED_TEXT
 from agno.os.interfaces.slack.executor import DecisionRefused, continue_run, run_event, stop_runs
 from agno.os.interfaces.slack.handlers import handle_message
+from agno.os.interfaces.slack.helpers import Source, sources_plans
 from agno.os.interfaces.slack.types import ParsedDecision
 from agno.os.job_queue import WORKER_LOST_REPLY
 from agno.run.agent import (
@@ -34,7 +36,9 @@ from agno.run.agent import (
 )
 from agno.run.base import RunErrorCause, RunStatus
 from agno.run.requirement import RunRequirement
-from agno.run.workflow import WorkflowPausedEvent
+from agno.run.team import RunCompletedEvent as TeamRunCompletedEvent
+from agno.run.team import TeamRunOutput
+from agno.run.workflow import WorkflowCompletedEvent, WorkflowPausedEvent, WorkflowRunOutput
 from agno.team import Team
 from agno.tools import tool
 from agno.workflow import Workflow
@@ -999,6 +1003,242 @@ class TestRendering:
             assert call.kwargs["unfurl_links"] is False and call.kwargs["mrkdwn"] is False
         assert posted(client)[0].startswith("*Reasoning:*")
 
+    @pytest.mark.asyncio
+    async def test_streamed_answer_links_its_web_sources_on_the_last_message(self):
+        first = Citations(urls=[UrlCitation(url="https://a.example/x?p=1&q=2", title="A <!channel> story")])
+        second = Citations(urls=[UrlCitation(url="https://b.example/y", title=None)])
+        entity = make_streaming_entity(
+            [
+                RunContentEvent(run_id="run-1", content="the answer", citations=first),
+                RunContentEvent(run_id="run-1", content=" in full", citations=second),
+                RunCompletedEvent(run_id="run-1", content="the answer in full", citations=second),
+            ]
+        )
+        ctx = make_ctx(agent=entity, streaming=True)
+        client = make_client()
+        await run_event(make_message_event_context(ctx), client, ctx)
+        (stop,) = client.chat_stopStream.call_args_list
+        assert stop.kwargs["blocks"] == sources_plans(
+            {"https://a.example/x?p=1&q=2": Source("A <!channel> story"), "https://b.example/y": Source()}
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "retries, written, listed",
+        [(0, "the answer ", 1), (0, "", None), (1, "the answer ", 2)],
+        ids=["failed", "failed_before_a_word", "retried"],
+    )
+    async def test_failed_run_lists_its_sources_only_under_text_it_wrote(self, retries, written, listed):
+        class BrokenModel(FakeModel):
+            async def ainvoke_stream(self, *args, **kwargs):
+                self.calls += 1
+                page = UrlCitation(url=f"https://news.example/{self.calls}", title=f"Attempt {self.calls}")
+                yield ModelResponse(role="assistant", content=written or None, citations=Citations(urls=[page]))
+                if self.calls == 1:
+                    raise RuntimeError("the model broke")
+
+        entity = Agent(id="broken", model=BrokenModel(), retries=retries, delay_between_retries=0, telemetry=False)
+        ctx = make_ctx(agent=entity, streaming=True)
+        client = make_client()
+        await run_event(make_message_event_context(ctx), client, ctx)
+        (stop,) = client.chat_stopStream.call_args_list
+        # A retried answer does not list the pages of the attempt that failed
+        found = {f"https://news.example/{listed}": Source(f"Attempt {listed}")} if listed else {}
+        assert (stop.kwargs.get("blocks") or []) == sources_plans(found)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("streaming", [True, False])
+    @pytest.mark.parametrize("kind", ["team", "workflow", "knowledge"])
+    async def test_answer_lists_the_sources_of_its_members_steps_and_knowledge(self, kind, streaming):
+        cited = Citations(urls=[UrlCitation(url="https://news.example/today", title="Today's news")])
+        references = [MessageReferences(query="refunds", references=[{"name": "_hand_book.pdf", "content": "..."}])]
+        event, output, found = {
+            "team": (
+                TeamRunCompletedEvent,
+                TeamRunOutput,
+                {"member_responses": [RunOutput(run_id="m", citations=cited)]},
+            ),
+            "workflow": (
+                WorkflowCompletedEvent,
+                WorkflowRunOutput,
+                {"step_executor_runs": [RunOutput(citations=cited)]},
+            ),
+            "knowledge": (RunCompletedEvent, RunOutput, {"references": references}),
+        }[kind]
+        entity = make_streaming_entity([event(run_id="run-1", content="the answer", **found)])
+        if not streaming:
+            # A workflow paused for a person lists the sources so far
+            status = RunStatus.paused if kind == "workflow" else RunStatus.completed
+            entity.arun = AsyncMock(return_value=output(run_id="run-1", status=status, content="the answer", **found))
+        ctx = make_ctx(agent=entity, streaming=streaming)
+        client = make_client()
+        await run_event(make_message_event_context(ctx), client, ctx)
+        listed = {"https://news.example/today": Source("Today's news")}
+        if kind == "knowledge":
+            listed = {"_hand_book.pdf": Source(knowledge=True)}
+        call = client.chat_stopStream if streaming else client.chat_update
+        assert call.await_args.kwargs["blocks"] == sources_plans(listed)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("streaming", [True, False])
+    @pytest.mark.parametrize(
+        "answer, shown",
+        [("view", "table"), ("view and text", "markdown"), ("text", "markdown")],
+    )
+    @pytest.mark.parametrize(
+        "pages, refused",
+        [(51, None), (2, slack_error("invalid_blocks")), (2, TimeoutError("no answer"))],
+        ids=["shown", "refused", "connection_lost"],
+    )
+    async def test_sources_are_added_to_the_replys_last_message(self, streaming, answer, shown, pages, refused):
+        view = '```slack-view\n{"title": "Cities", "table": [["City", "Rank"], ["Lima", "1"]]}\n```'
+        content = {"view": view, "view and text": f"{view}\nMore.", "text": "More. " * 900}[answer]
+        found = {f"https://a.example/{n}": Source(f"Page {n}") for n in range(pages)}
+        cited = Citations(urls=[UrlCitation(url=url, title=source.title) for url, source in found.items()])
+        entity = make_streaming_entity([RunContentEvent(run_id="run-1", content=content, citations=cited)])
+        if not streaming:
+            run = RunOutput(run_id="run-1", status=RunStatus.completed, content=content, citations=cited)
+            entity.arun = AsyncMock(return_value=run)
+        ctx = make_ctx(agent=entity, streaming=streaming)
+        client = make_client()
+        stored: dict = {}
+
+        async def post(**kwargs):
+            ts = f"{len(stored) + 1}.1"
+            stored[ts] = {"ts": ts, "text": kwargs.get("text"), "blocks": kwargs.get("blocks")}
+            return {"ts": ts, "message": stored[ts]}
+
+        async def stop(**kwargs):
+            if kwargs.get("blocks"):
+                raise slack_error("msg_too_long")
+            stored["s.1"] = {"text": content, "blocks": [{"type": "markdown", "text": content}]}
+            return {"message": stored["s.1"]}
+
+        client.chat_postMessage.side_effect = post
+        client.chat_stopStream.side_effect = stop
+        client.chat_update.side_effect = refused
+        await run_event(make_message_event_context(ctx), client, ctx)
+        listed = [m["blocks"] for m in stored.values() if m["blocks"] and m["blocks"][0]["type"] == "plan"]
+        assert not listed
+        if not refused:
+            (update,) = client.chat_update.await_args_list
+            *blocks, plan = update.kwargs["blocks"]
+            assert [plan] == sources_plans(found) and blocks[-1]["type"] == shown
+            # Slack refuses an update with a text over 4,000 characters
+            assert 0 < len(update.kwargs["text"]) <= 4_000
+
+    @pytest.mark.asyncio
+    async def test_long_answer_that_is_not_streamed_has_its_sources_under_its_last_part(self):
+        text = "A line of the answer.\n" * 600 + "```python\n" + "value = 1\n" * 1_500 + "```\nThe end."
+        cited = Citations(urls=[UrlCitation(url="https://a.example", title="A")])
+        entity = make_streaming_entity()
+        run = RunOutput(run_id="run-1", status=RunStatus.completed, content=text, citations=cited)
+        entity.arun = AsyncMock(return_value=run)
+        ctx = make_ctx(agent=entity, streaming=False)
+        client = make_client()
+        client.chat_postMessage.side_effect = lambda **kw: {
+            "ts": "2.0",
+            "message": {"ts": "2.0", "blocks": kw["blocks"]},
+        }
+        await run_event(make_message_event_context(ctx), client, ctx)
+        parts = [call.kwargs["blocks"][0]["text"] for call in client.chat_postMessage.await_args_list]
+        # A code block cut between two parts is closed in one and reopened in the next
+        assert len(parts) == 3 and all(len(part) <= 12_000 and part.count("```") % 2 == 0 for part in parts)
+        assert parts[0].endswith(".\n") and parts[-1].startswith("```\n") and parts[-1].endswith("\nThe end.")
+        (update,) = client.chat_update.await_args_list
+        assert update.kwargs["blocks"] == [
+            {"type": "markdown", "text": parts[-1]},
+            *sources_plans({"https://a.example": Source("A")}),
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("refusals, shown", [(1, "markdown"), (2, None)], ids=["in_bold", "as_text"])
+    async def test_answer_with_too_many_headings_that_is_not_streamed_is_tried_with_them_in_bold(self, refusals, shown):
+        code = "```\n## code\n---\n```\n1. Run\n   ```bash\n   # install\n   ```\n~~~\n# c\n```\n# d\n~~~"
+        text = f"## Part **one** ##\n---\nC# and #1\n{code}\n# End"
+        bold = f"**Part one**\n———\nC# and #1\n{code}\n**End**"
+        cited = Citations(urls=[UrlCitation(url="https://a.example", title="A")])
+        entity = make_streaming_entity()
+        run = RunOutput(run_id="run-1", status=RunStatus.completed, content=text, citations=cited)
+        entity.arun = AsyncMock(return_value=run)
+        ctx = make_ctx(agent=entity, streaming=False)
+        client = make_client()
+        posted = {"ts": "2.0", "message": {"ts": "2.0", "blocks": []}}
+        client.chat_postMessage.side_effect = [*[slack_error("invalid_blocks")] * refusals, posted]
+        await run_event(make_message_event_context(ctx), client, ctx)
+        first, *_, last = [call.kwargs for call in client.chat_postMessage.await_args_list]
+        assert first["blocks"] == [{"type": "markdown", "text": text}] and last["text"] == bold
+        assert client.chat_postMessage.await_count == refusals + 1
+        assert (last["blocks"][0]["type"] if "blocks" in last else None) == shown
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("streaming", [True, False])
+    @pytest.mark.parametrize(
+        "name, args, result, expected",
+        [
+            ("read_company_file", {"path": "wiki/a.md"}, {"path": "wiki/a.md", "content": "x"}, "wiki/a.md"),
+            # The folder of a Goal has its id as the name, so the page names the Goal
+            ("read_company_wiki", {"path": "a.md", "goal_id": "g"}, {"content": "x"}, "a.md (Launch plan)"),
+            # Super Agent opens its own rules when they are long
+            ("read_company_file", {"path": "wiki/rules.md"}, {"path": "wiki/rules.md", "content": "x"}, None),
+            ("read_company_file", {"path": "wiki/a.md"}, {"path": "wiki/a.md", "exists": False}, None),
+            ("read_goal_source", {}, {"link": "file:///srv/a.md", "path": "a.md", "content": "x"}, "a.md"),
+            ("list_goal_findings", {}, {"data": [{"evidence": [{"link": "https://a.example"}]}]}, "https://a.example"),
+        ],
+    )
+    async def test_documents_a_company_tool_read_are_sources(self, streaming, name, args, result, expected):
+        stored = json.dumps(result)
+        # Long Findings are stored elsewhere, and only their start stands in the run
+        preview = f'<result id="r1" tool="{name}">\n{stored[:3]}' if name == "list_goal_findings" else stored
+        tool = ToolExecution(tool_name=name, tool_args=args, result=preview)
+        database = SimpleNamespace(get_goal=lambda goal_id: {"name": "Launch plan"})
+        entity = make_streaming_entity(
+            [ToolCallCompletedEvent(run_id="run-1", tool=tool), RunContentEvent(run_id="run-1", content="the answer")],
+            db=database,
+            result_store=SimpleNamespace(apayload=AsyncMock(return_value=stored)),
+        )
+        if not streaming:
+            # A team's answer rests on what its members read
+            member = RunOutput(run_id="m", tools=[tool])
+            run = TeamRunOutput(
+                run_id="run-1", status=RunStatus.completed, content="the answer", member_responses=[member]
+            )
+            entity.arun = AsyncMock(return_value=run)
+        ctx = make_ctx(agent=entity, streaming=streaming)
+        client = make_client()
+        client.chat_postMessage.return_value = {"ts": "2.0", "message": {"ts": "2.0", "blocks": []}}
+        await run_event(make_message_event_context(ctx), client, ctx)
+        calls = client.chat_stopStream.await_args_list if streaming else client.chat_update.await_args_list
+        shown = calls[-1].kwargs.get("blocks") if calls else None
+        assert shown == (sources_plans({expected: Source(knowledge=True)}) if expected else None)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "name, result, expected",
+        [
+            (
+                "search_docs",
+                json.dumps({"results": [{"url": "https://docs.agno.com/a", "title": "A", "content": "x"}]}),
+                {"https://docs.agno.com/a": Source("A")},
+            ),
+            (
+                "query_docs_filesystem",
+                "==> /a/b.md <==\n# B (c) (/a/b)\n\nx\n\n==> /index.md <==\nlast line",
+                {"https://docs.agno.com/a/b": Source("B (c)"), "https://docs.agno.com": Source()},
+            ),
+            ("query_docs_filesystem", "[2 matching lines in 1 files]\n/a/b.md:1:# B (/a/b)", {}),
+        ],
+    )
+    async def test_pages_found_in_the_agno_docs_are_sources(self, name, result, expected):
+        tool = ToolExecution(tool_name=name, toolkit="mcp_docs_agno_com", result=result)
+        entity = make_streaming_entity(
+            [ToolCallCompletedEvent(run_id="run-1", tool=tool), RunContentEvent(run_id="run-1", content="the answer")]
+        )
+        ctx = make_ctx(agent=entity, streaming=True)
+        client = make_client()
+        await run_event(make_message_event_context(ctx), client, ctx)
+        assert (client.chat_stopStream.await_args.kwargs.get("blocks") or []) == sources_plans(expected)
+
 
 # -- Pause --
 
@@ -1143,6 +1383,75 @@ class TestStop:
             await task
         assert final_cards(client) == [("search: stopped", "complete")]
         assert stream_text(client).endswith(f"working \n{STOPPED_TEXT}")
+
+    @pytest.mark.asyncio
+    async def test_stopped_answer_lists_the_sources_so_far_in_its_stop(self):
+        gate = asyncio.Event()
+        streaming = asyncio.Event()
+
+        async def slow(*args, **kwargs):
+            yield tool_started()
+            cited = Citations(urls=[UrlCitation(url="https://a.example", title="A")])
+            yield RunContentEvent(run_id="run-1", content="working " * 30, citations=cited)
+            streaming.set()
+            await gate.wait()
+
+        entity = make_streaming_entity()
+        entity.arun = Mock(side_effect=slow)
+        ctx = make_ctx(agent=entity, streaming=True)
+        client = make_client()
+        event_context = make_message_event_context(ctx)
+        ctx.runs.register(event_context)
+        task = asyncio.ensure_future(run_event(event_context, client, ctx))
+        await asyncio.wait_for(streaming.wait(), timeout=5)
+        with patch.object(executor, "cancel_component_run", AsyncMock()):
+            await stop_runs(ctx, client, "U123", "C123", "100.1", [])
+            # Not listed again by a second Stop or the end of the run
+            await stop_runs(ctx, client, "U123", "C123", "100.1", [])
+            gate.set()
+            await task
+        (stop,) = client.chat_stopStream.call_args_list
+        assert stop.kwargs["blocks"] == sources_plans({"https://a.example": Source("A")})
+        # The tool calls stay a card, which an update would make a line of text
+        assert final_cards(client) == [("search: stopped", "complete")]
+        client.chat_update.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_answer_slack_stopped_lists_the_sources_so_far(self):
+        gate = asyncio.Event()
+        streaming = asyncio.Event()
+
+        async def slow(*args, **kwargs):
+            cited = Citations(urls=[UrlCitation(url="https://a.example", title="A")])
+            yield RunContentEvent(run_id="run-1", content="working " * 30, citations=cited)
+            streaming.set()
+            await gate.wait()
+
+        entity = make_streaming_entity()
+        entity.arun = Mock(side_effect=slow)
+        ctx = make_ctx(agent=entity, streaming=True)
+        client = make_client()
+        client.chat_startStream.return_value = {"ts": "900.1"}
+        stored = {"ts": "900.1", "text": "working", "blocks": [{"type": "rich_text", "elements": []}]}
+        client.conversations_replies.return_value = {"messages": [stored]}
+        # Slack ends a message whose own Stop is pressed
+        client.chat_stopStream.side_effect = slack_error("stopped_by_user")
+        event_context = make_message_event_context(ctx)
+        ctx.runs.register(event_context)
+        task = asyncio.ensure_future(run_event(event_context, client, ctx))
+        await asyncio.wait_for(streaming.wait(), timeout=5)
+        with patch.object(executor, "cancel_component_run", AsyncMock()):
+            await stop_runs(ctx, client, "U123", "C123", "100.1", ["900.1"])
+            # Listed while the run still waits for its tool, and not again by a second Stop or the end of the run
+            client.chat_update.assert_awaited_once()
+            await stop_runs(ctx, client, "U123", "C123", "100.1", ["900.1"])
+            gate.set()
+            await task
+        client.chat_update.assert_awaited_once()
+        assert client.chat_update.await_args.kwargs["blocks"] == [
+            *stored["blocks"],
+            *sources_plans({"https://a.example": Source("A")}),
+        ]
 
     @pytest.mark.asyncio
     async def test_stop_after_the_run_returned_cancels_nothing(self):
@@ -1570,6 +1879,71 @@ class TestContinue:
         client.files_upload_v2.assert_awaited_once()
         assert status_calls(client)[0] == "Thinking..."
         assert ctx.runs.find_run(event_context.run_id) is None
+
+    @pytest.mark.asyncio
+    async def test_every_page_found_before_the_approval_is_listed_after_it(self, tmp_path):
+        class CitingModel(FakeModel):
+            async def ainvoke_stream(self, *args, **kwargs):
+                response = self._respond()
+                # OpenAI streams one page at a time, and the stored run keeps the last
+                for name in "abc" if response.tool_calls else "":
+                    page = UrlCitation(url=f"https://{name}.example", title=name)
+                    yield ModelResponse(role="assistant", content=name, citations=Citations(urls=[page]))
+                yield response
+
+        db = AsyncSqliteDb(db_file=str(tmp_path / "a.db"))
+        tools = [_danger_tool("confirmation", [])]
+        agent = Agent(id="cites", model=CitingModel(_DANGER_CALL), tools=tools, db=db)
+        ctx = make_ctx(agent=agent, streaming=True)
+        client = make_client()
+        event_context = make_message_event_context(ctx)
+        await run_event(event_context, client, ctx)
+        paused = await agent.aget_run_output(run_id=event_context.run_id, session_id=event_context.session_id)
+        for requirement in paused.active_requirements:
+            requirement.confirm()
+        await continue_run(event_context, client, ctx, paused.active_requirements)
+        listed = client.chat_stopStream.call_args_list[-1].kwargs["blocks"]
+        assert listed == sources_plans({f"https://{name}.example": Source(name) for name in "abc"})
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("streaming", [True, False])
+    @pytest.mark.parametrize("end, listed", [("waiting", False), ("silent", True), ("answered", False)])
+    async def test_part_before_a_pause_lists_its_sources_when_no_word_follows(self, end, listed, streaming, tmp_path):
+        page = Citations(urls=[UrlCitation(url="https://a.example", title="A")])
+
+        class CitingModel(FakeModel):
+            async def ainvoke(self, *args, **kwargs):
+                response = self._respond()
+                response.content, response.citations = "Found it.", page
+                return response
+
+            async def ainvoke_stream(self, *args, **kwargs):
+                response = self._respond()
+                if response.tool_calls:
+                    yield ModelResponse(role="assistant", content="Found it.", citations=page)
+                elif end == "silent":
+                    response.content = ""
+                yield response
+
+        db = AsyncSqliteDb(db_file=str(tmp_path / "a.db"))
+        agent = Agent(id="cites", model=CitingModel(_DANGER_CALL), tools=[_danger_tool("confirmation", [])], db=db)
+        ctx = make_ctx(agent=agent, streaming=streaming)
+        client = make_client()
+        stored = {"ts": "900.1", "text": "Found it.", "blocks": [{"type": "rich_text"}]}
+        client.chat_stopStream.side_effect = None
+        client.chat_stopStream.return_value = {"message": stored}
+        client.chat_postMessage.side_effect = None
+        client.chat_postMessage.return_value = {"ts": "900.1", "message": stored}
+        event_context = make_message_event_context(ctx)
+        await run_event(event_context, client, ctx)
+        if end != "waiting":
+            run = await agent.aget_run_output(run_id=event_context.run_id, session_id=event_context.session_id)
+            for requirement in run.active_requirements:
+                requirement.confirm()
+            await continue_run(event_context, client, ctx, run.active_requirements)
+        (plan,) = sources_plans({"https://a.example": Source("A")})
+        updates = [call.kwargs for call in client.chat_update.await_args_list]
+        assert [update["ts"] for update in updates if plan in update.get("blocks", [])] == ["900.1"] * listed
 
     @pytest.mark.asyncio
     async def test_restarted_channel_run_streams_to_the_clicker(self):

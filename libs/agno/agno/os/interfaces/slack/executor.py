@@ -8,9 +8,24 @@ import math
 import time
 from functools import partial
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Set, Tuple, Union
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    Union,
+)
 
 from fastapi import HTTPException
+from slack_sdk.errors import SlackApiError
 
 from agno.agent import Agent, RemoteAgent, RunEvent
 from agno.agents._hitl import (
@@ -37,15 +52,22 @@ from agno.os.interfaces.slack.durable import (
 from agno.os.interfaces.slack.events import STOPPED_TEXT, WORKFLOW_PAUSED_TEXT, _normalize_event, process_event
 from agno.os.interfaces.slack.followups import followup_context, skipped_reply
 from agno.os.interfaces.slack.helpers import (
+    REJECTED_LAYOUT_CODES,
+    add_tool_sources,
+    answer_sources,
+    attach_sources,
     build_run_metadata,
     clear_status,
     delete_awaiting_indicator,
     download_event_files_async,
+    fold_headings,
     post_ephemeral,
     run_error_reply,
     send_slack_message_async,
     set_title,
     slack_delivery_kwargs,
+    slack_error_code,
+    sources_plans,
     start_status,
     strip_bot_mention,
     update_message,
@@ -55,7 +77,7 @@ from agno.os.interfaces.slack.message_links import with_linked_messages
 from agno.os.interfaces.slack.pause import finalize_pause, pause_labels, post_pause_card
 from agno.os.interfaces.slack.security import arecord_click, can_act
 from agno.os.interfaces.slack.state import StreamState
-from agno.os.interfaces.slack.stream import SlackStream, StreamStopped
+from agno.os.interfaces.slack.stream import FENCE_CLOSE, FENCE_OPEN, SlackStream, StreamStopped, fence_open
 from agno.os.interfaces.slack.types import tool_args, tool_name, truncate
 from agno.os.interfaces.slack.views import VIEW_FENCE, VIEW_FORMAT, SlackView, is_view_prefix, parse_view, post_view
 from agno.os.job_queue import (
@@ -83,10 +105,12 @@ from agno.run.background import (
 from agno.run.base import RunErrorCause, RunStatus
 from agno.team import RemoteTeam, Team
 from agno.utils.log import log_error, log_warning
+from agno.utils.response import get_paused_content
 from agno.workflow import RemoteWorkflow, Workflow
 
 if TYPE_CHECKING:
     from agno.os.interfaces.slack.context import EventContext, SlackContext
+    from agno.os.interfaces.slack.helpers import Source
     from agno.run.requirement import RunRequirement
 
 _ERROR_MESSAGE = "Sorry, there was an error processing your message."
@@ -100,6 +124,8 @@ _STOP_ELSEWHERE_MESSAGE = (
     "This cannot be stopped from here: another server is running it. Its reply will still be posted."
 )
 _STOPPED_NOTE = "Stopped by user"
+# Slack refuses a longer markdown block
+_MARKDOWN_BLOCK_LIMIT = 12_000
 _WAITS_FOR_STOP_MESSAGE = "The stopped reply ends at its next step. Yours runs after it."
 APPROVAL_NOT_RECORDED_MESSAGE = "Could not record the decision. Please try again."
 NO_LONGER_ACTIVE_MESSAGE = "This approval is no longer active."
@@ -307,8 +333,8 @@ async def _reply(
     event_context: "EventContext",
     message: str,
     metadata: Optional[Dict[str, Any]] = None,
-) -> None:
-    await send_slack_message_async(
+) -> Optional[Dict[str, Any]]:
+    return await send_slack_message_async(
         client,
         channel=event_context.channel,
         thread_ts=event_context.thread_ts,
@@ -320,9 +346,11 @@ async def _reply(
     )
 
 
-def _split_view(response: Any, content: str) -> Tuple[str, Union[SlackView, str, None], str]:
+def _split_view(
+    response: Any, content: str, listed: Dict[str, "Source"]
+) -> Tuple[str, Union[SlackView, str, None], str]:
     """The text before the reply's view, the view and the text after it, when the model's last answer is one."""
-    view, after = parse_view(content)
+    view, after = parse_view(content, listed)
     if view is not None:
         return "", view, after
     if VIEW_FENCE not in content:
@@ -333,7 +361,7 @@ def _split_view(response: Any, content: str) -> Tuple[str, Union[SlackView, str,
         "",
     ).strip()
     body = content.rstrip()
-    view, after = parse_view(answer) if answer and body.endswith(answer) else (None, "")
+    view, after = parse_view(answer, listed) if answer and body.endswith(answer) else (None, "")
     return (body[: -len(answer)], view, after) if view is not None else (content, None, "")
 
 
@@ -449,9 +477,21 @@ async def _render(
                     )
                     deciding = False
         state.collect_media(chunk)
+        if kind == RunEvent.run_started.value and getattr(chunk, "run_id", None) == event_context.run_id:
+            # A run that failed and is tried again starts once more, and the failed attempt's pages are not its sources
+            state.sources.clear()
+        # A streamed RunContent carries only its own delta's citations, so the reply's sources add up
+        # A member or step that does not stream its tool calls leaves them to the completion
+        await answer_sources(ctx, chunk, state.sources)
+        if kind == RunEvent.tool_call_completed.value and getattr(chunk, "tool", None):
+            await add_tool_sources(ctx, [chunk.tool], state.sources)
         try:
             buffered = len(state.text_buffer)
+            answered = stream.opened or state.sent_text or state.has_content()
             terminal = await process_event(ev, chunk, state, stream) if ev else False
+            if state.terminal_status == "error" and not answered:
+                # A run that failed before it showed anything has no answer to give sources for
+                state.sources.clear()
             # Pauses and failures keep their own notice, never an unfinished view or its buttons.
             if state.terminal_status and not state.sent_text and ctx.generated_views and ctx.markdown:
                 if is_view_prefix(state.text_buffer[:buffered]):
@@ -472,6 +512,9 @@ async def _render(
                 # A view is a single final Block Kit message. Hold its prefix even across token boundaries.
                 if state.sent_text or not (ctx.generated_views and ctx.markdown and is_view_prefix(state.text_buffer)):
                     state.sent_text = True
+                    # An error or Stopped line is not the answer
+                    if not state.terminal_status:
+                        event_context.sources, event_context.paused_message = state.sources, None
                     await stream.append(markdown_text=state.flush())
             # Text before a tool call is already shown; the text after it can still be a whole view.
             if kind == RunEvent.tool_call_started.value:
@@ -507,6 +550,101 @@ async def _record_checked_results(event: "EventContext", ctx: "SlackContext", re
         log_warning(f"Could not record background results already sent to Slack: {exc}")
 
 
+async def _post_answer(
+    client: Any,
+    ctx: "SlackContext",
+    event_context: "EventContext",
+    content: str,
+    metadata: Optional[Dict[str, Any]],
+    sources: Dict[str, "Source"],
+) -> Optional[Dict[str, Any]]:
+    """Post an answer, as blocks when it has sources: beside text Slack would show only them. Returns its last message."""
+    if not sources or not ctx.markdown:
+        return await _reply(client, ctx, event_context, content, metadata)
+    message = None
+    while content.strip():
+        cut = len(content)
+        if cut > _MARKDOWN_BLOCK_LIMIT:
+            limit = _MARKDOWN_BLOCK_LIMIT - len(FENCE_CLOSE)
+            # Past the fence that reopens a code block, so each part takes some of the answer
+            cut = content.rfind("\n", len(FENCE_OPEN), limit) + 1 or limit
+        answer = content
+        part, content = content[:cut], content[cut:]
+        if content.strip() and fence_open(part):
+            part, content = part.rstrip("\n") + FENCE_CLOSE, FENCE_OPEN + content
+        # The reply's last message carries the mark
+        mark = None if content.strip() else metadata
+        try:
+            response = await client.chat_postMessage(
+                channel=event_context.channel,
+                thread_ts=event_context.thread_ts,
+                text=part,
+                blocks=[{"type": "markdown", "text": part}],
+                **slack_delivery_kwargs(ctx.unfurl_links, ctx.unfurl_media, ctx.markdown),
+                **({"metadata": mark} if mark else {}),
+            )
+            message = response.get("message")
+        except SlackApiError as exc:
+            if slack_error_code(exc) not in REJECTED_LAYOUT_CODES:
+                raise
+            # Slack makes a block of every heading and takes 50, so what it refuses is cut again with them in bold
+            bold = fold_headings(answer)
+            if bold != answer:
+                content = bold
+                continue
+            message = await _reply(client, ctx, event_context, part, mark)
+    return message
+
+
+async def _post_view(
+    client: Any,
+    ctx: "SlackContext",
+    event_context: "EventContext",
+    view: Any,
+    after: str,
+    metadata: Optional[Dict[str, Any]],
+    sources: Dict[str, "Source"],
+) -> None:
+    """Post a generated view, the text after it, and the answer's sources under the last of them."""
+    # The reply's last message carries the mark, as when text follows the view
+    message = await post_view(client, event_context, view, None if after else metadata)
+    if after:
+        message = await _post_answer(client, ctx, event_context, after, metadata, sources)
+    await attach_sources(client, event_context.channel, event_context.thread_ts, sources, message)
+
+
+async def _attach_stopped(event_context: "EventContext", client: Any, stream: Optional[SlackStream] = None) -> None:
+    """Add the sources of the text shown before a Stop or an error, under a pause's message when none came after it."""
+    # The Stop and the end of its run both come here, so the first one takes them
+    sources, event_context.sources = event_context.sources, {}
+    message = event_context.paused_message or (stream.message if stream else None)
+    await attach_sources(client, event_context.channel, event_context.thread_ts, sources, message)
+
+
+async def _stop_early(
+    event_context: "EventContext",
+    stream: SlackStream,
+    markdown_text: Optional[str] = None,
+    chunks: Optional[Sequence[Mapping[str, Any]]] = None,
+) -> None:
+    """Stop a reply a Stop or an error ends early, with the sources of its text as at a normal end."""
+    sources: Dict[str, "Source"] = {}
+    # A pause's earlier message holds the text they rest on, and a closed stream takes no blocks
+    if not event_context.paused_message and not stream.closed:
+        # This stop lists them, so a Stop pressed while it waits for Slack adds none
+        sources, event_context.sources = event_context.sources, {}
+    try:
+        await stream.stop(
+            markdown_text=markdown_text,
+            chunks=chunks,
+            blocks=sources_plans(sources) or None,
+        )
+    finally:
+        if sources and (stream.dropped_blocks or not stream.ended):
+            # Slack ended it first, or the stop kept the answer without its blocks: _attach_stopped adds them
+            event_context.sources = sources
+
+
 async def _finish(
     event_context: "EventContext", client: Any, ctx: "SlackContext", state: StreamState, stream: SlackStream
 ) -> bool:
@@ -517,7 +655,9 @@ async def _finish(
         # A Stop handled here already ended the stream and the status
         handled = stream.closed
         # Slack takes no appends after a Stop and renders its own notice; open cards close as complete, not failed
-        await stream.stop(
+        await _stop_early(
+            event_context,
+            stream,
             markdown_text=event_context.stop_notice,
             chunks=state.resolve_all_pending("complete", suffix="stopped") or None,
         )
@@ -527,6 +667,7 @@ async def _finish(
             await cancel_paused(event_context, client, ctx)
         elif not handled and not stream.ended:
             await clear_status(client, event_context.channel, event_context.thread_ts)
+        await _attach_stopped(event_context, client, stream)
         return False
 
     # The reply's last message says which attempt of a queued turn it answers, for the sweep that posts missed ones
@@ -535,6 +676,7 @@ async def _finish(
         ctx.runs.record_reply(mark)
         return False
     if state.terminal_status == "paused" and getattr(paused, "run_id", None) and requirements:
+        written = event_context.sources is state.sources or state.has_content()
         awaiting_ts = await finalize_pause(
             client=client,
             stream=stream,
@@ -547,6 +689,9 @@ async def _finish(
             unfurl_media=ctx.unfurl_media,
             mrkdwn=ctx.markdown,
         )
+        event_context.sources = state.sources
+        if written:
+            event_context.paused_message = stream.message
         card_ts = await post_pause_card(
             client,
             paused,
@@ -571,15 +716,27 @@ async def _finish(
         state.append_content(draft)
     remaining = state.flush()
     view, after = (
-        parse_view(remaining)
+        parse_view(remaining, state.sources)
         if ctx.generated_views and ctx.markdown and not state.sent_text and not state.terminal_status
         else (None, "")
     )
+    # A view is a message of its own, and an error without an answer rests on no source
+    wordless = event_context.paused_message and (state.terminal_status or not remaining)
+    shown = not view and not wordless and (state.terminal_status != "error" or event_context.sources is state.sources)
+    sources = sources_plans(state.sources) if shown else None
+    if wordless:
+        await _attach_stopped(event_context, client)
+    # This stop lists them, so a Stop pressed while it waits for Slack adds none
+    event_context.sources = {}
     await stream.stop(
         markdown_text=None if view else remaining or None,
         chunks=state.resolve_all_pending(state.card_status()) or None,
         metadata=None if view else mark,
+        blocks=sources or None,
     )
+    if stream.dropped_blocks or (sources and stream.user_stopped):
+        # The stop kept the answer without its blocks, or a Stop pressed just before ended it
+        await attach_sources(client, event_context.channel, event_context.thread_ts, state.sources, stream.message)
     if view:
         if event_context.stopped or stream.user_stopped:
             # A sweep must not publish the view after the requester stopped it.
@@ -587,10 +744,7 @@ async def _finish(
             if not stream.ended:
                 await clear_status(client, event_context.channel, event_context.thread_ts)
             return False
-        # The reply's last message carries the mark, as when text follows the view
-        await post_view(client, event_context, view, None if after else mark)
-        if after:
-            await _reply(client, ctx, event_context, after, mark)
+        await _post_view(client, ctx, event_context, view, after, mark, state.sources)
     ctx.runs.record_reply(mark)
     if (stream.delivered or view) and not state.terminal_status:
         await _record_checked_results(event_context, ctx, state.checked_results)
@@ -615,9 +769,10 @@ async def _fail(
     )
     if stream is not None:
         try:
-            await stream.stop(chunks=state.resolve_all_pending("error") or None)
+            await _stop_early(event_context, stream, chunks=state.resolve_all_pending("error") or None)
         except Exception:
             pass
+        await _attach_stopped(event_context, client, stream)
         if stream.ended:
             # A terminal error event already shows in the stream, e.g. a workflow that raises after its error event
             if state.terminal_status != "error":
@@ -638,10 +793,14 @@ async def _close_at_shutdown(
                 # The ticket outlives this process, and its outcome is posted when it ends
                 await stream.stop(chunks=state.resolve_all_pending("complete", suffix="continued below") or None)
             else:
-                await stream.stop(
+                await _stop_early(
+                    event_context,
+                    stream,
                     markdown_text=f"\n{STOPPED_TEXT}",
                     chunks=state.resolve_all_pending("complete", suffix="stopped") or None,
                 )
+        if not event_context.queued:
+            await _attach_stopped(event_context, client, stream)
     if stream is None or not stream.ended:
         await clear_status(client, event_context.channel, event_context.thread_ts)
 
@@ -844,8 +1003,12 @@ async def post_response(
 
     content = str(response.content) if response.content else ""
     requirements = list(getattr(response, "active_requirements", None) or []) if status == RunStatus.paused else []
+    sources = await answer_sources(ctx, response)
     if requirements and response.run_id:
-        await _reply(client, ctx, event_context, content)
+        posted = await _post_answer(client, ctx, event_context, content, None, sources)
+        # A run without a word of its own gets one from core, which rests on no source
+        if sources and content != get_paused_content(response):
+            event_context.sources, event_context.paused_message = sources, posted
         awaiting_ts = None
         try:
             awaiting = await client.chat_postMessage(
@@ -876,23 +1039,26 @@ async def post_response(
         return True
     if status == RunStatus.paused:
         # A paused workflow has no Slack card
-        await _reply(client, ctx, event_context, f"{content}\n\n{WORKFLOW_PAUSED_TEXT}".strip())
+        notice = f"{content}\n\n{WORKFLOW_PAUSED_TEXT}".strip()
+        posted = await _post_answer(client, ctx, event_context, notice, None, sources)
+        await attach_sources(client, event_context.channel, event_context.thread_ts, sources, posted)
         return False
 
     if getattr(response, "reasoning_content", None):
         rc = str(response.reasoning_content)
         await _reply(client, ctx, event_context, "*Reasoning:*\n> " + rc.replace("\n", "\n> "))
     head, view, after = (
-        _split_view(response, content)
+        _split_view(response, content, sources)
         if ctx.generated_views and ctx.markdown and status == RunStatus.completed
         else (content, None, "")
     )
     if view:
         if head.strip():
             await _reply(client, ctx, event_context, head)
-        await post_view(client, event_context, view, None if after else metadata)
-        if after:
-            await _reply(client, ctx, event_context, after, metadata)
+        await _post_view(client, ctx, event_context, view, after, metadata, sources)
+    elif content.strip() and status == RunStatus.completed:
+        posted = await _post_answer(client, ctx, event_context, content, metadata, sources)
+        await attach_sources(client, event_context.channel, event_context.thread_ts, sources, posted)
     else:
         await _reply(client, ctx, event_context, content, metadata)
     ctx.runs.record_reply(metadata)
@@ -1001,6 +1167,9 @@ async def continue_run(
         if hasattr(entity, "aget_run_output"):
             run_output = await entity.aget_run_output(run_id=event_context.run_id, session_id=event_context.session_id)
         state.paused_content = str(getattr(run_output, "content", None) or "")
+        # The message before the pause shows no sources, so the reply's last message links them too
+        state.sources.update(event_context.sources)
+        await answer_sources(ctx, run_output, state.sources)
         native = bool(getattr(entity, "_uses_native_hitl", False)) and live_native_run(run_output)
         if native:
             # Only the requests this click answers; earlier decisions of the run are history
@@ -1044,6 +1213,9 @@ async def continue_run(
     if on_accepted is not None:
         await on_accepted()
 
+    # Set again by the first word of this reply
+    if not event_context.paused_message:
+        event_context.sources = {}
     ctx.runs.register(event_context)
     ctx.runs.mark_started(event_context.run_id)
     await start_status(client, event_context.channel, event_context.thread_ts, ctx.loading_text, ctx.loading_messages)
@@ -1243,6 +1415,7 @@ async def stop_runs(
             if ctx.runs.claim_run(event_context.run_id):
                 try:
                     await cancel_paused(event_context, client, ctx)
+                    await _attach_stopped(event_context, client)
                 finally:
                     ctx.runs.release_run(event_context.run_id)
                 continue
@@ -1261,10 +1434,14 @@ async def _stop_live(event_context: "EventContext", client: Any, ctx: "SlackCont
     stream = ctx.runs.stream_for(event_context.run_id)
     # A run without a stream ends its own status: the executor clears it before or after the entity run
     if stream is not None:
+        handled = stream.closed
         try:
-            await stream.stop(markdown_text=event_context.stop_notice)
+            await _stop_early(event_context, stream, markdown_text=event_context.stop_notice)
         except Exception as e:
             # The message is ended either way; the other runs of a thread-wide Stop still stop
             log_error(f"Failed to stop Slack stream for run {event_context.run_id}: {str(e)}")
         if not stream.ended:
             await clear_status(client, event_context.channel, event_context.thread_ts)
+        if not handled:
+            # The run ends only after the tool it is in, which can take minutes
+            await _attach_stopped(event_context, client, stream)

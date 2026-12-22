@@ -7,7 +7,13 @@ from agno.company.attention import decision_kind
 from agno.db.schemas.tasks import NEEDS_INPUT_KEY
 from agno.os.interfaces.slack.context import SlackContext
 from agno.os.interfaces.slack.delivery import Key, ThreadDelivery, _marked_message
-from agno.os.interfaces.slack.helpers import is_slack_session, thread_of_session
+from agno.os.interfaces.slack.helpers import (
+    Source,
+    answer_sources,
+    attach_sources,
+    is_slack_session,
+    thread_of_session,
+)
 from agno.os.interfaces.slack.results import result_body, result_text
 from agno.os.interfaces.slack.security import (
     UserDirectoryUnavailableError,
@@ -235,12 +241,13 @@ class TaskDelivery(_WorkDelivery):
                 raise
             log_debug(f"Task {key[0]} result not posted to Slack: {exc}")
             return True
-        await client.chat_postMessage(
+        response = await client.chat_postMessage(
             channel=channel,
             thread_ts=thread_ts,
             metadata={"event_type": _RESULT_EVENT, "event_payload": mark},
             **result_body(self.ctx, await self._message(row, channel)),
         )
+        await attach_sources(client, channel, thread_ts, await self._sources(row), response.get("message"))
         # Recorded once posted, so a failed post that is retried is not recorded twice
         await arecord_task_read(app, user_id, key[0])
         return True
@@ -270,7 +277,7 @@ class TaskDelivery(_WorkDelivery):
         # Cancelling the Project leaves its Tasks unchanged.
         if await _aproject_stops(self.company.db, current, decision_kind(current) or "closed") is not None:
             return True
-        await client.chat_postMessage(
+        response = await client.chat_postMessage(
             channel=channel,
             thread_ts=thread_ts,
             metadata={"event_type": _RESULT_EVENT, "event_payload": mark},
@@ -279,6 +286,7 @@ class TaskDelivery(_WorkDelivery):
             reply_broadcast=_outcome(row) in ("in_review", "needs_input", "failed"),
             **body,
         )
+        await attach_sources(client, channel, thread_ts, await self._sources(row), response.get("message"))
         return True
 
     async def _accept(self, attempt: Dict[str, Any]) -> Optional[Tuple[str, str, str, str]]:
@@ -300,6 +308,23 @@ class TaskDelivery(_WorkDelivery):
         if not isinstance(message_ts, str) or not message_ts:
             return None
         return thread[0], thread[1], run.user_id, message_ts
+
+    async def _sources(self, row: Dict[str, Any]) -> Dict[str, Source]:
+        """The sources of the attempt's run, which the Task's result does not hold; none when it cannot be read."""
+        from agno.company.execution import _call
+        from agno.os.routers.company.runs import _TaskStarter
+
+        if _outcome(row) == "failed":
+            # An error rests on no source
+            return {}
+        try:
+            database = _TaskStarter(self.company.agent_os).run_database(row)
+            run = await _call(database, "get_run", row["job_id"], deserialize=False) or {}
+        except Exception as exc:
+            log_debug(f"Sources of Task {row.get('id')} not read: {exc}")
+            return {}
+        # A database that keeps runs inside their session returns the run itself
+        return await answer_sources(self.ctx, run.get("run_data", run))
 
     async def _message(self, row: Dict[str, Any], channel: str, calm: bool = False) -> str:
         """The result as a person reads it: what became of the Task, the worker's reply, and how to respond. The attempt stays in metadata.

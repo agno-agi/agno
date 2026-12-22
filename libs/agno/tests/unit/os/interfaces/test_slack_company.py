@@ -4,7 +4,7 @@ import asyncio
 import time
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -20,7 +20,7 @@ from agno.os import AgentOS, CompanyConfig
 from agno.os.authz import Authorization
 from agno.os.interfaces.slack import delivery as delivery_module
 from agno.os.interfaces.slack.company import _RESULT_EVENT, CompanyBridge, TaskDelivery
-from agno.os.interfaces.slack.helpers import LookupCache
+from agno.os.interfaces.slack.helpers import LookupCache, Source, add_tool_sources, sources_plans
 from agno.os.interfaces.slack.ids import view_choice_block_id
 from agno.registry import Registry
 from agno.run.agent import RunOutput
@@ -47,13 +47,14 @@ class FakeSlack:
         self.thread: List[Dict[str, Any]] = list(replies or [])
         self.emails: Dict[str, str] = {}
         self.chat_postMessage = AsyncMock(side_effect=self._post)
+        self.chat_update = AsyncMock()
         self.conversations_replies = AsyncMock(side_effect=self._replies)
         self.users_info = AsyncMock(side_effect=self._users_info)
 
     async def _post(self, **kwargs: Any) -> Dict[str, Any]:
         text = kwargs.get("markdown_text") or kwargs.get("text")
         self.thread.append({"bot_id": "B1", "text": text, "metadata": kwargs.get("metadata")})
-        return {"ok": True}
+        return {"ok": True, "message": {"ts": "900.1", "blocks": []}}
 
     async def _replies(self, channel: str, ts: str, cursor: Optional[str] = None, **kwargs: Any):
         if kwargs.get("latest"):
@@ -389,6 +390,44 @@ def test_a_direct_message_needs_no_mention_and_plain_text_has_no_markup(company)
     plain = _result_text(db, agent_os, task, markdown=False)
     assert plain.startswith("Ready for review · Investigate\n\n")
     assert task["id"] not in plain and "**" not in plain
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["COMPLETED", "ERROR"])
+@pytest.mark.parametrize("reply", ["result", "result_under_a_proposal", "answer_about_the_task"])
+async def test_reply_about_a_task_lists_the_sources_of_its_run_unless_it_failed(company, reply, status):
+    from agno.os.manager.company_tasks import CompanyTaskTools
+
+    db, agent_os, task = company
+    slack = FakeSlack()
+    page = {"tool_name": "read_company_file", "tool_args": {"path": "wiki/a.md"}, "result": '{"content": "x"}'}
+    cited = {"urls": [{"url": "https://a.example", "title": "A"}]}
+    run = {"run_data": {"citations": cited, "tools": [page]}}
+    stored = db.get_task(task["id"])
+    transitions = stored["transitions"]
+    if reply == "result_under_a_proposal":
+        # Started outside Slack, so the result goes under Super Agent's post proposing the Task
+        transitions = [{**entry, "requested_from": None} for entry in transitions]
+    result = {"run_id": stored["job_id"], "status": status, "content": "The result."}
+    _set_task(db, task, transitions=transitions, result=result)
+    database = SimpleNamespace(get_run=lambda run_id, deserialize: run if run_id == stored["job_id"] else None)
+    if reply == "answer_about_the_task":
+        told = await CompanyTaskTools(agent_os).aget_company_task_status(task["id"])
+        ctx = SimpleNamespace(company=SimpleNamespace(agent_os=SimpleNamespace(dbs={"os": [database]})))
+        tool = ToolExecution(tool_name="get_company_task_status", toolkit="company_tasks", result=told)
+        sources: Dict[str, Source] = {}
+        await add_tool_sources(ctx, [tool], sources)
+        shown = [sources_plans(sources)] if sources else []
+    else:
+        with (
+            patch("agno.os.routers.company.runs._TaskStarter.run_database", return_value=database),
+            patch.object(CompanyBridge, "_proposal_thread", AsyncMock(return_value=("C_PROPOSALS", THREAD))),
+        ):
+            await _delivery(agent_os, db, slack).sweep()
+        assert len(slack.posted()) == 1
+        shown = [call.kwargs["blocks"] for call in slack.chat_update.await_args_list]
+    found = {"https://a.example": Source("A"), "wiki/a.md": Source(knowledge=True)}
+    assert shown == ([sources_plans(found)] if status == "COMPLETED" else [])
 
 
 @pytest.mark.asyncio
