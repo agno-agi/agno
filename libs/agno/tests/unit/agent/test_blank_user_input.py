@@ -208,6 +208,15 @@ def test_a_blank_value_the_model_supplied_is_kept(tmp_path, send_email, sent):
     assert sent == [("", "Text", "a@b.c")]
 
 
+def test_clearing_a_value_the_model_prefilled_does_not_run_the_tool(tmp_path, send_email, sent):
+    agent = mailer(tmp_path, send_email, to_address="bob@x.com")
+    paused = agent.run("go", session_id="s")
+    paused.requirements[0].provide_user_input({"to_address": ""})
+    done = agent.continue_run(run_id=paused.run_id, requirements=paused.requirements, session_id="s")
+    assert sent == []
+    assert "Required input was left blank: to_address" in str(done.content)
+
+
 def test_a_blank_answer_to_a_team_tool_does_not_run_it(tmp_path, send_email, sent):
     team = Team(
         id="crew",
@@ -221,3 +230,29 @@ def test_a_blank_answer_to_a_team_tool_does_not_run_it(tmp_path, send_email, sen
     paused.requirements[0].provide_user_input({"to_address": ""})
     team.continue_run(run_id=paused.run_id, requirements=paused.requirements, session_id="s")
     assert sent == []
+
+
+def test_clearing_a_value_the_model_prefilled_for_a_team_tool_does_not_run_it(tmp_path, sent):
+    # A team continue keeps prefilled values from requirements, so the blank arrives through an approval.
+    @approval
+    @tool(requires_user_input=True, user_input_fields=["to_address"])
+    def send_email(subject: str, body: str, to_address: str) -> str:
+        """Send an email."""
+        sent.append((subject, body, to_address))
+        return "sent"
+
+    db = SqliteDb(db_file=str(tmp_path / "team.db"))
+    team = Team(
+        id="crew",
+        members=[Agent(id="helper", model=ScriptedModel("noop", {}))],
+        db=db,
+        model=ScriptedModel("send_email", {"subject": "Hi", "body": "Text", "to_address": "bob@x.com"}),
+        tools=[send_email],
+    )
+    paused = team.run("go", session_id="s")
+    assert paused.is_paused
+    record = db.get_approvals(status="pending")[0][0]
+    db.update_approval(record["id"], expected_status="pending", status="approved", resolution_data={"to_address": ""})
+    done = team.continue_run(run_id=paused.run_id, session_id="s")
+    assert sent == []
+    assert "Required input was left blank: to_address" in str(done.content)

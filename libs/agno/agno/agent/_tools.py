@@ -813,14 +813,18 @@ def refuse_blank_answer(
 ) -> bool:
     """Refuse a user-input tool call whose required field a person answered with a blank, instead of running it.
 
-    tool_args holds what the model supplied, so every other field was left to the person. A blank value
-    the model supplied is its own argument and is kept.
+    tool_args holds what the model supplied. A blank value the model supplied is its own argument and is kept;
+    a person clearing a value the model prefilled is refused like any other blank answer.
     """
-    supplied = {name for name, value in (tool.tool_args or {}).items() if value is not None}
+
+    def is_blank(value: Any) -> bool:
+        return isinstance(value, str) and not value.strip()
+
+    model_args = tool.tool_args or {}
     blank = [
         field.name
         for field in tool.user_input_schema or []
-        if field.name not in supplied and field.required and isinstance(field.value, str) and not field.value.strip()
+        if field.required and is_blank(field.value) and not is_blank(model_args.get(field.name))
     ]
     if not blank:
         return False
