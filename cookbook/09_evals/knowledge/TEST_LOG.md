@@ -28,6 +28,6 @@ The import requires pgvector. Database and embedding execution requires prepared
 
 **Status:** PASS
 
-**Description:** Registered the suite with AgentOS and checked the example Markdown.
+**Description:** Registered the suite with a shared agent on AgentOS and checked the example Markdown.
 
 **Result:** The citation resolved to /returns and passed. No provider calls.
