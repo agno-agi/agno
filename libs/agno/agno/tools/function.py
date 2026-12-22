@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import date
 from datetime import time as datetime_time
 from enum import Enum
-from functools import lru_cache, partial, wraps
+from functools import cached_property, lru_cache, partial, wraps
 from importlib.metadata import version
 from math import isfinite
 from threading import RLock
@@ -1348,6 +1348,18 @@ def _release_validator_frame_namespace(wrapped: Callable) -> None:
             _release_validator_frame_namespace(contents)
 
 
+def _async_callable(fn: Optional[Callable]) -> Optional[Callable]:
+    """inspect recognises async functions and methods, but misses instances with async __call__."""
+    from inspect import isasyncgenfunction, iscoroutinefunction
+
+    if iscoroutinefunction(fn) or isasyncgenfunction(fn):
+        return fn
+    method = getattr(fn, "__call__", None)
+    if iscoroutinefunction(method) or isasyncgenfunction(method):
+        return method
+    return None
+
+
 def _run_bound(entrypoint: T) -> T:
     """Mark a framework closure whose captured run state survives a Function copy."""
     setattr(entrypoint, "_agno_run_bound", True)
@@ -1608,14 +1620,25 @@ class Function(BaseModel):
         return copied
 
     def _requires_async(self) -> bool:
-        from inspect import isasyncgenfunction, iscoroutinefunction
-
-        hooks = (self.pre_hook, self.post_hook, *(self.tool_hooks or ()))
-        return (
-            iscoroutinefunction(self.entrypoint)
-            or isasyncgenfunction(self.entrypoint)
-            or any(iscoroutinefunction(hook) for hook in hooks)
+        return any(
+            _async_callable(fn) is not None
+            for fn in (self.entrypoint, self.pre_hook, self.post_hook, *(self.tool_hooks or ()))
         )
+
+    @cached_property
+    def _standalone_cache_namespace(self) -> str:
+        from hashlib import sha256
+        from uuid import uuid4
+
+        # Only module functions have a reusable identity across registrations.
+        # Bound methods and closures may have different backends even with identical names.
+        if (
+            isinstance(self.entrypoint, types.FunctionType)
+            and "<" not in self.entrypoint.__qualname__
+            and _cache_stable(self.entrypoint)
+        ):
+            return sha256(f"{self.entrypoint.__module__}:{self.entrypoint.__qualname__}".encode()).hexdigest()
+        return uuid4().hex
 
     def _invocation_call(self, arguments: Dict[str, Any]) -> "FunctionCall":
         from agno.tools.toolkit import _is_connectable
@@ -1640,6 +1663,11 @@ class Function(BaseModel):
             raise AgnoError(f"Tool '{self.name}' requires a managed connection. Use an Agent or Team.")
 
         function = self._per_run_copy()
+        function.entrypoint = _async_callable(function.entrypoint) or function.entrypoint
+        function.pre_hook = _async_callable(function.pre_hook) or function.pre_hook
+        function.post_hook = _async_callable(function.post_hook) or function.post_hook
+        if function.tool_hooks:
+            function.tool_hooks = [_async_callable(hook) or hook for hook in function.tool_hooks]
         function.process_entrypoint(strict=bool(function.strict))
         if function.cache_results:
             from pathlib import Path
@@ -1650,12 +1678,18 @@ class Function(BaseModel):
             # Agent and Team identities do not always contribute to the cache key.
             # Keep standalone entries separate and never share a scoped caller's results.
             function.cache_results = current_authorization() is None
-            function.cache_dir = str(Path(function.cache_dir or Path(gettempdir()) / "agno_cache") / "standalone")
+            function.cache_dir = str(
+                Path(function.cache_dir or Path(gettempdir()) / "agno_cache")
+                / "standalone"
+                / self._standalone_cache_namespace
+            )
         # A catch-all **kwargs can forward identity arguments even when the
         # entrypoint does not declare them. FunctionCall handles typed aliases.
         for key in (*IDENTITY_INJECTED_PARAMS, "fc"):
             arguments.pop(key, None)
-        return FunctionCall(function=function, arguments=arguments)
+        call = FunctionCall(function=function, arguments=arguments)
+        call._standalone = True
+        return call
 
     def invoke(self, /, **kwargs: Any) -> Any:
         """Run this tool without a run owner. Return its value, including explicit ToolResult errors."""
@@ -2395,6 +2429,9 @@ class FunctionExecutionResult(BaseModel):
 class FunctionCall(BaseModel):
     """Model for Function Calls"""
 
+    # Direct invocation must stop if a pre-hook cannot establish the caller's permissions.
+    _standalone: bool = False
+
     # The function to be called.
     function: Function
     # The arguments to call the function with.
@@ -2493,6 +2530,8 @@ class FunctionCall(BaseModel):
             except RunCancelledException:
                 raise
             except Exception as e:
+                if self._standalone:
+                    raise AgnoError(f"Tool '{self.function.name}' pre-hook failed: {e}") from e
                 log_warning(f"Error in pre-hook callback: {str(e)}")
                 log_exception(e)
 
@@ -3022,6 +3061,8 @@ class FunctionCall(BaseModel):
             except RunCancelledException:
                 raise
             except Exception as e:
+                if self._standalone:
+                    raise AgnoError(f"Tool '{self.function.name}' pre-hook failed: {e}") from e
                 log_warning(f"Error in pre-hook callback: {str(e)}")
                 log_exception(e)
 

@@ -313,3 +313,93 @@ async def test_knowledge_closures_cannot_reuse_a_run(async_mode):
     (unbound,) = knowledge.get_tools()
     assert "sample" in unbound.invoke(query="new")
     assert knowledge.search.call_args.kwargs["user_id"] is None
+
+
+async def test_async_callable_objects_are_awaited_before_execution():
+    from agno.exceptions import StopAgentRun
+
+    events = []
+
+    class Gate:
+        async def __call__(self, fc):
+            events.append(fc.function.name)
+            raise StopAgentRun("disabled")
+
+    class Lookup:
+        async def __call__(self, query: str):
+            events.append(query)
+            return query
+
+    class Around:
+        async def __call__(self, function, args):
+            events.append("around")
+            return await function(**args)
+
+    class After:
+        async def __call__(self, fc):
+            events.append(("after", fc.result))
+
+    gate = Gate()
+
+    @tool(pre_hook=gate)
+    def protected():
+        pytest.fail("the pre-hook must run first")
+
+    with pytest.raises(AgnoError, match="ainvoke"):
+        protected.invoke()
+    with pytest.raises(StopAgentRun, match="disabled"):
+        await protected.ainvoke()
+    assert protected.pre_hook is gate
+    lookup = Function(name="lookup", entrypoint=Lookup(), tool_hooks=[Around()], post_hook=After())
+    with pytest.raises(AgnoError, match="ainvoke"):
+        lookup.invoke(query="query")
+    assert await lookup.ainvoke(query="query") == "query"
+    assert events == ["protected", "around", "query", ("after", "query")]
+
+
+async def test_direct_pre_hook_errors_stop_the_call_without_changing_managed_execution():
+    calls = []
+
+    def check(run_context: RunContext):
+        if run_context.user_id != "owner":
+            raise PermissionError("denied")
+
+    async def denied():
+        raise PermissionError("denied")
+
+    @tool(pre_hook=check)
+    def guarded():
+        calls.append("executed")
+
+    with pytest.raises(AgnoError, match="pre-hook"):
+        guarded.invoke()
+    with pytest.raises(AgnoError, match="pre-hook"):
+        await guarded.ainvoke()
+    guarded.pre_hook = denied
+    with pytest.raises(AgnoError, match="denied"):
+        await guarded.ainvoke()
+    assert calls == []
+    assert (await FunctionCall(function=guarded).aexecute()).status == "success"
+    assert calls == ["executed"]
+
+
+async def test_standalone_cache_is_local_to_the_registered_tool(tmp_path):
+    from agno.eval import SearchCase, SearchEval
+
+    class Docs(Toolkit):
+        def __init__(self, collection):
+            self.collection = collection
+            self.calls = 0
+            super().__init__(name="docs", tools=[self.search], cache_results=True, cache_dir=str(tmp_path))
+
+        def search(self, query: str):
+            self.calls += 1
+            return [{"id": self.collection}]
+
+    first, second = Docs("one"), Docs("two")
+    assert first.invoke(query="q") == [{"id": "one"}]
+    result = await SearchEval(search=second, cases=[SearchCase("q", ["two"])]).arun()
+    assert result.results[0].first_rank == 1
+    assert second.invoke(query="q") == [{"id": "two"}]
+    assert await first.ainvoke(query="q") == [{"id": "one"}]
+    assert first.calls == second.calls == 1
