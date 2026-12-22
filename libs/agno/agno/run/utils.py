@@ -64,7 +64,8 @@ def public_run_payload(data: Any) -> Any:
         ]
     if isinstance(public.get("step_requirements"), list):
         public["step_requirements"] = [public_run_payload(requirement) for requirement in public["step_requirements"]]
-    if str(public.get("event", "")).startswith("ToolCall") and isinstance(public.get("tool"), dict):
+    # An agent's tool call events (ToolCallStarted) and a team's (TeamToolCallStarted)
+    if str(public.get("event", "")).startswith(("ToolCall", "TeamToolCall")) and isinstance(public.get("tool"), dict):
         public["tool"] = public_tool(public["tool"])
     for key in ("events", "member_responses", "step_executor_runs"):
         if isinstance(public.get(key), list):

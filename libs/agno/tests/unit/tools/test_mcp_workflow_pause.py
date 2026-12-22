@@ -614,11 +614,15 @@ def test_a_team_steps_question_is_answered_over_rest_with_field_values_only(serv
         step = open_step()
         assert asked_fields(step) == ["city"]
         _fill_open_questions(step, "Paris")
+        # Streamed, so the team's own tool call events are sent and stored too
         continued = client.post(
             f"/workflows/trip-flow/runs/{run_id}/continue",
-            data={"step_requirements": json.dumps([step]), "session_id": "s1", "stream": "false"},
+            data={"step_requirements": json.dumps([step]), "session_id": "s1", "stream": "true"},
         )
         assert continued.status_code == 200, continued.text
+        assert "resume_state" not in continued.text
+        stored = client.get(f"/workflows/trip-flow/runs/{run_id}?session_id=s1")
+        assert "resume_state" not in stored.text
         # The answered question is not asked again: the server's next one is
         step = open_step()
         assert asked_fields(step) == ["nights"]
