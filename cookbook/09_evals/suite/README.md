@@ -24,3 +24,32 @@ python cookbook/09_evals/suite/suite_agent_os.py              # serve the suite 
 Pin a case's `session_id` only to share one conversation across cases. On AgentOS a pinned session belongs to the first user who writes to it, as on the run routes; leave it unset for a fresh session per run.
 
 For programmatic use (CI workflows, embedding), call `run_cases(CASES)` or `await arun_cases(CASES)` instead and read `SuiteResult.to_dict()` - the runner does no console I/O.
+
+## Mock actions
+
+Run `python mock_tools.py --list` here. Omit `--list` for a live model run.
+The agent searches a real local order table and receives a simulated ticket or
+a failed ToolResult. A case overrides suite responses by name. Empty mappings
+retain all inherited mocks. Even None is a response. To enable the real tool,
+declare a separate suite without that mock. With `allow_unmocked_tools=False`
+unexpected calls fail the case, including delegation tools. A case can override
+that flag explicitly. It never removes a named mock.
+
+Mocks apply by exact registered name across the local agent, team and delegated
+members during the streamed run. Async tasks and framework tool workers inherit
+the case context. Parallel production requests keep their own context. Schemas,
+admission, hooks, output validation and normal tool history remain in place.
+Mocked calls bypass the tool cache. Each attempt gets a fresh static value or
+calls a sync or async function with validated model arguments. Keep callbacks
+stateless or supply your own concurrency control. See `CaseResult.mocked_tools`
+for intercepted names including retries. Register mocks in Python on AgentOS.
+HTTP requests cannot configure them.
+
+This is not a sandbox. Setup, teardown, hooks, custom threads, direct function
+calls, retrieval, unmocked tools and session persistence can have side effects.
+Use fresh sessions. Policy inside an arbitrary tool body cannot run under a
+mock. Move admission checks to a hook. Framework permission-decorated tools
+cannot be mocked. Provider-hosted tools, remote runs and calls requiring
+confirmation, user input or external execution are unsupported under mocks.
+The runner does not approve or resume them. A timeout cannot stop synchronous
+work already running in a worker.

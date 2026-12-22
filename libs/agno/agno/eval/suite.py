@@ -18,7 +18,7 @@ from dataclasses import InitVar, asdict, dataclass, field, replace
 from enum import Enum
 from inspect import isawaitable, iscoroutine, iscoroutinefunction
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple, Union, cast
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Literal, Mapping, Optional, Sequence, Tuple, Union, cast
 from uuid import uuid4
 
 from agno.agent import Agent
@@ -38,6 +38,7 @@ from agno.run.workflow import WorkflowErrorEvent
 from agno.scorer.base import Score, Scorer
 from agno.scorer.judge import JudgeScorer
 from agno.team.team import Team
+from agno.tools._mocks import ToolMocks, active_mocks
 from agno.utils.log import log_debug
 from agno.utils.message import get_text_from_message
 
@@ -135,6 +136,8 @@ class Case:
     inherit_scorers: bool = True
     short_circuit: Optional[bool] = None
     _unbound: bool = field(default=False, repr=False)
+    mock_tools: Mapping[str, Any] = field(default_factory=dict, repr=False)
+    allow_unmocked_tools: Optional[bool] = None
 
     @classmethod
     def inherit(cls, name: str, input: Union[str, Message], **kwargs: Any) -> "Case":
@@ -189,6 +192,8 @@ class EvalSuite:
     criteria: InitVar[Optional[str]] = None
     scorers: InitVar[Sequence[Scorer]] = ()
     short_circuit: InitVar[bool] = False
+    mock_tools: InitVar[Optional[Mapping[str, Any]]] = None
+    allow_unmocked_tools: InitVar[bool] = True
 
     def __post_init__(
         self,
@@ -200,6 +205,8 @@ class EvalSuite:
         criteria: Optional[str],
         scorers: Sequence[Scorer],
         short_circuit: bool,
+        mock_tools: Optional[Mapping[str, Any]],
+        allow_unmocked_tools: bool,
     ) -> None:
         if agent is not None and team is not None:
             raise ValueError("provide at most one suite agent or team")
@@ -213,6 +220,8 @@ class EvalSuite:
                 criteria,
                 scorers,
                 short_circuit,
+                mock_tools,
+                not allow_unmocked_tools,
                 any(c._unbound for c in self.cases),
             )
         ):
@@ -224,6 +233,10 @@ class EvalSuite:
                 replace(
                     case,
                     _unbound=False,
+                    mock_tools={**(mock_tools or {}), **case.mock_tools},
+                    allow_unmocked_tools=case.allow_unmocked_tools
+                    if case.allow_unmocked_tools is not None
+                    else allow_unmocked_tools,
                     agent=agent if inherit else case.agent,
                     team=team if inherit else case.team,
                     judge_model=case.judge_model if case.judge_model is not None else judge_model,
@@ -301,6 +314,7 @@ class CaseResult:
     # Appended last for the same field-order reason.
     run_id: Optional[str] = None
     scorer_results: List[ScorerResult] = field(default_factory=list)
+    mocked_tools: Tuple[str, ...] = ()
 
     @property
     def passed(self) -> bool:
@@ -379,6 +393,7 @@ class SuiteResult:
                     "reliability_passed": result.reliability_passed,
                     "output": result.output,
                     "tools_called": list(result.tools_called),
+                    **({"mocked_tools": list(result.mocked_tools)} if result.mocked_tools else {}),
                     "timed_out": result.timed_out,
                     "skipped": result.skipped,
                     "passed": result.passed,
@@ -530,6 +545,12 @@ async def _run_case_body(
         runner = case.team  # type: ignore[assignment]
         component_label = "team"
     forward_events = on_run_event is not None
+    mocks = (
+        ToolMocks(dict(case.mock_tools), case.allow_unmocked_tools is not False)
+        if case.mock_tools or case.allow_unmocked_tools is False
+        else None
+    )
+    token = active_mocks.set(mocks) if mocks is not None else None
     try:
         async for event in runner.arun(
             input=case.input,
@@ -590,6 +611,16 @@ async def _run_case_body(
     except Exception as exc:
         # Only pre-stream failures (e.g. input validation) raise out of arun.
         _append_error(result, f"{component_label}: {type(exc).__name__}: {exc}")
+        return
+
+    finally:
+        if token is not None and mocks is not None:
+            active_mocks.reset(token)
+            result.mocked_tools = tuple(mocks.calls)
+            for error in dict.fromkeys(mocks.errors):
+                if error not in (result.error or ""):
+                    _append_error(result, error)
+    if mocks is not None and mocks.errors:
         return
 
     # Only a completed run is gradeable: paused/cancelled runs carry placeholder

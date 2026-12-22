@@ -47,6 +47,7 @@ from pydantic.fields import FieldInfo
 from agno.exceptions import AgentRunException, AgnoError, RunCancelledException
 from agno.media import Audio, File, Image, Video
 from agno.run import RunContext
+from agno.tools._mocks import active_mocks
 from agno.tools.annotations import validate_tool_annotations
 from agno.utils.json_schema import is_origin_union_type
 from agno.utils.log import log_debug, log_exception, log_warning
@@ -2868,7 +2869,15 @@ class FunctionCall(BaseModel):
         from agno.run.authorization import _authorized_tool_result, _tool_authorization
 
         with _tool_authorization(self.function) as authority:
-            outcome = self._execute()
+            mocks = active_mocks.get()
+            original = self.function
+            try:
+                if mocks is not None:
+                    self.function = mocks.bind(self, asynchronous=False)
+                outcome = self._execute()
+            finally:
+                if mocks is not None:
+                    self.function = original
             if outcome.status == "success":
                 original_result = outcome.result
                 outcome.result = _authorized_tool_result(original_result, authority)
@@ -3140,7 +3149,15 @@ class FunctionCall(BaseModel):
         from agno.run.authorization import _authorized_tool_result, _tool_authorization
 
         with _tool_authorization(self.function) as authority:
-            outcome = await self._aexecute()
+            mocks = active_mocks.get()
+            original = self.function
+            try:
+                if mocks is not None:
+                    self.function = mocks.bind(self, asynchronous=True)
+                outcome = await self._aexecute()
+            finally:
+                if mocks is not None:
+                    self.function = original
             if outcome.status == "success":
                 original_result = outcome.result
                 outcome.result = _authorized_tool_result(original_result, authority)
