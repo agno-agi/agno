@@ -338,3 +338,17 @@ class TestUnclonableAsyncStoreFallsBackLoudly:
         assert not any("heartbeat runs on the event loop" in r.message for r in caplog.records), (
             "in-memory is the documented-safe topology; warning there is noise"
         )
+
+
+def test_heartbeat_clones_async_postgres_url_object():
+    from sqlalchemy.engine import URL
+
+    from agno.db.postgres import AsyncPostgresDb
+
+    url = URL.create("postgresql", username="worker", password="a@b:c", host="localhost", database="jobs")
+    store = AsyncPostgresDb(db_url=url, db_schema="tenant", job_table="pending")
+    worker = QueueWorker(store=store, resolve_component=lambda *args: None, config=QueueConfig(durable=True))
+    clone = worker._clone_store_for_heartbeat_thread()
+    assert clone is not None and clone.db_engine is not store.db_engine
+    assert clone.db_engine.url.password == url.password
+    assert clone.db_schema == "tenant" and clone.job_table_name == "pending"

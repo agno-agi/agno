@@ -805,16 +805,23 @@ class QueueWorker:
         store cannot be cloned (no db_url - e.g. injected engine, or the
         in-memory store)."""
         db_url = getattr(self.store, "db_url", None)
-        if not isinstance(db_url, str) or not db_url:
+        if not db_url:
             return None
         try:
+            if not isinstance(db_url, str):
+                from sqlalchemy.engine import URL
+
+                if not isinstance(db_url, URL):
+                    return None
             clone = type(self.store)(
                 db_url=db_url,
                 db_schema=getattr(self.store, "db_schema", None),
                 job_table=getattr(self.store, "job_table_name", None),
             )
         except Exception as e:
-            log_warning(f"Could not build a heartbeat-thread instance of {type(self.store).__name__}: {e}")
+            log_warning(
+                f"Could not build a heartbeat-thread instance of {type(self.store).__name__}: {type(e).__name__}"
+            )
             return None
         # The clone must verifiably address the SAME rows: a store type whose
         # table/schema did not round-trip through this constructor call would

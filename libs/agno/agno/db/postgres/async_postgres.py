@@ -12,7 +12,7 @@ if TYPE_CHECKING:
 
 from agno.db.base import _UNSET_UPDATED_AT, AsyncBaseDb, SessionType
 from agno.db.migrations.manager import MigrationManager
-from agno.db.postgres.engine import _engine_options
+from agno.db.postgres.engine import _serialized_url, create_async_postgres_engine
 from agno.db.postgres.schemas import default_sandbox_table_name, get_table_schema_definition
 from agno.db.postgres.utils import (
     METRICS_IN_LIST_LIMIT,
@@ -130,8 +130,9 @@ try:
     from sqlalchemy import cast as sa_cast
     from sqlalchemy.dialects import postgresql
     from sqlalchemy.dialects.postgresql import TIMESTAMP
+    from sqlalchemy.engine import URL
     from sqlalchemy.exc import DBAPIError, ProgrammingError
-    from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
+    from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
     from sqlalchemy.schema import Column, MetaData
     from sqlalchemy.sql.expression import select, text
 except ImportError:
@@ -170,7 +171,7 @@ class AsyncPostgresDb(AsyncBaseDb):
     def __init__(
         self,
         id: Optional[str] = None,
-        db_url: Optional[str] = None,
+        db_url: Optional[Union[str, URL]] = None,
         db_engine: Optional[AsyncEngine] = None,
         db_schema: Optional[str] = None,
         session_table: Optional[str] = None,
@@ -220,7 +221,7 @@ class AsyncPostgresDb(AsyncBaseDb):
 
         Args:
             id (Optional[str]): The ID of the database.
-            db_url (Optional[str]): The database URL to connect to.
+            db_url (str or URL): The database URL to connect to.
             db_engine (Optional[AsyncEngine]): The SQLAlchemy async database engine to use.
             db_schema (Optional[str]): The database schema to use.
             session_table (Optional[str]): Name of the table to store Agent, Team and Workflow sessions.
@@ -256,14 +257,11 @@ class AsyncPostgresDb(AsyncBaseDb):
         """
         _engine: Optional[AsyncEngine] = db_engine
         if _engine is None and db_url is not None:
-            _engine = create_async_engine(
-                db_url,
-                **_engine_options(),
-            )
+            _engine = create_async_postgres_engine(db_url)
         if _engine is None:
             raise ValueError("One of db_url or db_engine must be provided")
 
-        self.db_url: Optional[str] = db_url
+        self.db_url: Optional[Union[str, URL]] = db_url
         self.db_engine: AsyncEngine = _engine
         if id is None:
             # Match the synchronous adapter so persisted references survive a
@@ -328,13 +326,14 @@ class AsyncPostgresDb(AsyncBaseDb):
         self._metrics_days_not_reopened: Set[date] = set()
 
     def to_dict(self) -> Dict[str, Any]:
-        """Serialize the database connection and table-name overrides."""
+        """Trusted round trip only. The connection URL may contain credentials."""
         data = super().to_dict()
         data.update(
             {
                 "type": "async_postgres",
                 "db_url": self.db_url,
                 "db_schema": self.db_schema,
+                "create_schema": self.create_schema,
                 "sandbox_table": self.sandbox_table_name,
             }
         )
@@ -345,7 +344,8 @@ class AsyncPostgresDb(AsyncBaseDb):
         """Reconstruct a native async database with its table-name overrides."""
         return cls(
             id=data.get("id"),
-            db_url=data.get("db_url"),
+            db_url=_serialized_url(data.get("db_url")),
+            create_schema=data.get("create_schema", True),
             db_schema=data.get("db_schema"),
             session_table=data.get("session_table"),
             runs_table=data.get("runs_table"),

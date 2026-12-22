@@ -3881,3 +3881,63 @@ async def test_autocommit_application_keeps_page_publication_atomic(
         if hasattr(writer, "_page_engine"):
             writer._page_engine.dispose()
         endpoint.dispose()
+
+
+def test_docs_shared_url_database_and_studio_restart(engine, docs_site):
+    import json
+    from unittest.mock import patch
+
+    from sqlalchemy import event
+
+    from agno.agent import Agent
+    from agno.knowledge import DocsKnowledge
+    from agno.models.openai import OpenAIResponses
+    from agno.os import AgentOS
+    from agno.registry import Registry
+    from agno.tools.studio import StudioTools
+
+    original, _ = docs_site
+    schema = "app_" + uuid4().hex[:10]
+    url = engine.url.set(drivername="postgres").update_query_dict(
+        {"connect_timeout": "9", "application_name": "manuals"}
+    )
+    db = PostgresDb(id="app", db_url=url.render_as_string(hide_password=False), db_schema=schema)
+    seen = []
+
+    @event.listens_for(db.db_engine, "do_connect")
+    def credentials(dialect, record, args, params):
+        seen.append(params["connect_timeout"])
+        params["password"] = engine.url.password
+
+    docs = DocsKnowledge(db=db, url=original.url, embedder=RecordingEmbedder())
+    registry = Registry(models=[OpenAIResponses(id="gpt-5.6-luna")])
+    studio = StudioTools(registry=registry)
+    # Check the database passed to tracing without instrumenting workflows in later tests.
+    with patch("agno.os.app.setup_tracing_for_os") as setup_tracing:
+        agent_os = AgentOS(db=db, registry=registry, knowledge=[docs], tracing=True, telemetry=False)
+    setup_tracing.assert_called_once_with(db=db)
+    assert agent_os.db is docs.content_db is registry.get_db("app") is db
+    assert docs.page_store.backend.db_engine is docs.vector_db.db_engine is db.db_engine
+    try:
+        assert docs.refresh().updated == 2
+        assert docs.refresh().status == "unchanged"
+        pages = docs._pages()
+        assert pages.engine.pool is not db.db_engine.pool
+        assert _advisory_locks(pages) == 0
+        with pages.engine.connect() as conn:
+            assert conn.scalar(text("SHOW application_name")) == "manuals"
+        result = json.loads(
+            studio.create_agent(name="Manual", component_id="manual", instructions="Help.", publish=True)
+        )
+        assert result["ok"], result
+        stored = db.get_config("manual")["config"]
+        assert stored["db"]["id"] == "app" and "db_url" not in stored["db"]
+        assert len(seen) >= 2 and set(seen) == {"9"}
+        restarted = PostgresDb(id="app", db_url=engine.url, db_schema=schema)
+        try:
+            assert Agent.load("manual", db=restarted, strict=True).db is restarted
+        finally:
+            restarted.db_engine.dispose()
+    finally:
+        docs._pages().engine.dispose()
+        db.db_engine.dispose()
