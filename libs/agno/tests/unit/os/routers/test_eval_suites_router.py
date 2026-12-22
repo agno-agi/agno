@@ -1157,6 +1157,28 @@ def test_queued_eval_suite_run_cancelled_while_its_cases_run_keeps_the_cases_tha
     assert asyncio.run(queued.store.get_job(run_id))["status"] == "cancelled"
 
 
+def test_queued_eval_suite_run_that_times_out_keeps_the_cases_that_finished(queued, suite):
+    run_id = queued.client.post("/eval-suites/assistant-quality/runs?background=true", json={}).json()["id"]
+    worker = _live_worker(queued, suite)
+    # Sub-second timeout is not configurable; patch after construction
+    worker.config.timeout_seconds = 0.3  # type: ignore[assignment]
+
+    async def run(*args, **kwargs):
+        if kwargs.get("input") == "10 plus 5":
+            await asyncio.sleep(5)
+        async for output in _tool_run():
+            yield output
+
+    claimed = asyncio.run(queued.store.claim_job(worker.worker_id))
+    with patch.object(Agent, "arun", side_effect=run):
+        asyncio.run(worker._execute_claimed(claimed))
+    eval_data = queued.client.get(f"/eval-runs/{run_id}").json()["eval_data"]
+    assert eval_data["summary"]["status"] == "ERROR"
+    assert eval_data["error"] == "Run exceeded timeout_seconds=0.3"
+    assert [(case["name"], case["skipped"]) for case in eval_data["cases"]] == [("multiplies", False), ("adds", True)]
+    assert asyncio.run(queued.store.get_job(run_id))["status"] == "failed"
+
+
 def test_claimed_eval_suite_run_whose_row_is_cancelled_is_not_run(queued, db, suite):
     """A row CANCELLED before the claim ran it is honoured: no case runs and the ticket tombstones."""
     run_id = queued.client.post("/eval-suites/assistant-quality/runs?background=true", json={}).json()["id"]
