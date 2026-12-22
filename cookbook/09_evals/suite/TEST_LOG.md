@@ -52,6 +52,6 @@ Re-run with `?background=true` on `POST /eval-suites/math-tutor-quality/runs`: i
 
 **Description:** Ran `python cookbook/09_evals/suite/mock_tools.py --list` offline.
 
-**Result:** Both cases listed. Local model tests cover the tool loop. No hosted model was called.
+**Result:** Both cases listed with a shared agent and separate ticket responses. Local model tests cover the tool loop. No hosted model was called.
 
 ---
