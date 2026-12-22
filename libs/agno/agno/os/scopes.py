@@ -811,6 +811,15 @@ class RouteScopeCheck:
     reason: Optional[str] = None
 
 
+def _check_named_resource_scopes(
+    scopes: Collection[str], resource_type: str, resource_id: str, actions: Collection[str]
+) -> RouteScopeCheck:
+    """Require each action to name the resource explicitly, excluding global and wildcard grants."""
+    required = [f"{resource_type}:{resource_id}:{action}" for action in actions]
+    allowed = resource_id != "*" and all(scope in scopes for scope in required)
+    return RouteScopeCheck(allowed=allowed, required_scopes=required)
+
+
 def check_route_scopes(
     user_scopes: List[str],
     scope_mappings: Dict[str, List[str]],

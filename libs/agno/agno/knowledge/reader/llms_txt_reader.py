@@ -27,7 +27,23 @@ from agno.utils.http import async_fetch_with_retry, fetch_with_retry
 from agno.utils.log import log_debug, log_error, log_warning
 
 _LINK_PATTERN = re.compile(r"-\s+\[([^\]]+)\]\(([^)]+)\)(?::\s*(.+))?")
+_LIST_MARKER = re.compile(r"^(?:[-*+]|\d+[.)])(?=\s|\[|$)")
+_LEADING_URL = re.compile(r"<?https?://[^\s<>]+>?", re.IGNORECASE)
+_INLINE_LINK = re.compile(r"\[[^\[\]]+\]\([^\s)]+\)")
 _SECTION_PATTERN = re.compile(r"^##\s+(.+)$", re.MULTILINE)
+
+
+def _unresolved_link(line: str) -> bool:
+    """Recognize unsupported entries without treating prose containing links as navigation."""
+    marker = _LIST_MARKER.match(line)
+    if not marker:
+        return line.startswith("[") and "](" in line
+    item = line[marker.end() :].strip().lstrip("*_~")
+    # A list item led by a raw or formatted URL is an unsupported entry even with a trailing description.
+    if not item or item.startswith("[") or _LEADING_URL.match(item.lstrip("`")):
+        return True
+    # A valid link in the description must not hide a broken entry before it.
+    return "](" in _INLINE_LINK.sub(" ", item)
 
 
 @dataclass
@@ -160,11 +176,19 @@ class LLMsTxtReader(Reader):
     # Public methods
 
     def parse_llms_txt(self, content: str, base_url: str) -> Tuple[str, List[LLMsTxtEntry]]:
+        overview, entries, _ = self._parse_index(content, base_url)
+        return overview, entries
+
+    def _parse_index(
+        self, content: str, base_url: str, *, line_offset: int = 0
+    ) -> Tuple[str, List[LLMsTxtEntry], List[str]]:
+        """Report unsupported entries by line number only, since raw entries can carry tokens."""
         entries: List[LLMsTxtEntry] = []
+        issues: List[str] = []
         current_section = ""
         overview_lines: List[str] = []
 
-        for line in content.split("\n"):
+        for number, line in enumerate(content.split("\n"), start=1 + line_offset):
             section_match = _SECTION_PATTERN.match(line)
             if section_match:
                 current_section = section_match.group(1).strip()
@@ -173,22 +197,29 @@ class LLMsTxtReader(Reader):
             elif self.skip_optional and current_section.lower() == "optional":
                 pass
             else:
-                link_match = _LINK_PATTERN.match(line.strip())
-                if link_match:
-                    url = link_match.group(2).strip()
-                    if not url.startswith(("http://", "https://")):
-                        url = urljoin(base_url, url)
-                    entries.append(
-                        LLMsTxtEntry(
-                            title=link_match.group(1).strip(),
-                            url=url,
-                            description=(link_match.group(3) or "").strip(),
-                            section=current_section,
-                        )
+                line = line.strip()
+                link_match = _LINK_PATTERN.match(line)
+                if not link_match:
+                    if _unresolved_link(line):
+                        issues.append(f"line {number}: unsupported entry")
+                    continue
+                url = link_match.group(2).strip()
+                if not url or url.startswith("#"):
+                    issues.append(f"line {number}: link without a page URL")
+                    continue
+                if not url.startswith(("http://", "https://")):
+                    url = urljoin(base_url, url)
+                entries.append(
+                    LLMsTxtEntry(
+                        title=link_match.group(1).strip(),
+                        url=url,
+                        description=(link_match.group(3) or "").strip(),
+                        section=current_section,
                     )
+                )
 
         overview = "\n".join(overview_lines).strip()
-        return overview, entries
+        return overview, entries, issues
 
     def fetch_url(self, url: str) -> Optional[str]:
         if not is_host_allowed(url, self.allowed_hosts):
