@@ -81,3 +81,21 @@ class ToolMocks:
 
 
 active_mocks: ContextVar[ToolMocks | None] = ContextVar("agno_eval_tool_mocks", default=None)
+
+
+@dataclass
+class SearchOutage:
+    target: object = None
+    active: bool = True
+
+
+active_outage: ContextVar[SearchOutage | None] = ContextVar("agno_eval_search_outage", default=None)
+
+
+def check_search(knowledge: object) -> None:
+    outage = active_outage.get()
+    if outage is not None and outage.active and (outage.target is None or outage.target is knowledge):
+        from agno.knowledge.page import SearchUnavailable
+
+        # Never share exception tracebacks across calls or concurrent evaluations.
+        raise SearchUnavailable()

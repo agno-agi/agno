@@ -181,3 +181,11 @@ the same rules. For malformed application payloads that report success, supply
 `result_predicates={"read": valid_read}` to inspect each clean read. The
 original `result_predicate` still applies to all clean calls. OutputScorer
 character limits are inclusive and count the original response including whitespace.
+
+## Test a search outage
+
+Run `python search_outage.py --list` offline. With a published index, set
+`DOCS_URL`, `DB_URL` and your model credentials to run the case. Both automatic
+retrieval and the search tool see the outage. Page reads, listing and grep
+stay available. Use `mock_search=(docs, SearchUnavailable())` to affect only
+one Knowledge instance. Other tools still run normally.

@@ -61,3 +61,13 @@ The import requires pgvector. Database and embedding execution requires prepared
 **Result:** Listed all three cases with the suite agent and shared checks offline. Judge tests use deterministic responses.
 
 ---
+
+### search_outage.py
+
+**Status:** PASS
+
+**Description:** Ran the offline listing for the shared guides suite.
+
+**Result:** Listed search-down without calling a provider or reading an index.
+
+---
