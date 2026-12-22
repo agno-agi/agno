@@ -43,6 +43,7 @@ from agno.models.fallback import acall_model_with_fallback, call_model_with_fall
 from agno.models.message import Message
 from agno.models.response import ModelResponse, ToolExecution, merge_tool_executions
 from agno.run import CancellationStage, RunContext, RunStatus
+from agno.run._context import ContextError, ContextResolution, continued_input_index
 from agno.run.agent import (
     RunCancelledEvent as AgentRunCancelledEvent,
 )
@@ -1167,6 +1168,7 @@ def _run(
     try:
         # Set up retry logic
         num_attempts = team.retries + 1
+        context_resolution = ContextResolution() if team.context is not None else None
         for attempt in range(num_attempts):
             if attempt > 0:
                 log_debug(f"Retrying Team run {run_response.run_id}. Attempt {attempt + 1} of {num_attempts}...")
@@ -1227,6 +1229,7 @@ def _run(
                 # 3. Prepare run messages
                 run_messages = _get_run_messages(
                     team,
+                    context_resolution=context_resolution,
                     run_response=run_response,
                     session=session,
                     run_context=run_context,
@@ -1417,7 +1420,7 @@ def _run(
                     log_warning(f"Failed to persist cancelled run: {store_err}")
                 return run_response
             except Exception as e:
-                if attempt < num_attempts - 1:
+                if attempt < num_attempts - 1 and not isinstance(e, ContextError):
                     # Calculate delay with exponential backoff if enabled
                     if team.exponential_backoff:
                         delay = team.delay_between_retries * (2**attempt)
@@ -1532,6 +1535,7 @@ def _run_stream(
     try:
         # Set up retry logic
         num_attempts = team.retries + 1
+        context_resolution = ContextResolution() if team.context is not None else None
         for attempt in range(num_attempts):
             if attempt > 0:
                 log_debug(f"Retrying Team run {run_response.run_id}. Attempt {attempt + 1} of {num_attempts}...")
@@ -1593,6 +1597,7 @@ def _run_stream(
                 # 3. Prepare run messages
                 run_messages = _get_run_messages(
                     team,
+                    context_resolution=context_resolution,
                     run_response=run_response,
                     run_context=run_context,
                     session=session,
@@ -1892,7 +1897,7 @@ def _run_stream(
                     yield run_response
                 break
             except Exception as e:
-                if attempt < num_attempts - 1:
+                if attempt < num_attempts - 1 and not isinstance(e, ContextError):
                     # Calculate delay with exponential backoff if enabled
                     if team.exponential_backoff:
                         delay = team.delay_between_retries * (2**attempt)
@@ -1914,6 +1919,7 @@ def _run_stream(
 
                 _cleanup_and_store(team, run_response=run_response, session=session)
                 yield run_error
+                break
     finally:
         # Cancel background futures on error (wait_for_thread_tasks_stream handles waiting on success)
         for future in (memory_future, learning_future):
@@ -3171,6 +3177,7 @@ async def _arun(
 
         # Set up retry logic
         num_attempts = team.retries + 1
+        context_resolution = ContextResolution() if team.context is not None else None
         for attempt in range(num_attempts):
             if attempt > 0:
                 log_debug(f"Retrying Team run {run_response.run_id}. Attempt {attempt + 1} of {num_attempts}...")
@@ -3240,6 +3247,7 @@ async def _arun(
                 # 3. Prepare run messages
                 run_messages = await _aget_run_messages(
                     team,
+                    context_resolution=context_resolution,
                     run_response=run_response,
                     run_context=run_context,
                     session=team_session,  # type: ignore
@@ -3446,7 +3454,7 @@ async def _arun(
                 return run_response
 
             except Exception as e:
-                if attempt < num_attempts - 1:
+                if attempt < num_attempts - 1 and not isinstance(e, ContextError):
                     # Calculate delay with exponential backoff if enabled
                     if team.exponential_backoff:
                         delay = team.delay_between_retries * (2**attempt)
@@ -3750,6 +3758,7 @@ async def _arun_stream(
 
         # Set up retry logic
         num_attempts = team.retries + 1
+        context_resolution = ContextResolution() if team.context is not None else None
         for attempt in range(num_attempts):
             if attempt > 0:
                 log_debug(f"Retrying Team run {run_response.run_id}. Attempt {attempt + 1} of {num_attempts}...")
@@ -3818,6 +3827,7 @@ async def _arun_stream(
                 # 3. Prepare run messages
                 run_messages = await _aget_run_messages(
                     team,
+                    context_resolution=context_resolution,
                     run_response=run_response,
                     run_context=run_context,
                     session=team_session,  # type: ignore
@@ -4138,7 +4148,7 @@ async def _arun_stream(
                 break
 
             except Exception as e:
-                if attempt < num_attempts - 1:
+                if attempt < num_attempts - 1 and not isinstance(e, ContextError):
                     # Calculate delay with exponential backoff if enabled
                     if team.exponential_backoff:
                         delay = team.delay_between_retries * (2**attempt)
@@ -4162,6 +4172,7 @@ async def _arun_stream(
                 await _acleanup_and_store(team, run_response=run_response, session=team_session)
 
                 yield run_error
+                break
 
     finally:
         # Always disconnect connectable tools
@@ -5472,6 +5483,7 @@ def _get_continue_run_messages(
     add_history_to_context: Optional[bool] = None,
     run_context: Optional[RunContext] = None,
     run_response: Optional[TeamRunOutput] = None,
+    context_resolution: Optional[ContextResolution] = None,
 ) -> RunMessages:
     """Build the messages that resume a paused run, reading offloaded media back first.
 
@@ -5482,6 +5494,18 @@ def _get_continue_run_messages(
         from agno.utils.media_offload import refresh_messages_media
 
         refresh_messages_media(run_messages.messages, team.media_storage)
+    # The stored run holds no context message, so a paused run looks it up again when it resumes.
+    if team.context is not None and run_context is not None and run_response is not None:
+        resolution = context_resolution or ContextResolution()
+        if resolution.continues(run_response):
+            resolution.insert(
+                run_messages,
+                continued_input_index(run_messages.messages),
+                team,
+                run_context,
+                run_response.input,
+                session,
+            )
     return run_messages
 
 
@@ -5492,6 +5516,7 @@ async def _aget_continue_run_messages(
     add_history_to_context: Optional[bool] = None,
     run_context: Optional[RunContext] = None,
     run_response: Optional[TeamRunOutput] = None,
+    context_resolution: Optional[ContextResolution] = None,
 ) -> RunMessages:
     """Async variant of :func:`_get_continue_run_messages`."""
     run_messages = _build_continue_run_messages(team, input, session, add_history_to_context, run_context, run_response)
@@ -5499,6 +5524,17 @@ async def _aget_continue_run_messages(
         from agno.utils.media_offload import arefresh_messages_media
 
         await arefresh_messages_media(run_messages.messages, team.media_storage)
+    if team.context is not None and run_context is not None and run_response is not None:
+        resolution = context_resolution or ContextResolution()
+        if resolution.continues(run_response):
+            await resolution.ainsert(
+                run_messages,
+                continued_input_index(run_messages.messages),
+                team,
+                run_context,
+                run_response.input,
+                session,
+            )
     return run_messages
 
 
@@ -9719,6 +9755,7 @@ async def _acontinue_run(
 
     try:
         num_attempts = team.retries + 1
+        context_resolution = ContextResolution() if team.context is not None else None
         for attempt in range(num_attempts):
             try:
                 # Bind run_messages early — cancellation can fire before run_messages
@@ -10001,6 +10038,7 @@ async def _acontinue_run(
                         ),
                         run_context=run_context,
                         run_response=run_response,
+                        context_resolution=context_resolution,
                     )
 
                     messages_before = len(run_messages.messages)
@@ -10067,6 +10105,7 @@ async def _acontinue_run(
                         ),
                         run_context=run_context,
                         run_response=run_response,
+                        context_resolution=context_resolution,
                     )
 
                     # Prepare for member HITL continuation
@@ -10253,6 +10292,7 @@ async def _acontinue_run_stream(
 
     try:
         num_attempts = team.retries + 1
+        context_resolution = ContextResolution() if team.context is not None else None
         for attempt in range(num_attempts):
             try:
                 # Bind run_messages early — cancellation can fire before run_messages
@@ -10541,6 +10581,7 @@ async def _acontinue_run_stream(
                         ),
                         run_context=run_context,
                         run_response=run_response,
+                        context_resolution=context_resolution,
                     )
 
                     run_response.status = RunStatus.running
@@ -10693,6 +10734,7 @@ async def _acontinue_run_stream(
                         ),
                         run_context=run_context,
                         run_response=run_response,
+                        context_resolution=context_resolution,
                     )
 
                     # Prepare for member HITL continuation
