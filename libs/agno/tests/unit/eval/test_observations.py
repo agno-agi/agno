@@ -176,7 +176,7 @@ async def test_concurrent_evidence_and_one_judge():
     assert pair.cost_delta == 0 and pair.deltas["judge_cost"] == pytest.approx(0.06)
 
 
-def test_samples_defaults_and_saved_comparison(tmp_path):
+def test_samples_defaults_and_saved_comparison(tmp_path, capsys):
     reader = Reader()
     answers = suite(reader)
     search = SearchEval(search=lambda q: [{"id": 1}], cases=[SearchCase("q", 1, tags=["lookup"])])
@@ -198,6 +198,9 @@ def test_samples_defaults_and_saved_comparison(tmp_path):
     assert search.run().compare(search.run(gate=False)).summary.comparable == 1
     assert cli(group, argv=["--compare", str(a), str(b), "-v"]) == 0
     assert cli(answers, argv=["--name", "guide", "-v"]) == 0
+    terminal = capsys.readouterr().out
+    for label in ("Provider TTFT", "First text", "Paired Δ", "Missing", "Recovered", "Judge", "SAMPLE"):
+        assert label in terminal
     assert compare_saved(after.to_dict(), before.to_dict()) == after.compare(before)
     changed = replace(answers, cases=[replace(QUESTION, retrieval=RetrievalExpectation(["/new"]))]).run()
     assert changed.compare(before).summary.counts == {"changed": 1}
