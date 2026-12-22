@@ -438,6 +438,19 @@ async def asteer_component_run(
             raise left
         named["steer_id"] = queued_run_id
     elif steer_id is not None:
+        # The steer of a queued run is held under that run's id, and the worker tells by the id
+        # whether the run was delivered. Another message under the id would replace it, and the
+        # queued run would be settled as delivered without its input ever running.
+        named_run = await _aread_ticket(request, steer_id)
+        # A ticket the caller cannot see is answered as no ticket: it cannot be sent to this run.
+        if named_run is not None and scoped_user_id in (None, named_run.get("user_id")):
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"steer_id {steer_id} is the id of a run in the queue. Send that run with "
+                    "queued_run_id, or name this steer otherwise."
+                ),
+            )
         named["steer_id"] = steer_id
 
     # The routes require the component to have asteer_run, so the component's own is the one called:

@@ -803,6 +803,58 @@ async def test_a_scoped_caller_must_own_the_queued_run(manager, monkeypatch):
     assert manager.get_pending_steers(RUNNING) == []
 
 
+# -- A steer the client names itself ----------------------------------------------
+
+
+@pytest.mark.parametrize("sent_as_a_steer", [True, False])
+@pytest.mark.asyncio
+async def test_a_steer_cannot_take_the_id_of_a_queued_run(manager, sent_as_a_steer: bool):
+    # The steer of a queued run is held under that run's id, and the worker tells by the id
+    # whether the run it was sent to took it in. Another message under the id would replace the
+    # queued run's, and the queued run would be settled as delivered without its input ever running.
+    queue = _Queue()
+    await _held(queue)
+    if sent_as_a_steer:
+        assert (await queue.steer(queued_run_id=QUEUED)).status_code == 202
+    held = [(s.id, s.content) for s in manager.get_pending_steers(RUNNING)]
+
+    response = await queue.steer(input="something else entirely", steer_id=QUEUED)
+
+    assert response.status_code == 422
+    assert "queued_run_id" in response.json()["detail"]
+    assert [(s.id, s.content) for s in manager.get_pending_steers(RUNNING)] == held
+    assert held == ([(QUEUED, MESSAGE)] if sent_as_a_steer else [])
+
+
+@pytest.mark.asyncio
+async def test_a_steer_named_by_the_client_is_held_beside_a_queue(manager):
+    queue = _Queue()
+    await _held(queue)
+
+    first = await queue.steer(input="focus on Apple", steer_id="steer-1")
+    again = await queue.steer(input="focus on Apple", steer_id="steer-1", interrupt="true")
+
+    assert (first.status_code, again.status_code) == (202, 202)
+    assert [(s.id, s.content, s.interrupt) for s in manager.get_pending_steers(RUNNING)] == [
+        ("steer-1", "focus on Apple", True)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_scoped_caller_is_not_told_of_another_users_queued_run(manager, monkeypatch):
+    # The answer must not say whether an id the caller cannot see is a run in the queue. A run
+    # of another user cannot be sent to this one as a steer, so its id clashes with nothing here.
+    queue = _Queue()
+    await queue.accept(RUNNING, user_id="owner")
+    await queue.accept(QUEUED, MESSAGE, session_id="another-session", user_id="someone-else")
+    assert (await queue.claim())["id"] == RUNNING  # type: ignore[index]
+    monkeypatch.setattr(os_steering, "get_scoped_user_id", lambda request: "owner")
+
+    response = await queue.steer(session_id=SESSION_ID, input="focus on Apple", steer_id=QUEUED)
+
+    assert response.status_code == 202
+
+
 @pytest.mark.asyncio
 async def test_a_queued_run_needs_a_queue(manager):
     from agno.run.cancel import cleanup_run, register_run

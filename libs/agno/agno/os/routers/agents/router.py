@@ -1416,7 +1416,11 @@ def get_agent_router(
             default=None, description="The message to send to the run. Send this or `queued_run_id`."
         ),
         steer_id: Optional[str] = Form(
-            default=None, description="An id for `input`. Reuse it to replace a steer that still waits."
+            default=None,
+            description=(
+                "An id for `input`. Reuse it to replace a steer that still waits. "
+                "It cannot be the id of a run in the queue: send that run with `queued_run_id`."
+            ),
         ),
         queued_run_id: Optional[str] = Form(
             default=None,
