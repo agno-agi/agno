@@ -207,6 +207,7 @@ async def _on_tool_call_started(chunk: BaseRunOutputEvent, state: StreamState, s
 
 
 async def _on_tool_call_completed(chunk: BaseRunOutputEvent, state: StreamState, stream: SlackStream) -> bool:
+    state.tool_results.append(getattr(getattr(chunk, "tool", None), "result", None))
     ref = _extract_tool_ref(chunk, state)
     if ref.tid:
         # Backfill card when Completed arrives without a prior Started event
@@ -249,7 +250,6 @@ async def _on_run_content(chunk: BaseRunOutputEvent, state: StreamState, stream:
     content = getattr(chunk, "content", None)
     if content is not None:
         state.content_streamed = True
-        state.streamed_content += str(content)
         # The final answer replaces the draft an output model was given
         state.intermediate_buffer = ""
         state.append_content(content)
