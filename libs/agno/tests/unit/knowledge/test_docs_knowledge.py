@@ -103,11 +103,14 @@ def test_effective_normalization_version(db, monkeypatch):
 
 
 @pytest.mark.parametrize("url", [LOCAL, "http://localhost:3000", "http://127.0.0.1:8000", "http://[::1]:3000"])
-def test_local_is_explicit_and_instance_scoped(db, url):
-    docs = DocsKnowledge(db=db, url=url, allow_local=True)
+def test_local_url_selects_only_the_configured_origin(db, url):
+    docs = DocsKnowledge(db=db, url=url)
     assert docs.public_url == url
+    assert docs.index_url == url + "/llms.txt"
+    assert docs._local_origin == url
+    assert DocsKnowledge(db=db, url=url, allow_local=True).id == docs.id
     with pytest.raises(ValueError):
-        DocsKnowledge(db=db, url=url)
+        DocsKnowledge(db=db, url=url, allow_local=False)
     with pytest.raises(ValueError):
         PageSource(docs.index_url, None, WorkBudget(3))
     with pytest.raises(ValueError):
@@ -117,6 +120,7 @@ def test_local_is_explicit_and_instance_scoped(db, url):
 @pytest.mark.parametrize(
     "url",
     [
+        "http://docs.example.org",
         "http://localhost.example.org",
         "http://localhost@evil",
         "http://10.0.0.1",
@@ -129,10 +133,10 @@ def test_local_is_explicit_and_instance_scoped(db, url):
 )
 def test_reject_untrusted_origins(db, url):
     with pytest.raises(ValueError):
-        DocsKnowledge(db=db, url=url, allow_local=True)
+        DocsKnowledge(db=db, url=url)
 
 
-def test_local_transport_reuses_fetch_bounds_and_never_follows_redirects(monkeypatch):
+def test_local_transport_reuses_fetch_bounds_and_never_follows_redirects(db, monkeypatch):
     requests = []
 
     def handle(request):
@@ -148,7 +152,8 @@ def test_local_transport_reuses_fetch_bounds_and_never_follows_redirects(monkeyp
 
     client = httpx.Client
     monkeypatch.setattr(httpx, "Client", lambda **kwargs: client(transport=httpx.MockTransport(handle), **kwargs))
-    source = PageSource(LOCAL + "/llms.txt", "http://localhost:3000", WorkBudget(5), local_origin=LOCAL)
+    docs = DocsKnowledge(db=db, url=LOCAL + "/llms.txt", public_url="http://localhost:3000")
+    source = PageSource(docs.index_url, docs.public_url, WorkBudget(5), local_origin=docs._local_origin)
     pages = source.discover()
     assert list(pages) == ["/one.md"] and not source.complete
     assert pages["/one.md"].citation_url == "http://localhost:3000/one"

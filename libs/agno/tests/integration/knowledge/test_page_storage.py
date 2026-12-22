@@ -3461,7 +3461,6 @@ def test_docs_knowledge_loopback_site(engine):
                 db=PostgresDb(db_engine=engine),
                 url=f"http://localhost:{server.server_port}/docs",
                 public_url="http://localhost:3000/docs",
-                allow_local=True,
                 embedder=RecordingEmbedder(),
             )
             assert docs.refresh().updated == 1

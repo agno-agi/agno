@@ -92,9 +92,9 @@ an explicit setup call.
 
 **Status:** PASS
 
-**Description:** Develop locally.
+**Description:** Run `09_local.py` with a localhost URL, disposable PostgreSQL and deterministic embeddings.
 
-**Result:** A loopback HTTP server served the index and its relative Markdown link.
+**Result:** The example fetched the index and its Markdown page without a flag. Search returned the configured citation URL and the full page was readable.
 
 ---
 

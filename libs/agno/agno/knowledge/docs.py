@@ -44,9 +44,11 @@ class DocsKnowledge(Knowledge):
     An explicit id keeps storage stable across renames. Set namespace,
     files_table and vectors_table independently to reuse storage in db.db_schema.
     For custom adapters configure the corresponding names on page_store or
-    vector_db instead. An explicit transform replaces
-    format. Custom callables require a manual index_version. Set allow_local
-    only in development for HTTP on loopback or host.docker.internal.
+    vector_db instead. An explicit transform replaces format. Custom callables
+    require a manual index_version.
+
+    Local HTTP URLs work on loopback and host.docker.internal. Set
+    allow_local=False to require public HTTPS for user-supplied URLs.
 
     Use refresh() and its async and streaming variants to update the index.
     They call the inherited sync_pages() with this collection's url, public_url,
@@ -77,7 +79,7 @@ class DocsKnowledge(Knowledge):
         page_search: Optional[PageSearchConfig] = None,
         transform: Optional[Callable[..., str]] = None,
         index_version: Optional[str] = None,
-        allow_local: bool = False,
+        allow_local: bool = True,
     ):
         from agno.db.postgres import PostgresDb
         from agno.fs import FileSystem

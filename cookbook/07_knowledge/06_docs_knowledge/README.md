@@ -86,7 +86,15 @@ setup and source migration coordinate on the same lock.
 
 `DocsKnowledge(db=..., url=...)` accepts a site root or an explicit `llms.txt` URL. A concatenated `llms-full.txt` file cannot serve as a page index. For example, `https://example.org/guide/` and `https://example.org/guide/llms.txt` identify the same collection. Links must stay on that origin under the index directory. A link to `agent.md` appears as `/agent.md` in the filesystem and `https://example.org/guide/agent` in search and page reads. Set `public_url` to replace the citation base, including its path. This never authorizes a second fetch origin.
 
-The default transport requires public HTTPS on port 443. For local HTTP, set `allow_local=True` on that instance only. Use `localhost`, `127.0.0.1`, `[::1]` or `host.docker.internal` in `url`. Local requests stay on the configured origin, reject redirects and retain the page fetch limits. The Docker example assumes the site listens on port 3000 and serves links relative to the index or on the Docker host origin. To run outside Docker, set `LOCAL_DOCS_URL=http://localhost:3000`. Use a separate collection for development.
+To index a local site, pass its URL directly.
+
+```python
+docs = DocsKnowledge(db=db, url="http://localhost:3000")
+```
+
+HTTP is accepted only for `localhost`, `127.0.0.1`, `[::1]` and `host.docker.internal`. Local requests stay on the configured origin, reject redirects and retain the page fetch limits. Other sites require public HTTPS on port 443. Set `allow_local=False` to require public HTTPS for every source, especially if users can supply the URL.
+
+The Docker example assumes the site listens on port 3000 and serves links relative to the index or on the Docker host origin. To run outside Docker, set `LOCAL_DOCS_URL=http://localhost:3000`. Use a separate collection for development.
 
 - `id` determines the generated storage names. It defaults to a digest of the normalized index URL. Give a collection an explicit ID if the source may move. Use unique IDs and distinct Registry names for separate collections.
 - `name` and `description` describe the collection. The name defaults to the ID. Renaming leaves storage intact. Agent and Team configurations refer to knowledge by name, so update saved references on rename. AgentOS also generates its own management ID from the name, database ID and table.
