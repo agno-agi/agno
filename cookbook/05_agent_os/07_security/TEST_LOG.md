@@ -247,3 +247,13 @@ after a server restart. Anonymous requests and reuse after revocation returned
 401. These checks used HTTP directly and did not exercise browser login.
 
 ---
+
+### declared_service_accounts.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/05_agent_os/07_security/declared_service_accounts.py` on fresh temporary SQLite storage after separating initial provisioning from upgrades.
+
+**Result:** The deployment hook issued a credential, started and read a private workflow run, and rejected the revoked credential.
+
+---

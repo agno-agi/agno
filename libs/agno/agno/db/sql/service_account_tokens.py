@@ -11,8 +11,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from agno.db.schemas.service_account_tokens import (
     DECLARED_ACCOUNT_COLUMNS,
-    credential_token_table,
     credential_audit_table,
+    credential_token_table,
 )
 
 
@@ -58,6 +58,15 @@ def _prepare_tables(conn: Any, tokens: Table, audit: Table, create: bool) -> boo
     return True
 
 
+async def _is_new_account_table(db: Any) -> bool:
+    """Only a confirmed missing parent permits provisioning. Propagate inspection failures."""
+
+    def missing(conn: Any) -> bool:
+        return not inspect(conn).has_table(db.service_accounts_table_name, schema=getattr(db, "db_schema", None))
+
+    return await _transaction(db, missing)
+
+
 async def _accounts(db: Any, create: bool = False) -> Any:
     if isinstance(db.db_engine, AsyncEngine):
         return await db._get_table("service_accounts", create_table_if_not_found=create)
@@ -81,13 +90,6 @@ class CredentialStore:
         if accounts is None:
             return None
         if not DECLARED_ACCOUNT_COLUMNS.keys() <= set(accounts.c.keys()):
-            if create:
-                from agno.utils.log import log_warning
-
-                log_warning(
-                    "Existing service accounts require migration for named credentials. "
-                    "Run python -m agno.db.migrations.service_account_tokens and restart."
-                )
             return None
         audit = credential_audit_table(accounts, db.authz_audit_table_name)
         store = cls(db, accounts, audit, deployment_id, sink)

@@ -10,12 +10,13 @@ from agno.os.routers.service_accounts.schema import (
     AccountStatusUpdate,
     TokenCreate,
     TokenIssued,
-    TokenRotation,
     TokenMetadata,
+    TokenRotation,
 )
 from agno.os.schema import PaginatedResponse, PaginationInfo
 from agno.os.service_accounts import (
     _MANAGED_PREFIX,
+    _credential_migration_error,
     _external_role_allowed,
     _generate_token,
 )
@@ -34,8 +35,10 @@ async def _administrator(request: Request) -> str:
 def _store(request: Request) -> Any:
     verifier = getattr(request.app.state, "service_account_verifier", None)
     credentials = getattr(verifier, "_credentials", None)
+    if verifier is not None and verifier._credential_migration_required:
+        raise _credential_migration_error(verifier.db)
     if credentials is None:
-        raise HTTPException(503, "Credential storage unavailable. Run the service account token migration and restart.")
+        raise HTTPException(503, "Credential storage unavailable.")
     return credentials
 
 

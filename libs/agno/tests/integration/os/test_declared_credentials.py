@@ -12,7 +12,7 @@ from agno.db.migrations.manager import MigrationManager
 from agno.db.sqlite import AsyncSqliteDb, SqliteDb
 from agno.os import AgentOS
 from agno.os.authz import Authorization, Role, ServiceAccount
-from agno.os.service_accounts import reconcile_service_accounts
+from agno.os.service_accounts import areconcile_service_accounts, reconcile_service_accounts
 from agno.workflow import Step, StepInput, StepOutput, Workflow
 
 KEY = "deployment-credentials-test-only-32-bytes"
@@ -236,7 +236,7 @@ def test_retire_or_reserve_identity(tmp_path, change):
             name="new-worker" if change == "rename" else "docs-sync-worker",
         )
         with TestClient(new) as updated:
-            updated.portal.call(reconcile_service_accounts, new)
+            updated.portal.call(areconcile_service_accounts, new)
             assert updated.post(ROUTE, data=FIELDS, headers=headers).status_code == 401
             assert updated.post(path + "/tokens", headers=ADMIN, json={"name": "another"}).status_code in (403, 404)
             assert client.post(ROUTE, data=FIELDS, headers=headers).status_code == 401
@@ -257,8 +257,8 @@ def test_retirement_preserves_ownership_and_suspension(tmp_path, adapter):
 
     removed, auth, _ = server(db, declared=False)
     with TestClient(removed) as client:
-        client.portal.call(reconcile_service_accounts, removed)
-        client.portal.call(reconcile_service_accounts, removed)
+        client.portal.call(areconcile_service_accounts, removed)
+        client.portal.call(areconcile_service_accounts, removed)
         row = client.get(path, headers=ADMIN).json()
         assert row["managed_by"] == "deployment"
         assert row["retired_at"] is not None
@@ -272,7 +272,7 @@ def test_retirement_preserves_ownership_and_suspension(tmp_path, adapter):
     with TestClient(restored) as client:
         assert client.patch(path, headers=ADMIN, json={"disabled": False}).status_code == 409
         assert client.post(path + "/tokens", headers=ADMIN, json={"name": "new"}).status_code == 409
-        client.portal.call(reconcile_service_accounts, restored)
+        client.portal.call(areconcile_service_accounts, restored)
         row = client.get(path, headers=ADMIN).json()
         assert row["retired_at"] is None
         assert row["disabled_at"] == disabled
@@ -288,7 +288,7 @@ def test_migrate_retired_owner_with_current_version_stamp(tmp_path):
         issue(client, path)
     removed, _, _ = server(db, declared=False)
     with TestClient(removed) as client:
-        client.portal.call(reconcile_service_accounts, removed)
+        client.portal.call(areconcile_service_accounts, removed)
     name = db.service_accounts_table_name
     with db.db_engine.begin() as conn:
         conn.exec_driver_sql(f"""UPDATE "{name}" SET managed_by='retired' WHERE retired_at IS NOT NULL""")
@@ -337,7 +337,9 @@ def test_migrate_legacy_and_expire_one_credential(tmp_path):
     app, _, path = server(db)
     with TestClient(app) as client:
         assert client.post(ROUTE, data=FIELDS, headers=bearer(secret)).status_code == 200
-        assert client.get(path + "/tokens", headers=ADMIN).status_code == 503
+        response = client.get(path + "/tokens", headers=ADMIN)
+        assert response.status_code == 500
+        assert response.json()["error_id"] == "migration_required_error"
     assert "role_id" not in {c["name"] for c in inspect(db.db_engine).get_columns(db.service_accounts_table_name)}
     assert not inspect(db.db_engine).has_table("agno_service_account_tokens")
 
@@ -391,8 +393,8 @@ def test_role_reassignment_and_socket_revocation(tmp_path):
         with TestClient(changed) as client:
             assert first.post(ROUTE, data=FIELDS, headers=headers).status_code == 200
             assert client.post(ROUTE, data=FIELDS, headers=headers).status_code == 401
-            client.portal.call(reconcile_service_accounts, changed)
-            client.portal.call(reconcile_service_accounts, changed)
+            client.portal.call(areconcile_service_accounts, changed)
+            client.portal.call(areconcile_service_accounts, changed)
             changes = [e for e in new_auth.audit_sink.read() if e["action"] == "service_account.role_changed"]
             assert len(changes) == 1
             assert changes[0]["target"] == issued["service_account_id"]
@@ -466,7 +468,7 @@ def test_first_id_preserves_retirement_and_revocation(tmp_path, revoked):
             assert client.delete(other_path, headers=ADMIN).status_code == 204
     if not revoked:
         with TestClient(server(db, deployment_id=None)[0]) as client:
-            client.portal.call(reconcile_service_accounts, client.app)
+            client.portal.call(areconcile_service_accounts, client.app)
     with TestClient(server(db, extra_accounts=[other] if revoked else [])[0]) as client:
         assert client.post(ROUTE, data=FIELDS, headers=active).status_code == 200
     with TestClient(server(db, extra_accounts=[other])[0]) as client:
@@ -476,7 +478,7 @@ def test_first_id_preserves_retirement_and_revocation(tmp_path, revoked):
         if revoked:
             assert client.delete(other_path, headers=ADMIN).status_code == 204
         else:
-            client.portal.call(reconcile_service_accounts, client.app)
+            client.portal.call(areconcile_service_accounts, client.app)
             issue(client, other_path, "replacement")
 
 
@@ -560,7 +562,7 @@ async def test_declared_role_can_schedule_and_dispatch_its_workflow(tmp_path, tr
         app.router.lifespan_context(app),
         AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
     ):
-        await reconcile_service_accounts(app)
+        await areconcile_service_accounts(app)
         job = {"component_type": "workflow", "component_id": "sync-docs"}
         authority = restore_authorization(app, row["payload"][AUTHORIZATION_KEY])
         assert authority.context.roles == ["sync"]
@@ -590,8 +592,6 @@ def test_upgrade_without_schema_permissions(tmp_path, monkeypatch):
         raise ProgrammingError("CREATE TABLE", {}, InsufficientPrivilege())
 
     db = SqliteDb(db_file=str(tmp_path / "restricted.db"))
-    with TestClient(server(db, auto_provision=False)[0]):
-        pass
     monkeypatch.setattr("agno.db.sql.service_account_tokens._prepare_tables", denied)
     app, auth, path = server(db)
     with TestClient(app) as client:
@@ -599,10 +599,8 @@ def test_upgrade_without_schema_permissions(tmp_path, monkeypatch):
         assert client.get(path + "/tokens", headers=ADMIN).status_code == 503
 
 
-def test_tokenless_upgrade_and_explicit_migration(tmp_path, monkeypatch):
+def test_tokenless_upgrade_and_explicit_migration(tmp_path):
     from sqlalchemy import inspect
-
-    from agno.db.migrations.service_account_tokens import _main
 
     file = tmp_path / "tokenless.db"
     db = SqliteDb(db_file=str(file))
@@ -614,16 +612,16 @@ def test_tokenless_upgrade_and_explicit_migration(tmp_path, monkeypatch):
         detail = client.get(path, headers=ADMIN).json()
         assert detail == client.get("/service-accounts", headers=ADMIN).json()["data"][0]
         assert (detail["managed_by"], detail["role"]) == ("deployment", "sync")
-        assert client.post(path + "/tokens", headers=ADMIN, json={"name": "ci"}).status_code == 503
+        response = client.post(path + "/tokens", headers=ADMIN, json={"name": "ci"})
+        assert response.status_code == 500
+        assert response.json()["error_id"] == "migration_required_error"
         assert not inspect(db.db_engine).has_table("agno_service_account_tokens")
         assert "managed_by" not in {
             c["name"] for c in inspect(db.db_engine).get_columns(db.service_accounts_table_name)
         }
 
-    monkeypatch.setenv("AGNO_DB_URL", "sqlite:///" + str(file))
-    monkeypatch.setattr("sys.argv", ["migration"])
-    _main()
-    _main()
+    asyncio.run(MigrationManager(db).up(table_type="service_accounts"))
+    asyncio.run(MigrationManager(db).up(table_type="service_accounts"))
     migrated, _, _ = server(SqliteDb(db_file=str(file)), auto_provision=False, audit=False)
     with TestClient(migrated) as client:
         headers = bearer(issue(client, path)["token"])
@@ -731,3 +729,54 @@ async def test_async_migration_provisions_missing_tables_at_current_parent_versi
             assert await conn.run_sync(lambda sync: inspect(sync).has_table("workers_tokens"))
     finally:
         await db.close()
+
+
+@pytest.mark.parametrize("adapter", [SqliteDb, AsyncSqliteDb])
+def test_existing_parent_requires_explicit_token_migration(tmp_path, adapter):
+    from sqlalchemy import inspect
+
+    from agno.exceptions import MigrationRequiredError
+
+    file = str(tmp_path / "existing.db")
+    db = SqliteDb(db_file=file)
+    db._get_table("service_accounts", create_table_if_not_found=True)
+    app, _, path = server(adapter(db_file=file))
+    with TestClient(app) as client:
+        response = client.get(path + "/tokens", headers=ADMIN)
+        assert response.status_code == 500
+        assert response.json()["error_id"] == "migration_required_error"
+        assert "MigrationManager" in response.json()["detail"]
+        with pytest.raises(MigrationRequiredError):
+            client.portal.call(areconcile_service_accounts, app)
+    assert not inspect(db.db_engine).has_table("agno_service_account_tokens")
+    asyncio.run(MigrationManager(db).up(table_type="service_accounts"))
+    with TestClient(server(adapter(db_file=file))[0]) as client:
+        issue(client, path)
+
+
+def test_sync_reconciliation_runs_release_lifespan(tmp_path):
+    file = str(tmp_path / "sync-release.db")
+    app, _, path = server(SqliteDb(db_file=file))
+    with TestClient(app) as client:
+        token = issue(client, path)["token"]
+    removed, _, _ = server(SqliteDb(db_file=file), declared=False)
+    reconcile_service_accounts(removed)
+    with TestClient(server(SqliteDb(db_file=file))[0]) as client:
+        assert client.post(ROUTE, headers=bearer(token), data=FIELDS).status_code == 401
+
+
+def test_disabled_auto_provision_does_not_create_token_table(tmp_path):
+    from sqlalchemy import inspect
+
+    db = SqliteDb(db_file=str(tmp_path / "disabled.db"))
+    app, _, path = server(db, auto_provision=False)
+    with TestClient(app) as client:
+        response = client.get(path + "/tokens", headers=ADMIN)
+        assert response.json()["error_id"] == "migration_required_error"
+    assert not inspect(db.db_engine).has_table("agno_service_account_tokens")
+
+
+async def test_sync_reconciliation_rejects_running_loop(tmp_path):
+    app, _, _ = server(SqliteDb(db_file=str(tmp_path / "loop.db")))
+    with pytest.raises(RuntimeError, match="await areconcile_service_accounts"):
+        reconcile_service_accounts(app)

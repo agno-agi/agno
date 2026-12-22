@@ -370,11 +370,14 @@ the service account migration below before restarting. It sets ownership
 back to `deployment` and fills `retired_at` from the latest retirement audit
 event, falling back to the migration time if no event exists.
 
-With `auto_provision_dbs=True`, AgentOS can create missing token and audit
-tables for declared accounts. Startup never adds columns to an existing
-account table. Legacy API tokens and tokenless identities continue to work
-before migration. Named credential management returns 503 until the schema
-is ready and workers restart.
+When `auto_provision_dbs=True` and declared accounts are configured, AgentOS
+can create credential storage on a fresh installation. If the account table
+already exists, startup leaves its schema unchanged and does not create
+missing credential tables. Existing API tokens and tokenless identities
+continue working. Named credential operations return HTTP 500 with
+`error_id="migration_required_error"` until you migrate and restart.
+The migration preserves legacy tokens in place. It does not convert legacy
+accounts into declared identities or require token rotation.
 
 For an existing installation, run the normal database migration against the
 service account database. To upgrade only the service account tables, use
@@ -386,18 +389,11 @@ from agno.db.migrations.manager import MigrationManager
 await MigrationManager(db).up(table_type="service_accounts")
 ```
 
-For workers without schema permissions, set `auto_provision_dbs=False`.
-The schema owner can run the same targeted migration by setting `AGNO_DB_URL`
-to a synchronous SQLAlchemy URL and running the following command.
-
-```sh
-python -m agno.db.migrations.service_account_tokens
-```
-
-For a custom PostgreSQL schema add `--schema my_schema`. For a custom account
-table add `--table my_service_accounts`. Grant workers access to read and write
-the tables, including `agno_service_account_tokens` and `agno_authz_audit`
-by default. Restart the workers. Running the migration again is safe.
+For restricted workers, run the migration as the schema owner using the
+same adapter configuration, including any custom schema or account table.
+Grant workers read and write access to the account, token and audit tables.
+Restart the workers with `auto_provision_dbs=False`. The migration can be
+run again safely.
 
 Startup creates missing accounts. Restarting a replica with an older list of
 accounts leaves existing bindings and tokens intact. A replica rejects tokens
@@ -409,19 +405,24 @@ once in a deployment job using the new release's **complete** configuration.
 Keep this step out of replica startup. Serialize release jobs so an older job
 cannot run after a newer one.
 
+In a synchronous release script, use a fresh FastAPI app. The helper starts
+and stops its lifespan, so startup and shutdown hooks also run.
+
 ```python
-import asyncio
 from agno.os.service_accounts import reconcile_service_accounts
-from my_server import app  # The FastAPI app returned by agent_os.get_app()
-
-
-async def apply_release():
-    async with app.router.lifespan_context(app):
-        await reconcile_service_accounts(app)
-
+from my_server import app
 
 if __name__ == "__main__":
-    asyncio.run(apply_release())
+    reconcile_service_accounts(app)
+```
+
+If your deployment job already manages the app lifespan, use the async variant
+inside that lifespan.
+
+```python
+from agno.os.service_accounts import areconcile_service_accounts
+
+await areconcile_service_accounts(app)
 ```
 
 Reassignment keeps existing credentials under the new role. Reconciliation

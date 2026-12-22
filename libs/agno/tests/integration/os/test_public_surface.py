@@ -392,6 +392,13 @@ def test_private_background_workflow_and_revocation_across_replicas(engine, mana
 
     key = "public-service-account-test-key-32-bytes"
     db = PostgresDb(db_engine=engine)
+    if managed:
+        import asyncio
+
+        from agno.db.migrations.manager import MigrationManager
+
+        db._get_table("service_accounts", create_table_if_not_found=True)
+        asyncio.run(MigrationManager(db).up(table_type="service_accounts"))
     workflow = Workflow(
         id="sync-docs", name="Sync", input_schema=SyncInput, db=db, steps=[Step(name="sync", executor=sync_step)]
     )
@@ -515,7 +522,7 @@ def test_private_background_workflow_and_revocation_across_replicas(engine, mana
         assert second.post(route, headers=headers, data=fields).status_code == 401
 
 
-def test_replicas_provision_credentials_together(engine):
+def test_replicas_use_migrated_credentials_together(engine):
     """Each replica has an independent pool and table cache, as on a rolling upgrade."""
     import asyncio
     from threading import Barrier
@@ -531,6 +538,9 @@ def test_replicas_provision_credentials_together(engine):
     db._create_all_tables()
     asyncio.run(worker._provision(db))
     assert not inspect(engine).has_table(db.authz_audit_table_name, schema=schema)
+    from agno.db.migrations.manager import MigrationManager
+
+    asyncio.run(MigrationManager(db).up(table_type="service_accounts"))
     replicas = []
     for _ in range(5):
         adapter = PostgresDb(db_engine=create_engine(engine.url), db_schema=schema)

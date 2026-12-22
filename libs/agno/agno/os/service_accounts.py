@@ -23,6 +23,7 @@ instant revocation - every request verifies against the database. Token expiry i
 honored, even on a cache hit.
 """
 
+import asyncio
 import secrets
 import time
 from collections import OrderedDict
@@ -41,6 +42,7 @@ from agno.db.schemas.service_accounts import SERVICE_ACCOUNT_PRINCIPAL_PREFIX, S
 from agno.db.schemas.service_accounts import (
     is_valid_service_account_name as is_valid_service_account_name,
 )
+from agno.exceptions import MigrationRequiredError
 from agno.os.scopes import AgentOSScope, check_route_scopes, parse_scope
 from agno.utils.log import log_debug, log_error, log_warning
 from agno.utils.string import hash_string_sha256
@@ -261,6 +263,7 @@ class ServiceAccountVerifier:
     ):
         self.db = db
         self._credentials: Optional[Any] = None
+        self._credential_migration_required = False
         self._authorization: Optional[Any] = None
         self.last_used_write_interval = last_used_write_interval
         self.last_used_max_entries = last_used_max_entries
@@ -388,7 +391,7 @@ class ServiceAccountVerifier:
             log_warning(f"Could not update last_used_at for service account '{account.name}': {e}")
 
 
-async def _prepare_credentials(app: Any, *, auto_provision: bool, explicit_id: bool) -> None:
+async def _prepare_credentials(app: Any, *, deployment_id: str, explicit_id: bool, create: bool) -> None:
     """Provision new identities without changing existing role assignments or retiring accounts."""
     verifier = getattr(app.state, "service_account_verifier", None)
     store = getattr(app.state, "role_store", None)
@@ -419,21 +422,26 @@ async def _prepare_credentials(app: Any, *, auto_provision: bool, explicit_id: b
             and db.authz_audit_table_name == audit_db.authz_audit_table_name
         ):
             sink = None
+    verifier._credential_migration_required = False
     try:
         credentials = await CredentialStore._prepare(
             db,
-            app.state.service_account_deployment_id,
-            create=auto_provision and store._has_declared_accounts,
+            deployment_id,
+            create=create,
             sink=sink,
         )
+        if credentials is None:
+            verifier._credential_migration_required = True
+            if store._has_declared_accounts:
+                log_warning(str(_credential_migration_error(db)))
     except ProgrammingError as exc:
         # PostgreSQL can grant workers access to existing accounts without CREATE.
         sqlstate = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
-        if not (auto_provision and store._has_declared_accounts and sqlstate == "42501"):
+        if not (create and sqlstate == "42501"):
             raise
         log_warning(
             "Cannot provision service account credentials with this database user. "
-            "Run python -m agno.db.migrations.service_account_tokens as the schema owner and restart. "
+            "Run MigrationManager(db).up(table_type='service_accounts') as the schema owner and restart. "
             "Credential management is unavailable until then."
         )
         credentials = None
@@ -451,7 +459,30 @@ async def _prepare_credentials(app: Any, *, auto_provision: bool, explicit_id: b
     verifier._authorization = store
 
 
-async def reconcile_service_accounts(app: Any) -> None:
+def _credential_migration_error(db: Any) -> MigrationRequiredError:
+    return MigrationRequiredError(
+        table_name=db.service_accounts_table_name,
+        message=f"Named credentials require migrating {db.service_accounts_table_name}. "
+        "Run `await MigrationManager(db).up(table_type='service_accounts')` on the account database and restart.",
+    )
+
+
+def reconcile_service_accounts(app: Any) -> None:
+    """Run a one-off reconciliation with a fresh app, managing its lifespan in a sync deployment job."""
+
+    async def apply_release() -> None:
+        async with app.router.lifespan_context(app):
+            await areconcile_service_accounts(app)
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        asyncio.run(apply_release())
+        return
+    raise RuntimeError("Use await areconcile_service_accounts(app) inside the running app lifespan.")
+
+
+async def areconcile_service_accounts(app: Any) -> None:
     """Apply the complete declaration set once from an authoritative release during app lifespan.
 
     Reassign roles and permanently revoke credentials for removed accounts. Never
@@ -462,6 +493,8 @@ async def reconcile_service_accounts(app: Any) -> None:
     verifier = getattr(app.state, "service_account_verifier", None)
     credentials = getattr(verifier, "_credentials", None)
     store = getattr(app.state, "role_store", None)
+    if verifier is not None and verifier._credential_migration_required:
+        raise _credential_migration_error(verifier.db)
     if credentials is None or store is None:
         raise RuntimeError("Reconciliation requires a started AgentOS app with managed credential storage")
     await bind_service_accounts(
