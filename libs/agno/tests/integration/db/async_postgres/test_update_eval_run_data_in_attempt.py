@@ -103,3 +103,15 @@ class TestAtomicEvalRunPatch:
         result = await db.update_eval_run_data_in_attempt("e1", suite_data("RUNNING"), expected_attempt=1)
         assert result is RunPersistOutcome.TERMINAL_REFUSED
         assert (await get_eval_data(db, "e1"))["summary"]["status"] == "PASS"
+
+    @pytest.mark.asyncio
+    async def test_stale_claim_cannot_erase_progress_or_replace_a_finished_result(self, db):
+        await seed_eval_run(db, "e1")
+        progress = {**suite_data("RUNNING"), "cases": [{"name": "saved"}]}
+        write = db.update_eval_run_data_in_attempt
+        assert await write("e1", progress, expected_attempt=1) is RunPersistOutcome.UPDATED
+        assert await write("e1", suite_data("RUNNING"), expected_attempt=2) is RunPersistOutcome.STALE_ATTEMPT
+        final = {**progress, "summary": suite_data("PASS")["summary"]}
+        assert await write("e1", final, expected_attempt=2) is RunPersistOutcome.UPDATED
+        assert await write("e1", suite_data("PASS"), expected_attempt=2) is RunPersistOutcome.TERMINAL_REFUSED
+        assert (await get_eval_data(db, "e1"))["cases"] == progress["cases"]
