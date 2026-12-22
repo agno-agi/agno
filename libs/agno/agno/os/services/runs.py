@@ -60,10 +60,17 @@ def _answers_this_pause(requirements: Optional[List[Any]], open_ids: set) -> boo
 
 
 async def _refuse_a_replayed_answer(
-    agent: Agent, run_id: str, session_id: Optional[str], user_id: Optional[str], requirements: Optional[List[Any]]
+    component: Union[Agent, Team],
+    run_id: str,
+    session_id: Optional[str],
+    user_id: Optional[str],
+    requirements: Optional[List[Any]],
 ) -> None:
-    """Raise ``RunAlreadyContinued`` when the requirements name none of the stored pause's open requirements."""
-    stored = await agent.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id)
+    """Raise ``RunAlreadyContinued`` when the requirements name none of the stored pause's open requirements.
+
+    A team's open requirements include those it lifted from its members.
+    """
+    stored = await component.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id)
     if stored is None or stored.status != RunStatus.paused:
         return
     if not _answers_this_pause(requirements, {req.id for req in stored.active_requirements}):
@@ -92,7 +99,7 @@ async def continue_paused_run(
     False, so a component configured with ``stream=True`` would otherwise return an
     async iterator instead of the final run output.
 
-    An agent's requirements that name none of the stored pause's open requirements are refused with
+    An agent's or team's requirements that name none of the stored pause's open requirements are refused with
     ``RunAlreadyContinued``: a replayed answer to an earlier pause cannot resolve a newer one.
     ``on_accepted`` is called once those checks pass, just before the component continues the run.
     """
@@ -156,7 +163,7 @@ async def continue_paused_run(
             stream=False,
         )
     else:
-        if isinstance(component, Agent):
+        if isinstance(component, (Agent, Team)):
             # A replayed answer to an earlier pause must not resolve a newer one
             await _refuse_a_replayed_answer(component, run_id, session_id, user_id, requirements)
         if on_accepted is not None:
