@@ -356,16 +356,22 @@ def _caller_is_service_account(request: Any) -> bool:
     return isinstance(user_id, str) and user_id.startswith(SERVICE_ACCOUNT_PRINCIPAL_PREFIX)
 
 
+def _service_role(request: Any) -> Optional[str]:
+    role = getattr(request.state, "_agno_service_role", None)
+    return role if isinstance(role, str) else None
+
+
 def caller_scopes_are_authoritative(request: Any) -> bool:
     """Whether the CALLER's token ``scopes`` claim is their authorization authority.
 
-    :func:`token_scopes_are_authoritative` for the instance, OR the caller is a
-    service-account/PAT -- whose scopes ARE its first-party ACL and are always
-    scope-enforced regardless of the OS provider (see :func:`_provider_for`). Use this at
+    A declared account uses its managed role. An API-created account always uses
+    its stored scopes. JWTs follow :func:`token_scopes_are_authoritative`. Use this at
     gates that measure the caller by their token scopes (PAT-mint subset rule, schedule
     endpoint gate, job-queue admin, ...) so a legitimate admin PAT is not denied under a
     managed-roles/ReBAC plane, while a raw JWT admin scope stays inert there.
     """
+    if _service_role(request):
+        return False
     return _caller_is_service_account(request) or token_scopes_are_authoritative(request)
 
 
@@ -387,13 +393,12 @@ def planes_beside_token_scopes(request: Any) -> bool:
 def _provider_for(request: Any) -> AuthorizationProvider:
     """The provider that decides for *this caller*.
 
-    Service accounts authenticate with a PAT whose scopes ARE their ACL: they are
-    first-party machine credentials, not directory users, so they have no subject or
-    role in a managed store. Routing them through a configured provider would deny
-    every request (the store has no row for ``sa:<name>``) even though the route gate
-    already admitted them on scope math -- so PAT callers are always evaluated by the
-    scope provider, exactly as they were before the provider seam existed.
+    API-created credentials have a stored scope list. Their machine principal
+    has no directory role. Declared accounts use the deployment provider with
+    the role bound to their identity.
     """
+    if _service_role(request):
+        return resolve_authorization_provider(request)
     if getattr(request.state, "service_account_name", None) is not None:
         return _default_authorization_provider()
     return resolve_authorization_provider(request)
@@ -415,6 +420,15 @@ def _authorization_context(
     """
     admin_scope_raw = getattr(request.state, "admin_scope", None)
     admin_scope = admin_scope_raw if isinstance(admin_scope_raw, str) else None
+    role = _service_role(request)
+    if role:
+        return AuthorizationContext(
+            principal_id=request.state.user_id,
+            roles=[role],
+            resource_type=resource_type,
+            resource_id=resource_id,
+            action=action,
+        )
     scheduler = getattr(request.state, "_agno_scheduler_account", None)
     if scheduler is not None:
         from agno.os.service_accounts import get_principal
@@ -513,6 +527,8 @@ def get_auth_token_from_request(request: Request) -> Optional[str]:
         if auth_token and isinstance(agent, RemoteAgent):
             await agent.arun(message, auth_token=auth_token)
     """
+    if getattr(request.state, "_agno_service_role", None):
+        return None  # This credential is scoped to the local deployment.
     auth_header = request.headers.get("Authorization")
     if auth_header and auth_header.lower().startswith("bearer "):
         return auth_header[7:]  # Remove "Bearer " prefix
@@ -1149,18 +1165,9 @@ def _approval_admin_question(request: Any, user_scopes: List[str]) -> Any:
         # carries no scope on the token.
         if request is None or not planes_beside_token_scopes(request):
             return False
-    from agno.os.authz.provider import AuthorizationContext
-
-    admin_scope_raw = getattr(getattr(request, "state", None), "admin_scope", None)
-    return AuthorizationContext(
-        principal_id=getattr(request.state, "user_id", None),
-        scopes=scopes_left_for_the_provider(request, user_scopes),
-        claims=getattr(request.state, "claims", None) or {},
-        resource_type="approvals",
-        resource_id="*",
-        action="write",
-        admin_scope=admin_scope_raw if isinstance(admin_scope_raw, str) else None,
-    )
+    ctx = _authorization_context(request, resource_type="approvals", resource_id="*", action="write")
+    ctx.scopes = scopes_left_for_the_provider(request, user_scopes)
+    return ctx
 
 
 def _caller_is_approval_admin(request: Any, user_scopes: List[str]) -> bool:

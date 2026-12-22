@@ -1315,7 +1315,7 @@ def test_a_file_table_from_before_user_partitions_does_not_stop_the_migration(tm
     with sqlite3.connect(path) as conn:
         assert sorted(conn.execute("SELECT namespace, path, content FROM agno_fs")) == sorted(rows_)
         stamped = dict(conn.execute("SELECT table_name, version FROM agno_schema_versions"))
-    assert stamped and set(stamped.values()) == {"3.3.0"}
+    assert stamped and set(stamped.values()) == {MigrationManager(db).latest_schema_version.public}
     other.db_engine.dispose()
     if not is_async:
         db.db_engine.dispose()
