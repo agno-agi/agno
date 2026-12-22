@@ -284,7 +284,7 @@ def get_service_accounts_router(os_db: Any, settings: Any) -> APIRouter:
     @router.get("/service-accounts", response_model=PaginatedResponse[ServiceAccountResponse])
     async def list_service_accounts(
         request: Request,
-        include_revoked: bool = Query(True),
+        include_revoked: bool = Query(True, description="Include revoked and retired accounts."),
         limit: int = Query(20, ge=1, le=100),
         page: int = Query(1, ge=1),
         sort_by: str = Query("created_at"),

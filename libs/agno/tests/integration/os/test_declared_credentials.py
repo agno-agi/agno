@@ -612,6 +612,8 @@ def test_tokenless_upgrade_and_explicit_migration(tmp_path):
         detail = client.get(path, headers=ADMIN).json()
         assert detail == client.get("/service-accounts", headers=ADMIN).json()["data"][0]
         assert (detail["managed_by"], detail["role"]) == ("deployment", "sync")
+        listed = client.get("/service-accounts?include_revoked=false", headers=ADMIN).json()
+        assert listed["data"] == [detail]
         response = client.post(path + "/tokens", headers=ADMIN, json={"name": "ci"})
         assert response.status_code == 500
         assert response.json()["error_id"] == "migration_required_error"
@@ -780,3 +782,29 @@ async def test_sync_reconciliation_rejects_running_loop(tmp_path):
     app, _, _ = server(SqliteDb(db_file=str(tmp_path / "loop.db")))
     with pytest.raises(RuntimeError, match="await areconcile_service_accounts"):
         reconcile_service_accounts(app)
+
+
+@pytest.mark.parametrize("adapter", [SqliteDb, AsyncSqliteDb])
+def test_account_list_excludes_retired_before_pagination(tmp_path, adapter):
+    db = adapter(db_file=str(tmp_path / "filter.db"))
+    old = ServiceAccount("a-old-worker", Role("sync", SCOPES))
+    with TestClient(server(db, extra_accounts=[old])[0]):
+        pass
+
+    app, _, path = server(db)
+    with TestClient(app) as client:
+        client.portal.call(areconcile_service_accounts, app)
+        assert client.patch(path, headers=ADMIN, json={"disabled": True}).status_code == 204
+        params = {"include_revoked": False, "limit": 1, "sort_by": "name", "sort_order": "asc"}
+        result = client.get("/service-accounts", headers=ADMIN, params=params).json()
+        assert [item["id"] for item in result["data"]] == [path.split("/")[-1]]
+        assert result["meta"]["total_count"] == result["meta"]["total_pages"] == 1
+        for query in ({}, {"include_revoked": True}):
+            rows = client.get("/service-accounts", headers=ADMIN, params=query).json()["data"]
+            assert any(row["id"] == old._id and row["retired_at"] is not None for row in rows)
+
+        # The route falls back to the adapter when named credential storage is unavailable.
+        app.state.service_account_verifier._credentials = None
+        fallback = client.get("/service-accounts", headers=ADMIN, params=params).json()
+        assert [item["id"] for item in fallback["data"]] == [path.split("/")[-1]]
+        assert fallback["meta"] == result["meta"]

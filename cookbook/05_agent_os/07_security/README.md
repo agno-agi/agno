@@ -230,6 +230,11 @@ or set `PAGE_DEMO_DB_URL` to a dedicated PostgreSQL database to include public c
 .venv/bin/python cookbook/05_agent_os/07_security/declared_service_accounts.py
 ```
 
+Admins can use `GET /authz/scopes` to discover the `read` and `run` scopes for
+registered agents, teams and workflows. For example, a workflow with ID
+`sync-docs` exposes `workflows:sync-docs:read` and `workflows:sync-docs:run`.
+Assign the scopes to a role to grant access.
+
 Define the identity and its permissions once in Python.
 
 ```python
@@ -311,6 +316,7 @@ for integrations that must be isolated from one another.
 
 | Method and path | Effect |
 |---|---|
+| `GET /service-accounts?include_revoked=false` | Exclude revoked and retired accounts from results and pagination totals. Suspended accounts remain visible. |
 | `GET /service-accounts/{id}` | Inspect the identity, role and account status. |
 | `GET /service-accounts/{id}/tokens?page=1&limit=20` | Read paginated metadata, including prefix, expiration, last use and revocation. |
 | `POST /service-accounts/{id}/tokens/{token_id}/rotate` | Replace a live token atomically. The replacement keeps the original lifetime starting at rotation unless you supply `expires_in_days`. The previous secret stops working immediately. |

@@ -2700,6 +2700,8 @@ class AgentOS:
             if not getattr(interface, "authenticates_own_requests", False):
                 scope_mappings.update(interface.get_scope_mappings())
         fastapi_app.state.scope_mappings = scope_mappings
+        # Discovery follows live registrations without adding grants to route requirements.
+        fastapi_app.state.component_scopes = self._component_scopes
 
         # Update CORS middleware
         origin_policy = update_cors_middleware(
@@ -3118,6 +3120,23 @@ class AgentOS:
                 self.scope_mappings = self.service_account_scope_mappings = self._route_scope_mappings(scope_mappings)
 
         fastapi_app.add_middleware(_AppAuthMiddleware, **middleware_kwargs)
+
+    def _component_scopes(self) -> Iterator[str]:
+        """Named grants for registered components, including remote and factory-backed routes."""
+        for kind in ("agents", "teams", "workflows"):
+            for source in (self, self.registry):
+                for component in getattr(source, kind, None) or ():
+                    component_id = getattr(component, "id", None)
+                    # A wildcard grants the entire resource type. Colons delimit scope segments.
+                    if (
+                        not isinstance(component_id, str)
+                        or not component_id
+                        or "*" in component_id
+                        or ":" in component_id
+                    ):
+                        continue
+                    yield f"{kind}:{component_id}:read"
+                    yield f"{kind}:{component_id}:run"
 
     def _admin_api_routers(self) -> List[Any]:
         """The admin-API routers to mount, so there is never a manual ``include_router``.

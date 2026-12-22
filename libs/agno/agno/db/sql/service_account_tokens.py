@@ -206,6 +206,7 @@ class CredentialStore:
     ) -> tuple:
         """Aggregate before pagination so sorting by last use includes named credentials."""
         from agno.db.schemas.service_accounts import resolve_service_account_sort_column
+        from agno.db.sql.service_accounts import _not_revoked_or_retired
 
         a, t = self.accounts, self.tokens
 
@@ -216,7 +217,7 @@ class CredentialStore:
             if user_id is not None:
                 base = base.where((a.c.user_id == user_id) | a.c.user_id.is_(None))
             if not include_revoked:
-                base = base.where(a.c.revoked_at.is_(None))
+                base = base.where(_not_revoked_or_retired(a))
             active = t.c.revoked_at.is_(None) & (t.c.expires_at > int(time.time()))
             summary = select(
                 t.c.service_account_id,
