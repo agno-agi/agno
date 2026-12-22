@@ -176,3 +176,17 @@ def test_chained_tool_call_does_not_resend_commentary():
     assert model._format_messages(messages) == [
         {"type": "function_call_output", "call_id": "call_1", "output": "Result"}
     ]
+
+
+def test_a_refusal_does_not_label_the_commentary_as_the_final_answer():
+    model = OpenAIResponses(id="gpt-5.5")
+    refusal = _message_item("", "final_answer", "msg_2")
+    refusal["content"] = [{"type": "refusal", "refusal": "I can't help with that."}]
+
+    model_response = model._parse_provider_response(
+        _response([_message_item("Draft reply", "commentary", "msg_1"), refusal])
+    )
+
+    assert model_response.content == "Draft reply"
+    assert model_response.provider_data is not None
+    assert model_response.provider_data["phase"] == "commentary"

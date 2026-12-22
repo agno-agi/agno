@@ -1402,10 +1402,11 @@ class OpenAIResponses(Model):
                 # Newer models label each message as "commentary" (a draft or preamble) or "final_answer"
                 phase = getattr(output, "phase", None)
                 if phase is not None:
-                    message_phase = phase
-                    if phase == "final_answer":
-                        text = "".join(content.text for content in output.content if content.type == "output_text")
-                        if text:
+                    text = "".join(content.text for content in output.content if content.type == "output_text")
+                    # A message without text, such as a refusal, adds nothing to the content the phase describes
+                    if text:
+                        message_phase = phase
+                        if phase == "final_answer":
                             final_answer = text
 
                 # Add citations
