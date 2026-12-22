@@ -36,7 +36,7 @@ from agno.run.team import RunErrorEvent as TeamRunErrorEvent
 from agno.run.team import TeamRunOutput
 from agno.run.workflow import WorkflowErrorEvent
 from agno.scorer.base import Score, Scorer
-from agno.scorer.judge import JudgeScorer
+from agno.scorer.judge import JudgeScorer, _EvidenceError
 from agno.team.team import Team
 from agno.tools._mocks import ToolMocks, active_mocks
 from agno.utils.log import log_debug
@@ -678,7 +678,13 @@ async def _run_case_body(
                 result.reliability_passed = reliability.eval_status == "PASSED"
 
     if composed and response is not None:
-        await _score_checks(case, result, response, checks)
+        from agno.scorer.citations import _inspections
+
+        token = _inspections.set({})
+        try:
+            await _score_checks(case, result, response, checks)
+        finally:
+            _inspections.reset(token)
         if (
             case.short_circuit
             and not owns_criteria
@@ -780,7 +786,11 @@ async def _score_checks(
         except Exception as exc:
             failed = True
             item.status = "ERROR"
-            item.detail = None
+            item.detail = (
+                {"stage": "evidence", "error": type(exc.__cause__).__name__}
+                if isinstance(exc, _EvidenceError)
+                else None
+            )
             item.reason = safe_data(f"{type(exc).__name__}: {exc}")
             _append_error(result, f"scorer {item.name}: {item.reason}")
         finally:

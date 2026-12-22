@@ -31,19 +31,37 @@ class GroundednessScorer(JudgeScorer):
         required_terms: Sequence[str] = (),
         instructions: Optional[str] = None,
         use_case_criteria: bool = True,
+        require_evidence: bool = True,
+        include_tool_results: Sequence[str] = (),
     ):
-        if (knowledge is None) == (reference is None):
+        if isinstance(include_tool_results, str):
+            raise TypeError("include_tool_results must be a sequence of tool names")
+        self.require_evidence = require_evidence
+        self.include_tool_results = tuple(include_tool_results)
+        if (
+            knowledge is not None
+            and reference is not None
+            or (knowledge is None and reference is None and not include_tool_results)
+        ):
             raise ValueError("provide exactly one of knowledge or reference")
         self.knowledge = knowledge
         self.citations = citations
         self.required_terms = tuple(required_terms)
         if knowledge is not None and getattr(knowledge, "page_store", None) is not None and citations is None:
-            self.citations = CitationScorer(knowledge.public_url)
+            self.citations = CitationScorer(knowledge.public_url, require_sources=require_evidence)
         if citations is not None and knowledge is None:
             raise ValueError("citations is for resolving published knowledge pages")
+        criteria = _GROUNDING
+        if not require_evidence:
+            criteria += """
+When evidence is absent, allow clarifications or refusals that meet the criteria.
+Fail substantive factual claims without support. Missing evidence does not establish nonexistence."""
+        if include_tool_results:
+            criteria += """
+A failed tool establishes a failed attempt only. Arguments alone cannot prove success."""
         super().__init__(
             model,
-            criteria=_GROUNDING,
+            criteria=criteria,
             reference=reference,
             max_evidence_chars=max_evidence_chars,
             instructions=instructions,
@@ -59,10 +77,11 @@ class GroundednessScorer(JudgeScorer):
         except (PageChanged, PageMoved, PageNotFound, PageNotMarkdown) as exc:
             raise ValueError(f"{type(exc).__name__}: {exc}") from exc
         if not documents:
-            raise ValueError("missing cited evidence")
+            return "", {}
         revisions = {doc["path"]: doc["revision"] for doc in documents}
         self._check_terms(run, [doc["text"] for doc in documents])
         return json.dumps(documents, ensure_ascii=False), {
+            "evidence_state": "citations",
             "revisions": revisions,
             "evidence_chars": sum(len(doc["text"]) for doc in documents),
         }
@@ -72,13 +91,49 @@ class GroundednessScorer(JudgeScorer):
             if term not in run.get_content_as_string() or not any(term in body for body in bodies):
                 raise ValueError(f"required term missing from answer or evidence: {term}")
 
-    async def _evidence(self, run: AnyRunOutput, case: Any) -> tuple[str, dict]:
+    async def _evidence(self, run: AnyRunOutput, case: Any) -> tuple[Optional[str], dict]:
+        text, detail = await self._documents(run, case)
+        tools = [
+            {
+                "tool": t.tool_name,
+                "arguments": t.tool_args,
+                "result": t.result,
+                "status": "failed" if t.tool_call_error or t.confirmed is False else "success",
+            }
+            for t in run.tools or []
+            if t.tool_name in self.include_tool_results and not t.is_paused
+        ]
+        if not text:
+            self._check_terms(run, [])
+        if tools:
+            encoded = json.dumps(tools, ensure_ascii=False)
+            size = detail.get("evidence_chars", 0) + len(encoded)
+            if size > self.max_evidence_chars:
+                raise ValueError("evidence exceeds max_evidence_chars")
+            detail.update(
+                evidence_chars=size,
+                tool_count=len(tools),
+                evidence_state=detail["evidence_state"] + "+tools" if text else "tools",
+            )
+            return (text + "\n" if text else "") + "Tool results: " + encoded, detail
+        if text:
+            return text, detail
+        if self.require_evidence:
+            raise ValueError("missing cited evidence" if self.citations else "missing evidence")
+        return None, {"evidence_state": "absent", "evidence_chars": 0}
+
+    def _prompt_for(self, run: AnyRunOutput, expected: Any, case: Any = None, evidence: Optional[str] = None) -> str:
+        prompt = super()._prompt_for(run, expected, case, evidence)
+        return prompt if evidence else prompt + "\nNo supporting evidence was supplied."
+
+    async def _documents(self, run: AnyRunOutput, case: Any) -> tuple[str, dict]:
         if self.citations is not None:
             return await self._pages(run, self.citations)
         if self.knowledge is None:
-            text, detail = await super()._evidence(run, case)
+            text, detail = await self._reference_evidence(run, case, allow_empty=not self.require_evidence)
             if not text:
-                raise ValueError("missing evidence")
+                return "", {}
+            detail["evidence_state"] = "reference"
             self._check_terms(run, [text])
             return text, detail
 
@@ -113,9 +168,12 @@ class GroundednessScorer(JudgeScorer):
                 raise ValueError("evidence exceeds max_evidence_chars")
             chunks[doc.id if doc.id is not None else len(chunks)] = doc.content
         if not chunks:
-            raise ValueError("no retrievable evidence")
+            if self.require_evidence and not self.include_tool_results:
+                raise ValueError("no retrievable evidence")
+            return "", {}
         self._check_terms(run, list(chunks.values()))
         return json.dumps(chunks, ensure_ascii=False), {
+            "evidence_state": "knowledge",
             "document_ids": list(chunks),
             "evidence_chars": self.max_evidence_chars - remaining,
         }

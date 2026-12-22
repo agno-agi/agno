@@ -94,6 +94,10 @@ class _JudgeCall:
 _call: ContextVar[Optional[_JudgeCall]] = ContextVar("agno_judge_call", default=None)
 
 
+class _EvidenceError(RuntimeError):
+    """A resolver failed before the judge could grade the response."""
+
+
 class JudgeScorer:
     """Run an LLM judge over a run's output.
 
@@ -166,6 +170,11 @@ class JudgeScorer:
         return prompt
 
     async def _evidence(self, run: AnyRunOutput, case: Any) -> Tuple[Optional[str], dict]:
+        return await self._reference_evidence(run, case, allow_empty=False)
+
+    async def _reference_evidence(
+        self, run: AnyRunOutput, case: Any, *, allow_empty: bool
+    ) -> Tuple[Optional[str], dict]:
         source = self.reference
         if source is None:
             return None, {}
@@ -184,6 +193,13 @@ class JudgeScorer:
                 value = await value
         else:
             value = source
+
+        if allow_empty and (
+            value is None
+            or (isinstance(value, (list, tuple, dict)) and not value)
+            or (isinstance(value, str) and not value.strip())
+        ):
+            return None, {}
 
         def has_evidence(data: Any) -> bool:
             if isinstance(data, dict):
@@ -238,7 +254,7 @@ class JudgeScorer:
                 0, False, f"evidence: {type(exc).__name__}: {exc}", {"stage": "evidence", "error": type(exc).__name__}
             )
         except Exception as exc:
-            raise RuntimeError(f"evidence: {type(exc).__name__}") from exc
+            raise _EvidenceError(f"evidence: {type(exc).__name__}") from exc
         response = await self._evaluator.arun(self._prompt_for(run, expected, case, evidence), stream=False)
         score = self._to_score(response.content)
         if detail:
