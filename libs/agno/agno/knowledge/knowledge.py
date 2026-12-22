@@ -36,7 +36,6 @@ from agno.filters import EQ, FilterExpr
 from agno.knowledge.content import Content, ContentAuth, ContentStatus, FileData
 from agno.knowledge.document import Document
 from agno.knowledge.page import (
-    CompactPageSearch,
     GrepResult,
     PageContext,
     PageEvidence,
@@ -47,6 +46,7 @@ from agno.knowledge.page import (
     PageSourceMigration,
     PageSyncProgress,
     SearchResult,
+    SearchResultFormat,
     SyncReport,
 )
 from agno.knowledge.query_transformer.base import QueryTransformer
@@ -120,6 +120,7 @@ class Knowledge(RemoteKnowledge):
 
     page_store: Optional[Any] = None
     page_search: Optional[PageSearchConfig] = None
+    search_result_format: Optional[SearchResultFormat] = None
 
     # Rewrites the query before it reaches the vector db, for strategies where the
     # question as asked is not the best thing to search with.
@@ -142,6 +143,7 @@ class Knowledge(RemoteKnowledge):
         max_results: int = 10,
         isolate_vector_search: bool = False,
         page_search: Optional[PageSearchConfig] = None,
+        search_result_format: Optional[SearchResultFormat] = None,
         max_embedding_retries: int = 0,
         embedding_retry_backoff: float = 1.0,
         reranker: Optional[Reranker] = None,
@@ -169,6 +171,7 @@ class Knowledge(RemoteKnowledge):
         self.embedding_retry_backoff = embedding_retry_backoff
         self.page_store = page_store
         self.page_search = page_search
+        self.search_result_format = SearchResultFormat._resolve(search_result_format)
         self.reranker = reranker
         self.query_transformer = query_transformer
         if query_transformer is not None and getattr(query_transformer, "include_query", None) is False:
@@ -519,11 +522,11 @@ class Knowledge(RemoteKnowledge):
         name: str = "search_pages",
         title: Optional[str] = None,
         description: Optional[str] = None,
-        page_output: Optional[CompactPageSearch] = None,
+        search_result_format: Optional[SearchResultFormat] = None,
     ) -> "Toolkit":
         """Build one compact, read-only search tool for page knowledge, usable in sync and async code.
 
-        Share page_output with context() to use the same ranking and byte budget.
+        The supplied format replaces the instance format for this tool only.
         Document-based knowledge continues to use get_tools().
         """
         (search,) = self.get_tools(
@@ -532,7 +535,7 @@ class Knowledge(RemoteKnowledge):
             tool_name=name,
             tool_title=title,
             tool_description=description,
-            page_output=page_output,
+            search_result_format=search_result_format,
         )
         return search
 
@@ -542,15 +545,17 @@ class Knowledge(RemoteKnowledge):
         name: str = "search_pages",
         title: Optional[str] = None,
         description: Optional[str] = None,
-        page_output: Optional[CompactPageSearch] = None,
+        search_result_format: Optional[SearchResultFormat] = None,
     ) -> "Toolkit":
         """Async counterpart of search_tool. Construction does not query the index."""
-        return self.search_tool(name=name, title=title, description=description, page_output=page_output)
+        return self.search_tool(
+            name=name, title=title, description=description, search_result_format=search_result_format
+        )
 
     def context(
         self,
         *,
-        page_output: Optional[CompactPageSearch] = None,
+        search_result_format: Optional[SearchResultFormat] = None,
         include_previous_query: bool = False,
         expand_pages: bool = True,
         max_page_chars: int = 24_000,
@@ -561,21 +566,20 @@ class Knowledge(RemoteKnowledge):
 
         Set include_previous_query to search follow-ups with the previous and combined questions.
         max_page_chars budgets expansion only. Later excerpts remain even after that budget or
-        expansion_timeout (seconds across all reads) runs out. Pass the same page_output to
-        search_tool() to share query preparation and JSON limits.
+        expansion_timeout (seconds across all reads) runs out. A search_result_format
+        supplied here replaces the instance format for this provider only.
         """
         if self.page_store is None:
             raise ValueError("Page context requires a page_store")
         _validate_full_page_read(max_page_chars, 2.0 if expansion_timeout is None else expansion_timeout)
         if not isinstance(include_previous_query, bool) or not isinstance(expand_pages, bool):
             raise ValueError("include_previous_query and expand_pages must be booleans")
-        if page_output is not None and not isinstance(page_output, CompactPageSearch):
-            raise ValueError("page_output must be a CompactPageSearch")
         if not callable(renderer):
             raise ValueError("renderer must be callable")
+        output = SearchResultFormat._resolve(search_result_format, self.search_result_format)
         return PageContext(
             knowledge=self,
-            page_output=page_output or CompactPageSearch(),
+            search_result_format=output or SearchResultFormat(),
             include_previous_query=include_previous_query,
             expand_pages=expand_pages,
             max_page_chars=max_page_chars,
@@ -5538,7 +5542,7 @@ Make sure to pass the filters as [Dict[str: Any]] to the tool. FOLLOW THIS STRUC
         tool_description: Optional[str] = None,
         transport: Literal["chat", "mcp", "shared"] = "chat",
         max_output_bytes: int = 32000,
-        page_output: Optional[CompactPageSearch] = None,
+        search_result_format: Optional[SearchResultFormat] = None,
         tool_title: Optional[str] = None,
         **kwargs,
     ) -> List[Any]:
@@ -5560,7 +5564,8 @@ Make sure to pass the filters as [Dict[str: Any]] to the tool. FOLLOW THIS STRUC
             transport: chat returns JSON text. mcp exposes a typed result and execution errors.
                 shared returns a compact search Toolkit for sync and async Agent, Team and MCP use.
             max_output_bytes: Rich page-search JSON bound (24000 through 32000 UTF-8 bytes).
-            page_output: Opt into normalized queries and compact JSON with its own byte budget.
+            search_result_format: Override the page result format for this tool. Without a format,
+                chat and MCP return rich page results and shared tools use SearchResultFormat().
             **kwargs: Additional context.
 
         Returns:
@@ -5568,10 +5573,8 @@ Make sure to pass the filters as [Dict[str: Any]] to the tool. FOLLOW THIS STRUC
         """
         if self.page_store is not None and (knowledge_filters or enable_agentic_filters):
             raise ValueError("Page knowledge does not support filters")
-        if page_output is not None and not isinstance(page_output, CompactPageSearch):
-            raise ValueError("page_output must be a CompactPageSearch")
-        if (page_output is not None or transport == "shared") and (not page_results or max_output_bytes != 32000):
-            raise ValueError("Use page_results=True and set the compact byte budget on page_output")
+        if not page_results and (search_result_format is not None or transport == "shared"):
+            raise ValueError("Use page_results=True for formatted page search")
         if page_results:
             if self.page_store is None:
                 raise ValueError("page_results requires a page_store")
@@ -5585,7 +5588,7 @@ Make sure to pass the filters as [Dict[str: Any]] to the tool. FOLLOW THIS STRUC
                     tool_name=tool_name,
                     description=tool_description,
                     title=tool_title,
-                    page_output=page_output,
+                    search_result_format=search_result_format,
                     max_output_bytes=max_output_bytes,
                     run_response=run_response,
                 )
