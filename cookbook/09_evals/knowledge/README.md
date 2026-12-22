@@ -45,6 +45,39 @@ expect_empty=True for known empty queries. They still count toward ErrorRate.
 If any alternative gains content, update the dataset. Supply JSON-safe metadata
 or a zero-argument resolver for model and index identifiers. Omit secrets.
 
+## Search diagnostics and provenance
+
+Run `python diagnostic.py` offline or use `python evaluate.py --suite products --no-gate`.
+With one search selected, `gate=False` works on run, arun, run_evals and
+arun_evals. A full diagnostic reports DIAGNOSTIC and exits 0 even when
+`would_pass` is false. Inspect metrics and failures for those thresholds.
+A limit, or a filter selecting a subset, still reports SAMPLE with no verdict.
+Combine either mode with `--workers 4`. With gates disabled any search error
+reports ERROR and exits 2, including in samples. Invalid datasets still raise
+in Python or exit 2. Existing gated runs keep their metric policies.
+
+Read `report.configuration` for per-evaluation settings and response and judge
+model IDs. The native reports contain timings, thresholds, per-scorer model IDs
+and run metrics including usage and cost when provided. Automatic fields live
+outside caller `metadata` so even identically named keys remain independent.
+Supply JSON or a sync or async resolver. Keep secrets out of metadata.
+
+A search report's `corpus_revision` identifies the validation catalog only.
+Searches sharing one page store object through the same Knowledge instance
+reuse its setup and catalog within a single run_evals call. Each dataset still
+validates page bodies at pinned revisions. Neither the search backend nor later
+agent evidence reads are pinned to that snapshot. Check `configuration.validation_corpus`
+for its Knowledge and embedding IDs. A custom search function may use a
+different backend. Its model is unknown to Agno.
+
+Use `cli(..., setup=prepare)` or `acli` for a zero-argument sync or async
+preparation step after selection. Help, listing and invalid selectors skip it.
+An application can check `agno.db.postgres.is_local_postgres_url(url, allowed_hosts=["dev-db"])`
+before preparing storage. This helper only inspects explicit targets, without
+connecting. Ambiguous or overridden targets return False. Control driver
+overrides separately. Tunnels and proxies can forward a local port elsewhere.
+Agno imposes no database locality policy.
+
 ## Evaluate answers and search together
 
 Run `python evaluate.py --list` or `python evaluate.py --suite products --workers 2`.
@@ -112,3 +145,33 @@ function and set match_on="path". Replace a combined scorer with a list of check
 and short_circuit=True. Leave criteria on the case. Register a product subset via
 `EvalSuite("product", release.select(tag="product"))` and keep cases with side
 effects local.
+
+## Optional evidence and tool checks
+
+Run `python optional_grounding.py --list` to see the delivery examples.
+Use `GroundednessScorer(model=..., knowledge=docs, require_evidence=False)`
+for clarifications and refusals. The default page citation policy then permits
+no sources. An explicit CitationScorer always controls citation requirements.
+Requiring citations still rejects an uncited answer. Requiring evidence still
+rejects an empty evidence set even when citations are optional. Invalid links,
+stale revisions, missing pages, failed lookups, required document terms and
+the evidence budget apply in both modes. Reuse the same CitationScorer in the
+suite and the judge to share parsing within a case.
+
+The judge assesses unsupported claims and case criteria together. Without
+evidence it receives an explicit notice. A clarification can pass and an invented
+parameter should fail. This judgment depends on the model. Put deterministic
+checks first with `short_circuit=True`. Only names in `include_tool_results`
+send arguments, results and execution status to the judge. Choose tools whose
+data is appropriate to share. Failed attempts can explain an outage. Paused
+calls supply no evidence. See scorer details for `evidence_state`, page
+revisions, tool count or a failure at `stage="evidence"`.
+
+`ToolCallScorer(expected_tools=["read"])` needs a clean execution.
+`fail_on_error=["read"]` allows no calls but fails on any error, rejection
+or pause, even before a successful retry. `forbidden_tools=["write"]` fails
+on any recorded attempt. Only top-level executions count. Mocked results follow
+the same rules. For malformed application payloads that report success, supply
+`result_predicates={"read": valid_read}` to inspect each clean read. The
+original `result_predicate` still applies to all clean calls. OutputScorer
+character limits are inclusive and count the original response including whitespace.

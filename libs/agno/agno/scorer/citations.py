@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import re
+from contextvars import ContextVar
+from copy import deepcopy
 from dataclasses import asdict, dataclass
 from typing import Any, Literal, Optional, Sequence
 from urllib.parse import unquote, urlsplit
@@ -186,6 +188,11 @@ def _follows_a_claim(body: str, start: int) -> bool:
     return bool(body[line_start:start].strip())
 
 
+_inspections: ContextVar[dict[tuple[Any, ...], CitationInspection] | None] = ContextVar(
+    "citation_inspections", default=None
+)
+
+
 @dataclass(frozen=True)
 class CitationScorer:
     """Validate numbered evidence with a final Sources line, or ordinary inline Markdown links."""
@@ -206,6 +213,15 @@ class CitationScorer:
             raise ValueError("style must be numbered or markdown")
 
     def inspect(self, output: str) -> CitationInspection:
+        cache = _inspections.get()
+        if cache is None:
+            return self._parse(output)
+        key = (id(self), tuple(self.allowed_links), output)
+        if key not in cache:
+            cache[key] = self._parse(output)
+        return deepcopy(cache[key])
+
+    def _parse(self, output: str) -> CitationInspection:
         output = output.replace("\r\n", "\n").replace("\r", "\n")
         visible = _mask_markdown_code(output)
         problems: list[str] = []

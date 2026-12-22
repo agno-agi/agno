@@ -11,6 +11,7 @@ from io import BytesIO
 from os.path import basename
 from pathlib import Path
 from typing import (
+    TYPE_CHECKING,
     Any,
     AsyncIterator,
     Callable,
@@ -69,6 +70,9 @@ from agno.utils.http import async_fetch_with_retry
 from agno.utils.knowledge import strict_user_id_kwarg
 from agno.utils.log import log_debug, log_error, log_info, log_warning
 from agno.utils.string import generate_id
+
+if TYPE_CHECKING:
+    from agno.tools.toolkit import Toolkit
 
 ContentDict = Dict[str, Union[str, Dict[str, str]]]
 # PageCoordinator.search rejects a limit outside 1..20.
@@ -509,6 +513,40 @@ class Knowledge(RemoteKnowledge):
             seconds=5,
         )
 
+    def search_tool(
+        self,
+        *,
+        name: str = "search_pages",
+        title: Optional[str] = None,
+        description: Optional[str] = None,
+        page_output: Optional[CompactPageSearch] = None,
+    ) -> "Toolkit":
+        """Build one compact, read-only search tool for page knowledge, usable in sync and async code.
+
+        Share page_output with context() to use the same ranking and byte budget.
+        Document-based knowledge continues to use get_tools().
+        """
+        (search,) = self.get_tools(
+            page_results=True,
+            transport="shared",
+            tool_name=name,
+            tool_title=title,
+            tool_description=description,
+            page_output=page_output,
+        )
+        return search
+
+    async def asearch_tool(
+        self,
+        *,
+        name: str = "search_pages",
+        title: Optional[str] = None,
+        description: Optional[str] = None,
+        page_output: Optional[CompactPageSearch] = None,
+    ) -> "Toolkit":
+        """Async counterpart of search_tool. Construction does not query the index."""
+        return self.search_tool(name=name, title=title, description=description, page_output=page_output)
+
     def context(
         self,
         *,
@@ -524,7 +562,7 @@ class Knowledge(RemoteKnowledge):
         Set include_previous_query to search follow-ups with the previous and combined questions.
         max_page_chars budgets expansion only. Later excerpts remain even after that budget or
         expansion_timeout (seconds across all reads) runs out. Pass the same page_output to
-        get_tools(page_results=True, ...) to share query preparation and JSON limits.
+        search_tool() to share query preparation and JSON limits.
         """
         if self.page_store is None:
             raise ValueError("Page context requires a page_store")

@@ -562,6 +562,11 @@ def parse_tools(
         if isinstance(tool, Dict):
             # If a dict is passed, it is a builtin tool
             # that is run by the model provider and not the Agent
+            from agno.tools._mocks import active_mocks
+
+            mocks = active_mocks.get()
+            if mocks is not None:
+                mocks.reject("Provider-hosted tools cannot be intercepted in mocked evaluations")
             _functions.append(tool)
             log_debug(f"Included builtin tool {tool}")
 

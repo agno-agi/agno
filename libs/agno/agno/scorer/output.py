@@ -17,8 +17,15 @@ class OutputScorer:
     forbidden_patterns: Sequence[str] = ()
     max_tool_calls: Optional[int] = None
     min_followups: int = 0
+    min_chars: Optional[int] = None
+    max_chars: Optional[int] = None
 
     def __post_init__(self) -> None:
+        for limit in (self.min_chars, self.max_chars):
+            if limit is not None and (type(limit) is not int or limit < 0):
+                raise ValueError("character limits must be nonnegative integers")
+        if self.min_chars is not None and self.max_chars is not None and self.min_chars > self.max_chars:
+            raise ValueError("min_chars exceeds max_chars")
         for name in ("required", "forbidden", "required_patterns", "forbidden_patterns"):
             value = getattr(self, name)
             if isinstance(value, str):
@@ -31,6 +38,10 @@ class OutputScorer:
         problems.extend(f"forbidden {s}" for s in self.forbidden if s in text)
         problems.extend(f"missing pattern {s}" for s in self.required_patterns if not re.search(s, text))
         problems.extend(f"forbidden pattern {s}" for s in self.forbidden_patterns if re.search(s, text))
+        if self.min_chars is not None and len(text) < self.min_chars:
+            problems.append("answer too short")
+        if self.max_chars is not None and len(text) > self.max_chars:
+            problems.append("answer too long")
         if self.max_tool_calls is not None and len(run.tools or []) > self.max_tool_calls:
             problems.append("too many tool calls")
         if len(getattr(run, "followups", None) or []) < self.min_followups:

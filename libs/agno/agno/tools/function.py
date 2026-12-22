@@ -44,9 +44,10 @@ from pydantic import (
 )
 from pydantic.fields import FieldInfo
 
-from agno.exceptions import AgentRunException, RunCancelledException
+from agno.exceptions import AgentRunException, AgnoError, RunCancelledException
 from agno.media import Audio, File, Image, Video
 from agno.run import RunContext
+from agno.tools._mocks import active_mocks
 from agno.tools.annotations import validate_tool_annotations
 from agno.utils.json_schema import is_origin_union_type
 from agno.utils.log import log_debug, log_exception, log_warning
@@ -1601,6 +1602,83 @@ class Function(BaseModel):
         copied._framework_params = set(self._framework_params) if self._framework_params is not None else None
         return copied
 
+    def _requires_async(self) -> bool:
+        from inspect import isasyncgenfunction, iscoroutinefunction
+
+        hooks = (self.pre_hook, self.post_hook, *(self.tool_hooks or ()))
+        return (
+            iscoroutinefunction(self.entrypoint)
+            or isasyncgenfunction(self.entrypoint)
+            or any(iscoroutinefunction(hook) for hook in hooks)
+        )
+
+    def _invocation_call(self, arguments: Dict[str, Any]) -> "FunctionCall":
+        from agno.tools.toolkit import _is_connectable
+
+        if (
+            self.requires_confirmation
+            or self.prepare_confirmation is not None
+            or self.requires_user_input
+            or self.external_execution
+            or self.approval_type is not None
+            or getattr(self.entrypoint, "_agno_approval_type", None) is not None
+        ):
+            raise AgnoError(
+                f"Tool '{self.name}' requires an Agent or Team for approval, user input or external execution."
+            )
+        if any(
+            _is_connectable(owner)
+            for owner in (self.source_toolkit, self.bound_toolkit, getattr(self.entrypoint, "__self__", None))
+        ):
+            raise AgnoError(f"Tool '{self.name}' requires a managed connection. Use an Agent or Team.")
+
+        function = self._per_run_copy()
+        function.process_entrypoint(strict=bool(function.strict))
+        if function.cache_results:
+            from pathlib import Path
+            from tempfile import gettempdir
+
+            from agno.run.authorization import current_authorization
+
+            # Agent and Team identities do not always contribute to the cache key.
+            # Keep standalone entries separate and never share a scoped caller's results.
+            function.cache_results = current_authorization() is None
+            function.cache_dir = str(Path(function.cache_dir or Path(gettempdir()) / "agno_cache") / "standalone")
+        # A catch-all **kwargs can forward identity arguments even when the
+        # entrypoint does not declare them. FunctionCall handles typed aliases.
+        for key in (*IDENTITY_INJECTED_PARAMS, "fc"):
+            arguments.pop(key, None)
+        return FunctionCall(function=function, arguments=arguments)
+
+    def invoke(self, /, **kwargs: Any) -> Any:
+        """Run this tool without a run owner. Return its value, including explicit ToolResult errors."""
+        if self._requires_async():
+            raise AgnoError(f"Tool '{self.name}' requires async execution. Use await tool.ainvoke(...).")
+        return self._invocation_result(self._invocation_call(kwargs).execute())
+
+    async def ainvoke(self, /, **kwargs: Any) -> Any:
+        """Invoke asynchronously. Synchronous tools run in a worker thread."""
+        import asyncio
+        from inspect import isasyncgenfunction, iscoroutinefunction
+
+        if not self._requires_async():
+            return await asyncio.to_thread(self.invoke, **kwargs)
+        call = self._invocation_call(kwargs)
+        entrypoint = call.function.entrypoint
+        if entrypoint is not None and not (iscoroutinefunction(entrypoint) or isasyncgenfunction(entrypoint)):
+            # Async hooks need aexecute, which otherwise runs a sync entrypoint inline.
+            @wraps(entrypoint)
+            async def in_worker(**arguments: Any) -> Any:
+                return await asyncio.to_thread(entrypoint, **arguments)
+
+            call.function.entrypoint = in_worker
+        return self._invocation_result(await call.aexecute())
+
+    def _invocation_result(self, outcome: "FunctionExecutionResult") -> Any:
+        if outcome.status == "failure" and not isinstance(outcome.result, ToolResult):
+            raise AgnoError(f"Tool '{self.name}' failed: {outcome.error or 'no result'}")
+        return outcome.result
+
     @classmethod
     def from_callable(cls, c: Callable, name: Optional[str] = None, strict: bool = False) -> "Function":
         """A Function derived from a plain callable.
@@ -2791,7 +2869,15 @@ class FunctionCall(BaseModel):
         from agno.run.authorization import _authorized_tool_result, _tool_authorization
 
         with _tool_authorization(self.function) as authority:
-            outcome = self._execute()
+            mocks = active_mocks.get()
+            original = self.function
+            try:
+                if mocks is not None:
+                    self.function = mocks.bind(self, asynchronous=False)
+                outcome = self._execute()
+            finally:
+                if mocks is not None:
+                    self.function = original
             if outcome.status == "success":
                 original_result = outcome.result
                 outcome.result = _authorized_tool_result(original_result, authority)
@@ -3063,7 +3149,15 @@ class FunctionCall(BaseModel):
         from agno.run.authorization import _authorized_tool_result, _tool_authorization
 
         with _tool_authorization(self.function) as authority:
-            outcome = await self._aexecute()
+            mocks = active_mocks.get()
+            original = self.function
+            try:
+                if mocks is not None:
+                    self.function = mocks.bind(self, asynchronous=True)
+                outcome = await self._aexecute()
+            finally:
+                if mocks is not None:
+                    self.function = original
             if outcome.status == "success":
                 original_result = outcome.result
                 outcome.result = _authorized_tool_result(original_result, authority)

@@ -43,3 +43,13 @@
 Re-run with `?background=true` on `POST /eval-suites/math-tutor-quality/runs`: it answered 202 with `summary: {"total": 2, "passed": 0, "failed": 0, "status": "RUNNING"}`, and polling `GET /eval-runs/{id}` returned `{"total": 2, "passed": 2, "status": "PASS"}` with both cases once they finished.
 
 ---
+
+### mock_tools.py
+
+**Status:** PASS
+
+**Description:** Ran `python cookbook/09_evals/suite/mock_tools.py --list` offline.
+
+**Result:** Both cases listed. Local model tests cover the tool loop. No hosted model was called.
+
+---
