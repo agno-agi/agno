@@ -58,7 +58,9 @@ asynchronous and share the same call shape.
 Pass a dictionary or a Pydantic model as `message` to any run or streaming
 method. The client sends JSON in the existing text field. Strings, including
 JSON you already encoded, go through unchanged. If serialization fails, the
-client raises `ValueError` before submitting the run.
+client raises `ValueError` before submitting the run. Use finite numbers
+and keys that stay distinct when encoded as JSON strings. Models use their
+own Pydantic JSON settings.
 
 ```python
 from agno.client import AgentOSClient
@@ -188,7 +190,9 @@ status.
 Use `expected_steps=["fetch", "process", "publish"]` to require exactly
 those top-level steps in that order. Each must report `success=True`.
 Missing or malformed success values fail this check. A named group counts
-as one step. Its children cannot stand in for top-level steps.
+as one step. Its children cannot stand in for top-level steps. The check
+sees the structure returned by the server. If a server has already
+flattened a list of results, the client cannot recover the original grouping.
 `expected_steps=[]` requires no returned results, including when the server
 omits them.
 

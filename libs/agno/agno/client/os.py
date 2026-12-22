@@ -5,7 +5,7 @@ from urllib.parse import quote
 
 from fastapi import UploadFile
 from httpx import ConnectError, ConnectTimeout, Headers, Response, TimeoutException
-from pydantic import BaseModel, TypeAdapter
+from pydantic import BaseModel, ConfigDict, TypeAdapter
 
 from agno.client._http import follow_redirects, request_sync
 from agno.client._polling import Wait, poll, poll_sync
@@ -121,21 +121,36 @@ def _encode_form_fields(kwargs: Dict[str, Any]) -> Dict[str, Any]:
     return fields
 
 
-_RunMessage = Union[str, Dict[str, Any], BaseModel]
-_message_dict: TypeAdapter[Dict[str, Any]] = TypeAdapter(Dict[str, Any])
+_RunMessage = Union[str, Dict[Any, Any], BaseModel]
+# Keep non-finite numbers visible to the JSON check instead of silently sending null.
+_message_dict: TypeAdapter[Dict[Any, Any]] = TypeAdapter(
+    Dict[Any, Any], config=ConfigDict(ser_json_inf_nan="constants")
+)
+
+
+def _check_message_keys(pairs: List[tuple[str, Any]]) -> None:
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError("Cannot serialize message with duplicate JSON keys")
+
+
+def _reject_nonfinite(value: str) -> None:
+    raise ValueError(f"Cannot serialize message with non-finite number {value}")
 
 
 def _encode_message(message: _RunMessage) -> str:
     if isinstance(message, str):
         return message
+    if not isinstance(message, (dict, BaseModel)):
+        raise TypeError("message must be a string, dictionary or Pydantic model")
     try:
-        if isinstance(message, BaseModel):
-            return message.model_dump_json()
-        if isinstance(message, dict):
-            return _message_dict.dump_json(message).decode()
+        encoded = (
+            message.model_dump_json() if isinstance(message, BaseModel) else _message_dict.dump_json(message).decode()
+        )
     except (TypeError, ValueError) as exc:
         raise ValueError("Could not serialize message as JSON") from exc
-    raise TypeError("message must be a string, dictionary or Pydantic model")
+    # Check the serialized keys, including those produced by nested models and custom serializers.
+    json.loads(encoded, object_pairs_hook=_check_message_keys, parse_constant=_reject_nonfinite)
+    return encoded
 
 
 def _run_form(
@@ -1002,7 +1017,7 @@ class AgentOSClient:
             HTTPStatusError: On HTTP errors
             ValueError: The message cannot be serialized as JSON.
         """
-        endpoint = f"/agents/{agent_id}/runs"
+        endpoint = f"/agents/{_segment(agent_id, 'agent_id')}/runs"
         data = _run_form(message, session_id, user_id, images, audio, videos, files, kwargs, stream=True)
 
         # Get raw SSE stream and parse into typed events
@@ -1302,7 +1317,7 @@ class AgentOSClient:
             HTTPStatusError: On HTTP errors
             ValueError: The message cannot be serialized as JSON.
         """
-        endpoint = f"/teams/{team_id}/runs"
+        endpoint = f"/teams/{_segment(team_id, 'team_id')}/runs"
         data = _run_form(message, session_id, user_id, images, audio, videos, files, kwargs, stream=True)
 
         # Get raw SSE stream and parse into typed events
@@ -1642,7 +1657,7 @@ class AgentOSClient:
             HTTPStatusError: On HTTP errors
             ValueError: The message cannot be serialized as JSON.
         """
-        endpoint = f"/workflows/{workflow_id}/runs"
+        endpoint = f"/workflows/{_segment(workflow_id, 'workflow_id')}/runs"
         data = _run_form(message, session_id, user_id, images, audio, videos, files, kwargs, stream=True)
 
         # Get raw SSE stream and parse into typed events

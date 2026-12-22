@@ -150,6 +150,15 @@ def test_empty_expected_steps_require_no_returned_steps(fields):
         run.raise_for_status(expected_steps=["publish"])
 
 
+def test_expected_steps_handle_missing_results_on_direct_output():
+    run = WorkflowRunOutput(status=RunStatus.completed, step_results=None)
+    for check_steps in (True, False):
+        with pytest.raises(RunStatusError, match="publish"):
+            run.raise_for_status(expected_steps=["publish"], check_steps=check_steps)
+        run.raise_for_status(expected_steps=[], check_steps=check_steps)
+    assert run.step_results is None
+
+
 def test_expected_steps_reject_duplicate_and_grouped_results():
     step = {"step_name": "publish", "success": True}
     for run in (completed(step, step), completed([step])):

@@ -535,13 +535,14 @@ async def test_run_message_form(wire, kind, cls, mode, message):
     )
     if streaming:
         replies.append(httpx.Response(200, text=": heartbeat\n\n"))
-        assert [event async for event in submit("x", message, "s", "u", **options)] == []
+        assert [event async for event in submit("x?#", message, "s", "u", **options)] == []
     else:
         replies.append("PENDING" if mode == "background" else "COMPLETED")
-        run = await submit("x", message, "s", "u", background=mode == "background", **options)
+        run = await submit("x?#", message, "s", "u", background=mode == "background", **options)
         assert isinstance(run, cls)
 
     (request,) = requests
+    assert request.url.raw_path == f"/api/{kind}s/x%3F%23/runs".encode()
     assert request.headers["X-Request"] == "example"
     form = parse_qs(request.content.decode(), keep_blank_values=True)
     (sent,) = form.pop("message")
@@ -570,7 +571,17 @@ async def test_run_message_form(wire, kind, cls, mode, message):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind,cls", COMPONENTS)
-@pytest.mark.parametrize("message", [{"bad": object()}, RequestBody(article=object())])
+@pytest.mark.parametrize(
+    "message",
+    [
+        {"bad": object()},
+        RequestBody(article=object()),
+        {"items": [{1: "one", "1": "two"}]},
+        RequestBody(article={1: "one", "1": "two"}),
+        {"scores": [float("nan")]},
+        {"limit": float("inf")},
+    ],
+)
 async def test_unserializable_message_never_posts(wire, kind, cls, message):
     requests, _ = wire
     client = AgentOSClient(BASE)
@@ -580,3 +591,46 @@ async def test_unserializable_message_never_posts(wire, kind, cls, message):
         async for _ in getattr(client, f"run_{kind}_stream")("x", message):
             pytest.fail("unexpected stream event")
     assert not requests
+
+
+@pytest.mark.asyncio
+async def test_circular_and_unsupported_messages_never_post(wire):
+    requests, _ = wire
+    client = AgentOSClient(BASE)
+    circular = {}
+    circular["self"] = circular
+    with pytest.raises(ValueError, match="serialize message"):
+        await client.run_workflow("release", circular)
+    with pytest.raises(TypeError, match="message"):
+        await client.run_workflow("release", ["unsupported"])
+    assert not requests
+
+
+@pytest.mark.asyncio
+async def test_dictionary_keys_and_values_preserve_their_json_meaning(wire):
+    requests, replies = wire
+    replies.append("COMPLETED")
+    message = {"by_id": {1: date(2026, 1, 2)}, "visibility": Visibility.public, "score": 0.0}
+    await AgentOSClient(BASE).run_agent("x", message)
+    sent = parse_qs(requests[0].content.decode())["message"][0]
+    assert json.loads(sent) == {"by_id": {"1": "2026-01-02"}, "visibility": "public", "score": 0.0}
+
+
+@pytest.mark.asyncio
+async def test_wait_preserves_missing_step_success(wire):
+    requests, replies = wire
+    replies.extend(
+        [
+            "PENDING",
+            httpx.Response(
+                200,
+                json={**IDS, "status": "COMPLETED", "step_results": [{"step_name": "publish", "content": "done"}]},
+            ),
+        ]
+    )
+    run = await AgentOSClient(BASE).run_workflow("release", {"draft": False}, background=Wait(timeout=1))
+    assert [r.method for r in requests] == ["POST", "GET"]
+    run.raise_for_status()
+    assert run.step_results[0].success is True
+    with pytest.raises(RunStatusError, match="explicit success.*publish"):
+        run.raise_for_status(expected_steps=["publish"])

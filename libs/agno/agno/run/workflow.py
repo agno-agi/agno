@@ -836,7 +836,7 @@ class WorkflowRunOutput:
             if len(failures) == before and step.explicit_success is False and step.is_paused is not True:
                 failures.append(step)
 
-        for result in self.step_results:
+        for result in self.step_results or ():
             if isinstance(result, list):
                 for step in result:
                     visit(step)
@@ -869,7 +869,7 @@ class WorkflowRunOutput:
             expected = list(expected_steps)
             actual: List[Any] = []
             unconfirmed = []
-            for result in self.step_results:
+            for result in self.step_results or ():
                 if isinstance(result, list):
                     actual.append([step.step_name for step in result])
                 else:
