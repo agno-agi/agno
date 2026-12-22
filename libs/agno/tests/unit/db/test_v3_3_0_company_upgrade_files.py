@@ -263,22 +263,24 @@ async def test_company_tables_created_before_the_migration_do_not_hide_the_notes
     notes.write("ideas.md", "A better note\n")
     FileSystem(reader, namespace="default", user_scoped=False).write("keep.md", "An agent's own file\n")
     before = _rows(reader)
-    # On 3.3.0 Company is turned on and used before the migration runs: each Company table is created
+    # Company is turned on and used before the migration runs: each Company table is created
     # on its first use and stamped current.
     db = database.db()
+    manager = MigrationManager(db)
+    latest = manager.latest_schema_version.public
     for table_type in COMPANY_TABLE_TYPES:
         await _call(db._get_table, table_type, create_table_if_not_found=True)
-    assert {database.versions()[f"agno_company_{name}"] for name in COMPANY_TABLE_TYPES} == {"3.3.0"}
+    assert {database.versions()[f"agno_company_{name}"] for name in COMPANY_TABLE_TYPES} == {latest}
     assert _rows(reader) == before
 
-    await MigrationManager(database.db()).up()
+    await manager.up()
 
     after = _rows(reader)
     assert after[("company", "notes/ideas.md")] == before[("company/notes", "ideas.md")]
     assert after[("company", "notes/ideas.md")][:2] == ("A better note\n", 2)
     assert after[("default", "keep.md")] == before[("default", "keep.md")]
     assert len(after) == 2
-    assert {database.versions()[f"agno_company_{name}"] for name in COMPANY_TABLE_TYPES} == {"3.3.0"}
+    assert {database.versions()[f"agno_company_{name}"] for name in COMPANY_TABLE_TYPES} == {latest}
 
 
 # ------------------------------------------------------------------ the file move before the rename

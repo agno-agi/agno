@@ -14,6 +14,7 @@ from httpx import ASGITransport, AsyncClient
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
+from agno.eval import Case, EvalSuite
 from agno.models.base import Model
 from agno.models.message import MessageMetrics
 from agno.models.response import ModelResponse
@@ -21,11 +22,13 @@ from agno.os import AgentOS
 from agno.os.authz import Authorization, Role, UserDirectory
 from agno.run.authorization import AUTHORIZATION_KEY
 from agno.scheduler import ScheduleExecutor, ScheduleManager
+from agno.scorer import CodeScorer
 
 SECRET = "schedule-owner-firing-secret-at-least-256-bits-long"
 OS_ID = "schedule-owner-firing-os"
 INTERNAL_TOKEN = "internal-service-token-for-the-schedule-owner-firing-tests"
 ENDPOINT = "/agents/research/runs"
+SUITE_ENDPOINT = "/eval-suites/checks/runs"
 
 
 class _FixtureModel(Model):
@@ -69,14 +72,19 @@ class _System:
             roles=[
                 Role("runner", scopes=["agents:read", "agents:run", "schedules:read", "schedules:write"]),
                 Role("viewer", scopes=["agents:read"]),
+                Role("evaluator", scopes=["agents:read", "agents:run", "evals:read", "evals:write", "schedules:write"]),
+                Role("eval_viewer", scopes=["agents:read", "evals:read", "evals:write", "schedules:write"]),
             ],
             **authorization,
         )
         self.directory = UserDirectory()
+        research = Agent(id="research", name="Research", model=_FixtureModel())
+        case = Case(name="answers", agent=research, input="tick", scorer=CodeScorer(lambda run, expected: True))
         self.os = AgentOS(
             id=OS_ID,
             db=self.db,
-            agents=[Agent(id="research", name="Research", model=_FixtureModel())],
+            agents=[research],
+            evals=[EvalSuite(id="checks", name="Checks", cases=[case])],
             authorization=self.authz,
             user_directory=self.directory,
             internal_service_token=INTERNAL_TOKEN,
@@ -85,19 +93,19 @@ class _System:
         self.app = self.os.get_app()
         self.client = TestClient(self.app)
 
-    def saved_through_the_api(self, name, headers):
+    def saved_through_the_api(self, name, headers, endpoint=ENDPOINT, payload={"message": "tick"}):
         """A schedule a person saves: it carries their authority as it is at that moment."""
-        body = {"name": name, "cron_expr": "0 9 * * *", "endpoint": ENDPOINT, "payload": {"message": "tick"}}
+        body = {"name": name, "cron_expr": "0 9 * * *", "endpoint": endpoint, "payload": payload}
         response = self.client.post("/schedules", json=body, headers=headers)
         assert response.status_code == 201, response.text
         row = self.db.get_schedule(response.json()["id"])
         assert AUTHORIZATION_KEY in row["payload"]
         return row
 
-    def with_no_saved_authority(self, name, owner):
+    def with_no_saved_authority(self, name, owner, endpoint=ENDPOINT, payload={"message": "tick"}):
         """A schedule with an owner and no saved authority, as code and older releases store one."""
         schedule = ScheduleManager(self.db).create(
-            name=name, cron="0 9 * * *", endpoint=ENDPOINT, payload={"message": "tick"}, user_id=owner
+            name=name, cron="0 9 * * *", endpoint=endpoint, payload=payload, user_id=owner
         )
         row = self.db.get_schedule(schedule.id)
         assert row["user_id"] == owner and AUTHORIZATION_KEY not in (row["payload"] or {})
@@ -170,6 +178,27 @@ async def test_an_owner_moved_to_a_lesser_role_stops_firing(tmp_path, trust, sav
     refusal = await system.fire(row)
     assert "Insufficient permissions for scheduled target" in refusal or "not authorized to run this target" in refusal
     system.authz.set_role("alice@example.com", "runner")
+    assert await system.fire(row) == "fired"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trust", [None, False])
+@pytest.mark.parametrize("saved_authority", [True, False])
+async def test_an_owner_who_can_no_longer_run_the_suites_agent_stops_firing(tmp_path, trust, saved_authority):
+    # The suite's route needs evals:write, which the owner keeps; run on the suite's agent is asked on its own
+    system = _System(tmp_path, **({} if trust is None else {"trust_token_scopes": trust}))
+    system.authz.assign("alice@example.com", "evaluator")
+    suite = {"endpoint": SUITE_ENDPOINT, "payload": {}}
+    if saved_authority:
+        row = system.saved_through_the_api("suite", _auth("alice@example.com"), **suite)
+    else:
+        system.directory.upsert("alice@example.com")
+        row = system.with_no_saved_authority("suite", "alice@example.com", **suite)
+    assert await system.fire(row) == "fired"
+
+    system.authz.set_role("alice@example.com", "eval_viewer")
+    assert "Schedule owner is not authorized to run this target" in await system.fire(row)
+    system.authz.set_role("alice@example.com", "evaluator")
     assert await system.fire(row) == "fired"
 
 

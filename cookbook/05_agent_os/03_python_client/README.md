@@ -8,12 +8,12 @@ memory, knowledge, evaluations, and central Bearer authentication.
 
 | File | Concept |
 |---|---|
-| `_server.py` | Shared AgentOS server with an agent, team, workflow, and knowledge base |
+| `_server.py` | Shared AgentOS server with an agent, team, workflow, knowledge base, and eval suite |
 | `01_connect.py` | Synchronous and asynchronous configuration discovery |
 | `02_run_and_stream.py` | Non-streaming runs, typed SSE events, and cancellation |
 | `03_sessions_and_memory.py` | Session lifecycle and memory CRUD |
 | `04_knowledge.py` | Upload, status polling, list, search, and delete |
-| `05_evals.py` | Accuracy and reliability evaluations |
+| `05_evals.py` | Accuracy and reliability evaluations, and eval suite runs, polling, and cancellation |
 | `06_auth.py` | Default Bearer authentication headers |
 | `07_background_agent.py` | Wait for AgentOS and run an agent in the background |
 | `08_background_team.py` | Retrieve a team run from a second client |
@@ -37,6 +37,7 @@ The server owns port `7778`. Its component IDs are stable:
 - Agent: `assistant`
 - Team: `research-team`
 - Workflow: `qa-workflow`
+- Eval suite: `assistant-quality`
 
 In another terminal, run any client:
 
@@ -201,5 +202,8 @@ omits them.
 By default, an explicit failure anywhere in the returned step tree also
 raises `RunStatusError`. Setting `check_steps=False` skips that scan while
 still enforcing workflow completion and any `expected_steps` you supplied.
+
+A background eval suite run is polled with `get_eval_run` and cancelled with
+`cancel_eval_run` in `05_evals.py`.
 
 See [Run lifecycle](../04_run_lifecycle/) for checkpoints and SSE resumption.
