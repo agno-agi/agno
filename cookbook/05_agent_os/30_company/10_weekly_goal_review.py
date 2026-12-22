@@ -17,11 +17,11 @@ import argparse
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from agno.company import Goal, Routine, Source
 from agno.company.bootstrap import rehydrate_goal
 from agno.db.sqlite import SqliteDb
+from agno.goals import Goal, Routine, Source
 from agno.models.openai import OpenAIResponses
-from agno.os import AgentOS, CompanyConfig, OSManager
+from agno.os import AgentOS, GoalsConfig, OSManager
 
 # ---------------------------------------------------------------------------
 # Review instructions
@@ -74,7 +74,7 @@ def build_os(
     model = OpenAIResponses(id="gpt-5.6-luna")
     return AgentOS(
         db=SqliteDb(db_file=db_file),
-        company=CompanyConfig(model=model, goals=[goal]),
+        goals=[goal] if with_os_manager else GoalsConfig(model=model, goals=[goal]),
         manager=OSManager(model=model, access_docs=False) if with_os_manager else None,
         telemetry=False,
     )
@@ -100,7 +100,7 @@ if __name__ == "__main__":
                 enable_weekly_review=True,
                 with_os_manager=args.with_os_manager,
             )
-            goal = agent_os.company.goals[0]
+            goal = agent_os.goals.goals[0]
             rehydrate_goal(agent_os.db, goal, agent_os.registry, agent_os=agent_os)
             schedule = agent_os.db.get_schedule_by_name("documentation.weekly-review")
             assert schedule["endpoint"] == "/agents/miniagent/runs"
