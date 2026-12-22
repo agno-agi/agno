@@ -1,0 +1,337 @@
+"""One pair of page tools, registered on both sides of the AgentOS boundary."""
+
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from fastmcp import Client
+
+from agno.agent import Agent
+from agno.agent._tools import parse_tools
+from agno.knowledge import Knowledge
+from agno.knowledge.page import (
+    CompactPageSearch,
+    GrepResult,
+    PageCommandResult,
+    PageError,
+    PageFileSystem,
+    PageList,
+    PageNotFound,
+    SearchHit,
+    SearchResult,
+    SearchUnavailable,
+)
+from agno.knowledge.page._commands import EMPTY_INDEX, run_command_result
+from agno.models.response import ModelResponse
+from agno.os import AgentOS, MCPConfig
+from agno.os.mcp import build_mcp_server
+from agno.run.agent import RunOutput
+from agno.team import Team
+from agno.tools import ToolResult
+from agno.tools.function import FunctionCall
+from tests.unit.agent.test_tool_execution_toolkit import ScriptedModel
+
+SEARCH = "Search sections.\n\nExamples:\n    Look up a setting.\n\nReturns:\n    Check for omitted sections."
+BROWSE = "Browse files.\n\nExamples:\n    cat /guide\n\nNotes:\n    Follow continuation guidance."
+ARGS = {"query": "  A  b ", "alternatives": ["a b", "X", "x"]}
+HIT = SearchHit(
+    path="/guide.md",
+    title="Guide",
+    url="https://example.org/guide/",
+    revision="r1",
+    content="First",
+    chunk_id="one",
+    score=0.81234,
+    rank=1,
+)
+RESULT = SearchResult(
+    results=(HIT, HIT.model_copy(update={"chunk_id": "two", "rank": 2, "content": "界" * 500})),
+    partial=True,
+    warnings=("alternative_unavailable",),
+    truncated=True,
+    omitted_count=1,
+)
+
+
+@pytest.fixture
+def docs():
+    knowledge = Knowledge()
+    knowledge.page_store = object()
+    knowledge.search_pages = Mock(return_value=RESULT)
+    knowledge.asearch_pages = AsyncMock(return_value=RESULT)
+    knowledge.list_pages = Mock(return_value=PageList(pages=()))
+    knowledge.grep_pages = Mock(return_value=GrepResult())
+    knowledge.read_page = Mock(side_effect=PageNotFound())
+    return knowledge
+
+
+def tools_for(docs, files, field="score", response=None, budget=32_000):
+    output = CompactPageSearch(
+        score_field=field,
+        max_output_bytes=400,
+        score_precision=3,
+        strip_trailing_slash=True,
+        unavailable_message="Search offline",
+    )
+    return [
+        *docs.get_tools(
+            page_results=True,
+            page_output=output,
+            transport="shared",
+            run_response=response,
+            tool_name="find_docs",
+            tool_title="Find Docs",
+            tool_description=SEARCH,
+        ),
+        files.tools(
+            transport="shared",
+            tool_name="browse",
+            tool_title="Browse",
+            description=BROWSE,
+            empty_index_message="No index",
+            unavailable_message="Files offline",
+            max_output_bytes=budget,
+        ),
+    ]
+
+
+def check_bounds(properties):
+    query = properties["query"]
+    assert query["minLength"] == 1 and query["maxLength"] == 500
+    alternatives = properties["alternatives"]
+    array = alternatives.get("anyOf", [alternatives])[0]
+    assert array["maxItems"] == 3
+    assert array["items"]["minLength"] == 1 and array["items"]["maxLength"] == 500
+
+
+@pytest.mark.parametrize("field", ["score", "confidence"])
+@pytest.mark.parametrize("async_mode", [False, True])
+async def test_one_registration_for_model_and_mcp(docs, field, async_mode):
+    files = PageFileSystem(knowledge=docs)
+    response = RunOutput()
+    tools = tools_for(docs, files, field, response)
+    expected = {
+        "results": [
+            {
+                "title": "Guide",
+                "url": HIT.url.rstrip("/"),
+                "path": "/guide",
+                "revision": "r1",
+                "content": "First",
+                field: 0.812,
+            }
+        ],
+        "partial": True,
+        "warnings": ["alternative_unavailable"],
+        "truncated": True,
+        "omitted_count": 2,
+    }
+    agent = Agent(id="manual", tools=tools)
+
+    search, browse = parse_tools(agent, model=ScriptedModel([]), tools=tools, async_mode=async_mode)
+    assert search.to_dict()["description"] == SEARCH and browse.to_dict()["description"] == BROWSE
+    check_bounds(search.parameters["properties"])
+    call = FunctionCall(function=search, arguments=ARGS)
+    execution = await call.aexecute() if async_mode else call.execute()
+    assert execution.status == "success" and isinstance(execution.result, ToolResult)
+    assert json.loads(execution.result.content) == execution.result.structured_content == expected
+    assert len(execution.result.content.encode()) <= 400
+    assert [r["content"] for r in response.references[0].references] == ["First"]
+    backend = docs.asearch_pages if async_mode else docs.search_pages
+    backend.assert_called_once_with("A b", alternatives=["X"], max_output_bytes=32000)
+
+    server = build_mcp_server(AgentOS(agents=[agent], mcp=MCPConfig(tools=tools, default_tools=False)))
+    command = AsyncMock(wraps=files.arun_command_result)
+    files.arun_command_result = command
+    async with Client(server) as client:
+        catalog = {item.name: item for item in await client.list_tools()}
+        assert set(catalog) == {"find_docs", "browse"}
+        for name, title, description in (("find_docs", "Find Docs", SEARCH), ("browse", "Browse", BROWSE)):
+            item = catalog[name]
+            assert item.title == title and item.description == description
+            hints = item.annotations
+            assert (
+                hints.read_only_hint
+                and hints.idempotent_hint
+                and not hints.destructive_hint
+                and not hints.open_world_hint
+            )
+        check_bounds(catalog["find_docs"].input_schema["properties"])
+        schema = catalog["find_docs"].output_schema["properties"]["results"]["items"]
+        assert set(schema["required"]) == set(expected["results"][0])
+        result = await client.call_tool("find_docs", ARGS)
+        assert not result.is_error and result.structured_content == json.loads(result.content[0].text) == expected
+        assert docs.asearch_pages.await_count == 1 + int(async_mode)
+        docs.asearch_pages.return_value = SearchResult()
+        assert (await client.call_tool("find_docs", ARGS)).structured_content == {"results": []}
+        for bad in [
+            {"query": ""},
+            {"query": " "},
+            {"query": "x" * 501},
+            {"query": "x", "alternatives": [" "]},
+            {"query": "x", "alternatives": ["x" * 501]},
+            {"query": "x", "alternatives": ["a"] * 4},
+        ]:
+            assert (await client.call_tool("find_docs", bad, raise_on_error=False)).is_error
+        assert docs.asearch_pages.await_count == 2 + int(async_mode)
+        docs.asearch_pages.side_effect = ValueError("private")
+        error = await client.call_tool("find_docs", ARGS, raise_on_error=False)
+        assert error.is_error and error.content[0].text == "Search offline"
+        for cmd, message in (("ls /", "No index"), ("bad", "unsupported command"), ("cat /bad", "no such file")):
+            failure = await client.call_tool("browse", {"command": cmd}, raise_on_error=False)
+            assert failure.is_error and message in failure.content[0].text
+        docs.list_pages.side_effect = RuntimeError("private")
+        failure = await client.call_tool("browse", {"command": "ls /"}, raise_on_error=False)
+        assert failure.is_error and failure.content[0].text == "Files offline"
+        command.side_effect = None
+        command.return_value = PageCommandResult(text=EMPTY_INDEX)
+        success = await client.call_tool("browse", {"command": "cat /guide"})
+        assert not success.is_error and success.content[0].text == EMPTY_INDEX
+        assert command.await_count == 5
+
+
+@pytest.mark.parametrize("async_mode", [False, True])
+async def test_shared_search_failures(docs, async_mode):
+    (kit,) = docs.get_tools(page_results=True, transport="shared")
+    function = (kit.async_functions if async_mode else kit.functions)["search_pages"]
+    backend = docs.asearch_pages if async_mode else docs.search_pages
+
+    async def fail(arguments):
+        call = FunctionCall(function=function, arguments=arguments)
+        execution = await call.aexecute() if async_mode else call.execute()
+        assert execution.status == "failure" and execution.result.is_error
+        assert json.loads(execution.result.content) == {"error": execution.result.mcp_error, "results": []}
+        return execution.result.mcp_error
+
+    for q in ("", "  ", "x" * 501, 12):
+        assert "query" in await fail({"query": q})
+    for alternatives in ("bad", [None], [" "], ["x" * 501], ["a"] * 4):
+        assert "alternatives" in await fail({"query": "ok", "alternatives": alternatives})
+    backend.assert_not_called()
+    for failure in (SearchUnavailable(), RuntimeError("private"), ValueError("private")):
+        backend.side_effect = failure
+        assert await fail(ARGS) == "search_unavailable"
+    assert backend.call_count == 3
+
+
+@pytest.mark.parametrize("as_team", [False, True])
+@pytest.mark.parametrize("async_mode", [False, True])
+async def test_shared_calls_in_a_real_run(docs, as_team, async_mode):
+    def request(name, args):
+        return ModelResponse(
+            role="assistant",
+            tool_calls=[{"id": name, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}],
+        )
+
+    files = PageFileSystem(knowledge=docs)
+    backend = docs.asearch_pages if async_mode else docs.search_pages
+    backend.side_effect = [RuntimeError("private"), RESULT]
+    model = ScriptedModel(
+        [
+            request("find_docs", ARGS),
+            request("browse", {"command": "ls /"}),
+            request("find_docs", {"query": "retry"}),
+            ModelResponse(role="assistant", content="Done"),
+        ]
+    )
+    options = dict(model=model, tools=tools_for(docs, files), telemetry=False)
+    runner = Team(members=[Agent(name="member", model=ScriptedModel([]))], **options) if as_team else Agent(**options)
+    response = await runner.arun("Find it") if async_mode else runner.run("Find it")
+    search, command, retry = response.tools
+    assert search.tool_call_error and json.loads(search.result) == {"error": "Search offline", "results": []}
+    assert command.tool_call_error and command.result == "No index"
+    assert not retry.tool_call_error and json.loads(retry.result)["results"][0]["content"] == "First"
+    assert backend.call_count == 2
+
+
+def test_empty_index_is_local_typed_status():
+    result = run_command_result("ls /", {})
+    assert result.text == EMPTY_INDEX and result.empty_index and not result.is_error and not result.errors
+    assert (
+        "empty_index" not in result.model_dump()
+        and "empty_index" not in PageCommandResult.model_json_schema()["properties"]
+    )
+    for cmd in ("cat /missing", "bad", "ls / /missing"):
+        missing = run_command_result(cmd, {})
+        assert missing.is_error and not missing.empty_index
+
+
+@pytest.mark.parametrize("async_mode", [False, True])
+async def test_shared_command_limits_and_errors(docs, async_mode):
+    files = PageFileSystem(knowledge=docs, max_output_chars=100)
+    _, kit = tools_for(docs, files, budget=1024)
+    function = (kit.async_functions if async_mode else kit.functions)["browse"]
+
+    async def invoke(cmd, failure=False):
+        call = FunctionCall(function=function, arguments={"command": cmd})
+        execution = await call.aexecute() if async_mode else call.execute()
+        assert execution.status == ("failure" if failure else "success")
+        return execution.result.content
+
+    docs.list_pages.return_value = PageList.model_construct(pages=(SimpleNamespace(path="/guide.md"),))
+    docs.read_page = Mock(return_value=SimpleNamespace(text=(EMPTY_INDEX + "\n") * 40, revision="r", next_offset=None))
+    text = await invoke("cat /guide")
+    assert EMPTY_INDEX in text and "continue with tail" in text
+    docs.read_page.assert_called_once()
+    docs.read_page.side_effect = PageNotFound()
+    assert "no such file" in await invoke("cat /absent", True)
+    assert "no matches" in await invoke("rg absent /")
+    docs.grep_pages.return_value = GrepResult(complete=False, stop_reason="deadline")
+    assert "stopped at deadline" in await invoke("rg word /")
+    files.max_output_chars = 30_000
+    docs.read_page.side_effect = None
+    docs.read_page.return_value.text = '界"\n' * 2000
+    clipped = await invoke("cat /guide")
+    assert "Output truncated" in clipped and "tail -n" not in clipped
+    assert len(json.dumps({"content": clipped}, ensure_ascii=False).encode()) <= 1024
+    for error in (PageError(), TimeoutError(), RuntimeError("private")):
+        docs.list_pages.side_effect = error
+        assert await invoke("ls /", True) == "Files offline"
+
+
+async def test_empty_index_keeps_existing_chat_and_mcp_contracts(docs):
+    files = PageFileSystem(knowledge=docs)
+    chat = files.tools().functions["query_pages"]
+    assert FunctionCall(function=chat, arguments={"command": "ls /"}).execute().result == EMPTY_INDEX
+    server = build_mcp_server(
+        AgentOS(agents=[Agent(id="docs")], mcp=MCPConfig(default_tools=False, tools=[files.tools(transport="mcp")]))
+    )
+    async with Client(server) as client:
+        (item,) = await client.list_tools()
+        assert "empty_index" not in item.output_schema["properties"]
+        result = await client.call_tool("query_pages", {"command": "ls /"})
+        assert not result.is_error and result.structured_content == PageCommandResult(text=EMPTY_INDEX).model_dump(
+            mode="json"
+        )
+    docs.search_pages.side_effect = SearchUnavailable()
+    (search,) = docs.get_tools(page_results=True, page_output=CompactPageSearch())
+    chat_result = FunctionCall(function=search, arguments=ARGS).execute()
+    assert chat_result.status == "success" and json.loads(chat_result.result)["error"] == "search_unavailable"
+
+
+@pytest.mark.parametrize("async_mode", [False, True])
+async def test_command_worker_deadline(docs, async_mode):
+    from threading import Event
+
+    release = Event()
+    files = PageFileSystem(knowledge=docs, command_seconds=0.05)
+    docs.list_pages.side_effect = lambda **kwargs: release.wait(2) and PageList(pages=())
+    _, kit = tools_for(docs, files)
+    function = (kit.async_functions if async_mode else kit.functions)["browse"]
+    call = FunctionCall(function=function, arguments={"command": "ls /"})
+    try:
+        execution = await call.aexecute() if async_mode else call.execute()
+        assert execution.status == "failure" and execution.result.content == "Files offline"
+    finally:
+        release.set()
+
+
+def test_custom_command_messages_must_fit(docs):
+    files = PageFileSystem(knowledge=docs)
+    for option in ["empty_index_message", "unavailable_message"]:
+        with pytest.raises(ValueError, match="shared"):
+            files.tools(**{option: "offline"})
+        for message in [" ", "界" * 500]:
+            with pytest.raises(ValueError, match="max_output_bytes"):
+                files.tools(**{option: message}, max_output_bytes=1024, transport="shared")

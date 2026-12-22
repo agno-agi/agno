@@ -5484,9 +5484,10 @@ Make sure to pass the filters as [Dict[str: Any]] to the tool. FOLLOW THIS STRUC
         page_results: bool = False,
         tool_name: str = "search_pages",
         tool_description: Optional[str] = None,
-        transport: Literal["chat", "mcp"] = "chat",
+        transport: Literal["chat", "mcp", "shared"] = "chat",
         max_output_bytes: int = 32000,
         page_output: Optional[CompactPageSearch] = None,
+        tool_title: Optional[str] = None,
         **kwargs,
     ) -> List[Any]:
         """Get tools to expose to the Agent or Team.
@@ -5503,7 +5504,9 @@ Make sure to pass the filters as [Dict[str: Any]] to the tool. FOLLOW THIS STRUC
             page_results: Opt into typed page search results rather than document conversion.
             tool_name: Page search tool name when page_results is enabled.
             tool_description: Optional product description for the page search tool.
-            transport: chat returns JSON text; mcp exposes SearchResult schema and execution errors.
+            tool_title: Optional display title for the page search tool.
+            transport: chat returns JSON text. mcp exposes a typed result and execution errors.
+                shared returns a compact search Toolkit for sync and async Agent, Team and MCP use.
             max_output_bytes: Rich page-search JSON bound (24000 through 32000 UTF-8 bytes).
             page_output: Opt into normalized queries and compact JSON with its own byte budget.
             **kwargs: Additional context.
@@ -5515,7 +5518,7 @@ Make sure to pass the filters as [Dict[str: Any]] to the tool. FOLLOW THIS STRUC
             raise ValueError("Page knowledge does not support filters")
         if page_output is not None and not isinstance(page_output, CompactPageSearch):
             raise ValueError("page_output must be a CompactPageSearch")
-        if page_output is not None and (not page_results or max_output_bytes != 32000):
+        if (page_output is not None or transport == "shared") and (not page_results or max_output_bytes != 32000):
             raise ValueError("Use page_results=True and set the compact byte budget on page_output")
         if page_results:
             if self.page_store is None:
@@ -5529,6 +5532,7 @@ Make sure to pass the filters as [Dict[str: Any]] to the tool. FOLLOW THIS STRUC
                     transport=transport,
                     tool_name=tool_name,
                     description=tool_description,
+                    title=tool_title,
                     page_output=page_output,
                     max_output_bytes=max_output_bytes,
                     run_response=run_response,
