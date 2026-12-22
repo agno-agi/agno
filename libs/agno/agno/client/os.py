@@ -8,7 +8,6 @@ from pydantic import BaseModel
 
 from agno.db.base import SessionType
 from agno.db.schemas.evals import EvalFilterType, EvalRunStatus, EvalType
-from agno.eval.comparison import SuiteComparison
 from agno.exceptions import RemoteServerUnavailableError
 from agno.filters import FilterExpr
 from agno.media import Audio, File, Image, Video
@@ -23,6 +22,7 @@ from agno.os.routers.evals.schemas import (
     EvalSuiteInput,
     EvalSuiteRunInput,
     EvalSuiteSchema,
+    SuiteComparison,
     UpdateEvalRunRequest,
 )
 from agno.os.routers.knowledge.schemas import (
