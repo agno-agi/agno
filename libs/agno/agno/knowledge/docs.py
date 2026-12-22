@@ -35,6 +35,9 @@ class DocsKnowledge(Knowledge):
     """Index an llms.txt documentation site and serve its published Markdown.
 
     Pass a synchronous PostgresDb and the site root or llms.txt URL.
+    Refresh holds a PostgreSQL session lock across transactions. Use a direct
+    endpoint or create_postgres_engine(..., pooler_mode="session") with a
+    session pool, even when the rest of the app uses transaction pooling.
     The first read or refresh prepares storage. Call setup() or asetup()
     to validate it at startup. Reads never fetch the site.
 
