@@ -706,6 +706,7 @@ def determine_tools_for_model(
 
     # Update the session state for the functions
     if _functions:
+        run_context._bind_references(run_response)
         # Check if any functions need media before collecting
         needs_media = any(
             entrypoint_accepts_media(func.entrypoint)
