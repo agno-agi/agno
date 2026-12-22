@@ -6,6 +6,7 @@ import json
 import re
 from dataclasses import replace
 from enum import Enum
+from functools import partial
 from os import getenv
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Set, Tuple, Union
 from urllib.parse import unquote
@@ -1829,8 +1830,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
             request.state.authenticated = True
             setattr(request.state, _AUTH_COMPLETE_ATTR, True)
 
-            if mixed_public and self.authorization and self.validate:
-                request.state._agno_verified_api_jwt = _VERIFIED_API_JWT
+            if self.authorization and self.validate:
+                request.state._agno_verified_jwt_app = request.app
+                if mixed_public:
+                    request.state._agno_verified_api_jwt = _VERIFIED_API_JWT
 
         except jwt.InvalidAudienceError as e:
             log_warning(f"Invalid token audience - expected: {expected_audience}: {str(e)}")
@@ -1981,15 +1984,23 @@ class AuthMiddleware(BaseHTTPMiddleware):
         run rather than silently skipping.
         """
         from agno.db.schemas.scheduler import SCHEDULE_OWNER_HEADER
-        from agno.os.authz.run_context import request_authorization
+        from agno.os.authz.run_context import _refresh_credential_role, request_authorization
         from agno.run.authorization import AUTHORIZATION_HEADER
 
+        # For a route whose target is not in its path: the owner is asked about the target's own run route too.
+        request.state._agno_deny_schedule_owner = partial(
+            self._deny_for_schedule_owner, request, origin=origin, cors_allowed_origins=cors_allowed_origins
+        )
         authority = None
         # A persisted caller snapshot limits the target as well as its nested
         # tools. The executor's transport credential is not the caller's grant.
         if request.headers.get(AUTHORIZATION_HEADER):
             try:
                 authority = request_authorization(request)
+                if authority is not None and authority.context._credential_id:
+                    if not await _refresh_credential_role(request.app, authority.context):
+                        raise PermissionError("Service account credential is no longer valid")
+                    request.state._agno_schedule_authority = authority
                 resource_type, resource_id = get_resource_context_from_path(path)
                 required = self._get_required_scopes(method, path)
                 if authority is not None and required:
@@ -2070,7 +2081,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             # workspace machine identity, not a person with a second directory role assignment.
             if (
                 authority is not None
-                and getattr(authority, "service_account_name", None)
+                and (getattr(authority, "service_account_name", None) or authority.context._credential_id)
                 and authority.context.principal_id == owner
             ):
                 return None

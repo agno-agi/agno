@@ -1300,7 +1300,11 @@ def test_the_block_is_in_the_requests_of_a_first_turn_a_later_turn_and_after_a_t
     assert "Snapshot 1" not in str(later)
     assert "Snapshot 2" not in str(asked)
     assert "Snapshot 3" in str(asked)
-    assert first["input"][0]["role"] in ("system", "developer")
+    if chained:
+        assert all("Be brief." in body["instructions"] for body in requests)
+        assert all(item.get("role") not in ("system", "developer") for body in requests for item in body["input"])
+    else:
+        assert first["input"][0]["role"] in ("system", "developer")
     # First turn and a later turn: the block is sent once, right before the person's message.
     for body, text in ((first, "First"), (later, "Later"), (asked, "Now use the tool")):
         assert len(block_items(body)) == 1
