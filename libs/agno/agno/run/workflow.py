@@ -851,7 +851,8 @@ class WorkflowRunOutput:
         the check. Set check_steps=False to skip only that recursive scan.
 
         If supplied, expected_steps must match the top-level names in order, with
-        explicit success for each step. Nested groups are never flattened. An
+        explicit success for each step. A Condition that skips its steps still
+        reports success. Nested groups are never flattened. An
         empty sequence requires no returned steps, including when results are omitted.
         Passing a bare string or a sequence containing non-strings raises TypeError.
         """

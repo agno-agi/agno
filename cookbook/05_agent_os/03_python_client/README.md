@@ -193,7 +193,9 @@ status.
 Use `expected_steps=["fetch", "process", "publish"]` to require exactly
 those top-level steps in that order. Each must report `success=True`.
 Missing or malformed success values fail this check. A named group counts
-as one step. Its children cannot stand in for top-level steps. The check
+as one step. Its children cannot stand in for top-level steps. A `Condition`
+that evaluates to false reports success even though its steps did not run, so
+inspect `run.step_results` if you need proof that they did. The check
 sees the structure returned by the server. If a server has already
 flattened a list of results, the client cannot recover the original grouping.
 `expected_steps=[]` requires no returned results, including when the server

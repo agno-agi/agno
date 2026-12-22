@@ -7,7 +7,7 @@ from agno.run.agent import RunOutput
 from agno.run.base import RunStatus
 from agno.run.team import TeamRunOutput
 from agno.run.workflow import WorkflowRunOutput
-from agno.workflow import Step, StepOutput, Workflow
+from agno.workflow import Condition, Step, StepOutput, Workflow
 
 
 @pytest.mark.parametrize("cls", [RunOutput, TeamRunOutput, WorkflowRunOutput])
@@ -157,6 +157,14 @@ def test_expected_steps_handle_missing_results_on_direct_output():
             run.raise_for_status(expected_steps=["publish"], check_steps=check_steps)
         run.raise_for_status(expected_steps=[], check_steps=check_steps)
     assert run.step_results is None
+
+
+def test_expected_steps_accept_a_condition_that_skipped_its_steps():
+    ran = []
+    gate = Condition(name="publish", evaluator=lambda _: False, steps=[Step(name="send", executor=ran.append)])
+    run = Workflow(name="release", steps=[gate], telemetry=False).run("go")
+    run.raise_for_status(expected_steps=["publish"])
+    assert not ran and "skipped" in run.step_results[0].content
 
 
 def test_expected_steps_reject_duplicate_and_grouped_results():
