@@ -3602,6 +3602,7 @@ class DynamoDb(BaseDb):
         deserialize: Optional[bool] = True,
         user_id: Optional[str] = None,
         status: Optional[str] = None,
+        suite_id: Optional[str] = None,
     ) -> Union[List[EvalRunRecord], Tuple[List[Dict[str, Any]], int]]:
         """Get all eval runs from the database.
 
@@ -3618,6 +3619,7 @@ class DynamoDb(BaseDb):
             eval_type (Optional[List[EvalType]]): The type(s) of eval to filter by.
             deserialize (Optional[bool]): Whether to deserialize the eval runs. Defaults to True.
             user_id (Optional[str]): If set, only return runs owned by this user.
+            suite_id (Optional[str]): Only runs of this registered suite.
             status (Optional[str]): The suite status to filter by (PASS, FAIL, RUNNING or ERROR).
 
         Returns:
@@ -3698,6 +3700,8 @@ class DynamoDb(BaseDb):
                     eval_data.append(eval_item)
 
             # Filter by status in-memory (stored inside eval_data JSON)
+            if suite_id is not None:
+                eval_data = [r for r in eval_data if (r.get("eval_input") or {}).get("suite_id") == suite_id]
             if status is not None:
                 eval_data = [
                     eval_item

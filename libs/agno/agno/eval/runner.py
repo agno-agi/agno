@@ -11,6 +11,7 @@ from typing import Any, Callable, Optional, Sequence, Union
 from agno.eval._corpus import _catalogs
 from agno.eval._report import Metadata, knowledge_info, resolve_metadata, resource_id
 from agno.eval.agent_as_judge import _DEFAULT_JUDGE_MODEL_ID
+from agno.eval.comparison import suite_manifest
 from agno.eval.search import SearchEval, SearchEvalResult
 from agno.eval.suite import Case, CaseResult, EvalSuite, SuiteResult, arun_cases
 from agno.scorer.judge import JudgeScorer
@@ -95,7 +96,7 @@ def _select(
 
 def _judge_id(case: Case, row: CaseResult, default: Any) -> Optional[str]:
     # A scorer owning the criteria supersedes both the suite and runner defaults.
-    for check in case._checks():
+    for check in case.scorers:
         if isinstance(check, JudgeScorer) and (check.use_case_criteria or not case.criteria):
             return resource_id(check.model)
     configured = case.judge_model or default
@@ -148,10 +149,12 @@ async def arun_evals(
             reports[ev.id] = search_report
             config[ev.id]["corpus_revision"] = search_report.corpus_revision
         else:
-            cases = ev.select(name=name, tag=tag)
+            cases = ev._resolve(name=name, tag=tag)
+            manifest = suite_manifest(ev, cases, judge_model)
             report = await arun_cases(
                 cases, db=db, judge_model=judge_model, default_timeout=default_timeout, on_case_end=on_case_end
             )
+            report.manifest = manifest
             reports[ev.id] = report
             config[ev.id]["cases"] = [
                 {

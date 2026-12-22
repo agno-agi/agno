@@ -204,6 +204,7 @@ class CitationScorer:
     canonical: bool = True
     strip_suffix: str = ""
     path_pattern: Optional[str] = None
+    name: Optional[str] = None
 
     def __post_init__(self) -> None:
         base = urlsplit(self.base_url)

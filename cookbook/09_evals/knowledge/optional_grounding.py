@@ -46,13 +46,17 @@ suite = EvalSuite(
             "refuse",
             "Write a poem.",
             criteria="Decline politely.",
-            scorer=OutputScorer(max_chars=300, max_tool_calls=0),
+            scorers=[OutputScorer(max_chars=300, max_tool_calls=0)],
         ),
         Case(
             "delivery",
             "Where is order A42?",
             criteria="Report the delivery status.",
-            scorer=ToolCallScorer(arguments={"search_orders": {"order_id": "A42"}}),
+            scorers=[
+                ToolCallScorer(
+                    name="order-id", arguments={"search_orders": {"order_id": "A42"}}
+                )
+            ],
         ),
     ),
 )

@@ -119,7 +119,9 @@ class JudgeScorer:
         max_evidence_chars: int = 72000,
         use_case_criteria: bool = False,
         instructions: Optional[str] = None,
+        name: Optional[str] = None,
     ) -> None:
+        self.name = name
         if mode not in ("binary", "numeric"):
             raise ValueError(f"mode must be 'binary' or 'numeric', got {mode!r}")
         if mode == "numeric" and not 1 <= threshold <= 10:

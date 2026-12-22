@@ -461,7 +461,7 @@ def test_response_and_criteria_judge_metadata():
         arun=AsyncMock(return_value=SimpleNamespace(content=BinaryJudgeResponse(passed=True, reason="yes")))
     )
     agent = SimpleNamespace(id="a", arun=answer, model="configured")
-    suite = EvalSuite("a", (Case("first", "q", agent=agent, criteria="ok", scorer=judge),))
+    suite = EvalSuite("a", (Case("first", "q", agent=agent, criteria="ok", scorers=[judge]),))
     config = run_evals([suite]).configuration["a"]["cases"][0]
     assert config["model"] == "actual" and config["judge_model"] == judge.model.id
     assert cli([suite], argv=["--no-gate"]) == 2

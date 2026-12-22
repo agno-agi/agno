@@ -98,7 +98,7 @@ def client(db, suite):
     """Isolation-enabled client: the router stamps the caller as the run's owner."""
     agent_os = AgentOS(
         id=TEST_OS_ID,
-        agents=[suite.cases[0].agent],
+        agents=[suite.agent],
         evals=[suite],
         db=db,
         authorization=True,
@@ -115,14 +115,14 @@ def client(db, suite):
 def queued(db, suite):
     """A client whose app has a durable queue worker; the worker never runs, so a 202 means a ticket was
     enqueued and the tests call the queued runner themselves."""
-    agent_os = AgentOS(id=TEST_OS_ID, agents=[suite.cases[0].agent], evals=[suite], db=db)
+    agent_os = AgentOS(id=TEST_OS_ID, agents=[suite.agent], evals=[suite], db=db)
     app = agent_os.get_app()
     store = InMemoryQueueStore()
     queue_worker = SimpleNamespace(store=store, config=QueueConfig(durable=True))
     queue_worker.acancel_queued_eval_suite = partial(QueueWorker.acancel_queued_eval_suite, queue_worker)
     queue_worker._eval_suite_handles = lambda: (agent_os.dbs, None, None, None)
     app.state.queue_worker = queue_worker
-    return SimpleNamespace(client=TestClient(app), store=store, dbs=agent_os.dbs, agents=[suite.cases[0].agent])
+    return SimpleNamespace(client=TestClient(app), store=store, dbs=agent_os.dbs, agents=[suite.agent])
 
 
 def test_eval_suites_are_listed_with_their_cases(client):
@@ -223,7 +223,7 @@ def test_post_eval_runs_refuses_the_suite_type(client):
 
 def test_eval_suite_without_an_id_or_cases_is_dropped(db, suite):
     """A suite never stops the OS: one with no id or no cases is not served, the rest still are."""
-    agent = suite.cases[0].agent
+    agent = suite.agent
     no_id = EvalSuite(id="", cases=suite.cases)
     no_cases = EvalSuite(id="empty", cases=())
     agent_os = AgentOS(id=TEST_OS_ID, agents=[agent], evals=[no_id, no_cases, suite], db=db, telemetry=False)
@@ -396,9 +396,7 @@ def test_scheduled_eval_suite_runs_as_the_schedule_owner(db):
 
 def test_eval_routes_keep_instance_settings_after_resync(db, suite):
     settings = AgentOSSettings()
-    os = AgentOS(
-        agents=[suite.cases[0].agent], db=db, evals=[suite], settings=settings, docs_enabled=False, telemetry=False
-    )
+    os = AgentOS(agents=[suite.agent], db=db, evals=[suite], settings=settings, docs_enabled=False, telemetry=False)
     settings.os_security_key = "test-eval-key"
     app = os.get_app()
     client = TestClient(app)
@@ -417,7 +415,7 @@ def test_eval_suite_dropped_at_startup_is_served_after_resync(db, suite):
     app = agent_os.get_app()
     assert TestClient(app).get("/eval-suites").json() == []
 
-    agent_os.agents = [suite.cases[0].agent]
+    agent_os.agents = [suite.agent]
     agent_os.resync(app)
 
     assert [eval_suite["id"] for eval_suite in TestClient(app).get("/eval-suites").json()] == ["assistant-quality"]
@@ -553,7 +551,9 @@ def test_run_eval_suite_in_background_stores_a_running_row_then_the_result(clien
         resp = client.post("/eval-suites/assistant-quality/runs?background=true", json={}, headers=auth_header("alice"))
     assert resp.status_code == 202
     body = resp.json()
-    assert body["eval_data"] == {"summary": {"total": 2, "passed": 0, "failed": 0, "status": "RUNNING"}, "cases": []}
+    assert _counts(body["eval_data"]["summary"]) == {"total": 2, "passed": 0, "failed": 0, "status": "RUNNING"}
+    assert body["eval_data"]["cases"] == []
+    assert list(body["eval_data"]["manifest"]["cases"]) == ["multiplies", "adds"]
     assert body["user_id"] == "alice"
 
     # TestClient runs the background task before returning, so the row already holds the result.
@@ -610,7 +610,7 @@ def test_registered_eval_suite_runs_on_a_copy_of_the_agent(client, suite):
         resp = client.post("/eval-suites/assistant-quality/runs", json={}, headers=auth_header("alice"))
     assert resp.status_code == 200
     ran_on = {id(call.args[0]) for call in arun.call_args_list}
-    assert ran_on and id(suite.cases[0].agent) not in ran_on
+    assert ran_on and id(suite.agent) not in ran_on
 
 
 def test_run_eval_suite_from_body_does_not_store_case_dependencies(client, db):
@@ -1216,3 +1216,125 @@ def test_composed_registered_suite_persists_checks(db):
         fetched = session.get("/eval-runs/" + run["id"], headers=auth_header("alice")).json()
         assert [s["status"] for s in fetched["eval_data"]["cases"][0]["scorers"]] == ["PASS", "PASS"]
         assert session.get("/eval-runs", headers=auth_header("bob")).json()["data"] == []
+
+
+def test_comparison_access_revocation_and_read_only_override(client, db):
+    url = "/eval-suites/assistant-quality/runs"
+    alice = auth_header("alice")
+    bob = auth_header("bob")
+    write_only = {"Authorization": f"Bearer {create_token('alice', ['evals:write', 'agents:assistant:run'])}"}
+    read_only = {"Authorization": f"Bearer {create_token('alice', ['evals:read'])}"}
+    with patch.object(Agent, "arun", side_effect=_tool_run) as run:
+        base = client.post(url, headers=alice, json={}).json()
+        body = {"baseline_run_id": base["id"]}
+        assert client.post(url, json=body, headers=write_only).status_code == 403
+        assert client.post(url, json=body, headers=bob).status_code == 404
+        assert client.post(url, json=body, headers=read_only).status_code == 403
+        assert run.call_count == 2
+        other = client.post(url, headers=alice, json={"tag": "smoke"}).json()
+        saved = client.post(url, json=body, headers=alice).json()
+        path = f"/eval-runs/{saved['id']}"
+        assert client.get(path + "/comparison", headers=write_only).status_code == 403
+        assert client.get(path + "/comparison", headers=bob).status_code == 404
+        assert client.get(path + "/comparison", headers=read_only).json()["summary"] == saved["eval_data"]["comparison"]
+        override = client.get(path + "/comparison", params={"baseline_run_id": other["id"]}, headers=alice).json()
+        assert override["summary"]["counts"] == {"unchanged": 1, "filtered": 1}
+        assert client.get(path, headers=alice).json()["eval_input"]["baseline_run_id"] == base["id"]
+        assert client.get(f"/eval-runs/{other['id']}/comparison", headers=alice).status_code == 400
+        assert client.get(f"/eval-runs/{other['id']}/comparison", params=body, headers=alice).status_code == 200
+        assert "comparison" not in db.get_eval_run(other["id"]).eval_data
+        assert run.call_count == 5
+    db.update_eval_run_user_id(base["id"], "bob")
+    for deleted in (False, True):
+        if deleted:
+            db.delete_eval_runs(eval_run_ids=[base["id"]])
+        assert client.get(path + "/comparison", headers=alice).status_code == 404
+        assert (
+            client.get(path + "/comparison", params={"baseline_run_id": other["id"]}, headers=alice).status_code == 200
+        )
+        for response in [
+            client.get(path, headers=alice),
+            client.get("/eval-runs", headers=alice),
+            client.patch(path, headers=alice, json={"name": "renamed"}),
+        ]:
+            assert response.status_code == 200
+            assert base["id"] not in response.text and '"comparison"' not in response.text
+        assert "comparison" in db.get_eval_run(saved["id"]).eval_data
+
+
+@pytest.mark.parametrize(
+    "suite_id,status",
+    [
+        ("wrong", "PASS"),
+        ("assistant-quality", "RUNNING"),
+        ("assistant-quality", "ERROR"),
+        ("assistant-quality", "CANCELLED"),
+    ],
+)
+def test_ineligible_baselines_rejected_before_execution(client, db, suite_id, status):
+    db.create_eval_run(
+        EvalRunRecord(
+            run_id="old",
+            eval_type=EvalType.SUITE,
+            eval_input={"suite_id": suite_id},
+            eval_data={"summary": {"status": status}},
+        )
+    )
+    db.update_eval_run_user_id("old", "alice")
+    with patch.object(Agent, "arun") as call:
+        response = client.post(
+            "/eval-suites/assistant-quality/runs?background=true",
+            headers=auth_header("alice"),
+            json={"baseline_run_id": "old"},
+        )
+    assert response.status_code == 400
+    call.assert_not_called()
+    assert db.get_eval_runs(deserialize=False)[1] == 1
+
+
+@pytest.mark.parametrize("requeue", [False, True])
+def test_reclaimed_attempt_resumes_from_checkpoint_and_rejects_late_writes(queued, db, suite, requeue):
+    from agno.os.routers.evals.utils import afail_queued_eval_suite, astore_eval_suite_run_data
+
+    url = "/eval-suites/assistant-quality/runs"
+    with patch.object(Agent, "arun", side_effect=_tool_run):
+        base = queued.client.post(url, json={}).json()
+    run_id = queued.client.post(url + "?background=true", json={"baseline_run_id": base["id"]}).json()["id"]
+    ticket = asyncio.run(queued.store.get_job(run_id))
+    calls = []
+
+    async def answer(*args, **kwargs):
+        calls.append(kwargs["input"])
+        if len(calls) == 2:
+            asyncio.current_task().cancel()
+            await asyncio.sleep(0)
+        if len(calls) == 3:
+            retry = db.get_eval_run(run_id).eval_data
+            assert "error" not in retry
+            assert retry["comparison"]["status"] == "RUNNING"
+            assert retry["comparison"]["counts"] == {"unchanged": 1, "pending": 1}
+        async for event in _tool_run():
+            yield event
+
+    def attempt(number):
+        job = {**ticket, "attempt": number}
+        return asyncio.run(arun_queued_eval_suite(queued.dbs, queued.agents, None, [suite], job, _holds_lease))
+
+    with patch.object(Agent, "arun", side_effect=answer):
+        with pytest.raises(asyncio.CancelledError):
+            attempt(1)
+        partial_data = db.get_eval_run(run_id).eval_data
+        assert partial_data["comparison"]["counts"] == {"unchanged": 1, "pending": 1}
+        if requeue:
+            assert asyncio.run(afail_queued_eval_suite(queued.dbs, {**ticket, "attempt": 1}, "interrupted"))
+            failed = db.get_eval_run(run_id).eval_data
+            assert failed["comparison"]["status"] == "ERROR"
+            assert failed["comparison"]["counts"] == {"unchanged": 1, "error": 1}
+        assert attempt(2)
+        assert attempt(2)
+    assert calls == ["10 times 5", "10 plus 5", "10 plus 5"]
+    for generation in (1, 2):
+        assert not asyncio.run(astore_eval_suite_run_data(db, run_id, partial_data, generation))
+    result = db.get_eval_run(run_id).eval_data
+    assert result["comparison"]["counts"] == {"unchanged": 2}
+    assert result["cases"][0] == partial_data["cases"][0]

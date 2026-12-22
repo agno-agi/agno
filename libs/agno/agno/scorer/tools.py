@@ -72,7 +72,9 @@ class ToolCallScorer:
         forbidden_tools: Sequence[str] = (),
         result_predicates: Optional[Dict[str, ResultPredicate]] = None,
         validate_results: Union[Sequence[str], Mapping[str, Type[Any]]] = (),
+        name: Optional[str] = None,
     ) -> None:
+        self.name = name
         if isinstance(expected_tools, str):
             raise TypeError(f"expected_tools must be a sequence of tool names, not the bare string {expected_tools!r}")
         # Dedupe preserving declaration order: duplicate expected names are one check.

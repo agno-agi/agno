@@ -4766,6 +4766,7 @@ class PostgresDb(BaseDb):
         deserialize: Optional[bool] = True,
         user_id: Optional[str] = None,
         status: Optional[str] = None,
+        suite_id: Optional[str] = None,
     ) -> Union[List[EvalRunRecord], Tuple[List[Dict[str, Any]], int]]:
         """Get all eval runs from the database.
 
@@ -4782,6 +4783,7 @@ class PostgresDb(BaseDb):
             filter_type (Optional[EvalFilterType]): Filter by component type (agent, team, workflow).
             deserialize (Optional[bool]): Whether to deserialize the eval runs. Defaults to True.
             user_id (Optional[str]): If set, only return runs owned by this user.
+            suite_id (Optional[str]): Only runs of this registered suite.
             status (Optional[str]): The suite status to filter by (PASS, FAIL, RUNNING or ERROR).
 
         Returns:
@@ -4812,6 +4814,8 @@ class PostgresDb(BaseDb):
                     stmt = stmt.where(table.c.workflow_id == workflow_id)
                 if model_id is not None:
                     stmt = stmt.where(table.c.model_id == model_id)
+                if suite_id is not None:
+                    stmt = stmt.where(table.c.eval_input["suite_id"].as_string() == suite_id)
                 if status is not None:
                     stmt = stmt.where(table.c.eval_data["summary"]["status"].as_string() == status)
                 if eval_type is not None and len(eval_type) > 0:
@@ -4964,10 +4968,10 @@ class PostgresDb(BaseDb):
                     return RunPersistOutcome.STALE_ATTEMPT  # zombie writer fenced out
                 stored_status = ((row[0] or {}).get("summary") or {}).get("status")
                 incoming_status = (eval_data.get("summary") or {}).get("status")
-                if (
-                    stored_status in ("PASS", "FAIL", "CANCELLED")
-                    and incoming_status
-                    and incoming_status != stored_status
+                # Only a new attempt after an explicit requeue can reopen an error.
+                if stored_status in ("PASS", "FAIL", "CANCELLED") or (
+                    stored_status == "ERROR"
+                    and (incoming_status != "RUNNING" or expected_attempt <= (stored_attempt or 0))
                 ):
                     return RunPersistOutcome.TERMINAL_REFUSED  # terminal row wins
                 sanitized_eval_data = sanitize_postgres_strings({**eval_data, "queue_attempt": expected_attempt})
