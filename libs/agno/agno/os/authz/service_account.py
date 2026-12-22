@@ -85,7 +85,12 @@ class ServiceAccount:
             return "revoked"
         if row.get("role_id") and row["role_id"] != self.role.id:
             return "unavailable"
-        if row.get("disabled_at") is not None or row.get("managed_by") == "retired":
+        # Pre-migration tables encoded retirement in managed_by.
+        if (
+            row.get("disabled_at") is not None
+            or row.get("retired_at") is not None
+            or row.get("managed_by") == "retired"
+        ):
             return "disabled"
         if row["token_prefix"] == PENDING_SCHEDULER_PREFIX:
             return "unavailable"

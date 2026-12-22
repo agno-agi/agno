@@ -352,6 +352,10 @@ class ServiceAccountVerifier:
             return invalid
         if not await _external_role_allowed(self._authorization, declared):
             return invalid
+        # A stale replica rejecting the binding must not count as a successful use.
+        now = int(time.time())
+        if digest and (row["used"] or 0) < now - 60:
+            await self._credentials._touch_token(row["credential_id"], now)
         return ServiceAccountVerification(
             VerificationStatus.OK,
             ServiceAccount.from_dict(row),
@@ -385,7 +389,7 @@ class ServiceAccountVerifier:
 
 
 async def _prepare_credentials(app: Any, *, auto_provision: bool, explicit_id: bool) -> None:
-    """Apply the deployment's current bindings, including removal of its last declaration."""
+    """Provision new identities without changing existing role assignments or retiring accounts."""
     verifier = getattr(app.state, "service_account_verifier", None)
     store = getattr(app.state, "role_store", None)
     if not isinstance(verifier, ServiceAccountVerifier) or not store:
@@ -397,6 +401,7 @@ async def _prepare_credentials(app: Any, *, auto_provision: bool, explicit_id: b
 
     from sqlalchemy.exc import OperationalError, ProgrammingError
 
+    from agno.db.sql.service_account_bindings import bind_service_accounts
     from agno.db.sql.service_account_tokens import CredentialStore
     from agno.os.authz.audit import DbAuditSink
 
@@ -436,12 +441,32 @@ async def _prepare_credentials(app: Any, *, auto_provision: bool, explicit_id: b
         # A JWT-only deployment can serve token scopes while its optional role database is down.
         if store._has_declared_accounts:
             raise
-        log_warning("Account database unavailable. Restart when it recovers to retire removed service accounts.")
+        log_warning("Account database unavailable. Restart when it recovers to enable credential management.")
         credentials = None
     if credentials is not None:
-        await credentials._bind(store.service_accounts, store.scheduler_service_account, explicit_id=explicit_id)
+        await bind_service_accounts(
+            credentials, store.service_accounts, store.scheduler_service_account, explicit_id=explicit_id
+        )
     verifier._credentials = credentials
     verifier._authorization = store
+
+
+async def reconcile_service_accounts(app: Any) -> None:
+    """Apply the complete declaration set once from an authoritative release during app lifespan.
+
+    Reassign roles and permanently revoke credentials for removed accounts. Never
+    call this from replica startup or from a request handler.
+    """
+    from agno.db.sql.service_account_bindings import bind_service_accounts
+
+    verifier = getattr(app.state, "service_account_verifier", None)
+    credentials = getattr(verifier, "_credentials", None)
+    store = getattr(app.state, "role_store", None)
+    if credentials is None or store is None:
+        raise RuntimeError("Reconciliation requires a started AgentOS app with managed credential storage")
+    await bind_service_accounts(
+        credentials, store.service_accounts, store.scheduler_service_account, explicit_id=False, reconcile=True
+    )
 
 
 async def _external_role_allowed(store: Any, account: Any) -> bool:

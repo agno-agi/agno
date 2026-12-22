@@ -376,7 +376,7 @@ def test_private_background_workflow_and_revocation_across_replicas(engine, mana
     role = Role("docs-sync", ["workflows:sync-docs:run", "workflows:sync-docs:read"])
     hook = ServiceAccount("docs-sync-worker", role)
 
-    def replica():
+    def replica(account=hook):
         return AgentOS(
             id="deploy",
             db=db,
@@ -387,8 +387,8 @@ def test_private_background_workflow_and_revocation_across_replicas(engine, mana
             user_isolation=True,
             telemetry=False,
             authorization=Authorization(
-                roles=[Role("member", scopes=["agents:docs:run"]), role],
-                service_accounts=[hook] if managed else [],
+                roles=[Role("member", scopes=["agents:docs:run"]), account.role if account else role],
+                service_accounts=[account] if managed and account else [],
                 audit=True,
                 verification_keys=[key],
                 algorithm="HS256",
@@ -406,7 +406,13 @@ def test_private_background_workflow_and_revocation_across_replicas(engine, mana
     with TestClient(replica()) as first, TestClient(replica()) as second:
         if managed:
             path = f"/service-accounts/{hook._id}/tokens"
-            issued = first.post(path, headers=admin, json={"name": "github-actions"})
+            issued = first.post(path, headers=admin, json={"name": "github-actions", "expires_in_days": 7})
+            assert issued.status_code == 201, issued.text
+            for stale in (None, ServiceAccount(hook.name, Role("previous", ["workflows:sync-docs:read"]))):
+                with TestClient(replica(stale)):
+                    account = first.get(f"/service-accounts/{hook._id}", headers=admin).json()
+                    assert account["role"] == role.id
+                    assert account["active_token_count"] == 1
         else:
             path = "/service-accounts"
             issued = first.post(
@@ -436,6 +442,12 @@ def test_private_background_workflow_and_revocation_across_replicas(engine, mana
             time.sleep(0.05)
         assert status.json()["user_id"] == ("sa:docs-sync-worker" if managed else "sa:deployment")
         if managed:
+            summary = first.get(f"/service-accounts/{hook._id}", headers=admin).json()
+            assert summary["active_token_count"] == 1
+            assert summary["last_used_at"] is not None
+            assert summary["expires_at"] is None
+            assert summary in first.get("/service-accounts?sort_by=last_used_at", headers=admin).json()["data"]
+
             from unittest.mock import patch
 
             async def started(ws, *args, **kwargs):
@@ -466,6 +478,13 @@ def test_private_background_workflow_and_revocation_across_replicas(engine, mana
             assert any(d["action"] == "access.denied" and d["target"] == "GET " + poll for d in decisions)
             store.set_role_scopes(role.id, ["workflows:sync-docs:read"])
             assert second.post(route, headers=headers, data=fields).status_code == 403
+            assert second.get(poll, headers=headers, params=params).status_code == 200
+        if managed:
+            rotated = first.post(path + "/" + issued.json()["id"] + "/rotate", headers=admin)
+            assert rotated.status_code == 201
+            assert rotated.json()["expires_at"] - rotated.json()["created_at"] == 7 * 86400
+            issued = rotated
+            headers = {"Authorization": "Bearer " + issued.json()["token"]}
             assert second.get(poll, headers=headers, params=params).status_code == 200
         assert first.delete(path + "/" + issued.json()["id"], headers=admin).status_code == 204
         assert second.get(poll, headers=headers, params=params).status_code == 401
@@ -517,12 +536,17 @@ async def test_migrate_custom_account_table(engine, use_async):
 
     from agno.db.migrations.manager import MigrationManager
     from agno.db.postgres import AsyncPostgresDb
+    from agno.os.authz import Role, ServiceAccount
 
     schema = "credentials_" + uuid4().hex[:8]
     config = dict(db_schema=schema, service_accounts_table="workers")
     db = PostgresDb(db_engine=engine, **config)
     db._get_table("service_accounts", create_table_if_not_found=True)
+    worker = ServiceAccount("old-worker", Role("sync", ["workflows:sync-docs:read"]))
+    await worker._provision(db)
     with engine.begin() as conn:
+        conn.exec_driver_sql(f"""UPDATE "{schema}".workers SET managed_by='retired'""")
+        conn.exec_driver_sql(f'ALTER TABLE "{schema}".workers DROP COLUMN retired_at')
         conn.exec_driver_sql(f'ALTER TABLE "{schema}".workers DROP COLUMN role_id')
     db._invalidate_table_cache("workers")
     db.upsert_schema_version("workers", "3.3.0")
@@ -533,6 +557,9 @@ async def test_migrate_custom_account_table(engine, use_async):
         await manager.up(table_type="service_accounts")
         inspector = inspect(engine)
         assert "role_id" in {c["name"] for c in inspector.get_columns("workers", schema=schema)}
+        row = db.get_service_account(worker._id)
+        assert row["managed_by"] == "deployment"
+        assert row["retired_at"] is not None
         assert inspector.has_table("workers_tokens", schema=schema)
         assert inspector.has_table(db.authz_audit_table_name, schema=schema)
         assert inspector.get_foreign_keys("workers_tokens", schema=schema)[0]["referred_table"] == "workers"

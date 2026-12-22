@@ -313,10 +313,16 @@ for integrations that must be isolated from one another.
 |---|---|
 | `GET /service-accounts/{id}` | Inspect the identity, role and account status. |
 | `GET /service-accounts/{id}/tokens?page=1&limit=20` | Read paginated metadata, including prefix, expiration, last use and revocation. |
-| `POST /service-accounts/{id}/tokens/{token_id}/rotate` | Replace a live token atomically. Send an optional `expires_in_days`. The previous secret stops working immediately. |
+| `POST /service-accounts/{id}/tokens/{token_id}/rotate` | Replace a live token atomically. The replacement keeps the original lifetime starting at rotation unless you supply `expires_in_days`. The previous secret stops working immediately. |
 | `DELETE /service-accounts/{id}/tokens/{token_id}` | Revoke only this credential. Other tokens and internal work continue. |
 | `PATCH /service-accounts/{id}` | Send `{"disabled":true}` to suspend internal and external use. Set it to false to resume unexpired, unrevoked credentials. |
 | `DELETE /service-accounts/{id}` | Permanently revoke the identity and its credentials. Restarting does not restore them. |
+
+For declared accounts, `GET /service-accounts` and `GET /service-accounts/{id}`
+return the latest recorded `last_used_at` across all tokens, including revoked
+and expired ones. `active_token_count` counts unexpired, unrevoked tokens.
+Suspending the account blocks use without changing that count. Account
+`expires_at` stays null because each token expires independently.
 
 A worker checks the original credential when it has capacity to start a job.
 If you rotate or revoke that token, or it expires while the job is queued,
@@ -350,8 +356,7 @@ Give each deployment a stable AgentOS `id`. Its replicas should share the
 same ID and account table. Use separate schemas or service account tables
 for independent deployments, even if they declare different accounts.
 Two schedulers can both register `scheduler-worker`, and an ownership
-conflict stops startup. Two unnamed apps sharing a table can revoke each
-other's credentials when they start.
+conflict stops startup. Unnamed apps sharing a table are treated as one deployment.
 
 If you started without an ID or name, you can set your first explicit
 `id` while keeping the same active accounts and roles, provided no named
@@ -360,6 +365,11 @@ Revoked accounts and retired credentials stay revoked. If you rely on a
 name-derived ID, set `id` to its current value before renaming the app.
 
 New PostgreSQL and SQLite account tables include the declaration columns.
+If you ran a development build that stored `managed_by="retired"`, rerun
+the service account migration below before restarting. It sets ownership
+back to `deployment` and fills `retired_at` from the latest retirement audit
+event, falling back to the migration time if no event exists.
+
 With `auto_provision_dbs=True`, AgentOS can create missing token and audit
 tables for declared accounts. Startup never adds columns to an existing
 account table. Legacy API tokens and tokenless identities continue to work
@@ -389,27 +399,42 @@ table add `--table my_service_accounts`. Grant workers access to read and write
 the tables, including `agno_service_account_tokens` and `agno_authz_audit`
 by default. Restart the workers. Running the migration again is safe.
 
-AgentOS applies declarations automatically at startup. Each request checks
-the current credential and live role.
+Startup creates missing accounts. Restarting a replica with an older list of
+accounts leaves existing bindings and tokens intact. A replica rejects tokens
+when its declaration is missing or its role differs from the stored role.
+Use the roles API to edit grants. Restarts preserve stored permissions.
 
-- Edit grants through the roles API. Python seeds a new role, and later
-  restarts preserve stored permissions, including an empty machine role.
-- Assign a different role to the same account to keep its credentials under
-  the new role. Running replicas with a different binding reject those tokens.
-- Removing a declaration permanently revokes its credentials when the updated
-  deployment starts with managed roles, even if it removes the last account.
-  Reusing the name cannot restore old credentials. A renamed account needs
-  fresh credentials.
+For role reassignments, scheduler conversions, removals or renames, run this
+once in a deployment job using the new release's **complete** configuration.
+Keep this step out of replica startup. Serialize release jobs so an older job
+cannot run after a newer one.
 
-If the account database is unreachable when you remove the last declaration,
-a JWT-only deployment can still start with managed credentials unavailable.
-Restart it after recovery to record the removal before reusing that name.
+```python
+import asyncio
+from agno.os.service_accounts import reconcile_service_accounts
+from my_server import app  # The FastAPI app returned by agent_os.get_app()
 
-The last successful startup for a deployment ID determines its bindings.
-When adding an account, wait until older replicas have drained and can no
-longer restart before issuing its first token. An older version that starts
-without the new declaration will permanently revoke that token. It can also
-restore old role assignments.
+
+async def apply_release():
+    async with app.router.lifespan_context(app):
+        await reconcile_service_accounts(app)
+
+
+if __name__ == "__main__":
+    asyncio.run(apply_release())
+```
+
+Reassignment keeps existing credentials under the new role. Reconciliation
+permanently revokes credentials for omitted accounts, even when the list is
+empty, and for accounts converted to scheduler use. A renamed account needs
+fresh credentials. Until reconciliation, replicas with the previous declaration
+can still accept those tokens. For immediate revocation, use the account DELETE
+endpoint. If the database is unavailable, retry the job when it recovers.
+
+Retired accounts keep `managed_by="deployment"` and expose a `retired_at`
+timestamp. Adding the account back and explicitly reconciling clears
+`retired_at`. It preserves any administrator suspension (`disabled_at`) and
+cannot restore revoked accounts or their previous tokens.
 
 Revoke credentials before switching away from managed roles to a custom
 authorization provider or reverting to a version without credential support.

@@ -1,7 +1,7 @@
 """Administrator operations on the credentials of deployment-managed identities."""
 
 import time
-from typing import Any
+from typing import Any, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
@@ -10,7 +10,7 @@ from agno.os.routers.service_accounts.schema import (
     AccountStatusUpdate,
     TokenCreate,
     TokenIssued,
-    TokenLifetime,
+    TokenRotation,
     TokenMetadata,
 )
 from agno.os.schema import PaginatedResponse, PaginationInfo
@@ -40,7 +40,12 @@ def _store(request: Request) -> Any:
 
 
 async def _issue(
-    request: Request, response: Response, service_account_id: str, body: TokenLifetime, actor: str, token_id: str = ""
+    request: Request,
+    response: Response,
+    service_account_id: str,
+    body: Union[TokenCreate, TokenRotation],
+    actor: str,
+    token_id: str = "",
 ) -> TokenIssued:
     from sqlalchemy.exc import IntegrityError
 
@@ -57,13 +62,17 @@ async def _issue(
     values = dict(
         token_hash=digest,
         token_prefix=prefix,
-        expires_at=int(time.time()) + body.expires_in_days * 86400,
     )
     if isinstance(body, TokenCreate):
         values["name"] = body.name
     try:
         row = await credentials._issue(
-            service_account_id, actor, role_id=account.role.id, token_id=token_id or None, data=values
+            service_account_id,
+            actor,
+            role_id=account.role.id,
+            token_id=token_id or None,
+            data=values,
+            expires_in_days=body.expires_in_days,
         )
     except (IntegrityError, CredentialConflict):
         raise HTTPException(409, "Account or credential unavailable, or name in use") from None
@@ -104,7 +113,7 @@ def _credential_router() -> APIRouter:
         token_id: str,
         request: Request,
         response: Response,
-        body: TokenLifetime = TokenLifetime(),
+        body: TokenRotation = TokenRotation(),
         actor: str = Depends(_administrator),
     ) -> TokenIssued:
         """Replace an active credential atomically, keeping its name."""

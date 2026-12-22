@@ -10,6 +10,7 @@ from agno.db.schemas.authz import AUTHZ_AUDIT_TABLE_SCHEMA
 DECLARED_ACCOUNT_COLUMNS: Dict[str, Dict[str, Any]] = {
     "managed_by": {"type": String, "nullable": True},
     "role_id": {"type": String, "nullable": True},
+    "retired_at": {"type": BigInteger, "nullable": True},
     "disabled_at": {"type": BigInteger, "nullable": True},
     "deployment_id": {"type": String, "nullable": True},
 }

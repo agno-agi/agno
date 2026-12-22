@@ -3,10 +3,10 @@
 import asyncio
 import json
 import time
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Optional
 from uuid import uuid4
 
-from sqlalchemy import Table, func, inspect, select, text
+from sqlalchemy import Table, case, func, inspect, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from agno.db.schemas.service_account_tokens import (
@@ -138,91 +138,6 @@ class CredentialStore:
                     log_warning("Could not forward service account audit event to the configured sink")
         return result
 
-    async def _bind(self, declared: Dict[str, Any], scheduler: Any, *, explicit_id: bool) -> None:
-        """Apply this deployment's declarations once at startup. Requests never rewrite them."""
-        a = self.accounts
-
-        def bind(conn, record):
-            if conn.dialect.name == "postgresql":
-                conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:name))"), {"name": a.fullname})
-            # A first ID must match every live binding in the unnamed installation.
-            # Revoked and unprovisioned declarations have no live binding to match.
-            bindings = {
-                row.id: row
-                for row in conn.execute(
-                    select(a.c.id, a.c.deployment_id, a.c.managed_by, a.c.role_id).where(
-                        a.c.deployment_id.is_not(None), a.c.revoked_at.is_(None)
-                    )
-                )
-            }
-            expected = {
-                account._id: ("scheduler" if account == scheduler else "deployment", account.role.id)
-                for account in declared.values()
-            }
-            adopt = (
-                explicit_id
-                and all(row.deployment_id == "" for row in bindings.values())
-                and all(
-                    expected.get(key) == (row.managed_by, row.role_id)
-                    for key, row in bindings.items()
-                    if row.managed_by != "retired" and not (row.managed_by == "scheduler" and key not in expected)
-                )
-            )
-            if adopt:
-                # Move revoked history and inactive reservations without changing their status.
-                # The loop below binds the remaining declared accounts.
-                conn.execute(
-                    a.update()
-                    .where(a.c.deployment_id == "", a.c.revoked_at.is_not(None) | a.c.id.not_in(list(expected)))
-                    .values(deployment_id=self.deployment_id)
-                )
-            for account in declared.values():
-                owner, role_id = expected[account._id]
-                previous = bindings.get(account._id)
-                if previous and previous.deployment_id == self.deployment_id:
-                    if (previous.managed_by, previous.role_id) == (owner, role_id):
-                        continue
-                elif previous and not adopt:
-                    raise ValueError(
-                        f"Service account {account.name!r} belongs to AgentOS {previous.deployment_id or '(unnamed)'!r}. "
-                        "Restore the original AgentOS ID or use a separate service account table. "
-                        "To give an unnamed deployment its first ID, keep its accounts and roles unchanged."
-                    )
-                target = a.update().where(
-                    a.c.id == account._id,
-                    a.c.name == account.name,
-                    a.c.token_hash == "internal:" + account._id,
-                    a.c.revoked_at.is_(None),
-                    a.c.deployment_id == (previous.deployment_id if previous else None),
-                )
-                # Scheduler identities remain reserved even after a rename or rollback.
-                if owner != "scheduler":
-                    target = target.where(a.c.created_by == "deployment", a.c.managed_by.is_distinct_from("scheduler"))
-                changed = conn.execute(
-                    target.values(managed_by=owner, role_id=role_id, deployment_id=self.deployment_id)
-                )
-                if not changed.rowcount:
-                    continue
-                if previous and previous.role_id != role_id:
-                    record("deployment", "role_changed", account._id, before=[{"role": previous.role_id}], role=role_id)
-                if owner == "scheduler":
-                    self._revoke_all(conn, record, account._id, "deployment")
-            missing = (
-                a.update()
-                .where(
-                    a.c.managed_by == "deployment",
-                    a.c.deployment_id == self.deployment_id,
-                    a.c.id.not_in(list(expected)),
-                )
-                .values(managed_by="retired")
-                .returning(a.c.id)
-            )
-            for account_id in conn.execute(missing).scalars().all():
-                self._revoke_all(conn, record, account_id, "deployment")
-                record("deployment", "retired", account_id)
-
-        await self._change(bind)
-
     def _revoke_all(self, conn: Any, record: Callable, account_id: str, actor: str) -> None:
         t = self.tokens
         for token_id in (
@@ -264,6 +179,7 @@ class CredentialStore:
                 .where(
                     a.c.id == account_id,
                     a.c.managed_by == "deployment",
+                    a.c.retired_at.is_(None),
                     a.c.deployment_id == self.deployment_id,
                     a.c.revoked_at.is_(None),
                 )
@@ -274,6 +190,59 @@ class CredentialStore:
             record(actor, "disabled" if disabled else "enabled", account_id)
 
         await self._change(change)
+
+    async def _account_metadata(
+        self,
+        *,
+        user_id: Optional[str],
+        account_id: Optional[str] = None,
+        include_revoked: bool = True,
+        limit: int = 20,
+        page: int = 1,
+        sort_by: str = "created_at",
+        sort_order: str = "desc",
+    ) -> tuple:
+        """Aggregate before pagination so sorting by last use includes named credentials."""
+        from agno.db.schemas.service_accounts import resolve_service_account_sort_column
+
+        a, t = self.accounts, self.tokens
+
+        def read(conn):
+            base = select(a)
+            if account_id is not None:
+                base = base.where(a.c.id == account_id)
+            if user_id is not None:
+                base = base.where((a.c.user_id == user_id) | a.c.user_id.is_(None))
+            if not include_revoked:
+                base = base.where(a.c.revoked_at.is_(None))
+            active = t.c.revoked_at.is_(None) & (t.c.expires_at > int(time.time()))
+            summary = select(
+                t.c.service_account_id,
+                func.max(t.c.last_used_at).label("last_used"),
+                func.count(case((active, 1))).label("active_count"),
+            ).group_by(t.c.service_account_id)
+            if account_id is not None:
+                summary = summary.where(t.c.service_account_id == account_id)
+            stats = summary.subquery()
+            managed = (a.c.deployment_id == self.deployment_id) & (a.c.managed_by == "deployment")
+            last_used = case((managed, stats.c.last_used), else_=a.c.last_used_at)
+            count = case((managed, func.coalesce(stats.c.active_count, 0)))
+            query = base.outerjoin(stats, stats.c.service_account_id == a.c.id).add_columns(
+                last_used.label("account_last_used"), count.label("active_token_count")
+            )
+            key = resolve_service_account_sort_column(sort_by)
+            column = last_used if key == "last_used_at" else a.c[key]
+            order = column.asc() if sort_order == "asc" else column.desc()
+            query = query.order_by(order.nulls_last() if key == "last_used_at" else order, a.c.id)
+            rows = [dict(row) for row in conn.execute(query.limit(limit).offset((page - 1) * limit)).mappings()]
+            for row in rows:
+                row["last_used_at"] = row.pop("account_last_used")
+            total = (
+                len(rows) if account_id is not None else conn.scalar(select(func.count()).select_from(base.subquery()))
+            )
+            return rows, total
+
+        return await _transaction(self.db, read)
 
     async def _lookup(self, *, digest: Optional[str] = None, token_id: Optional[str] = None) -> Optional[dict]:
         a, t = self.accounts, self.tokens
@@ -293,6 +262,7 @@ class CredentialStore:
                     t.c.revoked_at.is_(None),
                     t.c.expires_at > now,
                     a.c.managed_by == "deployment",
+                    a.c.retired_at.is_(None),
                     a.c.deployment_id == self.deployment_id,
                     a.c.disabled_at.is_(None),
                     a.c.revoked_at.is_(None),
@@ -302,13 +272,25 @@ class CredentialStore:
             row = conn.execute(query).mappings().first()
             if row is None:
                 return None
-            if digest and (row["used"] or 0) < now - 60:
-                conn.execute(
-                    t.update().where(t.c.id == row["credential_id"], t.c.revoked_at.is_(None)).values(last_used_at=now)
-                )
             return dict(row)
 
         return await _transaction(self.db, lookup)
+
+    async def _touch_token(self, token_id: str, now: int) -> None:
+        t = self.tokens
+
+        def touch(conn):
+            conn.execute(
+                t.update()
+                .where(
+                    t.c.id == token_id,
+                    t.c.revoked_at.is_(None),
+                    t.c.last_used_at.is_(None) | (t.c.last_used_at < now - 60),
+                )
+                .values(last_used_at=now)
+            )
+
+        await _transaction(self.db, touch)
 
     async def _list(self, account_id: str, page: int, limit: int) -> tuple:
         a, t = self.accounts, self.tokens
@@ -344,7 +326,14 @@ class CredentialStore:
         await self._change(revoke)
 
     async def _issue(
-        self, account_id: str, actor: str, *, role_id: str, data: dict, token_id: Optional[str] = None
+        self,
+        account_id: str,
+        actor: str,
+        *,
+        role_id: str,
+        data: dict,
+        expires_in_days: Optional[int],
+        token_id: Optional[str] = None,
     ) -> dict:
         """Rotate by revoking the old credential and inserting its replacement in one transaction."""
         a, t = self.accounts, self.tokens
@@ -357,6 +346,7 @@ class CredentialStore:
                     a.c.id == account_id,
                     a.c.deployment_id == self.deployment_id,
                     a.c.managed_by == "deployment",
+                    a.c.retired_at.is_(None),
                     a.c.role_id == role_id,
                     a.c.revoked_at.is_(None),
                     a.c.disabled_at.is_(None),
@@ -366,8 +356,9 @@ class CredentialStore:
             )
             if account is None:
                 raise CredentialConflict()
+            lifetime = expires_in_days * 86400 if expires_in_days is not None else None
             if token_id:
-                name = conn.scalar(
+                previous = conn.execute(
                     t.update()
                     .where(
                         t.c.service_account_id == account_id,
@@ -376,11 +367,15 @@ class CredentialStore:
                         t.c.expires_at > now,
                     )
                     .values(revoked_by=actor, revoked_at=now)
-                    .returning(t.c.name)
-                )
-                if name is None:
+                    .returning(t.c.name, t.c.created_at, t.c.expires_at)
+                ).first()
+                if previous is None:
                     raise CredentialConflict()
-                data["name"] = name
+                data["name"] = previous.name
+                if lifetime is None:
+                    lifetime = previous.expires_at - previous.created_at
+            if lifetime is None:
+                raise ValueError("A lifetime is required for new credentials")
             values = dict(
                 data,
                 id=str(uuid4()),
@@ -388,6 +383,7 @@ class CredentialStore:
                 created_at=now,
                 created_by=actor,
                 rotated_from_id=token_id,
+                expires_at=now + lifetime,
             )
             conn.execute(t.insert().values(**values))
             record(
