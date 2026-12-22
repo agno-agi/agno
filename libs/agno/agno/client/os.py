@@ -1,4 +1,5 @@
 import json
+import math
 from datetime import date
 from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Sequence, TypeVar, Union, overload
 from urllib.parse import quote
@@ -137,6 +138,17 @@ def _reject_nonfinite(value: str) -> None:
     raise ValueError(f"Cannot serialize message with non-finite number {value}")
 
 
+def _lost_number(value: Any, sent: Any) -> bool:
+    """True if a NaN or infinity in value was sent as null."""
+    if isinstance(value, float):
+        return sent is None and not math.isfinite(value)
+    if isinstance(value, dict) and isinstance(sent, dict):
+        return any(map(_lost_number, value.values(), sent.values()))
+    if isinstance(value, (list, tuple, set, frozenset)) and isinstance(sent, list):
+        return any(map(_lost_number, value, sent))
+    return False
+
+
 def _encode_message(message: _RunMessage) -> str:
     if isinstance(message, str):
         return message
@@ -153,6 +165,15 @@ def _encode_message(message: _RunMessage) -> str:
         raise ValueError("Could not serialize message as JSON") from exc
     # Check the serialized keys, including those produced by nested models and custom serializers.
     json.loads(encoded, object_pairs_hook=_check_message_keys, parse_constant=_reject_nonfinite)
+    # A model's own JSON settings can turn a non-finite number into null.
+    if "null" in encoded:
+        value = (
+            message.model_dump(by_alias=True, round_trip=True)
+            if isinstance(message, BaseModel)
+            else _message_dict.dump_python(message, by_alias=True, round_trip=True)
+        )
+        if _lost_number(value, json.loads(encoded)):
+            raise ValueError("Cannot serialize message with non-finite number")
     return encoded
 
 

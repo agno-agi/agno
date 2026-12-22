@@ -644,6 +644,29 @@ async def test_run_message_form(wire, kind, cls, mode, message):
     }
 
 
+class Score(BaseModel):
+    value: Optional[float] = Field(None, alias="Value")
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class NamedScore(BaseModel):
+    model_config = ConfigDict(ser_json_inf_nan="strings")
+
+    value: float
+
+
+@pytest.mark.asyncio
+async def test_real_nulls_and_opted_in_strings_are_sent(wire):
+    requests, replies = wire
+    messages = [Score(value=None), {"a": None, "b": Score(value=1.5)}, NamedScore(value=float("inf"))]
+    replies.extend(["COMPLETED"] * 3)
+    for message in messages:
+        await AgentOSClient(BASE).run_agent("x", message)
+    sent = [json.loads(parse_qs(r.content.decode())["message"][0]) for r in requests]
+    assert sent == [{"Value": None}, {"a": None, "b": {"Value": 1.5}}, {"value": "Infinity"}]
+    assert validate_input(json.dumps(sent[2]), NamedScore) == messages[2]
+
+
 class AliasedRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -679,6 +702,11 @@ async def test_model_message_validates_against_its_own_schema(wire):
         RequestBody(article={1: "one", "1": "two"}),
         {"scores": [float("nan")]},
         {"limit": float("inf")},
+        Score(value=float("nan")),
+        Score(value=float("-inf")),
+        {"nested": [Score(value=float("nan"))]},
+        RequestBody(article=Score(value=float("inf"))),
+        RequestBody(article={"scores": (1.0, float("nan"))}),
     ],
 )
 async def test_unserializable_message_never_posts(wire, kind, cls, message):
