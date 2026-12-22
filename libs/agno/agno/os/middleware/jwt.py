@@ -1599,14 +1599,11 @@ class AuthMiddleware(BaseHTTPMiddleware):
         ):
             return await call_next(request)
 
-        # Already authenticated by an OUTER instance of THIS middleware in a manually
-        # composed app (e.g. AuthMiddleware installed on both a parent app and a mounted
-        # sub-app): request.state is shared through the mount, so re-verifying would only
-        # repeat the identical checks (and the DB lookup for a service account). We key off
-        # a private marker this middleware sets itself -- never the public
-        # request.state.authenticated flag, which any other middleware could set -- so an
-        # unrelated middleware cannot short-circuit our checks by flipping that flag.
-        if getattr(request.state, _AUTH_COMPLETE_ATTR, False):
+        # A mount shares request state, but the child can have its own PAT database
+        # and its route path no longer includes the mount prefix.
+        pat_app = getattr(request.state, "_agno_verified_pat_app", None)
+        inherited_pat = pat_app is not None and pat_app is not request.app
+        if getattr(request.state, _AUTH_COMPLETE_ATTR, False) and not inherited_pat:
             return await call_next(request)
 
         # Get origin and CORS allowed origins for error responses
@@ -1619,6 +1616,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # Extract the bearer credential (JWT, service-account PAT, internal token,
         # or the OS security key -- this middleware is the single auth layer).
         token = self._extract_token(request)
+        if inherited_pat and not (token and token.startswith(SERVICE_ACCOUNT_TOKEN_PREFIX)):
+            return self._create_error_response(401, "Invalid authentication token", origin, cors_allowed_origins)
         if not token:
             if mixed_public and request.headers.getlist("authorization"):
                 return self._create_error_response(401, "Invalid authentication token", origin, cors_allowed_origins)

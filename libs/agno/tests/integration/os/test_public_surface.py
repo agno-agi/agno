@@ -80,6 +80,9 @@ def test_two_apps_share_atomic_admission_and_reject_overrides(engine):
     with TestClient(first) as a, TestClient(second) as b:
         assert a.get("/agents").json() == [{"id": "docs-agent", "name": "Docs", "description": ""}]
         assert a.get("/agents/hidden").status_code == 404
+        invalid = {"Authorization": "Bearer agno_pat_unknown"}
+        for path in ("/agents/hidden/runs", "/agents/unknown/runs"):
+            assert a.post(path, headers=invalid, data={"message": "hello"}).status_code == 401
         assert a.get("/config").status_code == 404
         assert a.get("/readyz").status_code == 200
         # Malformed admitted requests still consume the shared allowance.
@@ -213,13 +216,14 @@ def test_authenticated_workflow_retains_operator_step_diagnostics(engine, intern
         assert "operator-diagnostic-marker" in response.text and "operator-step-error" in response.text
 
 
-def test_scoped_service_credentials_and_native_mcp(engine):
+@pytest.mark.parametrize("selected", [False, True])
+def test_scoped_service_credentials_and_native_mcp(engine, selected):
     import time
 
     from agno.db.schemas.service_accounts import ServiceAccount
     from agno.os import MCPConfig
     from agno.os.public import get_public_client_id
-    from agno.os.service_accounts import generate_token
+    from agno.os.service_accounts import DEFAULT_SERVICE_ACCOUNT_SCOPES, generate_token
 
     db = PostgresDb(db_engine=engine)
     workflow = Workflow(
@@ -234,7 +238,7 @@ def test_scoped_service_credentials_and_native_mcp(engine):
         return get_public_client_id()
 
     public = PublicSurface(
-        workflows=[workflow],
+        workflows=[workflow] if selected else [],
         mcp=True,
         namespace="scoped-" + uuid4().hex[:8],
         client_id=lambda request: "resolved-client",
@@ -269,12 +273,31 @@ def test_scoped_service_credentials_and_native_mcp(engine):
         both = mint(["workflows:scoped-sync:run", "workflows:scoped-sync:read"])
         payload = {"message": '{"reason":"scope regression"}', "stream": "false"}
         route = "/workflows/scoped-sync/runs"
+        assert client.post(route, data=payload).status_code == (401 if selected else 404)
+        invalid = {"Authorization": "Bearer agno_pat_unknown"}
+        for path in (route, "/workflows/unknown/runs"):
+            assert client.post(path, data=payload, headers=invalid).status_code == 401
+            assert (
+                client.get(path + "/" + str(uuid4()), headers=invalid, params={"session_id": str(uuid4())}).status_code
+                == 401
+            )
+        for scopes in (DEFAULT_SERVICE_ACCOUNT_SCOPES, ["workflows:*:run"]):
+            assert client.post(route, data=payload, headers=mint(scopes)).status_code == (200 if selected else 403)
+        assert client.post(route, data=payload, headers=mint(["agent_os:admin"])).status_code == 200
+        assert client.post(route, data=payload, headers=mint([])).status_code == 403
         response = client.post(route, data=payload, headers=both)
         assert response.status_code == 200, response.text
         run = response.json()
         poll = route + "/" + run["run_id"]
         assert client.get(poll, params={"session_id": run["session_id"]}, headers=both).status_code == 200
         assert client.get(poll, params={"session_id": str(uuid4())}, headers=both).status_code == 404
+        params = {"session_id": run["session_id"]}
+        assert client.get(poll, params=params, headers=mint(["workflows:scoped-sync:run"])).status_code == 403
+        broad_reader = mint(["workflows:read"])
+        assert client.get(poll, params=params, headers=broad_reader).status_code == (404 if selected else 403)
+        reader = mint(["workflows:scoped-sync:read"])
+        assert client.get(poll, params=params, headers=reader).status_code == 404  # different principal
+        assert client.get(poll, params={**params, "user_id": "other"}, headers=both).status_code == 400
         for scopes in (["agents:scoped-sync:run"], ["workflows:another:run"], ["workflows:scoped-sync:read"]):
             assert client.post(route, data=payload, headers=mint(scopes)).status_code == 403
         for expiration in ({"expires_at": int(time.time()) - 1}, {"revoked_at": int(time.time()) - 1}):
@@ -356,3 +379,73 @@ async def test_public_limiter_on_transaction_pool(engine, autocommit):
             assert not public.limiter.consume("run", client_id="third").allowed
     finally:
         pooled.dispose()
+
+
+def test_private_background_workflow_and_revocation_across_replicas(engine):
+    import time
+
+    import jwt
+
+    from agno.os import QueueConfig
+    from agno.os.authz import Authorization, Role
+
+    key = "public-service-account-test-key-32-bytes"
+    db = PostgresDb(db_engine=engine)
+    workflow = Workflow(
+        id="sync-docs", name="Sync", input_schema=SyncInput, db=db, steps=[Step(name="sync", executor=sync_step)]
+    )
+    public = Agent(id="docs", telemetry=False)
+
+    def replica():
+        return AgentOS(
+            id="deploy",
+            db=db,
+            agents=[public],
+            workflows=[workflow],
+            public=PublicSurface(agents=[public]),
+            queue=QueueConfig(durable=True, poll_interval=0.05),
+            user_isolation=True,
+            telemetry=False,
+            authorization=Authorization(
+                roles=[Role("member", scopes=["agents:docs:run"])], verification_keys=[key], algorithm="HS256"
+            ),
+        ).get_app()
+
+    admin = {
+        "Authorization": "Bearer "
+        + jwt.encode(
+            {"sub": "operator", "scopes": ["agent_os:admin"], "exp": int(time.time()) + 300, "aud": "deploy"},
+            key,
+            algorithm="HS256",
+        )
+    }
+    with TestClient(replica()) as first, TestClient(replica()) as second:
+        issued = first.post(
+            "/service-accounts",
+            headers=admin,
+            json={
+                "name": "deployment",
+                "scopes": [{"scope": "workflows:sync-docs:run"}, {"scope": "workflows:sync-docs:read"}],
+            },
+        )
+        assert issued.status_code == 201, issued.text
+        headers = {"Authorization": "Bearer " + issued.json()["token"]}
+        route = "/workflows/sync-docs/runs"
+        fields = {"message": '{"reason":"deploy"}', "stream": "false", "background": "true"}
+        result = second.post(route, headers=headers, data=fields)
+        assert result.status_code == 202, result.text
+        run = result.json()
+        poll = route + "/" + run["run_id"]
+        params = {"session_id": run["session_id"]}
+        deadline = time.monotonic() + 15
+        while True:
+            status = second.get(poll, headers=headers, params=params)
+            assert status.status_code == 200, status.text
+            if status.json()["status"].lower() == "completed":
+                break
+            assert time.monotonic() < deadline, status.text
+            time.sleep(0.05)
+        assert status.json()["user_id"] == "sa:deployment"
+        assert first.delete("/service-accounts/" + issued.json()["id"], headers=admin).status_code == 204
+        assert second.get(poll, headers=headers, params=params).status_code == 401
+        assert second.post(route, headers=headers, data=fields).status_code == 401
