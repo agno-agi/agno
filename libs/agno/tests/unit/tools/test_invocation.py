@@ -375,6 +375,11 @@ async def test_direct_pre_hook_errors_stop_the_call_without_changing_managed_exe
         guarded.invoke()
     with pytest.raises(AgnoError, match="pre-hook"):
         await guarded.ainvoke()
+    guarded.pre_hook = lambda: denied()
+    with pytest.raises(AgnoError, match="async def"):
+        guarded.invoke()
+    with pytest.raises(AgnoError, match="async def"):
+        await guarded.ainvoke()
     guarded.pre_hook = denied
     with pytest.raises(AgnoError, match="denied"):
         await guarded.ainvoke()
