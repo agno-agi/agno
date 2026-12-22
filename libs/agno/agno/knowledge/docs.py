@@ -14,7 +14,14 @@ from urllib.parse import urlsplit
 
 from agno.knowledge.embedder.base import Embedder
 from agno.knowledge.knowledge import Knowledge
-from agno.knowledge.page import DocumentationMarkdown, PageFileSystem, PageSearchConfig, PageSyncProgress, SyncReport
+from agno.knowledge.page import (
+    DocumentationMarkdown,
+    PageFileSystem,
+    PageSearchConfig,
+    PageSyncProgress,
+    SearchResultFormat,
+    SyncReport,
+)
 from agno.knowledge.query_transformer.base import QueryTransformer
 from agno.knowledge.reranker.base import Reranker
 
@@ -47,6 +54,9 @@ class DocsKnowledge(Knowledge):
     vector_db instead. An explicit transform replaces format. Custom callables
     require a manual index_version.
 
+    Set search_result_format once for search_tool(), context() and page results
+    from get_tools(). Pass a different format to any of them to override it.
+
     Use a trusted site URL. HTTP is supported on loopback and
     host.docker.internal for development. Other sites require public HTTPS.
 
@@ -77,6 +87,7 @@ class DocsKnowledge(Knowledge):
         query_transformer: Optional[QueryTransformer] = None,
         max_results: int = 10,
         page_search: Optional[PageSearchConfig] = None,
+        search_result_format: Optional[SearchResultFormat] = None,
         transform: Optional[Callable[..., str]] = None,
         index_version: Optional[str] = None,
     ):
@@ -158,6 +169,7 @@ class DocsKnowledge(Knowledge):
             reranker=reranker,
             query_transformer=query_transformer,
             page_search=page_search,
+            search_result_format=search_result_format,
         )
 
     @property

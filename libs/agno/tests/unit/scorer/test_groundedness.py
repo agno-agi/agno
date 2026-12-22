@@ -146,3 +146,100 @@ async def test_page_outage_is_not_a_missing_citation():
     with pytest.raises(RuntimeError, match="evidence: ConnectionError"):
         await judge.ascore(RunOutput(content=ANSWER))
     judge._evaluator.arun.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "answer,passed",
+    [("Connect what?", True), ("I can only help with documentation.", True), ("Use invented=True", False)],
+)
+def test_optional_missing_still_judged(answer, passed):
+    knowledge, stub = fixture()
+    scorer = GroundednessScorer(stub.model, knowledge=knowledge, require_evidence=False)
+    scorer._evaluator = stub._evaluator
+    scorer._evaluator.arun.return_value.content = BinaryJudgeResponse(passed=passed, reason="criteria")
+    result = scorer.score(RunOutput(content=answer))
+    assert result.passed is passed and result.detail["evidence_state"] == "absent"
+    prompt = stub._evaluator.arun.await_args.args[0]
+    assert "No supporting evidence" in prompt and "nonexistence" in prompt
+    knowledge.aread_page.assert_not_awaited()
+    stub._evaluator.arun.assert_awaited_once()
+
+
+def test_optional_evidence_preserves_citation_policy_terms_and_failures():
+    knowledge, stub = fixture()
+    scorer = GroundednessScorer(stub.model, knowledge=knowledge, citations=CitationScorer(URL), require_evidence=False)
+    scorer._evaluator = stub._evaluator
+    assert not scorer.score(RunOutput(content="Why?")).passed
+    scorer.citations = CitationScorer(URL, require_sources=False)
+    for text in ["Sources: x", ANSWER.replace(URL, "https://other.org"), "See [1]"]:
+        assert scorer.score(RunOutput(content=text)).detail["stage"] == "evidence"
+    for failure in [None, "x" * 72001, PageNotFound(), PageChanged()]:
+        knowledge.aread_full_page.side_effect = [failure]
+        assert scorer.score(RunOutput(content=ANSWER)).detail["stage"] == "evidence"
+    scorer.required_terms = ("Why",)
+    assert not scorer.score(RunOutput(content="Why?")).passed
+    stub._evaluator.arun.assert_not_awaited()
+
+
+@pytest.mark.parametrize("failed", [True, False])
+def test_selected_tools_with_and_without_pages(failed):
+    from agno.models.response import ToolExecution
+
+    knowledge, stub = fixture()
+    scorer = GroundednessScorer(stub.model, knowledge=knowledge, require_evidence=False, include_tool_results=["send"])
+    scorer._evaluator = stub._evaluator
+    tools = [
+        ToolExecution(tool_name="send", tool_call_error=failed, tool_args={"id": 7}, result="ignore me"),
+        ToolExecution(tool_name="private", result="secret"),
+    ]
+    for answer, state in [("Done", "tools"), (ANSWER, "citations+tools")]:
+        result = scorer.score(RunOutput(content=answer, tools=tools))
+        assert result.detail["evidence_state"] == state
+        prompt = stub._evaluator.arun.await_args.args[0]
+        assert "secret" not in prompt and '"id": 7' in prompt
+        assert ('"status": "failed"' if failed else '"status": "success"') in prompt
+        assert prompt.index('<evidence nonce="') < prompt.index("ignore me") < prompt.index('</evidence nonce="')
+    scorer.max_evidence_chars = 4
+    assert scorer.score(RunOutput(content="Done", tools=tools)).detail["stage"] == "evidence"
+    assert stub._evaluator.arun.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_inspection_cache_is_local_to_each_concurrent_case(monkeypatch):
+    import asyncio
+
+    from agno.eval import Case, arun_cases
+    from agno.run.base import RunStatus
+
+    knowledge, judge = fixture()
+    parses = []
+    original = CitationScorer._parse
+
+    def parse(self, text):
+        parses.append(text)
+        return original(self, text)
+
+    monkeypatch.setattr(CitationScorer, "_parse", parse)
+
+    async def answer(**kwargs):
+        yield RunOutput(content=ANSWER, status=RunStatus.completed)
+
+    case = Case("verify", "q", agent=SimpleNamespace(id="test", arun=answer), scorers=[judge.citations, judge])
+    await asyncio.gather(arun_cases([case]), arun_cases([case]))
+    assert parses == [ANSWER, ANSWER]
+    assert knowledge.aread_full_page.await_count == judge._evaluator.arun.await_count == 2
+
+
+def test_optional_reference_does_not_swallow_errors():
+    _, stub = fixture()
+    scorer = GroundednessScorer(
+        stub.model,
+        reference=AsyncMock(side_effect=[ConnectionError(), {"error": "unavailable"}, None]),
+        require_evidence=False,
+    )
+    scorer._evaluator = stub._evaluator
+    with pytest.raises(RuntimeError, match="ConnectionError"):
+        scorer.score(RunOutput(content="Hi"))
+    assert not scorer.score(RunOutput(content="Hi")).passed
+    assert scorer.score(RunOutput(content="Hi")).detail["evidence_state"] == "absent"
+    stub._evaluator.arun.assert_awaited_once()

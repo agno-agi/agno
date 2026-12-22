@@ -10,12 +10,15 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
+from functools import partial
 from time import perf_counter
 from typing import Any, Callable, Mapping, Optional, Sequence, Union
 
 from agno.eval._corpus import validate_corpus
 from agno.eval._report import Metadata, knowledge_info, resolve_metadata, safe_data
 from agno.eval.metrics import MRR, ErrorRate, HitRate, Latency, Metric, MetricResult
+from agno.tools import Function, Toolkit
+from agno.tools.function import _async_callable
 
 Identifier = Union[str, int]
 
@@ -167,14 +170,19 @@ def _positive(value: int, label: str) -> int:
 
 
 class SearchEval:
-    """Supply one knowledge source or search callable. Corpus checks are opt-in."""
+    """Evaluate a knowledge source, positional search callable or registered tool.
+
+    Tools receive query by keyword. Use tool_name to select a multi-tool Toolkit,
+    or a callable adapter for a different signature. Corpus checks are opt-in.
+    """
 
     def __init__(
         self,
         *,
         cases: Sequence[Union[SearchCase, dict[str, Any]]],
         knowledge: Any = None,
-        search: Optional[Callable[[str], Any]] = None,
+        search: Optional[Union[Callable[[str], Any], Function, Toolkit]] = None,
+        tool_name: Optional[str] = None,
         id: str = "search",
         name: Optional[str] = None,
         match_on: Union[str, Callable[[Any], Identifier], None] = None,
@@ -193,9 +201,14 @@ class SearchEval:
         search_fn = (
             search if search is not None else getattr(knowledge, "asearch", None) or getattr(knowledge, "search", None)
         )
-        if not callable(search_fn):
-            raise ValueError("search must be callable")
-        self.search: Callable[[str], Any] = search_fn
+        if tool_name is not None and not isinstance(search, Toolkit):
+            raise ValueError("tool_name requires a Toolkit")
+        if isinstance(search, Toolkit) and (tool_name is not None or not callable(search)):
+            search._select_function(tool_name, async_mode=True)
+        if not callable(search_fn) and not isinstance(search_fn, (Function, Toolkit)):
+            raise ValueError("search must be callable or a registered Function or Toolkit")
+        self.search: Union[Callable[[str], Any], Function, Toolkit] = search_fn
+        self.tool_name = tool_name
         if match_on is not None and not (callable(match_on) or isinstance(match_on, str) and match_on.strip()):
             raise ValueError("match_on must be a field name or callable")
         self.id, self.name, self.metadata = id, name, metadata
@@ -259,6 +272,27 @@ class SearchEval:
             return _identifier(_get(item, "content_id"))
         return _identifier(_get(item, "id"))
 
+    def _search_call(self, query: str) -> Callable[[], Any]:
+        search = self.search
+        if callable(search) and self.tool_name is None:
+            # Existing callable adapters, including subclasses, take a positional argument.
+            return partial(search, query)
+        if isinstance(search, Toolkit):
+            # Resolve under the current caller's authority. A toolkit can filter by caller.
+            search = search._select_function(self.tool_name, async_mode=True)
+        assert isinstance(search, Function)
+        if not search._requires_async():
+            return partial(search.invoke, query=query)
+        if _async_callable(search.entrypoint) is not None:
+            return partial(search.ainvoke, query=query)
+
+        # A timed-out sync entrypoint still occupies its worker. Run its async hooks
+        # there too, so they finish in order and no work escapes to the default pool.
+        def run_with_hooks() -> Any:
+            return asyncio.run(asyncio.wait_for(search._ainvoke({"query": query}, in_worker=True), self.timeout))
+
+        return run_with_hooks
+
     async def _one(self, case: SearchCase, pool: ThreadPoolExecutor) -> SearchCaseResult:
         from agno.vectordb.base import strict_search
 
@@ -267,8 +301,9 @@ class SearchEval:
         ranked = []
         try:
             with strict_search():
-                if inspect.iscoroutinefunction(self.search):
-                    raw = await asyncio.wait_for(self.search(case.query), self.timeout)
+                call = self._search_call(case.query)
+                if inspect.iscoroutinefunction(call):
+                    raw = await asyncio.wait_for(call(), self.timeout)
                 else:
                     # Timed-out sync calls can still occupy threads. Time only this call.
                     loop = asyncio.get_running_loop()
@@ -276,7 +311,7 @@ class SearchEval:
 
                     def invoke() -> Any:
                         loop.call_soon_threadsafe(started.set)
-                        return self.search(case.query)
+                        return call()
 
                     future = loop.run_in_executor(pool, copy_context().run, invoke)
                     await started.wait()

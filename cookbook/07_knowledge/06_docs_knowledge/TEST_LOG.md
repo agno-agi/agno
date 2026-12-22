@@ -118,6 +118,16 @@ an explicit setup call.
 
 ---
 
+### 11_shared_tools.py (direct invocation and evaluation)
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/07_knowledge/06_docs_knowledge/11_shared_tools.py` with `--refresh` and `--check` on disposable pgvector with a one-page fixture and deterministic embeddings.
+
+**Result:** Direct search and `cat` returned the published page. SearchEval verified the corpus and ranked the page first with zero errors. Each of the direct search and evaluation used one query embedding.
+
+---
+
 ### 11_shared_tools.py
 
 **Status:** PASS
@@ -125,5 +135,25 @@ an explicit setup call.
 **Description:** Ran both branches of `cookbook/07_knowledge/06_docs_knowledge/11_shared_tools.py` against disposable PostgreSQL with a fixture site, deterministic embeddings and the HTTP server start mocked.
 
 **Result:** The refresh published one page. A fresh instance prefetched its full text. An in-process MCP client discovered both tools, matched structured search results to JSON text and read the page with `cat`.
+
+---
+
+### 10_page_context.py (inherited search result format)
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/07_knowledge/06_docs_knowledge/10_page_context.py` on disposable pgvector with a fixture site, deterministic embeddings and a recording model.
+
+**Result:** The direct tool returned scored sections. Context inherited the configured format and supplied the full page on both turns. The follow-up used the current, previous and combined questions.
+
+---
+
+### 11_shared_tools.py (inherited search result format)
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/07_knowledge/06_docs_knowledge/11_shared_tools.py` with `--refresh` and `--check` against the fixture site and called both tools through an in-process MCP client.
+
+**Result:** Context inherited the configured format. MCP returned matching JSON and structured results with `confidence`. The filesystem read succeeded and the evaluation ranked the expected page first.
 
 ---

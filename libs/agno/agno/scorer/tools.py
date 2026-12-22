@@ -24,6 +24,9 @@ def _members_carry_tools(response: Any) -> bool:
     return False
 
 
+ResultPredicate = Callable[[ToolExecution], Union[bool, Awaitable[bool]]]
+
+
 class ToolCallScorer:
     """Check tool calls against `RunOutput.tools` -- the executions, not the requests.
 
@@ -55,16 +58,24 @@ class ToolCallScorer:
 
     def __init__(
         self,
-        expected_tools: Sequence[str],
+        expected_tools: Sequence[str] = (),
         *,
         arguments: Optional[Dict[str, Union[Dict[str, Any], List[Dict[str, Any]]]]] = None,
         allow_additional: bool = True,
-        result_predicate: Optional[Callable[[ToolExecution], Union[bool, Awaitable[bool]]]] = None,
+        result_predicate: Optional[ResultPredicate] = None,
+        fail_on_error: Sequence[str] = (),
+        forbidden_tools: Sequence[str] = (),
+        result_predicates: Optional[Dict[str, ResultPredicate]] = None,
     ) -> None:
         if isinstance(expected_tools, str):
             raise TypeError(f"expected_tools must be a sequence of tool names, not the bare string {expected_tools!r}")
         # Dedupe preserving declaration order: duplicate expected names are one check.
         self.expected_tools = list(dict.fromkeys(expected_tools))
+        if isinstance(fail_on_error, str) or isinstance(forbidden_tools, str):
+            raise TypeError("provide a sequence of tool names")
+        self.fail_on_error = tuple(dict.fromkeys(fail_on_error))
+        self.forbidden_tools = tuple(dict.fromkeys(forbidden_tools))
+        self.result_predicates = dict(result_predicates or {})
         self.arguments = arguments
         self.result_predicate = result_predicate
         self.allow_additional = allow_additional
@@ -77,8 +88,10 @@ class ToolCallScorer:
             if not specs:
                 raise ValueError(f"argument specs for {tool_name!r} are empty; an empty list checks nothing")
             n_spec_checks += len(specs)
-        if not self.expected_tools and n_spec_checks == 0:
-            raise ValueError("ToolCallScorer needs expected_tools and/or arguments; with neither there is no check")
+        if not (
+            self.expected_tools or n_spec_checks or self.fail_on_error or self.forbidden_tools or self.result_predicates
+        ):
+            raise ValueError("ToolCallScorer needs expected_tools, arguments, or an optional or forbidden tool check")
 
     @staticmethod
     def _clean(run: AnyRunOutput) -> List[ToolExecution]:
@@ -88,12 +101,18 @@ class ToolCallScorer:
         # A refused call never enters run.tools at all.
         return [t for t in run.tools or [] if not t.tool_call_error and not t.is_paused]
 
+    def _predicates(self, tool: ToolExecution) -> List[ResultPredicate]:
+        checks = [self.result_predicate] if self.result_predicate is not None else []
+        if tool.tool_name and tool.tool_name in self.result_predicates:
+            checks.append(self.result_predicates[tool.tool_name])
+        return checks
+
     def score(self, run: AnyRunOutput, expected: Any = None) -> Score:
         clean = self._clean(run)
         rejected = []
-        if self.result_predicate is not None:
-            for tool in clean:
-                accepted = self.result_predicate(tool)
+        for tool in clean:
+            for predicate in self._predicates(tool):
+                accepted = predicate(tool)
                 if inspect.isawaitable(accepted):
                     if inspect.iscoroutine(accepted):
                         accepted.close()
@@ -108,6 +127,28 @@ class ToolCallScorer:
         notes: List[str] = []
         n_checks = 0
         n_satisfied = 0
+
+        for name in self.fail_on_error:
+            n_checks += 1
+            if any(
+                t.tool_name == name and (t.tool_call_error or t.is_paused or t.confirmed is False)
+                for t in run.tools or []
+            ):
+                notes.append(f"tool {name!r} failed, was rejected or is paused")
+            else:
+                n_satisfied += 1
+
+        for name in self.forbidden_tools:
+            n_checks += 1
+            if any(t.tool_name == name for t in run.tools or []):
+                notes.append(f"forbidden tool {name!r} was called")
+            else:
+                n_satisfied += 1
+
+        for name in self.result_predicates:
+            n_checks += 1
+            if name not in rejected:
+                n_satisfied += 1
 
         for name in self.expected_tools:
             n_checks += 1
@@ -131,7 +172,9 @@ class ToolCallScorer:
 
         # A call the scorer itself expects -- by name or through an argument spec --
         # is never "additional": an arguments-only strict scorer must be satisfiable.
-        allowed_names = set(self.expected_tools) | set(self.arguments or {})
+        allowed_names = (
+            set(self.expected_tools) | set(self.arguments or {}) | set(self.fail_on_error) | set(self.result_predicates)
+        )
         additional = [name for name in sorted(clean_names) if name not in allowed_names]
         all_satisfied = n_satisfied == n_checks
         passed = all_satisfied and not rejected
@@ -151,27 +194,32 @@ class ToolCallScorer:
         return Score(value=value, passed=passed, reason="; ".join(notes) if notes else None)
 
     async def ascore(self, run: AnyRunOutput, expected: Any = None) -> Score:
-        if self.result_predicate is None:
+        if self.result_predicate is None and not self.result_predicates:
             return self.score(run, expected)
         clean = self._clean(run)
         rejected = []
         for tool in clean:
-            accepted = self.result_predicate(tool)
-            if inspect.isawaitable(accepted):
-                accepted = await accepted
-            if not accepted:
-                rejected.append(tool.tool_name)
+            for predicate in self._predicates(tool):
+                accepted = predicate(tool)
+                if inspect.isawaitable(accepted):
+                    accepted = await accepted
+                if not accepted:
+                    rejected.append(tool.tool_name)
         return self._score(run, clean, rejected)
 
     def digest(self) -> str:
         """sha256 hex over the scorer's expectations, for `env_fingerprint`."""
-        if self.result_predicate is not None:
+        if self.result_predicate is not None or self.result_predicates:
             raise FingerprintError("tool result predicates require an explicit fingerprint")
         payload = {
             "expected_tools": sorted(self.expected_tools),
             "arguments": self.arguments,
             "allow_additional": self.allow_additional,
         }
+        if self.fail_on_error:
+            payload["fail_on_error"] = sorted(self.fail_on_error)
+        if self.forbidden_tools:
+            payload["forbidden_tools"] = sorted(self.forbidden_tools)
         try:
             canonical = json.dumps(payload, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
         except (TypeError, ValueError) as exc:

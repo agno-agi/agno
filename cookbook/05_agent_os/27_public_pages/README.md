@@ -35,6 +35,70 @@ AgentOS, independent of the mount prefix, including without a public surface.
 Without `authorization=True`, the public surface continues to close management
 routes and WebSockets.
 
+## Limit writes across chat and MCP
+
+[public_feedback.py](public_feedback.py) gives an Agent and a native MCP server
+the same `submit_feedback` tool. It validates the message, charges one unit of
+`feedback`, then appends one line to `feedback.jsonl` in the current directory.
+The file is local to the demo. Replicas that use the same PostgreSQL database
+and `PublicSurface.namespace` share counters. Choose a different namespace to
+isolate another application.
+
+Start with an empty PostgreSQL database and the demo environment. Only chat
+needs an OpenAI key. You can test MCP without a model call.
+
+```sh
+export PAGE_DEMO_DB_URL=postgresql+psycopg://ai:ai@localhost:5532/page_demo
+.venvs/demo/bin/python cookbook/05_agent_os/27_public_pages/public_feedback.py
+```
+
+In another terminal, run this command three times in one minute from the same
+client. The first two submissions write a line each. The third returns the
+number of seconds to wait.
+
+```sh
+curl -sS http://127.0.0.1:7777/mcp \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -H 'MCP-Protocol-Version: 2025-03-26' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"submit_feedback","arguments":{"message":"The setup link is broken."}}}'
+```
+
+The helpers and their return type are exported from `agno.os.public`.
+
+```python
+def consume_public_limit(bucket: str, *, cost: int = 1) -> Admission: ...
+async def aconsume_public_limit(bucket: str, *, cost: int = 1) -> Admission: ...
+```
+
+In an async tool, use `decision = await aconsume_public_limit("feedback")`.
+Check `decision.allowed` before writing. A quota denial has
+`reason="rate_limited"` and a positive `retry_after` in seconds. The tool
+chooses how to report it. PostgreSQL checks global and per-client limits
+atomically. The application write is separate and a failed write gets no refund.
+
+AgentOS automatically charges `run` for Agent and Team runs and `mcp` for MCP
+POSTs. Only a tool that explicitly calls a helper charges its requested bucket.
+Each call consumes the specified cost once, even when several tools run in a
+single chat. Use a configured bucket and an integer cost from 1 to 100.
+The default `feedback` limits are 3 per client and 30 globally per minute,
+10 per client and 500 globally per day. This demo overrides them with minute
+limits only.
+
+Both helpers reuse the identity resolved at admission from the peer address or
+your trusted `PublicSurface.client_id` callback. Unresolved clients share the
+`"unknown"` quota. Never take the identity from model arguments.
+
+The helpers work during admitted HTTP runs, including streaming, supported
+worker threads, service-account runs subject to public admission, and public
+MCP tool calls even with a verified JWT. They raise `RuntimeError` outside an
+active admitted request. This includes JWT REST requests that bypass admission,
+internal scheduler calls, WebSockets, standalone SDK calls and work that
+outlives the response. Consume quota before queuing background work.
+An unprepared limiter, invalid arguments, timeouts and database failures raise
+exceptions. Stop the write on any error. Keep any development opt-out explicit
+in your application.
+
 ## Run a private workflow from a deployment hook
 
 In `public_control_plane.py`, visitors can chat with Support. A deployment hook
