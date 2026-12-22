@@ -195,16 +195,26 @@ def test_corpus():
             ).run()
 
 
-def test_timeout_excludes_waiting_for_a_busy_thread():
+@pytest.mark.parametrize("registered", [False, True])
+def test_timeout_excludes_waiting_for_a_busy_thread(registered):
     import time
 
-    def search(q):
-        if q == "slow":
+    from agno.tools import Toolkit
+
+    busy = False
+
+    def search(query):
+        nonlocal busy
+        assert not busy
+        if query == "slow":
+            busy = True
             time.sleep(0.25)
-        return [{"id": q}]
+            busy = False
+        return [{"id": query}]
 
     cases = [SearchCase(q, [q]) for q in ("slow", "a", "b", "c")]
-    rows = SearchEval(search=search, cases=cases, workers=1, timeout=0.05).run().results
+    source = Toolkit(tools=[search]) if registered else search
+    rows = SearchEval(search=source, cases=cases, workers=1, timeout=0.05).run().results
     assert "Timeout" in rows[0].error
     assert [row.first_rank for row in rows] == [None, 1, 1, 1]
 
@@ -250,3 +260,86 @@ def test_error_envelopes_cannot_be_hidden_by_adapter_or_json():
     ]:
         ev = SearchEval(search=lambda q: raw, result_adapter=adapter, cases=[SearchCase("q", [1])])
         assert ev.run().error_count == 1
+
+
+async def test_registered_search_once_per_case_with_structured_text_and_errors():
+    from agno.tools import tool
+
+    calls = []
+
+    @tool
+    async def lookup(*, query: str, limit: int = 2):
+        calls.append(query)
+        assert limit == 2
+        if query == "failure":
+            raise RuntimeError("private details")
+        if query == "text":
+            return ToolResult(content='{"results": [{"path": "/ok"}]}')
+        return ToolResult(
+            content='{"results": []}',
+            structured_content={
+                "results": [] if query == "empty" else [{"path": "/a"}, {"path": "/a"}, {"path": "/ok"}]
+            },
+            is_error=query == "error",
+        )
+
+    queries = ["structured", "text", "empty", "error", "failure"]
+    ev = SearchEval(search=lookup, cases=[SearchCase(q, ["/ok"]) for q in queries], match_on="path")
+    assert ev.search is lookup
+    report = await ev.arun()
+    assert sorted(calls) == sorted(queries)
+    assert [r.first_rank for r in report.results] == [2, 1, None, None, None]
+    assert report.error_count == 2 and report.results[2].error is None
+    assert "private details" not in json.dumps(report.to_dict())
+    assert report.metrics[0].value == 0.4
+
+
+def test_toolkit_selection_and_adapter():
+    from agno.tools import Toolkit
+
+    def lookup(query):
+        pytest.fail("sync version used")
+
+    async def alookup(query):
+        return ToolResult(content=query)
+
+    def other():
+        pytest.fail("wrong tool")
+
+    kit = Toolkit(tools=[lookup, other], async_tools=[(alookup, "lookup")])
+    cases = [SearchCase("q", ["q"])]
+    with pytest.raises(ValueError, match="Select"):
+        SearchEval(search=kit, cases=cases)
+    with pytest.raises(ValueError, match="missing"):
+        SearchEval(search=kit, tool_name="missing", cases=cases)
+    with pytest.raises(ValueError, match="Toolkit"):
+        SearchEval(search=str, tool_name="lookup", cases=cases)
+    ev = SearchEval(search=kit, tool_name="lookup", cases=cases, result_adapter=lambda data: [{"id": data.content}])
+    assert ev.run().results[0].first_rank == 1
+
+    def positional(text, /):
+        return [{"id": text}]
+
+    assert SearchEval(search=positional, cases=cases).run().results[0].first_rank == 1
+
+
+async def test_registered_async_timeout_and_concurrency():
+    from agno.tools import tool
+
+    active = peak = 0
+
+    @tool
+    async def lookup(query: str):
+        nonlocal active, peak
+        active += 1
+        peak = max(active, peak)
+        try:
+            await asyncio.sleep(10 if query == "slow" else 0)
+            return []
+        finally:
+            active -= 1
+
+    ev = SearchEval(search=lookup, cases=[SearchCase(q, [1]) for q in ("slow", "two", "three")], workers=2, timeout=0.1)
+    report = await ev.arun()
+    assert peak == 2 and active == 0 and report.error_count == 1
+    assert "Timeout" in report.results[0].error
