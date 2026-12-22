@@ -23,6 +23,7 @@ from agno.agent.protocol import AgentProtocol
 from agno.agents.base import BaseExternalAgent
 from agno.db.base import AsyncBaseDb, BaseDb
 from agno.db.utils import database_error_message
+from agno.eval.suite import EvalSuite
 from agno.exceptions import AgentBusyError, AgnoError, MigrationRequiredError, SessionBusyError
 from agno.job_queue import QueueConfig
 from agno.knowledge.knowledge import Knowledge
@@ -272,6 +273,8 @@ async def interface_lifespan(_, agent_os: "AgentOS"):
 @asynccontextmanager
 async def db_lifespan(app: FastAPI, agent_os: "AgentOS"):
     """Initializes databases in the event loop and closes them on shutdown."""
+    # Database initialization creates the parent table, so detect a fresh install first.
+    create_credentials = await agent_os._should_provision_credentials()
     if agent_os.auto_provision_dbs:
         agent_os._initialize_sync_databases()
         await agent_os._initialize_async_databases()
@@ -282,8 +285,7 @@ async def db_lifespan(app: FastAPI, agent_os: "AgentOS"):
         if agent_os._authz_role_store is not None:
             # Roles an async database deferred are stored first, so the policy check sees them too
             await agent_os._authz_role_store._aapply_pending_setup()
-            await agent_os._authz_role_store._aprovision_service_accounts(agent_os._service_account_db)
-            await agent_os._authz_role_store._araise_if_former_manager_policies()
+            await agent_os._ainitialize_service_accounts(app, create_credentials=create_credentials)
 
         yield
     finally:
@@ -580,6 +582,7 @@ class AgentOS:
         *,
         goals: Optional[Union["GoalsConfig", List["Goal"], Literal[False]]] = None,
         docs_enabled: Optional[bool] = None,
+        evals: Optional[List[EvalSuite]] = None,
     ):
         """Initialize AgentOS.
 
@@ -684,6 +687,7 @@ class AgentOS:
             filesystem: A FileSystem, or a list of them, to include in the OS. Each one is listed in
                 /config and browsable through the /filesystem routes whether or not an agent holds
                 it. An agent gets file tools on one only by holding it.
+            evals: List of eval suites to include in the OS
         """
         from agno.os.manager import OSManager
 
@@ -717,6 +721,8 @@ class AgentOS:
         self.workflows: Optional[List[Union[Workflow, RemoteWorkflow, WorkflowFactory]]] = workflows
         self.a2a_interface = a2a_interface
         self.knowledge = knowledge
+        self.evals = evals
+        self._eval_suites: Optional[List[EvalSuite]] = None
         self.filesystems: List["FileSystem"] = self._normalize_filesystems(filesystem)
         self.settings = settings if settings is not None else AgentOSSettings()
         self._docs_enabled = docs_enabled
@@ -736,6 +742,7 @@ class AgentOS:
 
         self.name = name
 
+        self._explicit_id = id
         self.id = id
         if not self.id:
             self.id = generate_id(self.name) if self.name else str(uuid4())
@@ -748,7 +755,6 @@ class AgentOS:
         self.telemetry = telemetry
         self.tracing = tracing
 
-        self._public_explicit_id = id
         self.public = public
         self.mcp_config: Optional[MCPConfig] = None
         # ``mcp_server`` is the deprecated alias for ``mcp``.
@@ -1057,6 +1063,7 @@ class AgentOS:
 
         # Check for duplicate IDs
         self._raise_if_duplicate_ids()
+        self._drop_invalid_eval_suites()
 
         if self.tracing:
             self._setup_tracing()
@@ -1201,6 +1208,8 @@ class AgentOS:
 
         # Check for duplicate IDs
         self._raise_if_duplicate_ids()
+        self._drop_invalid_eval_suites()
+        app.state.eval_suites = self._eval_suites
         self._auto_discover_databases()
         self._auto_discover_media_storage()
         self._auto_discover_knowledge_instances()
@@ -1287,6 +1296,7 @@ class AgentOS:
                 dbs=self.dbs,
                 agents=self._agents or None,  # type: ignore[arg-type]
                 teams=self._teams or None,  # type: ignore[arg-type]
+                eval_suites=self._eval_suites,
             ),
             get_metrics_router(
                 dbs=self.dbs,
@@ -1509,6 +1519,47 @@ class AgentOS:
 
         if duplicate_ids:
             raise ValueError(f"Duplicate IDs found in AgentOS: {', '.join(repr(id_) for id_ in duplicate_ids)}")
+
+    def _drop_invalid_eval_suites(self) -> None:
+        """Keep only the eval suites this OS can serve: a unique id, at least one case, and every case
+        running the same local agent or team registered on this OS.
+
+        Any other suite is dropped with a warning instead of raising: an eval suite is optional, so a
+        misconfigured one must never stop the OS.
+        """
+        agents = self._agents
+        teams = self._teams
+        registered: List[EvalSuite] = []
+        seen_ids: set[str] = set()
+        for eval_suite in self.evals or []:
+            if not eval_suite.id or not eval_suite.cases:
+                log_warning(f"Eval suite '{eval_suite.id}' is not served: it needs an id and at least one case.")
+                continue
+            if eval_suite.id in seen_ids:
+                log_warning(f"Eval suite '{eval_suite.id}' is not served: another eval suite already uses this id.")
+                continue
+            unregistered = [
+                case
+                for case in eval_suite.cases
+                if (case.agent is not None and not any(case.agent is agent for agent in agents))
+                or (case.team is not None and not any(case.team is team for team in teams))
+            ]
+            if unregistered:
+                log_warning(
+                    f"Eval suite '{eval_suite.id}' is not served: case '{unregistered[0].name}' runs an agent or "
+                    "team that is not registered on this AgentOS. Pass the same object in agents= or teams=."
+                )
+                continue
+            # One target per suite, as every eval stamps exactly one agent or team.
+            if len({id(case.agent if case.agent is not None else case.team) for case in eval_suite.cases}) > 1:
+                log_warning(
+                    f"Eval suite '{eval_suite.id}' is not served: its cases run more than one agent or team. "
+                    "Split it into one suite per agent or team."
+                )
+                continue
+            seen_ids.add(eval_suite.id)
+            registered.append(eval_suite)
+        self._eval_suites = registered or None
 
     @property
     def _agents(self) -> List[Agent]:
@@ -2533,6 +2584,7 @@ class AgentOS:
                 dbs=self.dbs,
                 agents=self._agents or None,  # type: ignore[arg-type]
                 teams=self._teams or None,  # type: ignore[arg-type]
+                eval_suites=self._eval_suites,
             ),
             get_metrics_router(
                 dbs=self.dbs,
@@ -2699,6 +2751,8 @@ class AgentOS:
             if not getattr(interface, "authenticates_own_requests", False):
                 scope_mappings.update(interface.get_scope_mappings())
         fastapi_app.state.scope_mappings = scope_mappings
+        # Discovery follows live registrations without adding grants to route requirements.
+        fastapi_app.state.component_scopes = self._component_scopes
 
         # Update CORS middleware
         origin_policy = update_cors_middleware(
@@ -2714,6 +2768,8 @@ class AgentOS:
         # This allows middleware (like JWT) to access these values
         fastapi_app.state.agent_os_id = self.id
         fastapi_app.state.cors_allowed_origins = self.cors_allowed_origins
+        # The schedule permission check resolves a suite run endpoint to the suite's agent or team
+        fastapi_app.state.eval_suites = self._eval_suites
 
         # Store internal service token for scheduler auth bypass
         if self._internal_service_token:
@@ -2853,6 +2909,33 @@ class AgentOS:
             self._schedule_app = fastapi_app
         return fastapi_app
 
+    async def _should_provision_credentials(self) -> bool:
+        store = self._authz_role_store
+        if not self.auto_provision_dbs or store is None or not store._has_declared_accounts:
+            return False
+        db = self._service_account_db
+        engine = getattr(db, "db_engine", None)
+        if engine is None or engine.dialect.name not in ("sqlite", "postgresql"):
+            return False
+        from agno.db.sql.service_account_tokens import _is_new_account_table
+
+        return await _is_new_account_table(db)
+
+    async def _ainitialize_service_accounts(self, app: FastAPI, *, create_credentials: bool) -> None:
+        from agno.os.service_accounts import _prepare_credentials
+
+        if self._authz_role_store is None:
+            return
+        await self._authz_role_store._aprovision_service_accounts(self._service_account_db)
+        await self._authz_role_store._araise_if_former_manager_policies()
+        # An unnamed app has a random runtime ID. Its database is the stable namespace.
+        await _prepare_credentials(
+            app,
+            deployment_id=(self.id or "") if self._explicit_id or self.name else "",
+            explicit_id=bool(self._explicit_id),
+            create=create_credentials,
+        )
+
     def _get_service_account_verifier(self) -> Optional[Any]:
         """Get (lazily creating) the verifier for service account tokens.
 
@@ -2865,7 +2948,8 @@ class AgentOS:
 
             self._service_account_verifier = ServiceAccountVerifier(
                 db=self._service_account_db,
-                cache_ttl_seconds=self.settings.service_account_cache_ttl_seconds,
+                # Public deployments must see revocation on every replica before admitting a private run.
+                cache_ttl_seconds=0 if self.public is not None else self.settings.service_account_cache_ttl_seconds,
             )
         return self._service_account_verifier
 
@@ -3089,6 +3173,23 @@ class AgentOS:
                 self.scope_mappings = self.service_account_scope_mappings = self._route_scope_mappings(scope_mappings)
 
         fastapi_app.add_middleware(_AppAuthMiddleware, **middleware_kwargs)
+
+    def _component_scopes(self) -> Iterator[str]:
+        """Named grants for registered components, including remote and factory-backed routes."""
+        for kind in ("agents", "teams", "workflows"):
+            for source in (self, self.registry):
+                for component in getattr(source, kind, None) or ():
+                    component_id = getattr(component, "id", None)
+                    # A wildcard grants the entire resource type. Colons delimit scope segments.
+                    if (
+                        not isinstance(component_id, str)
+                        or not component_id
+                        or "*" in component_id
+                        or ":" in component_id
+                    ):
+                        continue
+                    yield f"{kind}:{component_id}:read"
+                    yield f"{kind}:{component_id}:run"
 
     def _admin_api_routers(self) -> List[Any]:
         """The admin-API routers to mount, so there is never a manual ``include_router``.

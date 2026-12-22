@@ -76,9 +76,7 @@ def test_url_object_preserves_credentials_and_tls(factory):
     engine.dispose()
 
 
-def test_connect_args_reach_driver_without_network(factory):
-    options = {"connect_timeout": 3, "prepare_threshold": None}
-    engine = sync_engine(factory("postgresql://user:password@localhost/db", connect_args=options))
+def driver_params(engine):
     captured = {}
 
     class StopBeforeNetwork(Exception):
@@ -91,6 +89,13 @@ def test_connect_args_reach_driver_without_network(factory):
 
     with pytest.raises(StopBeforeNetwork):
         engine.connect()
+    return captured
+
+
+def test_connect_args_reach_driver_without_network(factory):
+    options = {"connect_timeout": 3, "prepare_threshold": None}
+    engine = sync_engine(factory("postgresql://user:password@localhost/db", connect_args=options))
+    captured = driver_params(engine)
     assert captured["connect_timeout"] == 3
     assert captured["prepare_threshold"] is None
     assert options == {"connect_timeout": 3, "prepare_threshold": None}
@@ -111,6 +116,7 @@ def test_explicit_driver_preserved(factory_name, sqlalchemy_name, driver):
     with patch.object(module, sqlalchemy_name) as create:
         getattr(module, factory_name)(url)
     assert create.call_args.args[0] == make_url(url)
+    assert "connect_args" not in create.call_args.kwargs
 
 
 def test_other_database_rejected_without_echoing_credentials(factory):
@@ -142,3 +148,125 @@ def test_shared_engine_does_not_serialize_credentials():
     assert db.db_engine is engine
     assert db.to_dict()["db_url"] is None
     engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "query,overrides,expected",
+    [
+        ("sslrootcert=system", {}, {"sslrootcert": "system"}),
+        ("sslrootcert=system&sslmode=require", {}, {"sslrootcert": "system", "sslmode": "require"}),
+        (
+            "sslrootcert=system",
+            {"sslrootcert": "/private/organization.pem", "sslmode": "verify-full"},
+            {"sslrootcert": "/private/organization.pem", "sslmode": "verify-full"},
+        ),
+        (
+            "sslrootcert=%2Fcustom%20roots%2Fca.pem&sslmode=verify-full",
+            {},
+            {"sslrootcert": "/custom roots/ca.pem", "sslmode": "verify-full"},
+        ),
+    ],
+)
+def test_native_tls_and_connect_args_precedence(factory, query, overrides, expected, monkeypatch):
+    monkeypatch.setenv("SSL_CERT_FILE", "/deployment/ca.pem")
+    url = "postgres://user%40name:p%40ss%3A%2F%23%25@localhost:6432/db?application_name=test&" + query
+    options = {"prepare_threshold": None, **overrides}
+    execution = {"logging_token": "test"}
+    engine = sync_engine(factory(url, connect_args=options, execution_options=execution, pooler_mode="session"))
+    captured = driver_params(engine)
+    assert captured["user"] == "user@name" and captured["password"] == "p@ss:/#%"
+    assert captured["application_name"] == "test" and captured["prepare_threshold"] is None
+    assert {k: v for k, v in captured.items() if k.startswith("ssl")} == expected
+    assert "pooler_mode" not in captured and "agno_pooler_mode" not in captured
+    assert options == {"prepare_threshold": None, **overrides}
+    assert engine.get_execution_options() == {"logging_token": "test", "agno_pooler_mode": "session"}
+    assert execution == {"logging_token": "test"}
+    engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "mode,options,expected",
+    [
+        (None, {}, {}),
+        ("direct", {}, {}),
+        ("session", {}, {}),
+        ("transaction", {}, {"prepare_threshold": None}),
+        ("statement", {}, {"prepare_threshold": None}),
+        ("transaction", {"prepare_threshold": 5}, {"prepare_threshold": 5}),
+    ],
+)
+def test_transaction_pooling_disables_prepared_statements(factory, mode, options, expected):
+    original = dict(options)
+    engine = sync_engine(factory("postgresql://localhost/db", pooler_mode=mode, connect_args=options))
+    captured = driver_params(engine)
+    assert {k: v for k, v in captured.items() if k == "prepare_threshold"} == expected
+    assert options == original
+    engine.dispose()
+
+
+@pytest.mark.parametrize("mode", [None, "transaction"])
+@pytest.mark.parametrize("options,expected", [(None, 0), ({"prepare_threshold": 7}, 7)])
+def test_url_prepare_threshold_reaches_driver_as_integer(factory, mode, options, expected):
+    url = "postgresql://localhost/db?prepare_threshold=0"
+    engine = sync_engine(factory(url, pooler_mode=mode, connect_args=options or {}))
+    assert driver_params(engine)["prepare_threshold"] == expected
+    engine.dispose()
+
+
+def test_invalid_url_prepare_threshold_is_rejected_without_credentials(factory):
+    with pytest.raises(ValueError, match="^prepare_threshold in the database URL must be an integer$"):
+        factory("postgresql://user:secret@localhost/db?prepare_threshold=none")
+
+
+def test_pooler_mode_accepts_empty_execution_options(factory):
+    engine = sync_engine(factory("postgresql://localhost/db", pooler_mode="session", execution_options=None))
+    assert engine.get_execution_options() == {"agno_pooler_mode": "session"}
+    engine.dispose()
+
+
+def test_transaction_pooling_leaves_other_drivers_unchanged():
+    from agno.db.postgres import engine as module
+
+    with patch.object(module, "create_engine") as create:
+        module.create_postgres_engine("postgresql+psycopg2://localhost/db", pooler_mode="transaction")
+    assert "connect_args" not in create.call_args.kwargs
+
+
+def test_invalid_pooler_mode_is_rejected_without_credentials(factory):
+    with pytest.raises(ValueError, match="^pooler_mode must be direct, session, transaction or statement$"):
+        factory("postgresql://user:secret@localhost/db", pooler_mode="transacton")
+
+
+@pytest.mark.parametrize("mode", ["direct", "session", "transaction"])
+@pytest.mark.parametrize(
+    "timeout,expected",
+    [(None, 3), ("0", 3), ("-1", 3), ("60", 3), ("2", 2), ("2.0", 2), (1, 1), (60, 3), (0.5, 1), ("0.5", 1)],
+)
+def test_bounded_connect_parameters_leave_application_engine_unchanged(mode, timeout, expected):
+    from agno.db.postgres._bounded import bounded_engine
+
+    url = "postgresql://localhost/db?sslrootcert=system"
+    args = {"options": "-c search_path=app"}
+    if isinstance(timeout, str):
+        url += "&connect_timeout=" + timeout
+    elif timeout is not None:
+        args["connect_timeout"] = timeout
+    source = create_postgres_engine(url, pooler_mode=mode, connect_args=args)
+    bounded = bounded_engine(source, capacity=1)
+    try:
+        with patch.object(source.dialect, "connect", side_effect=RuntimeError("stop before network")) as connect:
+            with pytest.raises(RuntimeError, match="stop before network"):
+                bounded.connect()
+            params = connect.call_args.kwargs
+            assert params["connect_timeout"] == expected
+            assert params["sslrootcert"] == "system"
+            assert params["options"].startswith("-c search_path=app")
+            if mode != "direct":
+                assert params["options"] == "-c search_path=app"
+            with pytest.raises(RuntimeError, match="stop before network"):
+                source.connect()
+            assert connect.call_args.kwargs.get("connect_timeout") == timeout
+            assert connect.call_args.kwargs["options"] == "-c search_path=app"
+    finally:
+        bounded.dispose()
+        source.dispose()

@@ -5,14 +5,17 @@ opaque tokens following the GitHub PAT model: the token is random, only its SHA-
 is stored (in the AgentOS database), the plaintext is returned exactly once at creation,
 and revocation is native (see the caching note below for its timing).
 
-Tokens look like ``agno_pat_<base62>`` and authenticate through the same middleware as
+Named credentials for deployment identities carry a separate prefix, use the current
+managed role, and check the shared account and credential on every authentication.
+
+Legacy tokens look like ``agno_pat_<base62>`` and authenticate through the same middleware as
 JWTs. A verified service account attaches to the request with ``user_id`` set to its
 principal (``sa:<name>``) and ``scopes`` set to the account's stored scopes. Unlike JWT
 claims, service account scopes are first-party ACL data owned by this AgentOS instance,
 so they are enforced in every deployment mode - including ``os_security_key`` mode and
 ``validate=False`` mode, where JWT scopes are not.
 
-Successful verifications are cached in-process for a short TTL (default 30s) so PAT auth
+Successful legacy verifications are cached in-process for a short TTL (default 30s) so PAT auth
 does not hit the database on every request. Revocation takes effect within that TTL
 across worker processes, and immediately on the worker that processes the revoke (the
 ``DELETE`` handler evicts the local cache entry). Set the cache TTL to 0 for strict
@@ -20,6 +23,7 @@ instant revocation - every request verifies against the database. Token expiry i
 honored, even on a cache hit.
 """
 
+import asyncio
 import secrets
 import time
 from collections import OrderedDict
@@ -38,12 +42,15 @@ from agno.db.schemas.service_accounts import SERVICE_ACCOUNT_PRINCIPAL_PREFIX, S
 from agno.db.schemas.service_accounts import (
     is_valid_service_account_name as is_valid_service_account_name,
 )
+from agno.exceptions import MigrationRequiredError
 from agno.os.scopes import AgentOSScope, check_route_scopes, parse_scope
 from agno.utils.log import log_debug, log_error, log_warning
 from agno.utils.string import hash_string_sha256
 
 # Prefix makes tokens greppable for secret scanners.
 TOKEN_PREFIX = "agno_pat_"
+# Legacy secrets are base62, so this discriminator never overlaps an existing credential.
+_MANAGED_PREFIX = TOKEN_PREFIX + "v2_"
 
 # How many characters of the plaintext token are stored for display purposes
 # (the literal prefix plus 7 random characters).
@@ -94,8 +101,12 @@ def generate_token() -> Tuple[str, str, str]:
         Tuple of (plaintext, token_hash, token_prefix). The plaintext must be returned
         to the caller exactly once and never persisted.
     """
-    plaintext = TOKEN_PREFIX + _base62_encode(secrets.token_bytes(32))
-    return plaintext, hash_token(plaintext), plaintext[:TOKEN_DISPLAY_PREFIX_LENGTH]
+    return _generate_token(TOKEN_PREFIX)
+
+
+def _generate_token(prefix: str) -> Tuple[str, str, str]:
+    plaintext = prefix + _base62_encode(secrets.token_bytes(32))
+    return plaintext, hash_token(plaintext), plaintext[: len(prefix) + TOKEN_DISPLAY_PREFIX_LENGTH - len(TOKEN_PREFIX)]
 
 
 def get_invalid_scopes(scopes: List[str], admin_scope: Optional[str] = None) -> List[str]:
@@ -136,6 +147,9 @@ class VerificationStatus(str, Enum):
 class ServiceAccountVerification:
     status: VerificationStatus
     account: Optional[ServiceAccount] = None
+    role_id: Optional[str] = None
+    credential_id: Optional[str] = None
+    expires_at: Optional[int] = None
 
     @property
     def ok(self) -> bool:
@@ -248,6 +262,9 @@ class ServiceAccountVerifier:
         last_used_max_entries: int = 2048,
     ):
         self.db = db
+        self._credentials: Optional[Any] = None
+        self._credential_migration_required = False
+        self._authorization: Optional[Any] = None
         self.last_used_write_interval = last_used_write_interval
         self.last_used_max_entries = last_used_max_entries
         self._limiter = _FailedLookupLimiter()
@@ -267,6 +284,20 @@ class ServiceAccountVerifier:
         """Verify a plaintext token. Returns a verification result, never raises."""
         key = client_key or "unknown"
         token_hash = hash_token(token)
+
+        if token.startswith(_MANAGED_PREFIX):
+            # The token and the account are independently revocable across replicas.
+            try:
+                result = await self._verify_managed(digest=token_hash)
+            except Exception:
+                log_error("Service account credential lookup unavailable")
+                return ServiceAccountVerification(VerificationStatus.UNAVAILABLE)
+            if result.ok:
+                return result
+            if self._limiter.is_limited(key):
+                return ServiceAccountVerification(VerificationStatus.THROTTLED)
+            self._limiter.record_failure(key)
+            return result
 
         # Serve a recently-verified token from the cache (expiry re-checked in get()).
         cached = self._cache.get(token_hash)
@@ -310,6 +341,32 @@ class ServiceAccountVerifier:
         self._limiter.record_failure(key)
         return ServiceAccountVerification(status=VerificationStatus.INVALID)
 
+    async def _verify_managed(
+        self, *, digest: Optional[str] = None, token_id: Optional[str] = None
+    ) -> ServiceAccountVerification:
+        invalid = ServiceAccountVerification(VerificationStatus.INVALID)
+        if self._credentials is None or self._authorization is None:
+            return invalid
+        row = await self._credentials._lookup(digest=digest, token_id=token_id)
+        if row is None:
+            return invalid
+        declared = self._authorization.service_accounts.get(row["name"])
+        if not declared or declared._id != row["id"] or declared.role.id != row["role_id"]:
+            return invalid
+        if not await _external_role_allowed(self._authorization, declared):
+            return invalid
+        # A stale replica rejecting the binding must not count as a successful use.
+        now = int(time.time())
+        if digest and (row["used"] or 0) < now - 60:
+            await self._credentials._touch_token(row["credential_id"], now)
+        return ServiceAccountVerification(
+            VerificationStatus.OK,
+            ServiceAccount.from_dict(row),
+            declared.role.id,
+            row["credential_id"],
+            row["token_expiry"],
+        )
+
     async def _maybe_touch_last_used(self, account: ServiceAccount) -> None:
         # Throttle on the monotonic clock (immune to wall-clock steps that could otherwise
         # suppress writes indefinitely); persist the wall-clock time as the actual value.
@@ -332,6 +389,127 @@ class ServiceAccountVerifier:
                 )
         except Exception as e:
             log_warning(f"Could not update last_used_at for service account '{account.name}': {e}")
+
+
+async def _prepare_credentials(app: Any, *, deployment_id: str, explicit_id: bool, create: bool) -> None:
+    """Provision new identities without changing existing role assignments or retiring accounts."""
+    verifier = getattr(app.state, "service_account_verifier", None)
+    store = getattr(app.state, "role_store", None)
+    if not isinstance(verifier, ServiceAccountVerifier) or not store:
+        return
+    db = verifier.db
+    engine = getattr(db, "db_engine", None)
+    if engine is None or engine.dialect.name not in ("postgresql", "sqlite"):
+        return
+
+    from sqlalchemy.exc import OperationalError, ProgrammingError
+
+    from agno.db.sql.service_account_bindings import bind_service_accounts
+    from agno.db.sql.service_account_tokens import CredentialStore
+    from agno.os.authz.audit import DbAuditSink
+
+    # The local audit record already feeds a co-located database sink.
+    sink = store._audit_sink
+    if isinstance(sink, DbAuditSink):
+        audit_db = sink._db
+        other = getattr(audit_db, "db_engine", None)
+        same_database = engine is other or (
+            engine.url.database not in (None, "", ":memory:") and engine.url == getattr(other, "url", None)
+        )
+        if (
+            same_database
+            and getattr(db, "db_schema", None) == getattr(audit_db, "db_schema", None)
+            and db.authz_audit_table_name == audit_db.authz_audit_table_name
+        ):
+            sink = None
+    verifier._credential_migration_required = False
+    try:
+        credentials = await CredentialStore._prepare(
+            db,
+            deployment_id,
+            create=create,
+            sink=sink,
+        )
+        if credentials is None:
+            verifier._credential_migration_required = True
+            if store._has_declared_accounts:
+                log_warning(str(_credential_migration_error(db)))
+    except ProgrammingError as exc:
+        # PostgreSQL can grant workers access to existing accounts without CREATE.
+        sqlstate = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
+        if not (create and sqlstate == "42501"):
+            raise
+        log_warning(
+            "Cannot provision service account credentials with this database user. "
+            "Run MigrationManager(db).up(table_type='service_accounts') as the schema owner and restart. "
+            "Credential management is unavailable until then."
+        )
+        credentials = None
+    except (ConnectionError, OperationalError):
+        # A JWT-only deployment can serve token scopes while its optional role database is down.
+        if store._has_declared_accounts:
+            raise
+        log_warning("Account database unavailable. Restart when it recovers to enable credential management.")
+        credentials = None
+    if credentials is not None:
+        await bind_service_accounts(
+            credentials, store.service_accounts, store.scheduler_service_account, explicit_id=explicit_id
+        )
+    verifier._credentials = credentials
+    verifier._authorization = store
+
+
+def _credential_migration_error(db: Any) -> MigrationRequiredError:
+    return MigrationRequiredError(
+        table_name=db.service_accounts_table_name,
+        message=f"Named credentials require migrating {db.service_accounts_table_name}. "
+        "Run `await MigrationManager(db).up(table_type='service_accounts')` on the account database and restart.",
+    )
+
+
+def reconcile_service_accounts(app: Any) -> None:
+    """Run a one-off reconciliation with a fresh app, managing its lifespan in a sync deployment job."""
+
+    async def apply_release() -> None:
+        async with app.router.lifespan_context(app):
+            await areconcile_service_accounts(app)
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        asyncio.run(apply_release())
+        return
+    raise RuntimeError("Use await areconcile_service_accounts(app) inside the running app lifespan.")
+
+
+async def areconcile_service_accounts(app: Any) -> None:
+    """Apply the complete declaration set once from an authoritative release during app lifespan.
+
+    Reassign roles and permanently revoke credentials for removed accounts. Never
+    call this from replica startup or from a request handler.
+    """
+    from agno.db.sql.service_account_bindings import bind_service_accounts
+
+    verifier = getattr(app.state, "service_account_verifier", None)
+    credentials = getattr(verifier, "_credentials", None)
+    store = getattr(app.state, "role_store", None)
+    if verifier is not None and verifier._credential_migration_required:
+        raise _credential_migration_error(verifier.db)
+    if credentials is None or store is None:
+        raise RuntimeError("Reconciliation requires a started AgentOS app with managed credential storage")
+    await bind_service_accounts(
+        credentials, store.service_accounts, store.scheduler_service_account, explicit_id=False, reconcile=True
+    )
+
+
+async def _external_role_allowed(store: Any, account: Any) -> bool:
+    """A change to a machine role cannot turn a bearer into an administrator or token issuer."""
+    if account == store.scheduler_service_account or await store.aget_role(account.role.id) is None:
+        return False
+    for scope in ("agent_os:admin", "service_accounts:write", "service_accounts:delete"):
+        if await account._allows_scopes(store.provider, [scope]):
+            return False
+    return True
 
 
 async def authenticate_service_account_request(
@@ -372,24 +550,64 @@ async def authenticate_service_account_request(
     # authorization gates (require_resource_access etc.) must be active too.
     request.state.authorization_enabled = True
     request.state.service_account_name = account.name
-    if admin_scope:
-        request.state.admin_scope = admin_scope
+    # A mounted child may use the default admin scope even if its parent overrides it.
+    request.state.admin_scope = admin_scope or AgentOSScope.ADMIN.value
     if user_isolation is not None:
         request.state.user_isolation_enabled = user_isolation
 
-    scope_check = check_route_scopes(
-        list(account.scopes),
-        scope_mappings,
-        request.method,
-        get_route_path(request.scope),
-        admin_scope=admin_scope,
-    )
+    from agno.os.authz.audit import arecord_decision
+
+    path = get_route_path(request.scope)
+    if result.role_id is not None:
+        from agno.os.auth import _authorization_context, _provider_for
+        from agno.os.middleware.jwt import _route_action
+        from agno.os.scopes import RouteScopeCheck, get_required_scopes_for_route, get_resource_context_from_path
+
+        request.state._agno_service_role = result.role_id
+        request.state._agno_credential_id = result.credential_id
+        required = get_required_scopes_for_route(scope_mappings, request.method, path)
+        kind, ident = get_resource_context_from_path(path)
+
+        ctx = _authorization_context(request, resource_type=kind, resource_id=ident, action=_route_action(required))
+        try:
+            provider = _provider_for(request)
+            allowed = not required or await provider.aauthorize_route(ctx, required)
+            scope_check = RouteScopeCheck(allowed, required)
+            if not allowed and request.method == "GET" and kind and not ident and required == [f"{kind}:read"]:
+                ctx.action = "read"
+                scope_check = RouteScopeCheck(True, required, await provider.aaccessible_resource_ids(ctx))
+        except Exception:
+            scope_check = RouteScopeCheck(False, required, reason="provider_error")
+    else:
+        scope_check = check_route_scopes(
+            list(account.scopes), scope_mappings, request.method, path, admin_scope=admin_scope
+        )
+
+    # PublicMiddleware records the final decision for private components. A broad
+    # grant can pass this gate and still fail the named-grant check there.
+    public_policy = getattr(getattr(request.scope.get("app"), "state", None), "public_route_policy", None)
+    if not scope_check.allowed or public_policy is None or not public_policy._is_private_run(request.method, path):
+        await arecord_decision(
+            request,
+            allowed=scope_check.allowed,
+            target=f"{request.method} {path}",
+            principal=account.principal,
+            required_scopes=scope_check.required_scopes,
+            scopes=request.state.scopes,
+            token=token,
+            reason=scope_check.reason,
+        )
+    if scope_check.reason == "provider_error":
+        return 503, "Authorization is temporarily unavailable", None
     request.state.required_scopes = scope_check.required_scopes
     if scope_check.accessible_resource_ids is not None:
         request.state.accessible_resource_ids = scope_check.accessible_resource_ids
     if not scope_check.allowed:
         return 403, "Insufficient permissions", scope_check.required_scopes
 
+    # Bind the successful verification and route check to this app. A mounted
+    # AgentOS shares request state with its parent, but can have a different DB.
+    request.state._agno_verified_pat_app = request.scope.get("app")
     log_debug(f"Service account authenticated: {account.principal}")
     return None
 
