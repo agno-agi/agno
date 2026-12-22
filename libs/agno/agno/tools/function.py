@@ -2521,7 +2521,15 @@ class FunctionCall(BaseModel):
                 # Check if the pre-hook has an fc argument
                 if "fc" in signature(self.function.pre_hook).parameters:
                     pre_hook_args["fc"] = self
-                self._safe_hook_call(self.function.pre_hook, pre_hook_args)
+                result = self._safe_hook_call(self.function.pre_hook, pre_hook_args)
+                if self._standalone:
+                    from inspect import isasyncgen, isawaitable, iscoroutine, isgenerator
+
+                    # A sync wrapper can hide an async check from signature inspection.
+                    if isawaitable(result) or isasyncgen(result) or isgenerator(result):
+                        if iscoroutine(result):
+                            result.close()
+                        raise TypeError("The pre-hook did not run to completion. Use async def for async checks.")
             except AgentRunException as e:
                 log_debug(f"{e.__class__.__name__}: {e}")
                 self.error = str(e)
