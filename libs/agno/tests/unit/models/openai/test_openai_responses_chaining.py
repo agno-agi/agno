@@ -358,3 +358,66 @@ async def test_count_tokens_counts_the_whole_history_despite_stored_response_ids
     assert path.endswith("/responses/input_tokens")
     assert "previous_response_id" not in payload
     assert [item["content"] for item in payload["input"]] == ["first question", "first answer", "second question"]
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.parametrize("store", [None, False])
+async def test_count_tokens_includes_the_system_message(mode, store):
+    """The system message is counted whether it travels as instructions or as an input item."""
+    requests = []
+
+    def handle(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={"object": "response.input_tokens", "input_tokens": 123})
+
+    transport = httpx.MockTransport(handle)
+    messages = [Message(role="system", content="Rules"), Message(role="user", content="Hi")]
+    with OpenAI(api_key="test", http_client=httpx.Client(transport=transport)) as client:
+        async with AsyncOpenAI(api_key="test", http_client=httpx.AsyncClient(transport=transport)) as async_client:
+            model = OpenAIResponses(id="gpt-5.6-luna", store=store, client=client, async_client=async_client)
+            if mode == "sync":
+                model.count_tokens(messages)
+            else:
+                await model.acount_tokens(messages)
+
+    user_item = {"role": "user", "content": "Hi"}
+    if store is False:
+        assert requests[0]["input"] == [{"role": "developer", "content": "Rules"}, user_item]
+        assert requests[0].get("instructions") is None
+    else:
+        assert requests[0]["input"] == [user_item]
+        assert requests[0]["instructions"] == "Rules"
+
+
+@pytest.mark.parametrize("mode", ["sync", "async", "sync_stream", "async_stream"])
+@pytest.mark.parametrize("system, expected", [("Rules", "Rules\n\nCustom"), (None, "Custom")])
+async def test_request_params_instructions_keep_the_system_message(response_client, mode, system, expected):
+    """Instructions set in request_params are added to the system message, not sent in its place."""
+    requests, transport = response_client
+    request_params = {"instructions": "Custom"}
+    messages = [Message(role="user", content="Hi")]
+    if system:
+        messages.insert(0, Message(role="system", content=system))
+    with OpenAI(api_key="test", http_client=httpx.Client(transport=transport)) as client:
+        async with AsyncOpenAI(api_key="test", http_client=httpx.AsyncClient(transport=transport)) as async_client:
+            model = OpenAIResponses(
+                id="gpt-5.6-luna", request_params=request_params, client=client, async_client=async_client
+            )
+            await _invoke(model, mode, messages)
+
+    assert requests[0]["instructions"] == expected
+    assert requests[0]["input"] == [{"role": "user", "content": "Hi"}]
+    assert request_params == {"instructions": "Custom"}
+
+
+@pytest.mark.parametrize("mode", ["sync", "async", "sync_stream", "async_stream"])
+async def test_a_lone_system_message_stays_in_the_input(response_client, mode):
+    """The API rejects an empty input, so a system message with nothing beside it is sent as an item."""
+    requests, transport = response_client
+    with OpenAI(api_key="test", http_client=httpx.Client(transport=transport)) as client:
+        async with AsyncOpenAI(api_key="test", http_client=httpx.AsyncClient(transport=transport)) as async_client:
+            model = OpenAIResponses(id="gpt-5.6-luna", client=client, async_client=async_client)
+            await _invoke(model, mode, [Message(role="system", content="Rules")])
+
+    assert requests[0]["input"] == [{"role": "developer", "content": "Rules"}]
+    assert "instructions" not in requests[0]

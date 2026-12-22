@@ -130,6 +130,30 @@ class OpenAIResponses(Model):
         """
         return self.use_previous_response_id and self._effective_store() is not False
 
+    def _sends_system_as_instructions(self, messages: List[Message]) -> bool:
+        """Whether the system message leaves the input. Alone it stays, as the API rejects an empty input."""
+        return (
+            self._using_reasoning_model()
+            and self._chains_responses()
+            and any(message.role != "system" for message in messages)
+        )
+
+    def _chained_instructions(self, messages: Optional[List[Message]]) -> Optional[str]:
+        """The system message as instructions when chaining, followed by any set in request_params.
+
+        A chained response keeps the earlier input items but not the earlier instructions, so
+        sending it this way reaches the model as rebuilt for this run.
+        """
+        if messages is None or not self._sends_system_as_instructions(messages):
+            return None
+        parts = [content for m in messages if m.role == "system" and (content := m.get_content_string())]
+        if not parts:
+            return None
+        custom = (self.request_params or {}).get("instructions")
+        if isinstance(custom, str) and custom:
+            parts.append(custom)
+        return "\n\n".join(parts)
+
     def _chain_rejected(self, request_params: Dict[str, Any], exc: "APIStatusError") -> bool:
         """Whether the request failed only because the response Agno chained from no longer exists.
 
@@ -457,12 +481,6 @@ class OpenAIResponses(Model):
                 request_params["include"] = include_list
 
             else:
-                # A chained response keeps the earlier input items but not the earlier instructions,
-                # so the system message goes as instructions to reach the model as rebuilt for this run.
-                system_content = [message.get_content_string() for message in messages if message.role == "system"]
-                if system_content:
-                    request_params["instructions"] = "\n\n".join(system_content)
-
                 # Check if the last assistant message has a previous_response_id to continue from
                 previous_response_id = None
                 for msg in reversed(messages):
@@ -482,6 +500,11 @@ class OpenAIResponses(Model):
         # Add additional request params if provided
         if self.request_params:
             request_params.update(self.request_params)
+
+        # Set after request_params, whose own instructions are already merged in.
+        instructions = self._chained_instructions(messages)
+        if instructions is not None:
+            request_params["instructions"] = instructions
 
         if request_params:
             log_debug(f"Calling {self.provider} with request parameters: {request_params}", log_level=2)
@@ -711,8 +734,7 @@ class OpenAIResponses(Model):
         messages_to_format = messages
         previous_response_id: Optional[str] = None
 
-        chains_responses = self._using_reasoning_model() and self._chains_responses()
-        if chains_responses:
+        if self._using_reasoning_model() and self._chains_responses():
             # Detect whether we're chaining via previous_response_id. If so, we should NOT
             # re-send prior function_call items; the Responses API already has the state and
             # expects only the corresponding function_call_output items.
@@ -734,9 +756,10 @@ class OpenAIResponses(Model):
 
         fc_id_to_call_id = self._build_fc_id_to_call_id_map(messages)
 
+        system_as_instructions = self._sends_system_as_instructions(messages)
         for message in messages_to_format:
-            # The system message is sent as instructions instead (see get_request_params).
-            if chains_responses and message.role == "system":
+            # The system message is sent as instructions instead (see _chained_instructions).
+            if system_as_instructions and message.role == "system":
                 continue
 
             # Without a response to chain from, replay reasoning before the assistant's text or
@@ -857,7 +880,7 @@ class OpenAIResponses(Model):
             response = self.get_client().responses.input_tokens.count(
                 model=self.id,
                 input=formatted_input,  # type: ignore
-                instructions=self.instructions,  # type: ignore
+                instructions=self._chained_instructions(messages) or self.instructions,  # type: ignore
                 tools=formatted_tools,  # type: ignore
             )
             return response.input_tokens + count_schema_tokens(output_schema, self.id)
@@ -883,7 +906,7 @@ class OpenAIResponses(Model):
             response = await self.get_async_client().responses.input_tokens.count(
                 model=self.id,
                 input=formatted_input,  # type: ignore
-                instructions=self.instructions,  # type: ignore
+                instructions=self._chained_instructions(messages) or self.instructions,  # type: ignore
                 tools=formatted_tools,  # type: ignore
             )
             return response.input_tokens + count_schema_tokens(output_schema, self.id)
