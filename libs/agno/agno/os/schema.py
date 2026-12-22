@@ -19,7 +19,7 @@ from agno.agent.factory import AgentFactory
 from agno.agent.protocol import AgentProtocol
 from agno.agent.remote import RemoteAgent
 from agno.db.base import SessionType
-from agno.db.utils import detect_session_type
+from agno.db.utils import component_config_without_credentials, detect_session_type
 from agno.os.config import (
     ChatConfig,
     CompanySectionConfig,
@@ -1473,6 +1473,12 @@ class ComponentResponse(BaseModel):
     # Set only on archived (soft-deleted) rows, so a mixed list can label them.
     deleted_at: Optional[int] = None
 
+    @field_validator("metadata", mode="before")
+    @classmethod
+    def _hide_database_connections(cls, value: Any) -> Any:
+        """Legacy catalog rows can still carry connection details."""
+        return component_config_without_credentials(value, public=True)
+
 
 class ConfigCreate(BaseModel):
     config: Dict[str, Any] = Field(..., description="The configuration data")
@@ -1494,6 +1500,12 @@ class ComponentConfigResponse(BaseModel):
     notes: Optional[str] = None
     created_at: int
     updated_at: Optional[int] = None
+
+    @field_validator("config", mode="before")
+    @classmethod
+    def _hide_database_connections(cls, value: Any) -> Any:
+        """Legacy catalog rows can still carry connection details."""
+        return component_config_without_credentials(value, public=True)
 
 
 class ComponentUpdate(BaseModel):

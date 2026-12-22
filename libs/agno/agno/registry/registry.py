@@ -23,7 +23,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ValidationError
 
-from agno.db.base import BaseDb
+from agno.db.base import AsyncBaseDb, BaseDb
 from agno.models.base import Model
 from agno.registry._reserved import RESERVED_MANAGER_IDS
 from agno.tools.function import RUNTIME_ONLY_FIELDS, Function, isolated_runtime_value
@@ -100,7 +100,7 @@ class Registry:
     id: str = field(default_factory=lambda: str(uuid4()))
     tools: List[Any] = field(default_factory=list)
     models: List[Model] = field(default_factory=list)
-    dbs: List[BaseDb] = field(default_factory=list)
+    dbs: List[Union[BaseDb, AsyncBaseDb]] = field(default_factory=list)
     vector_dbs: List[VectorDb] = field(default_factory=list)
     schemas: List[Type[BaseModel]] = field(default_factory=list)
     functions: List[Callable] = field(default_factory=list)
@@ -661,15 +661,14 @@ class Registry:
         """
         if self.component_db_declared:
             return self.component_db
-        return self.dbs[0] if self.dbs else None
+        return self.dbs[0] if self.dbs and isinstance(self.dbs[0], BaseDb) else None
 
     def add_db(self, db: Any) -> None:
         """Add a database unless one with the same id (or the same instance) is already present.
 
-        Only synchronous ``BaseDb`` instances are tracked, matching the registry's
-        db rehydration which is synchronous (see ``get_db``).
+        Runtime databases may be asynchronous. Only a synchronous db can serve the catalog.
         """
-        if not isinstance(db, BaseDb):
+        if not isinstance(db, (BaseDb, AsyncBaseDb)):
             return
         db_id = getattr(db, "id", None)
         if db_id is not None:
@@ -845,7 +844,7 @@ class Registry:
             return next((s for s in self.schemas if s.__name__ == name), None)
         return None
 
-    def get_db(self, db_id: str) -> Optional[BaseDb]:
+    def get_db(self, db_id: str) -> Optional[Union[BaseDb, AsyncBaseDb]]:
         """Get a database by id from the registry.
 
         Args:

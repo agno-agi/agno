@@ -12,6 +12,7 @@ from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.pool import QueuePool
 from sqlalchemy.util.queue import Queue
 
+from agno.db.postgres.engine import _CONNECT_TIMEOUT
 from agno.utils.bounded import WorkBudget
 
 _connecting: ContextVar = ContextVar("agno_bounded_connect", default=None)
@@ -90,7 +91,7 @@ def bounded_engine(source: Engine, *, capacity: int) -> Engine:
                 active_mode = _connecting.get()
                 if active_mode is not None:
                     bounded = dict(params)
-                    bounded.setdefault("connect_timeout", 3)
+                    bounded.setdefault("connect_timeout", _CONNECT_TIMEOUT)
                     if active_mode != "session":
                         options = bounded.get("options", "")
                         bounded["options"] = options + " -c statement_timeout=30000 -c lock_timeout=30000"

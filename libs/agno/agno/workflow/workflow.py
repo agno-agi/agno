@@ -40,7 +40,7 @@ from agno.agent.agent import Agent
 from agno.agents.base import BaseExternalAgent
 from agno.db.base import AsyncBaseDb, BaseDb, ComponentType, SessionType
 from agno.db.schemas.scheduler import strip_reserved_run_metadata
-from agno.db.utils import resolve_db_from_config
+from agno.db.utils import component_config_without_credentials, db_reference, resolve_db_from_config
 from agno.exceptions import InputCheckError, OutputCheckError, RunCancelledException
 from agno.media import Audio, File, Image, Video
 from agno.media.storage.base import AsyncMediaStorage, MediaStorage
@@ -1268,7 +1268,7 @@ class Workflow:
 
         # --- Database settings ---
         if self.db is not None and hasattr(self.db, "to_dict"):
-            config["db"] = self.db.to_dict()
+            config["db"] = db_reference(self.db.to_dict())
 
         # --- History settings ---
         config["add_workflow_history_to_steps"] = self.add_workflow_history_to_steps
@@ -1308,7 +1308,7 @@ class Workflow:
         if self.steps and isinstance(self.steps, list):
             config["steps"] = [step.to_dict() for step in self.steps if hasattr(step, "to_dict")]
 
-        return config
+        return component_config_without_credentials(config)
 
     @classmethod
     def from_dict(
@@ -1331,8 +1331,8 @@ class Workflow:
                 ComponentRehydrationError instead of degrading: the workflow's
                 input schema, and the step-level agents, teams and callable
                 refs (executors, evaluators, selectors, end conditions) the
-                flag is passed down to. An unresolvable serialized db config
-                warns and falls back to the caller's db in both modes.
+                flag is passed down to. A database reference must match the
+                catalog or a registered database.
 
         Returns:
             Workflow: Reconstructed workflow instance
@@ -1348,7 +1348,7 @@ class Workflow:
 
         # --- Handle DB reconstruction ---
         if "db" in config and isinstance(config["db"], dict):
-            resolved = resolve_db_from_config(config["db"], registry=registry)
+            resolved = resolve_db_from_config(config["db"], registry=registry, catalog_db=db, strict=strict)
             if resolved is not None:
                 config["db"] = resolved
             else:
