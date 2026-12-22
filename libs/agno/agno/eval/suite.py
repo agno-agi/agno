@@ -550,7 +550,7 @@ async def _run_case_body(
         if case.mock_tools or case.allow_unmocked_tools is False
         else None
     )
-    token = active_mocks.set(mocks) if mocks is not None else None
+    mock_token = active_mocks.set(mocks) if mocks is not None else None
     try:
         async for event in runner.arun(
             input=case.input,
@@ -614,8 +614,8 @@ async def _run_case_body(
         return
 
     finally:
-        if token is not None and mocks is not None:
-            active_mocks.reset(token)
+        if mock_token is not None and mocks is not None:
+            active_mocks.reset(mock_token)
             result.mocked_tools = tuple(mocks.calls)
             for error in dict.fromkeys(mocks.errors):
                 if error not in (result.error or ""):
@@ -680,11 +680,11 @@ async def _run_case_body(
     if composed and response is not None:
         from agno.scorer.citations import _inspections
 
-        token = _inspections.set({})
+        inspection_token = _inspections.set({})
         try:
             await _score_checks(case, result, response, checks)
         finally:
-            _inspections.reset(token)
+            _inspections.reset(inspection_token)
         if (
             case.short_circuit
             and not owns_criteria
