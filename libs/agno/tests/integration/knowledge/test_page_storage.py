@@ -3734,7 +3734,7 @@ def _pooler_engine(engine, mode, **kwargs):
         pytest.skip(f"set {variable} to a local PgBouncer wildcard endpoint")
     url = make_url(os.environ[variable])
     assert url.host in ("localhost", "127.0.0.1", "::1")
-    return create_postgres_engine(url.set(database=engine.url.database), pool_mode=mode, **kwargs)
+    return create_postgres_engine(url.set(database=engine.url.database), pooler_mode=mode, **kwargs)
 
 
 def test_transaction_pool_for_application_and_direct_refresh(engine, docs_site):

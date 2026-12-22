@@ -523,7 +523,7 @@ async def test_public_limiter_on_transaction_pool(engine, autocommit):
     url = make_url(os.environ["AGNO_PAGE_TEST_TRANSACTION_URL"])
     assert url.host in ("localhost", "127.0.0.1", "::1")
     options = {"isolation_level": "AUTOCOMMIT"} if autocommit else {}
-    pooled = create_postgres_engine(url.set(database=engine.url.database), pool_mode="transaction", **options)
+    pooled = create_postgres_engine(url.set(database=engine.url.database), pooler_mode="transaction", **options)
     try:
         app, public = application(pooled, "test-" + uuid4().hex)
         with TestClient(app) as client:

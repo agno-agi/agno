@@ -175,21 +175,71 @@ def test_native_tls_and_connect_args_precedence(factory, query, overrides, expec
     url = "postgres://user%40name:p%40ss%3A%2F%23%25@localhost:6432/db?application_name=test&" + query
     options = {"prepare_threshold": None, **overrides}
     execution = {"logging_token": "test"}
-    engine = sync_engine(factory(url, connect_args=options, execution_options=execution, pool_mode="session"))
+    engine = sync_engine(factory(url, connect_args=options, execution_options=execution, pooler_mode="session"))
     captured = driver_params(engine)
     assert captured["user"] == "user@name" and captured["password"] == "p@ss:/#%"
     assert captured["application_name"] == "test" and captured["prepare_threshold"] is None
     assert {k: v for k, v in captured.items() if k.startswith("ssl")} == expected
-    assert "pool_mode" not in captured and "agno_pool_mode" not in captured
+    assert "pooler_mode" not in captured and "agno_pooler_mode" not in captured
     assert options == {"prepare_threshold": None, **overrides}
-    assert engine.get_execution_options() == {"logging_token": "test", "agno_pool_mode": "session"}
+    assert engine.get_execution_options() == {"logging_token": "test", "agno_pooler_mode": "session"}
     assert execution == {"logging_token": "test"}
     engine.dispose()
 
 
-def test_invalid_pool_mode_is_rejected_without_credentials(factory):
-    with pytest.raises(ValueError, match="^pool_mode must be direct, session, transaction or statement$"):
-        factory("postgresql://user:secret@localhost/db", pool_mode="transacton")
+@pytest.mark.parametrize(
+    "mode,options,expected",
+    [
+        (None, {}, {}),
+        ("direct", {}, {}),
+        ("session", {}, {}),
+        ("transaction", {}, {"prepare_threshold": None}),
+        ("statement", {}, {"prepare_threshold": None}),
+        ("transaction", {"prepare_threshold": 5}, {"prepare_threshold": 5}),
+    ],
+)
+def test_transaction_pooling_disables_prepared_statements(factory, mode, options, expected):
+    original = dict(options)
+    engine = sync_engine(factory("postgresql://localhost/db", pooler_mode=mode, connect_args=options))
+    captured = driver_params(engine)
+    assert {k: v for k, v in captured.items() if k == "prepare_threshold"} == expected
+    assert options == original
+    engine.dispose()
+
+
+@pytest.mark.parametrize("mode", [None, "transaction"])
+@pytest.mark.parametrize("options,expected", [(None, 0), ({"prepare_threshold": 7}, 7)])
+def test_url_prepare_threshold_reaches_driver_as_integer(factory, mode, options, expected):
+    url = "postgresql://localhost/db?prepare_threshold=0"
+    engine = sync_engine(factory(url, pooler_mode=mode, connect_args=options or {}))
+    assert driver_params(engine)["prepare_threshold"] == expected
+    engine.dispose()
+
+
+def test_invalid_url_prepare_threshold_is_rejected_without_credentials(factory):
+    with pytest.raises(ValueError, match="^prepare_threshold in the database URL must be an integer$"):
+        factory("postgresql://user:secret@localhost/db?prepare_threshold=none")
+
+
+def test_pooler_mode_accepts_empty_execution_options(factory):
+    engine = sync_engine(factory("postgresql://localhost/db", pooler_mode="session", execution_options=None))
+    assert engine.get_execution_options() == {"agno_pooler_mode": "session"}
+    engine.dispose()
+
+
+def test_transaction_pooling_preserves_psycopg2_timeout_without_prepare_threshold(monkeypatch):
+    monkeypatch.delenv("PGCONNECT_TIMEOUT", raising=False)
+    monkeypatch.delenv("PGSERVICE", raising=False)
+    from agno.db.postgres import engine as module
+
+    with patch.object(module, "create_engine") as create:
+        module.create_postgres_engine("postgresql+psycopg2://localhost/db", pooler_mode="transaction")
+    assert create.call_args.kwargs["connect_args"] == {"connect_timeout": 3}
+
+
+def test_invalid_pooler_mode_is_rejected_without_credentials(factory):
+    with pytest.raises(ValueError, match="^pooler_mode must be direct, session, transaction or statement$"):
+        factory("postgresql://user:secret@localhost/db", pooler_mode="transacton")
 
 
 @pytest.mark.parametrize("db_class", [PostgresDb, AsyncPostgresDb])
@@ -258,7 +308,7 @@ def test_preserve_driver_specific_timeouts():
         assert create.call_args.kwargs["connect_args"] == {"timeout": 9}
     with patch.object(module, "create_engine") as create:
         create_postgres_engine("postgresql+pg8000://localhost/db")
-        assert "connect_args" not in create.call_args.kwargs
+        assert create.call_args.kwargs["connect_args"] == {"connect_timeout": 3}
         with patch.object(module, "find_spec", side_effect=lambda name: object() if name == "psycopg2" else None):
             create_postgres_engine("postgresql://localhost/db")
             assert create.call_args.args[0].drivername == "postgresql+psycopg2"
@@ -292,7 +342,8 @@ def test_invalid_query_argument_does_not_echo_credentials(factory):
 
 @pytest.mark.parametrize("mode", ["direct", "session", "transaction"])
 @pytest.mark.parametrize(
-    "timeout,expected", [(None, 3), ("0", 3), ("-1", 3), ("60", 3), ("2", 2), ("2.0", 2), (1, 1), (60, 3)]
+    "timeout,expected",
+    [(None, 3), ("0", 3), ("-1", 3), ("60", 3), ("2", 2), ("2.0", 2), (1, 1), (60, 3), (0.5, 1), ("0.5", 1)],
 )
 def test_bounded_connect_parameters_leave_application_engine_unchanged(mode, timeout, expected, monkeypatch):
     from agno.db.postgres._bounded import bounded_engine
@@ -305,7 +356,7 @@ def test_bounded_connect_parameters_leave_application_engine_unchanged(mode, tim
         url += "&connect_timeout=" + timeout
     elif timeout is not None:
         args["connect_timeout"] = timeout
-    source = create_postgres_engine(url, pool_mode=mode, connect_args=args)
+    source = create_postgres_engine(url, pooler_mode=mode, connect_args=args)
     bounded = bounded_engine(source, capacity=1)
     try:
         with patch.object(source.dialect, "connect", side_effect=RuntimeError("stop before network")) as connect:

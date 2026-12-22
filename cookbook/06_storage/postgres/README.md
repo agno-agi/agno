@@ -154,7 +154,7 @@ a bundle or retrying failed verification. Other drivers have their own options.
 See [libpq connection parameters](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNECT-SSLROOTCERT).
 
 For [DocsKnowledge page sync](../../07_knowledge/06_docs_knowledge/README.md#postgresql-connections),
-use a direct connection or a session pool. The optional `pool_mode` keyword
+use a direct connection or a session pool. The optional `pooler_mode` keyword
 on either factory declares the upstream pooling mode independently of the
 port and SQLAlchemy pool settings.
 
@@ -165,8 +165,13 @@ and honor shorter positive settings subject to the driver minimum. The
 application engine keeps its own settings.
 
 If AgentOS uses a transaction pool for ordinary traffic, declare
-`pool_mode="transaction"` on its engine. The public rate limiter sets query
+`pooler_mode="transaction"` on its engine. The public rate limiter sets query
 and lock timeouts inside each transaction. Give page storage a separate
 direct or session-pooled connection.
+
+With Psycopg 3, this mode also turns off automatic prepared statements, which
+fail when the pooler switches backends without tracking them. If your pooler
+tracks them, set `prepare_threshold` in `connect_args` to turn them back on.
+Other drivers, such as asyncpg, need their own settings.
 
 - [`shared_engine.py`](shared_engine.py) - Configure and share a pool without connecting

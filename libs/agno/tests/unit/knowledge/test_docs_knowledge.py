@@ -290,7 +290,7 @@ def test_rejected_setup_submission_preserves_ready_instance(db, monkeypatch):
 def test_page_storage_rejects_incompatible_endpoint_before_setup(mode):
     from agno.db.postgres import create_postgres_engine
 
-    engine = create_postgres_engine("postgresql://user:secret@localhost:5432/db", pool_mode=mode)
+    engine = create_postgres_engine("postgresql://user:secret@localhost:5432/db", pooler_mode=mode)
     event.listen(engine, "do_connect", lambda *args: pytest.fail("attempted page setup"))
     database = PostgresDb(db_engine=engine)
     with pytest.raises(ValueError, match="direct or session-pooled") as error:

@@ -54,23 +54,23 @@ own synchronous `PostgresDb` pointing to the same database and schema.
 Use that database for the collection's custom storage adapters too.
 
 ```python
-app_engine = create_postgres_engine(app_url, pool_mode="transaction")
+app_engine = create_postgres_engine(app_url, pooler_mode="transaction")
 app_db = PostgresDb(id="app-db", db_engine=app_engine)
 
-docs_engine = create_postgres_engine(session_url, pool_mode="session")
+docs_engine = create_postgres_engine(session_url, pooler_mode="session")
 docs_db = PostgresDb(id="docs-agent-db", db_engine=docs_engine)
 docs = DocsKnowledge(db=docs_db, url="https://docs.agno.com")
 report = await docs.arefresh()
 ```
 
-For a direct endpoint, omit `pool_mode` or pass `"direct"`. For a session
+For a direct endpoint, omit `pooler_mode` or pass `"direct"`. For a session
 pool, pass `"session"` so Agno sets the page pool's query and lock timeouts
 after connecting. Configure the pooler to retain the backend until disconnect
 and reset session state on release. Allow enough backend connections for
 the bounded page pool (up to eight per collection per process) and your
 other traffic.
 
-Confirm the endpoint with your provider. `pool_mode` declares how the
+Confirm the endpoint with your provider. `pooler_mode` declares how the
 endpoint is configured. It cannot change the pooler. Neither the port nor
 seeing the same backend twice proves session affinity. Agno accepts ordinary
 engines on any port, but constructing page storage with a declared
