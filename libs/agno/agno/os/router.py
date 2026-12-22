@@ -599,11 +599,20 @@ def get_websocket_router(
             # so the configured provider would deny every PAT. REST evaluates PATs with the
             # scope provider (auth._provider_for); the WebSocket does the same.
             provider = ws_authorization_provider
-            if ws_is_service_account():
+            service_account = ws_is_service_account()
+            if service_account:
                 from agno.os.auth import _default_authorization_provider
 
                 provider = _default_authorization_provider()
             allowed = await provider.aauthorize_route(ctx, ws_workflow_run_scopes)
+            public_policy = getattr(websocket.app.state, "public_route_policy", None)
+            required_scopes = ws_workflow_run_scopes
+            if allowed and service_account and public_policy is not None:
+                private_check = public_policy._check_service_account(
+                    "workflows", workflow_id, ctx.scopes, is_admin=ws_is_admin()
+                )
+                allowed = private_check.allowed
+                required_scopes = private_check.required_scopes or required_scopes
             # Same access trail the REST gate writes to: the equivalent
             # POST /workflows/{id}/runs decision is recorded, so the streaming
             # transport must not be a blind spot in the audit.
@@ -614,7 +623,7 @@ def get_websocket_router(
                 allowed=allowed,
                 target=f"WS /workflows/{workflow_id or '_'}/runs",
                 principal=ctx.principal_id,
-                required_scopes=ws_workflow_run_scopes,
+                required_scopes=required_scopes,
                 scopes=ctx.scopes,
                 claims=ctx.claims,
                 reason=None if allowed else "ws_workflow_denied",
