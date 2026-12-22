@@ -69,10 +69,10 @@ def page_search_tool(
 
     def present(result: SearchResult, query: str) -> Any:
         if page_output is not None:
-            compact = page_output.format(result)
+            compact, retained = page_output._project(result)
             # References describe exactly the sections the model received.
             if run_response is not None:
-                result = result.model_copy(update={"results": result.results[: len(compact["results"])]})
+                result = result.model_copy(update={"results": tuple(retained)})
             value: Any = compact if transport == "mcp" else page_output.dumps(compact)
         else:
             value = result if transport == "mcp" else result.model_dump_json()

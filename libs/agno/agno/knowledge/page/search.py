@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
+import math
 from typing import TYPE_CHECKING, Annotated, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from typing_extensions import TypedDict
 
-from agno.knowledge.page.types import SearchResult, SearchUnavailable
+from agno.knowledge.page.types import SearchHit, SearchResult, SearchUnavailable
 
 if TYPE_CHECKING:
     from agno.knowledge.knowledge import Knowledge
@@ -37,11 +38,18 @@ def to_site_path(storage_path: str) -> str:
     if not isinstance(storage_path, str) or not storage_path.endswith(".md"):
         raise ValueError("invalid_page_path")
     path = page_path(storage_path)
-    return "/" if path == "/index.md" else path[:-3]
+    if path == "/index.md":
+        return "/"
+    site_path = path[:-3]
+    # A suffix-only filename would alias another page, and removing the suffix
+    # from "..md" or "...md" would introduce a traversal segment.
+    if site_path.rsplit("/", 1)[-1] in ("", ".", ".."):
+        raise ValueError("invalid_page_path")
+    return site_path
 
 
 def _normalize(text: str) -> str:
-    return " ".join(text.split())[:500] if isinstance(text, str) else ""
+    return " ".join(text.split())[:500].rstrip() if isinstance(text, str) else ""
 
 
 def prepare_page_query(query: str, alternatives: Optional[list[str]] = None) -> tuple[str, Optional[list[str]]]:
@@ -121,24 +129,36 @@ class CompactPageSearch(BaseModel):
 
     def dumps(self, result: PageSearchResult) -> str:
         """Serialize using the exact encoding used to select the ranked prefix."""
-        return json.dumps(result, ensure_ascii=self.ensure_ascii)
+        return json.dumps(result, ensure_ascii=self.ensure_ascii, allow_nan=False)
 
     def format(self, result: SearchResult) -> PageSearchResult:
         """Preserve upstream omissions and drop only whole sections, lowest rank first."""
-        sections: list[_Section] = [
-            _Section(
-                path=to_site_path(hit.path),
-                url=hit.url.rstrip("/") if self.strip_trailing_slash else hit.url,
-                title=hit.title,
-                content=hit.content,
-                revision=hit.revision,
+        return self._project(result)[0]
+
+    def _project(self, result: SearchResult) -> tuple[PageSearchResult, list[SearchHit]]:
+        from agno.fs.errors import InvalidPathError
+
+        retained: list[SearchHit] = []
+        sections: list[_Section] = []
+        scores: list[float] = []
+        for hit in result.results:
+            if not math.isfinite(hit.score):
+                continue
+            try:
+                path = to_site_path(hit.path)
+            except (ValueError, InvalidPathError):
+                continue
+            retained.append(hit)
+            sections.append(
+                _Section(
+                    path=path,
+                    url=hit.url.rstrip("/") if self.strip_trailing_slash else hit.url,
+                    title=hit.title,
+                    content=hit.content,
+                    revision=hit.revision,
+                )
             )
-            for hit in result.results
-        ]
-        scores = [
-            hit.score if self.score_precision is None else round(hit.score, self.score_precision)
-            for hit in result.results
-        ]
+            scores.append(hit.score if self.score_precision is None else round(hit.score, self.score_precision))
         payload: PageSearchResult
         if self.score_field == "confidence":
             payload = ConfidenceResult(results=[ConfidenceHit(**s, confidence=v) for s, v in zip(sections, scores)])
@@ -151,13 +171,19 @@ class CompactPageSearch(BaseModel):
             payload["partial"] = True
         if result.warnings:
             payload["warnings"] = list(result.warnings)
+        invalid = len(result.results) - len(retained)
+        if invalid:
+            payload["partial"] = True
+            payload["warnings"] = [*result.warnings, "invalid_hit"]
+            payload["omitted_count"] = result.omitted_count + invalid
         while len(self.dumps(payload).encode("utf-8")) > self.max_output_bytes:
-            if not payload["results"]:
-                raise ValueError("max_output_bytes cannot fit search metadata")
+            if not retained:
+                raise SearchUnavailable()
+            retained.pop()
             payload["results"].pop()
             payload["truncated"] = True
             payload["omitted_count"] = payload.get("omitted_count", 0) + 1
-        return payload
+        return payload, retained
 
     def run(self, knowledge: Knowledge, query: str, *, alternatives: Optional[list[str]] = None) -> PageSearchResult:
         """Search once using the full rich-result allowance before compact serialization."""

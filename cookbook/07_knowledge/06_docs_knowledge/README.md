@@ -119,11 +119,15 @@ first three distinct alternatives. Direct rich searches retain strict validation
 search requests the full 32,000-byte rich allowance, then drops whole sections from the tail
 until `search.dumps(result)` fits `max_output_bytes` (24,000 by default). The default matches
 `json.dumps` escaping. Set `ensure_ascii=False` for UTF-8 text. Check `partial`, `warnings`,
-`truncated` and `omitted_count` even when all sections were omitted. For clients that call
-the retrieval score `confidence`, set `score_field="confidence"`. This score measures relevance.
+`truncated` and `omitted_count` even when all sections were omitted. The `invalid_hit` warning means a
+section had a non-finite score or a path that could not safely identify a page. These
+sections count toward `omitted_count` and leave other results in rank order.
+For clients that call the retrieval score `confidence`, set `score_field="confidence"`. This score measures relevance.
 
 Pass `context` to an Agent or Team to retrieve evidence once per turn. The previous question
 and both questions together become alternatives when `include_previous_query=True`.
+Agno uses the previous run's original input so dependencies added to the model message
+stay out of the search query.
 Give the agent a database for conversation history. Leave automatic knowledge retrieval off
 when using this provider. The [example](10_page_context.py) adds a tool for further searches.
 

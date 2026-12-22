@@ -208,7 +208,7 @@ class Knowledge(RemoteKnowledge):
 
         self.construct_readers()
 
-    def _ensure_page_setup(self) -> None:
+    def _ensure_page_setup(self, *, timeout: float = 60) -> None:
         """Hook for collections that support automatic setup before a page operation."""
 
     async def _aensure_page_setup(self) -> None:
@@ -529,6 +529,12 @@ class Knowledge(RemoteKnowledge):
         if self.page_store is None:
             raise ValueError("Page context requires a page_store")
         _validate_full_page_read(max_page_chars, 2.0 if expansion_timeout is None else expansion_timeout)
+        if not isinstance(include_previous_query, bool) or not isinstance(expand_pages, bool):
+            raise ValueError("include_previous_query and expand_pages must be booleans")
+        if page_output is not None and not isinstance(page_output, CompactPageSearch):
+            raise ValueError("page_output must be a CompactPageSearch")
+        if not callable(renderer):
+            raise ValueError("renderer must be callable")
         return PageContext(
             knowledge=self,
             page_output=page_output or CompactPageSearch(),
@@ -5507,6 +5513,8 @@ Make sure to pass the filters as [Dict[str: Any]] to the tool. FOLLOW THIS STRUC
         """
         if self.page_store is not None and (knowledge_filters or enable_agentic_filters):
             raise ValueError("Page knowledge does not support filters")
+        if page_output is not None and not isinstance(page_output, CompactPageSearch):
+            raise ValueError("page_output must be a CompactPageSearch")
         if page_output is not None and (not page_results or max_output_bytes != 32000):
             raise ValueError("Use page_results=True and set the compact byte budget on page_output")
         if page_results:

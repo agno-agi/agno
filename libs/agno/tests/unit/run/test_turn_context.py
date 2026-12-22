@@ -643,3 +643,27 @@ def test_native_page_context_reuses_retry_and_isolates_turns(make, mode, tmp_pat
         assert messages[-1].content == current
     assert [m.content for m in model.requests[2][1:-2]] == ["First", "ok"]
     assert len(model.requests[3]) == 3
+
+
+@pytest.mark.parametrize("mode", ["run", "arun"])
+def test_page_search_uses_original_question_without_injected_dependencies(make, mode, tmp_path):
+    from unittest.mock import AsyncMock, Mock
+
+    from agno.knowledge import Knowledge
+    from agno.knowledge.page import SearchResult
+
+    docs = Knowledge()
+    docs.page_store = object()
+    docs.search_pages = Mock(return_value=SearchResult())
+    docs.asearch_pages = AsyncMock(return_value=SearchResult())
+    owner = make(
+        context=docs.context(include_previous_query=True),
+        db=SqliteDb(db_file=str(tmp_path / "dependencies.db")),
+        add_dependencies_to_context=True,
+        dependencies={"internal": "private-data"},
+    )
+    for question in ("First", "Next"):
+        result = run(owner, question, mode, session_id="session", user_id="alice")
+        assert result.status == RunStatus.completed
+    search = docs.search_pages if mode == "run" else docs.asearch_pages
+    assert search.call_args.kwargs["alternatives"] == ["First", "First Next"]

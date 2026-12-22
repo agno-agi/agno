@@ -281,3 +281,22 @@ def test_rejected_setup_submission_preserves_ready_instance(db, monkeypatch):
         docs.setup()
     assert docs._page_ready
     docs._ensure_page_setup()
+
+
+def test_saved_page_context_bounds_sync_setup_wait(db, monkeypatch):
+    from unittest.mock import Mock
+
+    from agno.knowledge.page import CompactPageSearch, SearchHit, SearchResult
+
+    docs = DocsKnowledge(db=db, url=SITE)
+    pending = Mock()
+    pending.result.side_effect = TimeoutError()
+    monkeypatch.setattr(docs, "_start_setup", lambda **kwargs: pending)
+    hit = SearchHit(
+        path="/a.md", url=SITE + "/a", title="A", revision="r", content="old excerpt", score=1.0, rank=1, chunk_id="c"
+    )
+    saved = CompactPageSearch().format(SearchResult(results=(hit,)))
+    evidence = docs.context(expansion_timeout=0.05).expand(saved)
+    assert 0 < pending.result.call_args.kwargs["timeout"] <= 0.05
+    pending.cancel.assert_not_called()
+    assert evidence.pages[0].unavailable and "old excerpt" in evidence.render()

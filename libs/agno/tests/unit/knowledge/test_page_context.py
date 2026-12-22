@@ -226,3 +226,48 @@ def test_page_delimiters_are_protected_without_escaping_code(docs):
     rendered = docs.context().expand(result).render()
     assert 'title="A&quot; B"' in rendered
     assert "n < 2" in rendered and rendered.count("</page>") == 1 and rendered.count("<page") == 1
+
+
+def test_previous_input_skips_other_users_children_and_failed_runs(docs):
+    from agno.run.base import RunContext, RunStatus
+
+    session = AgentSession(
+        session_id="s",
+        user_id="alice",
+        runs=[
+            RunOutput(user_id="alice", input=RunInput("My question")),
+            RunOutput(user_id="bob", input=RunInput("Other user")),
+            RunOutput(user_id="alice", session_id="other", input=RunInput("Other session")),
+            RunOutput(parent_run_id="parent", input=RunInput("Member request")),
+            RunOutput(status=RunStatus.error, input=RunInput("Failed question")),
+            RunOutput(
+                input=RunInput([{"type": "image_url"}]), messages=[Message(role="user", content="file contents")]
+            ),
+            RunOutput(run_id="current", input=RunInput("Current")),
+        ],
+    )
+    provider = docs.context(include_previous_query=True)
+    turn = RunInput([{"role": "user", "content": "Follow up"}, {"role": "tool", "content": "Result"}])
+    provider(turn, session, RunContext(run_id="current", session_id="s", user_id="alice"))
+    docs.search_pages.assert_called_once_with(
+        "Follow up", alternatives=["My question", "My question Follow up"], max_output_bytes=32000
+    )
+    provider(turn, session, RunContext(run_id="current", session_id="s", user_id="bob"))
+    assert docs.search_pages.call_args.kwargs["alternatives"] is None
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"max_page_chars": -1},
+        {"expansion_timeout": float("nan")},
+        {"expand_pages": "false"},
+        {"include_previous_query": "false"},
+        {"page_output": {}},
+        {"renderer": None},
+    ],
+)
+def test_context_rejects_invalid_options_before_retrieving(docs, options):
+    with pytest.raises(ValueError):
+        docs.context(**options)
+    docs.search_pages.assert_not_called()

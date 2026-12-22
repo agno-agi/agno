@@ -218,3 +218,35 @@ def test_compact_configuration_rejects_unbounded_or_ambiguous_limits():
     docs.page_store = object()
     with pytest.raises(ValueError):
         docs.get_tools(page_results=True, page_output=CompactPageSearch(), max_output_bytes=24_000)
+
+
+@pytest.mark.parametrize("bad_path", ["/.md", "/guide/.md", "/..md", "/guide/...md"])
+def test_ambiguous_site_paths_never_expand_a_different_page(bad_path):
+    with pytest.raises(ValueError):
+        to_site_path(bad_path)
+
+
+def test_invalid_hits_never_emit_non_json_or_shift_references():
+    docs = Knowledge()
+    docs.page_store = object()
+    invalid = [HIT.model_copy(update={"score": score}) for score in (float("nan"), float("inf"), float("-inf"))]
+    invalid.append(HIT.model_copy(update={"path": "/guide/.md"}))
+    good = HIT.model_copy(update={"content": "retained", "chunk_id": "retained"})
+    docs.search_pages = Mock(
+        return_value=SearchResult(results=(*invalid, good), partial=True, warnings=("alternative_unavailable",))
+    )
+    output = CompactPageSearch()
+    response = RunOutput()
+    chat = docs.get_tools(page_results=True, page_output=output, run_response=response)[0]
+    data = json.loads(chat.entrypoint("a"))
+    assert data["results"] == output.format(SearchResult(results=(good,)))["results"]
+    assert data["partial"] and data["omitted_count"] == 4 and not data.get("truncated")
+    assert data["warnings"] == ["alternative_unavailable", "invalid_hit"]
+    assert [ref["content"] for ref in response.references[0].references] == ["retained"]
+    bounded = CompactPageSearch(max_output_bytes=128)
+    assert len(bounded.dumps(bounded.run(docs, "a")).encode()) <= 128
+
+
+def test_query_clipping_does_not_create_an_extra_search():
+    query = "x" * 499
+    assert prepare_page_query(query + " more", [query, query.upper(), "other"]) == (query, ["other"])

@@ -15,6 +15,7 @@ from agno.knowledge.page.types import SearchUnavailable
 if TYPE_CHECKING:
     from agno.knowledge.knowledge import Knowledge
     from agno.knowledge.page.search import CompactHit, ConfidenceHit
+    from agno.run.base import RunContext
 
 
 @dataclass
@@ -48,10 +49,10 @@ class PageEvidence:
         if self.search is None:
             return ""
         blocks = []
-        if self.search.get("truncated") or self.search.get("omitted_count"):
-            blocks.append(
-                f"Search results are truncated. {self.search.get('omitted_count', 0)} ranked result(s) omitted."
-            )
+        if self.search.get("truncated"):
+            blocks.append("Search results are truncated.")
+        if self.search.get("omitted_count"):
+            blocks.append(f"{self.search['omitted_count']} ranked result(s) omitted.")
         if self.search.get("partial"):
             blocks.append("Search results are partial.")
         if self.search.get("warnings"):
@@ -90,16 +91,27 @@ def _text(content: Any) -> str:
     """Extract only explicit user text. Never stringify files, images or arbitrary inputs."""
     from agno.models.message import Message
 
-    if isinstance(content, list) and content and isinstance(content[-1], (Message, dict)):
-        last = content[-1]
-        if isinstance(last, Message) or "role" in last:
-            content = last
+    if (
+        isinstance(content, list)
+        and content
+        and (isinstance(content[0], Message) or isinstance(content[0], dict) and "role" in content[0])
+    ):
+        # Match the current user message selected by the turn context lifecycle.
+        for item in reversed(content):
+            role = item.get("role") if isinstance(item, dict) else getattr(item, "role", None)
+            if role == "assistant":
+                return ""
+            if role == "user":
+                content = item
+                break
+        else:
+            return ""
     if isinstance(content, Message):
         if content.role != "user" or not content.add_to_agent_memory or content.from_history:
             return ""
         content = content.content
     elif isinstance(content, dict):
-        if content.get("role") != "user":
+        if content.get("role") != "user" or content.get("from_history") or content.get("add_to_agent_memory") is False:
             return ""
         content = content.get("content")
     if isinstance(content, list):
@@ -111,6 +123,36 @@ def _text(content: Any) -> str:
             and isinstance(part.get("text"), str)
         )
     return _normalize(content)
+
+
+def _previous_question(session: Any, run_context: Optional[RunContext]) -> str:
+    from agno.run.base import HISTORY_SKIP_STATUSES
+
+    user_id = run_context.user_id if run_context else session.user_id
+    if run_context and (session.session_id != run_context.session_id or session.user_id not in (None, user_id)):
+        return ""
+    for run in reversed(session.runs or []):
+        if run.parent_run_id is not None or run.status in HISTORY_SKIP_STATUSES:
+            continue
+        if run.session_id not in (None, session.session_id) or run.user_id not in (None, user_id):
+            continue
+        if run_context and run.run_id == run_context.run_id:
+            continue
+        # Rendered messages can include resolved state, references and private dependencies.
+        # Prefer the original input, including when message storage is disabled.
+        if run.input is not None:
+            question = _text(run.input.input_content)
+            if question:
+                return question
+            continue
+        # Older runs can have messages alone. Skip generated and augmented messages.
+        for message in reversed(run.messages or []):
+            question = _text(message)
+            if question and not any(
+                tag in question.lower() for tag in ("<context>", "<additional context>", "<references>")
+            ):
+                return question
+    return ""
 
 
 @dataclass(frozen=True)
@@ -125,15 +167,14 @@ class PageContext:
     expansion_timeout: Optional[float]
     renderer: Callable[[PageEvidence], str]
 
-    def _query(self, run_input: Any, session: Any) -> tuple[str, Optional[list[str]]]:
+    def _query(
+        self, run_input: Any, session: Any, run_context: Optional[RunContext]
+    ) -> tuple[str, Optional[list[str]]]:
         current = _text(getattr(run_input, "input_content", None))
         if current and self.include_previous_query and session is not None:
-            for message in reversed(session.get_messages(skip_roles=["assistant", "system", "tool"])):
-                previous = _text(message)
-                if previous and not previous.lower().startswith("<context>"):
-                    if previous.casefold() != current.casefold():
-                        return current, [previous, f"{previous} {current}"]
-                    break
+            previous = _previous_question(session, run_context)
+            if previous and previous.casefold() != current.casefold():
+                return current, [previous, f"{previous} {current}"]
         return current, None
 
     def _reads(self, evidence: PageEvidence) -> Iterator[tuple[EvidencePage, int, float]]:
@@ -155,9 +196,17 @@ class PageContext:
         evidence = _group(result)
         for page, remaining, timeout in self._reads(evidence):
             try:
-                text = self.knowledge.read_full_page(
-                    to_page_path(page.path), revision=page.revision, max_chars=remaining, timeout=timeout
-                )
+                path = to_page_path(page.path)
+                if self.expansion_timeout is not None:
+                    # Saved results may be expanded on a cold collection. Bound our wait
+                    # for shared setup without cancelling it for concurrent callers.
+                    start = time.monotonic()
+                    self.knowledge._ensure_page_setup(timeout=timeout)
+                    timeout -= time.monotonic() - start
+                    if timeout <= 0:
+                        page.unavailable = True
+                        continue
+                text = self.knowledge.read_full_page(path, revision=page.revision, max_chars=remaining, timeout=timeout)
             except Exception:
                 # A failed optional read must not discard other pages or expose storage errors.
                 page.unavailable = True
@@ -181,8 +230,8 @@ class PageContext:
                 page._complete(text, remaining)
         return evidence
 
-    def __call__(self, run_input: Any, session: Any = None) -> str:
-        query, alternatives = self._query(run_input, session)
+    def __call__(self, run_input: Any, session: Any = None, run_context: Optional[RunContext] = None) -> str:
+        query, alternatives = self._query(run_input, session, run_context)
         if not query:
             return ""
         try:
@@ -191,8 +240,8 @@ class PageContext:
             return self.renderer(PageEvidence(error=self.page_output.unavailable_message))
         return self.renderer(self.expand(result))
 
-    async def __acall__(self, run_input: Any, session: Any = None) -> str:
-        query, alternatives = self._query(run_input, session)
+    async def __acall__(self, run_input: Any, session: Any = None, run_context: Optional[RunContext] = None) -> str:
+        query, alternatives = self._query(run_input, session, run_context)
         if not query:
             return ""
         try:
