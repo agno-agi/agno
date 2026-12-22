@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import re
 from enum import Enum
+from itertools import groupby
 from typing import Any, Dict, List, Optional, Tuple, get_args
 
 from slack_sdk.models.blocks import (
@@ -11,6 +13,10 @@ from slack_sdk.models.blocks import (
     DividerBlock,
     InputBlock,
     PlainTextInputElement,
+    RichTextBlock,
+    RichTextElementParts,
+    RichTextListElement,
+    RichTextSectionElement,
     SectionBlock,
     StaticSelectElement,
 )
@@ -20,6 +26,7 @@ from slack_sdk.models.blocks.block_elements import ButtonElement
 from agno.os.interfaces.slack.components import Card
 from agno.os.interfaces.slack.ids import (
     ACTION_CHECK_STATUS,
+    ACTION_DISMISS,
     ACTION_EXTERNAL_RESULT,
     ACTION_REJECT_REASON,
     ACTION_ROW_APPROVE,
@@ -55,6 +62,10 @@ MAX_OPTION_TEXT = 75
 MAX_SECTION_TEXT = 3000
 # Slack caps card body text at 200 chars
 MAX_CARD_BODY = 200
+# A user mention in a private note's text, with or without its label
+_USER_MENTION = re.compile(r"<@([UW][A-Z0-9]+)(?:\|[^>]*)?>")
+# A private note's line that starts with this is a bullet
+_BULLET = "* "
 
 
 # Untrusted values are embedded in Slack inline code spans: a backtick closes the span,
@@ -426,6 +437,36 @@ def build_submit_button(run_id: str, awaiting_ts: Optional[str], owner: Optional
         value=encode_submit_button_value(run_id, awaiting_ts, owner),
     )
     return ActionsBlock(block_id=pause_block_id(run_id), elements=[submit_btn]).to_dict()
+
+
+def _rich_text_section(text: str) -> RichTextSectionElement:
+    # Rich text shows <@U123> literally, so a mention becomes a user element that shows the name
+    parts: List[Any] = []
+    start = 0
+    for match in _USER_MENTION.finditer(text):
+        if match.start() > start:
+            parts.append(RichTextElementParts.Text(text=text[start : match.start()]))
+        parts.append(RichTextElementParts.User(user_id=match.group(1)))
+        start = match.end()
+    if start < len(text) or not parts:
+        parts.append(RichTextElementParts.Text(text=text[start:]))
+    return RichTextSectionElement(elements=parts)
+
+
+def build_dismissible_blocks(text: str) -> List[Dict[str, Any]]:
+    elements: List[Any] = []
+    # Consecutive "* " lines, e.g. the problems in a submitted form, become one bulleted list
+    for is_bullet, group in groupby(text.split("\n"), key=lambda line: line.startswith(_BULLET)):
+        lines = list(group)
+        if is_bullet:
+            # Slack refuses a text element with no text, so an empty bullet or a lone blank line is left out
+            items = [_rich_text_section(line[len(_BULLET) :]) for line in lines if line[len(_BULLET) :]]
+            if items:
+                elements.append(RichTextListElement(style="bullet", elements=items))
+        elif "\n".join(lines):
+            elements.append(_rich_text_section("\n".join(lines)))
+    dismiss_btn = ButtonElement(action_id=ACTION_DISMISS, text=PlainTextObject(text="Dismiss", emoji=True))
+    return [RichTextBlock(elements=elements).to_dict(), ActionsBlock(elements=[dismiss_btn]).to_dict()]
 
 
 def select_confirmation_row(

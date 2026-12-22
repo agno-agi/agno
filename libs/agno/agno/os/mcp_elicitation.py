@@ -4,8 +4,9 @@ import base64
 import binascii
 import json
 import types
-from typing import Any, Dict, List, Optional, Tuple, Union, get_args, get_origin
+from typing import Any, Dict, List, Literal, Optional, Tuple, Union, cast, get_args, get_origin
 
+from agno.db.base import ComponentType
 from agno.utils.log import log_debug
 
 # How many times one run tool call asks before it returns the paused result instead.
@@ -21,11 +22,15 @@ _ARGS_LIMIT = 300
 # How much of a step's output a review question quotes.
 _OUTPUT_LIMIT = 1000
 
-# The key that names the component in a question's key: an agent's keys read as they did before teams were asked
-_COMPONENT_KEYS = {"agents": "agent", "teams": "team", "workflows": "workflow"}
+# The components whose paused runs are asked about. A question's key names its component by the enum's value
+# ("agent", "team", "workflow"), the name queue tickets and messages use too: an agent's keys read as they did before teams
+_ASKED_COMPONENTS = (ComponentType.AGENT, ComponentType.TEAM, ComponentType.WORKFLOW)
 
-# How an error message names each kind of component
-COMPONENT_NAMES = {"agents": "agent", "teams": "team", "workflows": "workflow"}
+
+def path_segment(component_type: ComponentType) -> Literal["agents", "teams", "workflows"]:
+    """The component's REST path segment, such as "agents", which scopes and routes use."""
+    return cast(Literal["agents", "teams", "workflows"], f"{component_type.value}s")
+
 
 _JSON_TYPES = {str: "string", int: "integer", float: "number", bool: "boolean"}
 _JSON_TYPE_NAMES = {"str": "string", "int": "integer", "float": "number", "bool": "boolean"}
@@ -367,7 +372,7 @@ def answered_requirements(asked: List[Tuple[Any, str, Dict[str, Any]]]) -> List[
 
 
 def answer_key(
-    run_output: Any, component_id: str, round_number: int, requirement_id: str, component_type: str = "agents"
+    run_output: Any, component_type: ComponentType, component_id: str, round_number: int, requirement_id: str
 ) -> str:
     """A question's key: names the paused run and its agent, team or workflow, so the client's answers find it on any worker.
 
@@ -376,7 +381,7 @@ def answer_key(
     """
     reference = {
         "v": _KEY_VERSION,
-        _COMPONENT_KEYS[component_type]: component_id,
+        component_type.value: component_id,
         "run": run_output.run_id,
         "session": run_output.session_id,
         "round": round_number,
@@ -424,7 +429,11 @@ def read_answers(ctx: Any) -> Optional[Dict[str, Any]]:
     if not isinstance(data, dict) or data.get("v") != _KEY_VERSION:
         raise InvalidAnswer("This reply's answers do not name a paused run.")
     # Exactly one agent, team or workflow owns the run
-    named = [(kind, data[key]) for kind, key in _COMPONENT_KEYS.items() if key in data]
+    named = [
+        (component_type, data[component_type.value])
+        for component_type in _ASKED_COMPONENTS
+        if component_type.value in data
+    ]
     if len(named) != 1 or not all(isinstance(data.get(name), str) and data[name] for name in ("run", "session")):
         raise InvalidAnswer("This reply's answers do not name a paused run.")
     component_type, component_id = named[0]
@@ -444,16 +453,16 @@ def read_answers(ctx: Any) -> Optional[Dict[str, Any]]:
 def input_required_result(
     asked: List[Tuple[Any, str, Dict[str, Any]]],
     run_output: Any,
+    component_type: ComponentType,
     component_id: str,
     round_number: int,
-    component_type: str = "agents",
 ) -> Any:
     """An InputRequiredResult asking every question at once. It carries no request state: the keys name the run."""
     from mcp_types import ElicitRequest, ElicitRequestFormParams, InputRequiredResult
 
     return InputRequiredResult(
         input_requests={
-            answer_key(run_output, component_id, round_number, requirement.id, component_type): ElicitRequest(
+            answer_key(run_output, component_type, component_id, round_number, requirement.id): ElicitRequest(
                 params=ElicitRequestFormParams(message=message, requested_schema=schema)
             )
             for requirement, message, schema in asked

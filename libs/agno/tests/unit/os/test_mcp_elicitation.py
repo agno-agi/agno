@@ -15,6 +15,7 @@ from fastmcp.client.elicitation import ElicitResult  # noqa: E402
 
 import agno.os.mcp as mcp_mod  # noqa: E402
 from agno.agent import Agent  # noqa: E402
+from agno.db.base import ComponentType  # noqa: E402
 from agno.db.in_memory import InMemoryDb  # noqa: E402
 from agno.metrics import MessageMetrics  # noqa: E402
 from agno.models.base import Model  # noqa: E402
@@ -280,7 +281,7 @@ async def test_elicit_on_pause_off_refuses_an_answer_too(monkeypatch, tmp_path):
 
     # A server that does not ask about paused runs takes no answers to them either
     with pytest.raises(ToolError, match="does not ask about paused runs"):
-        await mcp_mod._answer_paused_run(ctx, os, "agents", "demo-agent", state, "trimmed")
+        await mcp_mod._answer_paused_run(ctx, os, ComponentType.AGENT, "demo-agent", state, "trimmed")
     stored = await os.agents[0].aget_run_output(run_id=paused.run_id, session_id="s1")
     assert stored.status.value == "PAUSED"
     assert DELETED == []
@@ -321,7 +322,7 @@ async def test_repeated_answer_does_not_continue_the_run_twice(monkeypatch):
     # The same answer arrives again, as a client retrying its last request would send it
     state = _answered(run_id, session_id, "any")
     retry_ctx = SimpleNamespace()
-    again = await mcp_mod._answer_paused_run(retry_ctx, os, "agents", "demo-agent", state, "trimmed")
+    again = await mcp_mod._answer_paused_run(retry_ctx, os, ComponentType.AGENT, "demo-agent", state, "trimmed")
 
     assert DELETED == ["a.txt"]
     assert again.structured_content["status"] == "COMPLETED"
@@ -330,7 +331,7 @@ async def test_repeated_answer_does_not_continue_the_run_twice(monkeypatch):
 def _answered(run_id: str, session_id: str, requirement_id: str, confirm: bool = True) -> Any:
     """The answer a 2026-07-28 client sends back, read the way the run tools read it."""
     run = SimpleNamespace(run_id=run_id, session_id=session_id)
-    key = mcp_elicitation.answer_key(run, "demo-agent", 0, requirement_id)
+    key = mcp_elicitation.answer_key(run, ComponentType.AGENT, "demo-agent", 0, requirement_id)
     answer = ElicitResult(action="accept", content={"confirm": confirm})
     return mcp_elicitation.read_answers(SimpleNamespace(input_responses={key: answer}))
 
@@ -355,14 +356,16 @@ async def test_retry_after_a_disconnect_does_not_run_the_tool_again(monkeypatch)
     ctx = SimpleNamespace()
 
     # The client disconnects while the continued run is still going
-    first = asyncio.ensure_future(mcp_mod._answer_paused_run(ctx, os, "agents", "demo-agent", state, "trimmed"))
+    first = asyncio.ensure_future(
+        mcp_mod._answer_paused_run(ctx, os, ComponentType.AGENT, "demo-agent", state, "trimmed")
+    )
     await asyncio.sleep(0.3)
     first.cancel()
     with pytest.raises(asyncio.CancelledError):
         await first
 
     # Its retry reaches the same worker before the run finishes
-    retry = await mcp_mod._answer_paused_run(ctx, os, "agents", "demo-agent", state, "trimmed")
+    retry = await mcp_mod._answer_paused_run(ctx, os, ComponentType.AGENT, "demo-agent", state, "trimmed")
 
     assert DELETED == ["a.txt"]
     assert retry.structured_content["status"] == "COMPLETED"
@@ -386,8 +389,8 @@ async def _stored_paused_run(monkeypatch, tmp_path):
 async def _concurrent_answers(monkeypatch, tmp_path):
     os, _, state, ctx = await _stored_paused_run(monkeypatch, tmp_path)
     return await asyncio.gather(
-        mcp_mod._answer_paused_run(ctx, os, "agents", "demo-agent", state, "trimmed"),
-        mcp_mod._answer_paused_run(ctx, os, "agents", "demo-agent", state, "trimmed"),
+        mcp_mod._answer_paused_run(ctx, os, ComponentType.AGENT, "demo-agent", state, "trimmed"),
+        mcp_mod._answer_paused_run(ctx, os, ComponentType.AGENT, "demo-agent", state, "trimmed"),
     )
 
 
@@ -412,7 +415,9 @@ async def test_manual_continue_and_an_answer_continue_the_run_once(monkeypatch, 
                 "continue_run", {**arguments, "requirements": requirements}, raise_on_error=False
             )
 
-    await asyncio.gather(mcp_mod._answer_paused_run(ctx, os, "agents", "demo-agent", state, "trimmed"), manual_continue())
+    await asyncio.gather(
+        mcp_mod._answer_paused_run(ctx, os, ComponentType.AGENT, "demo-agent", state, "trimmed"), manual_continue()
+    )
 
     assert DELETED == ["a.txt"]
 
@@ -574,12 +579,12 @@ def _key_from(reference: dict) -> str:
 
 def test_question_keys_name_the_run_and_nothing_else_is_read():
     run = SimpleNamespace(run_id="r1", session_id="s1")
-    key = mcp_elicitation.answer_key(run, "demo-agent", 2, "req-1")
+    key = mcp_elicitation.answer_key(run, ComponentType.AGENT, "demo-agent", 2, "req-1")
     answer = ElicitResult(action="accept", content={"confirm": True})
 
     read = mcp_elicitation.read_answers(SimpleNamespace(input_responses={key: answer}))
     assert read == {
-        "component_type": "agents",
+        "component_type": ComponentType.AGENT,
         "component_id": "demo-agent",
         "run_id": "r1",
         "session_id": "s1",
@@ -591,16 +596,18 @@ def test_question_keys_name_the_run_and_nothing_else_is_read():
     assert reference == {"v": 1, "agent": "demo-agent", "run": "r1", "session": "s1", "round": 2}
 
     # A team's key names the team
-    team_key = mcp_elicitation.answer_key(run, "demo-team", 0, "req-1", "teams")
+    team_key = mcp_elicitation.answer_key(run, ComponentType.TEAM, "demo-team", 0, "req-1")
     team_read = mcp_elicitation.read_answers(SimpleNamespace(input_responses={team_key: answer}))
-    assert (team_read["component_type"], team_read["component_id"]) == ("teams", "demo-team")
+    assert (team_read["component_type"], team_read["component_id"]) == (ComponentType.TEAM, "demo-team")
 
     # No reply at all: a fresh run
     assert mcp_elicitation.read_answers(SimpleNamespace(input_responses=None)) is None
     assert mcp_elicitation.read_answers(SimpleNamespace()) is None
 
     # Answers that do not name one paused run are an error, never a fresh run
-    other = mcp_elicitation.answer_key(SimpleNamespace(run_id="r2", session_id="s1"), "demo-agent", 0, "req-2")
+    other = mcp_elicitation.answer_key(
+        SimpleNamespace(run_id="r2", session_id="s1"), ComponentType.AGENT, "demo-agent", 0, "req-2"
+    )
     for responses in (
         {},  # an explicit reply with no answers
         {"req-1": answer},  # not an AgentOS question
@@ -1096,19 +1103,21 @@ def test_a_reply_naming_another_component_is_refused():
 
     run = SimpleNamespace(run_id="r1", session_id="s1")
     answer = ElicitResult(action="accept", content={"confirm": True})
-    agent_reply = SimpleNamespace(input_responses={mcp_elicitation.answer_key(run, "demo-team", 0, "req-1"): answer})
+    agent_reply = SimpleNamespace(
+        input_responses={mcp_elicitation.answer_key(run, ComponentType.AGENT, "demo-team", 0, "req-1"): answer}
+    )
     team_reply = SimpleNamespace(
-        input_responses={mcp_elicitation.answer_key(run, "demo-team", 0, "req-1", "teams"): answer}
+        input_responses={mcp_elicitation.answer_key(run, ComponentType.TEAM, "demo-team", 0, "req-1"): answer}
     )
 
     # An agent's reply never answers a team of the same id, nor a team's another team
     with pytest.raises(ToolError, match="another team's run"):
-        mcp_mod._answers_for(agent_reply, "teams", "demo-team")
+        mcp_mod._answers_for(agent_reply, ComponentType.TEAM, "demo-team")
     with pytest.raises(ToolError, match="another team's run"):
-        mcp_mod._answers_for(team_reply, "teams", "other-team")
+        mcp_mod._answers_for(team_reply, ComponentType.TEAM, "other-team")
     with pytest.raises(ToolError, match="another agent's run"):
-        mcp_mod._answers_for(team_reply, "agents", "demo-team")
-    assert mcp_mod._answers_for(team_reply, "teams", "demo-team")["run_id"] == "r1"
+        mcp_mod._answers_for(team_reply, ComponentType.AGENT, "demo-team")
+    assert mcp_mod._answers_for(team_reply, ComponentType.TEAM, "demo-team")["run_id"] == "r1"
 
 
 @pytest.mark.asyncio
@@ -1124,12 +1133,14 @@ async def test_a_repeated_team_answer_does_not_continue_the_run_twice(monkeypatc
     assert DELETED == ["a.txt"]
 
     # The same answer arrives again, as a client retrying its last request would send it
-    run = SimpleNamespace(run_id=result.structured_content["run_id"], session_id=result.structured_content["session_id"])
-    key = mcp_elicitation.answer_key(run, "demo-team", 0, "any", "teams")
+    run = SimpleNamespace(
+        run_id=result.structured_content["run_id"], session_id=result.structured_content["session_id"]
+    )
+    key = mcp_elicitation.answer_key(run, ComponentType.TEAM, "demo-team", 0, "any")
     state = mcp_elicitation.read_answers(
         SimpleNamespace(input_responses={key: ElicitResult(action="accept", content={"confirm": True})})
     )
-    again = await mcp_mod._answer_paused_run(SimpleNamespace(), os, "teams", "demo-team", state, "trimmed")
+    again = await mcp_mod._answer_paused_run(SimpleNamespace(), os, ComponentType.TEAM, "demo-team", state, "trimmed")
 
     assert DELETED == ["a.txt"]
     assert again.structured_content["status"] == "COMPLETED"
@@ -1421,14 +1432,16 @@ def test_a_reply_naming_another_workflow_is_refused():
     run = SimpleNamespace(run_id="r1", session_id="s1")
     answer = ElicitResult(action="accept", content={"confirm": True})
     reply = SimpleNamespace(
-        input_responses={mcp_elicitation.answer_key(run, "demo-workflow", 0, "0.s", "workflows"): answer}
+        input_responses={mcp_elicitation.answer_key(run, ComponentType.WORKFLOW, "demo-workflow", 0, "0.s"): answer}
     )
 
     with pytest.raises(ToolError, match="another workflow's run"):
-        mcp_mod._answers_for(reply, "workflows", "other-workflow")
+        mcp_mod._answers_for(reply, ComponentType.WORKFLOW, "other-workflow")
     with pytest.raises(ToolError, match="another team's run"):
-        mcp_mod._answers_for(reply, "teams", "demo-workflow")
-    assert mcp_mod._answers_for(reply, "workflows", "demo-workflow")["component_type"] == "workflows"
+        mcp_mod._answers_for(reply, ComponentType.TEAM, "demo-workflow")
+    assert (
+        mcp_mod._answers_for(reply, ComponentType.WORKFLOW, "demo-workflow")["component_type"] == ComponentType.WORKFLOW
+    )
 
 
 def test_a_step_paused_again_is_asked_under_a_new_id():
@@ -1460,12 +1473,16 @@ async def test_a_repeated_workflow_answer_does_not_continue_the_run_twice(monkey
     assert DELETED == ["a.txt"]
 
     # The same answer arrives again, as a client retrying its last request would send it
-    run = SimpleNamespace(run_id=result.structured_content["run_id"], session_id=result.structured_content["session_id"])
-    key = mcp_elicitation.answer_key(run, "demo-workflow", 0, "any", "workflows")
+    run = SimpleNamespace(
+        run_id=result.structured_content["run_id"], session_id=result.structured_content["session_id"]
+    )
+    key = mcp_elicitation.answer_key(run, ComponentType.WORKFLOW, "demo-workflow", 0, "any")
     state = mcp_elicitation.read_answers(
         SimpleNamespace(input_responses={key: ElicitResult(action="accept", content={"confirm": True})})
     )
-    again = await mcp_mod._answer_paused_run(SimpleNamespace(), os, "workflows", "demo-workflow", state, "trimmed")
+    again = await mcp_mod._answer_paused_run(
+        SimpleNamespace(), os, ComponentType.WORKFLOW, "demo-workflow", state, "trimmed"
+    )
 
     assert DELETED == ["a.txt"]
     assert again.structured_content["status"] == "COMPLETED"

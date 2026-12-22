@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from agno.utils.log import log_warning
-
 from agno.models.base import Model
+from agno.utils.log import log_warning
 
 if TYPE_CHECKING:
     from agno.compaction._conversation import CompactionOwner

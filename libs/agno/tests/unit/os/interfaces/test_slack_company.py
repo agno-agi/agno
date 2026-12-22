@@ -18,10 +18,10 @@ from agno.db.sqlite import SqliteDb
 from agno.models.response import ToolExecution
 from agno.os import AgentOS, CompanyConfig
 from agno.os.authz import Authorization
-from agno.os.interfaces.slack.ids import view_choice_block_id
 from agno.os.interfaces.slack import delivery as delivery_module
 from agno.os.interfaces.slack.company import _RESULT_EVENT, CompanyBridge, TaskDelivery
 from agno.os.interfaces.slack.helpers import LookupCache
+from agno.os.interfaces.slack.ids import view_choice_block_id
 from agno.registry import Registry
 from agno.run.agent import RunOutput
 from agno.run.base import RunStatus

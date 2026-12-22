@@ -14,6 +14,7 @@ from fastmcp import Client  # noqa: E402
 from fastmcp_tasks import ToolTask, call_tool_task  # noqa: E402
 
 from agno.agent import Agent  # noqa: E402
+from agno.db.base import ComponentType  # noqa: E402
 from agno.db.sqlite import SqliteDb  # noqa: E402
 from agno.job_queue.config import QueueConfig  # noqa: E402
 from agno.job_queue.store import InMemoryQueueStore  # noqa: E402
@@ -229,7 +230,7 @@ async def test_an_unknown_or_malformed_task_id_is_not_found(db):
 
     worker = _worker(db)
     async with Client(build_mcp_server(worker), mode="auto") as client:
-        for task_id in ("not-a-task", TaskHandle("agents", "writer", "s1", "missing").encode()):
+        for task_id in ("not-a-task", TaskHandle(ComponentType.AGENT, "writer", "s1", "missing").encode()):
             with pytest.raises(MCPError, match="not found"):
                 await _send_get(client.session, task_id)
 
@@ -242,7 +243,7 @@ async def test_a_task_that_cannot_be_read_is_an_internal_error_not_missing(db, m
     import agno.os.mcp as os_mcp
 
     worker = _worker(db)
-    task_id = TaskHandle("agents", "writer", "s1", "r1").encode()
+    task_id = TaskHandle(ComponentType.AGENT, "writer", "s1", "r1").encode()
 
     async def database_down(*args, **kwargs):
         raise ConnectionError("database is down")
@@ -351,8 +352,15 @@ async def test_a_task_run_starts_outside_the_tool_call_trace(db, monkeypatch):
 
 
 def test_task_handles_round_trip():
-    handle = TaskHandle("agents", "id/with:odd chars", "session", "run")
-    assert TaskHandle.decode(handle.encode()) == handle
+    import base64
+    import json
+
+    for component_type, segment in ((ComponentType.AGENT, "agents"), (ComponentType.TEAM, "teams")):
+        handle = TaskHandle(component_type, "id/with:odd chars", "session", "run")
+        assert TaskHandle.decode(handle.encode()) == handle
+        # An id names its component by REST path segment, as ids handed out before the enum do
+        encoded = handle.encode()
+        assert json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)))["type"] == segment
 
 
 @pytest.mark.parametrize(
@@ -409,7 +417,11 @@ class ScriptedModel(Model):
         last_tool = next((m for m in reversed(messages or []) if getattr(m, "role", None) == "tool"), None)
         if last_tool is None:
             response.tool_calls = [
-                {"id": "call-1", "type": "function", "function": {"name": "delete_file", "arguments": '{"path": "a.txt"}'}}
+                {
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "delete_file", "arguments": '{"path": "a.txt"}'},
+                }
             ]
         else:
             response.content = f"done: {last_tool.content}"
@@ -620,7 +632,11 @@ class OrderModel(ScriptedModel):
         last_tool = next((m for m in reversed(messages or []) if getattr(m, "role", None) == "tool"), None)
         if last_tool is None:
             response.tool_calls = [
-                {"id": "call-1", "type": "function", "function": {"name": "place_order", "arguments": '{"item": "tea"}'}}
+                {
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "place_order", "arguments": '{"item": "tea"}'},
+                }
             ]
         else:
             response.content = f"done: {last_tool.content}"
@@ -658,7 +674,10 @@ async def test_a_declined_or_dismissed_question_is_asked_once_and_the_call_retur
     "responses,reason",
     [
         ({}, "is not answered"),
-        ({"unknown": {"action": "accept", "content": {"confirm": True}}}, "'unknown' is not one of this task's questions"),
+        (
+            {"unknown": {"action": "accept", "content": {"confirm": True}}},
+            "'unknown' is not one of this task's questions",
+        ),
         ("bad action", "is not an accept, decline or cancel reply"),
     ],
 )
@@ -769,7 +788,7 @@ async def test_a_built_task_id_cannot_reach_an_agent_the_server_does_not_publish
     private = Agent(id="writer", model=ScriptedModel(), tools=[delete_file], db=db, telemetry=False)
     paused = await private.arun("clean up", session_id="s1")
     assert paused.is_paused
-    task_id = TaskHandle("agents", "writer", "s1", paused.run_id).encode()
+    task_id = TaskHandle(ComponentType.AGENT, "writer", "s1", paused.run_id).encode()
     answer = {paused.active_requirements[0].id: {"action": "accept", "content": {"confirm": True}}}
 
     # Only "public" is published: the private run is not found, whatever the method
@@ -907,7 +926,9 @@ async def test_an_answer_waits_for_an_admin_approval_the_run_still_needs(db, mon
             # The gate continue_run applies, here reporting a pending approval in storage
             monkeypatch.setattr("agno.os.auth.run_continuation_blocked_reason", awaiting_approval)
             with pytest.raises(MCPError, match="awaiting admin approval"):
-                await _send_update(alice.session, task.task_id, {key: {"action": "accept", "content": {"confirm": True}}})
+                await _send_update(
+                    alice.session, task.task_id, {key: {"action": "accept", "content": {"confirm": True}}}
+                )
             assert (await task.status()).status == "input_required"
     assert DELETED == []
 
@@ -933,7 +954,11 @@ class InvoiceModel(ScriptedModel):
         last_tool = next((m for m in reversed(messages or []) if getattr(m, "role", None) == "tool"), None)
         if last_tool is None:
             response.tool_calls = [
-                {"id": "call-1", "type": "function", "function": {"name": "send_invoice", "arguments": '{"customer": "acme"}'}}
+                {
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "send_invoice", "arguments": '{"customer": "acme"}'},
+                }
             ]
         else:
             response.content = f"done: {last_tool.content}"
@@ -948,7 +973,9 @@ async def test_a_pause_the_task_cannot_ask_about_keeps_it_working_until_continue
         handle = TaskHandle.decode(task.task_id)
 
         async def paused() -> None:
-            while (await agent.aget_run_output(run_id=handle.run_id, session_id=handle.session_id)).status != RunStatus.paused:
+            while (
+                await agent.aget_run_output(run_id=handle.run_id, session_id=handle.session_id)
+            ).status != RunStatus.paused:
                 await asyncio.sleep(0.05)
 
         await asyncio.wait_for(paused(), 5)
@@ -1029,7 +1056,6 @@ async def test_polling_an_unchanged_task_keeps_its_last_update_time(db):
     assert again.last_updated_at == first.last_updated_at
 
 
-
 # ---------------------------------------------------------------------------
 # Teams: run_team runs as a task, and a team's or a member's question asks through it
 # ---------------------------------------------------------------------------
@@ -1053,7 +1079,7 @@ async def test_a_team_task_is_followed_and_cancelled_on_another_worker(db, start
             finished = await call_tool_task(client_a, "run_team", {"team_id": "planner", "message": "plan"})
             followed = ToolTask(client_b, "run_team", finished.create_result)
             assert (await followed.status()).status == "working"
-            assert TaskHandle.decode(finished.task_id).component_type == "teams"
+            assert TaskHandle.decode(finished.task_id).component_type == ComponentType.TEAM
             release.set()
             await _wait_for(followed, "completed")
             assert "answer to plan" in _text(await followed.result())
@@ -1077,7 +1103,11 @@ class DelegateModel(ScriptedModel):
         if last_tool is None:
             arguments = '{"member_id": "helper", "task": "clean up"}'
             response.tool_calls = [
-                {"id": "lead-1", "type": "function", "function": {"name": "delegate_task_to_member", "arguments": arguments}}
+                {
+                    "id": "lead-1",
+                    "type": "function",
+                    "function": {"name": "delegate_task_to_member", "arguments": arguments},
+                }
             ]
         else:
             response.content = f"done: {last_tool.content}"
@@ -1186,7 +1216,7 @@ async def test_a_team_exposed_as_its_own_tool_runs_as_a_task(db, started_tasks):
 def test_a_team_task_that_cannot_ask_points_to_the_team_routes():
     from agno.os.mcp_tasks import _handed_off_message
 
-    handle = TaskHandle("teams", "planner", "s1", "r1")
+    handle = TaskHandle(ComponentType.TEAM, "planner", "s1", "r1")
     queued = _handed_off_message(handle, on_queue=True)
     assert "POST /teams/planner/runs/r1/continue" in queued and "requirements holding the resolved" in queued
     inline = _handed_off_message(handle, on_queue=False)
@@ -1245,7 +1275,7 @@ async def test_a_workflow_task_is_followed_on_another_worker(db, started_tasks):
             started = await call_tool_task(client_a, "run_workflow", {"workflow_id": "pipeline", "message": "report"})
             followed = ToolTask(client_b, "run_workflow", started.create_result)
             assert (await followed.status()).status == "working"
-            assert TaskHandle.decode(started.task_id).component_type == "workflows"
+            assert TaskHandle.decode(started.task_id).component_type == ComponentType.WORKFLOW
             release.set()
             await _wait_for(followed, "completed")
             assert "answer to report" in _text(await followed.result())
@@ -1339,7 +1369,7 @@ async def test_a_workflow_exposed_as_its_own_tool_runs_as_a_task(db, started_tas
 def test_a_workflow_task_that_cannot_ask_points_to_the_workflow_routes():
     from agno.os.mcp_tasks import _handed_off_message
 
-    handle = TaskHandle("workflows", "pipeline", "s1", "r1")
+    handle = TaskHandle(ComponentType.WORKFLOW, "pipeline", "s1", "r1")
     queued = _handed_off_message(handle, on_queue=True)
     assert "POST /workflows/pipeline/runs/r1/continue" in queued and "step_requirements holding" in queued
     inline = _handed_off_message(handle, on_queue=False)

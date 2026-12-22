@@ -302,6 +302,7 @@ tool call. Clients without elicitation still get the PAUSED result and `continue
 | A router that lets the user pick one route | A pick from the route names (`route`) | Accept takes the route. Decline or cancel leaves the run paused. |
 | A step's output review | A yes or no (`confirm`) with the start of the output, and optional `note` feedback | Yes accepts the output. No or decline rejects it, and the note reaches a retried step. Cancel leaves the run paused. |
 | An agent or team paused inside a workflow step | Its own question, starting with the step's name | As for that agent or team |
+| An MCP tool asking the person to open a link (`pause_on_elicitation=True` on the agent's or a member's MCPTools) | Not asked yet | The PAUSED result, whose text says to open the link, then continue with `"confirmation": true` or decline with `"confirmation": false` |
 | External execution, user feedback, an admin approval, a router that takes several routes, a step error | Not asked | The PAUSED result, as before |
 
 Both protocols work. On `2025-11-25` and earlier AgentOS asks over the open call. On

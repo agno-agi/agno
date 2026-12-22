@@ -184,6 +184,8 @@ class EventContext:
     queued: bool = False
     # The button of a view's choice this turn answers; None for a message
     choice: Optional[int] = None
+    # This bot's user id as the event names it, so a mention is known while auth.test has not answered
+    bot_user_id: Optional[str] = None
 
 
 def new_event_context(body: Dict[str, Any], ctx: SlackContext, choice: Optional[int] = None) -> EventContext:
@@ -214,9 +216,10 @@ def new_event_context(body: Dict[str, Any], ctx: SlackContext, choice: Optional[
 async def resolve_context(
     event_context: EventContext, body: Dict[str, Any], client: Any, ctx: SlackContext
 ) -> EventContext:
-    """Fill the text, session, user identity and channel name of a registered event context."""
+    """Fill the text, bot user id, session, user identity and channel name of a registered event context."""
     event = event_context.event
     bot_user_id = (body.get("authorizations") or [{}])[0].get("user_id") or ctx.bot_user_id
+    event_context.bot_user_id = bot_user_id
     bot_name = await ctx.bot_names.resolve(client, bot_user_id) if bot_user_id else None
     # Slack escapes &, < and > in message text; identity comes from event["user"], never from the text
     event_context.text = html.unescape(strip_bot_mention(event_context.text, bot_user_id, bot_name))

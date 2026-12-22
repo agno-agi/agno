@@ -5,7 +5,7 @@ from typing import Any, Callable, Dict, Generic, List, Literal, Optional, Set, T
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from agno.company.declarations import CompanyDeclarations, RoutineSkill
+from agno.company.declarations import CompanyDeclarations, Goal, RoutineSkill
 
 # Tags carried by the built-in MCP tools, exposed here so callers (and the IDE) can see
 # the valid values for ``MCPConfig.include_tags`` / ``exclude_tags`` without reading
@@ -711,6 +711,7 @@ class AgentOSConfig(BaseModel):
     knowledge: Optional[KnowledgeConfig] = None
     memory: Optional[MemoryConfig] = None
     learning: Optional[LearningConfig] = None
+    goals: Optional[List[Goal]] = None
     company: Optional[CompanySettings] = None
     session: Optional[SessionConfig] = None
     metrics: Optional[MetricsConfig] = None
