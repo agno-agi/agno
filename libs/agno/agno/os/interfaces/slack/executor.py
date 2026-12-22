@@ -53,6 +53,7 @@ from agno.os.interfaces.slack.helpers import (
 )
 from agno.os.interfaces.slack.message_links import with_linked_messages
 from agno.os.interfaces.slack.pause import finalize_pause, pause_labels, post_pause_card
+from agno.os.interfaces.slack.results import reply_links
 from agno.os.interfaces.slack.security import arecord_click, can_act
 from agno.os.interfaces.slack.state import StreamState
 from agno.os.interfaces.slack.stream import SlackStream, StreamStopped
@@ -337,6 +338,11 @@ def _split_view(response: Any, content: str) -> Tuple[str, Union[SlackView, str,
     return (body[: -len(answer)], view, after) if view is not None else (content, None, "")
 
 
+def _shown(view: Union[SlackView, str], after: str) -> str:
+    """What a reply with a view shows as text: the view and what follows it."""
+    return f"{view if isinstance(view, str) else view.text()}\n{after}"
+
+
 async def _blocking_run(ctx: "SlackContext", event_context: "EventContext", error: SessionBusyError) -> Any:
     """The stored run that keeps the session busy, or None when it cannot be read."""
     if not error.run_id or not hasattr(ctx.entity, "aget_run_output"):
@@ -575,6 +581,12 @@ async def _finish(
         if ctx.generated_views and ctx.markdown and not state.sent_text and not state.terminal_status
         else (None, "")
     )
+    if ctx.company and ctx.markdown and not state.terminal_status:
+        reply = _shown(view, after) if view else state.streamed_content
+        footer = reply_links(event_context, reply, read=state.tool_results, streaming=not view)
+        remaining += footer
+        # A view is a message of its own, so its links follow it
+        after = (after + footer).strip()
     await stream.stop(
         markdown_text=None if view else remaining or None,
         chunks=state.resolve_all_pending(state.card_status()) or None,
@@ -887,6 +899,10 @@ async def post_response(
         if ctx.generated_views and ctx.markdown and status == RunStatus.completed
         else (content, None, "")
     )
+    if ctx.company and ctx.markdown and status == RunStatus.completed:
+        read = [tool.result for tool in getattr(response, "tools", None) or []]
+        footer = reply_links(event_context, _shown(view, after) if view else content, read=read, streaming=False)
+        content, after = content + footer, (after + footer).strip()
     if view:
         if head.strip():
             await _reply(client, ctx, event_context, head)
