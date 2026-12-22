@@ -2988,14 +2988,17 @@ def db_reference(data: Dict[str, Any], *, public: bool = False) -> Dict[str, Any
     }
 
 
-def component_config_without_credentials(value: Any, *, public: bool = False) -> Any:
+def component_config_without_credentials(value: Any, *, public: bool = False, application_state: bool = False) -> Any:
     """Copy component data, including legacy member, step and metadata references.
 
     A field named db is also legal in JSON Schema and application state. Recognize
     database descriptors by their routing or connection fields, not the name alone.
     """
     if isinstance(value, (list, tuple)):
-        return [component_config_without_credentials(item, public=public) for item in value]
+        return [
+            component_config_without_credentials(item, public=public, application_state=application_state)
+            for item in value
+        ]
     if not isinstance(value, dict):
         return value
     result = {}
@@ -3006,7 +3009,8 @@ def component_config_without_credentials(value: Any, *, public: bool = False) ->
             and (
                 item.get("type") in ("postgres", "async_postgres", "sqlite", "async_sqlite", "clickhouse")
                 or item.keys() & {"db_url", "db_file", "db_schema", "password", "connection_string", "dsn"}
-                or "id" in item
+                # In session state and dependencies an id alone is the application's own data.
+                or ("id" in item and not application_state)
             )
         ):
             result[key] = db_reference(item, public=public)
@@ -3018,7 +3022,11 @@ def component_config_without_credentials(value: Any, *, public: bool = False) ->
         ):
             result[key] = {}
         else:
-            result[key] = component_config_without_credentials(item, public=public)
+            result[key] = component_config_without_credentials(
+                item,
+                public=public,
+                application_state=application_state or key in ("session_state", "dependencies"),
+            )
     return result
 
 

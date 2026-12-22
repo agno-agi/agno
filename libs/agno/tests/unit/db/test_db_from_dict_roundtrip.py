@@ -159,3 +159,22 @@ def test_bad_legacy_url_is_not_logged(caplog):
     data = {"type": "postgres", "db_url": "postgresql://user:secret@localhost:secret/db?password=secret"}
     assert db_from_dict(data) is None
     assert "secret" not in caplog.text
+
+
+def test_application_data_named_db_is_kept():
+    from agno.agent import Agent
+    from agno.db.utils import component_config_without_credentials
+
+    state = {"db": {"id": "inventory", "count": 3}, "rows": [{"db": {"id": "archive", "count": 1}}]}
+    config = Agent(name="a", session_state=state, dependencies=state).to_dict()
+    assert config["session_state"] == state
+    assert config["dependencies"] == state
+
+    # A connection is still removed there, and an id still marks a database everywhere else.
+    connection = {"db": {"id": "main", "db_url": "postgresql://user:secret@host/db"}}
+    assert component_config_without_credentials({"session_state": connection}) == {
+        "session_state": {"db": {"id": "main"}}
+    }
+    assert component_config_without_credentials({"metadata": {"db": {"id": "main", "token": "secret"}}}) == {
+        "metadata": {"db": {"id": "main"}}
+    }
