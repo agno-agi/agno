@@ -195,11 +195,19 @@ def test_corpus():
             ).run()
 
 
-@pytest.mark.parametrize("registered", [False, True])
-def test_timeout_excludes_waiting_for_a_busy_thread(registered):
+@pytest.mark.parametrize("source_type", ["plain", "toolkit", "async_hooks"])
+def test_timeout_excludes_waiting_for_a_busy_thread(source_type):
     import time
 
-    from agno.tools import Toolkit
+    from agno.tools import Toolkit, tool
+
+    completed = []
+
+    async def before():
+        await asyncio.sleep(0)
+
+    async def after(fc):
+        completed.append(fc.result)
 
     busy = False
 
@@ -213,10 +221,16 @@ def test_timeout_excludes_waiting_for_a_busy_thread(registered):
         return [{"id": query}]
 
     cases = [SearchCase(q, [q]) for q in ("slow", "a", "b", "c")]
-    source = Toolkit(tools=[search]) if registered else search
+    source = search
+    if source_type == "toolkit":
+        source = Toolkit(tools=[search])
+    elif source_type == "async_hooks":
+        source = tool(pre_hook=before, post_hook=after)(search)
     rows = SearchEval(search=source, cases=cases, workers=1, timeout=0.05).run().results
     assert "Timeout" in rows[0].error
     assert [row.first_rank for row in rows] == [None, 1, 1, 1]
+    if source_type == "async_hooks":
+        assert completed == [[{"id": case.query}] for case in cases]
 
 
 @pytest.mark.parametrize("status", ["failed", "processing", "partial", "completed", None])
@@ -343,3 +357,36 @@ async def test_registered_async_timeout_and_concurrency():
     report = await ev.arun()
     assert peak == 2 and active == 0 and report.error_count == 1
     assert "Timeout" in report.results[0].error
+
+
+def test_callable_function_subclass_keeps_positional_dispatch():
+    from agno.tools import Function
+
+    class Search(Function):
+        def __call__(self, text, /):
+            return [{"id": text}]
+
+    source = Search(name="lookup", entrypoint=lambda query: pytest.fail("use the existing callable"))
+    result = SearchEval(search=source, cases=[SearchCase("q", ["q"])]).run()
+    assert result.results[0].first_rank == 1
+
+
+async def test_timeout_during_async_pre_hook_never_starts_sync_search():
+    from agno.tools import tool
+
+    calls = []
+
+    async def before(fc):
+        if fc.arguments["query"] == "slow":
+            await asyncio.sleep(1)
+
+    @tool(pre_hook=before)
+    def lookup(query):
+        calls.append(query)
+        return [{"id": query}]
+
+    cases = [SearchCase(q, [q]) for q in ("slow", "fast")]
+    result = await SearchEval(search=lookup, cases=cases, workers=1, timeout=0.1).arun()
+    assert "Timeout" in result.results[0].error
+    assert result.results[1].first_rank == 1
+    assert calls == ["fast"]

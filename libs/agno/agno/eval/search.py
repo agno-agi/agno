@@ -18,6 +18,7 @@ from agno.eval._corpus import validate_corpus
 from agno.eval._report import Metadata, resolve_metadata, safe_data
 from agno.eval.metrics import MRR, ErrorRate, HitRate, Latency, Metric, MetricResult
 from agno.tools import Function, Toolkit
+from agno.tools.function import _async_callable
 
 Identifier = Union[str, int]
 
@@ -233,13 +234,24 @@ class SearchEval:
 
     def _search_call(self, query: str) -> Callable[[], Any]:
         search = self.search
-        if isinstance(search, Toolkit) and (self.tool_name is not None or not callable(search)):
+        if callable(search) and self.tool_name is None:
+            # Existing callable adapters, including subclasses, take a positional argument.
+            return partial(search, query)
+        if isinstance(search, Toolkit):
             # Resolve under the current caller's authority. A toolkit can filter by caller.
             search = search._select_function(self.tool_name, async_mode=True)
-        if isinstance(search, Function):
-            # Keep sync tools on this evaluation's bounded pool even after a timeout.
-            return partial(search.ainvoke if search._requires_async() else search.invoke, query=query)
-        return partial(search, query)
+        assert isinstance(search, Function)
+        if not search._requires_async():
+            return partial(search.invoke, query=query)
+        if _async_callable(search.entrypoint) is not None:
+            return partial(search.ainvoke, query=query)
+
+        # A timed-out sync entrypoint still occupies its worker. Run its async hooks
+        # there too, so they finish in order and no work escapes to the default pool.
+        def run_with_hooks() -> Any:
+            return asyncio.run(asyncio.wait_for(search._ainvoke({"query": query}, in_worker=True), self.timeout))
+
+        return run_with_hooks
 
     async def _one(self, case: SearchCase, pool: ThreadPoolExecutor) -> SearchCaseResult:
         from agno.vectordb.base import strict_search
