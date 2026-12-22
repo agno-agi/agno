@@ -1058,8 +1058,15 @@ class Agent:
         return _storage.to_dict(self)
 
     @classmethod
-    def from_dict(cls, data: Dict[str, Any], registry: Optional[Registry] = None, strict: bool = False) -> "Agent":
-        return _storage.from_dict(cls, data=data, registry=registry, strict=strict)
+    def from_dict(
+        cls,
+        data: Dict[str, Any],
+        registry: Optional[Registry] = None,
+        strict: bool = False,
+        *,
+        db: Optional["BaseDb"] = None,
+    ) -> "Agent":
+        return _storage.from_dict(cls, data=data, registry=registry, strict=strict, db=db)
 
     def save(
         self,
@@ -1943,7 +1950,7 @@ def get_agent_by_id(
             external_agent._stage = row.get("stage")
             return external_agent
 
-        agent = Agent.from_dict(cfg, registry=registry, strict=strict)
+        agent = Agent.from_dict(cfg, registry=registry, strict=strict, db=db)
         agent.id = id
         agent._version = row.get("version")
         agent._stage = row.get("stage")
@@ -2078,7 +2085,11 @@ def get_agents_from_components(
                             log_error(f"Agent {component_id} cannot be rebuilt from its config: {e}")
                             agent = unavailable_external_agent(agent_config, component_id, db, str(e))
                     else:
-                        agent = Agent.from_dict(agent_config, registry=registry, strict=False)
+                        # Listing does not bind a fallback. Resolve the catalog only for its own id
+                        # so an unavailable runtime store can still be listed with db=None.
+                        reference = agent_config.get("db")
+                        catalog = db if isinstance(reference, dict) and reference.get("id") == db.id else None
+                        agent = Agent.from_dict(agent_config, registry=registry, strict=False, db=catalog)
                         agent.id = component_id
                     agent._version = component.get("current_version")
                     agent._stage = config.get("stage")
