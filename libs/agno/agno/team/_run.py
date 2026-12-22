@@ -6271,7 +6271,7 @@ def _apply_requirements_payload(
     # newer question. Its answers are read before binding, which marks stored requirements answered.
     from agno.run.requirement import RunRequirement
 
-    mid_call_tools = [tool for tool in old_tools or [] if tool.result is None and tool.is_paused and tool.pause_source]
+    mid_call_tools = [tool for tool in old_tools or [] if tool.is_paused_mid_call]
     decisions = _snapshot_requirement_decisions(old_requirements) + _snapshot_requirement_decisions(
         [RunRequirement(tool_execution=tool) for tool in mid_call_tools]
     )
@@ -6655,9 +6655,7 @@ def _apply_member_requirements(member_run_output: Any, reqs: List[Any]) -> None:
     own_call = isinstance(member_run_output, RunOutput) or all(
         getattr(req, "member_run_id", None) == member_run_output.run_id for req in reqs
     )
-    if own_call and any(
-        tool.result is None and tool.is_paused and tool.pause_source for tool in member_run_output.tools or []
-    ):
+    if own_call and any(tool.is_paused_mid_call for tool in member_run_output.tools or []):
         from agno.agent._run import _apply_requirement_tools
 
         _apply_requirement_tools(member_run_output, reqs)
