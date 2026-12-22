@@ -193,3 +193,60 @@ def test_corpus():
                 cases=[SearchCase("q", [1]), SearchCase("stub", [2], expect_empty=True)],
                 corpus=lambda key: True if key == 1 else state,
             ).run()
+
+
+def test_timeout_excludes_waiting_for_a_busy_thread():
+    import time
+
+    def search(q):
+        if q == "slow":
+            time.sleep(0.25)
+        return [{"id": q}]
+
+    cases = [SearchCase(q, [q]) for q in ("slow", "a", "b", "c")]
+    rows = SearchEval(search=search, cases=cases, workers=1, timeout=0.05).run().results
+    assert "Timeout" in rows[0].error
+    assert [row.first_rank for row in rows] == [None, 1, 1, 1]
+
+
+@pytest.mark.parametrize("status", ["failed", "processing", "partial", "completed", None])
+def test_corpus_ingestion_state(status):
+    from agno.knowledge.content import Content, ContentStatus
+
+    content = Content(size=123, status=ContentStatus(status) if status else None)
+    corpus = SimpleNamespace(aget_content_by_id=AsyncMock(return_value=content))
+    ev = SearchEval(cases=[SearchCase("q", ["doc"])], search=lambda q: [], corpus=corpus)
+    if status in ("failed", "processing"):
+        with pytest.raises(ValueError, match="invalid corpus"):
+            ev.run()
+    else:
+        assert ev.run().error_count == 0
+
+
+@pytest.mark.asyncio
+async def test_knowledge_failures_only_propagate_during_evaluation():
+    from unittest.mock import MagicMock
+
+    from agno.knowledge.knowledge import Knowledge
+    from agno.vectordb.base import VectorDb
+
+    db = MagicMock(spec=VectorDb)
+    db.async_search = AsyncMock(side_effect=ConnectionError("offline"))
+    db.search.side_effect = ConnectionError("offline")
+    knowledge = Knowledge(vector_db=db)
+    for source in ({"knowledge": knowledge}, {"search": knowledge.search}):
+        ev = SearchEval(cases=[SearchCase("q", ["doc"])], metrics=[ErrorRate(0)], **source)
+        result, ordinary = await asyncio.gather(ev.arun(), knowledge.asearch("q"))
+        assert ordinary == [] and knowledge.search("q") == []
+        assert result.status == "FAIL" and result.results[0].error == "ConnectionError"
+    db.async_search = AsyncMock(return_value=[])
+    assert (await SearchEval(knowledge=knowledge, cases=[SearchCase("q", ["doc"])]).arun()).error_count == 0
+
+
+def test_error_envelopes_cannot_be_hidden_by_adapter_or_json():
+    for raw, adapter in [
+        ({"error": "offline", "hits": []}, lambda r: r["hits"]),
+        ('{"tool_call_error": true, "results": []}', None),
+    ]:
+        ev = SearchEval(search=lambda q: raw, result_adapter=adapter, cases=[SearchCase("q", [1])])
+        assert ev.run().error_count == 1
