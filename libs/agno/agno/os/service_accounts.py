@@ -372,8 +372,8 @@ async def authenticate_service_account_request(
     # authorization gates (require_resource_access etc.) must be active too.
     request.state.authorization_enabled = True
     request.state.service_account_name = account.name
-    if admin_scope:
-        request.state.admin_scope = admin_scope
+    # A mounted child may use the default admin scope even if its parent overrides it.
+    request.state.admin_scope = admin_scope or AgentOSScope.ADMIN.value
     if user_isolation is not None:
         request.state.user_isolation_enabled = user_isolation
 
@@ -390,6 +390,9 @@ async def authenticate_service_account_request(
     if not scope_check.allowed:
         return 403, "Insufficient permissions", scope_check.required_scopes
 
+    # Bind the successful verification and route check to this app. A mounted
+    # AgentOS shares request state with its parent, but can have a different DB.
+    request.state._agno_verified_pat_app = request.scope.get("app")
     log_debug(f"Service account authenticated: {account.principal}")
     return None
 

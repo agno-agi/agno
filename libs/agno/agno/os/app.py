@@ -2865,7 +2865,8 @@ class AgentOS:
 
             self._service_account_verifier = ServiceAccountVerifier(
                 db=self._service_account_db,
-                cache_ttl_seconds=self.settings.service_account_cache_ttl_seconds,
+                # Public deployments must see revocation on every replica before admitting a private run.
+                cache_ttl_seconds=0 if self.public is not None else self.settings.service_account_cache_ttl_seconds,
             )
         return self._service_account_verifier
 

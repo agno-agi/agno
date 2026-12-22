@@ -34,9 +34,11 @@ class AgentOSSettings(BaseSettings):
     # Seconds to cache a successful service-account token verification in-process, to
     # avoid a database lookup on every request. Revocation takes effect within this
     # window across worker processes (immediately on the worker that processes the
-    # revoke). Set to 0 for strict instant revocation (verify against the DB every time).
+    # revoke). PublicSurface always checks the database on each request.
     service_account_cache_ttl_seconds: int = Field(
-        default=30, description="TTL (seconds) for the in-process service-account verification cache; 0 disables it"
+        default=30,
+        description="Service account verification cache TTL in seconds. Set to 0 to disable caching. "
+        "AgentOS always disables this cache when PublicSurface is configured.",
     )
 
     # Cors origin list to allow requests from.
