@@ -48,6 +48,7 @@ from agno.models.fallback import acall_model_with_fallback, call_model_with_fall
 from agno.models.message import Message
 from agno.models.response import ModelResponse, merge_tool_executions
 from agno.run import CancellationStage, RunContext, RunStatus
+from agno.run._context import ContextError, ContextResolution
 from agno.run.agent import (
     RunCancelledEvent,
     RunCompletedEvent,
@@ -429,6 +430,7 @@ def _run(
     try:
         # Set up retry logic
         num_attempts = agent.retries + 1
+        context_resolution = ContextResolution() if agent.context is not None else None
         for attempt in range(num_attempts):
             if attempt > 0:
                 log_debug(f"Retrying Agent run {run_response.run_id}. Attempt {attempt + 1} of {num_attempts}...")
@@ -507,6 +509,7 @@ def _run(
                 # 6. Prepare run messages
                 run_messages = get_run_messages(
                     agent,
+                    context_resolution=context_resolution,
                     run_response=run_response,
                     run_context=run_context,
                     input=run_input.input_content,
@@ -730,7 +733,7 @@ def _run(
                 return run_response
 
             except Exception as e:
-                if attempt < num_attempts - 1:
+                if attempt < num_attempts - 1 and not isinstance(e, ContextError):
                     # Calculate delay with exponential backoff if enabled
                     if agent.exponential_backoff:
                         delay = agent.delay_between_retries * (2**attempt)
@@ -837,6 +840,7 @@ def _run_stream(
     try:
         # Set up retry logic
         num_attempts = agent.retries + 1
+        context_resolution = ContextResolution() if agent.context is not None else None
         for attempt in range(num_attempts):
             if attempt > 0:
                 log_debug(f"Retrying Agent run {run_response.run_id}. Attempt {attempt + 1} of {num_attempts}...")
@@ -916,6 +920,7 @@ def _run_stream(
                 # 6. Prepare run messages
                 run_messages = get_run_messages(
                     agent,
+                    context_resolution=context_resolution,
                     run_response=run_response,
                     input=run_input.input_content,
                     session=agent_session,
@@ -1273,7 +1278,7 @@ def _run_stream(
                     yield run_response
                 break
             except Exception as e:
-                if attempt < num_attempts - 1:
+                if attempt < num_attempts - 1 and not isinstance(e, ContextError):
                     # Calculate delay with exponential backoff if enabled
                     if agent.exponential_backoff:
                         delay = agent.delay_between_retries * (2**attempt)
@@ -1307,6 +1312,7 @@ def _run_stream(
                     )
 
                 yield run_error
+                break
     finally:
         # Cancel background futures on error (wait_for_thread_tasks_stream handles waiting on success)
         for future in (memory_future, learning_future):
@@ -1360,6 +1366,27 @@ def run_dispatch(
     # Refused here rather than at the persist below, which runs after the model call.
     if isinstance(agent.media_storage, AsyncMediaStorage):
         raise ValueError("Cannot use sync run() with an AsyncMediaStorage. Use arun() instead.")
+
+    from agno.agent._decision import (
+        is_decision_agent,
+        reject_context_options,
+        reject_media,
+        reject_message_media,
+        validate_decision_agent,
+    )
+
+    decision_agent = is_decision_agent(agent)
+    if decision_agent:
+        validate_decision_agent(agent, output_schema if output_schema is not None else agent.output_schema)
+        reject_media(images=images, audio=audio, videos=videos, files=files)
+        reject_message_media(input)
+        # A team forwards its own context settings to every member, so only a direct caller is refused
+        if not agent.team_id:
+            reject_context_options(
+                add_history_to_context=add_history_to_context,
+                add_dependencies_to_context=add_dependencies_to_context,
+                add_session_state_to_context=add_session_state_to_context,
+            )
 
     # Set the id for the run and register it immediately for cancellation tracking
     run_id = run_id or str(uuid4())
@@ -1456,7 +1483,11 @@ def run_dispatch(
     )
 
     # Prepare arguments for the model (must be after run_context is fully initialized)
-    response_format = get_response_format(agent, run_context=run_context) if agent.parser_model is None else None
+    response_format = (
+        get_response_format(agent, run_context=run_context)
+        if agent.parser_model is None and not decision_agent
+        else None
+    )
 
     # Create a new run_response for this attempt
     run_response = RunOutput(
@@ -1477,6 +1508,28 @@ def run_dispatch(
     # Start the run metrics timer, to calculate the run duration
     run_response.metrics = RunMetrics()
     run_response.metrics.start_timer()
+
+    if decision_agent:
+        from agno.agent._decision import run_decision, run_decision_stream
+
+        decision_kwargs = dict(
+            run_context=run_context,
+            session_id=session_id,
+            user_id=user_id,
+            debug_mode=debug_mode,
+            background_tasks=background_tasks,
+            pre_session=agent_session,
+            **kwargs,
+        )
+        if opts.stream:
+            return run_decision_stream(
+                agent,
+                run_response,
+                stream_events=opts.stream_events,
+                yield_run_output=opts.yield_run_output,
+                **decision_kwargs,
+            )
+        return run_decision(agent, run_response, **decision_kwargs)
 
     if opts.stream:
         response_iterator = _run_stream(
@@ -1577,6 +1630,7 @@ async def _arun(
     num_attempts = agent.retries + 1
 
     try:
+        context_resolution = ContextResolution() if agent.context is not None else None
         for attempt in range(num_attempts):
             if attempt > 0:
                 log_debug(f"Retrying Agent run {run_response.run_id}. Attempt {attempt + 1} of {num_attempts}...")
@@ -1659,6 +1713,7 @@ async def _arun(
                 # 6. Prepare run messages
                 run_messages = await aget_run_messages(
                     agent,
+                    context_resolution=context_resolution,
                     run_response=run_response,
                     run_context=run_context,
                     input=run_input.input_content,
@@ -1903,7 +1958,7 @@ async def _arun(
                 return run_response
             except Exception as e:
                 # Check if this is the last attempt
-                if attempt < num_attempts - 1:
+                if attempt < num_attempts - 1 and not isinstance(e, ContextError):
                     # Calculate delay with exponential backoff if enabled
                     if agent.exponential_backoff:
                         delay = agent.delay_between_retries * (2**attempt)
@@ -2184,6 +2239,7 @@ async def _arun_stream(
     # Set up retry logic
     num_attempts = agent.retries + 1
     try:
+        context_resolution = ContextResolution() if agent.context is not None else None
         for attempt in range(num_attempts):
             if attempt > 0:
                 log_debug(f"Retrying Agent run {run_response.run_id}. Attempt {attempt + 1} of {num_attempts}...")
@@ -2276,6 +2332,7 @@ async def _arun_stream(
                 # 6. Prepare run messages
                 run_messages = await aget_run_messages(
                     agent,
+                    context_resolution=context_resolution,
                     run_response=run_response,
                     run_context=run_context,
                     input=run_input.input_content,
@@ -2653,7 +2710,7 @@ async def _arun_stream(
                 break
             except Exception as e:
                 # Check if this is the last attempt
-                if attempt < num_attempts - 1:
+                if attempt < num_attempts - 1 and not isinstance(e, ContextError):
                     # Calculate delay with exponential backoff if enabled
                     if agent.exponential_backoff:
                         delay = agent.delay_between_retries * (2**attempt)
@@ -2689,6 +2746,7 @@ async def _arun_stream(
 
                 # Yield the error event
                 yield run_error
+                break
     finally:
         # Always disconnect connectable tools
         disconnect_connectable_tools(agent)
@@ -2742,6 +2800,27 @@ def arun_dispatch(  # type: ignore
     **kwargs: Any,
 ) -> Union[RunOutput, AsyncIterator[RunOutputEvent]]:
     """Async Run the Agent and return the response."""
+
+    from agno.agent._decision import (
+        is_decision_agent,
+        reject_context_options,
+        reject_media,
+        reject_message_media,
+        validate_decision_agent,
+    )
+
+    decision_agent = is_decision_agent(agent)
+    if decision_agent:
+        validate_decision_agent(agent, output_schema if output_schema is not None else agent.output_schema)
+        reject_media(images=images, audio=audio, videos=videos, files=files)
+        reject_message_media(input)
+        # A team forwards its own context settings to every member, so only a direct caller is refused
+        if not agent.team_id:
+            reject_context_options(
+                add_history_to_context=add_history_to_context,
+                add_dependencies_to_context=add_dependencies_to_context,
+                add_session_state_to_context=add_session_state_to_context,
+            )
 
     # Set the id for the run and register it immediately for cancellation tracking
     from agno.agent._response import get_response_format
@@ -2849,7 +2928,11 @@ def arun_dispatch(  # type: ignore
     )
 
     # Prepare arguments for the model (must be after run_context is fully initialized)
-    response_format = get_response_format(agent, run_context=run_context) if agent.parser_model is None else None
+    response_format = (
+        get_response_format(agent, run_context=run_context)
+        if agent.parser_model is None and not decision_agent
+        else None
+    )
 
     # Create a new run_response for this attempt
     run_response = RunOutput(
@@ -2870,6 +2953,30 @@ def arun_dispatch(  # type: ignore
     # Start the run metrics timer, to calculate the run duration
     run_response.metrics = RunMetrics()
     run_response.metrics.start_timer()
+
+    if decision_agent:
+        if background:
+            raise ValueError("Background runs are not supported with a decision model")
+        from agno.agent._decision import arun_decision, arun_decision_stream
+
+        decision_kwargs = dict(
+            run_context=run_context,
+            session_id=session_id,
+            user_id=user_id,
+            debug_mode=debug_mode,
+            background_tasks=background_tasks,
+            pre_session=_pre_session,
+            **kwargs,
+        )
+        if opts.stream:
+            return arun_decision_stream(  # type: ignore[return-value]
+                agent,
+                run_response,
+                stream_events=opts.stream_events,
+                yield_run_output=opts.yield_run_output,
+                **decision_kwargs,
+            )
+        return arun_decision(agent, run_response, **decision_kwargs)  # type: ignore[return-value]
 
     # Background execution
     if background:
@@ -3296,9 +3403,7 @@ def _apply_requirement_tools(run_response: RunOutput, requirements: List[Any]) -
     tool too, and takes only the client's answers (see ``_merge_mid_call_answers``).
     """
     # A call paused mid-call keeps its stored tool even when no other tool comes with the continue
-    kept_mid_call = any(
-        tool.result is None and tool.is_paused and tool.pause_source for tool in run_response.tools or []
-    )
+    kept_mid_call = any(tool.is_paused_mid_call for tool in run_response.tools or [])
     run_requirements, requirements = _merge_mid_call_answers(run_response, requirements)
     run_response.requirements = run_requirements
     updated_tools = [req.tool_execution for req in requirements if req.tool_execution is not None]
@@ -3337,14 +3442,12 @@ def _merge_mid_call_answers(run_response: RunOutput, requirements: List[Any]) ->
     stored = run_response.requirements or []
     # Answered mid-call questions stay on the run on every continue, a later ordinary pause's too
     answered = [
-        req for req in stored if req.tool_execution is not None and req.tool_execution.pause_source and req.is_resolved()
+        req
+        for req in stored
+        if req.tool_execution is not None and req.tool_execution.pause_source and req.is_resolved()
     ]
     answered_ids = {req.id for req in answered}
-    live = {
-        tool.tool_call_id: tool
-        for tool in run_response.tools or []
-        if tool.result is None and tool.is_paused and tool.pause_source
-    }
+    live = {tool.tool_call_id: tool for tool in run_response.tools or [] if tool.is_paused_mid_call}
     if not live:
         others = [req for req in requirements if req.id not in answered_ids]
         return answered + others, others
@@ -3460,12 +3563,16 @@ def continue_run_dispatch(
         metadata: The metadata to use for the run.
         debug_mode: Whether to enable debug mode.
     """
+    from agno.agent._decision import is_decision_agent
     from agno.agent._init import has_async_db, set_default_model
     from agno.agent._messages import get_continue_run_messages
     from agno.agent._response import get_response_format
     from agno.agent._storage import load_session_state, read_or_create_session, update_metadata
     from agno.agent._tools import determine_tools_for_model
     from agno.media.storage.base import AsyncMediaStorage
+
+    if is_decision_agent(agent):
+        raise ValueError("Decision model runs never pause, so they cannot be continued")
 
     if run_response is None and run_id is None:
         raise ValueError("Either run_response or run_id must be provided.")
@@ -4424,7 +4531,11 @@ def acontinue_run_dispatch(  # type: ignore
         debug_mode: Whether to enable debug mode.
         yield_run_output: Whether to yield the run response.
     """
+    from agno.agent._decision import is_decision_agent
     from agno.agent._response import get_response_format
+
+    if is_decision_agent(agent):
+        raise ValueError("Decision model runs never pause, so they cannot be continued")
 
     if run_response is None and run_id is None:
         raise ValueError("Either run_response or run_id must be provided.")
@@ -4920,6 +5031,7 @@ async def _acontinue_run(
     # Resolve retry parameters
     try:
         num_attempts = agent.retries + 1
+        context_resolution = ContextResolution() if agent.context is not None else None
         for attempt in range(num_attempts):
             try:
                 # Bind run_messages early — cancellation can fire before run_messages
@@ -5147,7 +5259,9 @@ async def _acontinue_run(
                     add_history_to_context=(
                         add_history_to_context if add_history_to_context is not None else agent.add_history_to_context
                     ),
+                    run_context=run_context,
                     run_response=run_response,
+                    context_resolution=context_resolution,
                 )
 
                 # Resume the run metrics timer: the run's duration runs from its start to its end, the wait included
@@ -5484,6 +5598,7 @@ async def _acontinue_run_stream(
     # Resolve retry parameters
     try:
         num_attempts = agent.retries + 1
+        context_resolution = ContextResolution() if agent.context is not None else None
         for attempt in range(num_attempts):
             try:
                 # Bind run_messages early — cancellation can fire before run_messages
@@ -5710,7 +5825,9 @@ async def _acontinue_run_stream(
                     add_history_to_context=(
                         add_history_to_context if add_history_to_context is not None else agent.add_history_to_context
                     ),
+                    run_context=run_context,
                     run_response=run_response,
+                    context_resolution=context_resolution,
                 )
 
                 # Resume the run metrics timer: the run's duration runs from its start to its end, the wait included

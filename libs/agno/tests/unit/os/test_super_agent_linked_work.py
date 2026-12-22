@@ -429,12 +429,12 @@ def added_by_agentos(request):
 
 
 def is_context(content):
-    return isinstance(content, str) and content.startswith(("Now: ", PERSON, NOTE))
+    return isinstance(content, str) and content.startswith("<context>\n") and content.endswith("\n</context>")
 
 
 def work_of(content):
     """The linked-work block of a context message, '' when it carries only who the person is."""
-    text = str(content)
+    text = str(content).removesuffix("\n</context>")
     return text[text.index(NOTE) :] if NOTE in text else ""
 
 
@@ -626,10 +626,11 @@ def test_a_change_shown_to_a_run_that_pauses_is_shown_once_more_after_it_continu
     chat.os.manager.model = model
     with authorization_scope(person):
         continued = asyncio.run(chat.os.manager.acontinue_run(run_response=paused, user_id="alice"))
-    # The continued run is the same run. It is rebuilt from the stored run, which holds no block: a
-    # model that replays its context is not sent the block again, and no second mark is given.
+    # The continued run is the same run. The stored run holds no block, so it is read again: a model
+    # that replays its context is sent it once, with the same mark, and no second mark is given.
     assert continued.run_id == paused.run_id
-    assert all(blocks(request) == [] for request in model.requests)
+    assert all(len(blocks(request)) == 1 for request in model.requests)
+    assert all(blocks(request)[0].count(CHANGED) == 1 for request in model.requests)
     assert [entry["id"] for entry in linked(chat)] == [first["id"], other["id"]]
     assert linked(chat)[0]["changed_in"] == paused.run_id
 
@@ -964,8 +965,8 @@ def test_a_super_agent_run_copy_reads_linked_work_with_background_hooks(chat):  
 
     manager = chat.os.manager
     copied = manager.deep_copy(update={"model": Scripted()})
-    assert isinstance(copied._message_context.work, LinkedWork)
-    assert copied._message_context is manager._message_context
+    assert isinstance(copied.context.work, LinkedWork)
+    assert copied.context is manager.context
     say(chat, [("add_company_task", {**ADD, "start": False})])
     task = only_task(chat)
 
@@ -983,7 +984,7 @@ def test_the_time_is_in_the_message_before_the_persons_and_not_in_the_system_mes
     assert chat.os.manager.add_datetime_to_context is False
     assert "The current time is" not in model.system
     added = added_by_agentos(model.requests[0])[0]
-    first, second = added.split("\n")[:2]
+    first, second = added.split("\n")[2:4]
     # Weekday, date, time to the minute and the timezone, then who the person is.
     assert re.fullmatch(r"Now: \w+day \d{1,2} \w+ \d{4}, \d{2}:\d{2} \S.* \(UTC[+-]\d{2}:\d{2}\)\.", first), first
     assert second.startswith(PERSON)
@@ -1070,13 +1071,13 @@ def test_message_context_is_read_before_the_input_on_each_build(tmp_path, mode):
             built = asyncio.run(_aget_run_messages(team, **arguments))
         return [(m.role, m.content, m.from_history, m.add_to_agent_memory) for m in built.messages], built
 
-    assert team._message_context is None
+    assert team.context is None
     before, _ = build()
     assert [entry[:2] for entry in before][-3:] == [("user", "Earlier"), ("assistant", "Reply"), ("user", "Hello")]
 
     task = row()
     tasks = Tasks(task)
-    team._message_context = LinkedWork(tasks)
+    team.context = LinkedWork(tasks).read
     assert build()[0] == before
     link_task(run_context, task)
     messages, built = build()
@@ -1185,7 +1186,7 @@ def test_supplied_history_keeps_context_on_current_input(chained, multipart):
     task = row(status="ready")
     state = context()
     link_task(state, task)
-    team._message_context = LinkedWork(Tasks({**task, "status": "done"}))
+    team.context = LinkedWork(Tasks({**task, "status": "done"})).read
     parts = [
         {"type": "input_image", "image_url": "https://example.invalid/photo.png"},
         {"type": "input_text", "text": "Hello"},
@@ -1206,22 +1207,27 @@ def test_supplied_history_keeps_context_on_current_input(chained, multipart):
         assert body["previous_response_id"] == "resp_earlier" and len(sent) == 2
     else:
         assert "previous_response_id" not in body and sent[-4:-2] == ["Earlier", "Reply"]
-    assert sent[-2].startswith(NOTE) and CHANGED in sent[-2] and sent[-1] == original
+    assert NOTE in sent[-2] and CHANGED in sent[-2] and sent[-1] == original
     assert [item["role"] for item in body["input"]][-2:] == ["user", "user"]
     assert [m.content for m in run.messages if m.role == "user"] == ["Earlier", original]
     assert messages[-1].content == original
 
 
-@pytest.mark.parametrize("chained", [True, False])
-def test_the_block_is_in_the_requests_of_a_first_turn_a_later_turn_and_after_a_tool_call(tmp_path, chained):
+@pytest.mark.parametrize("store, use_previous", [(True, True), (False, True), (True, False)])
+@pytest.mark.parametrize("kind", ["agent", "team"])
+def test_the_block_is_in_the_requests_of_a_first_turn_a_later_turn_and_after_a_tool_call(
+    tmp_path, kind, store, use_previous
+):
     """What OpenAI Responses is sent, read from the request bodies."""
     import httpx
     from openai import OpenAI
 
+    from agno.agent import Agent
     from agno.db.sqlite import SqliteDb
     from agno.models.openai import OpenAIResponses
     from agno.team import Team
 
+    chained = store and use_previous
     requests = []
 
     def handle(request):
@@ -1262,27 +1268,39 @@ def test_the_block_is_in_the_requests_of_a_first_turn_a_later_turn_and_after_a_t
         return "pong"
 
     client = OpenAI(api_key="test", http_client=httpx.Client(transport=httpx.MockTransport(handle)))
-    model = OpenAIResponses(id="gpt-5.6-luna", client=client, use_previous_response_id=chained)
+    model = OpenAIResponses(id="gpt-5.6-luna", client=client, store=store, use_previous_response_id=use_previous)
     db = SqliteDb(db_file=str(tmp_path / "chat.db"))
-    team = Team(id="chat", members=[], model=model, db=db, tools=[ping], add_history_to_context=True)
+    options = dict(id="chat", model=model, db=db, tools=[ping], add_history_to_context=True, instructions="Be brief.")
+    owner = Team(members=[], **options) if kind == "team" else Agent(**options)
     task = row()
     state = context()
     link_task(state, task)
-    team._message_context = LinkedWork(Tasks(task))
+    work = LinkedWork(Tasks(task))
+    calls = []
+
+    def provide(run_context, session, run_input):
+        calls.append(run_input.input_content)
+        return f"Snapshot {len(calls)}\n{work.read(run_context, session)}"
+
+    owner.context = provide
 
     def block_items(body):
-        return [
-            item for item in body["input"] if item.get("role") == "user" and str(item.get("content")).startswith(NOTE)
-        ]
+        return [item for item in body["input"] if item.get("role") == "user" and NOTE in str(item.get("content"))]
 
     try:
         with client:
-            team.run("First", session_id="s", session_state=state.session_state)
-            team.run("Later", session_id="s")
-            team.run("Now use the tool", session_id="s")
+            owner.run("First", session_id="s", session_state=state.session_state)
+            owner.run("Later", session_id="s")
+            owner.run("Now use the tool", session_id="s")
     finally:
         db.close()
+    assert calls == ["First", "Later", "Now use the tool"]
     first, later, asked, after_tool = requests
+    assert all(body["store"] is store for body in requests)
+    assert "Snapshot 1" not in str(later)
+    assert "Snapshot 2" not in str(asked)
+    assert "Snapshot 3" in str(asked)
+    assert first["input"][0]["role"] in ("system", "developer")
     # First turn and a later turn: the block is sent once, right before the person's message.
     for body, text in ((first, "First"), (later, "Later"), (asked, "Now use the tool")):
         assert len(block_items(body)) == 1
@@ -1300,6 +1318,8 @@ def test_the_block_is_in_the_requests_of_a_first_turn_a_later_turn_and_after_a_t
         # Replaying the context, the request after the tool call holds this turn's block once more,
         # and no block from the earlier turns.
         assert len(block_items(after_tool)) == 1
+        assert block_items(asked) == block_items(after_tool)
+        assert all(body["input"][0] == first["input"][0] for body in requests)
 
 
 def test_claude_merges_the_block_and_the_message_with_the_block_first():
@@ -1380,7 +1400,7 @@ def test_an_image_turn_is_sent_as_it_is_without_the_block_with_the_block_before_
         run_context = context()
         if with_block:
             link_task(run_context, task)
-        team._message_context = LinkedWork(Tasks(task)) if with_block else None
+        team.context = LinkedWork(Tasks(task)).read if with_block else None
         arguments = dict(
             run_response=TeamRunOutput(run_id="r", team_id="plain", session_id="s"),
             run_context=run_context,
@@ -1395,7 +1415,7 @@ def test_an_image_turn_is_sent_as_it_is_without_the_block_with_the_block_before_
     db.close()
     # Built: the block, then the person's message as it is built with no block.
     assert (block_message.role, block_message.add_to_agent_memory, block_message.images) == ("user", False, None)
-    assert block_message.content.startswith(NOTE) and task["id"] in block_message.content
+    assert NOTE in block_message.content and task["id"] in block_message.content
     assert (person.role, person.content, len(person.images)) == (plain.role, plain.content, 1) == ("user", content, 1)
 
     def dump(value):
@@ -1440,7 +1460,7 @@ def test_gemini_sends_a_completion_notice_with_an_image_only_turn(tmp_path):
     state = context()
     link_task(state, task)
     team = Team(id="chat", model=model, members=[], db=db)
-    team._message_context = LinkedWork(Tasks({**task, "status": "done"}))
+    team.context = LinkedWork(Tasks({**task, "status": "done"})).read
     png = base64.b64decode(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jkGQAAAAASUVORK5CYII="
     )
@@ -1710,24 +1730,32 @@ def test_the_oldest_of_twenty_one_tasks_is_shown_after_the_chat_starts_it(mode):
     assert lines[-1] == "1 more exist: call list_company_tasks." and len(lines) == 21
 
 
-def test_an_os_without_company_reads_no_tasks(tmp_path):
+@pytest.mark.parametrize("enabled", [True, False], ids=["default", "goals-off"])
+def test_manager_reads_linked_tasks_by_default_unless_goals_are_off(tmp_path, enabled):
+    from agno.company import CompanyManager
     from agno.db.sqlite import SqliteDb
     from agno.os import AgentOS, OSManager
 
     db = SqliteDb(db_file=str(tmp_path / "os.db"))
     model = Scripted()
-    agent_os = AgentOS(db=db, manager=OSManager(model=model, access_docs=False), telemetry=False)
+    options = {} if enabled else {"goals": False}
+    agent_os = AgentOS(db=db, manager=OSManager(model=model, access_docs=False), telemetry=False, **options)
     manager = agent_os.manager
-    # The block is there for the runs a conversation starts in the background. It has no Tasks to read.
-    assert manager._message_context.work.db is None
+    # Background runs still use the block when Goals are off, but it has no Task database.
+    assert manager.context.work.db is (db if enabled else None)
     assert not manager.add_dependencies_to_context
-    assert not any(isinstance(tool, CompanyTaskTools) for tool in manager.tools)
-    # A list in the session state of such an OS is never read: the message before the person's says
-    # who they are and carries no work.
-    state = {LINKED_WORK_KEY: [{"kind": "task", "id": "task-1", "added_at": 1, "shown": "ready::"}]}
+    assert any(isinstance(tool, CompanyTaskTools) for tool in manager.tools) is enabled
+
+    # A conversation can still reference a real Task after a deployment turns Goals off.
+    task = CompanyManager(db).create_task(title="Draft release notes", brief="Summarize the changes.")
+    state = {LINKED_WORK_KEY: [{"kind": "task", "id": task["id"], "added_at": 1, "shown": "backlog::"}]}
     run = asyncio.run(manager.arun("Hello", user_id="alice", session_id="chat", session_state=state))
     sent = [entry[1] for entry in model.requests[0] if entry[0] == "user"]
     assert run.content and len(sent) == 2 and sent[1] == "Hello"
-    assert str(sent[0]).startswith("Now: ") and PERSON in str(sent[0]) and not work_of(sent[0])
-    assert LINKED_WORK_INSTRUCTIONS not in model.system
+    assert "\nNow: " in str(sent[0]) and PERSON in str(sent[0])
+    if enabled:
+        assert task["title"] in work_of(sent[0])
+    else:
+        assert not work_of(sent[0])
+    assert (LINKED_WORK_INSTRUCTIONS in model.system) is enabled
     db.close()

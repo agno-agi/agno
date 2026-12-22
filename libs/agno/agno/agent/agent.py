@@ -55,6 +55,7 @@ from agno.media.storage.base import AsyncMediaStorage, MediaStorage
 from agno.memory import MemoryManager
 from agno.metrics import SessionMetrics
 from agno.models.base import Model
+from agno.models.decision.base import DecisionModel
 from agno.models.fallback import FallbackConfig
 from agno.models.message import Message
 
@@ -83,7 +84,7 @@ from agno.utils.safe_formatter import SafeFormatter
 class Agent:
     # --- Agent settings ---
     # Model for this Agent
-    model: Optional[Model] = None
+    model: Optional[Union[Model, DecisionModel]] = None
     # Fallback models tried when the primary model fails
     fallback_models: Optional[List[Union[Model, str]]] = None
     # Fallback configuration for model failures (advanced: error-specific routing)
@@ -297,6 +298,9 @@ class Agent:
     add_learnings_to_context: bool = True
 
     # --- Extra Messages ---
+    # Application data sent before the current user message, excluded from conversation history.
+    # A callable may request run_input, run_context, session, session_state and the agent or team.
+    context: Optional[Union[str, Callable]] = None
     # A list of extra messages added after the system message and before the user message.
     # Use these for few-shot learning or to provide additional context to the Model.
     # Note: these are not retained in memory, they are added directly to the messages sent to the model.
@@ -416,7 +420,7 @@ class Agent:
     def __init__(
         self,
         *,
-        model: Optional[Union[Model, str]] = None,
+        model: Optional[Union[Model, DecisionModel, str]] = None,
         fallback_config: Optional[FallbackConfig] = None,
         fallback_models: Optional[List[Union[Model, str]]] = None,
         name: Optional[str] = None,
@@ -496,6 +500,7 @@ class Agent:
         resolve_in_context: bool = True,
         learning: Optional[Union[bool, LearningMachine]] = None,
         add_learnings_to_context: bool = True,
+        context: Optional[Union[str, Callable]] = None,
         additional_input: Optional[List[Union[str, Dict, BaseModel, Message]]] = None,
         user_message_role: str = "user",
         build_user_context: bool = True,
@@ -678,6 +683,7 @@ class Agent:
         self.resolve_in_context = resolve_in_context
         self.learning = learning
         self.add_learnings_to_context = add_learnings_to_context
+        self.context = context
         self.additional_input = additional_input
         self.user_message_role = user_message_role
         self.build_user_context = build_user_context
