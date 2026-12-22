@@ -182,8 +182,8 @@ def get_eval_router(
     dbs: dict[str, list[Union[BaseDb, AsyncBaseDb, RemoteDb]]],
     agents: Optional[List[Union[Agent, RemoteAgent]]] = None,
     teams: Optional[List[Union[Team, RemoteTeam]]] = None,
-    eval_suites: Optional[List[EvalSuite]] = None,
     settings: AgnoAPISettings = AgnoAPISettings(),
+    eval_suites: Optional[List[EvalSuite]] = None,
 ) -> APIRouter:
     """Create eval router with comprehensive OpenAPI documentation for agent/team evaluation endpoints."""
     router = APIRouter(

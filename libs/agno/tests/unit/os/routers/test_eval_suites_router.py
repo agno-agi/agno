@@ -1408,3 +1408,18 @@ def test_retry_with_a_different_baseline_or_selection_is_not_the_original_run(qu
     for body in ({}, {"baseline_run_id": second}, {**request, "tag": "smoke"}):
         assert queued.client.post(url, json=body, headers=headers).status_code == 409
     assert len(queued.store._jobs) == 1
+
+
+def test_eval_router_honors_positional_security_settings(db):
+    from fastapi import FastAPI
+
+    from agno.os.routers.evals import get_eval_router
+    from agno.os.settings import AgnoAPISettings
+
+    settings = AgnoAPISettings()
+    settings.os_security_key = "test-eval-key"
+    app = FastAPI()
+    app.include_router(get_eval_router({"test": [db]}, None, None, settings))
+    client = TestClient(app)
+    assert client.get("/eval-suites").status_code == 401
+    assert client.get("/eval-suites", headers={"Authorization": "Bearer test-eval-key"}).status_code == 200
