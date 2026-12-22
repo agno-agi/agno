@@ -259,3 +259,57 @@ async def test_lazy_results_and_cancellation():
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+
+
+@pytest.mark.parametrize("async_mode", [False, True])
+async def test_knowledge_closures_cannot_reuse_a_run(async_mode):
+    from unittest.mock import AsyncMock
+
+    from agno.agent import Agent
+    from agno.knowledge import Knowledge
+    from agno.knowledge.document import Document
+    from agno.run.agent import RunOutput
+    from agno.session import AgentSession
+    from agno.team import Team
+    from agno.team import _default_tools as team_tools
+
+    context = RunContext(run_id="old", session_id="s", user_id="previous")
+    output = RunOutput()
+    knowledge = Knowledge()
+    knowledge.search = Mock(return_value=[Document(content="sample")])
+    knowledge.asearch = AsyncMock(return_value=[Document(content="sample")])
+    agent = Agent(knowledge=knowledge, update_knowledge=True, telemetry=False)
+    team = Team(members=[agent], knowledge=knowledge, telemetry=False)
+    args = (output, context, AgentSession(session_id="s"))
+    generated = await agent.aget_tools(*args) if async_mode else agent.get_tools(*args)
+    assert {t.name for t in generated} >= {"search_knowledge_base", "add_to_knowledge"}
+    generated.extend(
+        [
+            team_tools.create_knowledge_search_tool(team, run_context=context, async_mode=async_mode),
+            team_tools.create_add_to_knowledge_tool(team, run_context=context),
+            *knowledge.get_tools(run_context=context, async_mode=async_mode),
+            *knowledge.get_tools(run_response=output, async_mode=async_mode, enable_agentic_filters=True),
+        ]
+    )
+    for fn in generated:
+        inputs = {"query": "new"}
+        if fn.name == "add_to_knowledge":
+            inputs["result"] = "answer"
+        with pytest.raises(AgnoError, match="bound to a run"):
+            if async_mode:
+                await fn.ainvoke(**inputs)
+            else:
+                fn.invoke(**inputs)
+    assert output.references is None
+    knowledge.search.assert_not_called()
+    knowledge.asearch.assert_not_called()
+
+    # A managed call still has its original identity and reference output.
+    (bound,) = knowledge.get_tools(run_context=context, run_response=output)
+    call = FunctionCall(function=bound, arguments={"query": "old"})
+    assert call.execute().status == "success"
+    assert knowledge.search.call_args.kwargs["user_id"] == "previous"
+    assert [r.query for r in output.references] == ["old"]
+    (unbound,) = knowledge.get_tools()
+    assert "sample" in unbound.invoke(query="new")
+    assert knowledge.search.call_args.kwargs["user_id"] is None

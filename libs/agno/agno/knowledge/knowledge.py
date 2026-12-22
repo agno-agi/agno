@@ -5607,6 +5607,10 @@ Make sure to pass the filters as [Dict[str: Any]] to the tool. FOLLOW THIS STRUC
                 agent=agent,
             )
 
+        if run_context is not None or run_response is not None or agent is not None:
+            from agno.tools.function import _run_bound
+
+            _run_bound(tool.entrypoint)
         return [tool]
 
     async def aget_tools(
