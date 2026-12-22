@@ -852,3 +852,38 @@ def test_public_workflow_socket_respects_service_account_scopes(runtime, selecte
                 socket.send_json({"action": action, "workflow_id": "sync"})
                 assert "Insufficient permissions" in socket.receive_json()["error"]
             assert not calls
+
+
+def test_private_service_account_http_decisions(runtime):
+    from unittest.mock import AsyncMock
+
+    from agno.os.authz.audit import token_reference
+    from agno.os.service_accounts import ServiceAccountVerifier
+
+    runtime.os._service_account_verifier = ServiceAccountVerifier(runtime.db)
+    app = runtime.os.get_app()
+    sink = AsyncMock()
+    app.state.authz_audit = sink
+    client = TestClient(app)
+    route = "/agents/private/runs"
+    fields = {"message": "hello", "stream": "false"}
+    broad = _mint_token(runtime.db, ["agents:run"], name="broad")
+    named = _mint_token(runtime.db, ["agents:private:run", "agents:private:read"], name="hook")
+    assert client.post(route, data=fields, headers=auth(broad)).status_code == 403
+    response = client.post(route, data=fields, headers=auth(named))
+    assert response.status_code == 200
+    run = response.json()
+    poll = route + "/" + run["run_id"]
+    assert client.get(poll, params={"session_id": run["session_id"]}, headers=auth(named)).status_code == 200
+
+    events = [call.args[0] for call in sink.arecord.await_args_list]
+    assert [(event.action, event.actor, event.target) for event in events] == [
+        ("access.denied", "sa:broad", "POST " + route),
+        ("access.allowed", "sa:hook", "POST " + route),
+        ("access.allowed", "sa:hook", "GET " + poll),
+    ]
+    assert events[0].metadata["reason"] == "private_component_denied"
+    assert events[0].metadata["required"] == ["agents:private:run"]
+    assert events[2].metadata["required"] == ["agents:private:read", "agents:private:run"]
+    assert events[2].metadata["token"] == token_reference(named, None)
+    assert named not in repr(events) and broad not in repr(events)

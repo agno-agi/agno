@@ -611,14 +611,17 @@ def get_websocket_router(
                 provider = _default_authorization_provider()
             allowed = valid and await provider.aauthorize_route(ctx, ws_workflow_run_scopes)
             public_policy = getattr(websocket.app.state, "public_route_policy", None)
+            required_scopes = ws_workflow_run_scopes
             if allowed and service_account and public_policy is not None:
-                allowed = await public_policy._allows_service_account(
+                private_check = await public_policy._check_service_account(
                     "workflows",
                     workflow_id,
                     ctx.scopes,
                     is_admin=ws_is_admin(),
                     role_id=ctx.roles[0] if ctx.roles else None,
                 )
+                allowed = private_check.allowed
+                required_scopes = private_check.required_scopes or required_scopes
             # Same access trail the REST gate writes to: the equivalent
             # POST /workflows/{id}/runs decision is recorded, so the streaming
             # transport must not be a blind spot in the audit.
@@ -629,7 +632,7 @@ def get_websocket_router(
                 allowed=allowed,
                 target=f"WS /workflows/{workflow_id or '_'}/runs",
                 principal=ctx.principal_id,
-                required_scopes=ws_workflow_run_scopes,
+                required_scopes=required_scopes,
                 scopes=ctx.scopes,
                 claims=ctx.claims,
                 reason=None if allowed else "ws_workflow_denied",

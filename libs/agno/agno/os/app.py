@@ -16,6 +16,7 @@ from httpx import HTTPStatusError
 from rich import box
 from rich.panel import Panel
 from starlette.requests import Request
+from starlette.routing import Route
 
 from agno.agent import Agent, AgentFactory, RemoteAgent
 from agno.agent.protocol import AgentProtocol
@@ -77,7 +78,8 @@ from agno.os.routers.session import get_session_router
 from agno.os.routers.teams import get_team_router
 from agno.os.routers.traces import get_traces_router
 from agno.os.routers.workflows import get_workflow_router
-from agno.os.settings import AgnoAPISettings
+from agno.os.settings import AgentOSSettings
+from agno.os.settings import AgnoAPISettings as AgnoAPISettings
 from agno.os.utils import (
     _generate_knowledge_id,
     _is_cors_middleware,
@@ -433,6 +435,17 @@ def _combine_app_lifespans(lifespans: list) -> Any:
     return combined_lifespan
 
 
+def _fastapi_docs_routes(app: FastAPI) -> List[Route]:
+    """Identify FastAPI's built-in docs without matching application handlers at the same paths."""
+    paths = {
+        "openapi": app.openapi_url,
+        "swagger_ui_html": app.docs_url,
+        "swagger_ui_redirect": app.swagger_ui_oauth2_redirect_url,
+        "redoc_html": app.redoc_url,
+    }
+    return [route for route in app.routes if type(route) is Route and paths.get(route.name) == route.path]
+
+
 def _get_disabled_feature_router(prefix: str, tag: str, requires: str) -> APIRouter:
     """Return a stub router that returns 503 for a feature that requires a missing dependency."""
     detail = f"{tag} not available: pass a `{requires}` to AgentOS to enable this feature."
@@ -547,7 +560,7 @@ class AgentOS:
         cors: Optional[CORSConfig] = None,
         media_storage: Optional[Union[MediaStorage, AsyncMediaStorage]] = None,
         config: Optional[Union[str, AgentOSConfig]] = None,
-        settings: Optional[AgnoAPISettings] = None,
+        settings: Optional[AgentOSSettings] = None,
         lifespan: Optional[Any] = None,
         mcp: Optional[Union[bool, MCPConfig]] = None,
         mcp_server: Optional[Union[bool, MCPConfig]] = None,
@@ -571,6 +584,7 @@ class AgentOS:
         filesystem: Optional[Union["FileSystem", List["FileSystem"]]] = None,
         *,
         goals: Optional[Union["GoalsConfig", List["Goal"], Literal[False]]] = None,
+        docs_enabled: Optional[bool] = None,
     ):
         """Initialize AgentOS.
 
@@ -595,7 +609,11 @@ class AgentOS:
             company: Earlier name for the Goals configuration. Use either company or goals.
             a2a_interface: Whether to expose the OS agents and teams in an A2A server
             config: Configuration file path or AgentOSConfig instance
-            settings: API settings for the OS
+            settings: AgentOSSettings for this instance. By default, AgentOS reads settings from the environment.
+            docs_enabled: Serve Swagger UI at ``/docs``, ReDoc at ``/redoc`` and the schema at ``/openapi.json``.
+                Overrides ``settings.docs_enabled``, which defaults to ``DOCS_ENABLED`` or ``True`` if unset.
+                Passing ``False`` also disables FastAPI's built-in docs on a supplied ``base_app`` and puts
+                those paths behind authentication.
             lifespan: Optional lifespan context manager for the FastAPI app
             mcp: Serve the OS over MCP (Model Context Protocol) at ``/mcp``. Pass
                 ``True`` for the default surface (all default tools), or an
@@ -705,7 +723,8 @@ class AgentOS:
         self.a2a_interface = a2a_interface
         self.knowledge = knowledge
         self.filesystems: List["FileSystem"] = self._normalize_filesystems(filesystem)
-        self.settings: AgnoAPISettings = settings or AgnoAPISettings()
+        self.settings = settings if settings is not None else AgentOSSettings()
+        self._docs_enabled = docs_enabled
         self.auto_provision_dbs = auto_provision_dbs
         self._app_set = False
 
@@ -2324,6 +2343,15 @@ class AgentOS:
         setup_tracing_for_os(db=db)
 
     def get_app(self) -> FastAPI:
+        # Pick up caller changes before routers capture settings for authentication.
+        overrides = {}
+        if self._docs_enabled is not None:
+            overrides["docs_enabled"] = self._docs_enabled
+        if self.authorization and not self.settings.authorization_enabled:
+            overrides["authorization_enabled"] = True
+        if overrides:
+            self.settings = self.settings.model_copy(update=overrides)
+
         if self.public is not None:
             from agno.os.public import PublicSurface
 
@@ -2343,6 +2371,10 @@ class AgentOS:
             # a second copy of every route.
             if self._base_app_prepared:
                 return fastapi_app
+
+            if self._docs_enabled is False:
+                for route in _fastapi_docs_routes(fastapi_app):
+                    fastapi_app.router.routes.remove(route)
 
             # Initialize MCP server if enabled
             if self.mcp and self._mcp_app is None:
@@ -2717,15 +2749,12 @@ class AgentOS:
                 "development. To enforce it, set AgentOS(authorization=True) and configure JWT_VERIFICATION_KEY "
                 "or JWT_JWKS_FILE."
             )
-        if self.authorization:
-            # Set authorization_enabled flag on settings so security key validation is skipped
-            self.settings.authorization_enabled = True
-            if jwt_env_configured and bool(security_key):
-                log_warning(
-                    "Both JWT configuration (JWT_VERIFICATION_KEY or JWT_JWKS_FILE) and OS_SECURITY_KEY are set. "
-                    "With authorization=True, only JWT authorization will be used. "
-                    "Consider removing OS_SECURITY_KEY from your environment."
-                )
+        if self.authorization and jwt_env_configured and security_key:
+            log_warning(
+                "Both JWT configuration (JWT_VERIFICATION_KEY or JWT_JWKS_FILE) and OS_SECURITY_KEY are set. "
+                "With authorization=True, only JWT authorization will be used. "
+                "Consider removing OS_SECURITY_KEY from your environment."
+            )
 
         # The verifier is the *capability* to check ``agno_pat_`` tokens and exists
         # whenever there is a db to verify against. It must be on app.state even when
@@ -3015,7 +3044,10 @@ class AgentOS:
         # (e.g. A2A) stay behind AuthMiddleware, so enabling authentication protects them
         # too. Passing excluded_route_paths replaces the middleware defaults, so custom,
         # interface, and MCP exclusions are merged with the defaults here.
-        excluded_route_paths: Optional[List[str]] = None
+        public_paths = ["/", "/health", "/info"]
+        # The docs paths stay public unless the caller passed docs_enabled=False.
+        if self._docs_enabled is not False:
+            public_paths += ["/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"]
         interface_prefixes: List[str] = []
         if self.interfaces:
             interface_prefixes = [
@@ -3052,24 +3084,9 @@ class AgentOS:
 
             server_card_paths = [MCP_SERVER_CARD_PATH]
         excluded_routes = (self.authorization_config.excluded_route_paths or []) if self.authorization_config else []
-        if excluded_routes or interface_prefixes or mcp_auth_paths or server_card_paths:
-            excluded_route_paths = (
-                [
-                    "/",
-                    "/health",
-                    "/info",
-                    "/docs",
-                    "/redoc",
-                    "/openapi.json",
-                    "/docs/oauth2-redirect",
-                ]
-                + excluded_routes
-                + interface_prefixes
-                + mcp_auth_paths
-                + server_card_paths
-            )
-
-        middleware_kwargs["excluded_route_paths"] = excluded_route_paths
+        middleware_kwargs["excluded_route_paths"] = (
+            public_paths + excluded_routes + interface_prefixes + mcp_auth_paths + server_card_paths
+        )
 
         class _AppAuthMiddleware(AuthMiddleware):
             @staticmethod

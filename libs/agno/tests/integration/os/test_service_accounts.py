@@ -717,3 +717,16 @@ def test_mounted_workflow_rejects_token_known_only_to_parent(jwt_client, tmp_pat
         headers={"Authorization": "Bearer " + owner["token"]},
     )
     assert response.status_code == 401
+
+
+def test_mounted_agentos_rejects_token_known_only_to_child(jwt_client, tmp_path):
+    child_db = SqliteDb(db_file=str(tmp_path / "child.db"))
+    child = AgentOS(db=child_db, telemetry=False).get_app()
+    child.add_middleware(JWTMiddleware, verification_keys=[JWT_SECRET], algorithm="HS256", authorization=True)
+    jwt_client.app.mount("/runtime", child)
+    direct = TestClient(child)
+    issued = _mint(direct, _make_jwt(["agent_os:admin"]), scopes=["config:read"])
+    assert issued.status_code == 201
+    headers = {"Authorization": "Bearer " + issued.json()["token"]}
+    assert direct.get("/config", headers=headers).status_code == 200
+    assert jwt_client.get("/runtime/config", headers=headers).status_code == 401

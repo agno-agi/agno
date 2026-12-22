@@ -2,15 +2,16 @@
 Answer AgentOS questions from an MCP client
 ===========================================
 
-Call run_agent with a FastMCP client that supports elicitation. When the run
-pauses, AgentOS asks here: a yes or no for restart_service, and a number for
-scale_service. The run then finishes in the same call.
+Call run_agent, or run_team with "team", with a FastMCP client that supports
+elicitation. When the run pauses, AgentOS asks here: a yes or no for
+restart_service, and a number for scale_service. The run then finishes in the
+same call. A team's question names the member that asks.
 
 The same handler works on both protocols: "legacy" asks over the open call,
 "auto" (2026-07-28) answers and retries the call.
 
 Prerequisites: elicitation.py must be listening on http://localhost:7777
-Run: python cookbook/05_agent_os/14_mcp/elicitation_client.py [legacy|auto]
+Run: python cookbook/05_agent_os/14_mcp/elicitation_client.py [legacy|auto] [team]
 """
 
 import asyncio
@@ -23,6 +24,7 @@ from mcp_types import ElicitRequestFormParams
 
 MCP_URL = os.getenv("AGENTOS_MCP_URL", "http://localhost:7777/mcp")
 AGENT_ID = "operations-agent"
+TEAM_ID = "operations-team"
 
 # ---------------------------------------------------------------------------
 # Elicitation Handler
@@ -69,18 +71,23 @@ async def _handler(message, response_type, params, context):
 # ---------------------------------------------------------------------------
 
 
-async def run(message: str, mode: str) -> None:
+async def run(message: str, mode: str, team: bool) -> None:
+    tool, arguments = (
+        ("run_team", {"team_id": TEAM_ID, "message": message})
+        if team
+        else ("run_agent", {"agent_id": AGENT_ID, "message": message})
+    )
     async with Client(
         MCP_URL, timeout=300, mode=mode, elicitation_handler=_handler
     ) as client:
-        result = await client.call_tool(
-            "run_agent", {"agent_id": AGENT_ID, "message": message}
-        )
+        result = await client.call_tool(tool, arguments)
         print(f"\nStatus: {result.structured_content.get('status')}")
         print(result.content[0].text)
 
 
 if __name__ == "__main__":
-    protocol_mode = sys.argv[1] if len(sys.argv) > 1 else "legacy"
-    asyncio.run(run("Restart the payments service.", protocol_mode))
-    asyncio.run(run("Scale the payments service.", protocol_mode))
+    args = sys.argv[1:]
+    protocol_mode = "auto" if "auto" in args else "legacy"
+    use_team = "team" in args
+    asyncio.run(run("Restart the payments service.", protocol_mode, use_team))
+    asyncio.run(run("Scale the payments service.", protocol_mode, use_team))

@@ -452,27 +452,27 @@ class PublicMiddleware:
                     # Authenticate before looking up private IDs so invalid tokens get the same response.
                     if not await _verify_public_run_token(request):
                         raise Rejected(404, "not_found")
-                    if not selected:
-                        allowed = await self.policy._allows_service_account(
-                            component_kind,
-                            component_id,
-                            request.state.scopes,
-                            is_admin=caller_is_admin(request),
-                            polling=polling,
-                            role_id=getattr(request.state, "_agno_service_role", None),
-                        )
-                        await arecord_decision(
-                            request,
-                            allowed=allowed,
-                            target=f"{method} {path}",
-                            principal=request.state.user_id,
-                            required_scopes=request.state.required_scopes,
-                            scopes=request.state.scopes,
-                            token=request.headers.get("authorization", "").partition(" ")[2],
-                            reason=None if allowed else "private_component_denied",
-                        )
-                        if not allowed:
-                            raise Rejected(403, "access_denied")
+                if not selected:
+                    private_check = await self.policy._check_service_account(
+                        component_kind,
+                        component_id,
+                        request.state.scopes,
+                        is_admin=caller_is_admin(request),
+                        polling=polling,
+                        role_id=getattr(request.state, "_agno_service_role", None),
+                    )
+                    await arecord_decision(
+                        request,
+                        allowed=private_check.allowed,
+                        target=f"{method} {path}",
+                        principal=request.state.user_id,
+                        required_scopes=private_check.required_scopes or request.state.required_scopes,
+                        scopes=request.state.scopes,
+                        token=request.headers.get("authorization", "").partition(" ")[2],
+                        reason=None if private_check.allowed else "private_component_denied",
+                    )
+                    if not private_check.allowed:
+                        raise Rejected(403, "access_denied")
                     if component_id not in self.registered[component_kind]:
                         raise Rejected(404, "not_found")
                 if workflow:

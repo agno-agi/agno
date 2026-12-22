@@ -96,6 +96,7 @@ from agno.os.utils import (
     is_form_field_omitted,
     is_served_from_code,
     no_stored_events_replay_meta,
+    public_payload,
     queued_run_tail_streamer,
     replayed_payload_to_sse,
     resolve_workflow,
@@ -1232,7 +1233,7 @@ async def workflow_response_streamer(
                 yield format_sse_event(paused_event)
 
                 # Legacy WorkflowRunOutput event for backwards compatibility
-                run_dict = _last_run.to_dict()
+                run_dict = public_payload(_last_run.to_dict())
                 run_json = json.dumps(run_dict, default=json_serializer, separators=(",", ":"))
                 yield f"event: WorkflowRunOutput\ndata: {run_json}\n\n"
 
@@ -1409,7 +1410,7 @@ async def workflow_continue_response_streamer(
                 yield format_sse_event(paused_event)
 
                 # Legacy WorkflowRunOutput event for backwards compatibility
-                run_dict = _last_run.to_dict()
+                run_dict = public_payload(_last_run.to_dict())
                 run_json = json.dumps(run_dict, default=json_serializer, separators=(",", ":"))
                 yield f"event: WorkflowRunOutput\ndata: {run_json}\n\n"
 
@@ -2203,7 +2204,7 @@ def get_workflow_router(
                     background_tasks=background_tasks,
                     **kwargs,
                 )
-                return run_response.to_dict()
+                return public_payload(run_response.to_dict())
 
         except InputCheckError as e:
             raise HTTPException(status_code=400, detail=str(e))
@@ -2513,7 +2514,7 @@ def get_workflow_router(
                     stream=False,
                     background_tasks=background_tasks,
                 )
-                return run_response.to_dict()
+                return public_payload(run_response.to_dict())
             # Same typed mapping as the agents continue endpoint: a
             # race-losing continue (the run moved past PAUSED between the
             # pre-check and dispatch) must answer 404/409/400 like the
@@ -2891,7 +2892,9 @@ def get_workflow_router(
         if not run_matches_component(run_output, "workflows", workflow_id):
             raise HTTPException(status_code=404, detail="Run not found")
 
-        return await aattach_waiting_on(getattr(request.app.state, "queue_worker", None), run_id, run_output.to_dict())
+        return await aattach_waiting_on(
+            getattr(request.app.state, "queue_worker", None), run_id, public_payload(run_output.to_dict())
+        )
 
     @router.get(
         "/workflows/{workflow_id}/runs",
@@ -2968,7 +2971,7 @@ def get_workflow_router(
         for run in runs:
             if not run_matches_component(run, "workflows", workflow_id):
                 continue
-            run_dict = run.to_dict()
+            run_dict = public_payload(run.to_dict())
             if status and run_dict.get("status") != status:
                 continue
             result.append(WorkflowRunSchema.from_dict(run_dict))
