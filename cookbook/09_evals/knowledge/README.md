@@ -5,7 +5,7 @@ indexes, matching embedders and credentials. Set `DB_URL`, `DOCS_URL` and
 `RETURNS_CONTENT_ID`. These searches can incur embedding costs.
 
 Pass a list of `SearchCase(query, expected)` objects or dictionaries with those
-keys. Optional fields include name, tags, category, metadata and expect_empty.
+keys. Optional fields include name, tags, metadata and expect_empty.
 Use exactly one of `knowledge=` or `search=`. Knowledge uses content_id, falling
 back to id. DocsKnowledge converts stored page paths into site paths. A search
 function takes one query and returns a sequence, a results envelope, a JSON
@@ -30,9 +30,9 @@ matches by the number of distinct expected results. Precision divides relevant
 positions by k even for short lists. MRR uses the first reciprocal rank within k.
 All four average over queries including zeroes for failures. Latency measures
 search in milliseconds after admission, before ranking and adaptation. It uses
-nearest rank (ceil of percentile times successful count divided by 100).
-ErrorRate includes every query. Thresholds are inclusive and optional. Category
-breakdowns are informational. Subclass Metric and implement score(row) for a
+the median at p50 and otherwise nearest rank (ceil of percentile times successful count divided by 100).
+ErrorRate includes every query. Thresholds are inclusive and optional. Tag
+breakdowns in `result.by_tag` are informational. Subclass Metric and implement score(row) for a
 mean, or override aggregate(values) too. Default metrics are HitRate(5), MRR(10),
 Latency(95) and ErrorRate without gates.
 

@@ -16,8 +16,8 @@ The import requires pgvector. Database and embedding execution requires prepared
 
 **Status:** PASS
 
-**Description:** Ran the full lookup and the lighting category offline.
+**Description:** Ran the full lookup and the lighting tag offline.
 
-**Result:** The scalar and multiple identifiers matched. The category run reported SAMPLE.
+**Result:** The scalar and multiple identifiers matched. The tag run reported SAMPLE.
 
 ---
