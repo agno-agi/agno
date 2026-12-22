@@ -255,7 +255,7 @@ def test_error_envelopes_cannot_be_hidden_by_adapter_or_json():
 def test_diagnostic_and_cli(tmp_path):
     from agno.eval import cli, run_evals
 
-    cases = [SearchCase("q", [1]), SearchCase("next", [2])]
+    cases = [SearchCase("q", 1, category="help"), SearchCase("next", 2)]
     ev = SearchEval(search=lambda q: [], cases=cases, metrics=[HitRate(1, min_score=1)])
     assert run_evals([ev]).exit_code == 1
     report = ev.run(gate=False)
@@ -279,7 +279,13 @@ def test_diagnostic_and_cli(tmp_path):
     assert run("--no-gate", "--limit", "1", "--workers", "2") == 0
     data = json.loads(path.read_text())
     assert data["status"] == "SAMPLE" and data["evaluations"]["search"]["would_pass"] is None
+    assert run("--no-gate", "--category", "help") == 0
+    report = json.loads(path.read_text())["evaluations"]["search"]
+    assert report["configuration"]["category"] == "help" and report["total"] == 1
+    assert report["status"] == "SAMPLE" and report["would_pass"] is None
     ev.search = AsyncMock(side_effect=ConnectionError("private"))
+    assert run("--no-gate", "--category", "help") == 2
+    assert json.loads(path.read_text())["status"] == "ERROR"
     assert run("--no-gate") == run("--no-gate", "--limit", "1") == 2
     assert json.loads(path.read_text())["status"] == "ERROR"
     ev.corpus = lambda key: None
@@ -344,3 +350,41 @@ def test_response_and_criteria_judge_metadata():
     config = run_evals([suite]).configuration["a"]["cases"][0]
     assert config["model"] == "actual" and config["judge_model"] == judge.model.id
     assert cli([suite], argv=["--no-gate"]) == 2
+
+
+@pytest.mark.parametrize("key", ["long-id", 0, 42])
+def test_single_identifier(key):
+    cases = [
+        SearchCase("one", key),
+        SearchCase("two", [key]),
+        SearchCase("three", (key,)),
+        {"query": "four", "expected": key},
+    ]
+    report = SearchEval(
+        cases=cases, search=lambda q: [{"id": "other"}, {"id": key}], metrics=[HitRate(2), MRR(2)]
+    ).run()
+    assert all(row.expected == (key,) and row.scores == [1, 0.5] for row in report.results)
+
+
+@pytest.mark.parametrize("key", ["", " ", (), False, 1.2, None, {}, ["ok", " "]])
+def test_invalid_identifier(key):
+    with pytest.raises(ValueError, match="identifier"):
+        SearchCase("q", key)
+
+
+def test_category_intersection_before_sampling():
+    cases = [
+        SearchCase("a", 1, category="other", tags=["help"]),
+        SearchCase("b", 1, "second", "help", ["fast"]),
+        SearchCase("c", 2, category="help"),
+    ]
+    ev = SearchEval(cases=cases, search=lambda q: [], metrics=[HitRate(1, 1)])
+    assert ev.select(category="help", tag="fast", name="second", limit=1) == (cases[1],)
+    assert ev.select(category="help", tag="help") == ()
+    with pytest.raises(ValueError, match="no retrievable"):
+        ev.run(category="unknown")
+    for report in (ev.run(category="help"), asyncio.run(ev.arun(category="help"))):
+        assert report.status == "SAMPLE" and not report.failures
+        assert report.metrics[0].passed is None and list(report.by_category) == ["help"]
+        assert report.configuration["category"] == "help"
+        assert [r.query for r in report.results] == ["b", "c"]

@@ -28,7 +28,7 @@ suite = EvalSuite(
     id="returns",
     agent=assistant,
     cases=(
-        Case.inherit(
+        Case(
             "window",
             "Can I return a lamp?",
             criteria="Include the deadline and condition.",

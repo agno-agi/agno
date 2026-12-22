@@ -89,9 +89,9 @@ dictionary or resolver for run provenance. Quality failures return 1 and allow
 the next evaluation to run. Invalid configuration raises or exits 2. Incomplete
 agent execution exits 2. Completed samples exit 0 and report SAMPLE.
 
-Existing Case constructors still require a target and checks. Use Case.inherit
-inside EvalSuite to defer validation. Cases override the suite target, user_id,
-timeout_seconds, criteria and judge_model. Explicit JudgeScorer models are fixed.
+Set the agent or team once on `EvalSuite`. Each `Case` can override the target,
+`user_id`, `timeout_seconds`, `criteria`, `judge_model` and `short_circuit`.
+Explicit JudgeScorer models are fixed.
 Suite scorers precede case scorers and then the singular scorer. Set
 inherit_scorers=False to replace inherited checks. All must pass. The aggregate
 score is the minimum, zero on error or skipped checks. The ordered scorers
@@ -111,9 +111,15 @@ are execution errors and exit with code 2. Use CodeScorer for
 application policy. Passing a single suite or list of Case objects retains the
 original CLI and JSON contract.
 
-AgentOS uses the same bound cases and stores the individual scores. Only register
+AgentOS uses the same cases and stores the individual scores. Only register
 trusted suites for one registered target. SearchEval stays local until search
 targets have their own permission and queued execution model.
+
+Use `SearchCase("oak desk", "C1", category="furniture")` for one expected
+identifier or pass a list of acceptable identifiers. Try
+`python evaluate.py --suite products --category lighting --list` to preview
+a category offline. Omit `--list` to measure it as a sample. Category, name
+and tag filters apply together before `--limit`.
 
 ## Inspect citations and grade claims
 

@@ -20,7 +20,7 @@ answers = EvalSuite(
         ),
     ],
     cases=(
-        Case.inherit(
+        Case(
             "returns",
             "How long do I have to return a lamp?",
             criteria="Give the correct window without inventing fees.",
