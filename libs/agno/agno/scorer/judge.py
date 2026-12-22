@@ -172,7 +172,17 @@ class JudgeScorer:
                 value = await value
         else:
             value = source
-        if not value:
+
+        def has_evidence(data: Any) -> bool:
+            if isinstance(data, dict):
+                return any(has_evidence(v) for v in data.values())
+            if isinstance(data, (list, tuple)):
+                return any(has_evidence(v) for v in data)
+            if isinstance(data, str):
+                return bool(data.strip())
+            return data is not None
+
+        if not has_evidence(value):
             raise ValueError("missing evidence")
 
         def encode(item: Any) -> Any:
@@ -183,7 +193,7 @@ class JudgeScorer:
             raise TypeError("provide JSON-compatible evidence")
 
         text = value if isinstance(value, str) else json.dumps(value, default=encode, ensure_ascii=False)
-        if not text.strip():
+        if not text.strip() or (not isinstance(value, str) and not has_evidence(json.loads(text))):
             raise ValueError("empty evidence")
         if len(text) > self.max_evidence_chars:
             raise ValueError("evidence exceeds max_evidence_chars")

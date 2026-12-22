@@ -23,7 +23,7 @@ from uuid import uuid4
 
 from agno.agent import Agent
 from agno.db.base import AsyncBaseDb, BaseDb
-from agno.eval._report import safe_data
+from agno.eval._report import Metadata, resolve_metadata, safe_data
 from agno.eval.agent_as_judge import AgentAsJudgeEval
 from agno.eval.reliability import ReliabilityEval
 from agno.filters import FilterExpr
@@ -50,6 +50,7 @@ if TYPE_CHECKING:
 __all__ = [
     "Case",
     "CaseResult",
+    "ScorerResult",
     "EvalSuite",
     "JudgeMode",
     "SuiteResult",
@@ -610,7 +611,12 @@ async def _run_case_body(
 
     checks = case._checks()
     owns_criteria = any(isinstance(s, JudgeScorer) and s.use_case_criteria for s in checks)
-    composed = bool(case.scorers or case.short_circuit or owns_criteria)
+    composed = bool(
+        case.scorers
+        or case.short_circuit
+        or owns_criteria
+        or (isinstance(case.scorer, JudgeScorer) and case.scorer.reference is not None)
+    )
     if not case.short_circuit and not owns_criteria:
         await _judge(case, result, judge_model, db)
     if case.expected_tool_calls:
@@ -722,13 +728,13 @@ async def _score_checks(
                     accumulate_eval_metrics(metrics, result.metrics, prefix="judge")
                 if check.use_case_criteria:
                     result.judge_passed = score.passed
-                    result.judge_reason = score.reason
+                    result.judge_reason = safe_data(score.reason)
                     result.judge_score = (score.detail or {}).get("raw_score")
             else:
                 score = await check.ascore(response, case.expected)
             item.detail = safe_data(score.detail)
             json.dumps(item.detail, allow_nan=False)
-            item.value, item.passed, item.reason = score.value, score.passed, score.reason
+            item.value, item.passed, item.reason = score.value, score.passed, safe_data(score.reason)
             item.status = "PASS" if score.passed else "FAIL"
             failed = failed or not score.passed
             scores.append(score)
@@ -1115,6 +1121,7 @@ async def acli(
     default_timeout: int = 120,
     argv: Optional[Sequence[str]] = None,
     mcp_tools: Optional[Sequence[Any]] = None,
+    metadata: Optional[Metadata] = None,
 ) -> int:
     """Async variant of cli() for callers already inside an event loop.
 
@@ -1306,6 +1313,7 @@ async def acli(
                 db=db,
                 judge_model=judge_model,
                 on_case_end=progress,
+                metadata=metadata,
             )
             for key, report in aggregate.results.items():
                 console.print(escape(f"{key}  {report.status}"))
@@ -1340,8 +1348,16 @@ async def acli(
 
     _print_summary(console, suite)
 
-    if args.json_output is not None and not _write_json_output(console, args.json_output, suite.to_dict()):
-        return 1
+    if args.json_output is not None:
+        report_payload = suite.to_dict()
+        if metadata is not None:
+            try:
+                report_payload["metadata"] = await resolve_metadata(metadata)
+            except Exception as exc:
+                console.print(escape(f"metadata: {type(exc).__name__}"))
+                return 2
+        if not _write_json_output(console, args.json_output, report_payload):
+            return 1
 
     return 0 if suite.failed == 0 else 1
 
@@ -1354,6 +1370,7 @@ def cli(
     default_timeout: int = 120,
     argv: Optional[Sequence[str]] = None,
     mcp_tools: Optional[Sequence[Any]] = None,
+    metadata: Optional[Metadata] = None,
 ) -> int:
     """Run an argparse CLI over the given cases and return the exit code.
 
@@ -1372,5 +1389,6 @@ def cli(
             default_timeout=default_timeout,
             argv=argv,
             mcp_tools=mcp_tools,
+            metadata=metadata,
         )
     )
