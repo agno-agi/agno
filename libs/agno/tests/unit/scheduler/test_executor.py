@@ -259,12 +259,27 @@ class TestExecutorEvalSuiteRun:
         "final,starts,error",
         [
             # A FAIL is the suite's verdict: running it again costs the same model calls for the same answer.
-            ({"status": "FAIL", "passed": 1, "failed": 1}, 1, "1 of 2 cases failed"),
+            (
+                {
+                    "status": "FAIL",
+                    "passed": 1,
+                    "failed": 1,
+                    "cases": [{"error": None}, {"error": "skipped", "skipped": True}],
+                },
+                1,
+                "1 of 2 cases failed",
+            ),
+            # A case that could not run has no verdict yet.
+            (
+                {"status": "FAIL", "passed": 1, "failed": 1, "cases": [{"error": "setup: RuntimeError: db is down"}]},
+                3,
+                "1 of 2 cases failed",
+            ),
             # An ERROR is a run that did not finish, so it is retried like a failed agent run.
             ({"status": "ERROR", "error": "judge unavailable"}, 3, "judge unavailable"),
         ],
     )
-    async def test_only_a_suite_that_errors_is_retried(self, executor, final, starts, error):
+    async def test_only_a_suite_without_a_verdict_is_retried(self, executor, final, starts, error):
         posts = []
 
         async def request(method, url, **kwargs):
@@ -345,6 +360,23 @@ class TestExecutorEvalSuiteRun:
 
         assert suite_run.await_args.args[1] == "http://localhost:8000/eval-suites"
         assert suite_run.await_args.args[3] == payload
+
+    @pytest.mark.asyncio
+    async def test_suite_run_that_cannot_be_read_for_a_while_is_polled_again(self, executor):
+        """A failed read answers 5xx while the suite goes on, so it does not end the run."""
+        mock_client = AsyncMock()
+        mock_client.request = AsyncMock(
+            side_effect=[
+                self._resp(202, self._eval_run("RUNNING")),
+                self._resp(200, self._eval_run("RUNNING")),
+                ConnectionError("reset"),
+                self._resp(500, {"detail": "relation does not exist"}),
+                self._resp(200, self._eval_run("PASS", passed=2)),
+            ]
+        )
+
+        result = await executor._eval_suite_run(mock_client, "http://localhost:8000/eval-suites/s/runs", {}, None, 60)
+        assert result["status"] == "success"
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("endpoint", ["/eval-suites/", "/eval-suites?db_id=main-db"])

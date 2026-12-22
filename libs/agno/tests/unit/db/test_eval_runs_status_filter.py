@@ -1,5 +1,8 @@
 """GET /eval-runs?status= filters suite runs by their summary status on SQLite, in-memory and JSON dbs."""
 
+import inspect
+from unittest.mock import Mock
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -86,3 +89,24 @@ def test_route_filters_cancelled_suite_runs():
     resp = client.get("/eval-runs", params={"status": "CANCELLED"})
     assert resp.status_code == 200
     assert [run["id"] for run in resp.json()["data"]] == ["s-cancelled"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "module, name",
+    [
+        ("agno.db.postgres.postgres", "PostgresDb"),
+        ("agno.db.postgres.async_postgres", "AsyncPostgresDb"),
+        ("agno.db.mysql.mysql", "MySQLDb"),
+        ("agno.db.mysql.async_mysql", "AsyncMySQLDb"),
+    ],
+)
+async def test_failed_eval_run_read_raises(module, name):
+    """A caller takes None as a deleted run."""
+    db_class = getattr(pytest.importorskip(module), name)
+    db = db_class.__new__(db_class)
+    db._get_table = Mock(side_effect=ConnectionError("database is away"))
+    with pytest.raises(ConnectionError):
+        result = db.get_eval_run("r1")
+        if inspect.isawaitable(result):
+            await result

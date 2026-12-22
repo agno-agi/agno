@@ -105,9 +105,10 @@ def terminal_eval_suite_result(data: Dict[str, Any]) -> Optional[Dict[str, Any]]
     if suite_status == "PASS":
         return {"status": "success", "error": None}
     if suite_status == "FAIL":
-        # A verdict, not a crash: a retry would rerun every case for the same answer.
+        # Failed checks are a verdict, which a retry would only repeat. A case with an error did not get one.
+        errored = any(case.get("error") and not case.get("skipped") for case in eval_data.get("cases") or [])
         error = f"{summary.get('failed')} of {summary.get('total')} cases failed"
-        return {"status": "failed", "error": error, "retryable": False}
+        return {"status": "failed", "error": error, "retryable": errored}
     if suite_status == "CANCELLED":
         # A cancelled suite run was stopped on purpose, so it is neither a failure nor retried.
         return {"status": "cancelled", "error": eval_data.get("error") or "Eval suite run was cancelled"}
@@ -688,6 +689,12 @@ class ScheduleExecutor:
                 resp = await client.request("GET", poll_url, headers=headers, params=params)
             except Exception as exc:
                 log_warning(f"Poll request failed for eval run {run_id}: {exc}")
+                await asyncio.sleep(self.poll_interval)
+                continue
+
+            if resp.status_code >= 500:
+                # The suite goes on while its row cannot be read.
+                log_warning(f"Poll request failed for eval run {run_id}: {_http_failure(resp)}")
                 await asyncio.sleep(self.poll_interval)
                 continue
 

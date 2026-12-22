@@ -3886,7 +3886,7 @@ class AsyncMySQLDb(AsyncBaseDb):
 
         except Exception as e:
             log_error(f"Exception getting eval run {eval_run_id}: {str(e)}")
-            return None
+            raise e
 
     async def get_eval_runs(
         self,
