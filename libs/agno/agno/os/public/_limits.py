@@ -52,6 +52,12 @@ class PublicLimiter:
         from agno.db.postgres._bounded import bounded_engine
 
         self.engine = bounded_engine(engine, capacity=8)
+        # Quota updates span several statements and must roll back as a unit.
+        if engine.get_execution_options().get("agno_pool_mode") == "statement":
+            raise ValueError(
+                "Public rate limits require transactions, which statement pooling does not support. "
+                "Use a direct, session-pooled or transaction-pooled PostgreSQL connection for AgentOS."
+            )
         self.namespace = namespace
         self.limits = {**DEFAULT_LIMITS, **(limits or {})}
         if set(self.limits) != set(DEFAULT_LIMITS) or any(not isinstance(v, RateLimit) for v in self.limits.values()):

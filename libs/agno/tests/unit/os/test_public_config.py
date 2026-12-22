@@ -44,3 +44,14 @@ async def test_private_run_requires_service_verification_for_this_app():
     request.state.service_account_name = "hook"
     request.state._agno_verified_pat_app = object()
     assert not await _verify_public_run_token(request)
+
+
+def test_public_limiter_rejects_statement_pooling():
+    from agno.db.postgres import create_postgres_engine
+    from agno.os.public._limits import PublicLimiter
+
+    engine = create_postgres_engine("postgresql://user:secret@localhost/db", pool_mode="statement")
+    with pytest.raises(ValueError, match="statement pooling") as error:
+        PublicLimiter(engine, "docs")
+    assert "secret" not in str(error.value)
+    engine.dispose()

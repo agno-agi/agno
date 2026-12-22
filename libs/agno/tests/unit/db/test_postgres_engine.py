@@ -184,6 +184,34 @@ def test_native_tls_and_connect_args_precedence(factory, query, overrides, expec
     engine.dispose()
 
 
+@pytest.mark.parametrize(
+    "mode,options,expected",
+    [
+        (None, {}, {}),
+        ("direct", {}, {}),
+        ("session", {}, {}),
+        ("transaction", {}, {"prepare_threshold": None}),
+        ("statement", {}, {"prepare_threshold": None}),
+        ("transaction", {"prepare_threshold": 5}, {"prepare_threshold": 5}),
+    ],
+)
+def test_transaction_pooling_disables_prepared_statements(factory, mode, options, expected):
+    original = dict(options)
+    engine = sync_engine(factory("postgresql://localhost/db", pool_mode=mode, connect_args=options))
+    captured = driver_params(engine)
+    assert {k: v for k, v in captured.items() if k == "prepare_threshold"} == expected
+    assert options == original
+    engine.dispose()
+
+
+def test_transaction_pooling_leaves_other_drivers_unchanged():
+    from agno.db.postgres import engine as module
+
+    with patch.object(module, "create_engine") as create:
+        module.create_postgres_engine("postgresql+psycopg2://localhost/db", pool_mode="transaction")
+    assert "connect_args" not in create.call_args.kwargs
+
+
 def test_invalid_pool_mode_is_rejected_without_credentials(factory):
     with pytest.raises(ValueError, match="^pool_mode must be direct, session, transaction or statement$"):
         factory("postgresql://user:secret@localhost/db", pool_mode="transacton")
@@ -191,7 +219,8 @@ def test_invalid_pool_mode_is_rejected_without_credentials(factory):
 
 @pytest.mark.parametrize("mode", ["direct", "session", "transaction"])
 @pytest.mark.parametrize(
-    "timeout,expected", [(None, 3), ("0", 3), ("-1", 3), ("60", 3), ("2", 2), ("2.0", 2), (1, 1), (60, 3)]
+    "timeout,expected",
+    [(None, 3), ("0", 3), ("-1", 3), ("60", 3), ("2", 2), ("2.0", 2), (1, 1), (60, 3), (0.5, 1), ("0.5", 1)],
 )
 def test_bounded_connect_parameters_leave_application_engine_unchanged(mode, timeout, expected):
     from agno.db.postgres._bounded import bounded_engine

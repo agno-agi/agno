@@ -2,6 +2,7 @@
 
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
+from math import ceil
 from threading import Lock
 from time import monotonic
 from weakref import WeakSet
@@ -92,8 +93,9 @@ def bounded_engine(source: Engine, *, capacity: int) -> Engine:
                     bounded = dict(params)
                     # A nonpositive libpq timeout disables the limit. Keep shorter
                     # application limits without letting a stalled dial hold a worker.
+                    # Round up so a subsecond limit does not become zero.
                     try:
-                        timeout = int(float(bounded.get("connect_timeout") or 0))
+                        timeout = ceil(float(bounded.get("connect_timeout") or 0))
                     except (TypeError, ValueError, OverflowError):
                         raise ValueError("Invalid PostgreSQL connect_timeout") from None
                     bounded["connect_timeout"] = timeout if 0 < timeout < 3 else 3
