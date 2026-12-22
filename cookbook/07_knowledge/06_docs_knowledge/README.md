@@ -5,10 +5,11 @@ Use `DocsKnowledge` to search sections of a documentation site, read the pages t
 ```python
 from os import environ
 
-from agno.db.postgres import PostgresDb
+from agno.db.postgres import PostgresDb, create_postgres_engine
 from agno.knowledge import DocsKnowledge
 
-db = PostgresDb(db_url=environ["DB_URL"])
+engine = create_postgres_engine(environ["DB_URL"])
+db = PostgresDb(id="docs-agent-db", db_engine=engine)
 docs = DocsKnowledge(db=db, url="https://docs.agno.com")
 report = docs.refresh()
 print(report)
@@ -37,6 +38,47 @@ Set `OPENAI_API_KEY` before running. **The first refresh embeds the entire site.
 | [07_full_page.py](07_full_page.py) | Read the exact revision that produced a hit. |
 | [08_filesystem.py](08_filesystem.py) | Browse files and give an agent read-only tools. |
 | [09_local.py](09_local.py) | Index a development server and cite its browser URL. |
+
+## PostgreSQL connections
+
+Use a direct PostgreSQL endpoint or a session pool for `DocsKnowledge` and
+`Knowledge(page_store=...)`. A refresh keeps one advisory lock for the
+namespace across several transactions. [Transaction pooling](https://www.pgbouncer.org/features.html)
+can move the next transaction to a different PostgreSQL session and leave
+the lock behind. This applies to sync, async and streaming refreshes.
+
+If the rest of your app uses transaction pooling, give the collection its
+own synchronous `PostgresDb` pointing to the same database and schema.
+Use that database for the collection's custom storage adapters too.
+
+```python
+app_engine = create_postgres_engine(app_url, pooler_mode="transaction")
+app_db = PostgresDb(id="app-db", db_engine=app_engine)
+
+docs_engine = create_postgres_engine(session_url, pooler_mode="session")
+docs_db = PostgresDb(id="docs-agent-db", db_engine=docs_engine)
+docs = DocsKnowledge(db=docs_db, url="https://docs.agno.com")
+report = await docs.arefresh()
+```
+
+For a direct endpoint, omit `pooler_mode` or pass `"direct"`. For a session
+pool, pass `"session"` so Agno sets the page pool's query and lock timeouts
+after connecting. Configure the pooler to retain the backend until disconnect
+and reset session state on release. Allow enough backend connections for
+the bounded page pool (up to eight per collection per process) and your
+other traffic.
+
+Confirm the endpoint with your provider. `pooler_mode` declares how the
+endpoint is configured. It cannot change the pooler. Neither the port nor
+seeing the same backend twice proves session affinity. Agno accepts ordinary
+engines on any port, but constructing page storage with a declared
+`"transaction"` or `"statement"` endpoint fails before setup can write.
+Undeclared endpoints remain the operator's responsibility.
+
+The page pool reuses the source engine's connection arguments, including
+[trusted CA configuration](../../06_storage/postgres/README.md#verify-a-managed-postgresql-connection).
+Keep the same collection ID, tables and namespace on every replica so refresh,
+setup and source migration coordinate on the same lock.
 
 ## Configure the site
 
