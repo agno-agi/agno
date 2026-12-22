@@ -263,6 +263,14 @@ class EvalSuiteCaseInput(BaseModel):
 class EvalSuiteInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    @model_validator(mode="after")
+    def unique_cases(self) -> "EvalSuiteInput":
+        if len({c.name for c in self.cases}) != len(self.cases) or any(
+            not c.name.strip() or c.name.strip() != c.name for c in self.cases
+        ):
+            raise ValueError("case names must be unique and nonblank without surrounding whitespace")
+        return self
+
     name: str = Field(..., description="Name for the suite run", min_length=1, max_length=255)
     cases: List[EvalSuiteCaseInput] = Field(..., description="The cases to run", min_length=1)
     tag: Optional[str] = Field(None, description="Run only the cases with this tag")
@@ -271,6 +279,9 @@ class EvalSuiteInput(BaseModel):
 
 
 class EvalSuiteRunInput(BaseModel):
+    baseline_run_id: Optional[str] = Field(
+        None, min_length=1, description="Completed run of this registered suite to compare against"
+    )
     # A mistyped selector must not run the whole suite.
     model_config = ConfigDict(extra="forbid")
 

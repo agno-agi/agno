@@ -1548,9 +1548,16 @@ class AgentOS:
             if eval_suite.id in seen_ids:
                 log_warning(f"Eval suite '{eval_suite.id}' is not served: another eval suite already uses this id.")
                 continue
+            try:
+                cases = eval_suite._resolve()
+                for case in cases:
+                    case._validate_ready()
+            except ValueError as exc:
+                log_warning(f"Eval suite '{eval_suite.id}' is not served: {exc}")
+                continue
             unregistered = [
                 case
-                for case in eval_suite.cases
+                for case in cases
                 if (case.agent is not None and not any(case.agent is agent for agent in agents))
                 or (case.team is not None and not any(case.team is team for team in teams))
             ]
@@ -1561,7 +1568,7 @@ class AgentOS:
                 )
                 continue
             # One target per suite, as every eval stamps exactly one agent or team.
-            if len({id(case.agent if case.agent is not None else case.team) for case in eval_suite.cases}) > 1:
+            if len({id(case.agent if case.agent is not None else case.team) for case in cases}) > 1:
                 log_warning(
                     f"Eval suite '{eval_suite.id}' is not served: its cases run more than one agent or team. "
                     "Split it into one suite per agent or team."

@@ -75,7 +75,7 @@ def target():
 
 
 def case(agent, **kwargs):
-    return Case("payment", "pay", agent=agent, scorer=ToolCallScorer(["write"]), **kwargs)
+    return Case("payment", "pay", agent=agent, scorers=[ToolCallScorer(["write"])], **kwargs)
 
 
 def test_inheritance_and_parallel(target):
@@ -88,15 +88,15 @@ def test_inheritance_and_parallel(target):
                 "one",
                 "pay",
                 expected_tool_calls=("write",),
-                scorer=ToolCallScorer(["write"], result_predicate=lambda t: "id" in t.result),
+                scorers=[ToolCallScorer(["write"], result_predicate=lambda t: "id" in t.result)],
             ),
-            Case("two", "pay", mock_tools={"write": "override"}, scorer=ToolCallScorer(["write"])),
+            Case("two", "pay", mock_tools={"write": "override"}, scorers=[ToolCallScorer(["write"])]),
         ),
         agent=agent,
         mock_tools={"write": {"id": "test"}},
         allow_unmocked_tools=False,
     )
-    results = run_cases(suite.cases)
+    results = run_cases(suite)
     assert results.passed == 2, results.to_dict()
     assert results.results[1].output == "override"
     assert results.results[0].mocked_tools == ("write", "write")
@@ -112,8 +112,8 @@ def test_reused_cases_preserve_mock_overrides_and_strict_policy(target):
     suite = EvalSuite("s", [original], agent=agent, mock_tools=defaults, scorers=[ToolCallScorer(["write"])])
     strict = EvalSuite("strict", [original], agent=agent, scorers=[ToolCallScorer(["write"])])
     rebuilt = replace(suite, cases=suite.select(name="payment"))
-    assert rebuilt.cases[0].mock_tools == {"other": "local", "write": "mock"}
-    assert rebuilt.cases[0].mock_tools is not suite.cases[0].mock_tools
+    assert rebuilt.cases[0].mock_tools == {"other": "local"}
+    assert rebuilt.mock_tools == defaults
     assert rebuilt.cases[0].allow_unmocked_tools is False
     assert original.mock_tools == {"other": "local"} and defaults["other"] == "default"
     assert run_cases(rebuilt).results[0].output == "mock"
@@ -174,7 +174,7 @@ def test_team_and_delegation(target):
         "pay",
         team=team,
         mock_tools={"write": lambda amount: str(amount + 1)},
-        scorer=ToolCallScorer(["write"]),
+        scorers=[ToolCallScorer(["write"])],
     )
     result = run_cases([direct])
     assert result.results[0].output == "8", result.to_dict()
@@ -408,7 +408,7 @@ async def test_targeted_outage_isolation_and_cleanup(end):
         "question",
         agent=SimpleNamespace(id="a", arun=answer),
         mock_search=(docs, SearchUnavailable()),
-        scorer=OutputScorer(required=["done"]),
+        scorers=[OutputScorer(required=["done"])],
         timeout_seconds=1 if end == "timeout" else 10,
     )
     task = asyncio.create_task(arun_cases([check]))

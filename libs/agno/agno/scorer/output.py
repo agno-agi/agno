@@ -19,6 +19,7 @@ class OutputScorer:
     min_followups: int = 0
     min_chars: Optional[int] = None
     max_chars: Optional[int] = None
+    name: Optional[str] = None
 
     def __post_init__(self) -> None:
         for limit in (self.min_chars, self.max_chars):
@@ -44,7 +45,10 @@ class OutputScorer:
             problems.append("answer too long")
         if self.max_tool_calls is not None and len(run.tools or []) > self.max_tool_calls:
             problems.append("too many tool calls")
-        if len(getattr(run, "followups", None) or []) < self.min_followups:
+        suggestions = {
+            s.strip().casefold() for s in getattr(run, "followups", None) or () if isinstance(s, str) and s.strip()
+        }
+        if len(suggestions) < self.min_followups:
             problems.append("too few followups")
         return Score(float(not problems), not problems, ", ".join(problems) or None, {"problems": problems})
 

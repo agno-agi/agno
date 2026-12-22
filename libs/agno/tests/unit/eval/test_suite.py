@@ -513,7 +513,7 @@ def test_cancelled_run_aborts_the_suite_and_records_skipped_cases(monkeypatch):
 
     assert [r.name for r in result.results] == ["interrupted", "never_run"]
     assert never_run.run_count == 0
-    assert result.status == "FAIL"
+    assert result.status == "CANCELLED"
     skipped = result.results[1]
     assert skipped.skipped is True
     assert skipped.error == "skipped: suite aborted after cancelled run"
@@ -523,7 +523,7 @@ def test_cancelled_run_aborts_the_suite_and_records_skipped_cases(monkeypatch):
     # disagree with to_dict() about how many cases the suite accounted for.
     assert ended == [("interrupted", False), ("never_run", True)]
     payload = result.to_dict()
-    assert _counts(payload["summary"]) == {"total": 2, "passed": 0, "failed": 2, "status": "FAIL"}
+    assert _counts(payload["summary"]) == {"total": 2, "passed": 0, "failed": 2, "status": "CANCELLED"}
     assert [case["skipped"] for case in payload["cases"]] == [False, True]
 
 
@@ -992,7 +992,9 @@ def test_to_dict_matches_contract(monkeypatch):
         "score_reason",
         "metrics",
         "run_id",
+        "scorers",
     ]
+    assert [c["name"] for c in case_payload["scorers"]] == ["criteria", "reliability"]
     assert case_payload["name"] == "capital_of_france"
     assert case_payload["agent_id"] == "geo-agent"
     assert case_payload["team_id"] is None
@@ -1688,12 +1690,12 @@ class StubScorer:
 
 
 def test_case_accepts_scorer_only(monkeypatch):
-    # A Case with scorer= and neither criteria nor expected_tool_calls constructs and
+    # A Case with scorers= and neither criteria nor expected_tool_calls constructs and
     # runs; the scorer receives (result.response, case.expected).
     judge_instances, reliability_instances = _install_fake_evals(monkeypatch)
     output = _output(content="42")
     scorer = StubScorer()
-    case = Case(name="scored", agent=StubAgent(output=output), input="q", scorer=scorer, expected=42)
+    case = Case(name="scored", agent=StubAgent(output=output), input="q", scorers=[scorer], expected=42)
 
     suite_result = run_cases([case])
     result = suite_result.results[0]
@@ -1716,11 +1718,11 @@ def test_suite_requires_effective_target_and_checks():
     from agno.scorer import OutputScorer
 
     with pytest.raises(ValueError, match="missing.*agent or team"):
-        EvalSuite("s", [Case("missing", "q", criteria="c")])
+        EvalSuite("s", [Case("missing", "q", criteria="c")]).run()
     with pytest.raises(ValueError, match="none.*has no checks"):
-        EvalSuite("s", [Case("none", "q", agent=StubAgent())])
-    with pytest.raises(ValueError, match="opt-out.*has no checks"):
-        EvalSuite("s", [Case("opt-out", "q", inherit_scorers=False)], agent=StubAgent(), scorers=[OutputScorer()])
+        EvalSuite("s", [Case("none", "q", agent=StubAgent())]).run()
+    with pytest.raises(ValueError, match="duplicate scorer"):
+        EvalSuite("s", [Case("dup", "q", scorers=[OutputScorer()])], agent=StubAgent(), scorers=[OutputScorer()]).run()
 
 
 def test_failing_score_fails_the_case(monkeypatch):
@@ -1729,7 +1731,7 @@ def test_failing_score_fails_the_case(monkeypatch):
     _install_fake_evals(monkeypatch)
     scorer = StubScorer(score=Score(value=0.2, passed=False, reason="wrong"))
 
-    result = run_cases([Case(name="s", agent=StubAgent(), input="q", scorer=scorer)]).results[0]
+    result = run_cases([Case(name="s", agent=StubAgent(), input="q", scorers=[scorer])]).results[0]
 
     assert result.score is not None
     assert result.score.passed is False
@@ -1740,10 +1742,10 @@ def test_case_scorer_error_becomes_case_error(monkeypatch):
     _install_fake_evals(monkeypatch)
     scorer = StubScorer(error=ValueError("scorer broke"))
 
-    result = run_cases([Case(name="s", agent=StubAgent(), input="q", scorer=scorer)]).results[0]
+    result = run_cases([Case(name="s", agent=StubAgent(), input="q", scorers=[scorer])]).results[0]
 
     assert result.error is not None
-    assert result.error.startswith("scorer: ValueError")
+    assert result.error.startswith("scorer StubScorer: ValueError")
     assert result.score is None
     assert result.passed is False
 
@@ -1753,7 +1755,7 @@ def test_case_scorer_inside_timeout_and_gradeable_only(monkeypatch):
 
     # Inside the case timeout, exactly as the judge: a slow scorer times the case out.
     slow = StubScorer(delay=5.0)
-    timed = run_cases([Case(name="slow", agent=StubAgent(), input="q", scorer=slow, timeout_seconds=1)]).results[0]
+    timed = run_cases([Case(name="slow", agent=StubAgent(), input="q", scorers=[slow], timeout_seconds=1)]).results[0]
     assert timed.timed_out is True
     assert timed.error == "timeout: exceeded 1s"
     assert timed.score is None
@@ -1762,7 +1764,7 @@ def test_case_scorer_inside_timeout_and_gradeable_only(monkeypatch):
     skipped_scorer = StubScorer()
     paused_output = _output(content="hitl boilerplate", status=RunStatus.paused)
     paused = run_cases(
-        [Case(name="paused", agent=StubAgent(output=paused_output), input="q", scorer=skipped_scorer)]
+        [Case(name="paused", agent=StubAgent(output=paused_output), input="q", scorers=[skipped_scorer])]
     ).results[0]
     assert skipped_scorer.calls == []
     assert paused.score is None
@@ -1778,8 +1780,8 @@ def test_suite_to_dict_is_additive(monkeypatch):
 
     case_payload = payload["cases"][0]
     keys = list(case_payload.keys())
-    assert keys[-5:] == ["score_value", "score_passed", "score_reason", "metrics", "run_id"]
-    assert keys[:-5] == [
+    assert keys[-6:] == ["score_value", "score_passed", "score_reason", "metrics", "run_id", "scorers"]
+    assert keys[:-6] == [
         "name",
         "agent_id",
         "team_id",
@@ -1864,40 +1866,6 @@ def test_setup_teardown_ordering_unchanged(monkeypatch):
     assert events == []
 
 
-def test_case_positional_construction_unchanged():
-    # The 2.7.4 positional signature must keep binding the same fields: the new
-    # scorer/expected sit after teardown, so a caller passing setup/teardown
-    # positionally does not silently hand its hooks to the scorer seam.
-    def setup_fn():
-        return "ctx"
-
-    def teardown_fn(context, result):
-        return None
-
-    agent = StubAgent()
-    case = Case(
-        "positional",  # name
-        "q",  # input
-        agent,
-        None,  # team
-        ("tag",),
-        30,  # timeout_seconds
-        "criteria",
-        None,  # judge_model
-        JudgeMode.BINARY,
-        7,  # judge_threshold
-        ("search",),  # expected_tool_calls
-        True,  # allow_additional_tool_calls
-        setup_fn,
-        teardown_fn,
-    )
-    assert case.setup is setup_fn
-    assert case.teardown is teardown_fn
-    assert case.scorer is None and case.expected is None
-    assert case.session_id is None and case.user_id is None and case.session_state is None
-    assert case.dependencies is None and case.metadata is None and case.knowledge_filters is None
-
-
 def test_case_result_positional_construction_unchanged():
     # Same guarantee for CaseResult: score is appended after response.
     output = _output(content="42")
@@ -1929,7 +1897,7 @@ def test_case_and_case_result_type_hints_resolve():
     # introspection over the public dataclasses must not NameError on forward refs.
     import typing
 
-    assert typing.get_type_hints(Case)["scorer"] is not None
+    assert typing.get_type_hints(Case)["scorers"] is not None
     assert typing.get_type_hints(CaseResult)["score"] is not None
 
 
@@ -2097,40 +2065,21 @@ def test_reusable_suite_cases(target):
     from agno.scorer import OutputScorer
 
     first, second = StubAgent(id="first"), StubAgent(id="second")
-    shared, own = OutputScorer(), OutputScorer(required=["stub"])
-    cases = [Case("one", "q"), Case("two", "q", scorers=[own], short_circuit=False, user_id="", timeout_seconds=3)]
-    baseline = EvalSuite(
-        "baseline", cases, **{target: first}, scorers=[shared], short_circuit=True, user_id="shared", timeout_seconds=9
-    )
-    candidate = EvalSuite("candidate", cases, **{target: second}, criteria="correct")
-    assert all(getattr(c, target) is first for c in baseline.cases)
-    assert all(getattr(c, target) is second and c.criteria == "correct" for c in candidate.cases)
-    one, two = baseline.cases
-    assert (one.scorers, one.short_circuit, one.user_id, one.timeout_seconds) == ((shared,), True, "shared", 9)
-    assert (two.scorers, two.short_circuit, two.user_id, two.timeout_seconds) == ((shared, own), False, "", 3)
-    assert candidate.cases[0].scorers == () and candidate.cases[1].scorers == (own,)
-    assert all(c.agent is None and c.team is None and c.criteria is None for c in cases)
-    assert cases[0].scorers == () and cases[1].scorers == [own]
-    subset = EvalSuite("subset", baseline.select(name="two"))
-    assert replace(subset).cases == (two,)
-    fresh = replace(subset, cases=(replace(two, **{target: second}),))
-    assert getattr(fresh.cases[0], target) is second and fresh.cases[0].scorers == (shared, own)
-    assert getattr(two, target) is first
+    shared, own = OutputScorer(), OutputScorer(name="contains", required=["stub"])
+    cases = [Case("one", "q"), Case("two", "q", scorers=[own], tags=("smoke",))]
+    baseline = EvalSuite("s", cases, **{target: first}, scorers=[shared])
+    candidate = EvalSuite("s", baseline.select(tag="smoke"), **{target: second}, scorers=[shared])
+    assert candidate.cases == (cases[1],)
+    assert baseline.run().passed == 2
+    assert candidate.run().passed == 1
+    assert replace(baseline, cases=baseline.select(name="two")).run().passed == 1
+    assert first.run_count == 3 and second.run_count == 1
+    assert cases[1].scorers == (own,) and cases[1].agent is cases[1].team is None
 
 
-def test_suite_defaults_and_explicit_overrides():
-    default, own = object(), object()
-    agent, team = StubAgent(), StubAgent(id="team")
-    ev = EvalSuite(
-        "s",
-        [Case("one", "q"), Case("two", "q", agent, criteria="own", judge_model=own)],
-        team=team,
-        criteria="shared",
-        judge_model=default,
-    )
-    one, two = ev.cases
-    assert one.team is team and one.agent is None and one.judge_model is default and one.criteria == "shared"
-    assert two.agent is agent and two.team is None and two.judge_model is own and two.criteria == "own"
+def test_suite_rejects_conflicting_targets():
+    with pytest.raises(ValueError, match="target"):
+        EvalSuite("s", [Case("one", "q", agent=StubAgent(), criteria="own")], team=StubAgent())
 
 
 def test_combined_judges_validated_with_case_name():
@@ -2138,11 +2087,11 @@ def test_combined_judges_validated_with_case_name():
 
     judge = JudgeScorer("openai:gpt-6.1-terra", use_case_criteria=True)
     with pytest.raises(ValueError, match="duplicate.*only one judge"):
-        Case("duplicate", "q", scorer=judge, scorers=[judge])
+        Case("duplicate", "q", scorers=[judge, judge])
     with pytest.raises(ValueError, match="conflict.*only one judge"):
-        EvalSuite("s", [Case("conflict", "q", scorer=judge)], agent=StubAgent(), scorers=[judge])
+        EvalSuite("s", [Case("conflict", "q", scorers=[judge])], agent=StubAgent(), scorers=[judge]).run()
     with pytest.raises(ValueError, match="numeric.*numeric JudgeScorer"):
-        EvalSuite("s", [Case("numeric", "q", judge_mode=JudgeMode.NUMERIC)], agent=StubAgent(), scorers=[judge])
+        EvalSuite("s", [Case("numeric", "q", judge_mode=JudgeMode.NUMERIC)], agent=StubAgent(), scorers=[judge]).run()
 
 
 @pytest.mark.asyncio
@@ -2153,7 +2102,7 @@ async def test_preflight_before_any_selected_case_or_cli_tool():
 
     agent, hook, db = StubAgent(), Mock(), Mock()
     cases = [
-        Case("valid", "q", agent, scorer=OutputScorer(), setup=hook, teardown=hook),
+        Case("valid", "q", agent=agent, scorers=[OutputScorer()], setup=hook, teardown=hook),
         Case("missing", "q", criteria="c"),
     ]
     with pytest.raises(ValueError, match="missing.*agent or team"):
@@ -2168,7 +2117,7 @@ async def test_preflight_before_any_selected_case_or_cli_tool():
 def test_run_cases_validates_later_checks_before_starting():
     agent = StubAgent()
     with pytest.raises(ValueError, match="later.*no checks"):
-        run_cases([Case("first", "q", agent, criteria="ok"), Case("later", "q", agent)])
+        run_cases([Case("first", "q", agent=agent, criteria="ok"), Case("later", "q", agent=agent)])
     assert not agent.run_count
 
 
@@ -2177,14 +2126,12 @@ def test_suite_defaults_composition():
 
     from agno.scorer import CodeScorer, OutputScorer
 
-    agent, team = StubAgent(), StubAgent(id="team")
+    agent = StubAgent()
     ev = EvalSuite(
         "mixed",
         (
-            Case("default", "q", scorers=[OutputScorer(required=["stub"])]),
-            Case(
-                "override", "q", team=team, user_id="own", inherit_scorers=False, scorer=CodeScorer(lambda r, e: True)
-            ),
+            Case("default", "q", scorers=[OutputScorer(name="contains", required=["stub"])]),
+            Case("override", "q", user_id="own", scorers=[CodeScorer(lambda r, e: True)]),
         ),
         agent=agent,
         user_id="shared",
@@ -2192,10 +2139,10 @@ def test_suite_defaults_composition():
         scorers=[OutputScorer()],
     )
     report = run_cases(replace(ev, cases=ev.cases))
-    assert report.passed == 2 and ev.cases[0].timeout_seconds == 4
-    assert [r.name for r in report.results[0].scorer_results] == ["OutputScorer"] * 2
-    assert "scorers" not in report.to_dict()["cases"][1]
-    assert agent.run_arguments[0]["user_id"] == "shared" and team.run_arguments[0]["user_id"] == "own"
+    assert report.passed == 2 and ev.timeout_seconds == 4
+    assert [r.name for r in report.results[0].scorer_results] == ["OutputScorer", "contains"]
+    assert len(report.to_dict()["cases"][1]["scorers"]) == 2
+    assert agent.run_arguments[0]["user_id"] == "shared" and agent.run_arguments[1]["user_id"] == "own"
 
 
 @pytest.mark.asyncio
@@ -2285,7 +2232,7 @@ def test_metadata_and_reference_case_access(tmp_path, monkeypatch):
     judge._evaluator = SimpleNamespace(
         arun=AsyncMock(return_value=SimpleNamespace(content=BinaryJudgeResponse(passed=True, reason="ok")))
     )
-    case = Case("example", "input", StubAgent(), scorer=judge)
+    case = Case("example", "input", agent=StubAgent(), scorers=[judge])
     dest = tmp_path / "out.json"
     meta = Mock(return_value={"revision": "r1", "password": "private"})
     assert cli([case], argv=["--list"], metadata=meta) == 0
@@ -2307,8 +2254,8 @@ async def test_composed_timeout_and_cleanup():
     case = Case(
         "slow",
         "question",
-        StubAgent(),
-        scorers=[CodeScorer(stalled), CodeScorer(lambda r, e: True)],
+        agent=StubAgent(),
+        scorers=[CodeScorer(stalled, name="slow"), CodeScorer(lambda r, e: True)],
         setup=lambda: "resource",
         teardown=lambda ctx, result: events.append(ctx),
         timeout_seconds=0.03,
@@ -2318,8 +2265,7 @@ async def test_composed_timeout_and_cleanup():
     assert [r.status for r in result.scorer_results] == ["ERROR", "SKIPPED"]
 
 
-@pytest.mark.parametrize("composed", [False, True])
-def test_suite_honors_judge_override(composed):
+def test_suite_honors_judge_override():
     from unittest.mock import AsyncMock
 
     from agno.scorer import JudgeScorer, Score
@@ -2330,8 +2276,8 @@ def test_suite_honors_judge_override(composed):
 
     judge = CustomJudge("openai:gpt-6.1-terra")
     judge._evaluator = SimpleNamespace(arun=AsyncMock())
-    kwargs = {"scorers": [judge]} if composed else {"scorer": judge}
-    row = run_cases([Case("custom", "q", StubAgent(), **kwargs)]).results[0]
+    kwargs = {"scorers": [judge]}
+    row = run_cases([Case("custom", "q", agent=StubAgent(), **kwargs)]).results[0]
     assert not row.error and not row.score.passed and "reject" in row.score.reason
     judge._evaluator.arun.assert_not_awaited()
 
@@ -2350,7 +2296,7 @@ def test_composed_numeric_judge_respects_both_thresholds():
         Case(
             str(bar),
             "q",
-            StubAgent(),
+            agent=StubAgent(),
             criteria="accurate",
             judge_mode=JudgeMode.NUMERIC,
             judge_threshold=bar,
@@ -2366,10 +2312,10 @@ def test_composed_numeric_judge_respects_both_thresholds():
         Case(
             "bad",
             "q",
-            StubAgent(),
+            agent=StubAgent(),
             criteria="accurate",
             judge_mode=JudgeMode.NUMERIC,
-            scorer=JudgeScorer("openai:gpt-6.1-terra", use_case_criteria=True),
+            scorers=[JudgeScorer("openai:gpt-6.1-terra", use_case_criteria=True)],
         )
 
 
@@ -2387,7 +2333,7 @@ def test_evidence_outage_is_an_execution_error(outage):
 
     judge = JudgeScorer("openai:gpt-6.1-terra", reference=resolve)
     judge._evaluator = SimpleNamespace(arun=AsyncMock())
-    group = EvalSuite("answers", (Case("q", "q", StubAgent(), scorer=judge),))
+    group = EvalSuite("answers", (Case("q", "q", agent=StubAgent(), scorers=[judge]),))
     report = run_evals([group])
     row = report.results["answers"].results[0]
     assert report.exit_code == (2 if outage else 1)

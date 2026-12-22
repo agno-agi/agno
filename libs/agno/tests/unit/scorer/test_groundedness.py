@@ -133,7 +133,7 @@ async def test_grounding_respects_target_and_case_scope(target):
     judge._evaluator = SimpleNamespace(
         arun=AsyncMock(return_value=SimpleNamespace(content=BinaryJudgeResponse(passed=True, reason="ok")))
     )
-    case = Case("scoped", "q", **{target: component}, knowledge_filters={"region": "uk"}, scorer=judge)
+    case = Case("scoped", "q", **{target: component}, knowledge_filters={"region": "uk"}, scorers=[judge])
     assert (await arun_cases([case])).passed == 1
     knowledge.asearch.assert_awaited_once_with("q", user_id="alice", filters={"collection": "guides", "region": "uk"})
     assert component.knowledge_filters["region"] == "us"

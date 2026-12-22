@@ -71,3 +71,13 @@ The import requires pgvector. Database and embedding execution requires prepared
 **Result:** Listed search-down without calling a provider or reading an index.
 
 ---
+
+### optional_grounding.py
+
+**Status:** PASS
+
+**Description:** Ran `python cookbook/09_evals/knowledge/optional_grounding.py --list` offline.
+
+**Result:** All three cases loaded with the shared checks and the separately named order ID check. No hosted model was called.
+
+---

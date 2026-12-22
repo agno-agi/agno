@@ -91,12 +91,12 @@ dictionary or resolver for run provenance. Quality failures return 1 and allow
 the next evaluation to run. Invalid configuration raises or exits 2. Incomplete
 agent execution exits 2. Completed samples exit 0 and report SAMPLE.
 
-Set the agent or team once on `EvalSuite`. Each `Case` can override the target,
+Set the agent or team once on `EvalSuite`. Use `suite.run(agent=other)` to change it for one run. Each `Case` can override
 `user_id`, `timeout_seconds`, `criteria`, `judge_model` and `short_circuit`.
 Explicit JudgeScorer models are fixed.
-Suite scorers precede case scorers and then the singular scorer. Set
-inherit_scorers=False to replace inherited checks. All must pass. The aggregate
-score is the minimum, zero on error or skipped checks. The ordered scorers
+Suite scorers precede case scorers. Give repeated checks distinct names with
+`name=`. All must pass. Use a separate suite for cases with different shared
+checks. The ordered scorers
 array distinguishes PASS, FAIL, ERROR and SKIPPED. short_circuit=True runs
 reliability and deterministic checks before JudgeScorer and stops at failure.
 Use OutputScorer for text, regex, tool budget and follow-up checks. Pass
@@ -151,7 +151,7 @@ Migrate an existing benchmark by mapping its acceptable pages to expected and
 using HitRate for the old any-page recall threshold. Keep the application search
 function and set match_on="path". Replace a combined scorer with a list of checks
 and short_circuit=True. Leave criteria on the case. Register a product subset via
-`EvalSuite("product", release.select(tag="product"))` and keep cases with side
+`replace(release, id="product", cases=release.select(tag="product"))` (from `dataclasses`) and keep cases with side
 effects local.
 
 ## Optional evidence and tool checks

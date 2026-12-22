@@ -5,6 +5,7 @@ from agno.eval.base import BaseEval
 if TYPE_CHECKING:
     from agno.eval.accuracy import AccuracyAgentResponse, AccuracyEval, AccuracyEvaluation, AccuracyResult
     from agno.eval.agent_as_judge import AgentAsJudgeEval, AgentAsJudgeEvaluation, AgentAsJudgeResult
+    from agno.eval.comparison import SuiteComparison
     from agno.eval.performance import PerformanceEval, PerformanceResult
     from agno.eval.reliability import ReliabilityEval, ReliabilityResult
     from agno.eval.runner import EvaluationResults, arun_evals, run_evals
@@ -47,6 +48,7 @@ __all__ = [
     "SearchEval",
     "SearchEvalResult",
     "SuiteResult",
+    "SuiteComparison",
     "ScorerResult",
     "acli",
     "arun_cases",
@@ -57,6 +59,10 @@ __all__ = [
 
 def __getattr__(name: str):
     """Lazy import for eval implementations to avoid circular imports with Agent."""
+    if name == "SuiteComparison":
+        from agno.eval.comparison import SuiteComparison
+
+        return SuiteComparison
     if name in ("AccuracyAgentResponse", "AccuracyEval", "AccuracyEvaluation", "AccuracyResult"):
         from agno.eval import accuracy
 

@@ -37,7 +37,7 @@ async def test_paused_task_and_eval_suite_share_queue(executor, postgres_url):
     )
     workflow = Workflow(id="draft", db=db, steps=[Step(name="publish", agent=writer)], telemetry=False)
     reader = Agent(id="reader", db=db, model=ScriptedModel(), telemetry=False)
-    suite = EvalSuite(id="quality", cases=(Case(name="read", agent=reader, input="Read", scorer=StubScorer()),))
+    suite = EvalSuite(id="quality", cases=(Case(name="read", agent=reader, input="Read", scorers=[StubScorer()]),))
     config = QueueConfig(durable=True, db=db)
     server = AgentOS(
         db=db,
@@ -110,7 +110,7 @@ async def test_declared_eval_credential_is_checked_again_at_dispatch(postgres_ur
     account = ServiceAccount("quality-worker", role)
     auth = Authorization(roles=[role], service_accounts=[account], verification_keys=[KEY], algorithm="HS256")
     reader = Agent(id="reader", db=db, model=ScriptedModel(), telemetry=False)
-    suite = EvalSuite(id="quality", cases=(Case(name="read", agent=reader, input="Read", scorer=StubScorer()),))
+    suite = EvalSuite(id="quality", cases=(Case(name="read", agent=reader, input="Read", scorers=[StubScorer()]),))
     server = AgentOS(
         id="docs",
         db=db,
@@ -157,3 +157,20 @@ async def test_declared_eval_credential_is_checked_again_at_dispatch(postgres_ur
                     await auth.aset_role_scopes(role.id, grants)
     finally:
         db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("async_db", [False, True])
+@pytest.mark.parametrize("durable,cancel", [(False, False), (True, False), (True, True)])
+async def test_live_suite_comparison(postgres_url, async_db, durable, cancel):
+    from agno.db.postgres import AsyncPostgresDb
+    from tests.unit.os.routers.test_eval_comparisons import exercise_comparison
+
+    db = (AsyncPostgresDb if async_db else PostgresDb)(db_url=postgres_url)
+    try:
+        await exercise_comparison(db, durable=durable, cancel=cancel)
+    finally:
+        if async_db:
+            await db.close()
+        else:
+            db.close()

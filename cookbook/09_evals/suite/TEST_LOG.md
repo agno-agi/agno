@@ -55,3 +55,13 @@ Re-run with `?background=true` on `POST /eval-suites/math-tutor-quality/runs`: i
 **Result:** Both cases listed with a shared agent and separate ticket responses. Local model tests cover the tool loop. No hosted model was called.
 
 ---
+
+### compare_agents.py
+
+**Status:** PASS
+
+**Description:** Ran `python cookbook/09_evals/suite/compare_agents.py --list` and exercised the full example offline with fixed responses from a stubbed `Agent.arun`.
+
+**Result:** Both cases listed. The revised answers added the return link and both cases improved. No hosted model was called.
+
+---

@@ -4,20 +4,22 @@ Start with [suite_basic.py](suite_basic.py). Give each `Case` a question and
 the criteria for a good answer. Set the agent once on the `EvalSuite`.
 
 ```python
-from agno.eval import Case, EvalSuite, run_cases
+from agno.eval import Case, EvalSuite
 
 cases = [
     Case("overview", "What is Agno?", criteria="Explain what developers can build with Agno."),
     Case("first-agent", "How do I build an agent?", criteria="Give a working Python example."),
 ]
 suite = EvalSuite(id="docs", agent=docs_agent, cases=cases)
-result = run_cases(suite)
+baseline = suite.run()
+candidate = suite.run(agent=revised_agent)
+comparison = candidate.compare(baseline)
 ```
 
-Reuse `cases` with another agent or team to compare results. You can also
-put `criteria` or `scorers` on the suite to check every answer. Suite scorers
-run before case scorers. Set `inherit_scorers=False` on a case to skip the
-shared scorers. To run a case on its own, give it a target and a check.
+Try [compare_agents.py](compare_agents.py) to see which answers changed after a prompt edit.
+Run it with `--list` to preview the cases offline. A full run uses four model calls
+and checks the answers locally. See [Comparing suite runs](comparisons.md) for
+the Python API, migration examples and live AgentOS responses.
 
 ## Files
 

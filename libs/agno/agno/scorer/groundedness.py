@@ -33,6 +33,7 @@ class GroundednessScorer(JudgeScorer):
         use_case_criteria: bool = True,
         require_evidence: bool = True,
         include_tool_results: Sequence[str] = (),
+        name: Optional[str] = None,
     ):
         if isinstance(include_tool_results, str):
             raise TypeError("include_tool_results must be a sequence of tool names")
@@ -61,6 +62,7 @@ Fail substantive factual claims without support. Missing evidence does not estab
 A failed tool establishes a failed attempt only. Arguments alone cannot prove success."""
         super().__init__(
             model,
+            name=name,
             criteria=criteria,
             reference=reference,
             max_evidence_chars=max_evidence_chars,
