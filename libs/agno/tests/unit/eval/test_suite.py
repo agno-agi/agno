@@ -994,6 +994,10 @@ def test_to_dict_matches_contract(monkeypatch):
         "score_reason",
         "metrics",
         "run_id",
+        "question",
+        "retrieval",
+        "timing",
+        "usage",
         "scorers",
     ]
     assert [c["name"] for c in case_payload["scorers"]] == ["criteria", "reliability"]
@@ -1782,6 +1786,8 @@ def test_suite_to_dict_is_additive(monkeypatch):
 
     case_payload = payload["cases"][0]
     keys = list(case_payload.keys())
+    assert keys[-5:-1] == ["question", "retrieval", "timing", "usage"]
+    keys = keys[:-5] + keys[-1:]
     assert keys[-6:] == ["score_value", "score_passed", "score_reason", "metrics", "run_id", "scorers"]
     assert keys[:-6] == [
         "name",
@@ -2393,7 +2399,7 @@ def test_evidence_outage_is_an_execution_error(outage):
     judge._evaluator.arun.assert_not_awaited()
 
 
-def test_category_runners_and_offline_listing(tmp_path):
+def test_tag_runners_and_offline_listing(tmp_path):
     from agno.eval import SearchCase, SearchEval, arun_evals, run_evals
     from agno.eval.metrics import HitRate
 
@@ -2401,9 +2407,9 @@ def test_category_runners_and_offline_listing(tmp_path):
     search = SearchEval(
         search=lambda q: calls.append(q) or [],
         cases=[
-            SearchCase("other", "a", category="other", tags=["fast"]),
-            SearchCase("one", "b", "first", "help", ["fast"]),
-            SearchCase("two", "c", "second", "help"),
+            SearchCase("other", "a", tags=["other", "fast"]),
+            SearchCase("one", "b", "first", tags=["help", "fast"]),
+            SearchCase("two", "c", "second", tags=["help"]),
         ],
         metrics=[HitRate(1, 1)],
     )
@@ -2413,8 +2419,6 @@ def test_category_runners_and_offline_listing(tmp_path):
     args = [
         "--suite",
         "search",
-        "--category",
-        "help",
         "--name",
         "first",
         "--tag",
@@ -2426,21 +2430,21 @@ def test_category_runners_and_offline_listing(tmp_path):
     ]
     assert cli(group, argv=[*args, "--list"]) == 0
     assert json.loads(target.read_text())["evaluations"]["search"] == [
-        {"query": "one", "category": "help", "name": "first", "tags": ["fast"]}
+        {"query": "one", "name": "first", "tags": ["help", "fast"]}
     ]
-    assert cli(group, argv=["--category", "help"]) == 2
-    assert cli(suite, argv=["--category", "help"]) == 2
-    assert cli(search, argv=["--category", "missing", "--list"]) == 2
+    assert cli(group, argv=["--tag", "missing"]) == 2
+    assert cli(suite, argv=["--tag", "help"]) == 2
+    assert cli(search, argv=["--tag", "missing", "--list"]) == 2
     assert calls == []
     assert cli(group, argv=args) == 0 and calls == ["one"]
     data = json.loads(target.read_text())
     assert data["status"] == "SAMPLE"
-    assert data["configuration"]["search"]["category"] == "help"
-    assert data["evaluations"]["search"]["configuration"]["category"] == "help"
+    assert data["configuration"]["search"]["tag"] == "fast"
+    assert data["evaluations"]["search"]["configuration"]["tag"] == "fast"
     for report in (
-        run_evals(group, suite="search", category="help"),
-        asyncio.run(arun_evals([search], category="help")),
+        run_evals(group, suite="search", tag="help"),
+        asyncio.run(arun_evals([search], tag="help")),
     ):
         assert [r.query for r in report.results["search"].results] == ["one", "two"]
-    with pytest.raises(ValueError, match="category"):
-        run_evals([suite], category="help")
+    with pytest.raises(ValueError, match="tag"):
+        run_evals([suite], tag="help")
