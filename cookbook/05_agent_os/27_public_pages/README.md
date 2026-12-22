@@ -72,8 +72,9 @@ The result lists `/api` as missing a title. To poll a background run, also send
 `GET /workflows/check-docs/runs/{run_id}?session_id={session_id}`.
 
 The `workflows:check-docs:read` scope lets the service account poll its own
-runs with or without `PublicSurface`. Polling an agent or team requires both
-read and run permissions.
+runs with or without `PublicSurface`. For agents and teams the GET route
+requires read and the run handler also checks run permission. Grant both
+on the named agent or team to poll a private run.
 
 With `PublicSurface`, service accounts need scopes naming each private
 component or administrator access. Default grants such as `workflows:run`
@@ -89,6 +90,16 @@ revocations on the next authentication.
 
 Existing `PublicSurface(workflows=[...])` selections still require a verified
 credential. They can also be used with the OS security key.
+
+### Migrating mounted AgentOS apps
+
+A mounted AgentOS now checks service account credentials against its own
+database and the route permissions inside the mount. If the parent also
+authenticates requests, both apps must recognize the same token. Use a shared
+service account store in that configuration. A token known only to the parent
+fails at the child, and a child-only token fails at the parent before the
+request reaches the mount. Both cases return HTTP 401. A recognized token
+without the required child route permissions returns HTTP 403.
 
 ## Page storage and retrieval
 

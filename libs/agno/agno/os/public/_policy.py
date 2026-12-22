@@ -6,6 +6,7 @@ from typing import Any, Collection, Optional
 from starlette.routing import Match
 
 from agno.os.config import MCP_SERVER_TOOLS_PATH
+from agno.os.scopes import RouteScopeCheck, _check_named_resource_scopes
 
 RUN_ROUTE = re.compile(r"^/(agents|teams|workflows)/([^/]+)/runs(?:/([^/]+)(/cancel)?)?$")
 
@@ -30,7 +31,7 @@ class PublicRoutePolicy:
             (method == "POST" and not run_id) or (method == "GET" and bool(run_id) and not cancellation)
         )
 
-    async def _allows_service_account(
+    async def _check_service_account(
         self,
         kind: str,
         component_id: Optional[str],
@@ -39,23 +40,25 @@ class PublicRoutePolicy:
         is_admin: bool,
         polling: bool = False,
         role_id: Optional[str] = None,
-    ) -> bool:
-        """Only named scopes or admin access extend beyond the selected components."""
+    ) -> RouteScopeCheck:
+        """Apply the additional named-grant check after normal route authorization."""
         if not isinstance(component_id, str) or not component_id:
-            return False
+            return RouteScopeCheck(allowed=False, required_scopes=[])
         if is_admin or component_id in self.selected[kind]:
-            return True
+            return RouteScopeCheck(allowed=True, required_scopes=[])
         if role_id is not None:
             if self._role_store is None:
-                return False
+                return RouteScopeCheck(allowed=False, required_scopes=[])
             # The provider already checked access, including denies. Private components
             # also require a grant naming the component, even for a managed role.
             entries = await self._role_store._aget_role_scope_entries(role_id)
             scopes = {entry["scope"] for entry in entries if entry["effect"] == "allow"}
         actions = ["run"]
         if polling:
+            # GET requires read. Agent and team run handlers also enforce run, whereas
+            # the workflow poll handler accepts read alone for service accounts.
             actions = ["read"] if kind == "workflows" else ["read", "run"]
-        return component_id != "*" and all(f"{kind}:{component_id}:{action}" in scopes for action in actions)
+        return _check_named_resource_scopes(scopes, kind, component_id, actions)
 
     def is_mcp(self, path: str) -> bool:
         # Public MCP admits the protocol endpoint and its OAuth discovery routes, never the
