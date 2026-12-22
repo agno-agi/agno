@@ -1,6 +1,6 @@
 import asyncio
 from contextlib import suppress
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, Union, cast
 from uuid import uuid4
 
@@ -507,6 +507,14 @@ async def arun_eval_suite_cases(
         raise
 
 
+@dataclass
+class EvalSuiteProgress:
+    """The cases a queued suite run selected and the ones that finished, read when the run stops early"""
+
+    selected: Tuple[Case, ...] = ()
+    finished: List[CaseResult] = field(default_factory=list)
+
+
 async def arun_queued_eval_suite(
     dbs: dict[str, list[Union[BaseDb, AsyncBaseDb, RemoteDb]]],
     agents: Optional[List[Union[Agent, RemoteAgent]]],
@@ -515,6 +523,7 @@ async def arun_queued_eval_suite(
     job: Dict[str, Any],
     holds_lease: Callable[[], Awaitable[bool]],
     cancellation_poll_interval: float = 0.5,
+    progress: Optional[EvalSuiteProgress] = None,
 ) -> Optional[bool]:
     """Run a background suite run claimed from the durable queue and replace its running row with the result.
 
@@ -624,7 +633,9 @@ async def arun_queued_eval_suite(
     if not selected:
         raise EvalError("No cases match the given tag or name")
     selected = apply_case_overrides(selected, payload.get("overrides") or {})
-    finished: List[CaseResult] = []
+    progress = progress if progress is not None else EvalSuiteProgress()
+    progress.selected = selected
+    finished = progress.finished
     try:
         suite_result = await arun_eval_suite_cases(
             selected, payload["default_timeout"], job["id"], finished, cancellation_poll_interval
@@ -731,6 +742,7 @@ async def afail_queued_eval_suite(
     create_missing: bool = False,
     missing_ok: bool = False,
     status: str = "ERROR",
+    progress: Optional[EvalSuiteProgress] = None,
 ) -> bool:
     """Persist ERROR on a queued suite run's row so pollers see it, never a stuck RUNNING.
 
@@ -742,7 +754,8 @@ async def afail_queued_eval_suite(
     missing_ok, a missing row is True: a cancelled run's row is gone because the run was deleted. The sweep
     uses afail_queued_eval_suite_outcome instead: it needs the typed outcome (TERMINAL_REFUSED = the suite
     finished, reconcile rather than fail)."""
-    return await afail_queued_eval_suite_outcome(dbs, job, error, create_missing, missing_ok, status) is not None
+    outcome = await afail_queued_eval_suite_outcome(dbs, job, error, create_missing, missing_ok, status, progress)
+    return outcome is not None
 
 
 async def afail_queued_eval_suite_outcome(
@@ -752,11 +765,13 @@ async def afail_queued_eval_suite_outcome(
     create_missing: bool = False,
     missing_ok: bool = False,
     status: str = "ERROR",
+    progress: Optional[EvalSuiteProgress] = None,
 ) -> Optional[RunPersistOutcome]:
     """Persist ERROR (or, with status, CANCELLED) on a queued suite run's row and name the outcome, as
     _persist_run_error_outcome does for a run: TERMINAL_REFUSED when the row is already PASS or FAIL,
     STALE_ATTEMPT when a newer attempt owns it, MISSING when a deleted run's row is gone, None when the row
-    could not be read or written. A CANCELLED row carries no error, as the in-process run writes it."""
+    could not be read or written. A CANCELLED row carries no error, as the in-process run writes it. With
+    progress, the row keeps the cases that finished before the run stopped."""
     failure: Dict[str, Any] = {"error": error} if status == "ERROR" else {}
     payload = job.get("payload") or {}
     try:
@@ -778,13 +793,11 @@ async def afail_queued_eval_suite_outcome(
             return RunPersistOutcome.TERMINAL_REFUSED
         if row_status != "RUNNING":
             return RunPersistOutcome.UPDATED
+        failed_data = {**eval_data, "summary": {**eval_data["summary"], "status": status}, **failure}
+        if progress is not None and progress.selected:
+            failed_data = aborted_eval_suite_data(progress.selected, progress.finished, status, failure.get("error"))
         # A newer attempt that owns the row fences this write out: the row is that attempt's, not stuck.
-        return await astore_eval_suite_run_data_outcome(
-            db,
-            job["id"],
-            {**eval_data, "summary": {**eval_data["summary"], "status": status}, **failure},
-            expected_attempt=job.get("attempt"),
-        )
+        return await astore_eval_suite_run_data_outcome(db, job["id"], failed_data, expected_attempt=job.get("attempt"))
     except Exception as e:
         log_warning(f"Job queue: run-row error persist failed for job {job.get('id')}: {e}")
         return None
