@@ -46,57 +46,16 @@ run. Comparing results runs no tools, agents or judges. Use
   Only one judge can handle them. For the built-in judge, set
   `judge_model="openai:gpt-6.1-terra"` on the suite or case to choose a model.
   Leave criteria and judges out for deterministic checks.
-- Use `scorers=[check]` for one check. The old singular `scorer=` is gone.
+- Pass one or more checks in `scorers`, for example `scorers=[check]`.
   Checks default to their class name. Use `name=` for distinct checks of the
   same type. Names must be unique within the effective case. `criteria` and
   `reliability` identify the corresponding built-in checks when present.
-- Suite checks apply to every case. Use a separate suite or put checks on the
-  relevant cases when they vary. The `inherit_scorers` flag is gone.
+- Suite checks apply to every case. Put case-specific checks on the case.
   `short_circuit=True` skips subsequent checks on failure and records why.
   `expected` passes reference data to scorers. `expected_tool_calls` checks
   tool names including calls by team members.
 - `select()` returns the original case definitions. Use `suite.run(tag="smoke")`
   for a subset that keeps the suite configuration and records which cases were filtered.
-
-## Migrating existing suites
-
-If you previously wrapped `release_suite.select(...)` in a new suite, copy the
-suite settings explicitly. This keeps its target, checks and user settings.
-Give the subset its own ID when you want a separate history.
-
-```python
-from dataclasses import replace
-
-product_suite = replace(
-    release_suite,
-    id="docs-agent",
-    name="Docs Agent",
-    cases=release_suite.select(tag="product"),
-)
-```
-
-For cases that used `inherit_scorers=False`, remove that flag and put the
-shared checks on just the cases that need them. For example, an answer can
-check citations and a tool budget while a separate case grades only follow-ups.
-
-```python
-budget = OutputScorer(name="tool-budget", max_tool_calls=8)
-answer = Case("overview", "What is Agno?", scorers=[budget, citations])
-followups = Case("followups", "What can teams do?", scorers=[OutputScorer(min_followups=3)])
-```
-
-Standalone team smoke cases still work with `cli([health])`. Keep the team on
-the case if you run it this way.
-
-```python
-health = Case(
-    "health",
-    "Run diagnostics and report any issues.",
-    team=agent_os.manager,
-    criteria="Describe any problems the diagnostics found.",
-    expected_tool_calls=("run_diagnostics",),
-)
-```
 
 ## AgentOS polling contract
 
