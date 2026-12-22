@@ -1529,9 +1529,12 @@ class Knowledge(RemoteKnowledge):
                     log_warning(f"No external_id found for content {content_id}, cannot delete from LightRAG")
             else:
                 # Backends without per-user isolation accept ``user_id`` as a no-op.
-                deleted = self.vector_db.delete_by_content_id(
-                    content_id, **strict_user_id_kwarg(self.vector_db.delete_by_content_id, user_id)
-                )
+                delete_kwargs = strict_user_id_kwarg(self.vector_db.delete_by_content_id, user_id)
+                try:
+                    deleted = self.vector_db.delete_by_content_id(content_id, **delete_kwargs)
+                except Exception as e:
+                    log_warning(f"Vector delete raised for content {content_id}: {e}; keeping the row for retry")
+                    return False
                 if deleted is False and self._false_delete_is_failure(content):
                     log_debug(f"Vector delete failed for content {content_id}; keeping the row for retry")
                     return False
@@ -1627,9 +1630,12 @@ class Knowledge(RemoteKnowledge):
                     log_warning(f"No external_id found for content {content_id}, cannot delete from LightRAG")
             else:
                 # See the matching comment in ``remove_content_by_id``.
-                deleted = self.vector_db.delete_by_content_id(
-                    content_id, **strict_user_id_kwarg(self.vector_db.delete_by_content_id, user_id)
-                )
+                delete_kwargs = strict_user_id_kwarg(self.vector_db.delete_by_content_id, user_id)
+                try:
+                    deleted = self.vector_db.delete_by_content_id(content_id, **delete_kwargs)
+                except Exception as e:
+                    log_warning(f"Vector delete raised for content {content_id}: {e}; keeping the row for retry")
+                    return False
                 if deleted is False and self._false_delete_is_failure(content):
                     log_debug(f"Vector delete failed for content {content_id}; keeping the row for retry")
                     return False
@@ -3521,11 +3527,14 @@ class Knowledge(RemoteKnowledge):
                     # support, and a row-less vector group (pre-existing orphans) is
                     # adopted without duplicating its chunks.
                     deleted = None
+                    delete_kwargs = strict_user_id_kwarg(self.vector_db.delete_by_content_id, content.user_id)
                     try:
-                        delete_kwargs = strict_user_id_kwarg(self.vector_db.delete_by_content_id, content.user_id)
                         deleted = self.vector_db.delete_by_content_id(child.id, **delete_kwargs)  # type: ignore[arg-type]
                     except NotImplementedError:
                         log_debug(f"Vector db cannot clear previous chunks for {source_url}")
+                    except Exception as e:
+                        log_warning(f"Vector db failed to clear previous chunks for {source_url}: {e}")
+                        deleted = False
                     if deleted is False and previous_digest is not None:
                         failed.append(
                             {
@@ -3716,11 +3725,14 @@ class Knowledge(RemoteKnowledge):
                     # support, and a row-less vector group (pre-existing orphans) is
                     # adopted without duplicating its chunks.
                     deleted = None
+                    delete_kwargs = strict_user_id_kwarg(self.vector_db.delete_by_content_id, content.user_id)
                     try:
-                        delete_kwargs = strict_user_id_kwarg(self.vector_db.delete_by_content_id, content.user_id)
                         deleted = self.vector_db.delete_by_content_id(child.id, **delete_kwargs)  # type: ignore[arg-type]
                     except NotImplementedError:
                         log_debug(f"Vector db cannot clear previous chunks for {source_url}")
+                    except Exception as e:
+                        log_warning(f"Vector db failed to clear previous chunks for {source_url}: {e}")
+                        deleted = False
                     if deleted is False and previous_digest is not None:
                         failed.append(
                             {
