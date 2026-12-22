@@ -583,9 +583,9 @@ class AgentOS:
         manager: Optional[Union[bool, "OSManager"]] = None,
         company: Optional["GoalsConfig"] = None,
         filesystem: Optional[Union["FileSystem", List["FileSystem"]]] = None,
-        docs_enabled: Optional[bool] = None,
         *,
         goals: Optional[Union["GoalsConfig", List["Goal"], Literal[False]]] = None,
+        docs_enabled: Optional[bool] = None,
         evals: Optional[List[EvalSuite]] = None,
     ):
         """Initialize AgentOS.
