@@ -21,6 +21,6 @@ products = SearchEval(
 if __name__ == "__main__":
     report = run_evals([products], gate=False)
     result = report.to_dict()["evaluations"]["products"]
-    print(result["status"], result["would_pass"], result["metrics"])
+    print(result["status"], result["would_pass"], result["measurements"])
     print(result["timestamp"], result["duration_seconds"], result["configuration"])
     raise SystemExit(report.exit_code)

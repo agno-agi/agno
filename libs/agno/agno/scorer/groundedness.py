@@ -8,7 +8,7 @@ from typing import Any, Optional, Sequence, Union
 
 from agno.models.base import Model
 from agno.scorer.base import AnyRunOutput, Score
-from agno.scorer.citations import CitationScorer
+from agno.scorer.citations import CitationScorer, _RevisionError
 from agno.scorer.judge import JudgeScorer
 
 _GROUNDING = """Check factual claims against the supplied evidence. A citation alone proves nothing.
@@ -72,19 +72,36 @@ A failed tool establishes a failed attempt only. Arguments alone cannot prove su
 
     async def _pages(self, run: AnyRunOutput, citations: CitationScorer) -> tuple[str, dict]:
         from agno.knowledge.page import PageChanged, PageMoved, PageNotFound, PageNotMarkdown
+        from agno.knowledge.page.context import _observation
+        from agno.knowledge.page.search import to_site_path
 
         report = citations.inspect(run.get_content_as_string())
+        # Page search tools retain storage paths, whereas initial context uses site paths.
+        observation = _observation(run)
+        revisions = {k: set(v) for k, v in observation.revisions.items()} if observation else {}
+        for group in getattr(run, "references", None) or ():
+            for ref in group.references or ():
+                meta = ref.get("meta_data") if isinstance(ref, dict) else None
+                if not isinstance(meta, dict):
+                    continue
+                path, revision = meta.get("path"), meta.get("revision")
+                if isinstance(path, str) and path.endswith(".md") and isinstance(revision, str) and revision:
+                    revisions.setdefault(to_site_path(path), set()).add(revision)
+        pinned = bool(revisions) or (observation is not None and observation.evidence is not None)
         try:
-            documents = await report.aresolve(self.knowledge, max_evidence_chars=self.max_evidence_chars)
+            documents = await report._read_documents(
+                self.knowledge, self.max_evidence_chars, revisions if pinned else None
+            )
         except (PageChanged, PageMoved, PageNotFound, PageNotMarkdown) as exc:
+            if pinned:
+                raise _RevisionError(f"observed page unavailable: {type(exc).__name__}") from exc
             raise ValueError(f"{type(exc).__name__}: {exc}") from exc
         if not documents:
             return "", {}
-        revisions = {doc["path"]: doc["revision"] for doc in documents}
         self._check_terms(run, [doc["text"] for doc in documents])
         return json.dumps(documents, ensure_ascii=False), {
             "evidence_state": "citations",
-            "revisions": revisions,
+            "revisions": {doc["path"]: doc["revision"] for doc in documents},
             "evidence_chars": sum(len(doc["text"]) for doc in documents),
         }
 

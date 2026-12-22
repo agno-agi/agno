@@ -99,7 +99,9 @@ class PageFileSystem:
     def _run_result(self, command: str, *, budget: WorkBudget) -> PageCommandResult:
         from agno.knowledge.page._commands import run_command_result
 
-        return run_command_result(command, PageCorpus(self, budget=budget))
+        corpus = PageCorpus(self, budget=budget)
+        result = run_command_result(command, corpus)
+        return result.model_copy(update={"read_revisions": corpus.read_revisions})
 
     def run_command_result(self, command: str, *, max_output_bytes: int = 32000) -> PageCommandResult:
         """Run a command with typed errors/completeness and a final UTF-8 JSON bound."""
@@ -280,6 +282,7 @@ class PageCorpus(Mapping[str, str]):
         self._pages = pages
         self._selected: dict[str, Page] = {}
         self._prefixes: dict[str, list[str]] = {}
+        self.read_revisions: dict[str, str] = {}
         self.loaded: dict[str, str] = {}
         self._read_chars = 0
         self._budget = budget or WorkBudget(filesystem.command_seconds)
@@ -456,6 +459,8 @@ class PageCorpus(Mapping[str, str]):
             self._read_chars += len(body)
             if self._read_chars > fs.max_read_chars:
                 raise PageError()
+        if revision and len(self.read_revisions) < 256:
+            self.read_revisions[path] = revision
         self.loaded[path] = body
         size = len(body.encode("utf-8"))
         with fs._body_lock:
@@ -471,7 +476,11 @@ class PageCorpus(Mapping[str, str]):
         scoped = self._scoped_prefix(prefix)
         if scoped is None:
             return GrepResult()
-        return self.filesystem.knowledge.grep_pages(query, prefix=scoped, ignore_case=ignore_case, limit=100)
+        matches = self.filesystem.knowledge.grep_pages(query, prefix=scoped, ignore_case=ignore_case, limit=100)
+        for match in matches.matches:
+            if len(self.read_revisions) < 256:
+                self.read_revisions[match.path] = match.revision
+        return matches
 
     @property
     def stamp(self) -> str:

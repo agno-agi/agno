@@ -5,11 +5,13 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
-from dataclasses import asdict
+from dataclasses import asdict, is_dataclass
+from math import ceil
 from pathlib import Path
+from statistics import mean, median
 from typing import TYPE_CHECKING, Any, Literal, Optional, Sequence
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from agno.eval._report import knowledge_info, resource_id, safe_data
 from agno.filters import FilterExpr
@@ -68,6 +70,10 @@ class CaseEvidence(BaseModel):
     duration_seconds: Optional[float] = None
     cost: Optional[float] = None
     target: Optional[dict[str, Any]] = None
+    question: Optional[str] = None
+    retrieval: dict[str, Any] = Field(default_factory=dict)
+    timing: dict[str, Any] = Field(default_factory=dict)
+    usage: dict[str, Any] = Field(default_factory=dict)
 
 
 class CaseComparison(BaseModel):
@@ -78,6 +84,8 @@ class CaseComparison(BaseModel):
     scorers: list[ScorerComparison]
     duration_delta_seconds: Optional[float] = None
     cost_delta: Optional[float] = None
+    deltas: dict[str, float] = Field(default_factory=dict)
+    changes: list[str] = Field(default_factory=list)
 
 
 class ComparisonSummary(BaseModel):
@@ -90,6 +98,10 @@ class ComparisonSummary(BaseModel):
     candidate_passed: int
     pass_rate_delta: Optional[float]
     counts: dict[str, int]
+    passed_both: int = 0
+    paired: dict[str, dict[str, float]] = Field(default_factory=dict)
+    changed_settings: list[str] = Field(default_factory=list)
+    sampled: bool = False
 
 
 class SuiteComparison(BaseModel):
@@ -198,6 +210,10 @@ def _fingerprint(case: Case, judge_model: Any) -> Optional[str]:
             case.allow_unmocked_tools,
             case.mock_search is not None,
         ]
+        if case.retrieval:
+            definition.append(
+                [sorted(case.retrieval.sources, key=repr), sorted(t.casefold() for t in case.retrieval.expected_terms)]
+            )
         return _digest(definition)
     except (TypeError, ValueError, AttributeError, FingerprintError):
         # Running remains useful even when the grading definition cannot be proven identical.
@@ -208,12 +224,36 @@ def suite_manifest(suite: EvalSuite, selected: Sequence[Case], judge_model: Any 
     cases = {}
     for case in selected:
         target = case.agent or case.team
-        source = getattr(target, "knowledge", None)
+        context = getattr(target, "context", None)
+        source = getattr(context, "knowledge", None) or getattr(target, "knowledge", None)
         info = {
             "agent_id" if case.agent is not None else "team_id": resource_id(target),
             "model_id": resource_id(getattr(target, "model", None)),
             **knowledge_info(source),
         }
+        for key in ("max_page_chars", "expand_pages", "include_previous_query", "expansion_timeout", "tool_call_limit"):
+            value = getattr(context if key != "tool_call_limit" else target, key, None)
+            if isinstance(value, (int, float, bool)):
+                info[key] = value
+        tools = getattr(target, "tools", None)
+        if isinstance(tools, (list, tuple)):
+            signatures = []
+            for tool in tools:
+                fn_map = getattr(tool, "functions", None)
+                for fn in fn_map.values() if isinstance(fn_map, dict) else [tool]:
+                    signatures.append(
+                        [
+                            getattr(fn, "name", getattr(fn, "__name__", type(fn).__name__)),
+                            getattr(fn, "description", None) or getattr(fn, "__doc__", None),
+                        ]
+                    )
+            info["tools_fingerprint"] = _digest(signatures)
+        for key, config in (
+            ("search", getattr(source, "page_search", None)),
+            ("format", getattr(context, "search_result_format", None)),
+        ):
+            if isinstance(config, BaseModel):
+                info[key + "_fingerprint"] = _digest(config)
         # A retry must not mix deployments. The target stays outside the grading fingerprint.
         prompt = [getattr(target, key, None) for key in ("description", "instructions", "system_message")]
         if any(part is not None for part in prompt):
@@ -228,7 +268,13 @@ def suite_manifest(suite: EvalSuite, selected: Sequence[Case], judge_model: Any 
             if isinstance(value, (str, int)):
                 info[key] = safe_data(value)
         cases[case.name] = {"fingerprint": _fingerprint(case, judge_model), "target": info}
-    return {"suite_id": suite.id, "cases": cases, "filtered": [c.name for c in suite.cases if c.name not in cases]}
+    metrics = [{"name": type(m).__name__, "parameters": asdict(m) if is_dataclass(m) else {}} for m in suite.metrics]
+    return {
+        "suite_id": suite.id,
+        "cases": cases,
+        **({"metrics": metrics} if metrics else {}),
+        "filtered": [c.name for c in suite.cases if c.name not in cases],
+    }
 
 
 def _evidence(row: dict[str, Any], definition: dict[str, Any], status: str) -> Optional[CaseEvidence]:
@@ -255,7 +301,7 @@ def _evidence(row: dict[str, Any], definition: dict[str, Any], status: str) -> O
             "status": verdict,
             "target": definition.get("target"),
             "reason": row.get("error") or failed_reason or row.get("score_reason") or row.get("judge_reason"),
-            "cost": (row.get("metrics") or {}).get("cost"),
+            "cost": (row.get("usage") or {}).get("reader_cost"),
         }
     )
 
@@ -304,6 +350,45 @@ def _outcome(
     return "improved" if right.status == "PASS" else "regressed"
 
 
+def _paired_values(row: CaseEvidence, include_time: bool) -> dict[str, float]:
+    values = {
+        k: v
+        for k, v in row.usage.items()
+        if k in ("reader_cost", "judge_cost", "total_cost", "tool_calls") and v is not None
+    }
+    if include_time and row.timing.get("complete"):
+        for k in ("first_text_ms", "completion_ms", "retrieval_ms", "first_request_ms", "last_text_ms"):
+            if row.timing.get(k) is not None:
+                values[k] = row.timing[k]
+    if row.retrieval.get("state") == "observed":
+        rank = row.retrieval.get("first_rank")
+        if row.retrieval.get("sources"):
+            values["reciprocal_rank"] = 1 / rank if rank else 0
+            values["source_found"] = float(bool(rank))
+        if row.retrieval.get("expected_terms") and row.retrieval.get("missing_terms") is not None:
+            values["term_coverage"] = float(not row.retrieval["missing_terms"])
+    return values
+
+
+def _paired_summary(pairs: dict[str, list[tuple[float, float]]]) -> dict[str, dict[str, float]]:
+    report = {}
+    for key, samples in pairs.items():
+        left, right = zip(*samples)
+        changes = [b - a for a, b in samples]
+        reduce = median if key.endswith("_ms") else mean
+        summary = {
+            "count": len(samples),
+            "baseline": reduce(left),
+            "candidate": reduce(right),
+            "delta": reduce(changes),
+        }
+        if key.endswith("_ms"):
+            i = ceil(0.95 * len(samples)) - 1
+            summary.update(baseline_p95=sorted(left)[i], candidate_p95=sorted(right)[i], delta_p95=sorted(changes)[i])
+        report[key] = summary
+    return report
+
+
 def compare_runs(
     candidate_id: str,
     candidate: dict[str, Any],
@@ -319,13 +404,17 @@ def compare_runs(
         raise ValueError("comparison requires runs of the same suite")
     if candidate_id == baseline_id:
         raise ValueError("select two distinct suite runs")
-    if baseline["summary"]["status"] not in ("PASS", "FAIL"):
+    if baseline["summary"]["status"] not in ("PASS", "FAIL", "SAMPLE", "DIAGNOSTIC"):
         raise ValueError("baseline must be completed")
     before, after = ({r["name"]: r for r in data.get("cases", [])} for data in (baseline, candidate))
     old, new = base.get("cases", {}), current.get("cases", {})
     summary = candidate["summary"]
     rows = []
-    comparable = passed_before = passed_after = 0
+    comparable = passed_before = passed_after = passed_both = 0
+    pairs: dict[str, list[tuple[float, float]]] = {}
+    settings = set()
+    if current.get("metrics") != base.get("metrics"):
+        settings.add("metrics")
     for name in dict.fromkeys([*new, *after, *old, *before]):
         a, b = before.get(name, {}), after.get(name, {})
         left = _evidence(a, old.get(name, {}), baseline["summary"]["status"])
@@ -339,6 +428,23 @@ def compare_runs(
             passed_after += int(right.status == "PASS")
             pair.duration_delta_seconds = _delta(left.duration_seconds, right.duration_seconds)
             pair.cost_delta = _delta(left.cost, right.cost)
+            passed = left.status == right.status == "PASS"
+            passed_both += int(passed)
+            xvals, yvals = _paired_values(left, passed), _paired_values(right, passed)
+            for key in sorted(xvals.keys() & yvals.keys()):
+                pairs.setdefault(key, []).append((xvals[key], yvals[key]))
+                pair.deltas[key] = yvals[key] - xvals[key]
+        if left and right:
+            old_target, new_target = left.target or {}, right.target or {}
+            for key in sorted(old_target.keys() | new_target.keys()):
+                if old_target.get(key) != new_target.get(key):
+                    settings.add(key)
+                    pair.changes.append(key)
+            if outcome == "changed":
+                pair.changes.append("case_definition")
+            for key in ("state", "ranked", "pages", "missing_terms", "recovered_by", "truncated", "partial"):
+                if left.retrieval.get(key) != right.retrieval.get(key):
+                    pair.changes.append(key)
         first, second = _checks(a), _checks(b)
         for key in sorted(first.keys() | second.keys()):
             x, y = first.get(key), second.get(key)
@@ -362,6 +468,83 @@ def compare_runs(
             candidate_passed=passed_after,
             pass_rate_delta=(passed_after - passed_before) / comparable if comparable else None,
             counts=dict(Counter(row.outcome for row in rows)),
+            passed_both=passed_both,
+            paired=_paired_summary(pairs),
+            changed_settings=sorted(settings),
+            sampled=bool(candidate.get("sampled") or baseline.get("sampled")),
         ),
         cases=rows,
+    )
+
+
+def _search_snapshot(data: dict[str, Any]) -> dict[str, Any]:
+    """Align standalone searches using their first relevant rank and normalized labels."""
+    cases = []
+    definitions = {}
+    for row in data["results"]:
+        name = row.get("name") or row["query"]
+        if name in definitions:
+            raise ValueError(f"ambiguous search case identity: {name}")
+        rank = row["first_rank"]
+        definitions[name] = {
+            "fingerprint": _digest([row["query"], sorted(row["expected"], key=repr), row["expect_empty"]]),
+            "target": {
+                "corpus_revision": data.get("corpus_revision"),
+                **{
+                    k: data["configuration"].get(k)
+                    for k in ("match_on", "deduplicate", "search_backend", "embedding_model", "knowledge_id")
+                },
+            },
+        }
+        cases.append(
+            {
+                "name": name,
+                "question": row["query"],
+                "passed": not row["ranked"] if row["expect_empty"] else bool(rank),
+                "error": row.get("error"),
+                "retrieval": {
+                    "ranked": row["ranked"],
+                    "state": "observed",
+                    "first_rank": rank,
+                    "sources": row["expected"],
+                },
+                "timing": {"complete": True, "retrieval_ms": row["latency_ms"]},
+            }
+        )
+    return {
+        "id": data.get("run_id") or _digest(data),
+        "manifest": {
+            "suite_id": data["id"],
+            "metrics": [{k: m.get(k) for k in ("name", "parameters")} for m in data.get("measurements", [])],
+            "cases": definitions,
+            "filtered": data["configuration"].get("filtered", []),
+        },
+        "summary": {"total": len(cases), "status": data["status"]},
+        "sampled": data["sampled"],
+        "cases": cases,
+    }
+
+
+def compare_saved(
+    candidate: dict[str, Any], baseline: dict[str, Any], *, suite_id: Optional[str] = None
+) -> SuiteComparison:
+    """Compare saved JSON including grouped CLI reports. Never resolve a live suite."""
+
+    def snapshot(data: dict[str, Any]) -> dict[str, Any]:
+        if "evaluations" in data:
+            reports = data["evaluations"]
+            if suite_id is None and len(reports) != 1:
+                raise ValueError("select one evaluation with --suite")
+            data = reports[suite_id] if suite_id else next(iter(reports.values()))
+        if data.get("configuration", {}).get("type") == "SearchEval":
+            return _search_snapshot(data)
+        return data
+
+    current, previous = snapshot(candidate), snapshot(baseline)
+    return compare_runs(
+        current.get("id") or _digest(current),
+        current,
+        previous.get("id") or _digest(previous),
+        previous,
+        suite_id=suite_id,
     )

@@ -12,13 +12,18 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from functools import partial
 from time import perf_counter
-from typing import Any, Callable, Mapping, Optional, Sequence, Union
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Sequence, Union
+from uuid import uuid4
 
 from agno.eval._corpus import validate_corpus
 from agno.eval._report import Metadata, knowledge_info, resolve_metadata, safe_data
 from agno.eval.metrics import MRR, ErrorRate, HitRate, Latency, Metric, MetricResult
 from agno.tools import Function, Toolkit
 from agno.tools.function import _async_callable
+
+if TYPE_CHECKING:
+    from agno.eval.comparison import SuiteComparison
+    from agno.eval.suite import Case
 
 Identifier = Union[str, int]
 
@@ -29,22 +34,46 @@ def _identifier(value: Any) -> Identifier:
     raise ValueError("expected a non-empty string or integer identifier")
 
 
+def _tags(tags: Sequence[str]) -> tuple[str, ...]:
+    if isinstance(tags, str) or not isinstance(tags, Sequence):
+        raise TypeError("tags must be a sequence of tag names")
+    if any(not isinstance(t, str) or not t.strip() or t != t.strip() for t in tags):
+        raise ValueError("tags must be nonblank strings without surrounding whitespace")
+    return tuple(dict.fromkeys(tags))
+
+
+def _first_rank(ranked: Sequence[Identifier], expected: Sequence[Identifier]) -> Optional[int]:
+    return next((i for i, key in enumerate(ranked, 1) if key in expected), None)
+
+
 @dataclass(frozen=True)
 class SearchCase:
     query: str
     expected: Sequence[Identifier]
     name: Optional[str] = None
-    category: Optional[str] = None
     tags: Sequence[str] = ()
     metadata: Optional[dict[str, Any]] = None
     expect_empty: bool = False
+
+    @classmethod
+    def from_cases(cls, cases: Sequence[Case]) -> tuple[SearchCase, ...]:
+        """Project only labeled text cases without resolving or running any target."""
+        rows = []
+        for case in cases:
+            if not case.retrieval or not case.retrieval.sources:
+                continue
+            if not isinstance(case.input, str):
+                raise TypeError(f"case {case.name!r}: search requires text input")
+            rows.append(cls(case.input, case.retrieval.sources, name=case.name, tags=case.tags))
+        if not rows:
+            raise ValueError("no cases with retrieval sources")
+        return tuple(rows)
 
     def __init__(
         self,
         query: str,
         expected: Union[Identifier, Sequence[Identifier]],
         name: Optional[str] = None,
-        category: Optional[str] = None,
         tags: Sequence[str] = (),
         metadata: Optional[dict[str, Any]] = None,
         expect_empty: bool = False,
@@ -57,8 +86,7 @@ class SearchCase:
         object.__setattr__(self, "query", query)
         object.__setattr__(self, "expected", tuple(_identifier(key) for key in keys))
         object.__setattr__(self, "name", name)
-        object.__setattr__(self, "category", category)
-        object.__setattr__(self, "tags", tags)
+        object.__setattr__(self, "tags", _tags(tags))
         object.__setattr__(self, "metadata", metadata)
         object.__setattr__(self, "expect_empty", expect_empty)
 
@@ -68,7 +96,6 @@ class SearchCaseResult:
     query: str
     expected: Sequence[Identifier]
     name: Optional[str]
-    category: Optional[str]
     tags: Sequence[str]
     metadata: Optional[dict[str, Any]]
     expect_empty: bool
@@ -85,14 +112,21 @@ class SearchEvalResult:
     name: Optional[str]
     timestamp: str
     results: list[SearchCaseResult]
-    metrics: list[MetricResult]
-    by_category: dict[str, list[MetricResult]]
+    measurements: list[MetricResult]
+    by_tag: dict[str, list[MetricResult]]
     duration_seconds: float
     sampled: bool
     corpus_revision: Optional[str]
     metadata: dict[str, Any]
     configuration: dict[str, Any]
     gate: bool = True
+    run_id: str = field(default_factory=lambda: str(uuid4()))
+
+    def compare(self, baseline: SearchEvalResult) -> SuiteComparison:
+        """Compare recorded search results without calling search again."""
+        from agno.eval.comparison import compare_saved
+
+        return compare_saved(self.to_dict(), baseline.to_dict())
 
     @property
     def would_pass(self) -> Optional[bool]:
@@ -108,11 +142,11 @@ class SearchEvalResult:
 
     @property
     def failures(self) -> list[MetricResult]:
-        return [m for m in self.metrics if m.passed is False]
+        return [m for m in self.measurements if m.passed is False]
 
     @property
     def status(self) -> str:
-        if not self.gate and self.error_count:
+        if (self.sampled or not self.gate) and self.error_count:
             return "ERROR"
         if self.sampled:
             return "SAMPLE"
@@ -134,7 +168,7 @@ class SearchEvalResult:
             "failures": [asdict(m) for m in self.failures],
             "misses": {
                 str(m.parameters["k"]): [r.query for r in self.misses(m.parameters["k"])]
-                for m in self.metrics
+                for m in self.measurements
                 if "k" in m.parameters
             },
         }
@@ -225,10 +259,15 @@ class SearchEval:
         self.metrics = tuple(metrics) if metrics is not None else (HitRate(5), MRR(10), Latency(), ErrorRate())
         if not self.metrics or not cases or not id:
             raise ValueError("search requires an id, cases and metrics")
+        names = set()
         seen = set()
         dataset = []
         for item in cases:
             case = SearchCase(**item) if isinstance(item, dict) else item
+            if case.name is not None:
+                if not case.name.strip() or case.name != case.name.strip() or case.name in names:
+                    raise ValueError(f"empty or duplicate search case name: {case.name!r}")
+                names.add(case.name)
             key = case.query.strip().casefold()
             if key in seen:
                 raise ValueError(f"duplicate query: {case.query}")
@@ -245,16 +284,9 @@ class SearchEval:
         *,
         tag: Optional[str] = None,
         name: Optional[str] = None,
-        category: Optional[str] = None,
         limit: Optional[int] = None,
     ) -> tuple[SearchCase, ...]:
-        selected = tuple(
-            c
-            for c in self.cases
-            if (tag is None or tag in c.tags)
-            and (name is None or name == c.name)
-            and (category is None or category == c.category)
-        )
+        selected = tuple(c for c in self.cases if (tag is None or tag in c.tags) and (name is None or name == c.name))
         if limit is not None and _positive(limit, "limit") < len(selected):
             return tuple(selected[i * len(selected) // limit] for i in range(limit))
         return selected
@@ -337,12 +369,11 @@ class SearchEval:
             elapsed = perf_counter() - start
             ranked = []
             error = safe_data(f"{type(exc).__name__}: {exc}") if isinstance(exc, ValueError) else type(exc).__name__
-        first = next((i for i, key in enumerate(ranked, 1) if key in case.expected), None)
+        first = _first_rank(ranked, case.expected)
         row = SearchCaseResult(
             case.query,
             case.expected,
             case.name,
-            case.category,
             case.tags,
             safe_data(case.metadata),
             case.expect_empty,
@@ -359,7 +390,6 @@ class SearchEval:
         *,
         tag: Optional[str] = None,
         name: Optional[str] = None,
-        category: Optional[str] = None,
         limit: Optional[int] = None,
         workers: Optional[int] = None,
         gate: bool = True,
@@ -369,11 +399,11 @@ class SearchEval:
             raise ValueError("gate must be a boolean")
         timestamp = datetime.now(timezone.utc).isoformat()
         start = perf_counter()
-        selected = self.select(tag=tag, name=name, category=category, limit=limit)
+        selected = self.select(tag=tag, name=name, limit=limit)
         if not selected or all(case.expect_empty for case in selected):
             raise ValueError("no retrievable cases selected")
         count = self.workers if workers is None else _positive(workers, "workers")
-        sampled = category is not None or limit is not None or len(selected) != len(self.cases)
+        sampled = tag is not None or name is not None or limit is not None
         metadata = await resolve_metadata(self.metadata)
         revision = None
         if self.corpus is not None:
@@ -402,10 +432,10 @@ class SearchEval:
 
         groups: dict[str, list[SearchCaseResult]] = {}
         for row in rows:
-            if row.category is not None:
-                groups.setdefault(row.category, []).append(row)
+            for label in row.tags:
+                groups.setdefault(label, []).append(row)
         measured = [m.measure(rows, i, gate=not sampled) for i, m in enumerate(self.metrics)]
-        categories = {
+        by_tag = {
             key: [m.measure(group, i, gate=False) for i, m in enumerate(self.metrics)] for key, group in groups.items()
         }
         return SearchEvalResult(
@@ -414,19 +444,21 @@ class SearchEval:
             timestamp,
             rows,
             measured,
-            categories,
+            by_tag,
             perf_counter() - start,
             sampled,
             revision,
             metadata,
             {
                 "type": "SearchEval",
+                "filtered": [c.name or c.query for c in self.cases if c not in selected],
                 "search_backend": "knowledge" if self._knowledge else "callable",
                 **knowledge_info(self._source),
                 **({"validation_corpus": knowledge_info(self.corpus)} if self.corpus is not None else {}),
                 "workers": count,
                 "limit": limit,
-                **({"category": category} if category is not None else {}),
+                "tag": tag,
+                "name": name,
                 "timeout_seconds": self.timeout,
                 "deduplicate": self.deduplicate,
                 "match_on": self.match_on

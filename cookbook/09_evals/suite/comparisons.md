@@ -50,10 +50,10 @@ ID across deployments and use the same `db_id` and `table` on each request.
    `POST /eval-suites/returns/runs?background=true` and `{}`. Poll
    `GET /eval-runs/{id}` while `eval_data.summary.status` is `RUNNING`.
 2. List baselines with `GET /eval-runs?suite_id=returns&eval_types=suite`.
-   Choose a `PASS` or `FAIL` run.
+   Choose a `PASS`, `FAIL` or `SAMPLE` run. Comparisons involving a sample stay marked as samples.
 3. Repeat the POST with `{"baseline_run_id":"base"}`. Poll
    `GET /eval-runs/{id}/comparison` for `summary.completed` and `summary.total`.
-   Stop when `summary.status` is `PASS`, `FAIL`, `ERROR` or `CANCELLED`.
+   Stop when `summary.status` is `PASS`, `FAIL`, `SAMPLE`, `ERROR` or `CANCELLED`.
    Append `?baseline_run_id=other` to compare existing runs without changing them.
 
 ```python
@@ -62,6 +62,12 @@ candidate = await client.run_eval_suite(
 )
 report = await client.get_eval_run_comparison(candidate.id)
 ```
+
+After each completed case, read eval_data.measurements, by_tag, coverage and
+spend from the saved run. The same case records include retrieval, timing and
+usage. A live or aborted run gives observations without threshold verdicts.
+Registered suites use built-in metrics so checkpoints can be restored without
+loading application code. A retry keeps the original run ID and finished cases.
 
 Starting a run requires `evals:write` and target run permission. Comparing
 requires `evals:read` and access to both records. The candidate stores
@@ -133,3 +139,20 @@ These examples omit optional fields and shorten IDs.
   ]
 }
 ```
+
+## Compare saved files offline
+
+Use `python history.py --compare before.json after.json` in the knowledge
+example, adding `--suite ID` for files containing multiple evaluations.
+In Python use `candidate.compare(baseline)` or pass the two loaded JSON
+objects to `agno.eval.comparison.compare_saved(candidate, baseline)`.
+Neither path invokes search, agents or judges.
+
+Review changed settings and excluded cases first. A change to the rubric or
+retrieval labels excludes the case. Changed page revisions, coverage and tool
+recovery stay visible alongside the outcome. A filtered run is marked as a
+sample. Compare pass counts only over comparable questions. Timing pairs
+require two passes and two complete streams. Each measurement reports its
+own pair count. The delta column summarizes candidate minus baseline per
+question, so the p95 delta may differ from the difference between two p95s.
+Inspect `comparison.cases` or add `-v` to investigate individual changes.
