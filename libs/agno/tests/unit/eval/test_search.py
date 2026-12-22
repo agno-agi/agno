@@ -298,7 +298,11 @@ async def test_registered_search_once_per_case_with_structured_text_and_errors()
         )
 
     queries = ["structured", "text", "empty", "error", "failure"]
-    ev = SearchEval(search=lookup, cases=[SearchCase(q, ["/ok"]) for q in queries], match_on="path")
+    ev = SearchEval(
+        search=lookup,
+        cases=[SearchCase(q, "/ok", category="valid" if q in queries[:2] else "other") for q in queries],
+        match_on="path",
+    )
     assert ev.search is lookup
     report = await ev.arun()
     assert sorted(calls) == sorted(queries)
@@ -306,6 +310,10 @@ async def test_registered_search_once_per_case_with_structured_text_and_errors()
     assert report.error_count == 2 and report.results[2].error is None
     assert "private details" not in json.dumps(report.to_dict())
     assert report.metrics[0].value == 0.4
+    calls.clear()
+    sample = await ev.arun(category="valid")
+    assert sorted(calls) == ["structured", "text"]
+    assert sample.status == "SAMPLE" and sample.metrics[0].value == 1
 
 
 def test_toolkit_selection_and_adapter():
@@ -390,3 +398,41 @@ async def test_timeout_during_async_pre_hook_never_starts_sync_search():
     assert "Timeout" in result.results[0].error
     assert result.results[1].first_rank == 1
     assert calls == ["fast"]
+
+
+@pytest.mark.parametrize("key", ["long-id", 0, 42])
+def test_single_identifier(key):
+    cases = [
+        SearchCase("one", key),
+        SearchCase("two", [key]),
+        SearchCase("three", (key,)),
+        {"query": "four", "expected": key},
+    ]
+    report = SearchEval(
+        cases=cases, search=lambda q: [{"id": "other"}, {"id": key}], metrics=[HitRate(2), MRR(2)]
+    ).run()
+    assert all(row.expected == (key,) and row.scores == [1, 0.5] for row in report.results)
+
+
+@pytest.mark.parametrize("key", ["", " ", (), False, 1.2, None, {}, ["ok", " "]])
+def test_invalid_identifier(key):
+    with pytest.raises(ValueError, match="identifier"):
+        SearchCase("q", key)
+
+
+def test_category_intersection_before_sampling():
+    cases = [
+        SearchCase("a", 1, category="other", tags=["help"]),
+        SearchCase("b", 1, "second", "help", ["fast"]),
+        SearchCase("c", 2, category="help"),
+    ]
+    ev = SearchEval(cases=cases, search=lambda q: [], metrics=[HitRate(1, 1)])
+    assert ev.select(category="help", tag="fast", name="second", limit=1) == (cases[1],)
+    assert ev.select(category="help", tag="help") == ()
+    with pytest.raises(ValueError, match="no retrievable"):
+        ev.run(category="unknown")
+    for report in (ev.run(category="help"), asyncio.run(ev.arun(category="help"))):
+        assert report.status == "SAMPLE" and not report.failures
+        assert report.metrics[0].passed is None and list(report.by_category) == ["help"]
+        assert report.configuration["category"] == "help"
+        assert [r.query for r in report.results] == ["b", "c"]

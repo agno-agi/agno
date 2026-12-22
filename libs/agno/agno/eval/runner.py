@@ -58,6 +58,7 @@ def _select(
     tag: Optional[str],
     limit: Optional[int],
     workers: Optional[int],
+    category: Optional[str] = None,
 ) -> list[Evaluation]:
     if not evaluations or not all(isinstance(e, (EvalSuite, SearchEval)) for e in evaluations):
         raise ValueError("expected evaluations, not mixed cases and evaluations")
@@ -71,8 +72,14 @@ def _select(
             raise ValueError("limit and workers require selecting one search evaluation")
         if any(n is not None and (type(n) is not int or n < 1) for n in (limit, workers)):
             raise ValueError("limit and workers must be positive")
-    if any(not e.select(tag=tag, name=name) for e in selected):
-        raise ValueError("no cases matched in at least one evaluation, select a suite or change the filter")
+    for ev in selected:
+        if isinstance(ev, SearchEval):
+            if not ev.select(tag=tag, name=name, category=category):
+                raise ValueError(f"no cases matched in search evaluation {ev.id!r}, check name, tag and category")
+        elif category is not None:
+            raise ValueError("category requires a search evaluation, select one with --suite")
+        elif not ev.select(tag=tag, name=name):
+            raise ValueError("no cases matched in at least one evaluation, select a suite or change the filter")
     return selected
 
 
@@ -82,6 +89,7 @@ async def arun_evals(
     suite: Optional[str] = None,
     name: Optional[str] = None,
     tag: Optional[str] = None,
+    category: Optional[str] = None,
     limit: Optional[int] = None,
     workers: Optional[int] = None,
     db: Any = None,
@@ -90,7 +98,7 @@ async def arun_evals(
     metadata: Optional[Metadata] = None,
     on_case_end: Optional[Callable[[Any, Any], None]] = None,
 ) -> EvaluationResults:
-    selected = _select(evaluations, suite, name, tag, limit, workers)
+    selected = _select(evaluations, suite, name, tag, limit, workers, category=category)
     start = perf_counter()
     timestamp = datetime.now(timezone.utc).isoformat()
     extra = await resolve_metadata(metadata)
@@ -99,7 +107,11 @@ async def arun_evals(
     for ev in selected:
         config[ev.id] = {"name": ev.name, "type": type(ev).__name__, "tag": tag, "case": name}
         if isinstance(ev, SearchEval):
-            reports[ev.id] = await ev.arun(name=name, tag=tag, limit=limit, workers=workers, on_case_end=on_case_end)
+            if category is not None:
+                config[ev.id]["category"] = category
+            reports[ev.id] = await ev.arun(
+                name=name, tag=tag, category=category, limit=limit, workers=workers, on_case_end=on_case_end
+            )
         else:
             cases = ev.select(name=name, tag=tag)
             report = await arun_cases(
