@@ -138,6 +138,8 @@ class RunStatusError(AgnoError):
         self,
         run: Union["RunOutput", "TeamRunOutput", "WorkflowRunOutput"],
         failed_steps: Optional[List["StepOutput"]] = None,
+        *,
+        detail: Optional[str] = None,
     ):
         from agno.run.base import RunStatus
 
@@ -158,6 +160,8 @@ class RunStatusError(AgnoError):
             message += f". Failed step {step.step_name or step.step_id or '<unnamed>'}"
             if step.error or step.content:
                 message += f": {step.error or step.content}"
+        if detail:
+            message += f". {detail}"
         super().__init__(redact_secrets(message))
 
 
