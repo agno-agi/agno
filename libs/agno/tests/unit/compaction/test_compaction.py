@@ -4099,7 +4099,7 @@ def test_the_owner_column_is_added_to_a_table_made_without_it(stamp):
     asyncio.run(MigrationManager(db).up(table_type="compactions"))
 
     assert v3_3_0.compaction_owner_pending(db) is False
-    assert db.get_latest_schema_version("agno_compactions") == "3.3.0"
+    assert db.get_latest_schema_version("agno_compactions") == MigrationManager(db).latest_schema_version.public
     (row,) = db.get_compactions_for_session("s")
     assert row["summary"] == "an earlier summary" and row["owner_id"] is None
     assert CompactionArchive(db, "s").latest()["compaction_id"] == "old"

@@ -324,19 +324,26 @@ deployment shares the account table. Active credentials keep working.
 Revoked accounts and retired credentials stay revoked. If you rely on a
 name-derived ID, set `id` to its current value before renaming the app.
 
-With automatic provisioning enabled, the first startup with declared accounts
-adds nullable columns to the account table and creates the credential and
-audit tables on PostgreSQL or SQLite. Existing API-created tokens and
-tokenless accounts keep working. Only a digest and display prefix are stored
-for new secrets.
+New PostgreSQL and SQLite account tables include the declaration columns.
+With `auto_provision_dbs=True`, AgentOS can create missing token and audit
+tables for declared accounts. Startup never adds columns to an existing
+account table. Legacy API tokens and tokenless identities continue to work
+before migration. Named credential management returns 503 until the schema
+is ready and workers restart.
+
+For an existing installation, run the normal database migration against the
+service account database. To upgrade only the service account tables, use
+the following in async code with your existing database adapter.
+
+```python
+from agno.db.migrations.manager import MigrationManager
+
+await MigrationManager(db).up(table_type="service_accounts")
+```
 
 For workers without schema permissions, set `auto_provision_dbs=False`.
-An existing tokenless deployment can start before migration. If PostgreSQL
-denies permission to change the schema during automatic provisioning,
-AgentOS logs a warning and continues serving existing accounts. Credential
-management returns 503 until the tables are ready and workers restart.
-To upgrade, set `AGNO_DB_URL` in the schema owner's environment to a synchronous
-SQLAlchemy URL and run the following command once.
+The schema owner can run the same targeted migration by setting `AGNO_DB_URL`
+to a synchronous SQLAlchemy URL and running the following command.
 
 ```sh
 python -m agno.db.migrations.service_account_tokens

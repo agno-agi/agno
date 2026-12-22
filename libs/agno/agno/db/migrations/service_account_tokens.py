@@ -7,7 +7,7 @@ import os
 from sqlalchemy.engine import make_url
 
 from agno.db.base import BaseDb
-from agno.db.sql.service_account_tokens import CredentialStore
+from agno.db.migrations.manager import MigrationManager
 
 
 def _main() -> None:
@@ -30,8 +30,8 @@ def _main() -> None:
         db = SqliteDb(db_url=url, service_accounts_table=args.table)
     else:
         parser.error("Use PostgreSQL or SQLite. Only PostgreSQL accepts --schema")
-    if asyncio.run(CredentialStore._prepare(db, "", migrate=True)) is None:
-        raise RuntimeError("Could not provision service account credentials")
+    db._get_table("service_accounts", create_table_if_not_found=True)
+    asyncio.run(MigrationManager(db).up(table_type="service_accounts"))
 
 
 if __name__ == "__main__":
