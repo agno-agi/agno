@@ -122,13 +122,20 @@ class AgnoError(Exception):
         return str(self.message)
 
 
-class RunWaitTimeout(TimeoutError):
+class RunWaitError(Exception):
+    """Polling an accepted run failed. Use run_id and session_id to resume waiting without resubmitting."""
+
+    def __init__(self, run_id: str, session_id: str, reason: str):
+        self.run_id = run_id
+        self.session_id = session_id
+        super().__init__(f"Stopped waiting for run {run_id} (session {session_id}): {reason}")
+
+
+class RunWaitTimeout(RunWaitError, TimeoutError):
     """Polling expired. Use run_id and session_id to resume waiting without resubmitting."""
 
     def __init__(self, run_id: str, session_id: str, timeout: Optional[float]):
-        self.run_id = run_id
-        self.session_id = session_id
-        super().__init__(f"Timed out waiting for run {run_id} (session {session_id}) after {timeout}s")
+        super().__init__(run_id, session_id, f"timed out after {timeout}s")
 
 
 class RunStatusError(AgnoError):
@@ -138,6 +145,8 @@ class RunStatusError(AgnoError):
         self,
         run: Union["RunOutput", "TeamRunOutput", "WorkflowRunOutput"],
         failed_steps: Optional[List["StepOutput"]] = None,
+        *,
+        detail: Optional[str] = None,
     ):
         from agno.run.base import RunStatus
 
@@ -158,6 +167,8 @@ class RunStatusError(AgnoError):
             message += f". Failed step {step.step_name or step.step_id or '<unnamed>'}"
             if step.error or step.content:
                 message += f": {step.error or step.content}"
+        if detail:
+            message += f". {detail}"
         super().__init__(redact_secrets(message))
 
 

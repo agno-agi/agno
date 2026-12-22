@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 
@@ -16,10 +17,11 @@ from agno.models.base import Model
 from agno.models.message import MessageMetrics
 from agno.models.response import ModelResponse
 from agno.os import AgentOS, QueueConfig
+from agno.os.public import PublicSurface
 from agno.os.settings import AgnoAPISettings
 from agno.run.base import RunStatus
 from agno.team import Team
-from agno.workflow import Step, Workflow
+from agno.workflow import Step, StepInput, StepOutput, Workflow
 
 
 class OfflineModel(Model):
@@ -143,6 +145,42 @@ async def test_background_lifecycle(storage, kind, component, monkeypatch):
             assert replay.run_id == ticket.run_id and replay.content == "done"
 
 
+class FailsOnce(OfflineModel):
+    calls = 0
+
+    async def ainvoke(self, *args, **kwargs):
+        type(self).calls += 1
+        if type(self).calls == 1:
+            raise RuntimeError("temporary failure")
+        return self.invoke()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("storage", ["postgres"], indirect=True)
+@pytest.mark.parametrize("kind", ["agent", "team"])
+async def test_wait_outlasts_a_queue_retry(storage, kind, monkeypatch):
+    db, _ = storage
+    monkeypatch.setattr(FailsOnce, "calls", 0)
+    model = FailsOnce(id="offline", provider="test")
+    agent = Agent(id="flaky", model=model if kind == "agent" else OfflineModel(id="offline"), db=db, telemetry=False)
+    team = Team(id="flaky", members=[agent], model=model, db=db, telemetry=False)
+    queue = QueueConfig(durable=True, db=db, poll_interval=0.05, max_attempts=2)
+    app = AgentOS(
+        **({"agents": [agent]} if kind == "agent" else {"teams": [team]}), db=db, queue=queue, telemetry=False
+    ).get_app()
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as http,
+    ):
+        monkeypatch.setattr("agno.client.os.get_default_async_client", lambda: http)
+        monkeypatch.setattr(app.state.queue_worker, "_retry_delay", lambda attempt: 1)
+        run = await getattr(AgentOSClient("http://test"), f"run_{kind}")(
+            "flaky", "go", background=Wait(timeout=15, poll_interval=0.03)
+        )
+        assert run.status is RunStatus.completed and run.content == "done"
+        assert (await app.state.queue_worker.store.get_job(run.run_id))["attempt"] == 2
+
+
 @pytest.mark.asyncio
 async def test_custom_workflow_receives_legacy_wait_options(tmp_path, monkeypatch):
     def custom(wait, timeout, poll_interval, wait_for_completion, wait_timeout, wait_poll_interval):
@@ -165,3 +203,54 @@ async def test_custom_workflow_receives_legacy_wait_options(tmp_path, monkeypatc
         )
         assert run.content == "True/3/7/True/12/2"
     db.close()
+
+
+class PublishRequest(BaseModel):
+    title: str
+    draft: bool = False
+
+
+@pytest.mark.asyncio
+async def test_typed_background_workflow(storage, monkeypatch):
+    db, queue = storage
+
+    def publish(step_input: StepInput) -> StepOutput:
+        request = step_input.input
+        assert isinstance(request, PublishRequest)
+        assert request.draft is False
+        return StepOutput(content=f"Published {request.title}", success=True)
+
+    workflow = Workflow(
+        id="release",
+        input_schema=PublishRequest,
+        steps=[Step(name="publish", executor=publish, max_retries=0)],
+        db=db,
+        telemetry=False,
+    )
+    public = PublicSurface(workflows=[workflow]) if isinstance(db, PostgresDb) else None
+    app = AgentOS(
+        id="publisher",
+        workflows=[workflow],
+        db=db,
+        queue=queue,
+        public=public,
+        internal_service_token="local-test-token",
+        telemetry=False,
+    ).get_app()
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as http,
+    ):
+        monkeypatch.setattr("agno.client.os.get_default_async_client", lambda: http)
+        client = AgentOSClient("http://test")
+        await client.wait_until_ready(path="/readyz" if public else "/health", timeout=5, poll_interval=0.05)
+        run = await client.run_workflow(
+            workflow_id="release",
+            message=PublishRequest(title="Café"),
+            headers={"Authorization": "Bearer local-test-token"},
+            background=Wait(timeout=10, poll_interval=0.05),
+        )
+        run.raise_for_status(expected_steps=["publish"])
+        assert run.content == run.step_results[0].content == "Published Café"
+        if queue:
+            assert await app.state.queue_worker.store.get_job(run.run_id)

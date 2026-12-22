@@ -52,6 +52,28 @@ Use `get_config()` for synchronous discovery or `await aget_config()`
 for asynchronous discovery. Agent, team and workflow submissions are
 asynchronous and share the same call shape.
 
+## Structured messages
+
+Pass a dictionary or a Pydantic model as `message` to any run or streaming
+method. The client sends JSON in the existing text field. Strings, including
+JSON you already encoded, go through unchanged. If serialization fails, the
+client raises `ValueError` before submitting the run. Use finite numbers
+and keys that stay distinct when encoded as JSON strings. Models are sent
+with their field aliases and without computed fields, so the same model can
+be the component's `input_schema`.
+
+```python
+from agno.client import AgentOSClient
+
+client = AgentOSClient(base_url="http://localhost:7778")
+request = {"topic": "AI infrastructure", "depth": 3}
+await client.run_agent("assistant", message=request)
+await client.run_team("research-team", message=request)
+```
+
+A component with an `input_schema` validates the JSON against that schema.
+Without one, the component receives the JSON text.
+
 ## Enable central Bearer auth
 
 Set the same key for the server and authenticated client:
@@ -70,7 +92,8 @@ export OS_SECURITY_KEY="replace-with-a-secret"
 
 Set `headers={"Authorization": f"Bearer {security_key}"}` on the client.
 Individual requests can override headers regardless of capitalization.
-The client only follows redirects within the same origin. Use the final
+The client only follows redirects within the same origin, or from HTTP to
+HTTPS on the same host with default ports. Use the final
 URL for readiness checks and background submissions, which reject redirects.
 For JWT, RBAC, and service accounts, see [Security](../07_security/).
 
@@ -99,9 +122,34 @@ run = await client.run_workflow(
     message="When should I use a workflow?",
     background=Wait(timeout=2400, poll_interval=2),
 )
-run.raise_for_status()
+run.raise_for_status(expected_steps=["Answer"])
 print(run.content)
 ```
+
+For a workflow configured with `input_schema=PublishRequest` and a single
+step named `publish`, pass the model directly.
+
+```python
+from pydantic import BaseModel
+
+
+class PublishRequest(BaseModel):
+    title: str
+    draft: bool = False
+
+
+run = await client.run_workflow(
+    workflow_id="release",
+    message=PublishRequest(title="Release notes"),
+    background=Wait(timeout=2400),
+)
+run.raise_for_status(expected_steps=["publish"])
+print(run.content)
+```
+
+`run.content` is the workflow's final output. A single function step that
+returns text in `StepOutput.content` also makes that text available here.
+Use `run.step_results` for the individual outputs of a multi-step workflow.
 
 The client constructor's `timeout` applies to each HTTP request.
 `Wait.timeout` limits the total time spent polling after submission.
@@ -118,11 +166,12 @@ methods still go to the server.
 These methods take the component ID, run ID and session ID. Wait methods
 accept `timeout` and `poll_interval`. A timeout or cancelled wait leaves
 the server run alone. Catch `agno.exceptions.RunWaitTimeout` to recover
-`run_id` and `session_id`. Append `_sync` for blocking reads and waits.
+`run_id` and `session_id`. With `background=Wait(...)`, any other polling
+failure raises its parent class, `RunWaitError`, with the same IDs. Append `_sync` for blocking reads and waits.
 
-Run polling retries transient errors up to three times in a row and
-honors `Retry-After`. A successful read resets the retry count. If the
-retries fail, the client raises the last transport or HTTP error.
+Run polling retries transient errors and honors `Retry-After`. With a
+timeout, it retries until the deadline. Without one, it stops after three
+retries in a row, and a successful read resets the count.
 
 `wait_until_ready()` checks `/health` by default. Use `path="/readyz"` if
 your deployment exposes that endpoint. Startup checks retry temporary
@@ -138,8 +187,19 @@ Workflows also report explicit failures in `run.failed_steps`. A successful
 retry normally leaves only its final result. If the workflow intentionally
 keeps failed results (for example, with `skip_on_failure`), inspect them
 and use `raise_for_status(check_steps=False)` to check only the workflow
-status. For required steps, verify their names, count and
-`step.explicit_success is True`. Missing or malformed success values give
-`None`, even when the legacy `step.success` defaults to true.
+status.
+
+Use `expected_steps=["fetch", "process", "publish"]` to require exactly
+those top-level steps in that order. Each must report `success=True`.
+Missing or malformed success values fail this check. A named group counts
+as one step. Its children cannot stand in for top-level steps. The check
+sees the structure returned by the server. If a server has already
+flattened a list of results, the client cannot recover the original grouping.
+`expected_steps=[]` requires no returned results, including when the server
+omits them.
+
+By default, an explicit failure anywhere in the returned step tree also
+raises `RunStatusError`. Setting `check_steps=False` skips that scan while
+still enforcing workflow completion and any `expected_steps` you supplied.
 
 See [Run lifecycle](../04_run_lifecycle/) for checkpoints and SSE resumption.

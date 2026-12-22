@@ -4,18 +4,23 @@ import asyncio
 import json
 import ssl
 import threading
+from datetime import date
+from enum import Enum
+from typing import Any, Optional
 from urllib.parse import parse_qs
 
 import httpx
 import pytest
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_serializer
 
 from agno.client import AgentOSClient, Wait
-from agno.exceptions import RemoteServerUnavailableError, RunStatusError, RunWaitTimeout
+from agno.exceptions import RemoteServerUnavailableError, RunStatusError, RunWaitError, RunWaitTimeout
 from agno.media import Audio, File, Image, Video
 from agno.run.agent import RunOutput
 from agno.run.base import RunStatus
 from agno.run.team import TeamRunOutput
 from agno.run.workflow import WorkflowRunOutput
+from agno.utils.agent import validate_input
 
 COMPONENTS = [("agent", RunOutput), ("team", TeamRunOutput), ("workflow", WorkflowRunOutput)]
 BASE = "https://server.test/api"
@@ -331,13 +336,87 @@ async def test_remote_workflow(wire):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("timeout", [None, 2400])
-async def test_wait_stops_on_persistent_transport_failure(wire, timeout):
+async def test_unbounded_wait_stops_on_persistent_transport_failure(wire):
     requests, replies = wire
     replies.extend(httpx.Response(503) for _ in range(4))
     with pytest.raises(httpx.HTTPStatusError):
-        await AgentOSClient(BASE).wait_for_team_run("x", **IDS, timeout=timeout, poll_interval=0.001)
+        await AgentOSClient(BASE).wait_for_team_run("x", **IDS, poll_interval=0.001)
     assert len(requests) == 4
+
+
+@pytest.mark.asyncio
+async def test_bounded_wait_outlasts_an_outage(wire):
+    requests, replies = wire
+    client = AgentOSClient(BASE)
+    replies.extend([httpx.ConnectError("restarting")] * 6 + ["COMPLETED"])
+    run = await client.wait_for_team_run("x", **IDS, timeout=30, poll_interval=0.001)
+    assert run.status is RunStatus.completed and len(requests) == 7
+
+
+def test_bounded_sync_wait_outlasts_an_outage(wire):
+    requests, replies = wire
+    replies.extend([httpx.ConnectError("restarting")] * 6 + ["COMPLETED"])
+    run = AgentOSClient(BASE).wait_for_team_run_sync("x", **IDS, timeout=30, poll_interval=0.001)
+    assert run.status is RunStatus.completed and len(requests) == 7
+
+
+@pytest.mark.asyncio
+async def test_timeout_names_the_last_polling_error(wire):
+    _, replies = wire
+    replies.append(httpx.Response(503))
+    with pytest.raises(RunWaitTimeout) as exc:
+        await AgentOSClient(BASE).wait_for_team_run("x", **IDS, timeout=0.03, poll_interval=30)
+    assert isinstance(exc.value.__cause__, httpx.HTTPStatusError)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind,cls", COMPONENTS)
+@pytest.mark.parametrize(
+    "reply,cause",
+    [
+        (httpx.Response(403), httpx.HTTPStatusError),
+        (httpx.Response(200, json={**IDS, "status": "UNKNOWN"}), ValueError),
+    ],
+)
+async def test_failed_wait_keeps_the_accepted_run_ids(wire, kind, cls, reply, cause):
+    requests, replies = wire
+    replies.extend([httpx.Response(202, json={**IDS, "status": "PENDING"}), reply])
+    with pytest.raises(RunWaitError) as exc:
+        await getattr(AgentOSClient(BASE), f"run_{kind}")("x", "go", background=Wait(timeout=5))
+    assert (exc.value.run_id, exc.value.session_id) == (IDS["run_id"], IDS["session_id"])
+    assert isinstance(exc.value.__cause__, cause) and not isinstance(exc.value, TimeoutError)
+    assert [r.method for r in requests] == ["POST", "GET"]
+
+
+@pytest.mark.asyncio
+async def test_https_upgrade_on_the_same_host_is_followed(wire):
+    requests, replies = wire
+    client = AgentOSClient("http://server.test", headers={"X-Key": "private"})
+    for location in ["https://server.test/agents/x/runs", "https://server.test:443/agents/x/runs"]:
+        replies.extend([httpx.Response(308, headers={"location": location}), "COMPLETED"])
+        await client.run_agent("x", "go")
+        assert requests[-1].url.scheme == "https" and requests[-1].headers["X-Key"] == "private"
+    replies.extend([httpx.Response(301, headers={"location": "https://server.test/r"}), "COMPLETED"])
+    assert client.get_agent_run_sync("x", **IDS).status is RunStatus.completed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "base,location",
+    [
+        ("http://server.test", "https://elsewhere.test/r"),
+        ("http://server.test", "https://server.test:8443/r"),
+        ("http://server.test:8080", "https://server.test/r"),
+        ("https://server.test", "http://server.test/r"),
+        ("http://server.test", "https://user:pw@server.test/r"),
+    ],
+)
+async def test_other_cross_origin_redirects_are_refused(wire, base, location):
+    requests, replies = wire
+    replies.append(httpx.Response(308, headers={"location": location}))
+    with pytest.raises(httpx.HTTPStatusError):
+        await AgentOSClient(base).run_agent("x", "go")
+    assert len(requests) == 1
 
 
 @pytest.mark.asyncio
@@ -486,3 +565,171 @@ def test_sync_deadline_does_not_wait_for_slow_body(monkeypatch):
             release.set()
         assert closed.wait(1)
         assert not advanced.is_set()
+
+
+class Visibility(Enum):
+    public = "public"
+
+
+class Article(BaseModel):
+    title: str
+    published: date
+    visibility: Visibility = Visibility.public
+    draft: bool = False
+    description: Optional[str] = None
+
+    @field_serializer("title")
+    def format_title(self, title):
+        return title.upper()
+
+
+class RequestBody(BaseModel):
+    article: Any
+
+
+ARTICLE = Article(title="Café + tea", published=date(2026, 12, 21))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind,cls", COMPONENTS)
+@pytest.mark.parametrize("mode", ["foreground", "background", "stream"])
+@pytest.mark.parametrize(
+    "message", ["Hello + &\n世界", '{"reason":"manual"}', "", {"article": ARTICLE}, RequestBody(article=ARTICLE)]
+)
+async def test_run_message_form(wire, kind, cls, mode, message):
+    requests, replies = wire
+    client = AgentOSClient(BASE)
+    streaming = mode == "stream"
+    submit = getattr(client, f"run_{kind}" + ("_stream" if streaming else ""))
+    image = Image(url="https://example.org/a.png")
+    options = dict(
+        images=[image],
+        headers={"X-Request": "example"},
+        metadata={"source": "test"},
+        timeout=12,
+    )
+    if streaming:
+        replies.append(httpx.Response(200, text=": heartbeat\n\n"))
+        assert [event async for event in submit("x?#", message, "s", "u", **options)] == []
+    else:
+        replies.append("PENDING" if mode == "background" else "COMPLETED")
+        run = await submit("x?#", message, "s", "u", background=mode == "background", **options)
+        assert isinstance(run, cls)
+
+    (request,) = requests
+    assert request.url.raw_path == f"/api/{kind}s/x%3F%23/runs".encode()
+    assert request.headers["X-Request"] == "example"
+    form = parse_qs(request.content.decode(), keep_blank_values=True)
+    (sent,) = form.pop("message")
+    if isinstance(message, str):
+        assert sent == message
+    else:
+        assert json.loads(sent) == {
+            "article": {
+                "title": "CAFÉ + TEA",
+                "published": "2026-12-21",
+                "visibility": "public",
+                "draft": False,
+                "description": None,
+            }
+        }
+    assert form == {
+        "stream": ["true" if streaming else "false"],
+        "session_id": ["s"],
+        "user_id": ["u"],
+        "images": [json.dumps([image.to_dict()])],
+        "metadata": ['{"source": "test"}'],
+        "timeout": ["12"],
+        **({"background": ["true"]} if mode == "background" else {}),
+    }
+
+
+class AliasedRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    item_id: int = Field(alias="itemId")
+
+    @computed_field
+    @property
+    def label(self) -> str:
+        return f"item {self.item_id}"
+
+
+@pytest.mark.asyncio
+async def test_model_message_validates_against_its_own_schema(wire):
+    requests, replies = wire
+    replies.extend(["COMPLETED", "COMPLETED"])
+    client = AgentOSClient(BASE)
+    message = AliasedRequest(itemId=42)
+    await client.run_agent("x", message)
+    await client.run_agent("x", {"nested": message})
+    direct, nested = (parse_qs(r.content.decode())["message"][0] for r in requests)
+    assert validate_input(direct, AliasedRequest) == message
+    assert json.loads(nested) == {"nested": {"itemId": 42}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind,cls", COMPONENTS)
+@pytest.mark.parametrize(
+    "message",
+    [
+        {"bad": object()},
+        RequestBody(article=object()),
+        {"items": [{1: "one", "1": "two"}]},
+        RequestBody(article={1: "one", "1": "two"}),
+        {"scores": [float("nan")]},
+        {"limit": float("inf")},
+    ],
+)
+async def test_unserializable_message_never_posts(wire, kind, cls, message):
+    requests, _ = wire
+    client = AgentOSClient(BASE)
+    with pytest.raises(ValueError, match="serialize message"):
+        await getattr(client, f"run_{kind}")("x", message, background=Wait(timeout=1))
+    with pytest.raises(ValueError, match="serialize message"):
+        async for _ in getattr(client, f"run_{kind}_stream")("x", message):
+            pytest.fail("unexpected stream event")
+    assert not requests
+
+
+@pytest.mark.asyncio
+async def test_circular_and_unsupported_messages_never_post(wire):
+    requests, _ = wire
+    client = AgentOSClient(BASE)
+    circular = {}
+    circular["self"] = circular
+    with pytest.raises(ValueError, match="serialize message"):
+        await client.run_workflow("release", circular)
+    with pytest.raises(TypeError, match="message"):
+        await client.run_workflow("release", ["unsupported"])
+    assert not requests
+
+
+@pytest.mark.asyncio
+async def test_dictionary_keys_and_values_preserve_their_json_meaning(wire):
+    requests, replies = wire
+    replies.append("COMPLETED")
+    message = {"by_id": {1: date(2026, 1, 2)}, "visibility": Visibility.public, "score": 0.0}
+    await AgentOSClient(BASE).run_agent("x", message)
+    sent = parse_qs(requests[0].content.decode())["message"][0]
+    assert json.loads(sent) == {"by_id": {"1": "2026-01-02"}, "visibility": "public", "score": 0.0}
+
+
+@pytest.mark.asyncio
+async def test_wait_preserves_missing_step_success(wire):
+    requests, replies = wire
+    replies.extend(
+        [
+            "PENDING",
+            httpx.Response(
+                200,
+                json={**IDS, "status": "COMPLETED", "step_results": [{"step_name": "publish", "content": "done"}]},
+            ),
+        ]
+    )
+    run = await AgentOSClient(BASE).run_workflow("release", {"draft": False}, background=Wait(timeout=1))
+    assert [r.method for r in requests] == ["POST", "GET"]
+    run.raise_for_status()
+    assert run.step_results[0].success is True
+    with pytest.raises(RunStatusError, match="explicit success.*publish"):
+        run.raise_for_status(expected_steps=["publish"])

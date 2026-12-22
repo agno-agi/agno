@@ -87,9 +87,10 @@ async def poll(
     wait: Wait,
     timeout_error: TimeoutError,
     *,
-    max_retries: Optional[int] = 3,
+    max_retries: Optional[int] = None,
 ) -> _T:
     failures = 0
+    last_error: Optional[Exception] = None
     # A cancellation scope bounds both reads and sleeps without catching a TimeoutError
     # raised by the transport itself. None leaves the caller's deadline alone.
     with move_on_after(wait.timeout):
@@ -99,6 +100,7 @@ async def poll(
                 result = await read()
             except (HTTPError, RemoteServerUnavailableError) as exc:
                 failures += 1
+                last_error = exc
                 retry = _retry_delay(exc, delay)
                 if retry is None or (max_retries is not None and failures > max_retries):
                     raise
@@ -107,8 +109,9 @@ async def poll(
                 if ready(result):
                     return result
                 failures = 0
+                last_error = None
             await asyncio.sleep(delay)
-    raise timeout_error
+    raise timeout_error from last_error
 
 
 def poll_sync(
@@ -117,7 +120,7 @@ def poll_sync(
     wait: Wait,
     timeout_error: TimeoutError,
     *,
-    max_retries: Optional[int] = 3,
+    max_retries: Optional[int] = None,
 ) -> _T:
     """Keep the configured sync transport, including its auth, proxies and connection pool."""
     from agno.agents.base import run_coroutine_sync
