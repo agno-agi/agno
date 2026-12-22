@@ -1157,6 +1157,7 @@ async def acli(
     parser = argparse.ArgumentParser(description="Run the eval suite, or a subset with --name/--tag.")
     if group:
         parser.add_argument("--suite")
+        parser.add_argument("--category", help="Run only search cases in this category")
         parser.add_argument("--limit", type=int)
         parser.add_argument("--workers", type=int)
     parser.add_argument("--name", default=None, help="Run only the case with this name")
@@ -1183,7 +1184,7 @@ async def acli(
     selected: List[Case] = []
     if group:
         try:
-            group = _select(group, args.suite, args.name, args.tag, args.limit, args.workers)
+            group = _select(group, args.suite, args.name, args.tag, args.limit, args.workers, category=args.category)
         except ValueError as exc:
             console.print(escape(str(exc)))
             return 2
@@ -1192,8 +1193,8 @@ async def acli(
             for ev in group:
                 if isinstance(ev, SearchEval):
                     listing[ev.id] = [
-                        {"query": row.query, "name": row.name, "tags": list(row.tags)}
-                        for row in ev.select(name=args.name, tag=args.tag, limit=args.limit)
+                        {"query": row.query, "name": row.name, "category": row.category, "tags": list(row.tags)}
+                        for row in ev.select(name=args.name, tag=args.tag, category=args.category, limit=args.limit)
                     ]
                 else:
                     listing[ev.id] = [
@@ -1324,6 +1325,7 @@ async def acli(
             aggregate = await arun_evals(
                 group,
                 tag=args.tag,
+                category=args.category,
                 name=args.name,
                 workers=args.workers,
                 limit=args.limit,

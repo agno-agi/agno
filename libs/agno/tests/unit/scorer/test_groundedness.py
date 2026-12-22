@@ -28,6 +28,23 @@ def fixture():
     return knowledge, judge
 
 
+@pytest.mark.parametrize("answer,body", [(ANSWER, "supported"), (ANSWER.replace("invented", "other"), "invented=True")])
+def test_composed_citations_require_terms_in_answer_and_evidence(answer, body):
+    knowledge, stub = fixture()
+    knowledge.aread_full_page.return_value = body
+    scorer = GroundednessScorer(
+        stub.model,
+        knowledge=knowledge,
+        citations=CitationScorer(URL, strip_suffix=".md"),
+        required_terms=["invented=True"],
+    )
+    scorer._evaluator = stub._evaluator
+    result = scorer.score(RunOutput(content=answer))
+    assert not result.passed and "invented=True" in result.reason
+    knowledge.aread_full_page.assert_awaited_once_with("/guide.md", revision="first", max_chars=72000)
+    stub._evaluator.arun.assert_not_awaited()
+
+
 def test_valid_links_do_not_prove_claims():
     knowledge, judge = fixture()
     run = RunOutput(content=ANSWER)
