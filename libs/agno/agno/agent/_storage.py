@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from agno.agent.agent import Agent
     from agno.offload.store import ResultStore
 
+from agno.agent._init import chat_model
 from agno.agent.followup import FollowupConfig, model_identity
 from agno.db.base import BaseDb, ComponentType, SessionType
 from agno.db.schemas.scheduler import strip_reserved_run_metadata
@@ -28,6 +29,7 @@ from agno.db.utils import resolve_db_from_config
 from agno.exceptions import ComponentRehydrationError
 from agno.metrics import SessionMetrics
 from agno.models.base import Model
+from agno.models.decision.base import DecisionModel
 from agno.models.message import Message
 from agno.registry._reserved import RESERVED_MANAGER_IDS, _reserved_manager_id_message
 from agno.registry.registry import Registry, _memory_manager_resource_name
@@ -817,7 +819,7 @@ def to_dict(agent: Agent) -> Dict[str, Any]:
 
     # --- Agent Settings ---
     if agent.model is not None:
-        if isinstance(agent.model, Model):
+        if isinstance(agent.model, (Model, DecisionModel)):
             config["model"] = agent.model.to_dict()
         else:
             config["model"] = str(agent.model)
@@ -971,7 +973,7 @@ def to_dict(agent: Agent) -> Dict[str, Any]:
     if agent.model is not None and agent.tools and isinstance(agent.tools, list):
         _tools = parse_tools(
             agent,
-            model=agent.model,
+            model=chat_model(agent),
             tools=agent.tools,
         )
         _claimed_names: Set[str] = set()
@@ -1039,6 +1041,8 @@ def to_dict(agent: Agent) -> Dict[str, Any]:
     # --- Default tools settings ---
     if agent.read_chat_history:
         config["read_chat_history"] = agent.read_chat_history
+    if agent.search_chat_history:
+        config["search_chat_history"] = agent.search_chat_history
     if agent.update_knowledge:
         config["update_knowledge"] = agent.update_knowledge
     if agent.read_tool_call_history:
@@ -1074,6 +1078,8 @@ def to_dict(agent: Agent) -> Dict[str, Any]:
         # Skip if callable
     if agent.expected_output is not None:
         config["expected_output"] = agent.expected_output
+    if isinstance(agent.context, str):
+        config["context"] = agent.context
     if agent.additional_context is not None:
         config["additional_context"] = agent.additional_context
     if agent.markdown:
@@ -1491,6 +1497,7 @@ def from_dict(
         followup_model=config.get("followup_model"),
         # --- Default tools settings ---
         read_chat_history=config.get("read_chat_history", False),
+        search_chat_history=config.get("search_chat_history", False),
         search_knowledge=config.get("search_knowledge", True),
         add_search_knowledge_instructions=config.get("add_search_knowledge_instructions", True),
         update_knowledge=config.get("update_knowledge", False),
@@ -1507,6 +1514,7 @@ def from_dict(
         description=config.get("description"),
         instructions=config.get("instructions"),
         expected_output=config.get("expected_output"),
+        context=config.get("context") if isinstance(config.get("context"), str) else None,
         additional_context=config.get("additional_context"),
         markdown=config.get("markdown", False),
         add_name_to_context=config.get("add_name_to_context", False),

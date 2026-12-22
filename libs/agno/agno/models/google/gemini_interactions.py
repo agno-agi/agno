@@ -367,7 +367,7 @@ class GeminiInteractions(Model):
         steps: List[Dict[str, Any]] = []
 
         for message in messages:
-            if message.role == "system":
+            if message.role in ["system", "developer"]:
                 # System messages are passed via system_instruction param, skip here
                 continue
 
@@ -469,19 +469,16 @@ class GeminiInteractions(Model):
         else:
             kwargs["model"] = self.id
 
-        # System instruction from the last system message (consistent with gemini.py)
-        system_message = None
-        for msg in messages:
-            if msg.role == "system":
-                if isinstance(msg.content, str):
-                    system_message = msg.content
-
-        if system_message and not use_agent_path:
-            # Agent path (Deep Research, etc.) rejects `system_instruction` and
-            # treats anything in `input` as the research request. Agno's
-            # auto-injected formatting boilerplate is not user research intent,
-            # so it is dropped on the agent path rather than folded in.
-            kwargs["system_instruction"] = system_message
+        # Agent path (Deep Research, etc.) rejects `system_instruction` and
+        # treats anything in `input` as the research request. Agno's
+        # auto-injected formatting boilerplate is not user research intent,
+        # so it is dropped on the agent path rather than folded in.
+        if not use_agent_path:
+            # The API takes one system instruction, so every system and developer message is joined into it in order
+            texts = [msg.get_content_string() for msg in messages if msg.role in ["system", "developer"]]
+            system_message = "\n\n".join(text for text in texts if isinstance(text, str) and text)
+            if system_message:
+                kwargs["system_instruction"] = system_message
 
         # When store=False on the model path, the user has opted out of
         # server-side state - send the full message history and don't chain

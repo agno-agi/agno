@@ -7,7 +7,12 @@ from urllib.parse import unquote
 
 import pytest
 
-from agno.db.schemas.scheduler import COMPONENT_VERSION_METADATA_KEY, SCHEDULE_OWNER_HEADER, Schedule
+from agno.db.schemas.scheduler import (
+    COMPONENT_VERSION_METADATA_KEY,
+    SCHEDULE_OWNER_HEADER,
+    SCHEDULED_RUN_METADATA_KEY,
+    Schedule,
+)
 from agno.scheduler.executor import ScheduleExecutor, _to_form_value
 
 
@@ -87,7 +92,33 @@ class TestExecutorSimpleRequest:
         )
         assert result["status"] == "failed"
         assert result["status_code"] == 500
-        assert result["error"] == "Internal Server Error"
+        assert result["error"] == "Executor request failed with status 500"
+
+    @pytest.mark.asyncio
+    async def test_simple_request_failure_names_the_detail(self, executor):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 404
+        mock_resp.text = '{"detail": "Agent writer not found"}'
+        mock_resp.json = MagicMock(return_value={"detail": "Agent writer not found"})
+
+        mock_client = AsyncMock()
+        mock_client.request = AsyncMock(return_value=mock_resp)
+
+        result = await executor._simple_request(mock_client, "POST", "http://localhost:8000/test", {}, None)
+        assert result["error"] == "Executor request failed with status 404: Agent writer not found"
+
+    @pytest.mark.asyncio
+    async def test_simple_request_failure_leaves_out_an_html_body(self, executor):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 503
+        mock_resp.text = "<html><body>Service Unavailable</body></html>"
+        mock_resp.json = MagicMock(side_effect=ValueError("not json"))
+
+        mock_client = AsyncMock()
+        mock_client.request = AsyncMock(return_value=mock_resp)
+
+        result = await executor._simple_request(mock_client, "POST", "http://localhost:8000/test", {}, None)
+        assert result["error"] == "Executor request failed with status 503"
 
 
 class TestExecutorEvalSuiteRun:
@@ -128,6 +159,21 @@ class TestExecutorEvalSuiteRun:
         post, poll = mock_client.request.call_args_list[0], mock_client.request.call_args_list[1]
         assert post.kwargs["params"] == {"background": "true"}
         assert poll.args[:2] == ("GET", "http://localhost:8000/eval-runs/eval-1")
+
+    @pytest.mark.asyncio
+    async def test_suite_on_a_named_db_is_started_and_polled_on_that_db(self, executor):
+        mock_client = AsyncMock()
+        mock_client.request = AsyncMock(
+            side_effect=[self._resp(202, self._eval_run("RUNNING")), self._resp(200, self._eval_run("PASS", passed=2))]
+        )
+
+        result = await executor._eval_suite_run(
+            mock_client, "http://localhost:8000/eval-suites/s/runs?db_id=main-db", {}, None, 60
+        )
+        assert result["status"] == "success"
+        post, poll = mock_client.request.call_args_list[0], mock_client.request.call_args_list[1]
+        assert post.kwargs["params"] == {"db_id": "main-db", "background": "true"}
+        assert poll.kwargs["params"] == {"db_id": "main-db"}
 
     @pytest.mark.asyncio
     async def test_passing_suite_is_a_successful_run(self, executor):
@@ -180,6 +226,20 @@ class TestExecutorEvalSuiteRun:
 
         assert suite_run.await_args.args[1] == "http://localhost:8000/eval-suites/math/runs"
         assert suite_run.await_args.args[3] == {"tag": "smoke"}
+
+    @pytest.mark.asyncio
+    async def test_suite_endpoint_on_a_named_db_is_started_in_the_background(self, executor):
+        schedule = Schedule(
+            id="s1",
+            name="nightly-suite",
+            cron_expr="0 0 * * *",
+            endpoint="/eval-suites/math/runs?db_id=main-db",
+            method="POST",
+        )
+        with patch.object(executor, "_eval_suite_run", new=AsyncMock(return_value={})) as suite_run:
+            await executor._call_endpoint(schedule)
+
+        assert suite_run.await_args.args[1] == "http://localhost:8000/eval-suites/math/runs?db_id=main-db"
 
 
 class TestExecutorBackgroundRun:
@@ -352,6 +412,36 @@ class TestExecutorPollRun:
         result = await executor._poll_run(mock_client, {}, "agents", "a1", "run-1", "sess-1", 60)
         assert result["status"] == "success"
         assert call_count == 3
+
+    @pytest.mark.asyncio
+    async def test_poll_failure_leaves_out_an_html_body(self, executor):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 502
+        mock_resp.text = "<html><body><h1>502 Bad Gateway</h1></body></html>"
+        mock_resp.json = MagicMock(side_effect=ValueError("not json"))
+
+        mock_client = AsyncMock()
+        mock_client.request = AsyncMock(return_value=mock_resp)
+
+        result = await executor._poll_run(mock_client, {}, "agents", "a1", "run-1", "sess-1", 60)
+        assert result["status"] == "failed"
+        assert result["status_code"] == 502
+        assert result["error"] == "Executor request failed with status 502"
+        assert result["run_id"] == "run-1"
+        assert result["session_id"] == "sess-1"
+
+    @pytest.mark.asyncio
+    async def test_poll_failure_names_the_detail(self, executor):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 403
+        mock_resp.text = '{"detail": "Not allowed to read run run-1"}'
+        mock_resp.json = MagicMock(return_value={"detail": "Not allowed to read run run-1"})
+
+        mock_client = AsyncMock()
+        mock_client.request = AsyncMock(return_value=mock_resp)
+
+        result = await executor._poll_run(mock_client, {}, "agents", "a1", "run-1", "sess-1", 60)
+        assert result["error"] == "Executor request failed with status 403: Not allowed to read run run-1"
 
 
 class TestExecutorExecute:
@@ -558,24 +648,28 @@ class TestForwardedMetadataIsAlwaysAcceptable:
                 await executor._call_endpoint(schedule)
         return captured
 
+    # These schedules carry no saved authority, so the executor adds its mark that the run is a
+    # scheduled one. A dropped metadata leaves the mark alone.
+    MARK = {SCHEDULED_RUN_METADATA_KEY: True}
+
     @pytest.mark.asyncio
     async def test_a_json_array_metadata_is_dropped(self, executor):
-        assert "metadata" not in await self._forwarded(executor, '["tag"]')
+        assert json.loads((await self._forwarded(executor, '["tag"]'))["metadata"]) == self.MARK
 
     @pytest.mark.asyncio
     async def test_a_decoded_list_metadata_is_dropped(self, executor):
-        assert "metadata" not in await self._forwarded(executor, ["tag"])
+        assert json.loads((await self._forwarded(executor, ["tag"]))["metadata"]) == self.MARK
 
     @pytest.mark.asyncio
     async def test_a_scalar_metadata_is_dropped(self, executor):
-        assert "metadata" not in await self._forwarded(executor, "hello")
+        assert json.loads((await self._forwarded(executor, "hello"))["metadata"]) == self.MARK
 
     @pytest.mark.asyncio
     async def test_an_object_metadata_still_rides(self, executor):
         forwarded = await self._forwarded(executor, {"team": "growth"})
-        assert json.loads(forwarded["metadata"]) == {"team": "growth"}
+        assert json.loads(forwarded["metadata"]) == {"team": "growth", **self.MARK}
 
     @pytest.mark.asyncio
     async def test_the_reserved_version_key_is_still_stripped(self, executor):
         forwarded = await self._forwarded(executor, {"team": "growth", COMPONENT_VERSION_METADATA_KEY: 7})
-        assert json.loads(forwarded["metadata"]) == {"team": "growth"}
+        assert json.loads(forwarded["metadata"]) == {"team": "growth", **self.MARK}

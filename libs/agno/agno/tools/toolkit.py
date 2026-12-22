@@ -434,6 +434,7 @@ class Toolkit:
             post_hook=function.post_hook,
             tool_hooks=function.tool_hooks,
             requires_confirmation=requires_confirmation,
+            prepare_confirmation=function.prepare_confirmation,
             requires_user_input=function.requires_user_input,
             user_input_fields=function.user_input_fields,
             user_input_schema=function.user_input_schema,

@@ -20,6 +20,7 @@ from agno.db.postgres import AsyncPostgresDb, PostgresDb
 from agno.db.sqlite import AsyncSqliteDb, SqliteDb
 from agno.os import AgentOS, CompanyConfig
 from agno.registry import Registry
+from agno.registry._reserved import MINI_AGENT_ID
 from agno.run.authorization import authorization_scope
 
 
@@ -238,6 +239,9 @@ async def test_archive_window_paging_pages_context_and_restore(archive, monkeypa
     for path, content in [
         ("summary.md", "Old generated report\n<!-- Company summary snapshot: e30= -->"),
         ("notes.md", "Keep human notes"),
+        # A page a person or an agent wrote is kept whatever its age, the status page included.
+        ("status.md", "On track."),
+        ("brief.md", "A page agno 3.3.0 created with the Goal."),
     ]:
         await call(manager, "write_wiki", goal_id=goal["id"], path=path, content=content, expected_version=0)
     brief = await call(manager, "read_wiki", goal["id"], "brief.md")
@@ -252,13 +256,14 @@ async def test_archive_window_paging_pages_context_and_restore(archive, monkeypa
     assert (await call(manager, "get_task", "0", include_deleted=True))["deleted_at"] == now
     assert (await call(manager, "get_task", "other"))["deleted_at"] is None
     counts = await call(manager, "attention", goal["id"])
-    assert counts == {"proposals": 1, "in_review": 0, "failed": 0}
+    assert counts == {"proposals": 1, "in_review": 0, "failed": 0, "needs_input": 0}
     app = AgentOS(db=db, company=CompanyConfig(), telemetry=False).get_app()
     async with AsyncClient(transport=ASGITransport(app), base_url="http://test") as client:
         assert (await client.post("/company/tasks/0/runs")).status_code == 404
     active = await call(manager, "get_task", "open")
-    context = json.loads(await _task_input(manager, active))
-    assert not any(page["path"] == "summary.md" for page in context["wiki"])
+    # No executor's input carries a page that was not attached to its Task.
+    context = json.loads(await _task_input(manager, {**active, "executor_type": "agent", "executor_id": MINI_AGENT_ID}))
+    assert set(context) == {"brief", "evidence"}
     assert (await call(manager, "read_wiki", goal["id"], "brief.md")).content == brief.content
     assert (await call(manager, "read_wiki", goal["id"], "status.md")).content == status_page.content
     assert (await call(manager, "read_wiki", goal["id"], "notes.md")).content == "Keep human notes"
@@ -484,7 +489,7 @@ async def test_completion_proposal_does_not_reintroduce_archived_task_context(ar
     result = await call(manager, "refresh", goal["id"])
     assert result["archived_tasks"] == ["archived-task-private-detail"]
     assert result["completion_proposals"][0]["project_id"] == project["id"]
-    context = await _task_input(manager, current)
+    context = await _task_input(manager, {**current, "executor_type": "agent", "executor_id": MINI_AGENT_ID})
     assert "archived-task-private-detail" not in context
     assert "Old Task detail" not in context
 

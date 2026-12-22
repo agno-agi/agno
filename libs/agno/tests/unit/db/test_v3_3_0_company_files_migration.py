@@ -12,9 +12,9 @@ import pytest
 
 from agno.company.files import CompanyFiles
 from agno.company.manager import CompanyManager
-from agno.company.playbook import _defaults
 from agno.db.migrations.versions.v3_3_0 import (
     CompanyFilesMigrationError,
+    _defaults,
     _file_backend,
     _move,
     acompany_files_pending,
@@ -256,13 +256,16 @@ def test_every_file_moves_to_its_tree_path_with_the_same_content_and_version(dat
     assert rows(reader) == after
 
     # The tree reads every file where the move put it.
-    files = CompanyFiles(reader, notes_db=reader)
+    files = CompanyFiles(reader)
     assert files.read("wiki/brief.md")["content"] == "# Company\n\nWe ship weekly.\n"
     assert files.read("wiki/brief.md")["version"] == 2
     assert files.read(f"goals/{ids['goal']}/research/notes.md")["content"] == "three"
     assert files.read("goals/Docs Team/status.md")["content"] == "# Docs status\n\nDrafting.\n"
     assert files.read(f"tasks/{ids['task']}/drafts/v1.md")["content"] == "Draft"
-    assert files.read("notes/ideas.md")["content"] == "A better note"
+    # The notes are stored under notes/, which is no folder of the tree.
+    assert in_store(reader).read("notes/ideas.md") == "A better note"
+    with pytest.raises(ValueError, match="outside the company files"):
+        files.read("notes/ideas.md")
     # A version check carries over: a save with the version from before the move is still refused.
     from agno.fs.errors import VersionConflictError
 
@@ -292,8 +295,8 @@ def test_a_default_page_from_an_early_start_gives_way_to_the_page_that_moves_in(
     db, reader = databases.new()
     ids = old_layout(reader)
     before = rows(reader)
-    # The default pages are in the store already, as a wiki that was read while it held nothing creates
-    # them. An instance still on 3.2.0 can write its pages after that.
+    # The default pages are in the store already: agno 3.3.0 created them when a wiki that held nothing
+    # was read. An instance still on 3.2.0 can write its pages after that.
     goal = CompanyManager(reader).get(ids["goal"])
     for folder, record in (("wiki", None), (f"goals/{ids['goal']}", goal)):
         for path, content in _defaults(record).items():
@@ -521,7 +524,7 @@ def test_notes_in_another_database_arrive_in_the_company_database_and_leave_the_
     # A second call moves nothing.
     assert databases.run(move_company_notes, amove_company_notes, os_db, company_db) == 0
     assert rows(company_reader) == arrived and rows(os_reader) == left
-    assert CompanyFiles(company_reader, notes_db=company_reader).read("notes/ideas.md")["version"] == 2
+    assert in_store(company_reader).read_with_meta("notes/ideas.md").metadata.version == 2
 
 
 def test_a_note_move_stopped_after_the_copy_is_finished_by_the_next_call(databases):
@@ -1076,7 +1079,7 @@ def test_an_id_with_a_slash_keeps_its_own_folder_through_the_migration(databases
         goal_id: sorted(page.path for page in manager.list_wiki(goal_id, limit=100)[0])
         for goal_id in ("team", "team/growth")
     }
-    assert listed == {"team": ["brief.md", "growth/plan.md", "status.md"], "team/growth": ["brief.md", "status.md"]}
+    assert listed == {"team": ["growth/plan.md", "status.md"], "team/growth": ["status.md"]}
     assert manager.read_wiki("team/growth", "status.md").content == "Growth, twice"
     assert manager.read_wiki("team/growth", "status.md").metadata.version == 2
     assert manager.read_wiki("team", "status.md").content == "The team"
@@ -1163,7 +1166,7 @@ def test_two_goals_that_shared_one_namespace_keep_their_pages_in_place_and_are_r
     assert databases.run(company_files_left, acompany_files_left, db) == []
     assert manager.read_wiki("docs", "status.md").content == "Drafting"
     # The other Goal has its own folder now, and none of these pages.
-    assert manager.list_wiki("Docs", limit=100)[1] == 2
+    assert manager.list_wiki("Docs", limit=100)[1] == 0
 
 
 def test_an_owner_named_by_hand_must_be_a_record_of_this_database(databases):

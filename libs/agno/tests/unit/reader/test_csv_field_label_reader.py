@@ -702,7 +702,20 @@ def temporary_field_labeled_csv_stream(request):
 
 
 def _expected_stream_name(stream):
-    return stream.name.split(".")[0] if isinstance(stream.name, str) else "csv_file"
+    return Path(stream.name).stem if isinstance(stream.name, str) else "csv_file"
+
+
+@pytest.mark.asyncio
+async def test_dotted_stream_names_match_file_row_ids(tmp_path):
+    reader = FieldLabeledCSVReader()
+    for region in ("us", "eu"):
+        path = tmp_path / f"prices.{region}.csv"
+        path.write_text(f"region\n{region}\n", encoding="utf-8")
+        expected = f"prices.{region}_row_1"
+        assert reader.read(path)[0].id == expected
+        with path.open("rb") as stream:
+            assert reader.read(stream)[0].id == expected
+            assert (await reader.async_read(stream))[0].id == expected
 
 
 def test_read_temporary_stream_with_non_string_name(temporary_field_labeled_csv_stream):

@@ -6,15 +6,12 @@ from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings
 
 
-class AgnoAPISettings(BaseSettings):
-    """App settings for API-based apps that can be set using environment variables.
-
-    Reference: https://pydantic-docs.helpmanual.io/usage/settings/
-    """
+class AgentOSSettings(BaseSettings):
+    """AgentOS settings. Explicit values override environment variables such as DOCS_ENABLED and OS_SECURITY_KEY."""
 
     env: str = "dev"
 
-    # Set to False to disable docs server at /docs and /redoc
+    # Set to False to disable Swagger UI, ReDoc and the OpenAPI schema.
     docs_enabled: bool = True
 
     # Set to False to stop calculating metrics; the metrics already calculated are still served
@@ -63,3 +60,7 @@ class AgnoAPISettings(BaseSettings):
         )
 
         return valid_cors
+
+
+# Keep existing imports and settings=AgnoAPISettings(...) working.
+AgnoAPISettings = AgentOSSettings

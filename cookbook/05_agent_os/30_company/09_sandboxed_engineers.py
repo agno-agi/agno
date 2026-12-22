@@ -7,7 +7,6 @@ Try: Repeat with --executor claude. Use --config-only to inspect setup without m
 """
 
 import argparse
-import json
 import os
 import time
 from pathlib import Path
@@ -35,7 +34,7 @@ instructions = "Inspect the checked-out repository, name a file you read and rep
 claude = ClaudeAgent(
     id="claude-engineer",
     db=db,
-    repository=repository,
+    repositories=[repository],
     sandbox=DockerSandbox(
         image,
         namespace="company-claude",
@@ -49,7 +48,7 @@ claude = ClaudeAgent(
 codex = CodexAgent(
     id="codex-engineer",
     db=db,
-    repository=repository,
+    repositories=[repository],
     sandbox=DockerSandbox(
         image,
         namespace="company-codex",
@@ -58,7 +57,7 @@ codex = CodexAgent(
         execution_timeout=1800,
         checkpoints=checkpoints,
     ),
-    sandbox_mode="workspace-write",
+    sandbox_mode="full-access",
     instructions=instructions,
 )
 agent_os = AgentOS(
@@ -132,7 +131,6 @@ def run(executor: str) -> None:
             time.sleep(1)
         assert task["status"] == "in_review", task.get("result")
         print(task["result"]["content"])
-        print(json.dumps(task["metadata"]["checkout"], indent=2))
         print("Task awaits human review")
 
 
