@@ -4031,3 +4031,56 @@ def test_docs_named_storage_reopens_explicit_index(docs_site):
     assert reopened.refresh().updated == 1
     assert "New section." in original.read_full_page(page.path)
     assert not neighbor.list_pages().pages
+
+
+@pytest.mark.parametrize("separate_vectors", [False, True])
+def test_docs_catalog_rejects_same_namespace_in_other_files_table(docs_site, separate_vectors):
+    from agno.knowledge import DocsKnowledge
+
+    template, site = docs_site
+    options = dict(db=template.content_db, id="manual", embedder=RecordingEmbedder())
+    first = DocsKnowledge(**options, url=template.url, files_table="first_files")
+    second_url = "https://other.example.org"
+    site[second_url + "/llms.txt"] = "- [Other](agent.md)"
+    site[second_url + "/agent.md"] = "# Other\\n\\nOther corpus.\\n"
+    other = dict(url=second_url, files_table="other_files", vectors_table="other_vectors" if separate_vectors else None)
+    # An instance that started before either publisher must also fail closed.
+    early = DocsKnowledge(**options, **other)
+    early.setup()
+    assert first.refresh().updated == 2
+    with pytest.raises(ValueError, match="another filesystem"):
+        DocsKnowledge(**options, **other).setup()
+    with pytest.raises(ValueError, match="another filesystem"):
+        early.refresh()
+    with pytest.raises(ValueError, match="another filesystem"):
+        early.list_pages()
+    assert len(first.list_pages().pages) == 2
+    assert first.read_page("/agent").url == template.url + "/agent"
+    assert all(hit.url.startswith(template.url) for hit in first.search_pages("Agent").results)
+    assert first.refresh().status == "unchanged"
+
+
+def test_docs_concurrent_first_refresh_claims_catalog_once(docs_site):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from agno.knowledge import DocsKnowledge
+
+    template, _ = docs_site
+    barrier = Barrier(2)
+
+    def publish(table):
+        docs = DocsKnowledge(db=template.content_db, url=template.url, files_table=table, embedder=RecordingEmbedder())
+        docs.setup()
+        barrier.wait(timeout=5)
+        try:
+            report = docs.refresh()
+        except ValueError as exc:
+            assert "another filesystem" in str(exc)
+            assert not docs.vector_db.embedder.calls
+            return False
+        assert report.updated == 2 and len(docs.list_pages().pages) == 2
+        return True
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(publish, ("first_files", "other_files"))) == [False, True]
