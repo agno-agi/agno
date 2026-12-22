@@ -187,6 +187,21 @@ def test_resolve_refuses_an_edit_of_a_call_that_waits_on_user_input(tmp_path, as
     assert refused.status_code == 400 and "more than a confirmation" in refused.json()["detail"]
 
 
+def test_a_flat_answer_to_a_user_input_field_named_tool_args_is_not_an_edit(tmp_path, sent):
+    @approval
+    @tool(requires_user_input=True, user_input_fields=["tool_args"])
+    def configure(tool_args: str, body: str) -> str:
+        """Run with the arguments a person gives."""
+        sent.append((tool_args, body))
+        return "done"
+
+    mailer = Mailer(tmp_path, [configure], [("configure", {"body": "draft"})])
+    resolved = mailer.resolve(tool_args="--verbose")
+    assert resolved.status_code == 200, resolved.text
+    mailer.proceed()
+    assert sent == [("--verbose", "draft")]
+
+
 # ----------------------------------------------------------------- the rule by itself
 
 
