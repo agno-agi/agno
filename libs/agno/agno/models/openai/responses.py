@@ -818,7 +818,11 @@ class OpenAIResponses(Model):
                 # Resend the commentary that came with the calls, ahead of them as the model wrote it
                 if phase is not None and message.content:
                     formatted_messages.append(
-                        {"role": self.role_map[message.role], "content": message.content, "phase": phase}
+                        {
+                            "role": self.role_map.get(message.role, message.role),
+                            "content": message.content,
+                            "phase": phase,
+                        }
                     )
                 for tool_call in message.tool_calls:
                     function_call: Dict[str, Any] = {

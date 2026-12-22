@@ -108,3 +108,23 @@ def test_role_map_that_names_only_some_roles_formats_every_message():
         {"role": "assistant", "content": "Hi"},
         {"role": "user", "content": "Again"},
     ]
+
+
+def test_role_map_that_names_only_some_roles_formats_commentary_sent_with_tool_calls():
+    model = OpenAIResponses(id="gpt-5.6-luna", role_map={"system": "developer"})
+    tool_call = {"id": "fc_1", "call_id": "call_1", "function": {"name": "lookup", "arguments": "{}"}}
+
+    formatted = model._format_messages(
+        [
+            Message(role="user", content="Hello"),
+            Message(
+                role="assistant",
+                content="Looking it up.",
+                tool_calls=[tool_call],
+                provider_data={"phase": "commentary"},
+            ),
+            Message(role="tool", tool_call_id="call_1", content="42"),
+        ]
+    )
+
+    assert formatted[1] == {"role": "assistant", "content": "Looking it up.", "phase": "commentary"}
