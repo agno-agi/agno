@@ -118,6 +118,16 @@ an explicit setup call.
 
 ---
 
+### 11_shared_tools.py (direct invocation and evaluation)
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/07_knowledge/06_docs_knowledge/11_shared_tools.py` with `--refresh` and `--check` on disposable pgvector with a one-page fixture and deterministic embeddings.
+
+**Result:** Direct search and `cat` returned the published page. SearchEval verified the corpus and ranked the page first with zero errors. Each of the direct search and evaluation used one query embedding.
+
+---
+
 ### 11_shared_tools.py
 
 **Status:** PASS
