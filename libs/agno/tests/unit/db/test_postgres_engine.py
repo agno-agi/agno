@@ -232,7 +232,7 @@ def test_transaction_pooling_leaves_other_drivers_unchanged():
 
     with patch.object(module, "create_engine") as create:
         module.create_postgres_engine("postgresql+psycopg2://localhost/db", pooler_mode="transaction")
-    assert "connect_args" not in create.call_args.kwargs
+    assert "prepare_threshold" not in create.call_args.kwargs["connect_args"]
 
 
 def test_invalid_pooler_mode_is_rejected_without_credentials(factory):
