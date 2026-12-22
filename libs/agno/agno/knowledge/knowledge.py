@@ -1323,6 +1323,7 @@ class Knowledge(RemoteKnowledge):
             page_documents = self._page_documents(self.search_pages(query, **page_kwargs))
             return self._rerank_documents(query, page_documents, page_limit)
         from agno.vectordb import VectorDb
+        from agno.vectordb.base import raise_search_errors
         from agno.vectordb.search import SearchType
 
         self.vector_db = cast(VectorDb, self.vector_db)
@@ -1335,6 +1336,8 @@ class Knowledge(RemoteKnowledge):
             self.vector_db.search_type = SearchType(search_type)
         try:
             if self.vector_db is None:
+                if raise_search_errors.get():
+                    raise ValueError("No vector db provided")
                 log_warning("No vector db provided")
                 return []
 
@@ -1363,10 +1366,14 @@ class Knowledge(RemoteKnowledge):
             # The adapters raise these outside their own catch-alls on purpose.
             raise
         except EmbeddingError as e:
+            if raise_search_errors.get():
+                raise
             # The provider's raw text can echo the credential; log the redacted form.
             log_error(f"Error searching for documents: {e.safe_message}")
             return []
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             log_error(f"Error searching for documents: {str(e)}")
             return []
 
@@ -1393,6 +1400,7 @@ class Knowledge(RemoteKnowledge):
             page_documents = self._page_documents(await self.asearch_pages(query, **page_kwargs))
             return await self._arerank_documents(query, page_documents, page_limit)
         from agno.vectordb import VectorDb
+        from agno.vectordb.base import raise_search_errors
         from agno.vectordb.search import SearchType
 
         self.vector_db = cast(VectorDb, self.vector_db)
@@ -1404,6 +1412,8 @@ class Knowledge(RemoteKnowledge):
             self.vector_db.search_type = SearchType(search_type)
         try:
             if self.vector_db is None:
+                if raise_search_errors.get():
+                    raise ValueError("No vector db provided")
                 log_warning("No vector db provided")
                 return []
 
@@ -1441,10 +1451,14 @@ class Knowledge(RemoteKnowledge):
             # See the matching comment in ``search``.
             raise
         except EmbeddingError as e:
+            if raise_search_errors.get():
+                raise
             # The provider's raw text can echo the credential; log the redacted form.
             log_error(f"Error searching for documents: {e.safe_message}")
             return []
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             log_error(f"Error searching for documents: {str(e)}")
             return []
 

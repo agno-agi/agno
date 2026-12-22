@@ -158,7 +158,12 @@ python 11_shared_tools.py
 ```
 
 Choose a question and an indexed site path for `--check`. It prints a direct search
-and page read.
+and page read, then runs one separate evaluation search for the same question.
+`SearchEval(search=search, cases=cases, match_on="path", corpus=docs)` checks the
+published revision and scores only the sections the tool kept within its byte
+budget. An empty result is a miss. An explicit tool failure counts as an error.
+Use `tool_name="search_manual"` for a multi-tool toolkit. Registered searches
+receive `query=`. For other signatures, pass a positional search callable.
 
 Pass the same list to `Agent(tools=...)`, `Team(tools=...)` and
 `MCPConfig(tools=..., default_tools=False)`. Each shared toolkit provides both sync and

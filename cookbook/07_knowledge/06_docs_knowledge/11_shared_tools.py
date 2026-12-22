@@ -6,6 +6,7 @@ from sys import argv
 
 from agno.agent import Agent
 from agno.db.postgres import PostgresDb
+from agno.eval import SearchCase, SearchEval
 from agno.knowledge import DocsKnowledge, SearchResultFormat
 from agno.os import AgentOS, MCPConfig
 
@@ -47,6 +48,13 @@ async def check(query: str, path: str):
         return
     page = await browse.ainvoke(command=f"cat {path}")
     print(page.content)
+    evaluation = SearchEval(
+        search=search,
+        cases=[SearchCase(query, [path])],
+        match_on="path",
+        corpus=docs,
+    )
+    print((await evaluation.arun()).to_dict())
 
 
 if __name__ == "__main__":

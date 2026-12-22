@@ -389,6 +389,8 @@ async def test_direct_pre_hook_errors_stop_the_call_without_changing_managed_exe
 
 
 async def test_standalone_cache_is_local_to_the_registered_tool(tmp_path):
+    from agno.eval import SearchCase, SearchEval
+
     class Docs(Toolkit):
         def __init__(self, collection):
             self.collection = collection
@@ -401,7 +403,8 @@ async def test_standalone_cache_is_local_to_the_registered_tool(tmp_path):
 
     first, second = Docs("one"), Docs("two")
     assert first.invoke(query="q") == [{"id": "one"}]
-    assert await second.ainvoke(query="q") == [{"id": "two"}]
+    result = await SearchEval(search=second, cases=[SearchCase("q", ["two"])]).arun()
+    assert result.results[0].first_rank == 1
     assert second.invoke(query="q") == [{"id": "two"}]
     assert await first.ainvoke(query="q") == [{"id": "one"}]
     assert first.calls == second.calls == 1
