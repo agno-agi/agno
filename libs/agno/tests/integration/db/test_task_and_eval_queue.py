@@ -21,10 +21,10 @@ from tests.unit.os.test_mini_agent_tasks import ScriptedModel
 @pytest.mark.parametrize("executor", ["agent", "workflow"])
 async def test_paused_task_and_eval_suite_share_queue(executor, postgres_url):
     db = PostgresDb(db_url=postgres_url)
-    calls = []
+    context_lookups = []
 
     def current_context():
-        calls.append(1)
+        context_lookups.append(1)
         return "Task context"
 
     writer = Agent(
@@ -65,6 +65,7 @@ async def test_paused_task_and_eval_suite_share_queue(executor, postgres_url):
             assert start.status_code == 202, start.text
             parked = await execute(worker)
             assert parked["status"] == "paused"
+            assert context_lookups == [1]
             (approval,) = (await client.get(path)).json()["pending_approvals"]
 
             # An eval can run or be cancelled without disturbing the paused ticket.
@@ -79,6 +80,7 @@ async def test_paused_task_and_eval_suite_share_queue(executor, postgres_url):
             cancelled = (await client.get("/eval-runs?status=CANCELLED")).json()["data"]
             assert [run["id"] for run in cancelled] == [cancel_id]
             assert (await worker.store.get_job(parked["id"]))["status"] == "paused"
+            assert context_lookups == [1]
 
             decision = await client.post(f"/approvals/{approval['id']}/resolve", json={"status": "approved"})
             assert decision.status_code == 200, decision.text
@@ -87,7 +89,12 @@ async def test_paused_task_and_eval_suite_share_queue(executor, postgres_url):
             done = (await client.get(path)).json()
             assert done["status"] == "in_review" and done["pending_approvals"] == []
             assert done["result"]["content"] == "published"
-            assert calls == [1]
+            # Continuing the paused run refreshes its context once after approval.
+            assert context_lookups == [1, 1]
+            assert (await client.get("/eval-runs?status=PASS")).json()["meta"]["total_count"] == 1
+            assert [run["id"] for run in (await client.get("/eval-runs?status=CANCELLED")).json()["data"]] == [
+                cancel_id
+            ]
     finally:
         db.close()
 
