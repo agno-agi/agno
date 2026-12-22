@@ -73,10 +73,13 @@ def command_mcp_tools(
             if "page_unavailable" in result.errors or "command_failed" in result.errors:
                 return unavailable()
             text = result.text
-            if result.truncated and not result.continuation and not result.partial:
-                # The text-only result loses the typed truncation flag. A byte cut
-                # invalidates line numbers. Use the space freed by the JSON metadata.
-                text += "\n[Output truncated. Narrow the path or request fewer lines.]"
+            if result.truncated and not result.continuation:
+                # A byte cut can discard the error on a later operand. Put the
+                # notice and diagnostic first, then bound the combined text.
+                notice = "[Output truncated. Narrow the path or request fewer lines.]"
+                if result.first_file_error:
+                    notice += "\n" + result.first_file_error
+                text = PageCommandResult(text=notice + "\n" + text).bounded(max_output_bytes).text
             return ToolResult(content=text, is_error=result.is_error)
         if result.is_error:
             from fastmcp.exceptions import ToolError
@@ -143,26 +146,26 @@ def page_search_tool(
     if type(max_output_bytes) is not int or not MAX_JSON_BYTES <= max_output_bytes <= MAX_SEARCH_JSON_BYTES:
         raise ValueError(f"max_output_bytes must be an integer from {MAX_JSON_BYTES} through {MAX_SEARCH_JSON_BYTES}")
 
-    def present(result: SearchResult, query: str) -> Any:
+    def present(result: SearchResult, query: str, response: Any) -> Any:
         if page_output is not None:
             compact, retained, text = page_output._project(result)
             # References describe exactly the sections the model received.
-            if run_response is not None:
+            if response is not None:
                 result = result.model_copy(update={"results": tuple(retained)})
             value: Any = compact if transport == "mcp" else text
             if transport == "shared":
                 value = ToolResult(content=text, structured_content=compact)
         else:
             value = result if transport == "mcp" else result.model_dump_json()
-        if run_response is not None:
+        if response is not None:
             from agno.models.message import MessageReferences
 
             references = MessageReferences(
                 query=query, references=[doc.to_dict() for doc in knowledge._page_documents(result)]
             )
-            if run_response.references is None:
-                run_response.references = []
-            run_response.references.append(references)
+            if response.references is None:
+                response.references = []
+            response.references.append(references)
         return value
 
     def failure(exc: Exception) -> str | ToolResult:
@@ -185,9 +188,9 @@ def page_search_tool(
             return text
         return tool_error(exc)
 
-    def validate(query: str, alternatives: Optional[list[str]]) -> None:
-        if transport != "shared":
-            return
+    def validate(query: str, alternatives: Optional[list[str]], extra: dict) -> None:
+        if extra:
+            raise _InvalidQuery("unexpected argument: use only query and alternatives")
         if not isinstance(query, str) or not query.strip() or len(query) > 500:
             raise _InvalidQuery("query must be a nonblank string of up to 500 characters")
         if alternatives is not None and (
@@ -197,40 +200,60 @@ def page_search_tool(
         ):
             raise _InvalidQuery("alternatives must be a list of up to 3 nonblank strings of up to 500 characters each")
 
-    def search_pages(query: str, alternatives: Optional[list[str]] = None) -> Any:
+    def response_for(run_context: Any) -> Any:
+        # Shared MCP calls have their own context with no active Agent or Team.
+        if transport == "shared" and run_context is not None:
+            return run_context._reference_output()
+        return run_response
+
+    def search_pages(
+        query: str = "", alternatives: Optional[list[str]] = None, *, run_context: Any = None, **extra: Any
+    ) -> Any:
         """Search indexed documentation by question or identifier, optionally with alternative phrasings."""
         try:
-            validate(query, alternatives)
+            if transport == "shared":
+                validate(query, alternatives, extra)
             if page_output is not None:
                 result = page_output._search(knowledge, query, alternatives)
             else:
                 result = knowledge.search_pages(query, alternatives=alternatives, max_output_bytes=max_output_bytes)
-            return present(result, query)
+            return present(result, query, response_for(run_context))
         except Exception as exc:
             return failure(exc)
 
-    async def asearch_pages(query: str, alternatives: Optional[list[str]] = None) -> Any:
+    async def asearch_pages(
+        query: str = "", alternatives: Optional[list[str]] = None, *, run_context: Any = None, **extra: Any
+    ) -> Any:
         try:
-            validate(query, alternatives)
+            if transport == "shared":
+                validate(query, alternatives, extra)
             if page_output is not None:
                 result = await page_output._asearch(knowledge, query, alternatives)
             else:
                 result = await knowledge.asearch_pages(
                     query, alternatives=alternatives, max_output_bytes=max_output_bytes
                 )
-            return present(result, query)
+            return present(result, query, response_for(run_context))
         except Exception as exc:
             return failure(exc)
 
-    entrypoint = asearch_pages if async_mode else search_pages
+    # Keep the original required arguments and signature for chat and typed MCP.
+    def search(query: str, alternatives: Optional[list[str]] = None) -> Any:
+        return search_pages(query, alternatives)
+
+    async def asearch(query: str, alternatives: Optional[list[str]] = None) -> Any:
+        return await asearch_pages(query, alternatives)
+
+    entrypoint = asearch if async_mode else search
     if transport in ("mcp", "shared") and page_output is not None:
         phrase = Annotated[str, Field(min_length=1, max_length=500)]
         phrases = Optional[Annotated[list[phrase], Field(max_length=3)]]
         schema = ConfidenceResult if page_output.score_field == "confidence" else CompactResult
-        for handler in (search_pages, asearch_pages):
-            handler.__annotations__.update(query=phrase, alternatives=phrases)
-            handler.__annotations__["return"] = ToolResult if transport == "shared" else schema
+        entrypoint.__annotations__.update(query=phrase, alternatives=phrases)
+        entrypoint.__annotations__["return"] = schema
         if transport == "shared":
+            for handler in (search_pages, asearch_pages):
+                handler.__annotations__["return"] = ToolResult
             toolkit = _read_only_toolkit(
                 search_pages,
                 asearch_pages,

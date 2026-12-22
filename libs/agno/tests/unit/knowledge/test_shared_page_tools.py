@@ -163,9 +163,12 @@ async def test_one_registration_for_model_and_mcp(docs, field, async_mode):
         result = await client.call_tool("find_docs", ARGS)
         assert not result.is_error and result.structured_content == json.loads(result.content[0].text) == expected
         assert docs.asearch_pages.await_count == 1 + int(async_mode)
+        assert len(response.references) == 1  # MCP never appends to the direct caller's response.
         docs.asearch_pages.return_value = SearchResult()
         assert (await client.call_tool("find_docs", ARGS)).structured_content == {"results": []}
         for bad in [
+            {},
+            {"query": "ok", "unknown": "extra"},
             {"query": ""},
             {"query": " "},
             {"query": "x" * 501},
@@ -173,7 +176,8 @@ async def test_one_registration_for_model_and_mcp(docs, field, async_mode):
             {"query": "x", "alternatives": ["x" * 501]},
             {"query": "x", "alternatives": ["a"] * 4},
         ]:
-            assert (await client.call_tool("find_docs", bad, raise_on_error=False)).is_error
+            invalid = await client.call_tool("find_docs", bad, raise_on_error=False)
+            assert invalid.is_error and "page_search_tool" not in invalid.content[0].text
         assert docs.asearch_pages.await_count == 2 + int(async_mode)
         docs.asearch_pages.side_effect = ValueError("private")
         error = await client.call_tool("find_docs", ARGS, raise_on_error=False)
@@ -204,6 +208,8 @@ async def test_shared_search_failures(docs, async_mode):
         assert json.loads(execution.result.content) == {"error": execution.result.mcp_error, "results": []}
         return execution.result.mcp_error
 
+    assert "query" in await fail({})
+    assert "unexpected" in await fail({"query": "ok", "unknown": "private"})
     for q in ("", "  ", "x" * 501, 12):
         assert "query" in await fail({"query": q})
     for alternatives in ("bad", [None], [" "], ["x" * 501], ["a"] * 4):
@@ -226,23 +232,37 @@ async def test_shared_calls_in_a_real_run(docs, as_team, async_mode):
 
     files = PageFileSystem(knowledge=docs)
     backend = docs.asearch_pages if async_mode else docs.search_pages
-    backend.side_effect = [RuntimeError("private"), RESULT]
+    backend.side_effect = [RuntimeError("private"), RESULT, RESULT]
     model = ScriptedModel(
         [
+            request("find_docs", {}),
+            request("find_docs", {"query": "ok", "unknown": "extra"}),
             request("find_docs", ARGS),
             request("browse", {"command": "ls /"}),
             request("find_docs", {"query": "retry"}),
             ModelResponse(role="assistant", content="Done"),
         ]
     )
-    options = dict(model=model, tools=tools_for(docs, files), telemetry=False)
+    standalone = RunOutput() if as_team else None
+    options = dict(model=model, tools=tools_for(docs, files, response=standalone), telemetry=False)
     runner = Team(members=[Agent(name="member", model=ScriptedModel([]))], **options) if as_team else Agent(**options)
     response = await runner.arun("Find it") if async_mode else runner.run("Find it")
-    search, command, retry = response.tools
+    missing, unexpected, search, command, retry = response.tools
+    assert missing.tool_call_error and "query" in json.loads(missing.result)["error"]
+    assert unexpected.tool_call_error and "unexpected" in json.loads(unexpected.result)["error"]
     assert search.tool_call_error and json.loads(search.result) == {"error": "Search offline", "results": []}
     assert command.tool_call_error and command.result == "No index"
     assert not retry.tool_call_error and json.loads(retry.result)["results"][0]["content"] == "First"
     assert backend.call_count == 2
+    if standalone is not None:
+        assert standalone.references is None
+    assert [r.query for r in response.references] == ["retry"]
+    assert [r["content"] for r in response.references[0].references] == ["First"]
+
+    model._responses = [request("find_docs", {"query": "next"}), ModelResponse(role="assistant", content="Done")]
+    followup = await runner.arun("Again") if async_mode else runner.run("Again")
+    assert [r.query for r in followup.references] == ["next"]
+    assert [r.query for r in response.references] == ["retry"]
 
 
 def test_empty_index_is_local_typed_status():
@@ -335,3 +355,27 @@ def test_custom_command_messages_must_fit(docs):
         for message in [" ", "界" * 500]:
             with pytest.raises(ValueError, match="max_output_bytes"):
                 files.tools(**{option: message}, max_output_bytes=1024, transport="shared")
+
+
+@pytest.mark.parametrize("budget", [1024, 32000])
+async def test_shared_command_reports_missing_file_after_large_page(docs, budget):
+    files = PageFileSystem(knowledge=docs)
+    docs.list_pages.return_value = PageList.model_construct(pages=(SimpleNamespace(path="/guide.md"),))
+
+    def read(path, **kwargs):
+        if path != "/guide.md":
+            raise PageNotFound()
+        return SimpleNamespace(text="示例行\\n" * 4000, revision="r", next_offset=None)
+
+    docs.read_page.side_effect = read
+    _, kit = tools_for(docs, files, budget=budget)
+    args = {"command": "cat /guide /missing"}
+    execution = FunctionCall(function=kit.functions["browse"], arguments=args).execute()
+    assert execution.status == "failure"
+    message = execution.result.content
+    assert "示例行" in message and "/missing" in message and "no such file" in message and "truncated" in message
+    assert len(json.dumps({"content": message}, ensure_ascii=False).encode()) <= budget
+    server = build_mcp_server(AgentOS(agents=[Agent(id="docs")], mcp=MCPConfig(default_tools=False, tools=[kit])))
+    async with Client(server) as client:
+        error = await client.call_tool("browse", args, raise_on_error=False)
+        assert error.is_error and error.content[0].text == message

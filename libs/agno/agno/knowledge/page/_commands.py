@@ -57,6 +57,12 @@ def _error(files, code="invalid_command"):
     files.status["errors"].append(code)
 
 
+def _file_error(files, exc):
+    _error(files, exc.code)
+    _partial(files, "file_error")
+    files.status.setdefault("first_file_error", str(exc))
+
+
 def _partial(files, reason):
     files.status.update(partial=True, stop_reason=reason)
     if reason == "output_limit":
@@ -292,8 +298,7 @@ def _read_files(paths: list[str], files: Mapping[str, str], render: Callable[[st
         try:
             resolved = _resolve_file(p, files)
         except CommandError as exc:
-            _error(files, exc.code)
-            _partial(files, "file_error")
+            _file_error(files, exc)
             parts.append(str(exc))
             continue
         rendered, first_source_line = render(resolved, files[resolved])
@@ -352,8 +357,7 @@ def _cmd_wc(args: list[str], files: Mapping[str, str]) -> str:
         try:
             resolved = _resolve_file(p, files)
         except CommandError as exc:
-            _error(files, exc.code)
-            _partial(files, "file_error")
+            _file_error(files, exc)
             lines.append(str(exc))
             continue
         content = files[resolved]
