@@ -650,6 +650,8 @@ def test_timeout_covers_the_judge_check(monkeypatch):
     result = run_cases([case]).results[0]
 
     assert result.timed_out is True
+    assert result.scorer_results[0].status == "ERROR"
+    assert result.scorer_results[0].reason == result.error
     assert result.error == "timeout: exceeded 1s"
     assert len(teardown_calls) == 1
 
@@ -1626,7 +1628,7 @@ def test_acli_closes_mcp_tools_when_the_run_raises(monkeypatch):
     async def boom(*args, **kwargs):
         raise RuntimeError("runner exploded")
 
-    monkeypatch.setattr(suite, "arun_cases", boom)
+    monkeypatch.setattr(suite, "_arun_selected", boom)
 
     with pytest.raises(RuntimeError, match="runner exploded"):
         asyncio.run(acli([_make_case()], argv=[], mcp_tools=[tool]))

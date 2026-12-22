@@ -567,7 +567,7 @@ def test_run_eval_suite_in_background_stores_a_running_row_then_the_result(clien
 
 def test_run_eval_suite_in_background_stores_an_error_when_the_run_fails(client):
     """A failed background run leaves the row as ERROR, never RUNNING."""
-    with patch("agno.os.routers.evals.utils.arun_cases", side_effect=RuntimeError("judge unavailable")):
+    with patch("agno.os.routers.evals.utils._arun_selected", side_effect=RuntimeError("judge unavailable")):
         resp = client.post("/eval-suites/assistant-quality/runs?background=true", json={}, headers=auth_header("alice"))
     assert resp.status_code == 202
     finished = client.get(f"/eval-runs/{resp.json()['id']}", headers=auth_header("alice")).json()
@@ -577,7 +577,7 @@ def test_run_eval_suite_in_background_stores_an_error_when_the_run_fails(client)
 
 def test_run_eval_suite_in_background_cancelled_by_a_shutdown_is_cancelled(client):
     """A shutdown cancels the background run: the row is CANCELLED, as a cancelled background agent run is."""
-    with patch("agno.os.routers.evals.utils.arun_cases", side_effect=asyncio.CancelledError()):
+    with patch("agno.os.routers.evals.utils._arun_selected", side_effect=asyncio.CancelledError()):
         resp = client.post("/eval-suites/assistant-quality/runs?background=true", json={}, headers=auth_header("alice"))
     assert resp.status_code == 202
     finished = client.get(f"/eval-runs/{resp.json()['id']}", headers=auth_header("alice")).json()
@@ -928,7 +928,7 @@ def test_run_eval_suite_in_background_keeps_a_result_an_earlier_attempt_stored(q
     finished = {"summary": {"total": 1, "passed": 1, "failed": 0, "status": "PASS"}, "cases": []}
     db.update_eval_run_data(eval_run_id=run_id, eval_data=finished)
 
-    with patch("agno.os.routers.evals.utils.arun_cases") as run_cases:
+    with patch("agno.os.routers.evals.utils._arun_selected") as run_cases:
         assert asyncio.run(arun_queued_eval_suite(queued.dbs, queued.agents, None, [suite], job, _holds_lease)) is True
     assert run_cases.call_count == 0
     assert queued.client.get(f"/eval-runs/{run_id}").json()["eval_data"] == finished
@@ -1330,6 +1330,10 @@ def test_reclaimed_attempt_resumes_from_checkpoint_and_rejects_late_writes(queue
             failed = db.get_eval_run(run_id).eval_data
             assert failed["comparison"]["status"] == "ERROR"
             assert failed["comparison"]["counts"] == {"unchanged": 1, "error": 1}
+        # A rolling deployment may reorder questions without changing their definitions.
+        from dataclasses import replace
+
+        suite = replace(suite, cases=suite.cases[::-1])
         assert attempt(2)
         assert attempt(2)
     assert calls == ["10 times 5", "10 plus 5", "10 plus 5"]
@@ -1338,3 +1342,30 @@ def test_reclaimed_attempt_resumes_from_checkpoint_and_rejects_late_writes(queue
     result = db.get_eval_run(run_id).eval_data
     assert result["comparison"]["counts"] == {"unchanged": 2}
     assert result["cases"][0] == partial_data["cases"][0]
+
+
+def test_queued_run_refuses_changed_instructions_for_same_agent(queued, suite):
+    from agno.exceptions import EvalError
+
+    suite.agent.instructions = "Before deployment"
+    accepted = queued.client.post("/eval-suites/assistant-quality/runs?background=true", json={}).json()
+    ticket = asyncio.run(queued.store.get_job(accepted["id"]))
+    suite.agent.instructions = "After deployment"
+    with patch.object(Agent, "arun") as run, pytest.raises(EvalError, match="changed after submission"):
+        asyncio.run(arun_queued_eval_suite(queued.dbs, queued.agents, None, [suite], ticket, _holds_lease))
+    run.assert_not_called()
+
+
+def test_retry_with_a_different_baseline_or_selection_is_not_the_original_run(queued):
+    url = "/eval-suites/assistant-quality/runs"
+    with patch.object(Agent, "arun", side_effect=_tool_run):
+        first, second = (queued.client.post(url, json={}).json()["id"] for _ in range(2))
+    headers = {"Idempotency-Key": "same-request"}
+    request = {"baseline_run_id": first}
+    url += "?background=true"
+    accepted = queued.client.post(url, json=request, headers=headers)
+    assert accepted.status_code == 202
+    assert queued.client.post(url, json=request, headers=headers).json()["id"] == accepted.json()["id"]
+    for body in ({}, {"baseline_run_id": second}, {**request, "tag": "smoke"}):
+        assert queued.client.post(url, json=body, headers=headers).status_code == 409
+    assert len(queued.store._jobs) == 1

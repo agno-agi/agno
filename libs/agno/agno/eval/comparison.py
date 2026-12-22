@@ -6,11 +6,13 @@ import hashlib
 import json
 from collections import Counter
 from dataclasses import asdict
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Optional, Sequence
 
 from pydantic import BaseModel
 
 from agno.eval._report import knowledge_info, resource_id, safe_data
+from agno.filters import FilterExpr
 from agno.scorer._model import model_identity_payload, model_prompt_payload
 from agno.scorer.base import FingerprintError
 from agno.scorer.citations import CitationScorer
@@ -62,6 +64,7 @@ class CaseEvidence(BaseModel):
     run_id: Optional[str] = None
     session_id: Optional[str] = None
     trace_id: Optional[str] = None
+    tools_called: Optional[list[str]] = None
     duration_seconds: Optional[float] = None
     cost: Optional[float] = None
     target: Optional[dict[str, Any]] = None
@@ -111,6 +114,13 @@ def _grading(check: Any) -> Any:
     if isinstance(check, (OutputScorer, CitationScorer)):
         return asdict(check)
     if isinstance(check, JudgeScorer):
+        if (
+            not check.use_case_criteria
+            and check.reference is None
+            and not check.instructions
+            and type(check) is JudgeScorer
+        ):
+            return check.digest()
         # Contextual judges also depend on their evidence configuration. Never
         # traverse an evaluator agent, credentials or a live knowledge store.
         reference = check.reference
@@ -137,6 +147,23 @@ def _grading(check: Any) -> Any:
     return check.digest()
 
 
+def _encode(value: Any) -> Any:
+    if isinstance(value, BaseModel):
+        return value.model_dump(mode="json")
+    if isinstance(value, FilterExpr):
+        return value.to_dict()
+    if isinstance(value, bytes):
+        return {"sha256": hashlib.sha256(value).hexdigest()}
+    if isinstance(value, Path):
+        return str(value)
+    raise FingerprintError("no stable representation")
+
+
+def _digest(value: Any) -> str:
+    canonical = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False, default=_encode)
+    return "v1:" + hashlib.sha256(canonical.encode()).hexdigest()
+
+
 def _fingerprint(case: Case, judge_model: Any) -> Optional[str]:
     from agno.eval.suite import _scorer_name
 
@@ -144,19 +171,26 @@ def _fingerprint(case: Case, judge_model: Any) -> Optional[str]:
         question = (
             case.input
             if isinstance(case.input, str)
-            else case.input.model_dump(exclude={"id", "created_at"}, exclude_none=True)
+            else case.input.model_dump(
+                exclude={
+                    "id": True,
+                    "created_at": True,
+                    "metrics": True,
+                    **{key: {"__all__": {"id"}} for key in ("images", "audio", "videos", "files")},
+                },
+                exclude_none=True,
+            )
         )
         checks = {_scorer_name(s): [type(s).__module__, type(s).__qualname__, _grading(s)] for s in case.scorers}
         if case._implicit_judge:
-            checks["criteria"] = [_judge_model(case.judge_model or judge_model)]
+            checks["criteria"] = [_judge_model(case.judge_model or judge_model), case.judge_mode]
         if case.expected_tool_calls:
             checks["reliability"] = [sorted(case.expected_tool_calls), case.allow_additional_tool_calls]
         definition = [
             question,
             case.expected,
             case.criteria,
-            case.judge_mode,
-            case.judge_threshold,
+            case.judge_threshold if case.judge_mode == "numeric" else None,
             checks,
             bool(case.short_circuit),
             case.knowledge_filters,
@@ -164,8 +198,7 @@ def _fingerprint(case: Case, judge_model: Any) -> Optional[str]:
             case.allow_unmocked_tools,
             case.mock_search is not None,
         ]
-        canonical = json.dumps(definition, sort_keys=True, separators=(",", ":"), allow_nan=False)
-        return "v1:" + hashlib.sha256(canonical.encode()).hexdigest()
+        return _digest(definition)
     except (TypeError, ValueError, AttributeError, FingerprintError):
         # Running remains useful even when the grading definition cannot be proven identical.
         return None
@@ -181,6 +214,13 @@ def suite_manifest(suite: EvalSuite, selected: Sequence[Case], judge_model: Any 
             "model_id": resource_id(getattr(target, "model", None)),
             **knowledge_info(source),
         }
+        # A retry must not mix deployments. The target stays outside the grading fingerprint.
+        prompt = [getattr(target, key, None) for key in ("description", "instructions", "system_message")]
+        if any(part is not None for part in prompt):
+            try:
+                info["prompt_fingerprint"] = _digest(prompt)
+            except (TypeError, ValueError, FingerprintError):
+                pass  # Dynamic instructions cannot be evaluated during discovery.
         for key, value in (
             ("version", getattr(target, "_version", None)),
             ("corpus_revision", getattr(source, "corpus_revision", None)),

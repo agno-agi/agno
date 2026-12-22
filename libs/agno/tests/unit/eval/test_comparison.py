@@ -164,3 +164,87 @@ def test_unknown_target_stays_unknown_and_failure_explains_the_verdict():
     row = after.compare(before).cases[0]
     assert row.baseline.agent_id is row.candidate.agent_id is None
     assert row.candidate.reason == row.scorers[0].candidate.reason
+
+
+def test_stable_case_definition_across_deployments():
+    from pydantic import BaseModel
+
+    from agno.filters import EQ
+    from agno.media import Image
+    from agno.models.message import Message
+
+    class Reference(BaseModel):
+        price: int
+
+    def run(prompt, image=b"original", price=10, region="uk"):
+        target = agent("ok")
+        target.instructions = prompt
+        case = Case(
+            "price",
+            Message(role="user", content="Price?", images=[Image(content=image)]),
+            expected=Reference(price=price),
+            knowledge_filters=[EQ("region", region)],
+            scorers=[OutputScorer()],
+        )
+        return EvalSuite("catalog", [case], agent=target).run()
+
+    before = run("old instructions")
+    after = run("new instructions")
+    report = after.compare(before)
+    assert report.summary.counts == {"unchanged": 1}
+    row = report.cases[0]
+    assert row.baseline.target["prompt_fingerprint"] != row.candidate.target["prompt_fingerprint"]
+    assert "instructions" not in report.model_dump_json()
+    for change in ({"image": b"new"}, {"price": 20}, {"region": "us"}):
+        assert run("new instructions", **change).compare(before).summary.counts == {"changed": 1}
+
+
+def test_invalid_checks_are_rejected_before_agent_calls():
+    target = agent("ok")
+    with pytest.raises(TypeError, match="CodeScorer"):
+        EvalSuite("s", [Case("one", "q")], agent=target, scorers=[lambda run: False]).run()
+    with pytest.raises(TypeError, match="expected_tool_calls"):
+        Case("x", "q", expected_tool_calls="lookup")
+    with pytest.raises(ValueError, match="criteria"):
+        Case("x", "q", criteria="  ")
+    with pytest.raises(ValueError, match="suite id"):
+        EvalSuite(" ", [Case("one", "q", criteria="clear")], agent=target).run()
+    assert target.run_count == 0
+
+
+def test_cli_reports_each_verdict_once_and_counts_named_checks(monkeypatch, capsys):
+    from agno.eval import cli
+    from tests.unit.eval.test_suite import _install_fake_evals
+
+    _install_fake_evals(monkeypatch)
+    suite = EvalSuite("s", [Case("one", "q", criteria="clear")], agent=agent("ok"), scorers=[OutputScorer(name="text")])
+    assert cli(suite, argv=[]) == 0
+    text = capsys.readouterr().out
+    assert "2/2" in text and "text PASS" in text and "criteria PASS" in text
+    assert "Judge:" not in text
+    bad = replace(suite, scorers=[OutputScorer(), OutputScorer()])
+    assert cli(bad, argv=["--list"]) == 2
+    assert cli([bad], argv=["--list"]) == 2
+    assert "duplicate scorer" in capsys.readouterr().out
+
+
+def test_string_judge_model_works_for_suite_and_case_without_duplicate_calls():
+    from unittest.mock import AsyncMock, patch
+
+    from agno.agent import Agent
+    from agno.eval.agent_as_judge import BinaryJudgeResponse
+
+    target = agent("answer")
+    suite = EvalSuite(
+        "s",
+        [Case("one", "q", criteria="clear"), Case("two", "r", criteria="brief", judge_model="openai:gpt-5.6-luna")],
+        agent=target,
+        judge_model="openai:gpt-6.1-terra",
+    )
+    response = RunOutput(status=RunStatus.completed, content=BinaryJudgeResponse(passed=True, reason="ok"))
+    with patch.object(Agent, "arun", new=AsyncMock(return_value=response)) as judge:
+        first, second = suite.run(), suite.run()
+        assert first.passed == second.passed == 2
+        assert second.compare(first).summary.counts == {"unchanged": 2}
+        assert judge.await_count == 4
+    assert [r.scorer_results[0].model_id for r in first.results] == ["gpt-6.1-terra", "gpt-5.6-luna"]

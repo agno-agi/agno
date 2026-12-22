@@ -11,9 +11,8 @@ from typing import Any, Callable, Optional, Sequence, Union
 from agno.eval._corpus import _catalogs
 from agno.eval._report import Metadata, knowledge_info, resolve_metadata, resource_id
 from agno.eval.agent_as_judge import _DEFAULT_JUDGE_MODEL_ID
-from agno.eval.comparison import suite_manifest
 from agno.eval.search import SearchEval, SearchEvalResult
-from agno.eval.suite import Case, CaseResult, EvalSuite, SuiteResult, arun_cases
+from agno.eval.suite import Case, CaseResult, EvalSuite, SuiteResult, _arun_selected
 from agno.scorer.judge import JudgeScorer
 
 Evaluation = Union[EvalSuite, SearchEval]
@@ -150,11 +149,14 @@ async def arun_evals(
             config[ev.id]["corpus_revision"] = search_report.corpus_revision
         else:
             cases = ev._resolve(name=name, tag=tag)
-            manifest = suite_manifest(ev, cases, judge_model)
-            report = await arun_cases(
-                cases, db=db, judge_model=judge_model, default_timeout=default_timeout, on_case_end=on_case_end
+            report = await _arun_selected(
+                cases,
+                suite=ev,
+                db=db,
+                judge_model=judge_model,
+                default_timeout=default_timeout,
+                on_case_end=on_case_end,
             )
-            report.manifest = manifest
             reports[ev.id] = report
             config[ev.id]["cases"] = [
                 {

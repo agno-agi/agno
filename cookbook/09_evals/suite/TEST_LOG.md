@@ -65,3 +65,13 @@ Re-run with `?background=true` on `POST /eval-suites/math-tutor-quality/runs`: i
 **Result:** Both cases listed. The revised answers added the return link and both cases improved. No hosted model was called.
 
 ---
+
+### compare_agents.py (review)
+
+**Status:** PASS
+
+**Description:** Rechecked the offline listing and ran the example with fixed responses after consolidating the execution loop.
+
+**Result:** The two cases kept their identities across the prompt change. Both improved and the comparison reported two comparable cases. No hosted model was called.
+
+---
