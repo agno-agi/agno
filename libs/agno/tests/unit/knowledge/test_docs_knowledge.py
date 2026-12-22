@@ -108,9 +108,7 @@ def test_local_url_selects_only_the_configured_origin(db, url):
     assert docs.public_url == url
     assert docs.index_url == url + "/llms.txt"
     assert docs._local_origin == url
-    assert DocsKnowledge(db=db, url=url, allow_local=True).id == docs.id
-    with pytest.raises(ValueError):
-        DocsKnowledge(db=db, url=url, allow_local=False)
+    assert DocsKnowledge(db=db, url=docs.index_url).id == docs.id
     with pytest.raises(ValueError):
         PageSource(docs.index_url, None, WorkBudget(3))
     with pytest.raises(ValueError):

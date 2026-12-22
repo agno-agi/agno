@@ -92,7 +92,7 @@ To index a local site, pass its URL directly.
 docs = DocsKnowledge(db=db, url="http://localhost:3000")
 ```
 
-HTTP is accepted only for `localhost`, `127.0.0.1`, `[::1]` and `host.docker.internal`. Local requests stay on the configured origin, reject redirects and retain the page fetch limits. Other sites require public HTTPS on port 443. Set `allow_local=False` to require public HTTPS for every source, especially if users can supply the URL.
+HTTP is accepted only for `localhost`, `127.0.0.1`, `[::1]` and `host.docker.internal`. Local requests stay on the configured origin, reject redirects and retain the page fetch limits. Other sites require public HTTPS on port 443. Treat the source URL as trusted configuration. If users can supply it, restrict it to the sites your application permits.
 
 The Docker example assumes the site listens on port 3000 and serves links relative to the index or on the Docker host origin. To run outside Docker, set `LOCAL_DOCS_URL=http://localhost:3000`. Use a separate collection for development.
 

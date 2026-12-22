@@ -51,11 +51,21 @@ def page_prefix(prefix: str) -> str:
     return canonical + ("/" if trailing else "")
 
 
-def source_url(url: str, *, allow_local: bool = False) -> str:
+def source_url(url: str) -> str:
+    """Unbound page syncs and source migrations require HTTPS."""
+    return _https_url(_source_parts(url))
+
+
+def _source_parts(url: str) -> SplitResult:
     if not isinstance(url, str) or len(url.encode("utf-8")) > 2048 or any(ord(c) < 33 for c in url):
         raise ValueError("invalid_source_url")
-    parts = urlsplit(url)
-    if allow_local and parts.scheme == "http":
+    return urlsplit(url)
+
+
+def configured_url(url: str) -> str:
+    """Validate an explicitly configured documentation URL, including local development sites."""
+    parts = _source_parts(url)
+    if parts.scheme == "http":
         # Match the entire authority, including the port. Never allow arbitrary
         # private addresses, userinfo, alternate IP spellings or proxy targets.
         if not re.fullmatch(
@@ -66,6 +76,10 @@ def source_url(url: str, *, allow_local: bool = False) -> str:
             raise ValueError("invalid_source_url")
         page_path(parts.path or "/")
         return urlunsplit(("http", parts.netloc.lower(), parts.path or "/", "", ""))
+    return _https_url(parts)
+
+
+def _https_url(parts: SplitResult) -> str:
     if parts.scheme != "https" or not parts.hostname or "@" in parts.netloc or parts.query or parts.fragment:
         raise ValueError("invalid_source_url")
     if parts.port not in (None, 443):
@@ -88,11 +102,11 @@ def same_source(first: str, second: str) -> bool:
     return _origin(a) == _origin(b) and a.path == b.path
 
 
-def site_url(url: str, allow_local: bool, *, resolve_index: bool = False) -> str:
+def site_url(url: str, *, resolve_index: bool = False) -> str:
     """Resolve a site root independently of the exact URL used by legacy sync bindings."""
     if not isinstance(url, str) or "?" in url or "#" in url:
         raise ValueError("invalid_source_url")
-    url = source_url(url.rstrip("/"), allow_local=allow_local)
+    url = configured_url(url.rstrip("/"))
     parts = urlsplit(url)
     path = parts.path.rstrip("/")
     if resolve_index:
@@ -164,13 +178,14 @@ class PageSource:
 
         self.local_origin = local_origin
         # Keep the index spelling used by existing source bindings.
-        self.url = source_url(url, allow_local=local_origin is not None)
+        self._validate_url = configured_url if local_origin is not None else source_url
+        self.url = self._validate_url(url)
         parts = urlsplit(self.url)
         self._origin = _origin(parts)
         if local_origin is not None and (parts.scheme != "http" or self._origin != local_origin):
             raise ValueError("invalid_local_origin")
         self.base = self.url.rsplit("/", 1)[0]
-        self.public = source_url(public_url or self.base, allow_local=local_origin is not None).rstrip("/")
+        self.public = self._validate_url(public_url or self.base).rstrip("/")
         self.origin = parts.netloc
         self.budget = budget
         self.complete = True
@@ -186,7 +201,7 @@ class PageSource:
             self.issues.append(_loggable(issue, limit=1000))
 
     def _target(self, url: str) -> str:
-        target = source_url(url, allow_local=self.local_origin is not None)
+        target = self._validate_url(url)
         parts = urlsplit(target)
         if _origin(parts) != self._origin:
             raise ValueError("invalid_source_destination")
@@ -356,7 +371,7 @@ class PageSource:
                     if len(entry.title) > 512:
                         raise ValueError("title_too_long")
                     citation = self.public + ("/" if path == "/index.md" else quote(path[:-3], safe="/"))
-                    source_url(citation, allow_local=self.local_origin is not None)
+                    self._validate_url(citation)
                     fetch_url = (
                         self.base + "/index.md"
                         if relative == "/"
