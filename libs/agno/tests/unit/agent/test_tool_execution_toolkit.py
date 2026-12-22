@@ -245,7 +245,7 @@ async def test_expected_tool_failure_allows_recovery(tmp_path, as_team, use_asyn
             return write()
 
     def fallback() -> ToolResult:
-        return ToolResult(content="Guide to failed requests")
+        return ToolResult(content="Guide to failed requests", structured_content={"items": [1]})
 
     def request(name):
         return ModelResponse(

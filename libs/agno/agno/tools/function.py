@@ -3,8 +3,12 @@ import types
 import weakref
 from collections import OrderedDict
 from dataclasses import dataclass
+from datetime import date
+from datetime import time as datetime_time
+from enum import Enum
 from functools import lru_cache, partial, wraps
 from importlib.metadata import version
+from math import isfinite
 from threading import RLock
 from typing import (
     Any,
@@ -14,6 +18,7 @@ from typing import (
     Iterator,
     List,
     Literal,
+    Mapping,
     Optional,
     Sequence,
     Set,
@@ -28,7 +33,15 @@ from typing import (
 
 from docstring_parser import parse
 from packaging.version import Version
-from pydantic import BaseModel, Field, field_validator, model_serializer, validate_call
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    validate_call,
+)
 from pydantic.fields import FieldInfo
 
 from agno.exceptions import AgentRunException, RunCancelledException
@@ -1276,11 +1289,10 @@ RUNTIME_ONLY_FIELDS = (
     # A code-declared trait that discovery reports; the live registry Function
     # owns it, not the persisted config.
     "has_side_effects",
-    # Presentation for people and clients, declared in code alongside the tool.
-    # Restored from the live Function so a reloaded component publishes the same
-    # title and behaviour hints a fresh one does.
+    # Restore the public tool contract from the live Function on component reload.
     "title",
     "annotations",
+    "output_schema",
 )
 
 
@@ -1355,6 +1367,8 @@ class Function(BaseModel):
     # two consistent -- a tool that declares side effects and claims read-only is making
     # opposite claims to agno's own discovery and to an MCP client.
     annotations: Optional[Dict[str, Any]] = None
+    # The public type of ToolResult.structured_content. Restored from the live function.
+    output_schema: Optional[Type[Any]] = Field(default=None, exclude=True)
     # The parameters the functions accepts, described as a JSON Schema object.
     # To describe a function that accepts no parameters, provide the value {"type": "object", "properties": {}}.
     parameters: Dict[str, Any] = Field(
@@ -1456,6 +1470,13 @@ class Function(BaseModel):
     _videos: Optional[Sequence[Video]] = None
     _audios: Optional[Sequence[Audio]] = None
     _files: Optional[Sequence[File]] = None
+
+    @field_validator("output_schema")
+    @classmethod
+    def _validate_output_schema(cls, schema: Optional[Type[Any]]) -> Optional[Type[Any]]:
+        if schema is not None:
+            _tool_output_schema(schema)
+        return schema
 
     @field_validator("annotations")
     @classmethod
@@ -2702,6 +2723,8 @@ class FunctionCall(BaseModel):
 
     def _execution_result(self, updated_session_state: Optional[Dict[str, Any]]) -> FunctionExecutionResult:
         """Record an expected failure before post hooks and the model see the call."""
+        if self.function.output_schema is not None:
+            self.result = _validated_tool_result(self.result, self.function.output_schema)
         if isinstance(self.result, ToolResult) and self.result.is_error:
             self.error = self.result.content
             return FunctionExecutionResult(
@@ -3177,7 +3200,15 @@ class ToolResult(BaseModel):
     ``content`` and record a failed call, allowing the model to recover. MCP
     clients receive the same text unless you supply a separate ``mcp_error``.
     Only include information safe to share with the caller.
+
+    ``structured_content`` is a public object, separate from model-facing text.
+    Pass a dictionary or Pydantic model. MCP publishes it directly, including
+    an empty object. Without it, successful results retain the original MCP
+    payload containing ``content`` and any nonempty ``metadata``. Declare
+    ``@tool(output_schema=...)`` to validate and publish the successful shape.
     """
+
+    model_config = ConfigDict(hide_input_in_errors=True)
 
     content: str
     # Holds extra MCP tool data, stored as "meta" and "structured_content". Can be used for any other provider's extra data.
@@ -3187,15 +3218,94 @@ class ToolResult(BaseModel):
     audios: Optional[List[Audio]] = None
     files: Optional[List[File]] = None
 
-    is_error: bool = False
-    mcp_error: Optional[str] = None
+    is_error: bool = Field(default=False, repr=False)
+    mcp_error: Optional[str] = Field(default=None, repr=False)
+    structured_content: Optional[Union[Mapping[str, Any], BaseModel]] = Field(default=None, repr=False)
+
+    @field_validator("structured_content", mode="before")
+    @classmethod
+    def _public_object(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if not isinstance(value, (dict, BaseModel)):
+            raise ValueError("structured_content must be a dictionary or a Pydantic model")
+        payload = _public_json(value)
+        if not isinstance(payload, dict):
+            raise ValueError("structured_content must serialize to a JSON object")
+        return payload
 
     @model_serializer(mode="wrap")
-    def _serialize(self, handler: Any) -> Dict[str, Any]:
+    def _serialize(self, handler: SerializerFunctionWrapHandler):
+        # Leave the return type inferred so nested Pydantic schemas retain the model's fields.
         # Old cache entries must still match their restored model's dump exactly.
         data = handler(self)
         if not self.is_error:
             data.pop("is_error", None)
+        if self.structured_content is None:
+            data.pop("structured_content", None)
         if self.mcp_error is None:
             data.pop("mcp_error", None)
         return data
+
+
+def _public_json(value: Any) -> Any:
+    """Normalize typed leaves once, without silently stringifying keys or non-finite numbers."""
+    if isinstance(value, BaseModel):
+        value = value.model_dump(mode="json", by_alias=True, exclude_unset=True)
+    if isinstance(value, dict):
+        if not all(isinstance(key, str) for key in value):
+            raise ValueError("structured_content requires string keys")
+        return {key: _public_json(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_public_json(item) for item in value]
+    if isinstance(value, Enum):
+        return _public_json(value.value)
+    if isinstance(value, (date, datetime_time)):
+        return value.isoformat()
+    if value is None or isinstance(value, (str, int)) or (isinstance(value, float) and isfinite(value)):
+        return value
+    raise ValueError("structured_content must contain JSON-compatible values")
+
+
+def _tool_output_schema(output_type: Any) -> Tuple[Dict[str, Any], Callable[[Any], bool]]:
+    adapter = _return_type_adapter(output_type)
+    if adapter is None:
+        raise ValueError("output_schema must be a Pydantic model or TypedDict supported by Pydantic")
+    return _compile_tool_output(adapter)
+
+
+@lru_cache(maxsize=128)
+def _compile_tool_output(adapter: Any) -> Tuple[Dict[str, Any], Callable[[Any], bool]]:
+    """Compile the public contract once. Check the serialized object without rebuilding it."""
+    schema = adapter.json_schema(mode="serialization")
+    if schema.get("type") != "object":
+        raise ValueError("output_schema must describe a JSON object")
+    try:
+        from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
+    except ImportError:
+        # Bare Agno installations do not require the MCP/AgentOS dependencies.
+        import json
+
+        def is_valid(payload: Any) -> bool:
+            adapter.validate_json(json.dumps(payload), strict=True)
+            return True
+
+        return schema, is_valid
+
+    validator = Draft202012Validator(schema, format_checker=Draft202012Validator.FORMAT_CHECKER)
+    return schema, validator.is_valid
+
+
+def _validated_tool_result(result: Any, output_type: Type[Any]) -> ToolResult:
+    """An invalid success must never publish the rejected data or validator diagnostics."""
+    if isinstance(result, ToolResult):
+        if result.is_error:
+            return result
+        if result.structured_content is not None:
+            _, is_valid = _tool_output_schema(output_type)
+            try:
+                if is_valid(result.structured_content):
+                    return result
+            except Exception:
+                pass
+    return ToolResult(content="Tool structured_content does not match its output_schema.", is_error=True)

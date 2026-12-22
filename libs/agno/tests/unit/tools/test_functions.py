@@ -4813,3 +4813,58 @@ async def test_tool_error_is_not_cached_or_retried(tmp_path, use_async):
         "videos": None,
         "files": None,
     }
+
+
+@pytest.mark.parametrize("payload", [[], "text", {"x": object()}, {2: "value"}, {"n": float("nan")}])
+def test_structured_content_requires_a_json_object(payload):
+    with pytest.raises(ValidationError, match="structured_content"):
+        ToolResult(content="bad", structured_content=payload)
+
+
+def test_structured_result_validated_before_caching(tmp_path):
+    from datetime import date
+
+    class Item(BaseModel):
+        price: int
+        updated: date
+
+    calls = []
+
+    @tool(output_schema=Item, cache_results=True, cache_dir=str(tmp_path))
+    def lookup() -> ToolResult:
+        calls.append(1)
+        if len(calls) == 1:
+            return ToolResult(content="private", structured_content={"price": "invalid", "updated": "2025-01-01"})
+        return ToolResult(content="ok", structured_content=Item(price=23, updated=date(2025, 1, 1)))
+
+    failed = FunctionCall(function=lookup, arguments={}).execute()
+    assert failed.status == "failure" and "output_schema" in failed.error
+    assert "private" not in str(failed) and "invalid" not in str(failed)
+    for _ in range(2):
+        result = FunctionCall(function=lookup, arguments={}).execute()
+        assert result.status == "success" and isinstance(result.result, ToolResult)
+        assert result.result.structured_content == {"price": 23, "updated": "2025-01-01"}
+    assert calls == [1, 1]
+
+
+def test_output_schema_requires_an_object():
+    with pytest.raises(ValidationError, match="must describe a JSON object"):
+        Function(name="invalid", output_schema=str)
+
+
+def test_output_schema_survives_registry_reload_without_mcp_dependencies(monkeypatch):
+    monkeypatch.setitem(sys.modules, "jsonschema", None)
+
+    class Report(BaseModel):
+        count: int
+        truncated: bool = False
+
+    @tool(output_schema=Report)
+    def report(count: str) -> ToolResult:
+        return ToolResult(content="count", structured_content={"count": 2 if count == "valid" else "2"})
+
+    loaded = Registry(tools=[report]).rehydrate_function(report.to_dict())
+    assert loaded.output_schema is Report
+    success = FunctionCall(function=loaded, arguments={"count": "valid"}).execute()
+    assert success.status == "success" and success.result.structured_content == {"count": 2}
+    assert FunctionCall(function=loaded, arguments={"count": "invalid"}).execute().status == "failure"

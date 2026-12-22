@@ -402,7 +402,7 @@ class Toolkit:
             # point at the decorator module, so unwrap to the underlying method first;
             # otherwise the raw string annotations stay unresolvable and injection is skipped.
             try:
-                resolved_annotations = get_type_hints(inspect.unwrap(original_func))
+                resolved_annotations = get_type_hints(inspect.unwrap(original_func), include_extras=True)
             except Exception:
                 resolved_annotations = getattr(original_func, "__annotations__", {})
             bound_method.__annotations__ = {k: v for k, v in resolved_annotations.items() if k != "self"}
@@ -422,6 +422,7 @@ class Toolkit:
             description=function.description,
             title=function.title,
             annotations=function.annotations,
+            output_schema=function.output_schema,
             parameters=function.parameters,
             strict=function.strict,
             instructions=function.instructions,
