@@ -7,6 +7,7 @@ Unwrap unknown components while retaining their content.
 from __future__ import annotations
 
 import html
+import json
 import re
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -29,6 +30,9 @@ _PLAIN_BLOCK_START = re.compile(r"^(?:[-*+]\s|\d+[.)]\s|#{1,6}\s|>|\||```|~~~)")
 
 
 ComponentRenderer = Callable[[Mapping[str, str], str], str]
+
+# Advance the affected revisions when built-in normalization semantics change.
+_PROFILE_REVISIONS = {"markdown": 1, "fumadocs": 1, "mintlify": 1}
 
 
 @dataclass
@@ -400,6 +404,22 @@ class DocumentationMarkdown:
             raise ValueError("Unknown documentation Markdown profile")
         object.__setattr__(self, "component_aliases", MappingProxyType(dict(self.component_aliases)))
         object.__setattr__(self, "component_renderers", MappingProxyType(dict(self.component_renderers)))
+
+    def _index_version(self) -> str:
+        """Stable built-in behavior and effective options, independent of package releases."""
+        options = {}
+        if self.profile != "markdown":
+            options = {
+                "strip_index_preamble": self.strip_index_preamble,
+                "strip_esm": self.strip_esm,
+                "unescape_serializer": self.profile == "fumadocs"
+                if self.unescape_serializer is None
+                else self.unescape_serializer,
+                "component_aliases": dict(self.component_aliases),
+            }
+        return json.dumps(
+            [self.profile, _PROFILE_REVISIONS[self.profile], options], sort_keys=True, separators=(",", ":")
+        )
 
     def __call__(self, text: str, *, path: str) -> str:
         if self.profile == "markdown":
