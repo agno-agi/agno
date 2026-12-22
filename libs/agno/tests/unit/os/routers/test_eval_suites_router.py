@@ -1505,3 +1505,20 @@ def test_eval_router_honors_positional_security_settings(db):
     client = TestClient(app)
     assert client.get("/eval-suites").status_code == 401
     assert client.get("/eval-suites", headers={"Authorization": "Bearer test-eval-key"}).status_code == 200
+
+
+def test_requeue_after_timeout_checkpoints_each_previously_skipped_case(queued, suite, db):
+    from agno.os.routers.evals.utils import EvalSuiteProgress, afail_queued_eval_suite
+
+    run_id = queued.client.post("/eval-suites/assistant-quality/runs?background=true", json={}).json()["id"]
+    ticket = asyncio.run(queued.store.get_job(run_id))
+    first = {**ticket, "attempt": 1}
+    progress = EvalSuiteProgress(selected=suite._resolve())
+    assert asyncio.run(afail_queued_eval_suite(queued.dbs, first, "timeout", progress=progress))
+    assert [case["skipped"] for case in db.get_eval_run(run_id).eval_data["cases"]] == [True, True]
+
+    retry = {**ticket, "attempt": 2}
+    with patch.object(Agent, "arun", side_effect=_tool_run) as run:
+        assert asyncio.run(arun_queued_eval_suite(queued.dbs, queued.agents, None, [suite], retry, _holds_lease))
+    assert run.call_count == 2
+    assert db.get_eval_run(run_id).eval_data["summary"]["completed"] == 2
