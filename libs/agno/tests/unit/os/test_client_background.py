@@ -11,15 +11,16 @@ from urllib.parse import parse_qs
 
 import httpx
 import pytest
-from pydantic import BaseModel, field_serializer
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_serializer
 
 from agno.client import AgentOSClient, Wait
-from agno.exceptions import RemoteServerUnavailableError, RunStatusError, RunWaitTimeout
+from agno.exceptions import RemoteServerUnavailableError, RunStatusError, RunWaitError, RunWaitTimeout
 from agno.media import Audio, File, Image, Video
 from agno.run.agent import RunOutput
 from agno.run.base import RunStatus
 from agno.run.team import TeamRunOutput
 from agno.run.workflow import WorkflowRunOutput
+from agno.utils.agent import validate_input
 
 COMPONENTS = [("agent", RunOutput), ("team", TeamRunOutput), ("workflow", WorkflowRunOutput)]
 BASE = "https://server.test/api"
@@ -335,13 +336,87 @@ async def test_remote_workflow(wire):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("timeout", [None, 2400])
-async def test_wait_stops_on_persistent_transport_failure(wire, timeout):
+async def test_unbounded_wait_stops_on_persistent_transport_failure(wire):
     requests, replies = wire
     replies.extend(httpx.Response(503) for _ in range(4))
     with pytest.raises(httpx.HTTPStatusError):
-        await AgentOSClient(BASE).wait_for_team_run("x", **IDS, timeout=timeout, poll_interval=0.001)
+        await AgentOSClient(BASE).wait_for_team_run("x", **IDS, poll_interval=0.001)
     assert len(requests) == 4
+
+
+@pytest.mark.asyncio
+async def test_bounded_wait_outlasts_an_outage(wire):
+    requests, replies = wire
+    client = AgentOSClient(BASE)
+    replies.extend([httpx.ConnectError("restarting")] * 6 + ["COMPLETED"])
+    run = await client.wait_for_team_run("x", **IDS, timeout=30, poll_interval=0.001)
+    assert run.status is RunStatus.completed and len(requests) == 7
+
+
+def test_bounded_sync_wait_outlasts_an_outage(wire):
+    requests, replies = wire
+    replies.extend([httpx.ConnectError("restarting")] * 6 + ["COMPLETED"])
+    run = AgentOSClient(BASE).wait_for_team_run_sync("x", **IDS, timeout=30, poll_interval=0.001)
+    assert run.status is RunStatus.completed and len(requests) == 7
+
+
+@pytest.mark.asyncio
+async def test_timeout_names_the_last_polling_error(wire):
+    _, replies = wire
+    replies.append(httpx.Response(503))
+    with pytest.raises(RunWaitTimeout) as exc:
+        await AgentOSClient(BASE).wait_for_team_run("x", **IDS, timeout=0.03, poll_interval=30)
+    assert isinstance(exc.value.__cause__, httpx.HTTPStatusError)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind,cls", COMPONENTS)
+@pytest.mark.parametrize(
+    "reply,cause",
+    [
+        (httpx.Response(403), httpx.HTTPStatusError),
+        (httpx.Response(200, json={**IDS, "status": "UNKNOWN"}), ValueError),
+    ],
+)
+async def test_failed_wait_keeps_the_accepted_run_ids(wire, kind, cls, reply, cause):
+    requests, replies = wire
+    replies.extend([httpx.Response(202, json={**IDS, "status": "PENDING"}), reply])
+    with pytest.raises(RunWaitError) as exc:
+        await getattr(AgentOSClient(BASE), f"run_{kind}")("x", "go", background=Wait(timeout=5))
+    assert (exc.value.run_id, exc.value.session_id) == (IDS["run_id"], IDS["session_id"])
+    assert isinstance(exc.value.__cause__, cause) and not isinstance(exc.value, TimeoutError)
+    assert [r.method for r in requests] == ["POST", "GET"]
+
+
+@pytest.mark.asyncio
+async def test_https_upgrade_on_the_same_host_is_followed(wire):
+    requests, replies = wire
+    client = AgentOSClient("http://server.test", headers={"X-Key": "private"})
+    for location in ["https://server.test/agents/x/runs", "https://server.test:443/agents/x/runs"]:
+        replies.extend([httpx.Response(308, headers={"location": location}), "COMPLETED"])
+        await client.run_agent("x", "go")
+        assert requests[-1].url.scheme == "https" and requests[-1].headers["X-Key"] == "private"
+    replies.extend([httpx.Response(301, headers={"location": "https://server.test/r"}), "COMPLETED"])
+    assert client.get_agent_run_sync("x", **IDS).status is RunStatus.completed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "base,location",
+    [
+        ("http://server.test", "https://elsewhere.test/r"),
+        ("http://server.test", "https://server.test:8443/r"),
+        ("http://server.test:8080", "https://server.test/r"),
+        ("https://server.test", "http://server.test/r"),
+        ("http://server.test", "https://user:pw@server.test/r"),
+    ],
+)
+async def test_other_cross_origin_redirects_are_refused(wire, base, location):
+    requests, replies = wire
+    replies.append(httpx.Response(308, headers={"location": location}))
+    with pytest.raises(httpx.HTTPStatusError):
+        await AgentOSClient(base).run_agent("x", "go")
+    assert len(requests) == 1
 
 
 @pytest.mark.asyncio
@@ -567,6 +642,30 @@ async def test_run_message_form(wire, kind, cls, mode, message):
         "timeout": ["12"],
         **({"background": ["true"]} if mode == "background" else {}),
     }
+
+
+class AliasedRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    item_id: int = Field(alias="itemId")
+
+    @computed_field
+    @property
+    def label(self) -> str:
+        return f"item {self.item_id}"
+
+
+@pytest.mark.asyncio
+async def test_model_message_validates_against_its_own_schema(wire):
+    requests, replies = wire
+    replies.extend(["COMPLETED", "COMPLETED"])
+    client = AgentOSClient(BASE)
+    message = AliasedRequest(itemId=42)
+    await client.run_agent("x", message)
+    await client.run_agent("x", {"nested": message})
+    direct, nested = (parse_qs(r.content.decode())["message"][0] for r in requests)
+    assert validate_input(direct, AliasedRequest) == message
+    assert json.loads(nested) == {"nested": {"itemId": 42}}
 
 
 @pytest.mark.asyncio

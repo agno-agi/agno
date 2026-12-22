@@ -14,7 +14,10 @@ def _redirect(client: Union[Client, AsyncClient], response: Response, hops: int)
     if not client.follow_redirects or not isinstance(request, Request):
         return None
     origin, target = response.url, request.url
-    if (origin.scheme, origin.host, origin.port) != (target.scheme, target.host, target.port) or target.userinfo:
+    same_origin = (origin.scheme, origin.host, origin.port) == (target.scheme, target.host, target.port)
+    # HTTPX reports a default port as None, so this only matches port 80 to port 443.
+    https_upgrade = (origin.scheme, origin.port, target.scheme, target.port) == ("http", None, "https", None)
+    if not (same_origin or (https_upgrade and origin.host == target.host)) or target.userinfo:
         return None
     if hops >= client.max_redirects:
         raise TooManyRedirects("Exceeded maximum allowed redirects.", request=request)
