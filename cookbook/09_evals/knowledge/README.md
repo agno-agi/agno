@@ -97,9 +97,10 @@ For published pages use `GroundednessScorer(model=model, knowledge=docs,
 citations=citations)`. Only cited paths are read, once per unique path at the
 revision found by the initial read. The character budget counts page bodies.
 Set required_terms to enforce exact terms in both output and evidence. Ordinary
-Knowledge runs a search for the original question with the run user and case
-filters. For the exact chunks or tool results used by the agent, supply a
-reference resolver instead, for example `reference=lambda run: run.references`.
+Knowledge searches the original question with the run user and the same
+agent or team filters merged with the case filters. To grade against the exact
+chunks or tool results used by the agent, supply a reference resolver such as
+`reference=lambda run: run.references`.
 Static and custom references use the serialized character count. No URL is fetched.
 GroundednessScorer handles case criteria by default. Missing evidence is a
 failure even if structural citations are optional. For a refusal, replace the

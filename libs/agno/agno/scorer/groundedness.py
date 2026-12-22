@@ -51,8 +51,13 @@ class GroundednessScorer(JudgeScorer):
         )
 
     async def _pages(self, run: AnyRunOutput, citations: CitationScorer) -> tuple[str, dict]:
+        from agno.knowledge.page import PageChanged, PageMoved, PageNotFound, PageNotMarkdown
+
         report = citations.inspect(run.get_content_as_string())
-        documents = await report.aresolve(self.knowledge, max_evidence_chars=self.max_evidence_chars)
+        try:
+            documents = await report.aresolve(self.knowledge, max_evidence_chars=self.max_evidence_chars)
+        except (PageChanged, PageMoved, PageNotFound, PageNotMarkdown) as exc:
+            raise ValueError(f"{type(exc).__name__}: {exc}") from exc
         if not documents:
             raise ValueError("missing cited evidence")
         revisions = {doc["path"]: doc["revision"] for doc in documents}
@@ -80,11 +85,24 @@ class GroundednessScorer(JudgeScorer):
         query = run.input.input_content_string() if run.input else getattr(case, "input", None)
         if not isinstance(query, str) or not query.strip():
             raise ValueError("missing query for knowledge search")
-        docs = await self.knowledge.asearch(
-            query,
-            user_id=run.user_id or getattr(case, "user_id", None),
-            filters=getattr(case, "knowledge_filters", None),
-        )
+        from agno.vectordb.base import strict_search
+
+        agent, team = getattr(case, "agent", None), getattr(case, "team", None)
+        filters = getattr(case, "knowledge_filters", None)
+        # Use the same merge rules as the target's run, including list filters.
+        if agent is not None and getattr(agent, "knowledge_filters", None):
+            from agno.agent._utils import get_effective_filters
+
+            filters = get_effective_filters(agent, filters)
+        elif team is not None and getattr(team, "knowledge_filters", None):
+            from agno.team._utils import _get_effective_filters
+
+            filters = _get_effective_filters(team, filters)
+        user_id = run.user_id if run.user_id is not None else getattr(case, "user_id", None)
+        if user_id is None:
+            user_id = getattr(agent if agent is not None else team, "user_id", None)
+        with strict_search():
+            docs = await self.knowledge.asearch(query, user_id=user_id, filters=filters)
         chunks: dict[Union[str, int], str] = {}
         remaining = self.max_evidence_chars
         for doc in docs:

@@ -161,3 +161,28 @@ def test_optional_and_inline():
     inline = citations.CitationScorer(DOCS, style="markdown")
     assert inline.inspect(f"See [Returns]({DOCS}/returns)").paths == ["/returns"]
     assert inline.inspect("See [Returns](https://elsewhere.invalid/returns)").problems
+
+
+def test_numbered_citations_accept_windows_line_endings():
+    answer = f"First [1]({DOCS}/a). Next [2]({DOCS}/b).\r\n\r\nSources: [First]({DOCS}/a), [Next]({DOCS}/b)\r\n"
+    assert not citations.inspect_citations(answer, DOCS).problems
+
+
+@pytest.mark.parametrize("prefix", ["> ", "> > "])
+@pytest.mark.parametrize("fence", ["~~~", "```"])
+def test_quoted_code_cannot_supply_citations(prefix, fence):
+    url = f"{DOCS}/guide"
+    example = f"{prefix}{fence}markdown\n{prefix}Claim [1]({url})\n{prefix}{fence}\n\n"
+    sources = f"Sources: [Guide]({url})"
+    result = citations.inspect_citations(example + sources, DOCS)
+    assert not result.inline_urls and "no inline citations" in result.problems
+    valid = citations.inspect_citations(example + f"Claim [1]({url})\n\n" + sources, DOCS)
+    assert not valid.problems and valid.inline_urls == [url]
+
+
+def test_numbered_citations_reject_dangling_markers():
+    url = f"{DOCS}/guide"
+    answer = f"Claim [1]({url}) {{marker}}\n\nSources: [Guide]({url})"
+    assert "malformed inline citation" in citations.inspect_citations(answer.format(marker="[2]"), DOCS).problems
+    for marker in (r"\[2]", "`[2]`"):
+        assert not citations.inspect_citations(answer.format(marker=marker), DOCS).problems
