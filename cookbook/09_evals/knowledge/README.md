@@ -148,3 +148,8 @@ the same rules. For malformed application payloads that report success, supply
 `result_predicates={"read": valid_read}` to inspect each clean read. The
 original `result_predicate` still applies to all clean calls. OutputScorer
 character limits are inclusive and count the original response including whitespace.
+
+For live calls, `ToolCallScorer(validate_results=["search_orders"])` checks
+the registered output contract even when the model sees plain text. Use
+`expected_tools` to require a call. When grading recorded JSON, pass the
+trusted type explicitly with `validate_results={"search_orders": Delivery}`.

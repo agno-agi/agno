@@ -6,7 +6,14 @@ from typing import Any, Dict, List, Optional
 from agno.media import Audio, File, Image, Video
 from agno.metrics import MessageMetrics, ToolCallMetrics
 from agno.models.message import Citations
-from agno.tools.function import UserFeedbackQuestion, UserInputField
+from agno.tools.function import (
+    Function,
+    ToolResult,
+    UserFeedbackQuestion,
+    UserInputField,
+    _declared_output_keys,
+    _tool_output_schema,
+)
 
 
 class ModelResponseEvent(str, Enum):
@@ -82,6 +89,15 @@ class ToolExecution:
     requires_url_action: Optional[bool] = None
     # Answered like a confirmation: confirmed=True retries the tool (accept), confirmed=False declines
     url_requests: Optional[List[Dict[str, str]]] = None
+
+    def _record_output(self, function: Function, result: Any) -> "ToolExecution":
+        # FunctionCall already checked the structured object. Its model-facing text
+        # can be entirely different. Keep the verdict off the wire and out of history.
+        if function.output_schema is not None and isinstance(result, ToolResult) and not result.is_error:
+            schema, _ = _tool_output_schema(function.output_schema)
+            if isinstance(result.structured_content, dict) and _declared_output_keys(result.structured_content, schema):
+                self._validated_output = (self.tool_name, self.result)
+        return self
 
     @property
     def is_paused_mid_call(self) -> bool:

@@ -51,3 +51,13 @@ The import requires pgvector. Database and embedding execution requires prepared
 **Result:** Listed all three cases with the suite agent and shared checks offline. Judge tests use deterministic responses.
 
 ---
+
+### optional_grounding.py
+
+**Status:** PASS
+
+**Description:** Listed the delivery suite with a typed order lookup and shared result validation.
+
+**Result:** All three cases constructed offline. The model-backed suite was not run.
+
+---
