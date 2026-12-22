@@ -19,7 +19,7 @@ comparison = candidate.compare(baseline)
 Try [compare_agents.py](compare_agents.py) to see which answers changed after a prompt edit.
 Run it with `--list` to preview the cases offline. A full run uses four model calls
 and checks the answers locally. See [Comparing suite runs](comparisons.md) for
-the Python API, migration examples and live AgentOS responses.
+the Python API and live AgentOS responses.
 
 ## Files
 

@@ -95,10 +95,9 @@ Set the agent or team once on `EvalSuite`. Use `suite.run(agent=other)` to chang
 `user_id`, `timeout_seconds`, `criteria`, `judge_model` and `short_circuit`.
 Explicit JudgeScorer models are fixed.
 Suite scorers precede case scorers. Give repeated checks distinct names with
-`name=`. All must pass. Use a separate suite for cases with different shared
-checks. The ordered scorers
-array distinguishes PASS, FAIL, ERROR and SKIPPED. short_circuit=True runs
-reliability and deterministic checks before JudgeScorer and stops at failure.
+`name=`. All must pass. The `scorers` array shows PASS, FAIL, ERROR or SKIPPED for
+each check. `short_circuit=True` runs reliability and deterministic checks
+before `JudgeScorer` and stops at the first failure.
 Use OutputScorer for text, regex, tool budget and follow-up checks. Pass
 result_predicate to ToolCallScorer to check each clean ToolExecution.
 Use ascore() or the suite runner for async predicates.
@@ -146,13 +145,6 @@ Static and custom references use the serialized character count. No URL is fetch
 GroundednessScorer handles case criteria by default. Missing evidence is a
 failure even if structural citations are optional. For a refusal, replace the
 checks with a deterministic policy and an ordinary judge.
-
-Migrate an existing benchmark by mapping its acceptable pages to expected and
-using HitRate for the old any-page recall threshold. Keep the application search
-function and set match_on="path". Replace a combined scorer with a list of checks
-and short_circuit=True. Leave criteria on the case. Register a product subset via
-`replace(release, id="product", cases=release.select(tag="product"))` (from `dataclasses`) and keep cases with side
-effects local.
 
 ## Optional evidence and tool checks
 
