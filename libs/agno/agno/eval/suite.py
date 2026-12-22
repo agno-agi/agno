@@ -146,6 +146,10 @@ class Case:
             return
         if sum(isinstance(s, JudgeScorer) and s.use_case_criteria for s in self._checks()) > 1:
             raise ValueError("only one judge can handle case criteria")
+        if self.judge_mode == JudgeMode.NUMERIC and any(
+            isinstance(s, JudgeScorer) and s.use_case_criteria and s.mode != "numeric" for s in self._checks()
+        ):
+            raise ValueError("numeric case criteria require a numeric JudgeScorer")
         # Exactly one of agent/team: neither has anything to run, both is ambiguous.
         if self.agent is None and self.team is None:
             raise ValueError(f"case {self.name!r}: provide one of 'agent' or 'team'")

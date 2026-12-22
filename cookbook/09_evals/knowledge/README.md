@@ -66,12 +66,15 @@ array distinguishes PASS, FAIL, ERROR and SKIPPED. short_circuit=True runs
 reliability and deterministic checks before JudgeScorer and stops at failure.
 Use OutputScorer for text, regex, tool budget and follow-up checks. Pass
 result_predicate to ToolCallScorer to check each clean ToolExecution.
+Use ascore() or the suite runner for async predicates.
 
 Criteria normally trigger an independent judge. Set use_case_criteria=True on
-one JudgeScorer to grade them there. Its instructions and criteria are trusted.
+one JudgeScorer to grade them there. A numeric case requires a numeric judge
+and must meet both thresholds. Its instructions and criteria are trusted.
 Input, expected, output and reference are fenced as data. A reference can be
 static or a sync/async function accepting run and optionally a keyword named
-case. Missing and oversized evidence fail before the judge. Use CodeScorer for
+case. Missing and oversized evidence fail before the judge. Resolver outages
+are execution errors and exit with code 2. Use CodeScorer for
 application policy. Passing a single suite or list of Case objects retains the
 original CLI and JSON contract.
 

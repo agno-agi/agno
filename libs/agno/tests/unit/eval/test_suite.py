@@ -2234,3 +2234,82 @@ async def test_composed_timeout_and_cleanup():
     result = (await arun_cases([case])).results[0]
     assert result.timed_out and events == ["resource"]
     assert [r.status for r in result.scorer_results] == ["ERROR", "SKIPPED"]
+
+
+@pytest.mark.parametrize("composed", [False, True])
+def test_suite_honors_judge_override(composed):
+    from unittest.mock import AsyncMock
+
+    from agno.scorer import JudgeScorer, Score
+
+    class CustomJudge(JudgeScorer):
+        async def ascore(self, run, expected=None):
+            return Score(0, False, "reject")
+
+    judge = CustomJudge("openai:gpt-6.1-terra")
+    judge._evaluator = SimpleNamespace(arun=AsyncMock())
+    kwargs = {"scorers": [judge]} if composed else {"scorer": judge}
+    row = run_cases([Case("custom", "q", StubAgent(), **kwargs)]).results[0]
+    assert not row.error and not row.score.passed and "reject" in row.score.reason
+    judge._evaluator.arun.assert_not_awaited()
+
+
+def test_composed_numeric_judge_respects_both_thresholds():
+    from unittest.mock import AsyncMock
+
+    from agno.scorer import JudgeScorer
+    from agno.scorer.judge import NumericJudgeResponse
+
+    judge = JudgeScorer("openai:gpt-6.1-terra", mode="numeric", threshold=7, use_case_criteria=True)
+    judge._evaluator = SimpleNamespace(
+        arun=AsyncMock(return_value=SimpleNamespace(content=NumericJudgeResponse(score=8, reason="ok")))
+    )
+    items = [
+        Case(
+            str(bar),
+            "q",
+            StubAgent(),
+            criteria="accurate",
+            judge_mode=JudgeMode.NUMERIC,
+            judge_threshold=bar,
+            scorers=[judge],
+        )
+        for bar in (9, 8)
+    ]
+    rows = run_cases(items).results
+    assert [row.judge_passed for row in rows] == [False, True]
+    assert [row.score.passed for row in rows] == [False, True]
+    assert judge.threshold == 7 and judge._evaluator.arun.await_count == 2
+    with pytest.raises(ValueError, match="numeric JudgeScorer"):
+        Case(
+            "bad",
+            "q",
+            StubAgent(),
+            criteria="accurate",
+            judge_mode=JudgeMode.NUMERIC,
+            scorer=JudgeScorer("openai:gpt-6.1-terra", use_case_criteria=True),
+        )
+
+
+@pytest.mark.parametrize("outage", [False, True])
+def test_evidence_outage_is_an_execution_error(outage):
+    from unittest.mock import AsyncMock
+
+    from agno.eval import run_evals
+    from agno.scorer import JudgeScorer
+
+    async def resolve(run):
+        if outage:
+            raise ConnectionError("private")
+        return []
+
+    judge = JudgeScorer("openai:gpt-6.1-terra", reference=resolve)
+    judge._evaluator = SimpleNamespace(arun=AsyncMock())
+    group = EvalSuite("answers", (Case("q", "q", StubAgent(), scorer=judge),))
+    report = run_evals([group])
+    row = report.results["answers"].results[0]
+    assert report.exit_code == (2 if outage else 1)
+    assert row.scorer_results[0].status == ("ERROR" if outage else "FAIL")
+    if outage:
+        assert "ConnectionError" in row.error and "private" not in row.error
+    judge._evaluator.arun.assert_not_awaited()

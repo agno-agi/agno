@@ -208,3 +208,27 @@ def test_evidence_sync_static_and_missing():
             assert "data" in scorer._evaluator.prompts[0]
         else:
             assert result.detail["stage"] == "evidence"
+
+
+def test_evidence_requires_actual_payload():
+    from agno.knowledge.document import Document
+    from agno.models.message import MessageReferences
+    from agno.tools.function import ToolResult
+
+    run = RunOutput(content="ok", references=[MessageReferences(query="q", references=[], time=0.2)])
+    for source in (
+        lambda run: run.references,
+        Document(content="", name="empty"),
+        {"results": [], "error": "Lookup failed"},
+        ToolResult(content="failed", is_error=True),
+        ToolResult(content='{"results": [], "error": "offline"}'),
+        {"results": [{"name": "empty", "content": " "}], "count": 1},
+    ):
+        scorer = JudgeScorer(_JUDGE_MODEL, reference=source)
+        scorer._evaluator = _StubEvaluator(BinaryJudgeResponse(passed=True, reason="ok"))
+        assert not scorer.score(run).passed
+        assert not scorer._evaluator.prompts
+    run.references[0].references = [{"content": "proof"}]
+    scorer = JudgeScorer(_JUDGE_MODEL, reference=lambda run: run.references)
+    scorer._evaluator = _StubEvaluator(BinaryJudgeResponse(passed=True, reason="ok"))
+    assert scorer.score(run).passed
