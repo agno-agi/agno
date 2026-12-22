@@ -514,6 +514,13 @@ async def _queue_snapshot(
     """Keep the cached comparison in step with a retry or termination between cases."""
     data = {**saved, "summary": {**saved["summary"], "status": status}}
     data.pop("error", None)
+    if status == "RUNNING" and any(case.get("skipped") for case in saved.get("cases", [])):
+        # A timeout fills out the terminal row with skipped cases. On retry only completed
+        # cases count as progress, or the first new checkpoint can look like a stale write.
+        data["cases"] = [case for case in saved["cases"] if not case.get("skipped")]
+        finished = SuiteResult(results=[CaseResult._from_dict(case) for case in data["cases"]])
+        data["summary"] = finished.to_dict()["summary"]
+        data["summary"].update(status=status, total=saved["summary"]["total"], completed=len(data["cases"]))
     if status == "ERROR":
         data["error"] = error
     payload = job.get("payload") or {}
