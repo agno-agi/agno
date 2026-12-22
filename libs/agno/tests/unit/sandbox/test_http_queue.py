@@ -574,3 +574,18 @@ async def test_idempotent_retry_of_a_stored_agent_compares_the_pin_not_the_publi
     assert await sandbox.enqueue_sandbox_run(agent, FakeWorker(db, registry, []), scope=scope, **submit) is original
     with pytest.raises(HTTPException, match="different input or options"):
         await sandbox.enqueue_sandbox_run(agent, FakeWorker(db, registry, []), scope={**scope, "pinned": 2}, **submit)
+
+
+@pytest.mark.asyncio
+async def test_sandbox_env_cannot_be_submitted_as_run_options(accepted, db, registry_sandbox):
+    agent = ClaudeAgent(id="coder", db=db, sandbox=registry_sandbox)
+    with pytest.raises(ValueError, match="Unsupported sandbox run options: sandbox_env"):
+        await sandbox.enqueue_sandbox_run(
+            agent,
+            FakeWorker(None, None, [agent]),
+            input="hello",
+            session_id="s1",
+            user_id=None,
+            kwargs={"sandbox_env": {"GH_TOKEN": "injected"}},
+        )
+    assert accepted == []

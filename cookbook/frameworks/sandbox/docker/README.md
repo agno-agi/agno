@@ -2,6 +2,19 @@
 
 `DockerSandbox` gives each session its own container on a Docker daemon you operate, for trusted teams. The concepts shared with other providers, the checkpoint archive, how a turn completes and the session coordinator, are in the [parent README](../README.md); this folder shows the Docker provider end to end.
 
+## Review and improve a PR
+
+[review_and_improve_pr.py](review_and_improve_pr.py) runs Claude Code and Codex as parallel reviewers, then gives a separate Claude Code conversation both reports. It repeats this three times. Running the script can push commits to the PR branch. Use a trusted same-repository PR, the local sandbox image, PostgreSQL and both harness sign-ins. Give the review token read access and restrict the write token to the intended repository. Code and tests running in each sandbox can read that session’s credentials.
+
+Agno calls the synchronous Python provider during workflow validation and when starting each sandbox turn. Use a fast local lookup or an application-managed cache. Return a credential for each variable you want to set and None for each variable you want to remove. Agno treats every nonempty value as a secret and requires at least four characters so a one-character flag cannot match ordinary run data. It redacts literal matches in runtime output and rejects checkpoints containing their literal or JSON-escaped values, so use distinct tokens and keep ordinary flags in the sandbox configuration. The framework checks the effective environment on every turn, including a cold restore. Start a new session after rotating any credential in that environment, including an inherited model key. Each role keeps one conversation per agent and workflow session. Direct Python calls can pass the same provider object with an explicit session ID.
+
+```python
+reader = SandboxEnv("review", lambda: github_env("GITHUB_READ_TOKEN"))
+await claude.arun("Review this PR", session_id=review_session_id, sandbox_env=reader)
+```
+
+Register the workflow in Python on each worker. Saved step definitions carry only a requirement for the provider. Database listings show the saved steps. Executing a saved step requires its trusted Python configuration. Direct background submissions cannot carry a provider. Upgrade the AgentOS workers and rebuild the sandbox image before enabling scoped runs. Agno checks image support before starting a turn. With scoped credentials, progress and approvals can stream. The completed answer is emitted in one piece so a credential split across text deltas stays private. A credential in an approval request or structured result stops the turn. If a native transcript contains a credential, Agno returns the checked answer with a warning that the files and conversation could not be checkpointed.
+
 ## Warm reuse between turns
 
 ```bash

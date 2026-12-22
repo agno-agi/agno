@@ -568,6 +568,22 @@ class CheckpointArchive:
         _validate_link_graph(members)
         return manifest, members
 
+    def _check_secrets(self, source: Path, secrets: Sequence[str]) -> None:
+        """Reject a literal credential copied into a workspace, filename or native transcript."""
+        from agno.sandbox.environment import _secret_spellings
+
+        needles = [value.encode() for value in _secret_spellings(secrets)]
+        if not needles:
+            return
+        overlap = max(map(len, needles)) - 1
+        tail = b""
+        with _archive_bytes(source, self.limits) as stream:
+            while chunk := stream.read(_CHUNK):
+                data = tail + chunk
+                if any(needle in data for needle in needles):
+                    raise CheckpointContentError("Sandbox credential found in checkpoint; refusing to save it")
+                tail = data[-overlap:] if overlap else b""
+
     def validate(self, source: Path) -> Dict[str, Any]:
         """Validate archive framing, roots, metadata and the complete link graph without extracting."""
         with _archive_bytes(Path(source), self.limits) as stream:

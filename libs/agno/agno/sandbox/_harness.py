@@ -13,7 +13,7 @@ import time
 import weakref
 from dataclasses import MISSING, asdict, fields
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, AsyncGenerator, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, AsyncGenerator, Dict, List, Mapping, Optional, Tuple
 from uuid import uuid4
 
 from agno.models.message import Message
@@ -388,7 +388,15 @@ def _execution(agent: "BaseExternalAgent", input: Any, kwargs: Dict[str, Any]) -
     agent._check_subscription()
     # Metadata for the session the turn creates, set by the host for a team member; not a run option.
     session_metadata = kwargs.pop("_session_metadata", None)
+    sandbox_env = kwargs.pop("sandbox_env", None)
     options = submission(agent, input, kwargs)
+    environment: Mapping[str, str] = env(agent)
+    if sandbox_env is not None:
+        from agno.sandbox.environment import SandboxEnv
+
+        if not isinstance(sandbox_env, SandboxEnv):
+            raise ValueError("sandbox_env requires a Python SandboxEnv")
+        environment = sandbox_env._resolve(environment)
     config = _config(agent, options.get("output_schema"))
     if session_metadata and (session_metadata.get("team_id") or session_metadata.get("workflow_id")):
         config["_nested_native_hitl"] = True
@@ -402,7 +410,7 @@ def _execution(agent: "BaseExternalAgent", input: Any, kwargs: Dict[str, Any]) -
         user_id=kwargs.get("user_id"),
         agent_name=agent.name,
         config=config,
-        env=env(agent),
+        env=environment,
         queue_attempt=owner.attempt if owner is not None else None,
         execution_timeout=_sandbox(agent).execution_timeout,
         **decode_media(options.get("media", [])),

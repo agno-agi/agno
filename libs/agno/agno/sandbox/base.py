@@ -26,7 +26,16 @@ def _identity(
         raise ValueError("Sandbox agent id must be None or a nonempty string")
     if type(generation) is not int or generation < 1:
         raise ValueError("Sandbox generation must be a positive integer")
+    from agno.sandbox.environment import _SessionEnv
+
     values = dict(env or {})
+    if isinstance(env, _SessionEnv):
+        values["AGNO_SANDBOX_SECRET_KEYS"] = json.dumps(env.secret_keys)
+    if isinstance(env, _SessionEnv) and env.unset:
+        # Mask image / platform defaults even on older images. Current runtimes
+        # also remove the names before launching the worker.
+        values.update(dict.fromkeys(env.unset, ""))
+        values["AGNO_SANDBOX_UNSET"] = json.dumps(env.unset)
     for key, value in values.items():
         if (
             not isinstance(key, str)
@@ -147,6 +156,11 @@ class Sandbox(ABC):
         may keep compute the lookup itself started for that create to claim.
         """
         raise NotImplementedError("This provider does not support generation reconciliation")
+
+    async def _afind_for_cleanup(self, session_id: str, *, agent_id: str, generation: int) -> Optional[SandboxHandle]:
+        """Locate an orphan for destruction under the coordinator's fenced stop lease."""
+        # Providers which match on environment as well as generation override this lookup.
+        return await self.afind(session_id, agent_id=agent_id, generation=generation)
 
     def find(
         self,

@@ -325,3 +325,44 @@ async def test_durable_continue_is_refused_at_the_cap_before_the_ticket_flips(ws
         await env.stream.complete_run(first, RunStatus.completed)
         await env.stream.complete_run(second, RunStatus.completed)
         await env.router.cancel_subscription_pump(env.ws)
+
+
+@pytest.mark.asyncio
+async def test_scoped_ws_continuation_refuses_feedback_before_changing_the_ticket(ws_env, monkeypatch):
+    from agno.agents.claude import ClaudeAgent
+    from agno.sandbox import SandboxEnv
+    from agno.sandbox.docker import DockerSandbox
+    from agno.workflow import Step
+
+    env = ws_env
+    secret = "fixture-private-token"
+    env.workflow.steps = [
+        Step(
+            agent=ClaudeAgent(sandbox=DockerSandbox(image="unused")),
+            sandbox_env=SandboxEnv("reader", lambda: {"GH_TOKEN": secret}),
+        )
+    ]
+    paused = SimpleNamespace(is_paused=True, metadata={}, step_requirements=[])
+
+    async def get_paused(**kwargs):
+        return paused
+
+    monkeypatch.setattr(env.workflow, "aget_run_output", get_paused)
+
+    async def cas(*args, **kwargs):
+        pytest.fail("a rejected continuation must leave its ticket paused")
+
+    monkeypatch.setattr(env.router, "acontinue_via_queue", cas)
+    await env.router.handle_workflow_continue_via_websocket(
+        env.ws,
+        {
+            "workflow_id": "wf1",
+            "run_id": "r-paused",
+            "session_id": "s1",
+            "step_requirements": [{"step_id": "step", "user_input": {"review": secret}}],
+        },
+        env.os,
+    )
+    assert paused.step_requirements == []
+    assert env.ws.sent[-1]["error_type"] == "input_check_error"
+    assert secret not in str(env.ws.sent)

@@ -69,7 +69,7 @@ from agno.utils.string import parse_response_dict_str, parse_response_model_str
 if TYPE_CHECKING:
     from agno.compaction.types import CompactionResult
     from agno.registry import Registry
-    from agno.sandbox import Sandbox
+    from agno.sandbox import Sandbox, SandboxEnv
     from agno.sandbox.checkpoint import CheckpointRef, CheckpointStore
     from agno.sandbox.repository import Repository
     from agno.tools.component import ComponentTool
@@ -757,14 +757,21 @@ class BaseExternalAgent:
         run_id: Optional[str] = None,
         background: bool = False,
         yield_run_output: bool = False,
+        sandbox_env: Optional["SandboxEnv"] = None,
         **kwargs: Any,
     ) -> Union[Coroutine[Any, Any, RunOutput], AsyncIterator[Union[RunOutputEvent, RunOutput, str]]]:
         """Await a result, or iterate events when stream=True.
+
+        sandbox_env accepts a trusted SandboxEnv on foreground sandbox runs.
+        Reuse the same credentials for every turn of a session.
 
         yield_run_output appends the terminal RunOutput to a stream. Background
         streams yield SSE strings rather than event objects. Separate media
         arguments require adapter support; unsupported media fails before work starts.
         """
+        if sandbox_env is not None:
+            self._check_sandbox_env(sandbox_env, background)
+            kwargs["sandbox_env"] = sandbox_env
         if "repository" in kwargs:
             raise ValueError("repository is agent configuration; set agent.repository=Repository(...)")
         kwargs.update(self._media_kwargs(images=images, audio=audio, videos=videos, files=files))
@@ -891,15 +898,22 @@ class BaseExternalAgent:
         run_id: Optional[str] = None,
         background: bool = False,
         yield_run_output: bool = False,
+        sandbox_env: Optional["SandboxEnv"] = None,
         **kwargs: Any,
     ) -> Union[RunOutput, Iterator[Union[RunOutputEvent, RunOutput]]]:
         """Run synchronously, or iterate events when stream=True.
+
+        sandbox_env accepts a trusted SandboxEnv on foreground sandbox runs.
+        Reuse the same credentials for every turn of a session.
 
         Background work requires arun on a persistent event loop. With
         yield_run_output=True, a stream ends with the terminal RunOutput.
         """
         if background:
             raise ValueError("Use arun(background=True) on a persistent event loop")
+        if sandbox_env is not None:
+            self._check_sandbox_env(sandbox_env, background)
+            kwargs["sandbox_env"] = sandbox_env
         if "repository" in kwargs:
             raise ValueError("repository is agent configuration; set agent.repository=Repository(...)")
         kwargs.update(self._media_kwargs(images=images, audio=audio, videos=videos, files=files))
@@ -910,6 +924,12 @@ class BaseExternalAgent:
                 input, session_id=session_id, user_id=user_id, yield_run_output=yield_run_output, **kwargs
             )
         return run_coroutine_sync(self._arun_non_stream(input, session_id=session_id, user_id=user_id, **kwargs))
+
+    def _check_sandbox_env(self, sandbox_env: "SandboxEnv", background: bool) -> None:
+        from agno.sandbox import SandboxEnv
+
+        if self.sandbox is None or background or not isinstance(sandbox_env, SandboxEnv):
+            raise ValueError("sandbox_env requires a Python SandboxEnv and a foreground sandboxed agent")
 
     def _media_kwargs(self, **media: Any) -> Dict[str, Any]:
         """Adapters supporting media must override this and forward it to their SDK."""
@@ -1102,6 +1122,14 @@ class BaseExternalAgent:
             # elsewhere; a value JSON cannot hold fails the member's run instead of the team's tool call.
             forwarded["metadata"] = to_json_types(forwarded["metadata"])
         forwarded["session_id"] = self._state_session_id(team_session_id, self._parent_id(team_id, workflow_id))
+        if kwargs.get("sandbox_env") is not None:
+            import hashlib
+
+            override = kwargs["sandbox_env"]
+            forwarded["sandbox_env"] = override
+            # Hash the tuple so user-chosen parent ids cannot alias another workflow or role.
+            identity = [workflow_id, team_id, team_session_id, self.get_id(), override.session]
+            forwarded["session_id"] = "sandbox-" + hashlib.sha256(json.dumps(identity).encode()).hexdigest()
         # The sandbox creates this session; this links it back to its team or workflow, as for other agents.
         forwarded["_session_metadata"] = self._parent_metadata(team_id, workflow_id)
         forwarded["run_id"] = f"{member_run_id}.sandbox"
@@ -1146,16 +1174,19 @@ class BaseExternalAgent:
 
         The team stores it like any member run, and the leader reads its content instead of an exception."""
         cancelled = isinstance(error, RunCancelledException)
+        # A failure can precede credential validation (for example, an invalid attachment).
+        # The parent can record the error, but must not copy that unchecked prompt or media.
+        scoped = kwargs.get("sandbox_env") is not None
         if not cancelled:
             log_warning(f"Sandboxed agent '{self.get_id()}' failed as a team member or workflow step: {error}")
         run = self._build_run_output(
             member_run_id,
             team_session_id,
             kwargs.get("user_id"),
-            input,
+            None if scoped else input,
             "Run cancelled" if cancelled else str(error),
             RunStatus.cancelled if cancelled else RunStatus.error,
-            media=kwargs.get("media"),
+            media=None if scoped else kwargs.get("media"),
         )
         if not cancelled:
             run.metadata = self._failure_metadata(error)
@@ -2184,6 +2215,15 @@ class BaseExternalAgent:
             run.forked_from_run_id = continuation.forked_from_run_id
             run.forked_from_message_index = continuation.forked_from_message_index
         self._annotate_run_output(run, run_state)
+        # Only the dedicated sandbox worker sets this on its local harness.
+        if secrets := getattr(self, "_sandbox_output_secrets", ()):
+            from agno.sandbox.environment import _redact
+
+            if isinstance(run.content, str):
+                run.content = _redact(run.content, secrets)
+            for message in run.messages or []:
+                if message.role == "assistant" and isinstance(message.content, str):
+                    message.content = _redact(message.content, secrets)
 
     def _annotate_run_output(self, run: RunOutput, run_state: Dict[str, Any]) -> None:
         """Attach adapter-specific per-message data recorded in run_state during the run."""
