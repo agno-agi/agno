@@ -770,6 +770,8 @@ class OpenAIResponses(Model):
             if message is instructions_message:
                 continue
 
+            phase = message.provider_data.get("phase") if message.provider_data is not None else None
+
             # Without a response to chain from, replay reasoning before the assistant's text or
             # function calls. The chain is absent when the model is configured without it, and
             # also when it was severed at request time - compaction drops response_id from the
@@ -853,6 +855,11 @@ class OpenAIResponses(Model):
                 include_item_ids = (
                     replayed_reasoning or not self._using_reasoning_model() or self._effective_store() is False
                 )
+                # Resend the commentary that came with the calls, ahead of them as the model wrote it
+                if phase is not None and message.content:
+                    formatted_messages.append(
+                        {"role": self.role_map[message.role], "content": message.content, "phase": phase}
+                    )
                 for tool_call in message.tool_calls:
                     function_call: Dict[str, Any] = {
                         "type": "function_call",
@@ -867,7 +874,11 @@ class OpenAIResponses(Model):
             elif message.role == "assistant":
                 # Handle null content by converting to empty string
                 content = message.content if message.content is not None else ""
-                formatted_messages.append({"role": self.role_map[message.role], "content": content})
+                assistant_input: Dict[str, Any] = {"role": self.role_map[message.role], "content": content}
+                # Resend the phase the model assigned to this message
+                if phase is not None:
+                    assistant_input["phase"] = phase
+                formatted_messages.append(assistant_input)
 
         return formatted_messages
 
@@ -1422,11 +1433,23 @@ class OpenAIResponses(Model):
         # Add role
         model_response.role = "assistant"
         reasoning_summary: Optional[str] = None
+        message_phase: Optional[str] = None
+        final_answer: Optional[str] = None
 
         for output in response.output:
             # Add content
             if output.type == "message":
                 model_response.content = response.output_text
+
+                # Newer models label each message as "commentary" (a draft or preamble) or "final_answer"
+                phase = getattr(output, "phase", None)
+                if phase is not None:
+                    text = "".join(content.text for content in output.content if content.type == "output_text")
+                    # A message without text, such as a refusal, adds nothing to the content the phase describes
+                    if text:
+                        message_phase = phase
+                        if phase == "final_answer":
+                            final_answer = text
 
                 # Add citations
                 citations = Citations()
@@ -1477,6 +1500,16 @@ class OpenAIResponses(Model):
                             summary_text = getattr(summary, "text", None)
                         if summary_text:
                             reasoning_summary = (reasoning_summary or "") + summary_text
+
+        # Keep commentary out of the content when the response has a final answer,
+        # and store the phase so it is sent back with the assistant message in history
+        if final_answer is not None:
+            model_response.content = final_answer
+            message_phase = "final_answer"
+        if message_phase is not None:
+            if model_response.provider_data is None:
+                model_response.provider_data = {}
+            model_response.provider_data["phase"] = message_phase
 
         # Add reasoning content
         if reasoning_summary is not None:
