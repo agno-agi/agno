@@ -15,8 +15,7 @@ from importlib import import_module
 
 from agno.eval.accuracy import AccuracyEval, AccuracyResult
 from agno.models.anthropic import Claude
-from agno.os import AgentOS
-from agno.os.settings import AgnoAPISettings
+from agno.os import AgentOS, AgentOSSettings
 
 agents_module = import_module("cookbook.05_agent_os.24_showcase._agents")
 teams_module = import_module("cookbook.05_agent_os.24_showcase._teams")
@@ -46,7 +45,7 @@ agent_os = AgentOS(
     teams=[finance_team],
     knowledge=[agno_docs],
     tracing=True,
-    settings=AgnoAPISettings(os_security_key=security_key),
+    settings=AgentOSSettings(os_security_key=security_key),
 )
 app = agent_os.get_app()
 
