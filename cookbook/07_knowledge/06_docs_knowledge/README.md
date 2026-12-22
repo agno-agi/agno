@@ -39,6 +39,7 @@ Set `OPENAI_API_KEY` before running. **The first refresh embeds the entire site.
 | [08_filesystem.py](08_filesystem.py) | Browse files and give an agent read-only tools. |
 | [09_local.py](09_local.py) | Index a development server and cite its browser URL. |
 | [10_page_context.py](10_page_context.py) | Share compact search between a tool and conversation-aware context. |
+| [11_shared_tools.py](11_shared_tools.py) | Register the same search and filesystem tools with an Agent and MCP. |
 
 ## PostgreSQL connections
 
@@ -134,6 +135,39 @@ print(result.text, result.errors)
 
 The default tool transport is chat. The adapter caches bounded bodies per instance and checks current publication before reuse. PostgreSQL remains authoritative across replicas.
 
+## Share tools with Agent, Team and MCP
+
+[11_shared_tools.py](11_shared_tools.py) uses its own named storage. Install the MCP extra
+with `pip install -e 'libs/agno[pages,openai,os,mcp]'`. Set `DB_URL`, `DOCS_URL` and
+`OPENAI_API_KEY` as above. To publish a small site and serve it, run these commands
+from this directory. The first command embeds the site. Starting the server alone
+leaves the index untouched.
+
+```bash
+python 11_shared_tools.py --refresh
+python 11_shared_tools.py
+```
+
+Pass the same list to `Agent(tools=...)`, `Team(tools=...)` and
+`MCPConfig(tools=..., default_tools=False)`. Each shared toolkit provides both sync and
+async execution. The default `chat` transport still returns strings and `mcp` still
+publishes typed results, including command metadata.
+
+- `get_tools(page_results=True, transport="shared")` uses `CompactPageSearch()` by
+  default. Supply `page_output` to share formatting with context. The model sees JSON
+  and MCP also gets the structured payload and matching score schema. Each query and
+  up to three alternatives must be nonblank and at most 500 characters each.
+  No matches and partial coverage are successful. Invalid input and outages fail
+  explicitly. Set `CompactPageSearch.unavailable_message` for the outage text.
+- `filesystem.tools(transport="shared")` returns readable text and reports command
+  failures, missing paths, empty indexes and unavailable storage as errors.
+  Use `empty_index_message` and `unavailable_message` to customize the defaults
+  `The page index is empty.` and `page_unavailable`. The command JSON budget defaults
+  to 32,000 bytes. Direct callers can inspect `run_command_result(...).empty_index`
+  without parsing text. This flag stays out of the existing MCP response.
+- Set `tool_name` and `tool_title` on either factory. Pass the full description,
+  including examples, as `tool_description` for search or `description` for commands.
+
 ## Compact results and context
 
 `docs.search_pages()` returns a rich `SearchResult` with storage paths, chunk IDs and ranks.
@@ -202,12 +236,9 @@ Use the original content database and catalog, filesystem table and namespace, v
 from os import environ
 
 from agno.db.postgres import PostgresDb
-from agno.fs import FileSystem
-from agno.fs.db import DbFileSystem
 from agno.knowledge import DocsKnowledge
 from agno.knowledge.embedder.openai import OpenAIEmbedder
 from agno.knowledge.page import DocumentationMarkdown, PageSearchConfig
-from agno.vectordb.pgvector import HNSW, PgVector, SearchType
 
 db = PostgresDb(db_url=environ["DB_URL"], db_schema="ai")
 docs = DocsKnowledge(
@@ -218,20 +249,10 @@ docs = DocsKnowledge(
     public_url=environ.get("DOCS_PUBLIC_URL"),
     transform=DocumentationMarkdown(profile="fumadocs", strip_esm=False),
     index_version="1",
-    page_store=FileSystem(
-        DbFileSystem(db=db, table_name="docs_files", db_schema="ai"),
-        namespace="agno-docs",
-        max_file_bytes=4 * 1024 * 1024,
-        max_namespace_bytes=256 * 1024 * 1024,
-    ),
-    vector_db=PgVector(
-        db=db,
-        schema="ai",
-        table_name="docs_knowledge",
-        search_type=SearchType.hybrid,
-        vector_index=HNSW(ef_search=200),
-        embedder=OpenAIEmbedder(id="text-embedding-3-small", dimensions=1536),
-    ),
+    namespace="agno-docs",
+    files_table="docs_files",
+    vectors_table="docs_knowledge",
+    embedder=OpenAIEmbedder(id="text-embedding-3-small", dimensions=1536),
     page_search=PageSearchConfig(
         enable_seqscan=False,
         parallel_setup_cost=0,
@@ -244,6 +265,17 @@ docs.setup()
 print(docs.inspect_page_source())
 ```
 
+Set any of `namespace`, `files_table` and `vectors_table` independently. Omitted values
+keep the existing defaults of `docs-<ID hash>`, `agno_docs_files` and `docs_<ID hash>`.
+Table names are unqualified PostgreSQL identifiers in `db.db_schema`. Allow room for
+the `_knowledge` suffix on the files table. The shared namespace follows FileSystem
+normalization. Use an explicit `page_store` for different limits or a separate schema,
+and `vector_db` for custom index settings or a separate vector schema. Configure
+names on each supplied adapter. Combining `page_store` with `namespace` or `files_table`,
+or `vector_db` with `vectors_table`, raises an error.
+
+Switching from equivalent adapters preserves the namespace lock, source binding,
+page revisions and vectors without a migration or re-embedding.
 Keep the original name for saved references. Compare the printed binding and a few page revisions with the old instance before refreshing. An unchanged site with valid vectors should report `unchanged`. **Removing the explicit version switches fingerprints and rebuilds the index on the next refresh.** Schedule this deliberately if you want to switch to automatic versioning.
 
 If setup raises `SchemaOutdatedError`, stop writers and back up the database. Verify the exact schema and table. For a legacy filesystem keyed by `(namespace, path)`, review [the PostgreSQL migration](../../../libs/agno/migrations/migrate_filesystem_postgres.py) and run `DbFileSystem(db=db, table_name="docs_files", db_schema="ai").upgrade_schema()` once on the matching database. This adds the shared user partition. Run setup again before serving traffic. Setup never performs this migration. If setup reports missing data columns, verify the table name and restore the correct schema from backup before starting.

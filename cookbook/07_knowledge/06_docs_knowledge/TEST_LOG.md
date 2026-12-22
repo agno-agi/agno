@@ -117,3 +117,13 @@ an explicit setup call.
 **Result:** The compact JSON included a citation URL and revision. Both requests received complete pages. The follow-up searched the current question, the previous one and both together.
 
 ---
+
+### 11_shared_tools.py
+
+**Status:** PASS
+
+**Description:** Ran both branches of `cookbook/07_knowledge/06_docs_knowledge/11_shared_tools.py` against disposable PostgreSQL with a fixture site, deterministic embeddings and the HTTP server start mocked.
+
+**Result:** The refresh published one page. A fresh instance prefetched its full text. An in-process MCP client discovered both tools, matched structured search results to JSON text and read the page with `cat`.
+
+---
