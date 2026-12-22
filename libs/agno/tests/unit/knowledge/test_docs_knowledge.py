@@ -281,3 +281,16 @@ def test_rejected_setup_submission_preserves_ready_instance(db, monkeypatch):
         docs.setup()
     assert docs._page_ready
     docs._ensure_page_setup()
+
+
+@pytest.mark.parametrize("mode", ["transaction", "statement"])
+def test_page_storage_rejects_incompatible_endpoint_before_setup(mode):
+    from agno.db.postgres import create_postgres_engine
+
+    engine = create_postgres_engine("postgresql://user:secret@localhost:5432/db", pooler_mode=mode)
+    event.listen(engine, "do_connect", lambda *args: pytest.fail("attempted page setup"))
+    database = PostgresDb(db_engine=engine)
+    with pytest.raises(ValueError, match="direct or session-pooled") as error:
+        DocsKnowledge(db=database, url=SITE)
+    assert "secret" not in str(error.value)
+    engine.dispose()
