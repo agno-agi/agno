@@ -153,28 +153,39 @@ leaves the index untouched.
 
 ```bash
 python 11_shared_tools.py --refresh
+python 11_shared_tools.py --check "How do I create an agent?" /first-agent
 python 11_shared_tools.py
 ```
+
+Choose a question and an indexed site path for `--check`. It prints a direct search
+and page read, then runs one separate evaluation search for the same question.
+`SearchEval(search=search, cases=cases, match_on="path", corpus=docs)` checks the
+published revision and scores only the sections the tool kept within its byte
+budget. An empty result is a miss. An explicit tool failure counts as an error.
+Use `tool_name="search_manual"` for a multi-tool toolkit. Registered searches
+receive `query=`. For other signatures, pass a positional search callable.
 
 Pass the same list to `Agent(tools=...)`, `Team(tools=...)` and
 `MCPConfig(tools=..., default_tools=False)`. Each shared toolkit provides both sync and
 async execution. The default `chat` transport still returns strings and `mcp` still
 publishes typed results, including command metadata.
 
-- `get_tools(page_results=True, transport="shared")` uses `CompactPageSearch()` by
+- `docs.search_tool()` uses `CompactPageSearch()` by
   default. Supply `page_output` to share formatting with context. The model sees JSON
   and MCP also gets the structured payload and matching score schema. Each query and
   up to three alternatives must be nonblank and at most 500 characters each.
   No matches and partial coverage are successful. Invalid input and outages fail
   explicitly. Set `CompactPageSearch.unavailable_message` for the outage text.
-- `filesystem.tools(transport="shared")` returns readable text and reports command
+- `docs.filesystem.tool()` returns readable text and reports command
   failures, missing paths, empty indexes and unavailable storage as errors.
   Use `empty_index_message` and `unavailable_message` to customize the defaults
   `The page index is empty.` and `page_unavailable`. The command JSON budget defaults
   to 32,000 bytes. Direct callers can inspect `run_command_result(...).empty_index`
   without parsing text. This flag stays out of the existing MCP response.
-- Set `tool_name` and `tool_title` on either factory. Pass the full description,
-  including examples, as `tool_description` for search or `description` for commands.
+- Set `name`, `title` and `description` on either factory. They return one toolkit
+  each. The original `get_tools(page_results=True, transport="shared")` and
+  `filesystem.tools(transport="shared")` keep their arguments and return types.
+  Use `get_tools()` for document search.
 
 ## Compact results and context
 
