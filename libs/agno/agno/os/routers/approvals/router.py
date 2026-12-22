@@ -35,7 +35,7 @@ def get_approval_router(os_db: Any, settings: Any) -> APIRouter:
 
     Args:
         os_db: The AgentOS-level DB adapter (must support approval methods).
-        settings: AgnoAPISettings instance.
+        settings: AgentOSSettings instance.
 
     Returns:
         An APIRouter with all approval endpoints attached.
