@@ -844,6 +844,12 @@ class WorkflowRunOutput:
                 visit(result)
         return failures
 
+    async def araise_for_status(
+        self, *, check_steps: bool = True, expected_steps: Optional[Sequence[str]] = None
+    ) -> None:
+        """Apply the same status checks as raise_for_status."""
+        self.raise_for_status(check_steps=check_steps, expected_steps=expected_steps)
+
     def raise_for_status(self, *, check_steps: bool = True, expected_steps: Optional[Sequence[str]] = None) -> None:
         """Raise RunStatusError unless the workflow completed successfully.
 

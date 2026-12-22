@@ -217,3 +217,22 @@ def test_expected_steps_still_require_completed_run(status):
 def test_invalid_expected_steps(invalid):
     with pytest.raises(TypeError, match="expected_steps"):
         completed().raise_for_status(expected_steps=invalid)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cls", [RunOutput, TeamRunOutput, WorkflowRunOutput])
+async def test_async_status_checks(cls):
+    run = cls(run_id="r", session_id="s", status=RunStatus.completed)
+    await run.araise_for_status()
+    run.status = RunStatus.cancelled
+    with pytest.raises(RunStatusError) as exc:
+        await run.araise_for_status()
+    assert exc.value.status is RunStatus.cancelled
+
+
+@pytest.mark.asyncio
+async def test_async_workflow_checks_forward_options():
+    run = WorkflowRunOutput(status=RunStatus.completed, step_results=[StepOutput(step_name="first", success=False)])
+    await run.araise_for_status(check_steps=False)
+    with pytest.raises(RunStatusError):
+        await run.araise_for_status(check_steps=False, expected_steps=["second"])
