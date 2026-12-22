@@ -60,23 +60,28 @@ class CitationInspection:
 def _mask_markdown_code(markdown: str) -> str:
     """Blank fenced and indented code with spaces and inline code with a filler, preserving offsets."""
     masked = list(markdown)
-    in_fence: tuple[str, int] | None = None
+    in_fence: tuple[str, int, int] | None = None
     offset = 0
     for line in markdown.splitlines(keepends=True):
         content = line.rstrip("\r\n")
+        quote = re.match(r"(?: {0,3}>[ \t]?)+", content)
+        depth = quote.group().count(">") if quote else 0
+        block = content[quote.end() :] if quote else content
+        if in_fence is not None and depth < in_fence[2]:
+            in_fence = None  # The enclosing block quote ended.
         if in_fence is not None:
-            marker, minimum = in_fence
-            closing = re.match(rf" {{0,3}}{re.escape(marker)}{{{minimum},}}[ \t]*$", content)
+            marker, minimum, opening_depth = in_fence
+            closing = re.match(rf" {{0,3}}{re.escape(marker)}{{{minimum},}}[ \t]*$", block)
             masked[offset : offset + len(content)] = " " * len(content)
-            if closing:
+            if closing and depth == opening_depth:
                 in_fence = None
         else:
-            opening = re.match(r" {0,3}(?P<fence>`{3,}|~{3,})", content)
+            opening = re.match(r" {0,3}(?P<fence>`{3,}|~{3,})", block)
             if opening:
                 fence = opening.group("fence")
-                in_fence = (fence[0], len(fence))
+                in_fence = (fence[0], len(fence), depth)
                 masked[offset : offset + len(content)] = " " * len(content)
-            elif content.startswith(("    ", "\t")):
+            elif block.startswith(("    ", "\t")):
                 masked[offset : offset + len(content)] = " " * len(content)
         offset += len(line)
 
@@ -201,6 +206,7 @@ class CitationScorer:
             raise ValueError("style must be numbered or markdown")
 
     def inspect(self, output: str) -> CitationInspection:
+        output = output.replace("\r\n", "\n").replace("\r", "\n")
         visible = _mask_markdown_code(output)
         problems: list[str] = []
         numbered = self.style == "numbered"
@@ -254,7 +260,8 @@ class CitationScorer:
                 and _resolve_url(url, self.base_url, self.strip_suffix)
             ):
                 problems.append(f"bare URL is not a citation: {url}")
-        for marker in re.finditer(r"\[\d+\]\(", body):
+        marker_pattern = r"\[\d+\]" if numbered else r"\[\d+\]\("
+        for marker in re.finditer(marker_pattern, body):
             if not _ignored(body, marker.start()) and not _inside_any(marker.span(), spans):
                 problems.append("malformed inline citation")
 

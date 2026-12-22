@@ -96,3 +96,36 @@ async def test_case_criteria_and_no_evidence_after_failure():
     assert [r.status for r in result.results[1].scorer_results] == ["PASS", "FAIL"]
     assert "Check the exact parameter" in judge._evaluator.arun.await_args.args[0]
     assert judge._evaluator.arun.await_count == knowledge.aread_full_page.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["agent", "team"])
+async def test_grounding_respects_target_and_case_scope(target):
+    from agno.eval import Case, arun_cases
+    from agno.knowledge.document import Document
+    from agno.run.base import RunStatus
+    from agno.run.team import TeamRunOutput
+
+    async def answer(**kwargs):
+        output = RunOutput if target == "agent" else TeamRunOutput
+        yield output(content="answer", status=RunStatus.completed, user_id="alice")
+
+    component = SimpleNamespace(id="scoped", arun=answer, knowledge_filters={"collection": "guides", "region": "us"})
+    knowledge = SimpleNamespace(asearch=AsyncMock(return_value=[Document(content="proof")]))
+    judge = GroundednessScorer("openai:gpt-6.1-terra", knowledge=knowledge)
+    judge._evaluator = SimpleNamespace(
+        arun=AsyncMock(return_value=SimpleNamespace(content=BinaryJudgeResponse(passed=True, reason="ok")))
+    )
+    case = Case("scoped", "q", **{target: component}, knowledge_filters={"region": "uk"}, scorer=judge)
+    assert (await arun_cases([case])).passed == 1
+    knowledge.asearch.assert_awaited_once_with("q", user_id="alice", filters={"collection": "guides", "region": "uk"})
+    assert component.knowledge_filters["region"] == "us"
+
+
+@pytest.mark.asyncio
+async def test_page_outage_is_not_a_missing_citation():
+    knowledge, judge = fixture()
+    knowledge.aread_full_page.side_effect = ConnectionError("private")
+    with pytest.raises(RuntimeError, match="evidence: ConnectionError"):
+        await judge.ascore(RunOutput(content=ANSWER))
+    judge._evaluator.arun.assert_not_awaited()
