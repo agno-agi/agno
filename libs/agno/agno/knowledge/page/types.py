@@ -6,6 +6,7 @@ import json
 from typing import Literal, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field
+from pydantic.json_schema import SkipJsonSchema
 
 
 class PageSearchConfig(BaseModel):
@@ -95,6 +96,8 @@ class PageSourceBusy(PageError):
 
 class PageCommandResult(PageResult):
     text: str
+    # In-process status only. Keep the existing command JSON, byte budget and MCP schema.
+    empty_index: SkipJsonSchema[bool] = Field(default=False, exclude=True)
     is_error: bool = False
     errors: Tuple[str, ...] = ()
     partial: bool = False

@@ -135,7 +135,7 @@ class CompactPageSearch(BaseModel):
         """Preserve upstream omissions and drop only whole sections, lowest rank first."""
         return self._project(result)[0]
 
-    def _project(self, result: SearchResult) -> tuple[PageSearchResult, list[SearchHit]]:
+    def _project(self, result: SearchResult) -> tuple[PageSearchResult, list[SearchHit], str]:
         from agno.fs.errors import InvalidPathError
 
         retained: list[SearchHit] = []
@@ -176,14 +176,16 @@ class CompactPageSearch(BaseModel):
             payload["partial"] = True
             payload["warnings"] = [*result.warnings, "invalid_hit"]
             payload["omitted_count"] = result.omitted_count + invalid
-        while len(self.dumps(payload).encode("utf-8")) > self.max_output_bytes:
+        while True:
+            text = self.dumps(payload)
+            if len(text.encode("utf-8")) <= self.max_output_bytes:
+                return payload, retained, text
             if not retained:
                 raise SearchUnavailable()
             retained.pop()
             payload["results"].pop()
             payload["truncated"] = True
             payload["omitted_count"] = payload.get("omitted_count", 0) + 1
-        return payload, retained
 
     def run(self, knowledge: Knowledge, query: str, *, alternatives: Optional[list[str]] = None) -> PageSearchResult:
         """Search once using the full rich-result allowance before compact serialization."""

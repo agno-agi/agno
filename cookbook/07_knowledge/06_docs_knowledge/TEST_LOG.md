@@ -92,9 +92,9 @@ an explicit setup call.
 
 **Status:** PASS
 
-**Description:** Develop locally.
+**Description:** Run `09_local.py` with a localhost URL, disposable PostgreSQL and deterministic embeddings.
 
-**Result:** A loopback HTTP server served the index and its relative Markdown link.
+**Result:** The example fetched the index and its Markdown page without a flag. Search returned the configured citation URL and the full page was readable.
 
 ---
 
@@ -115,5 +115,15 @@ an explicit setup call.
 **Description:** Ran the standalone search and both conversation turns against disposable PostgreSQL with a local site fixture, deterministic embeddings and a recording model.
 
 **Result:** The compact JSON included a citation URL and revision. Both requests received complete pages. The follow-up searched the current question, the previous one and both together.
+
+---
+
+### 11_shared_tools.py
+
+**Status:** PASS
+
+**Description:** Ran both branches of `cookbook/07_knowledge/06_docs_knowledge/11_shared_tools.py` against disposable PostgreSQL with a fixture site, deterministic embeddings and the HTTP server start mocked.
+
+**Result:** The refresh published one page. A fresh instance prefetched its full text. An in-process MCP client discovered both tools, matched structured search results to JSON text and read the page with `cat`.
 
 ---

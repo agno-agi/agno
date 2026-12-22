@@ -3461,7 +3461,6 @@ def test_docs_knowledge_loopback_site(engine):
                 db=PostgresDb(db_engine=engine),
                 url=f"http://localhost:{server.server_port}/docs",
                 public_url="http://localhost:3000/docs",
-                allow_local=True,
                 embedder=RecordingEmbedder(),
             )
             assert docs.refresh().updated == 1
@@ -3982,3 +3981,53 @@ async def test_autocommit_application_keeps_page_publication_atomic(
         if hasattr(writer, "_page_engine"):
             writer._page_engine.dispose()
         endpoint.dispose()
+
+
+def test_docs_named_storage_reopens_explicit_index(docs_site):
+    from agno.fs.db import DbFileSystem
+    from agno.knowledge import DocsKnowledge
+    from agno.vectordb.pgvector import HNSW, SearchType
+
+    template, site = docs_site
+    db = template.content_db
+    options = dict(db=db, url=template.url, public_url=template.public_url, id="manual", index_version="1")
+    original = DocsKnowledge(
+        **options,
+        page_store=FileSystem(
+            DbFileSystem(db=db, table_name="manual_files", db_schema=db.db_schema),
+            namespace="manual",
+            max_file_bytes=4 * 1024**2,
+            max_namespace_bytes=256 * 1024**2,
+        ),
+        vector_db=PgVector(
+            db=db,
+            schema=db.db_schema,
+            table_name="manual_vectors",
+            search_type=SearchType.hybrid,
+            vector_index=HNSW(ef_search=200),
+            embedder=RecordingEmbedder(),
+        ),
+    )
+    assert original.refresh().updated == 2
+    before, binding = original.list_pages(), original.inspect_page_source()
+    tables = dict(files_table="manual_files", vectors_table="manual_vectors")
+    embedder = RecordingEmbedder()
+    reopened = DocsKnowledge(**options, **tables, namespace="manual", embedder=embedder)
+    assert reopened._pages().lock_key == original._pages().lock_key
+    assert reopened.inspect_page_source() == binding and reopened.list_pages() == before
+    page = before.pages[0]
+    assert reopened.read_full_page(page.path, revision=page.revision) == site[template.url + page.path]
+    assert not embedder.calls
+    assert reopened.search_pages("Agent").results
+    calls = list(embedder.calls)
+    assert reopened.refresh().status == "unchanged"
+    assert embedder.calls == calls and reopened.list_pages() == before
+    assert reopened.inspect_page_source() == binding
+
+    neighbor = DocsKnowledge(**options, **tables, namespace="other", embedder=RecordingEmbedder())
+    assert neighbor._pages().lock_key != reopened._pages().lock_key
+    assert not neighbor.list_pages().pages and not neighbor.search_pages("Agent").results
+    site[template.url + page.path] += "\nNew section.\n"
+    assert reopened.refresh().updated == 1
+    assert "New section." in original.read_full_page(page.path)
+    assert not neighbor.list_pages().pages

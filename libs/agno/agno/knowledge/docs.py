@@ -41,10 +41,14 @@ class DocsKnowledge(Knowledge):
     The first read or refresh prepares storage. Call setup() or asetup()
     to validate it at startup. Reads never fetch the site.
 
-    An explicit id keeps storage stable across renames. Supply both page_store
-    and vector_db to adopt existing tables. An explicit transform replaces
-    format. Custom callables require a manual index_version. Set allow_local
-    only in development for HTTP on loopback or host.docker.internal.
+    An explicit id keeps storage stable across renames. Set namespace,
+    files_table and vectors_table independently to reuse storage in db.db_schema.
+    For custom adapters configure the corresponding names on page_store or
+    vector_db instead. An explicit transform replaces format. Custom callables
+    require a manual index_version.
+
+    Local HTTP URLs work on loopback and host.docker.internal. Set
+    allow_local=False to require public HTTPS for user-supplied URLs.
 
     Use refresh() and its async and streaming variants to update the index.
     They call the inherited sync_pages() with this collection's url, public_url,
@@ -65,6 +69,9 @@ class DocsKnowledge(Knowledge):
         description: Optional[str] = None,
         vector_db: Optional[PgVector] = None,
         page_store: Optional[FileSystem] = None,
+        namespace: Optional[str] = None,
+        files_table: Optional[str] = None,
+        vectors_table: Optional[str] = None,
         embedder: Optional[Embedder] = None,
         reranker: Optional[Reranker] = None,
         query_transformer: Optional[QueryTransformer] = None,
@@ -72,16 +79,26 @@ class DocsKnowledge(Knowledge):
         page_search: Optional[PageSearchConfig] = None,
         transform: Optional[Callable[..., str]] = None,
         index_version: Optional[str] = None,
-        allow_local: bool = False,
+        allow_local: bool = True,
     ):
         from agno.db.postgres import PostgresDb
         from agno.fs import FileSystem
         from agno.fs.db import DbFileSystem
+        from agno.knowledge.page._coordinator import _identifier
         from agno.knowledge.page._source import site_url, source_url
         from agno.vectordb.pgvector import HNSW, PgVector, SearchType
 
         if not isinstance(db, PostgresDb):
             raise ValueError("DocsKnowledge requires a synchronous PostgresDb")
+        if page_store is not None and (namespace is not None or files_table is not None):
+            raise ValueError("Configure namespace and files_table on the supplied page_store instead")
+        if vector_db is not None and vectors_table is not None:
+            raise ValueError("Configure vectors_table on the supplied vector_db instead")
+        if namespace is not None and (not isinstance(namespace, str) or not namespace.strip()):
+            raise ValueError("namespace must be a non-empty string")
+        for table in (files_table, vectors_table):
+            if table is not None:
+                _identifier(table)
         if vector_db is not None and embedder is not None:
             raise ValueError("Configure the embedder on the supplied vector_db instead of passing both")
         if id is not None and (not isinstance(id, str) or not id.strip()):
@@ -114,8 +131,10 @@ class DocsKnowledge(Knowledge):
         key = hashlib.sha256(self.id.encode()).hexdigest()[:32]
         if page_store is None:
             page_store = FileSystem(
-                DbFileSystem(db=db, table_name="agno_docs_files", db_schema=db.db_schema),
-                namespace="docs-" + key,
+                DbFileSystem(
+                    db=db, table_name="agno_docs_files" if files_table is None else files_table, db_schema=db.db_schema
+                ),
+                namespace="docs-" + key if namespace is None else namespace,
                 max_file_bytes=4 * 1024 * 1024,
                 max_namespace_bytes=256 * 1024 * 1024,
             )
@@ -124,7 +143,7 @@ class DocsKnowledge(Knowledge):
                 db=db,
                 schema=db.db_schema,
                 create_schema=db.create_schema,
-                table_name="docs_" + key,
+                table_name="docs_" + key if vectors_table is None else vectors_table,
                 search_type=SearchType.hybrid,
                 # Match the page coordinator's vector candidate limit.
                 vector_index=HNSW(ef_search=200),

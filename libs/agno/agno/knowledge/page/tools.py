@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Optional
 
-from pydantic import Field
+from pydantic import Field, TypeAdapter
 
 from agno.knowledge.page.search import CompactPageSearch, CompactResult, ConfidenceResult
 from agno.knowledge.page.types import PageCommandResult, PageError, SearchResult, tool_error
+from agno.tools.function import ToolResult
 
 if TYPE_CHECKING:
     from agno.knowledge.knowledge import Knowledge
@@ -19,47 +21,121 @@ if TYPE_CHECKING:
 READ_ONLY = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
 
 
-def command_mcp_tools(files: PageFileSystem, *, tool_name: str, description: str, max_output_bytes: int) -> Toolkit:
+def _read_only_toolkit(
+    sync: Callable,
+    asynchronous: Callable,
+    *,
+    tool_name: str,
+    title: Optional[str],
+    description: Optional[str],
+    toolkit_name: Optional[str] = None,
+) -> Toolkit:
     from agno.tools.toolkit import Toolkit
 
-    PageCommandResult(text="").bounded(max_output_bytes)
+    sync.__name__ = tool_name
+    toolkit = Toolkit(name=toolkit_name or tool_name, tools=[sync], async_tools=[(asynchronous, tool_name)])
+    for function in (toolkit.functions[tool_name], toolkit.async_functions[tool_name]):
+        function.description = description
+        function.title = title
+        function.annotations = dict(READ_ONLY)
+    return toolkit
 
-    def check(result: PageCommandResult) -> PageCommandResult:
+
+def command_mcp_tools(
+    files: PageFileSystem,
+    *,
+    tool_name: str,
+    description: str,
+    max_output_bytes: int,
+    title: Optional[str] = None,
+    shared: bool = False,
+    empty_index_message: Optional[str] = None,
+    unavailable_message: Optional[str] = None,
+) -> Toolkit:
+    from agno.knowledge.page._commands import EMPTY_INDEX
+
+    PageCommandResult(text="").bounded(max_output_bytes)
+    for message in (empty_index_message, unavailable_message):
+        if message is not None and (
+            not isinstance(message, str)
+            or not message.strip()
+            or PageCommandResult(text=message).bounded(max_output_bytes).truncated
+        ):
+            raise ValueError("Command messages must be nonempty and fit max_output_bytes")
+
+    def unavailable() -> ToolResult:
+        return ToolResult(content=unavailable_message or "page_unavailable", is_error=True)
+
+    def present(result: PageCommandResult) -> PageCommandResult | ToolResult:
+        if shared:
+            if result.empty_index:
+                return ToolResult(content=empty_index_message or EMPTY_INDEX, is_error=True)
+            if "page_unavailable" in result.errors or "command_failed" in result.errors:
+                return unavailable()
+            text = result.text
+            if result.truncated and not result.continuation and not result.partial:
+                # The text-only result loses the typed truncation flag. A byte cut
+                # invalidates line numbers. Use the space freed by the JSON metadata.
+                text += "\n[Output truncated. Narrow the path or request fewer lines.]"
+            return ToolResult(content=text, is_error=result.is_error)
         if result.is_error:
             from fastmcp.exceptions import ToolError
 
             raise ToolError(result.text)
         return result
 
-    def query_pages(command: str) -> PageCommandResult:
-        return check(files.run_command_result(command, max_output_bytes=max_output_bytes))
+    def query_pages(command: str) -> Any:
+        try:
+            result = files.run_command_result(command, max_output_bytes=max_output_bytes)
+        except Exception:
+            if not shared:
+                raise
+            return unavailable()
+        return present(result)
 
-    async def aquery_pages(command: str) -> PageCommandResult:
-        return check(await files.arun_command_result(command, max_output_bytes=max_output_bytes))
+    async def aquery_pages(command: str) -> Any:
+        try:
+            result = await files.arun_command_result(command, max_output_bytes=max_output_bytes)
+        except Exception:
+            if not shared:
+                raise
+            return unavailable()
+        return present(result)
 
-    query_pages.__name__ = tool_name
-    toolkit = Toolkit(name="page_filesystem", tools=[query_pages], async_tools=[(aquery_pages, tool_name)])
-    for function in (toolkit.functions[tool_name], toolkit.async_functions[tool_name]):
-        function.description = description
-        function.annotations = dict(READ_ONLY)
-    return toolkit
+    for entrypoint in (query_pages, aquery_pages):
+        entrypoint.__annotations__["return"] = ToolResult if shared else PageCommandResult
+    return _read_only_toolkit(
+        query_pages,
+        aquery_pages,
+        tool_name=tool_name,
+        title=title,
+        description=description,
+        toolkit_name=None if shared else "page_filesystem",
+    )
+
+
+class _InvalidQuery(ValueError):
+    """Only locally generated validation messages may reach the caller."""
 
 
 def page_search_tool(
     knowledge: Knowledge,
     *,
     async_mode: bool,
-    transport: Literal["chat", "mcp"],
+    transport: Literal["chat", "mcp", "shared"],
+    title: Optional[str] = None,
     tool_name: str,
     description: Optional[str],
     max_output_bytes: int,
     page_output: Optional[CompactPageSearch] = None,
     run_response: Any = None,
-) -> Function:
+) -> Function | Toolkit:
     from agno.tools.function import Function
 
-    if transport not in ("chat", "mcp") or not tool_name.strip():
-        raise ValueError("Use a nonempty tool name and chat or mcp transport")
+    if transport == "shared" and page_output is None:
+        page_output = CompactPageSearch()
+    if transport not in ("chat", "mcp", "shared") or not tool_name.strip():
+        raise ValueError("Use a nonempty tool name and chat, mcp or shared transport")
     # The same bound page search itself enforces, so a configured tool cannot build
     # here and then fail invalid_search_output_budget on every call.
     from agno.knowledge.page._coordinator import MAX_JSON_BYTES, MAX_SEARCH_JSON_BYTES
@@ -69,11 +145,13 @@ def page_search_tool(
 
     def present(result: SearchResult, query: str) -> Any:
         if page_output is not None:
-            compact, retained = page_output._project(result)
+            compact, retained, text = page_output._project(result)
             # References describe exactly the sections the model received.
             if run_response is not None:
                 result = result.model_copy(update={"results": tuple(retained)})
-            value: Any = compact if transport == "mcp" else page_output.dumps(compact)
+            value: Any = compact if transport == "mcp" else text
+            if transport == "shared":
+                value = ToolResult(content=text, structured_content=compact)
         else:
             value = result if transport == "mcp" else result.model_dump_json()
         if run_response is not None:
@@ -87,31 +165,53 @@ def page_search_tool(
             run_response.references.append(references)
         return value
 
-    def failure(exc: Exception) -> str:
-        message = exc.code if isinstance(exc, PageError) else "invalid_request"
-        if page_output is not None and isinstance(exc, PageError):
+    def failure(exc: Exception) -> str | ToolResult:
+        if transport != "shared" and not isinstance(exc, (PageError, ValueError)):
+            raise exc
+        if isinstance(exc, _InvalidQuery):
+            message = str(exc)
+        elif page_output is not None and (transport == "shared" or isinstance(exc, PageError)):
             message = page_output.unavailable_message
+        else:
+            message = exc.code if isinstance(exc, PageError) else "invalid_request"
         if transport == "mcp":
             from fastmcp.exceptions import ToolError
 
             raise ToolError(message) from exc
         if page_output is not None:
-            return json.dumps({"error": message, "results": []}, ensure_ascii=page_output.ensure_ascii)
+            text = json.dumps({"error": message, "results": []}, ensure_ascii=page_output.ensure_ascii)
+            if transport == "shared":
+                return ToolResult(content=text, is_error=True, mcp_error=message)
+            return text
         return tool_error(exc)
+
+    def validate(query: str, alternatives: Optional[list[str]]) -> None:
+        if transport != "shared":
+            return
+        if not isinstance(query, str) or not query.strip() or len(query) > 500:
+            raise _InvalidQuery("query must be a nonblank string of up to 500 characters")
+        if alternatives is not None and (
+            not isinstance(alternatives, list)
+            or len(alternatives) > 3
+            or any(not isinstance(q, str) or not q.strip() or len(q) > 500 for q in alternatives)
+        ):
+            raise _InvalidQuery("alternatives must be a list of up to 3 nonblank strings of up to 500 characters each")
 
     def search_pages(query: str, alternatives: Optional[list[str]] = None) -> Any:
         """Search indexed documentation by question or identifier, optionally with alternative phrasings."""
         try:
+            validate(query, alternatives)
             if page_output is not None:
                 result = page_output._search(knowledge, query, alternatives)
             else:
                 result = knowledge.search_pages(query, alternatives=alternatives, max_output_bytes=max_output_bytes)
             return present(result, query)
-        except (PageError, ValueError) as exc:
+        except Exception as exc:
             return failure(exc)
 
     async def asearch_pages(query: str, alternatives: Optional[list[str]] = None) -> Any:
         try:
+            validate(query, alternatives)
             if page_output is not None:
                 result = await page_output._asearch(knowledge, query, alternatives)
             else:
@@ -119,23 +219,44 @@ def page_search_tool(
                     query, alternatives=alternatives, max_output_bytes=max_output_bytes
                 )
             return present(result, query)
-        except (PageError, ValueError) as exc:
+        except Exception as exc:
             return failure(exc)
 
     entrypoint = asearch_pages if async_mode else search_pages
-    # FastMCP derives the schema from this specific factory instance's annotations.
-    if transport == "mcp" and page_output is not None:
+    if transport in ("mcp", "shared") and page_output is not None:
         phrase = Annotated[str, Field(min_length=1, max_length=500)]
-        entrypoint.__annotations__.update(
-            query=phrase,
-            alternatives=Optional[Annotated[list[phrase], Field(max_length=3)]],
-        )
-        entrypoint.__annotations__["return"] = (
-            ConfidenceResult if page_output.score_field == "confidence" else CompactResult
-        )
+        phrases = Optional[Annotated[list[phrase], Field(max_length=3)]]
+        schema = ConfidenceResult if page_output.score_field == "confidence" else CompactResult
+        for handler in (search_pages, asearch_pages):
+            handler.__annotations__.update(query=phrase, alternatives=phrases)
+            handler.__annotations__["return"] = ToolResult if transport == "shared" else schema
+        if transport == "shared":
+            toolkit = _read_only_toolkit(
+                search_pages,
+                asearch_pages,
+                tool_name=tool_name,
+                title=title,
+                description=description or search_pages.__doc__,
+            )
+            for function in (toolkit.functions[tool_name], toolkit.async_functions[tool_name]):
+                function.output_schema = schema
+                # Keep the same bounds as MCP. Validate in the tool so bad model
+                # arguments return a readable ToolResult instead of a traceback.
+                function.parameters = {
+                    "type": "object",
+                    "required": ["query"],
+                    "additionalProperties": False,
+                    "properties": {
+                        "query": TypeAdapter(phrase).json_schema(),
+                        "alternatives": TypeAdapter(phrases).json_schema(),
+                    },
+                }
+                function.skip_entrypoint_processing = True
+            return toolkit
     else:
         entrypoint.__annotations__["return"] = SearchResult if transport == "mcp" else str
     function = Function.from_callable(entrypoint, name=tool_name)
     function.description = description or search_pages.__doc__
+    function.title = title
     function.annotations = dict(READ_ONLY)
     return function
