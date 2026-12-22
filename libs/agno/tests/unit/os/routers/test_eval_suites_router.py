@@ -1130,6 +1130,21 @@ def test_cancelling_a_queued_eval_suite_run_tombstones_its_ticket(queued):
         asyncio.run(acleanup_run(run_id))
 
 
+@pytest.mark.parametrize("action", ["cancel", "delete"])
+def test_stopping_a_requeued_eval_suite_run_tombstones_its_ticket(queued, db, action):
+    """A requeued run waits under its ERROR row: cancelling or deleting it still stops its next attempt."""
+    run_id = queued.client.post("/eval-suites/assistant-quality/runs?background=true", json={}).json()["id"]
+    eval_data = db.get_eval_run(run_id, deserialize=False)["eval_data"]
+    db.update_eval_run_data(
+        eval_run_id=run_id, eval_data={**eval_data, "summary": {**eval_data["summary"], "status": "ERROR"}}
+    )
+    if action == "cancel":
+        assert queued.client.post(f"/eval-runs/{run_id}/cancel").status_code == 200
+    else:
+        assert queued.client.request("DELETE", "/eval-runs", json={"eval_run_ids": [run_id]}).status_code == 204
+    assert asyncio.run(queued.store.get_job(run_id))["status"] == "cancelled"
+
+
 def test_queued_eval_suite_run_cancelled_while_its_cases_run_keeps_the_cases_that_finished(queued, suite):
     run_id = queued.client.post("/eval-suites/assistant-quality/runs?background=true", json={}).json()["id"]
     worker = _live_worker(queued, suite)
