@@ -217,7 +217,7 @@ def attach_routes(
         filter_type: Optional[EvalFilterType] = Query(default=None, description="Filter type", alias="type"),
         eval_types: Optional[List[EvalType]] = Depends(parse_eval_types_filter),
         status: Optional[EvalRunStatus] = Query(
-            default=None, description="Filter by suite status (PASS, FAIL, RUNNING or ERROR)"
+            default=None, description="Filter by suite status (PASS, FAIL, RUNNING, ERROR or CANCELLED)"
         ),
         limit: Optional[int] = Query(default=20, description="Number of eval runs to return", ge=1),
         page: Optional[int] = Query(default=1, description="Page number", ge=1),

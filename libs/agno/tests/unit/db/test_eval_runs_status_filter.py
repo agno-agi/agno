@@ -75,3 +75,14 @@ def test_route_passes_status_through():
     assert body["meta"]["total_count"] == 1
 
     assert client.get("/eval-runs", params={"status": "nope"}).status_code == 422
+
+
+def test_route_filters_cancelled_suite_runs():
+    db = InMemoryDb()
+    _suite(db, "s-pass", "PASS")
+    _suite(db, "s-cancelled", "CANCELLED")
+    client = TestClient(AgentOS(agents=[Agent(id="assistant", db=db)], db=db).get_app())
+
+    resp = client.get("/eval-runs", params={"status": "CANCELLED"})
+    assert resp.status_code == 200
+    assert [run["id"] for run in resp.json()["data"]] == ["s-cancelled"]

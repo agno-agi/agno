@@ -23,6 +23,7 @@ class EvalRunStatus(str, Enum):
     FAIL = "FAIL"
     RUNNING = "RUNNING"
     ERROR = "ERROR"
+    CANCELLED = "CANCELLED"
 
 
 class EvalRunRecord(BaseModel):
