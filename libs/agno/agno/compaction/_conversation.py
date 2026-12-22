@@ -200,11 +200,16 @@ def _estimated_context_tokens(
 
     Counted by the model or ``Compaction.token_counter`` when one is chosen, and locally otherwise.
     """
+    counted = count_request(_sync_counter(owner), messages, tools)
+    return counted if counted is not None else _local_context_tokens(owner, messages, tools)
+
+
+def _local_context_tokens(
+    owner: "CompactionOwner", messages: List[Message], tools: Optional[List[Any]] = None
+) -> Optional[int]:
+    """The local estimate of a request, for when nothing else is configured to count it or the count failed."""
     from agno.utils.tokens import count_tokens
 
-    counted = count_request(_sync_counter(owner), messages, tools)
-    if counted is not None:
-        return counted
     model_id = getattr(owner.model, "id", None) or "gpt-4o"
     try:
         return count_tokens(messages, tools=tools, model_id=model_id)
@@ -230,7 +235,7 @@ async def _acompaction_inputs(
         return _compaction_inputs(owner, messages, tools)
     counted = await _acount(owner, messages, tools)
     return {
-        "context_tokens": counted if counted is not None else _estimated_context_tokens(owner, messages, tools),
+        "context_tokens": counted if counted is not None else _local_context_tokens(owner, messages, tools),
         "model": owner.model,
     }
 

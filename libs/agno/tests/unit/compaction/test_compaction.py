@@ -1281,6 +1281,30 @@ def test_should_compact_uses_local_estimate_for_invalid_count(value):
         assert compaction.should_compact(messages) is expected
 
 
+@pytest.mark.parametrize("is_async", [True, False])
+def test_a_failing_token_counter_is_asked_once_in_an_async_run(is_async):
+    """Asked again as in a sync run, an async counter raised its configuration error and failed the run."""
+    import asyncio
+
+    from agno.agent import Agent
+    from agno.compaction._conversation import _acompaction_inputs, _estimated_context_tokens
+
+    calls = []
+
+    def broken(messages, tools):
+        calls.append(messages)
+        raise ConnectionError("count endpoint down")
+
+    async def async_broken(messages, tools):
+        broken(messages, tools)
+
+    agent = Agent(compaction=Compaction(token_counter=async_broken if is_async else broken))
+    inputs = asyncio.run(_acompaction_inputs(agent, _transcript()))
+
+    assert inputs["context_tokens"] == _estimated_context_tokens(Agent(compaction=Compaction()), _transcript())
+    assert len(calls) == 1
+
+
 def test_token_counter_must_be_a_function():
     with pytest.raises(TypeError, match="token_counter"):
         Compaction(token_counter=1_000)  # type: ignore[arg-type]

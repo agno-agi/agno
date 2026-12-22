@@ -357,6 +357,30 @@ def test_selected_agents_and_teams_share_run_and_cancel_limits(engine):
         assert client.post(f"/agents/same/runs/{run_id}/cancel").status_code == 429
 
 
+@pytest.mark.parametrize("autocommit", [False, True])
+async def test_public_limiter_on_transaction_pool(engine, autocommit):
+    from agno.db.postgres import create_postgres_engine
+
+    if not os.getenv("AGNO_PAGE_TEST_TRANSACTION_URL"):
+        pytest.skip("requires a local PgBouncer transaction pool with wildcard routing")
+    url = make_url(os.environ["AGNO_PAGE_TEST_TRANSACTION_URL"])
+    assert url.host in ("localhost", "127.0.0.1", "::1")
+    options = {"isolation_level": "AUTOCOMMIT"} if autocommit else {}
+    pooled = create_postgres_engine(url.set(database=engine.url.database), pooler_mode="transaction", **options)
+    try:
+        app, public = application(pooled, "test-" + uuid4().hex)
+        with TestClient(app) as client:
+            assert client.get("/readyz").status_code == 200
+            public.limiter.limits["run"] = RateLimit(10, 10, client_per_day=1, global_per_day=2)
+            assert public.limiter.consume("run", client_id="first").allowed
+            assert not (await public.limiter.aconsume("run", client_id="first")).allowed
+            # The denied client's transaction must roll back its global increment.
+            assert (await public.limiter.aconsume("run", client_id="second")).allowed
+            assert not public.limiter.consume("run", client_id="third").allowed
+    finally:
+        pooled.dispose()
+
+
 @pytest.mark.parametrize("managed", [False, True])
 def test_private_background_workflow_and_revocation_across_replicas(engine, managed):
     import time
