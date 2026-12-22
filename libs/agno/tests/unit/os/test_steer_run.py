@@ -165,6 +165,30 @@ def test_steer_is_accepted_and_held_for_the_run(app: _App, manager, executing, c
 
 
 @pytest.mark.parametrize("component", ["agents/agent-1", "teams/team-1"])
+def test_a_steer_sent_again_with_its_id_interrupts_once(app: _App, manager, executing, component: str):
+    steer_id = app.steer(component, RUN_ID).json()["steer_id"]
+
+    response = app.client.post(
+        f"/{component}/runs/{RUN_ID}/steer",
+        data={"input": STEER, "steer_id": steer_id, "interrupt": "true"},
+    )
+
+    assert response.status_code == 202
+    assert response.json() == {"run_id": RUN_ID, "steer_id": steer_id}
+    assert [(s.id, s.content, s.interrupt) for s in _pending(manager)] == [(steer_id, STEER, True)]
+
+
+@pytest.mark.parametrize(
+    "data", [{"steer_id": "s1"}, {"queued_run_id": "q1", "steer_id": "s1"}, {"input": STEER, "steer_id": "   "}]
+)
+def test_a_steer_id_needs_text_and_cannot_name_a_queued_run(app: _App, manager, executing, data: Dict[str, str]):
+    response = app.client.post(f"/agents/agent-1/runs/{RUN_ID}/steer", data=data)
+
+    assert response.status_code == 422
+    assert _pending(manager) == []
+
+
+@pytest.mark.parametrize("component", ["agents/agent-1", "teams/team-1"])
 @pytest.mark.parametrize("sent, held", [(None, False), ("false", False), ("true", True)])
 def test_steer_carries_whether_it_interrupts(
     app: _App, manager, executing, component: str, sent: Optional[str], held: bool

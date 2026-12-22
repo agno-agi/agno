@@ -296,6 +296,7 @@ async def asteer_component_run(
     input: Optional[str] = None,
     interrupt: bool = False,
     is_factory: bool = False,
+    steer_id: Optional[str] = None,
     queued_run_id: Optional[str] = None,
 ) -> JSONResponse:
     """Check the caller may act on the run, then hold the steer for it.
@@ -310,6 +311,8 @@ async def asteer_component_run(
     """
     if (input is None) == (queued_run_id is None):
         raise HTTPException(status_code=422, detail="Send either input or queued_run_id")
+    if steer_id is not None and (queued_run_id is not None or not steer_id.strip()):
+        raise HTTPException(status_code=422, detail="Send a non-empty steer_id only with input")
     if queued_run_id is None and (not isinstance(input, str) or not input.strip()):
         # Said first: what is wrong with the request does not depend on the run it names
         raise HTTPException(status_code=400, detail="A steer needs a non-empty text input")
@@ -434,6 +437,21 @@ async def asteer_component_run(
             # Cancelled or claimed since the record: nothing is held, so the run is not stopped for it either.
             raise left
         named["steer_id"] = queued_run_id
+    elif steer_id is not None:
+        # The steer of a queued run is held under that run's id, and the worker tells by the id
+        # whether the run was delivered. Another message under the id would replace it, and the
+        # queued run would be settled as delivered without its input ever running.
+        named_run = await _aread_ticket(request, steer_id)
+        # A ticket the caller cannot see is answered as no ticket: it cannot be sent to this run.
+        if named_run is not None and scoped_user_id in (None, named_run.get("user_id")):
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"steer_id {steer_id} is the id of a run in the queue. Send that run with "
+                    "queued_run_id, or name this steer otherwise."
+                ),
+            )
+        named["steer_id"] = steer_id
 
     # The routes require the component to have asteer_run, so the component's own is the one called:
     # a subclass or a remote component may hold steers its own way. A factory has no instance.

@@ -1236,6 +1236,8 @@ def get_team_router(
             "With `interrupt=true` the run does not wait for the tool batch: it stops the model call or "
             "the tool calls it is in, gives each stopped call a result that says so, and takes the message in. "
             "A tool declared with `interruptible=False` is never stopped.\n\n"
+            "To interrupt a steer that still waits, send the same `input` again with the returned "
+            "`steer_id` and `interrupt=true`. The run takes the message in once.\n\n"
             "With `queued_run_id` the message is the input of a run that waits in the queue behind this one. "
             "That run is not removed: when this run took the message in, the queued run is cancelled without "
             "executing once its turn comes, and when it did not, the queued run executes as usual.\n\n"
@@ -1256,7 +1258,7 @@ def get_team_router(
                     "longer waits behind it. A queued run stays in the queue and runs as its own run."
                 )
             },
-            422: {"description": "The queued run carries more than a text input, which a steer cannot carry"},
+            422: {"description": "Invalid combination of input, steer_id and queued_run_id, or non-text queued input"},
             501: {"description": "This team does not support steer_run"},
             503: {"description": "The steer could not be held"},
         },
@@ -1268,6 +1270,13 @@ def get_team_router(
         run_id: str,
         input: Optional[str] = Form(
             default=None, description="The message to send to the run. Send this or `queued_run_id`."
+        ),
+        steer_id: Optional[str] = Form(
+            default=None,
+            description=(
+                "An id for `input`. Reuse it to replace a steer that still waits. "
+                "It cannot be the id of a run in the queue: send that run with `queued_run_id`."
+            ),
         ),
         queued_run_id: Optional[str] = Form(
             default=None,
@@ -1301,6 +1310,7 @@ def get_team_router(
                 run_id=run_id,
                 session_id=session_id,
                 input=input,
+                steer_id=steer_id,
                 queued_run_id=queued_run_id,
                 interrupt=interrupt,
                 is_factory=True,
@@ -1337,6 +1347,7 @@ def get_team_router(
             run_id=run_id,
             session_id=session_id,
             input=input,
+            steer_id=steer_id,
             queued_run_id=queued_run_id,
             interrupt=interrupt,
         )
