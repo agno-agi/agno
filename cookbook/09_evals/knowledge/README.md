@@ -76,3 +76,33 @@ original CLI and JSON contract.
 AgentOS uses the same bound cases and stores the individual scores. Only register
 trusted suites for one registered target. SearchEval stays local until search
 targets have their own permission and queued execution model.
+
+## Inspect citations and grade claims
+
+Run `python grounded.py` for an offline check and AgentOS registration.
+Add `--run` to call both models. Numbered links reuse their first number. The
+last line lists descriptive links in first-use order. Set style="markdown" for
+ordinary inline links, require_sources=False to allow no citations, allowed_links
+for non-evidence links and strip_suffix=".md" for extensionless site URLs.
+Use `inspect_citations(answer, base_url)` to inspect URLs, paths and problems.
+The parser covers inline Markdown links and the numbered format shown here.
+It does not implement all Markdown extensions or reference-style definitions.
+
+For published pages use `GroundednessScorer(model=model, knowledge=docs,
+citations=citations)`. Only cited paths are read, once per unique path at the
+revision found by the initial read. The character budget counts page bodies.
+Set required_terms to enforce exact terms in both output and evidence. Ordinary
+Knowledge runs a search for the original question with the run user and case
+filters. For the exact chunks or tool results used by the agent, supply a
+reference resolver instead, for example `reference=lambda run: run.references`.
+Static and custom references use the serialized character count. No URL is fetched.
+GroundednessScorer handles case criteria by default. Missing evidence is a
+failure even if structural citations are optional. For a refusal, replace the
+checks with a deterministic policy and an ordinary judge.
+
+Migrate an existing benchmark by mapping its acceptable pages to expected and
+using HitRate for the old any-page recall threshold. Keep the application search
+function and set match_on="path". Replace a combined scorer with a list of checks
+and short_circuit=True. Leave criteria on the case. Register a product subset via
+`EvalSuite("product", release.select(tag="product"))` and keep cases with side
+effects local.
