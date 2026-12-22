@@ -292,6 +292,36 @@ class TestExecutorPollRun:
         assert result["status"] == "success"
         assert call_count == 3
 
+    @pytest.mark.asyncio
+    async def test_poll_failure_leaves_out_an_html_body(self, executor):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 502
+        mock_resp.text = "<html><body><h1>502 Bad Gateway</h1></body></html>"
+        mock_resp.json = MagicMock(side_effect=ValueError("not json"))
+
+        mock_client = AsyncMock()
+        mock_client.request = AsyncMock(return_value=mock_resp)
+
+        result = await executor._poll_run(mock_client, {}, "agents", "a1", "run-1", "sess-1", 60)
+        assert result["status"] == "failed"
+        assert result["status_code"] == 502
+        assert result["error"] == "Executor request failed with status 502"
+        assert result["run_id"] == "run-1"
+        assert result["session_id"] == "sess-1"
+
+    @pytest.mark.asyncio
+    async def test_poll_failure_names_the_detail(self, executor):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 403
+        mock_resp.text = '{"detail": "Not allowed to read run run-1"}'
+        mock_resp.json = MagicMock(return_value={"detail": "Not allowed to read run run-1"})
+
+        mock_client = AsyncMock()
+        mock_client.request = AsyncMock(return_value=mock_resp)
+
+        result = await executor._poll_run(mock_client, {}, "agents", "a1", "run-1", "sess-1", 60)
+        assert result["error"] == "Executor request failed with status 403: Not allowed to read run run-1"
+
 
 class TestExecutorExecute:
     """Test the full execute() flow with mocked DB and endpoint."""

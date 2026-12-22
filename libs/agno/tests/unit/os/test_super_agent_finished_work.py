@@ -30,9 +30,8 @@ from agno.os.manager.finished_work import (
 )
 from agno.os.manager.linked_work import LINKED_WORK_KEY
 from agno.registry import Registry
-from agno.run import RunContext
+from agno.run import RunContext, concurrency
 from agno.run import background as run_background
-from agno.run import concurrency
 from agno.run.authorization import (
     FINISHED_WORK_REPORT_REFUSAL,
     RunAuthorization,
@@ -134,7 +133,7 @@ class System:
             registry=Registry(agents=self.writers, workflows=[self.investigator]),
             manager=OSManager(model=self.chat, access_docs=False, **manager),
             telemetry=False,
-            **({"company": CompanyConfig()} if company else {}),
+            goals=CompanyConfig() if company else False,
             **({"user_isolation": True} if user_isolation else {}),
             **(
                 {"authorization": Authorization(verification_keys=[SECRET], algorithm="HS256")} if authorization else {}

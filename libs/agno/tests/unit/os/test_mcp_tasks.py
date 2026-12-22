@@ -13,6 +13,7 @@ from fastmcp import Client  # noqa: E402
 from fastmcp_tasks import ToolTask, call_tool_task  # noqa: E402
 
 from agno.agent import Agent  # noqa: E402
+from agno.db.base import ComponentType  # noqa: E402
 from agno.db.sqlite import SqliteDb  # noqa: E402
 from agno.job_queue.config import QueueConfig  # noqa: E402
 from agno.job_queue.store import InMemoryQueueStore  # noqa: E402
@@ -81,14 +82,14 @@ def started_tasks(monkeypatch) -> list:
     from agno.os import mcp_tasks
 
     started: list = []
-    start = mcp_tasks.start_agent_task
+    start = mcp_tasks.start_run_task
 
     async def recording_start(*args: Any, **kwargs: Any) -> Any:
         created = await start(*args, **kwargs)
         started.append(created)
         return created
 
-    monkeypatch.setattr(mcp_tasks, "start_agent_task", recording_start)
+    monkeypatch.setattr(mcp_tasks, "start_run_task", recording_start)
     return started
 
 
@@ -228,7 +229,7 @@ async def test_an_unknown_or_malformed_task_id_is_not_found(db):
 
     worker = _worker(db)
     async with Client(build_mcp_server(worker), mode="auto") as client:
-        for task_id in ("not-a-task", TaskHandle("agents", "writer", "s1", "missing").encode()):
+        for task_id in ("not-a-task", TaskHandle(ComponentType.AGENT, "writer", "s1", "missing").encode()):
             with pytest.raises(MCPError, match="not found"):
                 await _send_get(client.session, task_id)
 
@@ -241,7 +242,7 @@ async def test_a_task_that_cannot_be_read_is_an_internal_error_not_missing(db, m
     import agno.os.mcp as os_mcp
 
     worker = _worker(db)
-    task_id = TaskHandle("agents", "writer", "s1", "r1").encode()
+    task_id = TaskHandle(ComponentType.AGENT, "writer", "s1", "r1").encode()
 
     async def database_down(*args, **kwargs):
         raise ConnectionError("database is down")
@@ -350,8 +351,15 @@ async def test_a_task_run_starts_outside_the_tool_call_trace(db, monkeypatch):
 
 
 def test_task_handles_round_trip():
-    handle = TaskHandle("agents", "id/with:odd chars", "session", "run")
-    assert TaskHandle.decode(handle.encode()) == handle
+    import base64
+    import json
+
+    for component_type, segment in ((ComponentType.AGENT, "agents"), (ComponentType.TEAM, "teams")):
+        handle = TaskHandle(component_type, "id/with:odd chars", "session", "run")
+        assert TaskHandle.decode(handle.encode()) == handle
+        # An id names its component by REST path segment, as ids handed out before the enum do
+        encoded = handle.encode()
+        assert json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)))["type"] == segment
 
 
 @pytest.mark.parametrize(
@@ -365,8 +373,7 @@ def test_task_handles_round_trip():
         '{"v": 1}',
         '{"v": 1, "type": "agents", "id": 1}',
         "not json",
-        # Only agent runs are tasks
-        '{"v": 1, "type": "teams", "id": "t", "session": "s", "run": "r"}',
+        # Only agent and team runs are tasks
         '{"v": 1, "type": "workflows", "id": "w", "session": "s", "run": "r"}',
     ],
 )
@@ -409,7 +416,11 @@ class ScriptedModel(Model):
         last_tool = next((m for m in reversed(messages or []) if getattr(m, "role", None) == "tool"), None)
         if last_tool is None:
             response.tool_calls = [
-                {"id": "call-1", "type": "function", "function": {"name": "delete_file", "arguments": '{"path": "a.txt"}'}}
+                {
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "delete_file", "arguments": '{"path": "a.txt"}'},
+                }
             ]
         else:
             response.content = f"done: {last_tool.content}"
@@ -620,7 +631,11 @@ class OrderModel(ScriptedModel):
         last_tool = next((m for m in reversed(messages or []) if getattr(m, "role", None) == "tool"), None)
         if last_tool is None:
             response.tool_calls = [
-                {"id": "call-1", "type": "function", "function": {"name": "place_order", "arguments": '{"item": "tea"}'}}
+                {
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "place_order", "arguments": '{"item": "tea"}'},
+                }
             ]
         else:
             response.content = f"done: {last_tool.content}"
@@ -658,7 +673,10 @@ async def test_a_declined_or_dismissed_question_is_asked_once_and_the_call_retur
     "responses,reason",
     [
         ({}, "is not answered"),
-        ({"unknown": {"action": "accept", "content": {"confirm": True}}}, "'unknown' is not one of this task's questions"),
+        (
+            {"unknown": {"action": "accept", "content": {"confirm": True}}},
+            "'unknown' is not one of this task's questions",
+        ),
         ("bad action", "is not an accept, decline or cancel reply"),
     ],
 )
@@ -769,7 +787,7 @@ async def test_a_built_task_id_cannot_reach_an_agent_the_server_does_not_publish
     private = Agent(id="writer", model=ScriptedModel(), tools=[delete_file], db=db, telemetry=False)
     paused = await private.arun("clean up", session_id="s1")
     assert paused.is_paused
-    task_id = TaskHandle("agents", "writer", "s1", paused.run_id).encode()
+    task_id = TaskHandle(ComponentType.AGENT, "writer", "s1", paused.run_id).encode()
     answer = {paused.active_requirements[0].id: {"action": "accept", "content": {"confirm": True}}}
 
     # Only "public" is published: the private run is not found, whatever the method
@@ -907,7 +925,9 @@ async def test_an_answer_waits_for_an_admin_approval_the_run_still_needs(db, mon
             # The gate continue_run applies, here reporting a pending approval in storage
             monkeypatch.setattr("agno.os.auth.run_continuation_blocked_reason", awaiting_approval)
             with pytest.raises(MCPError, match="awaiting admin approval"):
-                await _send_update(alice.session, task.task_id, {key: {"action": "accept", "content": {"confirm": True}}})
+                await _send_update(
+                    alice.session, task.task_id, {key: {"action": "accept", "content": {"confirm": True}}}
+                )
             assert (await task.status()).status == "input_required"
     assert DELETED == []
 
@@ -933,7 +953,11 @@ class InvoiceModel(ScriptedModel):
         last_tool = next((m for m in reversed(messages or []) if getattr(m, "role", None) == "tool"), None)
         if last_tool is None:
             response.tool_calls = [
-                {"id": "call-1", "type": "function", "function": {"name": "send_invoice", "arguments": '{"customer": "acme"}'}}
+                {
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "send_invoice", "arguments": '{"customer": "acme"}'},
+                }
             ]
         else:
             response.content = f"done: {last_tool.content}"
@@ -948,7 +972,9 @@ async def test_a_pause_the_task_cannot_ask_about_keeps_it_working_until_continue
         handle = TaskHandle.decode(task.task_id)
 
         async def paused() -> None:
-            while (await agent.aget_run_output(run_id=handle.run_id, session_id=handle.session_id)).status != RunStatus.paused:
+            while (
+                await agent.aget_run_output(run_id=handle.run_id, session_id=handle.session_id)
+            ).status != RunStatus.paused:
                 await asyncio.sleep(0.05)
 
         await asyncio.wait_for(paused(), 5)
@@ -1028,3 +1054,169 @@ async def test_polling_an_unchanged_task_keeps_its_last_update_time(db):
     assert again.status == "input_required"
     assert again.last_updated_at == first.last_updated_at
 
+
+# ---------------------------------------------------------------------------
+# Teams: run_team runs as a task, and a team's or a member's question asks through it
+# ---------------------------------------------------------------------------
+
+
+def _team_worker(db: Any, release: Optional[asyncio.Event] = None) -> AgentOS:
+    """One AgentOS worker serving a team: its own team instance and MCP server, the shared database."""
+    from agno.team import Team
+
+    member = Agent(id="helper", name="Helper", model=WaitingModel(), telemetry=False)
+    team = Team(id="planner", members=[member], model=WaitingModel(release), db=db, telemetry=False)
+    return AgentOS(teams=[team], mcp=MCPConfig(default_tools=True, enable_tasks=True), telemetry=False)
+
+
+async def test_a_team_task_is_followed_and_cancelled_on_another_worker(db, started_tasks):
+    release = asyncio.Event()
+    worker_a, worker_b = _team_worker(db, release), _team_worker(db)
+    assert (await build_mcp_server(worker_a).get_tool("run_team")).task_config.mode == "optional"
+    async with Client(build_mcp_server(worker_a), mode="auto") as client_a:
+        async with Client(build_mcp_server(worker_b), mode="auto") as client_b:
+            finished = await call_tool_task(client_a, "run_team", {"team_id": "planner", "message": "plan"})
+            followed = ToolTask(client_b, "run_team", finished.create_result)
+            assert (await followed.status()).status == "working"
+            assert TaskHandle.decode(finished.task_id).component_type == ComponentType.TEAM
+            release.set()
+            await _wait_for(followed, "completed")
+            assert "answer to plan" in _text(await followed.result())
+
+            release.clear()
+            stopped = await call_tool_task(client_a, "run_team", {"team_id": "planner", "message": "stop me"})
+            followed = ToolTask(client_b, "run_team", stopped.create_result)
+            await _wait_for(followed, "working")
+            await followed.cancel()
+            release.set()
+            await _wait_for(followed, "cancelled")
+    assert len(started_tasks) == 2
+
+
+class DelegateModel(ScriptedModel):
+    """A team lead that delegates to its helper once, then answers with the member's result."""
+
+    def _next(self, messages: Any) -> ModelResponse:
+        response = ModelResponse(role="assistant", response_usage=MessageMetrics())
+        last_tool = next((m for m in reversed(messages or []) if getattr(m, "role", None) == "tool"), None)
+        if last_tool is None:
+            arguments = '{"member_id": "helper", "task": "clean up"}'
+            response.tool_calls = [
+                {
+                    "id": "lead-1",
+                    "type": "function",
+                    "function": {"name": "delegate_task_to_member", "arguments": arguments},
+                }
+            ]
+        else:
+            response.content = f"done: {last_tool.content}"
+        return response
+
+
+def _hitl_team_worker(db: Any, where: str) -> AgentOS:
+    """A team whose own tool, or whose member's tool, asks for a confirmation."""
+    from agno.team import Team
+
+    on_member = where == "member"
+    member = Agent(
+        id="helper",
+        name="Helper",
+        model=ScriptedModel() if on_member else WaitingModel(),
+        tools=[delete_file] if on_member else [],
+        telemetry=False,
+    )
+    team = Team(
+        id="planner",
+        members=[member],
+        model=DelegateModel() if on_member else ScriptedModel(),
+        tools=[] if on_member else [delete_file],
+        db=db,
+        telemetry=False,
+    )
+    return AgentOS(teams=[team], mcp=MCPConfig(default_tools=True, enable_tasks=True), telemetry=False)
+
+
+@pytest.mark.parametrize("where", ["team", "member"])
+async def test_a_paused_team_asks_through_its_task_and_continues_on_another_worker(db, where):
+    worker_a, worker_b = _hitl_team_worker(db, where), _hitl_team_worker(db, where)
+    async with Client(build_mcp_server(worker_a), mode="auto") as client_a:
+        async with Client(build_mcp_server(worker_b), mode="auto", elicitation_handler=_approve) as client_b:
+            started = await call_tool_task(client_a, "run_team", {"team_id": "planner", "message": "clean up"})
+            followed = ToolTask(client_b, "run_team", started.create_result)
+
+            asking = await _wait_for(followed, "input_required")
+            [question] = asking.input_requests.values()
+            asker = "Helper: " if where == "member" else ""
+            assert f'{asker}Allow delete_file to run with {{"path": "a.txt"}}?' in str(question)
+
+            # result() answers through worker B's elicitation handler, then waits for the end
+            assert "deleted a.txt" in _text(await followed.result())
+    assert DELETED == ["a.txt"]
+
+
+@pytest.mark.parametrize("where", ["team", "member"])
+async def test_a_queued_paused_team_continues_through_its_ticket(db, where):
+    from fastmcp_tasks.client import _send_update
+
+    store = InMemoryQueueStore()
+    worker_a, worker_b = _hitl_team_worker(db, where), _hitl_team_worker(db, where)
+    queue_b = QueueWorker(store, lambda *a, **k: worker_b.teams[0], QueueConfig(durable=True), worker_id="b")
+    queue_b._running = True
+
+    async def drain() -> None:
+        await queue_b._claim_burst()
+        await asyncio.gather(*queue_b._in_flight.values())
+
+    set_active_queue_worker(queue_b)
+    try:
+        async with Client(build_mcp_server(worker_a), mode="auto") as client_a:
+            async with Client(build_mcp_server(worker_b), mode="auto") as client_b:
+                started = await call_tool_task(client_a, "run_team", {"team_id": "planner", "message": "clean up"})
+                run_id = TaskHandle.decode(started.task_id).run_id
+                assert store._jobs[run_id]["component_type"] == "team"
+                await drain()  # runs to the pause; the ticket parks as paused
+                followed = ToolTask(client_b, "run_team", started.create_result)
+                asking = await _wait_for(followed, "input_required")
+                [key] = asking.input_requests
+                assert store._jobs[run_id]["status"] == "paused"
+
+                answer = {key: {"action": "accept", "content": {"confirm": True}}}
+                await _send_update(client_b.session, started.task_id, answer)
+                await _send_update(client_a.session, started.task_id, answer)  # attaches, runs nothing
+                # Accepted on the ticket: the task stops asking before any worker claims it
+                assert (await followed.status()).status == "working"
+
+                await drain()
+                await _wait_for(followed, "completed")
+                assert "deleted a.txt" in _text(await followed.result())
+    finally:
+        set_active_queue_worker(None)
+    assert DELETED == ["a.txt"]
+
+
+async def test_a_team_exposed_as_its_own_tool_runs_as_a_task(db, started_tasks):
+    from agno.team import Team
+
+    team = Team(
+        id="planner",
+        members=[Agent(id="helper", model=WaitingModel(), telemetry=False)],
+        model=WaitingModel(),
+        db=db,
+        telemetry=False,
+    )
+    worker = AgentOS(teams=[team], mcp=MCPConfig(tools=[team], enable_tasks=True), telemetry=False)
+    async with Client(build_mcp_server(worker), mode="auto") as client:
+        task = await call_tool_task(client, "planner", {"message": "exposed"})
+        await _wait_for(task, "completed")
+        assert "answer to exposed" in _text(await task.result())
+    assert len(started_tasks) == 1
+
+
+def test_a_team_task_that_cannot_ask_points_to_the_team_routes():
+    from agno.os.mcp_tasks import _handed_off_message
+
+    handle = TaskHandle(ComponentType.TEAM, "planner", "s1", "r1")
+    queued = _handed_off_message(handle, on_queue=True)
+    assert "POST /teams/planner/runs/r1/continue" in queued and "requirements holding the resolved" in queued
+    inline = _handed_off_message(handle, on_queue=False)
+    assert "continue_run with team_id planner" in inline
