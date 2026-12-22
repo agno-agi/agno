@@ -3303,17 +3303,24 @@ def _compile_tool_output(adapter: Any) -> Tuple[Dict[str, Any], Callable[[Any], 
         # make the public shape different from the constructor's inputs.
         import json
 
-        if adapter.json_schema(mode="validation", schema_generator=PublicOutputSchema) != schema:
+        # Pydantic normally discards extra keys in nested models, but the
+        # original payload is what we publish. Enforce the closed objects in
+        # the public schema too, including models inside arrays and mappings.
+        same_shape = adapter.json_schema(mode="validation", schema_generator=PublicOutputSchema) == schema
+        validators = [adapter] if same_shape else []
+        if not same_shape or any(d.get("additionalProperties") is False for d in schema.get("$defs", {}).values()):
             from pydantic import TypeAdapter
 
             from agno.utils.models.json_schema_model import json_schema_to_model
 
-            adapter = TypeAdapter(json_schema_to_model(schema))
+            validators.append(TypeAdapter(json_schema_to_model(schema)))
 
         def is_valid(payload: Any) -> bool:
             if schema.get("additionalProperties") is False and payload.keys() - schema.get("properties", {}).keys():
                 return False
-            adapter.validate_json(json.dumps(payload), strict=True)
+            data = json.dumps(payload)
+            for validator in validators:
+                validator.validate_json(data, strict=True)
             return True
 
         return schema, is_valid

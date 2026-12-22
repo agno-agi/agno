@@ -4940,3 +4940,31 @@ def test_strict_public_fields_without_jsonschema(monkeypatch):
     assert FunctionCall(function=read, arguments={"payload": private}).execute().status == "failure"
     assert FunctionCall(function=flags, arguments={"payload": {}}).execute().status == "success"
     assert FunctionCall(function=flags, arguments={"payload": {"truncated": None}}).execute().status == "failure"
+
+
+@pytest.mark.parametrize("bare_sdk", [True, False])
+async def test_nested_output_schema_rejects_undeclared_fields(monkeypatch, bare_sdk):
+    if bare_sdk:
+        monkeypatch.setitem(sys.modules, "jsonschema", None)
+
+    class Page(BaseModel):
+        title: str = Field(alias="name")
+
+    class Report(BaseModel):
+        pages: List[Page]
+        counts: Dict[str, int]
+
+    @tool(output_schema=Report)
+    def report(page: dict) -> ToolResult:
+        return ToolResult(content="found", structured_content={"pages": [page], "counts": {"manual": 1}})
+
+    valid = {"name": "Guide"}
+    extra = {**valid, "internal": "private"}
+    for page in [valid, extra]:
+        call = FunctionCall(function=report, arguments={"page": page})
+        for result in (call.execute(), await call.aexecute()):
+            if page == valid:
+                assert result.status == "success" and result.result.structured_content["pages"] == [valid]
+            else:
+                assert result.status == "failure" and result.result.structured_content is None
+                assert "private" not in result.error
