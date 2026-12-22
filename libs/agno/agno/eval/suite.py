@@ -23,7 +23,7 @@ from uuid import uuid4
 
 from agno.agent import Agent
 from agno.db.base import AsyncBaseDb, BaseDb
-from agno.eval._report import Metadata, resolve_metadata, safe_data
+from agno.eval._report import Metadata, resolve_metadata, resource_id, safe_data
 from agno.eval.agent_as_judge import AgentAsJudgeEval
 from agno.eval.reliability import ReliabilityEval
 from agno.filters import FilterExpr
@@ -725,7 +725,7 @@ async def _score_checks(
         start = time.perf_counter()
         try:
             if isinstance(check, JudgeScorer):
-                item.model_id = getattr(check.model, "id", None)
+                item.model_id = resource_id(check.model)
                 score, metrics = await check._ascore_case(response, case.expected, case)
                 if metrics is not None:
                     result.metrics = result.metrics or RunMetrics()
@@ -1126,6 +1126,7 @@ async def acli(
     argv: Optional[Sequence[str]] = None,
     mcp_tools: Optional[Sequence[Any]] = None,
     metadata: Optional[Metadata] = None,
+    setup: Optional[Callable[[], Any]] = None,
 ) -> int:
     """Async variant of cli() for callers already inside an event loop.
 
@@ -1153,6 +1154,7 @@ async def acli(
         parser.add_argument("--suite")
         parser.add_argument("--limit", type=int)
         parser.add_argument("--workers", type=int)
+        parser.add_argument("--no-gate", action="store_true", help="Report search thresholds without enforcing them")
     parser.add_argument("--name", default=None, help="Run only the case with this name")
     parser.add_argument("--tag", default=None, help="Run only cases with this tag")
     parser.add_argument("--timeout", type=int, default=default_timeout, help="Default per-case timeout in seconds")
@@ -1177,7 +1179,7 @@ async def acli(
     selected: List[Case] = []
     if group:
         try:
-            group = _select(group, args.suite, args.name, args.tag, args.limit, args.workers)
+            group = _select(group, args.suite, args.name, args.tag, args.limit, args.workers, not args.no_gate)
         except ValueError as exc:
             console.print(escape(str(exc)))
             return 2
@@ -1212,6 +1214,13 @@ async def acli(
                 if not _write_json_output(console, args.json_output, payload):
                     return 1
             return 0
+
+    if setup is not None:
+        try:
+            await _call_hook(setup)
+        except Exception as exc:
+            console.print(escape(f"setup: {type(exc).__name__}"))
+            return 2
 
     # Connected here, after the --list and no-match early returns, so only an
     # actual run pays for (and has to tear down) live MCP sessions.
@@ -1312,6 +1321,7 @@ async def acli(
                 tag=args.tag,
                 name=args.name,
                 workers=args.workers,
+                gate=not args.no_gate,
                 limit=args.limit,
                 default_timeout=args.timeout,
                 db=db,
@@ -1375,6 +1385,7 @@ def cli(
     argv: Optional[Sequence[str]] = None,
     mcp_tools: Optional[Sequence[Any]] = None,
     metadata: Optional[Metadata] = None,
+    setup: Optional[Callable[[], Any]] = None,
 ) -> int:
     """Run an argparse CLI over the given cases and return the exit code.
 
@@ -1394,5 +1405,6 @@ def cli(
             argv=argv,
             mcp_tools=mcp_tools,
             metadata=metadata,
+            setup=setup,
         )
     )

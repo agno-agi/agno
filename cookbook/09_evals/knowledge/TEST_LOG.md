@@ -1,3 +1,13 @@
+### diagnostic.py
+
+**Status:** PASS
+
+**Description:** Ran `python cookbook/09_evals/knowledge/diagnostic.py` offline.
+
+**Result:** Both queries ran. HitRate was 0.5 against 0.9. The diagnostic returned 0 with would_pass false.
+
+---
+
 ### search.py
 
 **Status:** PASS

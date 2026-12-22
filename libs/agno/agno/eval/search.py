@@ -14,7 +14,7 @@ from time import perf_counter
 from typing import Any, Callable, Mapping, Optional, Sequence, Union
 
 from agno.eval._corpus import validate_corpus
-from agno.eval._report import Metadata, resolve_metadata, safe_data
+from agno.eval._report import Metadata, knowledge_info, resolve_metadata, safe_data
 from agno.eval.metrics import MRR, ErrorRate, HitRate, Latency, Metric, MetricResult
 
 Identifier = Union[str, int]
@@ -73,6 +73,11 @@ class SearchEvalResult:
     corpus_revision: Optional[str]
     metadata: dict[str, Any]
     configuration: dict[str, Any]
+    gate: bool = True
+
+    @property
+    def would_pass(self) -> Optional[bool]:
+        return None if self.sampled else not self.failures
 
     @property
     def total(self) -> int:
@@ -88,7 +93,13 @@ class SearchEvalResult:
 
     @property
     def status(self) -> str:
-        return "SAMPLE" if self.sampled else "FAIL" if self.failures else "PASS"
+        if not self.gate and self.error_count:
+            return "ERROR"
+        if self.sampled:
+            return "SAMPLE"
+        if not self.gate:
+            return "DIAGNOSTIC"
+        return "FAIL" if self.failures else "PASS"
 
     def misses(self, k: int) -> list[SearchCaseResult]:
         """Includes near misses (first_rank > k), complete misses and search errors."""
@@ -100,6 +111,7 @@ class SearchEvalResult:
             "total": self.total,
             "error_count": self.error_count,
             "status": self.status,
+            "would_pass": self.would_pass,
             "failures": [asdict(m) for m in self.failures],
             "misses": {
                 str(m.parameters["k"]): [r.query for r in self.misses(m.parameters["k"])]
@@ -174,6 +186,7 @@ class SearchEval:
         self.match_on, self.deduplicate, self.result_adapter = match_on, deduplicate, result_adapter
         self._pages = getattr(knowledge, "page_store", None) is not None
         self._knowledge = knowledge is not None
+        self._source = knowledge
         self.workers = _positive(workers, "workers")
         for seconds in (timeout, corpus_timeout):
             if type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds <= 0:
@@ -286,8 +299,11 @@ class SearchEval:
         name: Optional[str] = None,
         limit: Optional[int] = None,
         workers: Optional[int] = None,
+        gate: bool = True,
         on_case_end: Optional[Callable[[SearchCase, SearchCaseResult], Any]] = None,
     ) -> SearchEvalResult:
+        if type(gate) is not bool:
+            raise ValueError("gate must be a boolean")
         timestamp = datetime.now(timezone.utc).isoformat()
         start = perf_counter()
         selected = self.select(tag=tag, name=name, limit=limit)
@@ -303,10 +319,10 @@ class SearchEval:
             )
 
         pool = ThreadPoolExecutor(max_workers=count)
-        gate = asyncio.Semaphore(count)
+        slots = asyncio.Semaphore(count)
 
         async def run_one(case: SearchCase) -> SearchCaseResult:
-            async with gate:
+            async with slots:
                 row = await self._one(case, pool)
                 if on_case_end:
                     on_case_end(case, row)
@@ -341,7 +357,12 @@ class SearchEval:
             revision,
             metadata,
             {
+                "type": "SearchEval",
+                "search_backend": "knowledge" if self._knowledge else "callable",
+                **knowledge_info(self._source),
+                **({"validation_corpus": knowledge_info(self.corpus)} if self.corpus is not None else {}),
                 "workers": count,
+                "limit": limit,
                 "timeout_seconds": self.timeout,
                 "deduplicate": self.deduplicate,
                 "match_on": self.match_on
@@ -354,6 +375,7 @@ class SearchEval:
                 if self._knowledge
                 else "id",
             },
+            gate=gate,
         )
 
     def run(self, **kwargs: Any) -> SearchEvalResult:
