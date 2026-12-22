@@ -256,7 +256,10 @@ class JudgeScorer:
                 0, False, f"evidence: {type(exc).__name__}: {exc}", {"stage": "evidence", "error": type(exc).__name__}
             )
         except Exception as exc:
-            raise _EvidenceError(f"evidence: {type(exc).__name__}") from exc
+            from agno.scorer.citations import _RevisionError
+
+            reason = str(exc) if isinstance(exc, _RevisionError) else type(exc).__name__
+            raise _EvidenceError(f"evidence: {reason}") from exc
         response = await self._evaluator.arun(self._prompt_for(run, expected, case, evidence), stream=False)
         score = self._to_score(response.content)
         if detail:

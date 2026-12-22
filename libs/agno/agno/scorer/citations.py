@@ -18,6 +18,10 @@ MARKDOWN_LINK = re.compile(r"\[(?P<label>[^\]\n]+)\]\((?P<url>[^)\s]+)\)")
 VISIBLE_URL = re.compile(r"<(?P<autolink>https?://[^<>\s]+)>|(?P<bare>https?://[^\s<]+)")
 
 
+class _RevisionError(RuntimeError):
+    """The source the model saw cannot be verified."""
+
+
 @dataclass
 class CitationInspection:
     """Parsed citations plus every deterministic contract violation."""
@@ -33,6 +37,11 @@ class CitationInspection:
         return asyncio.run(self.aresolve(knowledge, max_evidence_chars=max_evidence_chars))
 
     async def aresolve(self, knowledge: Any, *, max_evidence_chars: int = 72000) -> list[dict[str, str]]:
+        return await self._read_documents(knowledge, max_evidence_chars, None)
+
+    async def _read_documents(
+        self, knowledge: Any, max_evidence_chars: int, revisions: Optional[dict[str, set[str]]]
+    ) -> list[dict[str, str]]:
         """Read only validated site paths. An optional uncited answer returns no pages."""
         from agno.knowledge.page import to_page_path
 
@@ -46,16 +55,24 @@ class CitationInspection:
             key = to_page_path(path)
             if remaining <= 0:
                 raise ValueError("evidence exceeds max_evidence_chars")
-            first = await knowledge.aread_page(key, max_chars=1)
-            if not first or not first.revision:
-                raise ValueError(f"missing revision for {path}")
-            body = await knowledge.aread_full_page(key, revision=first.revision, max_chars=remaining)
+            if revisions is None:
+                first = await knowledge.aread_page(key, max_chars=1)
+                if not first or not first.revision:
+                    raise ValueError(f"missing revision for {path}")
+                revision = first.revision
+            else:
+                observed = revisions.get(path, set())
+                if len(observed) != 1:
+                    state = "conflicting" if observed else "unobserved"
+                    raise _RevisionError(f"{state} revision for {path}")
+                revision = next(iter(observed))
+            body = await knowledge.aread_full_page(key, revision=revision, max_chars=remaining)
             if body is None or len(body) > remaining:
                 raise ValueError(f"evidence exceeds max_evidence_chars at {path}")
             if not body.strip():
                 raise ValueError(f"empty evidence at {path}")
             remaining -= len(body)
-            documents.append({"path": path, "revision": first.revision, "text": body})
+            documents.append({"path": path, "revision": revision, "text": body})
         return documents
 
 
