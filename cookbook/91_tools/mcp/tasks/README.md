@@ -10,6 +10,8 @@ Wait for a slow MCP tool that the server runs as a task (the `io.modelcontextpro
 - `task_with_input.py`: an agent that calls `quarterly_report`; the task's question is answered on the console by `elicitation_handler`.
 - `team_agent.py`: a team whose member calls `generate_report` as a task. Cancelling the team's run cancels the member's run, and the task on the server.
 - `team_task_with_input.py`: a team whose member calls `quarterly_report`; the task's question is answered by `elicitation_handler`.
+- `workflow_agent.py`: a workflow step's agent calls `generate_report` as a task. Cancelling the workflow's run cancels the task on the server.
+- `workflow_task_with_input.py`: a workflow step's agent calls `quarterly_report`; the task's question is answered by `elicitation_handler`.
 
 ## How it works
 
@@ -41,6 +43,8 @@ python cookbook/91_tools/mcp/tasks/agentos.py
 python cookbook/91_tools/mcp/tasks/task_with_input.py
 python cookbook/91_tools/mcp/tasks/team_agent.py
 python cookbook/91_tools/mcp/tasks/team_task_with_input.py
+python cookbook/91_tools/mcp/tasks/workflow_agent.py
+python cookbook/91_tools/mcp/tasks/workflow_task_with_input.py
 ```
 
 For `agentos.py`, connect `http://localhost:7777` at https://os.agno.com, open Report Agent, and ask "Generate a report on cloud storage demand and summarize it."
