@@ -313,3 +313,66 @@ def test_saved_page_context_bounds_sync_setup_wait(db, monkeypatch):
     assert 0 < pending.result.call_args.kwargs["timeout"] <= 0.05
     pending.cancel.assert_not_called()
     assert evidence.pages[0].unavailable and "old excerpt" in evidence.render()
+
+
+def test_storage_names_are_independent_and_keep_native_defaults(db):
+    import hashlib
+
+    key = hashlib.sha256(b"manual").hexdigest()[:32]
+    defaults = DocsKnowledge(id="manual", db=db, url=SITE)
+    assert defaults.page_store.namespace == "docs-" + key
+    assert defaults.page_store.backend.table_name == "agno_docs_files"
+    assert defaults.vector_db.table_name == "docs_" + key
+
+    embedder = OpenAIEmbedder(dimensions=512)
+    planner = PageSearchConfig(enable_seqscan=False)
+    docs = DocsKnowledge(
+        id="manual",
+        db=db,
+        url=SITE,
+        namespace="Product Docs",
+        files_table="manual_files",
+        vectors_table="manual_vectors",
+        embedder=embedder,
+        page_search=planner,
+    )
+    store, vector = docs.page_store, docs.vector_db
+    assert store.namespace == "product%20docs"
+    assert store.backend.table_name == "manual_files" and vector.table_name == "manual_vectors"
+    assert store.backend.db_schema == vector.schema == db.db_schema == "manuals"
+    assert store.backend.db_engine is vector.db_engine is db.db_engine
+    assert store.max_file_bytes == 4 * 1024**2 and store.max_namespace_bytes == 256 * 1024**2
+    assert vector.search_type == SearchType.hybrid and vector.vector_index.ef_search == 200
+    assert vector.embedder is embedder and docs._pages().search_config is planner
+
+    partial = DocsKnowledge(id="manual", db=db, url=SITE, files_table="custom")
+    assert partial.page_store.namespace == defaults.page_store.namespace
+    assert partial.vector_db.table_name == defaults.vector_db.table_name
+    assert partial.page_store.backend.table_name == "custom"
+    assert DocsKnowledge(db=db, url=SITE, page_store=store, vectors_table="other").page_store is store
+    assert DocsKnowledge(db=db, url=SITE, namespace="other", vector_db=vector).vector_db is vector
+    for option in ("namespace", "files_table"):
+        with pytest.raises(ValueError, match="page_store"):
+            DocsKnowledge(db=db, url=SITE, page_store=store, **{option: "custom"})
+    with pytest.raises(ValueError, match="vector_db"):
+        DocsKnowledge(db=db, url=SITE, vector_db=vector, vectors_table="custom")
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"namespace": " "},
+        {"namespace": "{user_id}"},
+        {"files_table": "x" * 54},
+        {"files_table": "schema.files"},
+        {"files_table": 123},
+        {"vectors_table": ["invalid"]},
+        {"vectors_table": "unsafe-name"},
+        {"vectors_table": ""},
+        {"files_table": "same", "vectors_table": "same"},
+        {"vectors_table": "agno_docs_files_knowledge"},
+    ],
+)
+def test_invalid_storage_names(db, options):
+    with pytest.raises(ValueError):
+        DocsKnowledge(db=db, url=SITE, **options)
