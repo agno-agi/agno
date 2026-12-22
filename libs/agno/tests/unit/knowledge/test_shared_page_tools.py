@@ -379,3 +379,98 @@ async def test_shared_command_reports_missing_file_after_large_page(docs, budget
     async with Client(server) as client:
         error = await client.call_tool("browse", args, raise_on_error=False)
         assert error.is_error and error.content[0].text == message
+
+
+async def test_search_and_filesystem_factory_defaults(docs):
+    files = PageFileSystem(knowledge=docs)
+    search, browse = await docs.asearch_tool(), await files.atool()
+    assert list(search.get_functions()) == list(search.get_async_functions()) == ["search_pages"]
+    assert list(browse.get_functions()) == list(browse.get_async_functions()) == ["query_pages"]
+    for kit in (search, browse):
+        for fn in [*kit.functions.values(), *kit.async_functions.values()]:
+            assert fn.title is None and fn.description and fn.annotations["readOnlyHint"]
+    assert (await search.ainvoke(query=" ")).is_error
+    docs.asearch_pages.assert_not_called()
+    assert (await browse.ainvoke(command="ls /")).is_error
+    assert browse.invoke(command="ls /").content == EMPTY_INDEX
+    docs.list_pages.side_effect = RuntimeError("private")
+    offline = files.tool(unavailable_message="Offline").invoke(command="ls /")
+    assert offline.is_error and offline.content == "Offline"
+    docs.search_pages.side_effect = SearchUnavailable()
+    assert search.invoke(query="ok").is_error
+    with pytest.raises(ValueError, match="page_store"):
+        Knowledge().search_tool()
+    assert Knowledge().get_tools()[0].name == "search_knowledge_base"
+
+
+async def test_same_tool_across_python_agent_team_mcp_context_and_evaluation(docs):
+    from agno.eval import SearchCase, SearchEval
+    from agno.run.agent import RunInput
+
+    output = CompactPageSearch(score_field="confidence", score_precision=3, max_output_bytes=400)
+    # The expected page is ranked second by the backend but does not fit the public result.
+    docs.asearch_pages.return_value = docs.search_pages.return_value = RESULT.model_copy(
+        update={"results": (HIT, RESULT.results[1].model_copy(update={"path": "/omitted.md"}))}
+    )
+    search = docs.search_tool(name="find", title="Find", description=SEARCH, page_output=output)
+    files = PageFileSystem(knowledge=docs)
+    browse = files.tool(name="read", title="Read", description=BROWSE, empty_index_message="No pages")
+    tools = [search, browse]
+    context = docs.context(page_output=output, expand_pages=False)
+    assert context.page_output is output
+    prefetched = await context.__acall__(RunInput("initial"))
+    assert "First" in prefetched and "2 ranked result(s) omitted" in prefetched
+
+    def model(query):
+        return ScriptedModel(
+            [
+                ModelResponse(
+                    role="assistant",
+                    tool_calls=[
+                        {
+                            "id": "s",
+                            "type": "function",
+                            "function": {"name": "find", "arguments": json.dumps({"query": query})},
+                        },
+                        {
+                            "id": "f",
+                            "type": "function",
+                            "function": {"name": "read", "arguments": '{"command":"ls /"}'},
+                        },
+                    ],
+                ),
+                ModelResponse(role="assistant", content="Done"),
+            ]
+        )
+
+    agent = Agent(model=model("agent"), tools=tools, telemetry=False)
+    team = Team(model=model("team"), members=[agent], tools=tools, telemetry=False)
+    a = agent.run("Search")
+    b = await team.arun("Search")
+    direct = search.invoke(**ARGS)
+    assert direct == await search.ainvoke(**ARGS)
+    payload = direct.structured_content
+    assert payload["partial"] and payload["truncated"] and payload["omitted_count"] == 2
+    assert len(payload["results"]) == 1 and payload["results"][0]["confidence"] == 0.812
+    for run in (a, b):
+        assert json.loads(run.tools[0].result) == payload
+        assert run.tools[1].tool_call_error and run.tools[1].result == "No pages"
+
+    server = build_mcp_server(AgentOS(agents=[agent], teams=[team], mcp=MCPConfig(tools=tools, default_tools=False)))
+    async with Client(server) as client:
+        catalog = {item.name: item for item in await client.list_tools()}
+        assert catalog["find"].title == "Find" and catalog["find"].description == SEARCH
+        assert catalog["read"].title == "Read" and catalog["read"].description == BROWSE
+        check_bounds(catalog["find"].input_schema["properties"])
+        assert "confidence" in catalog["find"].output_schema["properties"]["results"]["items"]["required"]
+        assert (await client.call_tool("find", ARGS)).structured_content == payload
+        assert (await client.call_tool("read", {"command": "ls /"}, raise_on_error=False)).is_error
+
+    docs.asearch_pages.reset_mock()
+    report = await SearchEval(search=search, cases=[SearchCase("rank", ["/omitted"])], match_on="path").arun()
+    docs.asearch_pages.assert_awaited_once_with("rank", alternatives=None, max_output_bytes=32000)
+    row = report.results[0]
+    assert row.error is None and row.first_rank is None and row.ranked == ["/guide"]
+    assert [ref.query for ref in a.references] == ["agent"]
+    assert [ref.query for ref in b.references] == ["team"]
+    assert [ref["content"] for ref in b.references[0].references] == ["First"]

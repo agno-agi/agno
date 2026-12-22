@@ -4084,3 +4084,31 @@ def test_docs_concurrent_first_refresh_claims_catalog_once(docs_site):
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         assert sorted(pool.map(publish, ("first_files", "other_files"))) == [False, True]
+
+
+@pytest.mark.asyncio
+async def test_shared_page_tools_and_registered_eval_use_published_revision(docs_site):
+    from agno.eval import SearchCase, SearchEval
+    from agno.knowledge.page import CompactPageSearch
+
+    docs, site = docs_site
+    search = docs.search_tool(page_output=CompactPageSearch(score_field="confidence", score_precision=3))
+    files = docs.filesystem.tool(empty_index_message="No pages")
+    empty = await files.ainvoke(command="ls /")
+    assert empty.is_error and empty.content == "No pages"
+    assert docs.refresh().updated == 2
+    hit = search.invoke(query="Agent").structured_content["results"][0]
+    assert hit["path"] == "/agent" and "confidence" in hit
+    assert "Use Agent" in files.invoke(command="cat /agent").content
+    calls = len(docs.vector_db.embedder.calls)
+    report = await SearchEval(
+        search=search, cases=[SearchCase("Agent", ["/agent"])], corpus=docs, match_on="path"
+    ).arun()
+    assert report.corpus_revision and report.results[0].first_rank == 1
+    assert docs.vector_db.embedder.calls[calls:] == ["Agent"]
+
+    site[docs.url + "/agent.md"] = "# Agent\n\nUpdated Agent guide.\n"
+    assert (await docs.arefresh()).updated == 1
+    updated = await search.ainvoke(query="Agent")
+    assert updated.structured_content["results"][0]["revision"] != hit["revision"]
+    assert "Updated Agent" in (await files.ainvoke(command="cat /agent")).content
