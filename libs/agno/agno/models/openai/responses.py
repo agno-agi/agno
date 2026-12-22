@@ -130,13 +130,16 @@ class OpenAIResponses(Model):
         """
         return self.use_previous_response_id and self._effective_store() is not False
 
-    def _sends_system_as_instructions(self, messages: List[Message]) -> bool:
-        """Whether the system message leaves the input. Alone it stays, as the API rejects an empty input."""
-        return (
-            self._using_reasoning_model()
-            and self._chains_responses()
-            and any(message.role != "system" for message in messages)
-        )
+    def _instructions_message(self, messages: List[Message]) -> Optional[Message]:
+        """The system message that leaves the input to be sent as instructions, if any.
+
+        Only the leading one is rebuilt and sent again on every run. A later one may be given just
+        once, so it stays an input item, which a chained response keeps. A system message with
+        nothing after it stays too, as the API rejects an empty input.
+        """
+        if not (self._using_reasoning_model() and self._chains_responses()):
+            return None
+        return messages[0] if len(messages) > 1 and messages[0].role == "system" else None
 
     def _chained_instructions(self, messages: Optional[List[Message]]) -> Optional[str]:
         """The system message as instructions when chaining, followed by any set in request_params.
@@ -144,9 +147,14 @@ class OpenAIResponses(Model):
         A chained response keeps the earlier input items but not the earlier instructions, so
         sending it this way reaches the model as rebuilt for this run.
         """
-        if messages is None or not self._sends_system_as_instructions(messages):
+        system_message = self._instructions_message(messages) if messages else None
+        if system_message is None:
             return None
-        parts = [content for m in messages if m.role == "system" and (content := m.get_content_string())]
+        if isinstance(system_message.content, list):
+            texts = [part.get("text") if isinstance(part, dict) else part for part in system_message.content]
+        else:
+            texts = [system_message.content]
+        parts = [text for text in texts if isinstance(text, str) and text]
         if not parts:
             return None
         custom = (self.request_params or {}).get("instructions")
@@ -756,10 +764,10 @@ class OpenAIResponses(Model):
 
         fc_id_to_call_id = self._build_fc_id_to_call_id_map(messages)
 
-        system_as_instructions = self._sends_system_as_instructions(messages)
+        instructions_message = self._instructions_message(messages)
         for message in messages_to_format:
-            # The system message is sent as instructions instead (see _chained_instructions).
-            if system_as_instructions and message.role == "system":
+            # Sent as instructions instead (see _chained_instructions).
+            if message is instructions_message:
                 continue
 
             # Without a response to chain from, replay reasoning before the assistant's text or
