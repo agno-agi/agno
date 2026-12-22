@@ -3,8 +3,12 @@ import types
 import weakref
 from collections import OrderedDict
 from dataclasses import dataclass
+from datetime import date
+from datetime import time as datetime_time
+from enum import Enum
 from functools import lru_cache, partial, wraps
 from importlib.metadata import version
+from math import isfinite
 from threading import RLock
 from typing import (
     Any,
@@ -14,6 +18,7 @@ from typing import (
     Iterator,
     List,
     Literal,
+    Mapping,
     Optional,
     Sequence,
     Set,
@@ -28,7 +33,15 @@ from typing import (
 
 from docstring_parser import parse
 from packaging.version import Version
-from pydantic import BaseModel, Field, field_validator, validate_call
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    validate_call,
+)
 from pydantic.fields import FieldInfo
 
 from agno.exceptions import AgentRunException, RunCancelledException
@@ -1276,11 +1289,10 @@ RUNTIME_ONLY_FIELDS = (
     # A code-declared trait that discovery reports; the live registry Function
     # owns it, not the persisted config.
     "has_side_effects",
-    # Presentation for people and clients, declared in code alongside the tool.
-    # Restored from the live Function so a reloaded component publishes the same
-    # title and behaviour hints a fresh one does.
+    # Restore the public tool contract from the live Function on component reload.
     "title",
     "annotations",
+    "output_schema",
 )
 
 
@@ -1355,6 +1367,8 @@ class Function(BaseModel):
     # two consistent -- a tool that declares side effects and claims read-only is making
     # opposite claims to agno's own discovery and to an MCP client.
     annotations: Optional[Dict[str, Any]] = None
+    # The public type of ToolResult.structured_content. Restored from the live function.
+    output_schema: Optional[Type[Any]] = Field(default=None, exclude=True)
     # The parameters the functions accepts, described as a JSON Schema object.
     # To describe a function that accepts no parameters, provide the value {"type": "object", "properties": {}}.
     parameters: Dict[str, Any] = Field(
@@ -1456,6 +1470,13 @@ class Function(BaseModel):
     _videos: Optional[Sequence[Video]] = None
     _audios: Optional[Sequence[Audio]] = None
     _files: Optional[Sequence[File]] = None
+
+    @field_validator("output_schema")
+    @classmethod
+    def _validate_output_schema(cls, schema: Optional[Type[Any]]) -> Optional[Type[Any]]:
+        if schema is not None:
+            _tool_output_schema(schema)
+        return schema
 
     @field_validator("annotations")
     @classmethod
@@ -2087,6 +2108,11 @@ class Function(BaseModel):
             key_str = f"{self.name}:{identity_str}:{args_str}:{kwargs_str}"
         else:
             key_str = f"{self.name}:{args_str}:{kwargs_str}"
+        if self.output_schema is not None:
+            # A text-only entry or a payload from an earlier contract must
+            # not turn every call into a validation failure until its TTL.
+            schema, _ = _tool_output_schema(self.output_schema)
+            key_str += ":output_schema:" + json.dumps(schema, sort_keys=True)
         return md5(key_str.encode()).hexdigest()
 
     def _get_cache_file_path(self, cache_key: str) -> str:
@@ -2187,6 +2213,8 @@ class Function(BaseModel):
             except Exception as e:
                 raise _StaleCacheEntry(f"the payload is not a valid ToolResult: {e}")
 
+        if isinstance(value, ToolResult) and value.is_error:
+            raise _StaleCacheEntry("a cached result must not be an execution error")
         if _carries_media(value):
             # Media is never written to the cache, so an entry carrying it did
             # not come from here. Rebuilding it would hand the model media that
@@ -2224,6 +2252,8 @@ class Function(BaseModel):
                 log_debug(f"Skipping cache for {self.name}: a result carrying media is not cacheable")
                 return
             if isinstance(result, ToolResult):
+                if result.is_error:
+                    return
                 # Tag the entry so a cache hit restores a ToolResult instead of
                 # handing the model loop a plain dict.
                 cache_data["result"] = result.model_dump()
@@ -2696,6 +2726,19 @@ class FunctionCall(BaseModel):
             return False
         return self.function._get_cache_key(entrypoint_args, self.arguments) != cache_key
 
+    def _execution_result(self, updated_session_state: Optional[Dict[str, Any]]) -> FunctionExecutionResult:
+        """Record an expected failure before post hooks and the model see the call."""
+        if self.function.output_schema is not None:
+            self.result = _validated_tool_result(self.result, self.function.output_schema)
+        self.error = self.result.content if isinstance(self.result, ToolResult) and self.result.is_error else None
+        if self.error is not None:
+            return FunctionExecutionResult(
+                status="failure", result=self.result, error=self.error, updated_session_state=updated_session_state
+            )
+        return FunctionExecutionResult(
+            status="success", result=self.result, updated_session_state=updated_session_state
+        )
+
     def _save_entrypoint_result(
         self, cache_key: str, cache_file: str, entrypoint_args: Dict[str, Any], raw_results: List[Any]
     ) -> None:
@@ -2831,15 +2874,9 @@ class FunctionCall(BaseModel):
                 # session_state is passed by reference, so mutations made during
                 # generator iteration are already reflected in the original dict.
                 # Returning None prevents stale state from being merged later.
-                execution_result = FunctionExecutionResult(
-                    status="success", result=self.result, updated_session_state=None
-                )
+                execution_result = self._execution_result(updated_session_state=None)
             else:
                 self.result = result
-                # Only cache non-generator results, and never re-save a result
-                # that was just served from cache
-                if cacheable and not from_cache:
-                    self._save_entrypoint_result(cache_key, cache_file, entrypoint_args, raw_results)
 
                 updated_session_state = None
                 run_context = entrypoint_args.get("run_context") or entrypoint_args.get("_agno_run_context")
@@ -2847,9 +2884,9 @@ class FunctionCall(BaseModel):
                     session_state = getattr(run_context, "session_state", None)
                     updated_session_state = session_state if isinstance(session_state, dict) else None
 
-                execution_result = FunctionExecutionResult(
-                    status="success", result=self.result, updated_session_state=updated_session_state
-                )
+                execution_result = self._execution_result(updated_session_state)
+                if cacheable and not from_cache and execution_result.status == "success":
+                    self._save_entrypoint_result(cache_key, cache_file, entrypoint_args, raw_results)
 
         except AgentRunException as e:
             log_debug(f"{e.__class__.__name__}: {e}")
@@ -3117,11 +3154,6 @@ class FunctionCall(BaseModel):
                 else:
                     self.result = result  # Sync function, result is already computed
 
-            # Only cache if not a generator, and never re-save a result that
-            # was just served from cache
-            if cacheable and not from_cache:
-                self._save_entrypoint_result(cache_key, cache_file, entrypoint_args, raw_results)
-
             # For generators, don't capture updated_session_state -
             # session_state is passed by reference, so mutations made during
             # generator iteration are already reflected in the original dict.
@@ -3135,9 +3167,9 @@ class FunctionCall(BaseModel):
                     session_state = getattr(run_context, "session_state", None)
                     updated_session_state = session_state if isinstance(session_state, dict) else None
 
-            execution_result = FunctionExecutionResult(
-                status="success", result=self.result, updated_session_state=updated_session_state
-            )
+            execution_result = self._execution_result(updated_session_state)
+            if cacheable and not from_cache and execution_result.status == "success":
+                self._save_entrypoint_result(cache_key, cache_file, entrypoint_args, raw_results)
 
         except AgentRunException as e:
             log_debug(f"{e.__class__.__name__}: {e}")
@@ -3165,7 +3197,21 @@ class FunctionCall(BaseModel):
 
 
 class ToolResult(BaseModel):
-    """Result from a tool that can include media artifacts."""
+    """A tool's readable answer and optional media.
+
+    Set ``is_error=True`` for an expected failure. Agents and teams receive
+    ``content`` and record a failed call, allowing the model to recover. MCP
+    clients receive the same text unless you supply a separate ``mcp_error``.
+    Only include information safe to share with the caller.
+
+    ``structured_content`` is a public object, separate from model-facing text.
+    Pass a dictionary or Pydantic model. MCP publishes it directly, including
+    an empty object. Without it, successful results retain the original MCP
+    payload containing ``content`` and any nonempty ``metadata``. Declare
+    ``@tool(output_schema=...)`` to validate and publish the successful shape.
+    """
+
+    model_config = ConfigDict(hide_input_in_errors=True)
 
     content: str
     # Holds extra MCP tool data, stored as "meta" and "structured_content". Can be used for any other provider's extra data.
@@ -3174,3 +3220,118 @@ class ToolResult(BaseModel):
     videos: Optional[List[Video]] = None
     audios: Optional[List[Audio]] = None
     files: Optional[List[File]] = None
+
+    is_error: bool = Field(default=False, repr=False)
+    mcp_error: Optional[str] = Field(default=None, repr=False)
+    structured_content: Optional[Union[Mapping[str, Any], BaseModel]] = Field(default=None, repr=False)
+
+    @field_validator("structured_content", mode="before")
+    @classmethod
+    def _public_object(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if not isinstance(value, (dict, BaseModel)):
+            raise ValueError("structured_content must be a dictionary or a Pydantic model")
+        payload = _public_json(value)
+        if not isinstance(payload, dict):
+            raise ValueError("structured_content must serialize to a JSON object")
+        return payload
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: SerializerFunctionWrapHandler):
+        # Leave the return type inferred so nested Pydantic schemas retain the model's fields.
+        # Old cache entries must still match their restored model's dump exactly.
+        data = handler(self)
+        if not self.is_error:
+            data.pop("is_error", None)
+        if self.structured_content is None:
+            data.pop("structured_content", None)
+        if self.mcp_error is None:
+            data.pop("mcp_error", None)
+        return data
+
+
+def _public_json(value: Any) -> Any:
+    """Normalize typed leaves once, without silently stringifying keys or non-finite numbers."""
+    if isinstance(value, BaseModel):
+        value = value.model_dump(mode="json", by_alias=True, exclude_unset=True)
+    if isinstance(value, dict):
+        if not all(isinstance(key, str) for key in value):
+            raise ValueError("structured_content requires string keys")
+        return {key: _public_json(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_public_json(item) for item in value]
+    if isinstance(value, Enum):
+        return _public_json(value.value)
+    if isinstance(value, (date, datetime_time)):
+        return value.isoformat()
+    if value is None or isinstance(value, (str, int)) or (isinstance(value, float) and isfinite(value)):
+        return value
+    raise ValueError("structured_content must contain JSON-compatible values")
+
+
+def _tool_output_schema(output_type: Any) -> Tuple[Dict[str, Any], Callable[[Any], bool]]:
+    adapter = _return_type_adapter(output_type)
+    if adapter is None:
+        raise ValueError("output_schema must be a Pydantic model or TypedDict supported by Pydantic")
+    return _compile_tool_output(adapter)
+
+
+@lru_cache(maxsize=128)
+def _compile_tool_output(adapter: Any) -> Tuple[Dict[str, Any], Callable[[Any], bool]]:
+    """Compile the public contract once. Check the serialized object without rebuilding it."""
+    from pydantic.json_schema import GenerateJsonSchema
+
+    class PublicOutputSchema(GenerateJsonSchema):
+        def model_schema(self, schema: Any) -> Dict[str, Any]:
+            # A subclass or raw dictionary can carry fields a public model
+            # would discard on input. Reject them instead of publishing them.
+            public = super().model_schema(schema)
+            if "properties" in public:
+                public.setdefault("additionalProperties", False)
+            return public
+
+    schema = adapter.json_schema(mode="serialization", schema_generator=PublicOutputSchema)
+    if schema.get("type") != "object":
+        raise ValueError("output_schema must describe a JSON object")
+    try:
+        from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
+    except ImportError:
+        # A bare SDK install has Pydantic but no MCP dependencies. Prefer
+        # the original type for strict JSON validation (including dates and
+        # NotRequired). Serialization-only aliases and excluded fields can
+        # make the public shape different from the constructor's inputs.
+        import json
+
+        if adapter.json_schema(mode="validation", schema_generator=PublicOutputSchema) != schema:
+            from pydantic import TypeAdapter
+
+            from agno.utils.models.json_schema_model import json_schema_to_model
+
+            adapter = TypeAdapter(json_schema_to_model(schema))
+
+        def is_valid(payload: Any) -> bool:
+            if schema.get("additionalProperties") is False and payload.keys() - schema.get("properties", {}).keys():
+                return False
+            adapter.validate_json(json.dumps(payload), strict=True)
+            return True
+
+        return schema, is_valid
+
+    validator = Draft202012Validator(schema, format_checker=Draft202012Validator.FORMAT_CHECKER)
+    return schema, validator.is_valid
+
+
+def _validated_tool_result(result: Any, output_type: Type[Any]) -> ToolResult:
+    """An invalid success must never publish the rejected data or validator diagnostics."""
+    if isinstance(result, ToolResult):
+        if result.is_error:
+            return result
+        if result.structured_content is not None:
+            _, is_valid = _tool_output_schema(output_type)
+            try:
+                if is_valid(result.structured_content):
+                    return result
+            except Exception:
+                pass
+    return ToolResult(content="Tool structured_content does not match its output_schema.", is_error=True)

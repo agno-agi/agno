@@ -314,6 +314,7 @@ def get_entrypoint_for_tool(
             if result.is_error:
                 return ToolResult(
                     content=f"Error from MCP tool '{tool_name}': {result.content}",
+                    is_error=True,
                     metadata=_build_mcp_metadata(result),
                 )
 

@@ -4782,3 +4782,161 @@ def test_user_input_field_to_dict_with_pep604_union_type():
     restored = UserInputField.from_dict(field.to_dict())
     assert restored.name == "quantity"
     assert restored.field_type is int
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_tool_error_is_not_cached_or_retried(tmp_path, use_async):
+    calls = []
+
+    def save() -> ToolResult:
+        calls.append(1)
+        return ToolResult(content="try later", is_error=True) if len(calls) == 1 else ToolResult(content="ok")
+
+    function = Function(name="save", entrypoint=save, cache_results=True, cache_dir=str(tmp_path))
+    fc = FunctionCall(function=function, arguments={})
+    failed = await fc.aexecute() if use_async else fc.execute()
+    assert failed.status == "failure"
+    assert failed.error == fc.error == "try later"
+    assert len(calls) == 1
+    for _ in range(2):
+        fc = FunctionCall(function=function, arguments={})
+        success = await fc.aexecute() if use_async else fc.execute()
+        assert success.status == "success"
+        assert success.result.content == "ok"
+    assert len(calls) == 2
+    assert success.result.model_dump() == {
+        "content": "ok",
+        "metadata": None,
+        "images": None,
+        "audios": None,
+        "videos": None,
+        "files": None,
+    }
+
+
+@pytest.mark.parametrize("payload", [[], "text", {"x": object()}, {2: "value"}, {"n": float("nan")}])
+def test_structured_content_requires_a_json_object(payload):
+    with pytest.raises(ValidationError, match="structured_content"):
+        ToolResult(content="bad", structured_content=payload)
+
+
+def test_structured_result_validated_before_caching(tmp_path):
+    from datetime import date
+
+    class Item(BaseModel):
+        price: int
+        updated: date
+
+    calls = []
+
+    @tool(output_schema=Item, cache_results=True, cache_dir=str(tmp_path))
+    def lookup() -> ToolResult:
+        calls.append(1)
+        if len(calls) == 1:
+            return ToolResult(content="private", structured_content={"price": "invalid", "updated": "2025-01-01"})
+        return ToolResult(content="ok", structured_content=Item(price=23, updated=date(2025, 1, 1)))
+
+    failed = FunctionCall(function=lookup, arguments={}).execute()
+    assert failed.status == "failure" and "output_schema" in failed.error
+    assert "private" not in str(failed) and "invalid" not in str(failed)
+    for _ in range(2):
+        result = FunctionCall(function=lookup, arguments={}).execute()
+        assert result.status == "success" and isinstance(result.result, ToolResult)
+        assert result.result.structured_content == {"price": 23, "updated": "2025-01-01"}
+    assert calls == [1, 1]
+
+
+def test_output_schema_requires_an_object():
+    with pytest.raises(ValidationError, match="must describe a JSON object"):
+        Function(name="invalid", output_schema=str)
+
+
+def test_output_schema_survives_registry_reload_without_mcp_dependencies(monkeypatch):
+    monkeypatch.setitem(sys.modules, "jsonschema", None)
+
+    class Report(BaseModel):
+        count: int
+        truncated: bool = False
+
+    @tool(output_schema=Report)
+    def report(count: str) -> ToolResult:
+        return ToolResult(content="count", structured_content={"count": 2 if count == "valid" else "2"})
+
+    loaded = Registry(tools=[report]).rehydrate_function(report.to_dict())
+    assert loaded.output_schema is Report
+    success = FunctionCall(function=loaded, arguments={"count": "valid"}).execute()
+    assert success.status == "success" and success.result.structured_content == {"count": 2}
+    assert FunctionCall(function=loaded, arguments={"count": "invalid"}).execute().status == "failure"
+
+
+@pytest.mark.asyncio
+async def test_new_output_contract_does_not_replay_an_incompatible_cached_success(tmp_path):
+    class Details(BaseModel):
+        count: int
+
+    calls = []
+
+    def old() -> ToolResult:
+        return ToolResult(content="old")
+
+    def new() -> ToolResult:
+        calls.append(1)
+        return ToolResult(content="new", structured_content={"count": 1})
+
+    options = dict(name="count", cache_results=True, cache_dir=str(tmp_path))
+    legacy = Function(entrypoint=old, **options)
+    typed = Function(entrypoint=new, output_schema=Details, **options)
+    assert FunctionCall(function=legacy).execute().result.content == "old"
+    assert (await FunctionCall(function=typed).aexecute()).result.content == "new"
+    assert FunctionCall(function=typed).execute().result.structured_content == {"count": 1}
+    assert calls == [1]
+
+
+@pytest.mark.asyncio
+async def test_reusing_a_function_call_clears_the_previous_error():
+    results = iter([ToolResult(content="", is_error=True), ToolResult(content="ok")])
+    fc = FunctionCall(function=Function(name="read", entrypoint=lambda: next(results)))
+    assert fc.execute().status == "failure" and fc.error == ""
+    assert (await fc.aexecute()).status == "success" and fc.error is None
+
+
+def test_serialization_alias_and_excluded_fields_without_jsonschema(monkeypatch):
+    monkeypatch.setitem(sys.modules, "jsonschema", None)
+
+    class Page(BaseModel):
+        name: str = Field(serialization_alias="title")
+        token: str = Field(exclude=True)
+
+    @tool(output_schema=Page)
+    def load() -> ToolResult:
+        return ToolResult(content="ok", structured_content=Page(name="Book", token="internal"))
+
+    result = FunctionCall(function=load).execute()
+    assert result.status == "success" and result.result.structured_content == {"title": "Book"}
+
+
+def test_strict_public_fields_without_jsonschema(monkeypatch):
+    from typing_extensions import NotRequired, TypedDict
+
+    monkeypatch.setitem(sys.modules, "jsonschema", None)
+
+    class Page(BaseModel):
+        id: int = Field(alias="_id")
+
+    class Flags(TypedDict):
+        truncated: NotRequired[bool]
+
+    @tool(output_schema=Page)
+    def read(payload: dict) -> ToolResult:
+        return ToolResult(content="ok", structured_content=payload)
+
+    @tool(output_schema=Flags)
+    def flags(payload: dict) -> ToolResult:
+        return ToolResult(content="ok", structured_content=payload)
+
+    assert FunctionCall(function=read, arguments={"payload": {"_id": 1}}).execute().status == "success"
+    private = {"_id": 1, "internal": "secret"}
+    assert FunctionCall(function=read, arguments={"payload": private}).execute().status == "failure"
+    assert FunctionCall(function=flags, arguments={"payload": {}}).execute().status == "success"
+    assert FunctionCall(function=flags, arguments={"payload": {"truncated": None}}).execute().status == "failure"

@@ -17,9 +17,10 @@ pytest.importorskip("fastmcp")
 import json  # noqa: E402
 import tempfile  # noqa: E402
 from base64 import b64decode  # noqa: E402
-from typing import List, Optional, Union  # noqa: E402
+from typing import Annotated, Any, List, Optional, Union  # noqa: E402
 
 from fastmcp import Client, Context  # noqa: E402
+from pydantic import Field  # noqa: E402
 
 import agno.os.mcp as mcp_mod  # noqa: E402
 from agno.agent import Agent  # noqa: E402
@@ -1130,3 +1131,279 @@ async def test_a_stateful_method_gets_a_fresh_context_per_call():
     # The second call neither sees nor renumbers after the first.
     assert "alpha" not in second
     assert first.startswith("Step 1:") and second.startswith("Step 1:")
+
+
+@pytest.mark.parametrize("override", [None, "Please try later."])
+async def test_expected_failure_uses_native_mcp_status(override):
+    calls = []
+
+    def save() -> ToolResult:
+        calls.append(1)
+        return ToolResult(content="Unavailable", is_error=True, mcp_error=override)
+
+    async with Client(build_mcp_server(_os(save))) as client:
+        result = await client.call_tool("save", {}, raise_on_error=False)
+    assert calls == [1]
+    assert result.is_error
+    assert result.content[0].text == (override or "Unavailable")
+    assert result.structured_content is None
+
+
+async def test_structured_tool_with_constraints_and_typed_dict():
+    from typing_extensions import NotRequired, TypedDict
+
+    class Hit(TypedDict):
+        title: str
+        score: float
+
+    class Results(TypedDict):
+        hits: List[Hit]
+        truncated: NotRequired[bool]
+
+    calls = []
+    hints = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
+    query_type = Annotated[str, Field(min_length=1, max_length=8)]
+    payload = {"hits": [{"title": "Δ\n新", "score": 0.12345678901234568}], "extra": [None, False, 2**54 + 1]}
+    budget = len(json.dumps(payload).encode())
+
+    @tool(name="lookup", title="Lookup", description="Find items.", annotations=hints, output_schema=Results)
+    async def search(
+        ctx: RunContext,
+        query: query_type,
+        alternatives: Optional[Annotated[List[query_type], Field(max_length=2)]] = None,
+    ) -> ToolResult:
+        """Search.
+
+        Args:
+            query: Search term.
+            alternatives: Other terms.
+        """
+        calls.append(query)
+        if query == "offline":
+            return ToolResult(content="No index", is_error=True, structured_content={"retry": False})
+        if query == "bad":
+            return ToolResult(content="secret text", structured_content={"hits": [{"score": "secret value"}]})
+        if query == "missing":
+            return ToolResult(content="secret text")
+        return ToolResult(content=json.dumps(payload), structured_content=payload, metadata={"internal": True})
+
+    assert "output_schema" not in search.to_dict()
+    async with Client(build_mcp_server(_os(search))) as client:
+        (published,) = await client.list_tools()
+        assert published.name == "lookup" and published.title == "Lookup" and published.description == "Find items."
+        assert published.annotations.model_dump(by_alias=True, exclude_none=True) == {**hints, "title": "Lookup"}
+        inputs = published.input_schema
+        assert inputs["required"] == ["query"]
+        assert set(inputs["properties"]) == {"query", "alternatives"}
+        term = inputs["properties"]["query"]
+        assert (term["minLength"], term["maxLength"], term["description"]) == (1, 8, "Search term.")
+        assert inputs["properties"]["alternatives"]["anyOf"][0]["maxItems"] == 2
+        schema = published.output_schema
+        assert schema["required"] == ["hits"]
+        assert set(schema["properties"]) == {"hits", "truncated"}
+        assert schema["properties"]["hits"]["items"]["properties"]["score"]["type"] == "number"
+        for arguments in [
+            {},
+            {"query": ""},
+            {"query": "a" * 9},
+            {"query": "q", "alternatives": ["a", "b", "c"]},
+            {"query": "q", "alternatives": [""]},
+            {"query": "q", "ctx": {}},
+        ]:
+            assert (await client.call_tool("lookup", arguments, raise_on_error=False)).is_error
+        assert calls == []
+        result = await client.call_tool("lookup", {"query": "test"})
+        assert not result.is_error and result.structured_content == payload
+        assert len(json.dumps(result.structured_content).encode()) == budget
+        assert result.content[0].text == json.dumps(payload)
+        for query in ["offline", "bad", "missing"]:
+            result = await client.call_tool("lookup", {"query": query}, raise_on_error=False)
+            assert result.is_error
+            if query == "offline":
+                assert result.content[0].text == "No index"
+                assert result.structured_content == {"retry": False}
+            else:
+                assert result.structured_content is None
+                assert "output_schema" in result.content[0].text and "secret" not in str(result)
+        assert calls == ["test", "offline", "bad", "missing"]
+
+
+async def test_toolkit_model_schema_uses_public_aliases_and_omitted_defaults():
+    from datetime import date
+    from enum import Enum
+
+    from pydantic import BaseModel
+
+    class Kind(Enum):
+        PAGE = "page"
+
+    class Page(BaseModel):
+        published: date = Field(serialization_alias="publishedOn")
+        kind: Kind
+        internal: str = Field(exclude=True)
+
+    class Report(BaseModel):
+        page: Page
+        omitted_count: int = 0
+
+    class Library(Toolkit):
+        def __init__(self):
+            super().__init__(name="library", tools=[self.read])
+
+        @tool(output_schema=Report)
+        def read(self, path: "Annotated[str, Field(min_length=2)]") -> ToolResult:
+            page = Page(published=date(2026, 1, 2), kind=Kind.PAGE, internal="private")
+            return ToolResult(content="How to handle errors and failed requests.", structured_content=Report(page=page))
+
+    async with Client(build_mcp_server(_os(Library()))) as client:
+        (published,) = await client.list_tools()
+        assert published.input_schema["properties"]["path"]["minLength"] == 2
+        fields = published.output_schema["properties"]["page"]["properties"]
+        assert set(fields) == {"publishedOn", "kind"}
+        result = await client.call_tool("read", {"path": "/a"})
+        assert not result.is_error and result.content[0].text == "How to handle errors and failed requests."
+        assert result.structured_content == {"page": {"publishedOn": "2026-01-02", "kind": "page"}}
+
+
+async def test_empty_object_and_media_override_metadata_without_a_schema():
+    def render() -> ToolResult:
+        return ToolResult(
+            content="Image",
+            structured_content={},
+            metadata={"private": 1},
+            images=[Image(content=_PNG, mime_type="image/png")],
+        )
+
+    async with Client(build_mcp_server(_os(render))) as client:
+        assert (await client.list_tools())[0].output_schema is None
+        result = await client.call_tool("render", {})
+        assert result.structured_content == {}
+        assert result.content[0].text == "Image"
+        assert b64decode(result.content[1].data) == _PNG
+
+
+async def test_tool_result_keeps_unexpected_failures_private():
+    from fastmcp.exceptions import ToolError
+
+    async def lookup(expected: bool) -> ToolResult:
+        if expected:
+            raise ToolError("Try again tomorrow.")
+        raise RuntimeError("database password")
+
+    def unannotated():
+        return ToolResult(content="Closed", is_error=True)
+
+    async with Client(build_mcp_server(_os(lookup, unannotated))) as client:
+        result = await client.call_tool("lookup", {"expected": False}, raise_on_error=False)
+        assert result.is_error and "password" not in str(result) and "Traceback" not in str(result)
+        expected = await client.call_tool("lookup", {"expected": True}, raise_on_error=False)
+        assert expected.is_error and "Try again tomorrow." in expected.content[0].text
+        closed = await client.call_tool("unannotated", {}, raise_on_error=False)
+        assert closed.is_error and closed.content[0].text == "Closed"
+
+
+async def test_ordinary_return_types_still_use_fastmcp_schemas():
+    from pydantic import BaseModel
+
+    class Price(BaseModel):
+        value: int
+
+    def text() -> str:
+        return "ok"
+
+    @tool
+    def mapping() -> dict:
+        return {"value": 1}
+
+    @tool
+    def model() -> Price:
+        return Price(value=2)
+
+    async with Client(build_mcp_server(_os(text, mapping, model))) as client:
+        catalog = {item.name: item for item in await client.list_tools()}
+        assert catalog["model"].output_schema["properties"]["value"]["type"] == "integer"
+        assert (await client.call_tool("text", {})).content[0].text == "ok"
+        assert (await client.call_tool("mapping", {})).structured_content == {"value": 1}
+        assert (await client.call_tool("model", {})).structured_content == {"value": 2}
+
+
+async def test_approval_on_raw_callable_is_refused_even_after_wrapping():
+    from functools import partial
+
+    from agno.approval import approval
+
+    @approval
+    def publish(name: str) -> ToolResult:
+        raise AssertionError("The body must never run")
+
+    for entry in (
+        publish,
+        partial(publish, "book"),
+        Function.from_callable(publish),
+        Toolkit(name="library", tools=[publish]),
+    ):
+        with pytest.raises(ValueError, match="approval_type"):
+            build_mcp_server(_os(entry))
+
+
+async def test_union_partial_and_callable_instance_preserve_tool_result_status():
+    from functools import partial
+
+    def find(prefix: str, query: str) -> Optional[ToolResult]:
+        """Look up an entry."""
+        return ToolResult(content=prefix + query, metadata={"internal": True}, is_error=True, mcp_error="Unavailable")
+
+    class Reader:
+        async def __call__(self, ctx: RunContext, query: str) -> Union[ToolResult, str]:
+            if query == "ok":
+                return "ordinary text"
+            return ToolResult(content="Unavailable", metadata={"internal": True}, is_error=True)
+
+    async with Client(build_mcp_server(_os(partial(find, "prefix"), Reader()))) as client:
+        catalog = {t.name: t for t in await client.list_tools()}
+        assert set(catalog) == {"find", "Reader"}
+        for name, entry in catalog.items():
+            assert entry.output_schema is None
+            assert set(entry.input_schema["properties"]) == {"query"}
+            failed = await client.call_tool(name, {"query": "fail"}, raise_on_error=False)
+            assert failed.is_error and failed.content[0].text == "Unavailable"
+            assert failed.structured_content is None and "internal" not in str(failed)
+        ok = await client.call_tool("Reader", {"query": "ok"})
+        assert not ok.is_error and ok.content[0].text == "ordinary text"
+
+
+async def test_declared_public_model_rejects_undeclared_subclass_fields():
+    from pydantic import BaseModel
+
+    class Public(BaseModel):
+        title: str
+
+    class Record(Public):
+        internal: str
+
+    @tool(output_schema=Public)
+    def read() -> ToolResult:
+        return ToolResult(content="found", structured_content=Record(title="Guide", internal="private value"))
+
+    async with Client(build_mcp_server(_os(read))) as client:
+        (published,) = await client.list_tools()
+        assert published.output_schema["additionalProperties"] is False
+        result = await client.call_tool("read", {}, raise_on_error=False)
+        assert result.is_error and "private value" not in str(result)
+        assert result.structured_content is None
+
+
+async def test_postponed_return_annotation_is_independent_of_hidden_parameter_types():
+    @tool
+    def lookup(agent: "TypeCheckingOnly" = None) -> "ToolResult":  # noqa: F821
+        return ToolResult(content="Try again", is_error=True)
+
+    def dynamic() -> "Any":
+        return ToolResult(content="Try again", is_error=True)
+
+    async with Client(build_mcp_server(_os(lookup, dynamic))) as client:
+        for entry in await client.list_tools():
+            assert entry.output_schema is None
+            assert entry.input_schema["properties"] == {}
+            result = await client.call_tool(entry.name, {}, raise_on_error=False)
+            assert result.is_error and result.content[0].text == "Try again"
