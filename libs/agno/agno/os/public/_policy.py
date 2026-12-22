@@ -1,9 +1,12 @@
 """Route selection shared by public admission and optional JWT authentication."""
 
 import re
-from typing import Any
+from typing import Any, Collection, Optional
 
 from starlette.routing import Match
+
+from agno.os.config import MCP_SERVER_TOOLS_PATH
+from agno.os.scopes import RouteScopeCheck, _check_named_resource_scopes
 
 RUN_ROUTE = re.compile(r"^/(agents|teams|workflows)/([^/]+)/runs(?:/([^/]+)(/cancel)?)?$")
 
@@ -17,7 +20,27 @@ class PublicRoutePolicy:
         self.mcp = surface.mcp
         self.oauth_paths = agent_os.mcp_auth_exempt_paths() if surface.mcp else []
 
+    def _check_service_account(
+        self, kind: str, component_id: Optional[str], scopes: Collection[str], *, is_admin: bool, polling: bool = False
+    ) -> RouteScopeCheck:
+        """Apply the additional named-grant check after normal route authorization."""
+        if not isinstance(component_id, str) or not component_id:
+            return RouteScopeCheck(allowed=False, required_scopes=[])
+        if is_admin or component_id in self.selected[kind]:
+            return RouteScopeCheck(allowed=True, required_scopes=[])
+        actions = ["run"]
+        if polling:
+            # GET requires read. Agent and team run handlers also enforce run, whereas
+            # the workflow poll handler accepts read alone for service accounts.
+            actions = ["read"] if kind == "workflows" else ["read", "run"]
+        return _check_named_resource_scopes(scopes, kind, component_id, actions)
+
     def is_mcp(self, path: str) -> bool:
+        # Public MCP admits the protocol endpoint and its OAuth discovery routes, never the
+        # plain-HTTP tool runner: that is an operator surface, and a public deployment
+        # anonymously running its tools over it would bypass the transport entirely.
+        if path == MCP_SERVER_TOOLS_PATH or path.startswith(MCP_SERVER_TOOLS_PATH + "/"):
+            return False
         return path == "/mcp" or path.startswith("/mcp/") or path in self.oauth_paths
 
     def allows_authenticated_websocket(self, scope: Any) -> bool:

@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 from types import SimpleNamespace
-from typing import Any, Optional
+from typing import Any, Optional, get_args
 
 import pytest
 
@@ -14,6 +14,7 @@ from agno.db.sqlite import SqliteDb
 @dataclass
 class Options:
     model: Optional[str] = None
+    effort: Optional[str] = None
     system_prompt: Any = None
     cwd: Any = None
     tools: Any = None
@@ -28,12 +29,14 @@ class Options:
     skills: Any = None
     plugins: list = field(default_factory=list)
     hooks: dict = field(default_factory=dict)
+    env: dict = field(default_factory=dict)
     extra_args: dict = field(default_factory=dict)
     resume: Optional[str] = None
     session_id: Optional[str] = None
     continue_conversation: bool = False
     fork_session: bool = False
     include_partial_messages: bool = False
+    can_use_tool: Any = None
     session_store: Any = None
     enable_file_checkpointing: bool = False
 
@@ -46,6 +49,7 @@ def options_sdk(monkeypatch):
 def test_named_parameters_override_native_options_including_empty_values():
     source = Options(
         model="base-model",
+        effort="low",
         tools=["Bash"],
         allowed_tools=["Bash"],
         disallowed_tools=["Edit"],
@@ -61,6 +65,7 @@ def test_named_parameters_override_native_options_including_empty_values():
     agent = ClaudeAgent(
         options=source,
         model="named-model",
+        effort="medium",
         tools=[],
         allowed_tools=[],
         disallowed_tools=[],
@@ -75,6 +80,7 @@ def test_named_parameters_override_native_options_including_empty_values():
     )
     resolved = agent._build_options()
     assert resolved.model == "named-model"
+    assert resolved.effort == "medium"
     for name in ("tools", "allowed_tools", "disallowed_tools", "setting_sources", "skills", "plugins"):
         assert getattr(resolved, name) == []
     assert resolved.system_prompt == ""
@@ -89,6 +95,7 @@ def test_advanced_options_survive_and_each_run_gets_independent_containers():
     server = object()
     source = Options(
         model="base-model",
+        effort="high",
         hooks={"Stop": [callback]},
         mcp_servers={"sdk": {"type": "sdk", "instance": server}},
         plugins=[{"type": "local", "path": "./plugin"}],
@@ -99,6 +106,7 @@ def test_advanced_options_survive_and_each_run_gets_independent_containers():
     first = agent._build_options(streaming=True, resume="native-1")
     second = agent._build_options(streaming=False, resume="native-2")
     assert first.model == second.model == "base-model"
+    assert first.effort == second.effort == "high"
     assert first.resume == "native-1" and second.resume == "native-2"
     assert first.include_partial_messages and not second.include_partial_messages
     assert source.resume is None and not source.include_partial_messages
@@ -110,6 +118,82 @@ def test_advanced_options_survive_and_each_run_gets_independent_containers():
     assert second.hooks == source.hooks == {"Stop": [callback]}
     assert second.mcp_servers["sdk"]["type"] == source.mcp_servers["sdk"]["type"] == "sdk"
     assert second.plugins == source.plugins == [{"type": "local", "path": "./plugin"}]
+
+
+def test_unknown_effort_is_refused_at_construction():
+    with pytest.raises(ValueError, match="effort must be one of low, medium, high, xhigh, max, not 'minimal'"):
+        ClaudeAgent(effort="minimal")
+
+
+def test_effort_levels_match_the_sdk():
+    sdk_types = pytest.importorskip("claude_agent_sdk.types")
+    assert claude_module._EFFORT_LEVELS == get_args(sdk_types.EffortLevel)
+
+
+def test_every_run_keeps_commands_and_subagents_in_the_foreground(monkeypatch):
+    for name in claude_module._FOREGROUND_ENV:
+        monkeypatch.delenv(name, raising=False)
+    foreground = {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1", "BASH_MAX_TIMEOUT_MS": "7200000"}
+    assert ClaudeAgent()._build_options().env == foreground
+    source = Options(env={"KEEP": "1"}, tools=["Bash"], allowed_tools=["Bash"])
+    resolved = ClaudeAgent(options=source)._build_options()
+    assert resolved.env == {**foreground, "KEEP": "1"}
+    assert source.env == {"KEEP": "1"}
+    # Only the environment changes: the tools, and what Claude Code may do with them, stay as configured.
+    assert resolved.tools == ["Bash"] and resolved.allowed_tools == ["Bash"]
+    assert resolved.disallowed_tools == [] and resolved.hooks == {} and resolved.can_use_tool is None
+    with pytest.warns(DeprecationWarning):
+        legacy = ClaudeAgent(options_kwargs={"env": {"KEEP": "1"}})
+    assert legacy._build_options().env == {**foreground, "KEEP": "1"}
+
+
+def test_a_foreground_setting_that_is_already_set_keeps_its_value(monkeypatch):
+    for name in claude_module._FOREGROUND_ENV:
+        monkeypatch.delenv(name, raising=False)
+    configured = ClaudeAgent(options=Options(env={"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "0"}))
+    assert configured._build_options().env == {
+        "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "0",
+        "BASH_MAX_TIMEOUT_MS": "7200000",
+    }
+    # Claude Code inherits this process's environment, so a variable set there is not set again.
+    monkeypatch.setenv("BASH_MAX_TIMEOUT_MS", "900000")
+    assert ClaudeAgent()._build_options().env == {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}
+
+
+def test_an_empty_foreground_setting_counts_as_not_set(monkeypatch):
+    foreground = {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1", "BASH_MAX_TIMEOUT_MS": "7200000"}
+    monkeypatch.setenv("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "")
+    monkeypatch.setenv("BASH_MAX_TIMEOUT_MS", "")
+    assert ClaudeAgent()._build_options().env == foreground
+    # An empty value in the options hides the one in this process's environment.
+    monkeypatch.setenv("BASH_MAX_TIMEOUT_MS", "900000")
+    assert ClaudeAgent(options=Options(env={"BASH_MAX_TIMEOUT_MS": ""}))._build_options().env == foreground
+
+
+def test_a_kept_foreground_setting_is_logged(monkeypatch):
+    for name in claude_module._FOREGROUND_ENV:
+        monkeypatch.delenv(name, raising=False)
+    logged = []
+    monkeypatch.setattr(claude_module, "log_debug", logged.append)
+    ClaudeAgent()._build_options()
+    # A value equal to the agent's own setting is not worth a line.
+    ClaudeAgent(options=Options(env={"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}))._build_options()
+    assert logged == []
+    monkeypatch.setenv("BASH_MAX_TIMEOUT_MS", "900000")
+    ClaudeAgent(options=Options(env={"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "0"}))._build_options()
+    assert logged == [
+        "ClaudeAgent keeps CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=0; its own setting would be 1",
+        "ClaudeAgent keeps BASH_MAX_TIMEOUT_MS=900000; its own setting would be 7200000",
+    ]
+
+
+def test_the_foreground_settings_reach_the_sdk_options(monkeypatch):
+    sdk = pytest.importorskip("claude_agent_sdk")
+    monkeypatch.setattr(claude_module, "_sdk", lambda: sdk)
+    for name in claude_module._FOREGROUND_ENV:
+        monkeypatch.delenv(name, raising=False)
+    options = ClaudeAgent(options=sdk.ClaudeAgentOptions(env={"KEEP": "1"}))._build_options()
+    assert options.env == {**claude_module._FOREGROUND_ENV, "KEEP": "1"}
 
 
 def test_named_collections_are_not_mutated():

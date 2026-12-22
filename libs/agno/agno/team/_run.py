@@ -41,8 +41,9 @@ from agno.metrics import RunMetrics, merge_background_metrics
 from agno.models.base import Model
 from agno.models.fallback import acall_model_with_fallback, call_model_with_fallback
 from agno.models.message import Message
-from agno.models.response import ModelResponse, ToolExecution
+from agno.models.response import ModelResponse, ToolExecution, merge_tool_executions
 from agno.run import CancellationStage, RunContext, RunStatus
+from agno.run._context import ContextError, ContextResolution, continued_input_index
 from agno.run.agent import (
     RunCancelledEvent as AgentRunCancelledEvent,
 )
@@ -95,7 +96,9 @@ from agno.run.team import (
     TeamRunOutputEvent,
 )
 from agno.session import TeamSession
-from agno.session._utils import continue_history_session, resolve_run_index
+from agno.session._utils import resolve_run_index
+from agno.team import _compaction
+from agno.team._members import member_storage
 from agno.tools.function import Function
 from agno.utils.agent import (
     abuild_full_run_storage_copy,
@@ -104,7 +107,10 @@ from agno.utils.agent import (
     await_for_thread_tasks_stream,
     build_offloaded_storage_copy,
     collect_background_metrics,
+    continue_field_conflict,
+    resumes_stopped_run,
     store_media_util,
+    tool_call_limit_left,
     validate_input,
     validate_media_object_id,
     wait_for_open_threads,
@@ -123,6 +129,8 @@ from agno.utils.events import (
     handle_event,
 )
 from agno.utils.hooks import (
+    continue_post_hooks,
+    continue_pre_hooks,
     normalize_post_hooks,
     normalize_pre_hooks,
 )
@@ -712,6 +720,17 @@ def _run_tasks_stream(
                 store_events=team.store_events,
             )
 
+        # Events raised while assembling messages (compaction), sent after RunStarted. Assembly
+        # is not a generator, so they are collected there and emitted here.
+        if stream_events:
+            for assembly_event in run_messages.events:
+                yield handle_event(  # type: ignore
+                    assembly_event,
+                    run_response,
+                    events_to_skip=team.events_to_skip,
+                    store_events=team.store_events,
+                )
+
         raise_if_cancelled(run_response.run_id)  # type: ignore
 
         # 5. Reason about the task if reasoning is enabled
@@ -1149,6 +1168,7 @@ def _run(
     try:
         # Set up retry logic
         num_attempts = team.retries + 1
+        context_resolution = ContextResolution() if team.context is not None else None
         for attempt in range(num_attempts):
             if attempt > 0:
                 log_debug(f"Retrying Team run {run_response.run_id}. Attempt {attempt + 1} of {num_attempts}...")
@@ -1209,6 +1229,7 @@ def _run(
                 # 3. Prepare run messages
                 run_messages = _get_run_messages(
                     team,
+                    context_resolution=context_resolution,
                     run_response=run_response,
                     session=session,
                     run_context=run_context,
@@ -1255,6 +1276,9 @@ def _run(
                 model_response: ModelResponse = call_model_with_fallback(
                     team.model,
                     team.fallback_config,
+                    recover_from_overflow=lambda: _compaction.recompact_after_overflow(
+                        team, session, run_messages, run_response, _tools
+                    ),
                     messages=run_messages.messages,
                     response_format=response_format,
                     tools=_tools,
@@ -1396,7 +1420,7 @@ def _run(
                     log_warning(f"Failed to persist cancelled run: {store_err}")
                 return run_response
             except Exception as e:
-                if attempt < num_attempts - 1:
+                if attempt < num_attempts - 1 and not isinstance(e, ContextError):
                     # Calculate delay with exponential backoff if enabled
                     if team.exponential_backoff:
                         delay = team.delay_between_retries * (2**attempt)
@@ -1511,6 +1535,7 @@ def _run_stream(
     try:
         # Set up retry logic
         num_attempts = team.retries + 1
+        context_resolution = ContextResolution() if team.context is not None else None
         for attempt in range(num_attempts):
             if attempt > 0:
                 log_debug(f"Retrying Team run {run_response.run_id}. Attempt {attempt + 1} of {num_attempts}...")
@@ -1572,6 +1597,7 @@ def _run_stream(
                 # 3. Prepare run messages
                 run_messages = _get_run_messages(
                     team,
+                    context_resolution=context_resolution,
                     run_response=run_response,
                     run_context=run_context,
                     session=session,
@@ -1613,6 +1639,17 @@ def _run_stream(
                         events_to_skip=team.events_to_skip,
                         store_events=team.store_events,
                     )
+
+                # Events raised while assembling messages (compaction), sent after RunStarted. Assembly
+                # is not a generator, so they are collected there and emitted here.
+                if stream_events:
+                    for assembly_event in run_messages.events:
+                        yield handle_event(  # type: ignore
+                            assembly_event,
+                            run_response,
+                            events_to_skip=team.events_to_skip,
+                            store_events=team.store_events,
+                        )
 
                 raise_if_cancelled(run_response.run_id)  # type: ignore
 
@@ -1860,7 +1897,7 @@ def _run_stream(
                     yield run_response
                 break
             except Exception as e:
-                if attempt < num_attempts - 1:
+                if attempt < num_attempts - 1 and not isinstance(e, ContextError):
                     # Calculate delay with exponential backoff if enabled
                     if team.exponential_backoff:
                         delay = team.delay_between_retries * (2**attempt)
@@ -1882,6 +1919,7 @@ def _run_stream(
 
                 _cleanup_and_store(team, run_response=run_response, session=session)
                 yield run_error
+                break
     finally:
         # Cancel background futures on error (wait_for_thread_tasks_stream handles waiting on success)
         for future in (memory_future, learning_future):
@@ -2060,6 +2098,7 @@ def run_dispatch(
         # Create a new run_response for this attempt
         run_response = TeamRunOutput(
             run_id=run_id,
+            parent_run_id=kwargs.pop("_parent_run_id", None),
             session_id=session_id,
             user_id=user_id,
             team_id=team.id,
@@ -2192,7 +2231,7 @@ async def _arun_tasks(
         # 2. Determine tools for model (includes task management tools)
         team_run_context: Dict[str, Any] = {}
         await _check_and_refresh_mcp_tools(team)
-        learning_tools = await _aget_learning_tools(team, user_id, team_session)
+        learning_tools = await _aget_learning_tools(team, user_id, team_session, run_response)
         _tools = _determine_tools_for_model(
             team,
             model=team.model,
@@ -2575,7 +2614,7 @@ async def _arun_tasks_stream(
         # 2. Determine tools for model (includes task management tools)
         team_run_context: Dict[str, Any] = {}
         await _check_and_refresh_mcp_tools(team)
-        learning_tools = await _aget_learning_tools(team, user_id, team_session)
+        learning_tools = await _aget_learning_tools(team, user_id, team_session, run_response)
         _tools = _determine_tools_for_model(
             team,
             model=team.model,
@@ -2641,6 +2680,17 @@ async def _arun_tasks_stream(
                 events_to_skip=team.events_to_skip,
                 store_events=team.store_events,
             )
+
+        # Events raised while assembling messages (compaction), sent after RunStarted. Assembly
+        # is not a generator, so they are collected there and emitted here.
+        if stream_events:
+            for assembly_event in run_messages.events:
+                yield handle_event(  # type: ignore
+                    assembly_event,
+                    run_response,
+                    events_to_skip=team.events_to_skip,
+                    store_events=team.store_events,
+                )
 
         await araise_if_cancelled(run_response.run_id)  # type: ignore
 
@@ -3127,6 +3177,7 @@ async def _arun(
 
         # Set up retry logic
         num_attempts = team.retries + 1
+        context_resolution = ContextResolution() if team.context is not None else None
         for attempt in range(num_attempts):
             if attempt > 0:
                 log_debug(f"Retrying Team run {run_response.run_id}. Attempt {attempt + 1} of {num_attempts}...")
@@ -3169,7 +3220,7 @@ async def _arun(
                 await _check_and_refresh_mcp_tools(
                     team,
                 )
-                learning_tools = await _aget_learning_tools(team, user_id, team_session)
+                learning_tools = await _aget_learning_tools(team, user_id, team_session, run_response)
                 _tools = _determine_tools_for_model(
                     team,
                     model=team.model,
@@ -3196,6 +3247,7 @@ async def _arun(
                 # 3. Prepare run messages
                 run_messages = await _aget_run_messages(
                     team,
+                    context_resolution=context_resolution,
                     run_response=run_response,
                     run_context=run_context,
                     session=team_session,  # type: ignore
@@ -3242,6 +3294,9 @@ async def _arun(
                 model_response = await acall_model_with_fallback(
                     team.model,
                     team.fallback_config,
+                    recover_from_overflow=lambda: _compaction.arecompact_after_overflow(
+                        team, team_session, run_messages, run_response, _tools
+                    ),
                     messages=run_messages.messages,
                     tools=_tools,
                     tool_choice=team.tool_choice,
@@ -3399,7 +3454,7 @@ async def _arun(
                 return run_response
 
             except Exception as e:
-                if attempt < num_attempts - 1:
+                if attempt < num_attempts - 1 and not isinstance(e, ContextError):
                     # Calculate delay with exponential backoff if enabled
                     if team.exponential_backoff:
                         delay = team.delay_between_retries * (2**attempt)
@@ -3703,6 +3758,7 @@ async def _arun_stream(
 
         # Set up retry logic
         num_attempts = team.retries + 1
+        context_resolution = ContextResolution() if team.context is not None else None
         for attempt in range(num_attempts):
             if attempt > 0:
                 log_debug(f"Retrying Team run {run_response.run_id}. Attempt {attempt + 1} of {num_attempts}...")
@@ -3744,7 +3800,7 @@ async def _arun_stream(
                 await _check_and_refresh_mcp_tools(
                     team,
                 )
-                learning_tools = await _aget_learning_tools(team, user_id, team_session)
+                learning_tools = await _aget_learning_tools(team, user_id, team_session, run_response)
                 _tools = _determine_tools_for_model(
                     team,
                     model=team.model,
@@ -3771,6 +3827,7 @@ async def _arun_stream(
                 # 3. Prepare run messages
                 run_messages = await _aget_run_messages(
                     team,
+                    context_resolution=context_resolution,
                     run_response=run_response,
                     run_context=run_context,
                     session=team_session,  # type: ignore
@@ -3810,6 +3867,17 @@ async def _arun_stream(
                         events_to_skip=team.events_to_skip,
                         store_events=team.store_events,
                     )
+
+                # Events raised while assembling messages (compaction), sent after RunStarted. Assembly
+                # is not a generator, so they are collected there and emitted here.
+                if stream_events:
+                    for assembly_event in run_messages.events:
+                        yield handle_event(  # type: ignore
+                            assembly_event,
+                            run_response,
+                            events_to_skip=team.events_to_skip,
+                            store_events=team.store_events,
+                        )
 
                 # 5. Reason about the task if reasoning is enabled
                 async for item in ahandle_reasoning_stream(
@@ -4080,7 +4148,7 @@ async def _arun_stream(
                 break
 
             except Exception as e:
-                if attempt < num_attempts - 1:
+                if attempt < num_attempts - 1 and not isinstance(e, ContextError):
                     # Calculate delay with exponential backoff if enabled
                     if team.exponential_backoff:
                         delay = team.delay_between_retries * (2**attempt)
@@ -4104,6 +4172,7 @@ async def _arun_stream(
                 await _acleanup_and_store(team, run_response=run_response, session=team_session)
 
                 yield run_error
+                break
 
     finally:
         # Always disconnect connectable tools
@@ -4256,6 +4325,7 @@ def arun_dispatch(  # type: ignore
     # Create a new run_response for this attempt
     run_response = TeamRunOutput(
         run_id=run_id,
+        parent_run_id=kwargs.pop("_parent_run_id", None),
         user_id=user_id,
         session_id=session_id,
         team_id=team.id,
@@ -4495,6 +4565,9 @@ def _iter_member_runs_for_team_run(session: TeamSession, team_run_id: Optional[s
     with ``parent_run_id`` set to the parent team run (see
     ``_default_tools.py``), so we identify them by parent link.
 
+    A member team's own member runs, at every depth, are kept only inside its
+    run, so they are yielded after it, with no index.
+
     Yields (index_in_session_runs, member_run).
     """
     if not team_run_id or not session.runs:
@@ -4503,6 +4576,16 @@ def _iter_member_runs_for_team_run(session: TeamSession, team_run_id: Optional[s
         parent_id = getattr(entry, "parent_run_id", None)
         if parent_id == team_run_id:
             yield idx, entry
+            yield from ((None, nested_run) for nested_run in _iter_nested_member_runs(entry))
+
+
+def _iter_nested_member_runs(member_run: Any):
+    """Yield the runs of a member team's own members, at every depth."""
+    for nested_run in getattr(member_run, "member_responses", None) or []:
+        # A paused run stays only inside its team's run, where continue_run resumes it from
+        if getattr(nested_run, "status", None) != RunStatus.paused:
+            yield nested_run
+        yield from _iter_nested_member_runs(nested_run)
 
 
 def _media_offloaded(team: "Team", session: TeamSession, member_run: Any, cache: Any) -> Any:
@@ -4570,10 +4653,19 @@ def _persist_member_runs_for_team_run(
 ) -> None:
     from agno.team._session import save_run
     from agno.utils.media_offload import offload_cache_for
+    from agno.utils.team import is_remote_member_run
 
     cache = offload_cache_for(team_run) if team_run is not None else None
 
-    for idx, member_run in _iter_member_runs_for_team_run(session, team_run_id):
+    # Listed first: a member team's own member runs are added to session.runs below
+    for idx, member_run in list(_iter_member_runs_for_team_run(session, team_run_id)):
+        # A remote member's run is stored by the AgentOS that ran it, in the member's own session
+        if is_remote_member_run(member_run, session.session_id):
+            continue
+        if idx is None:
+            # A member team's own member run takes a position in the session, as a direct member run does
+            session.upsert_run(member_run)
+            idx = resolve_run_index(session, member_run)
         try:
             # The team owns this write, so the team's media_storage offloads the member rows too;
             # sharing the team run's cache keeps the same bytes from being uploaded twice.
@@ -4593,10 +4685,19 @@ async def _apersist_member_runs_for_team_run(
 ) -> None:
     from agno.team._session import asave_run
     from agno.utils.media_offload import offload_cache_for
+    from agno.utils.team import is_remote_member_run
 
     cache = offload_cache_for(team_run) if team_run is not None else None
 
-    for idx, member_run in _iter_member_runs_for_team_run(session, team_run_id):
+    # Listed first: a member team's own member runs are added to session.runs below
+    for idx, member_run in list(_iter_member_runs_for_team_run(session, team_run_id)):
+        # A remote member's run is stored by the AgentOS that ran it, in the member's own session
+        if is_remote_member_run(member_run, session.session_id):
+            continue
+        if idx is None:
+            # A member team's own member run takes a position in the session, as a direct member run does
+            session.upsert_run(member_run)
+            idx = resolve_run_index(session, member_run)
         try:
             await asave_run(
                 team,
@@ -4659,7 +4760,7 @@ def _cleanup_and_store(
     run_index = resolve_run_index(session, storage_copy)
 
     # Calculate session metrics
-    update_session_metrics(team, session=session, run_response=run_response)
+    update_session_metrics(team, session=session)
 
     # Update session state before saving the session
     if run_context is not None and run_context.session_state is not None:
@@ -4742,7 +4843,7 @@ async def _acleanup_and_store(
     run_index = resolve_run_index(session, storage_copy)
 
     # Calculate session metrics
-    update_session_metrics(team, session=session, run_response=run_response)
+    update_session_metrics(team, session=session)
 
     # Update session state before saving the session
     if run_context is not None and run_context.session_state is not None:
@@ -4798,9 +4899,18 @@ def _persist_cancelled_team_run_in_background(
         # an unfenced CANCELLED here lands first and splits run row vs ticket.
         return
 
+    # A workflow marks its step's team only while the step runs it, and this task outlives the step.
+    # It carries the mark with it, so the run is not saved as the team's own in the workflow's session.
+    # The run's own context names the workflow too: a stream the step did not get to close reaches
+    # here after the step has taken the mark off.
+    workflow_id = team.workflow_id or (run_context.workflow_id if run_context is not None else None)
+
     async def _persist() -> None:
+        from agno.workflow.step import running_as_workflow_step
+
         try:
-            await _acleanup_and_store(team, run_response=run_response, session=session, run_context=run_context)
+            with running_as_workflow_step(team, workflow_id):
+                await _acleanup_and_store(team, run_response=run_response, session=session, run_context=run_context)
             # The _arun finally also cleans up, but on a disconnect that await can be
             # re-cancelled; clean up here too so the run is never left tracked.
             if run_response.run_id:
@@ -4886,7 +4996,7 @@ def _persist_team_run_in_session(
 
     session.upsert_run(run_response=storage_copy)
     run_index = resolve_run_index(session, storage_copy)
-    update_session_metrics(team, session=session, run_response=run_response)
+    update_session_metrics(team, session=session)
 
     if run_context is not None and run_context.session_state is not None:
         if session.session_data is not None:
@@ -4946,7 +5056,7 @@ async def _apersist_team_run_in_session(
 
     session.upsert_run(run_response=storage_copy)
     run_index = resolve_run_index(session, storage_copy)
-    update_session_metrics(team, session=session, run_response=run_response)
+    update_session_metrics(team, session=session)
 
     if run_context is not None and run_context.session_state is not None:
         if session.session_data is not None:
@@ -4977,27 +5087,14 @@ def _sync_team_run_response_with_model_response(
 ) -> None:
     """Mirror the in-flight model_response state onto run_response for a team.
 
-    Same shape as the agent helper, with one team-specific concern: ``child_run_id``
-    (the delegation -> member-run link) is patched onto the existing
-    ``run_response.tools`` entries during tool execution, NOT onto
-    ``model_response.tool_executions``. A naive ``run_response.tools = list(...)``
-    would therefore drop the linkage on every mid-run checkpoint taken after a
-    delegation. Carry it over by ``tool_call_id``, mirroring the streaming merge
-    in :mod:`agno.team._response`.
+    Same shape as the agent helper. The merge keeps ``child_run_id`` (the delegation ->
+    member-run link), which is patched onto ``run_response.tools`` during tool execution
+    and is not on ``model_response.tool_executions``.
     """
     if model_response.tool_executions is not None:
-        existing_child_run_ids = {
-            tool.tool_call_id: tool.child_run_id
-            for tool in (run_response.tools or [])
-            if tool.tool_call_id is not None and tool.child_run_id is not None
-        }
-        new_tools = list(model_response.tool_executions)
-        if existing_child_run_ids:
-            for tool in new_tools:
-                if tool.child_run_id is None and tool.tool_call_id in existing_child_run_ids:
-                    tool.child_run_id = existing_child_run_ids[tool.tool_call_id]
-        run_response.tools = new_tools
+        run_response.tools = merge_tool_executions(run_response.tools, model_response.tool_executions)
     run_response.messages = [m for m in run_messages.messages if m.add_to_agent_memory]
+    store_media_util(run_response, model_response)
 
 
 def _mark_team_checkpoint_message(run_response: TeamRunOutput) -> None:
@@ -5037,6 +5134,47 @@ async def acheckpoint_team_run(
     run_response.last_checkpoint_at_message_index = len(run_response.messages or [])
     _mark_team_checkpoint_message(run_response)
     await _apersist_team_run_in_session(team, run_response, session, run_context)
+
+
+def _resolved_team_tools_to_checkpoint(
+    team: "Team", run_response: TeamRunOutput, run_messages: RunMessages, before: int
+) -> bool:
+    """Whether a continue just ran or rejected the team's own tools it was waiting on, with none left pending.
+
+    ``before`` is the message count before the tool updates were handled.
+    """
+    if team.checkpoint != "tool-batch" or len(run_messages.messages) == before:
+        return False
+    if any(tool.is_paused for tool in run_response.tools or []):
+        return False
+    run_response.messages = [m for m in run_messages.messages if m.add_to_agent_memory]
+    return True
+
+
+def checkpoint_resolved_team_tools(
+    team: "Team",
+    run_response: TeamRunOutput,
+    session: TeamSession,
+    run_messages: RunMessages,
+    before: int,
+    run_context: Optional[RunContext] = None,
+) -> None:
+    """Checkpoint the tools a continue resolved, so a run cut short after them does not ask for them again."""
+    if _resolved_team_tools_to_checkpoint(team, run_response, run_messages, before):
+        checkpoint_team_run(team, run_response, session, run_context)
+
+
+async def acheckpoint_resolved_team_tools(
+    team: "Team",
+    run_response: TeamRunOutput,
+    session: TeamSession,
+    run_messages: RunMessages,
+    before: int,
+    run_context: Optional[RunContext] = None,
+) -> None:
+    """Async variant of :func:`checkpoint_resolved_team_tools`."""
+    if _resolved_team_tools_to_checkpoint(team, run_response, run_messages, before):
+        await acheckpoint_team_run(team, run_response, session, run_context)
 
 
 def build_team_after_tool_results_callback(
@@ -5149,7 +5287,7 @@ def drop_opted_out_member_media(team: "Team", run_response: TeamRunOutput) -> No
             continue
 
         _, member = member_result
-        if not member.store_media:
+        if not member_storage(member).media:
             scrub_media_from_run_output(member_response, keep_references=False)
         elif isinstance(member, Team) and getattr(member_response, "member_responses", None):
             drop_opted_out_member_media(member, member_response)  # type: ignore[arg-type]
@@ -5182,7 +5320,7 @@ def _scrub_member_responses(team: "Team", member_responses: List[Union[TeamRunOu
 
         _, member = member_result
 
-        if not member.store_media or not member.store_tool_messages or not member.store_history_messages:
+        if not member_storage(member).keeps_all:
             from agno.agent._run import scrub_run_output_for_storage
 
             scrub_run_output_for_storage(member, run_response=member_response)  # type: ignore[arg-type]
@@ -5315,19 +5453,14 @@ def _build_continue_run_messages(
     if add_history_to_context and session is not None and not input_has_history:
         from agno.utils.message import copy_history_message, filter_tool_calls
 
-        skip_role = team.system_message_role if team.system_message_role not in ["user", "assistant", "tool"] else None
-
-        history: List[Message] = continue_history_session(session, run_response).get_messages(
-            last_n_runs=team.num_history_runs,
-            limit=team.num_history_messages,
-            skip_roles=[skip_role] if skip_role else None,
-            team_id=team.id if team.parent_team_id is not None else None,
-        )
+        history, stored_record, replay_ids = _compaction.history_for_run(team, session, run_response)
 
         if len(history) > 0:
             history_copy = [copy_history_message(msg) for msg in history]
             if team.max_tool_calls_from_history is not None:
                 filter_tool_calls(history_copy, team.max_tool_calls_from_history)
+            # Replay the stored fold, as a fresh run does. No new fold is planned here.
+            history_copy = _compaction.replayed_history(team, history_copy, stored_record, replay_ids, input)
             log_debug(f"Adding {len(history_copy)} messages from history")
             run_messages.messages += history_copy
 
@@ -5350,6 +5483,7 @@ def _get_continue_run_messages(
     add_history_to_context: Optional[bool] = None,
     run_context: Optional[RunContext] = None,
     run_response: Optional[TeamRunOutput] = None,
+    context_resolution: Optional[ContextResolution] = None,
 ) -> RunMessages:
     """Build the messages that resume a paused run, reading offloaded media back first.
 
@@ -5360,6 +5494,18 @@ def _get_continue_run_messages(
         from agno.utils.media_offload import refresh_messages_media
 
         refresh_messages_media(run_messages.messages, team.media_storage)
+    # The stored run holds no context message, so a paused run looks it up again when it resumes.
+    if team.context is not None and run_context is not None and run_response is not None:
+        resolution = context_resolution or ContextResolution()
+        if resolution.continues(run_response):
+            resolution.insert(
+                run_messages,
+                continued_input_index(run_messages.messages),
+                team,
+                run_context,
+                run_response.input,
+                session,
+            )
     return run_messages
 
 
@@ -5370,6 +5516,7 @@ async def _aget_continue_run_messages(
     add_history_to_context: Optional[bool] = None,
     run_context: Optional[RunContext] = None,
     run_response: Optional[TeamRunOutput] = None,
+    context_resolution: Optional[ContextResolution] = None,
 ) -> RunMessages:
     """Async variant of :func:`_get_continue_run_messages`."""
     run_messages = _build_continue_run_messages(team, input, session, add_history_to_context, run_context, run_response)
@@ -5377,6 +5524,17 @@ async def _aget_continue_run_messages(
         from agno.utils.media_offload import arefresh_messages_media
 
         await arefresh_messages_media(run_messages.messages, team.media_storage)
+    if team.context is not None and run_context is not None and run_response is not None:
+        resolution = context_resolution or ContextResolution()
+        if resolution.continues(run_response):
+            await resolution.ainsert(
+                run_messages,
+                continued_input_index(run_messages.messages),
+                team,
+                run_context,
+                run_response.input,
+                session,
+            )
     return run_messages
 
 
@@ -5394,6 +5552,7 @@ def _handle_team_tool_call_updates(
     etc.) that ``Team`` also provides, so passing a ``Team`` is safe at runtime.
     """
     from agno.agent._tools import (
+        _refuse_mid_call_pause,
         handle_ask_user_tool_update,
         handle_external_execution_update,
         handle_get_user_input_tool_update,
@@ -5405,6 +5564,8 @@ def _handle_team_tool_call_updates(
     team.model = cast(Model, team.model)
     _functions = {tool.name: tool for tool in tools if isinstance(tool, Function)}
 
+    # A call paused mid-call resumes only on acontinue_run: refuse before any tool runs
+    _refuse_mid_call_pause(run_response)  # type: ignore[arg-type]
     for _t in run_response.tools or []:
         # Case 1: Handle confirmed tools and execute them
         if _t.requires_confirmation is not None and _t.requires_confirmation is True and _functions:
@@ -5454,6 +5615,7 @@ def _handle_team_tool_call_updates_stream(
     Yields events during tool execution for streaming responses.
     """
     from agno.agent._tools import (
+        _refuse_mid_call_pause,
         handle_ask_user_tool_update,
         handle_external_execution_update,
         handle_get_user_input_tool_update,
@@ -5465,6 +5627,8 @@ def _handle_team_tool_call_updates_stream(
     team.model = cast(Model, team.model)
     _functions = {tool.name: tool for tool in tools if isinstance(tool, Function)}
 
+    # A call paused mid-call resumes only on acontinue_run: refuse before any tool runs
+    _refuse_mid_call_pause(run_response)  # type: ignore[arg-type]
     for _t in run_response.tools or []:
         # Case 1: Handle confirmed tools and execute them
         if _t.requires_confirmation is not None and _t.requires_confirmation is True and _functions:
@@ -5528,6 +5692,7 @@ async def _ahandle_team_tool_call_updates(
     See _handle_team_tool_call_updates docstring for the Team/Agent duck-typing note.
     """
     from agno.agent._tools import (
+        aresume_paused_tool,
         arun_tool,
         handle_ask_user_tool_update,
         handle_external_execution_update,
@@ -5560,6 +5725,18 @@ async def _ahandle_team_tool_call_updates(
                 tool=_t,
                 run_response=run_response,  # type: ignore[arg-type]
             )
+
+        # A tool that paused mid-call resumes with the answers, and may ask again
+        elif (_t.requires_user_input is True or _t.requires_url_action is True) and _t.resume_state is not None:
+            async for _ in aresume_paused_tool(
+                team,  # type: ignore[arg-type]
+                run_response,  # type: ignore[arg-type]
+                run_messages,
+                _t,
+                functions=_functions,
+                team_mode=True,
+            ):
+                pass
 
         # Case 3a: Agentic user input required
         elif _t.tool_name == "get_user_input" and _t.requires_user_input is not None and _t.requires_user_input is True:
@@ -5608,6 +5785,7 @@ async def _ahandle_team_tool_call_updates_stream(
     Yields events during tool execution for async streaming responses.
     """
     from agno.agent._tools import (
+        aresume_paused_tool,
         arun_tool,
         handle_ask_user_tool_update,
         handle_external_execution_update,
@@ -5650,6 +5828,19 @@ async def _ahandle_team_tool_call_updates_stream(
                 tool=_t,
                 run_response=run_response,  # type: ignore[arg-type]
             )
+
+        # A tool that paused mid-call resumes with the answers, and may ask again
+        elif (_t.requires_user_input is True or _t.requires_url_action is True) and _t.resume_state is not None:
+            async for event in aresume_paused_tool(
+                team,  # type: ignore[arg-type]
+                run_response,  # type: ignore[arg-type]
+                run_messages,
+                _t,
+                functions=_functions,
+                stream_events=stream_events,
+                team_mode=True,
+            ):
+                yield event  # type: ignore
 
         # Case 3a: Agentic user input required
         elif _t.tool_name == "get_user_input" and _t.requires_user_input is not None and _t.requires_user_input is True:
@@ -5738,6 +5929,8 @@ def _merge_tools_preserving_approval(
             for attr in ("approval_type", "approval_id"):
                 if getattr(updated, attr, None) is None and getattr(orig, attr, None) is not None:
                     setattr(updated, attr, getattr(orig, attr))
+            # The toolkit is the run's record of which toolkit owns the call, not a client decision
+            updated.toolkit = orig.toolkit
             merged.append(updated)
         else:
             merged.append(orig)
@@ -5830,6 +6023,13 @@ def _merge_requirement_decision(stored: Any, wire: Any) -> None:
         for attr in ("confirmed", "confirmation_note"):
             if getattr(wire_te, attr, None) is not None:
                 setattr(stored_te, attr, getattr(wire_te, attr))
+        # A declined form: the call is rejected as a declined confirmation is, and never runs. A question an
+        # MCP tool asked mid-call declines through its own path, which tells the tool's server.
+        if wire_te.confirmed is False and stored_te.requires_user_input and not stored_te.pause_source:
+            stored_te.requires_user_input = False
+            stored_te.requires_confirmation = True
+            stored_te.answered = True
+            stored.confirmation = False
         # Dispatch reads only tool_execution's schema, so answers sent at either
         # level have to reach it.
         _fill_user_input_answers(stored_input_schema, wire_te.user_input_schema)
@@ -5993,7 +6193,16 @@ def _backfill_approval_to_requirements(
 
 
 _REQUIREMENT_DECISION_FIELDS = ("confirmation", "confirmation_note", "external_execution_result")
-_TOOL_EXECUTION_DECISION_FIELDS = ("confirmed", "confirmation_note", "answered", "result", "tool_call_error")
+# A declined form also rewrites its pause flags, so a refusal puts them back too
+_TOOL_EXECUTION_DECISION_FIELDS = (
+    "confirmed",
+    "confirmation_note",
+    "answered",
+    "result",
+    "tool_call_error",
+    "requires_user_input",
+    "requires_confirmation",
+)
 
 
 def _requirement_decision_slots(requirements: Optional[List[Any]]) -> Iterator[Tuple[Any, str]]:
@@ -6056,8 +6265,25 @@ def _apply_requirements_payload(
     """
     old_requirements = run_response.requirements
     old_tools = run_response.tools
-    decisions = _snapshot_requirement_decisions(old_requirements)
-    run_response.requirements = _normalize_requirements_payload(requirements)
+    payload = _normalize_requirements_payload(requirements)
+    # A team tool paused mid-call (an MCP tool asking its user) keeps its stored tool and takes only
+    # an answer to its current round, as an agent's does: an earlier round's answer cannot answer a
+    # newer question. Its answers are read before binding, which marks stored requirements answered.
+    from agno.run.requirement import RunRequirement
+
+    mid_call_tools = [tool for tool in old_tools or [] if tool.is_paused_mid_call]
+    decisions = _snapshot_requirement_decisions(old_requirements) + _snapshot_requirement_decisions(
+        [RunRequirement(tool_execution=tool) for tool in mid_call_tools]
+    )
+    mid_call_requirements: Optional[List[Any]] = None
+    if mid_call_tools:
+        from agno.agent._run import _merge_mid_call_answers
+
+        run_response.requirements = old_requirements
+        merged, payload = _merge_mid_call_answers(run_response, payload)  # type: ignore[arg-type]
+        # The answered and open questions; the entries it hands back are bound below
+        mid_call_requirements = [req for req in merged if not any(req is entry for entry in payload)]
+    run_response.requirements = payload
     try:
         _backfill_approval_to_requirements(run_response, old_requirements=old_requirements)
     except Exception:
@@ -6068,10 +6294,13 @@ def _apply_requirements_payload(
         # references alone leave those banked.
         _restore_requirement_decisions(decisions)
         raise
+    bound = run_response.requirements or []
+    if mid_call_requirements is not None:
+        run_response.requirements = mid_call_requirements + bound
     # Merge the bound tool executions into the run's tools, preserving
     # approval fields the FE omits. After binding these are the stored
     # requirements' own tool executions carrying the client's decisions.
-    updated_tools = [req.tool_execution for req in run_response.requirements or [] if req.tool_execution is not None]
+    updated_tools = [req.tool_execution for req in bound if req.tool_execution is not None]
     if updated_tools and run_response.tools:
         updated_tools_map = {tool.tool_call_id: tool for tool in updated_tools if tool.tool_call_id}
         run_response.tools = _merge_tools_preserving_approval(run_response.tools, updated_tools_map)
@@ -6391,6 +6620,70 @@ def _preflight_subteam_routes(
         _group_requirements_for_continue(member, target, session, None, _depth=depth + 1)
 
 
+def _replace_member_response(
+    run_response: TeamRunOutput, member_response: Optional[Union[RunOutput, TeamRunOutput]]
+) -> None:
+    """Put a member's continued run in place of its paused copy in the team run's member_responses.
+
+    A local member's run is continued in place, so its entry is already the continued run.
+    """
+    if member_response is None:
+        return
+    for member_run in run_response.member_responses:
+        if member_run.run_id != member_response.run_id:
+            continue
+        # A remote continue stream has no started event naming the model, so keep the paused copy's
+        if member_response.model is None:
+            member_response.model = member_run.model
+            member_response.model_provider = member_run.model_provider
+        # Nor the team run it belongs to
+        if not member_response.parent_run_id:
+            member_response.parent_run_id = member_run.parent_run_id
+    run_response.member_responses = [
+        member_response if member_run.run_id == member_response.run_id else member_run
+        for member_run in run_response.member_responses
+    ]
+
+
+def _apply_member_requirements(member_run_output: Any, reqs: List[Any]) -> None:
+    """Set the routed requirements on a member's paused run and swap in their tool executions.
+
+    A member call paused mid-call (an MCP tool asking its user) is applied as the member's own
+    continue applies it: the call keeps its stored tool and takes only an answer to its current round.
+    """
+    # A sub-team's own call, not one its requirements route on to its members
+    own_call = isinstance(member_run_output, RunOutput) or all(
+        getattr(req, "member_run_id", None) == member_run_output.run_id for req in reqs
+    )
+    if own_call and any(tool.is_paused_mid_call for tool in member_run_output.tools or []):
+        from agno.agent._run import _apply_requirement_tools
+
+        _apply_requirement_tools(member_run_output, reqs)
+        return
+    member_run_output.requirements = reqs
+    updated_tools = [req.tool_execution for req in reqs if req.tool_execution is not None]
+    if updated_tools and member_run_output.tools:
+        updated_map = {t.tool_call_id: t for t in updated_tools}
+        member_run_output.tools = [updated_map.get(t.tool_call_id, t) for t in member_run_output.tools]
+
+
+def _refuse_mid_call_pauses(team_run: TeamRunOutput, groups: List[Any]) -> None:
+    """Refuse a sync continue before any member runs when the team's run, or a run it resumes, is paused mid-call."""
+    from agno.agent._tools import _refuse_mid_call_pause
+    from agno.remote.base import BaseRemote
+
+    def refuse(run: Any) -> None:
+        _refuse_mid_call_pause(run)
+        if isinstance(run, TeamRunOutput):
+            for member_run in run.member_responses or []:
+                refuse(member_run)
+
+    _refuse_mid_call_pause(team_run)  # type: ignore[arg-type]
+    for member, member_run_output, _ in groups:
+        if member_run_output is not None and not isinstance(member, BaseRemote):
+            refuse(member_run_output)
+
+
 def _route_requirements_to_members(
     team: "Team",
     run_response: TeamRunOutput,
@@ -6405,9 +6698,11 @@ def _route_requirements_to_members(
     Returns:
         List of member result strings.
     """
-    from agno.utils.team import get_member_id
+    from agno.remote.base import BaseRemote
+    from agno.utils.team import get_member_id, get_member_session_id
 
     groups = _group_requirements_for_continue(team, run_response, session, run_context)
+    _refuse_mid_call_pauses(run_response, groups)
     member_results: List[str] = []
 
     for member, member_run_output, reqs in groups:
@@ -6422,17 +6717,14 @@ def _route_requirements_to_members(
         # session_state remain accessible to member tools after continue_run.
         member_continue_kwargs = _member_continue_kwargs_from_run_context(run_context)
 
-        if member_run_output is not None:
+        # A remote member's run is kept by the AgentOS that ran it, so it is continued by its run id
+        if member_run_output is not None and not isinstance(member, BaseRemote):
             # Update requirements and tool executions on the member's run output
-            member_run_output.requirements = reqs
-            updated_tools = [req.tool_execution for req in reqs if req.tool_execution is not None]
-            if updated_tools and member_run_output.tools:
-                updated_map = {t.tool_call_id: t for t in updated_tools}
-                member_run_output.tools = [updated_map.get(t.tool_call_id, t) for t in member_run_output.tools]
+            _apply_member_requirements(member_run_output, reqs)
 
             member_response = member.continue_run(
                 run_response=member_run_output,  # type: ignore[arg-type]
-                session_id=session.session_id,
+                session_id=get_member_session_id(member, session.session_id),
                 **member_continue_kwargs,
             )
         else:
@@ -6440,9 +6732,12 @@ def _route_requirements_to_members(
             member_response = member.continue_run(  # type: ignore[arg-type]
                 run_id=member_run_id,
                 requirements=reqs,
-                session_id=session.session_id,
+                session_id=get_member_session_id(member, session.session_id),
                 **member_continue_kwargs,
             )
+
+        # A remote member's continue returns a new run: it takes the place of the paused copy in the team run
+        _replace_member_response(run_response, member_response)
 
         # Check if member is still paused (chained HITL)
         if getattr(member_response, "is_paused", False):
@@ -6488,9 +6783,11 @@ def _route_requirements_to_members_stream(
     Yields:
         Member streaming events (RunOutputEvent, TeamRunOutputEvent).
     """
-    from agno.utils.team import get_member_id
+    from agno.remote.base import BaseRemote
+    from agno.utils.team import get_member_id, get_member_session_id
 
     groups = _group_requirements_for_continue(team, run_response, session, run_context)
+    _refuse_mid_call_pauses(run_response, groups)
 
     for member, member_run_output, reqs in groups:
         member_id = get_member_id(member) or ""
@@ -6504,16 +6801,13 @@ def _route_requirements_to_members_stream(
         # session_state remain accessible to member tools after continue_run.
         member_continue_kwargs = _member_continue_kwargs_from_run_context(run_context)
 
-        if member_run_output is not None:
-            member_run_output.requirements = reqs
-            updated_tools = [req.tool_execution for req in reqs if req.tool_execution is not None]
-            if updated_tools and member_run_output.tools:
-                updated_map = {t.tool_call_id: t for t in updated_tools}
-                member_run_output.tools = [updated_map.get(t.tool_call_id, t) for t in member_run_output.tools]
+        # A remote member's run is kept by the AgentOS that ran it, so it is continued by its run id
+        if member_run_output is not None and not isinstance(member, BaseRemote):
+            _apply_member_requirements(member_run_output, reqs)
 
             member_response_stream = member.continue_run(  # type: ignore[call-overload]
                 run_response=member_run_output,  # type: ignore[arg-type]
-                session_id=session.session_id,
+                session_id=get_member_session_id(member, session.session_id),
                 stream=True,
                 stream_events=stream_events or team.stream_member_events,
                 yield_run_output=True,
@@ -6523,7 +6817,7 @@ def _route_requirements_to_members_stream(
             member_response_stream = member.continue_run(  # type: ignore[call-overload]
                 run_id=member_run_id,
                 requirements=reqs,
-                session_id=session.session_id,
+                session_id=get_member_session_id(member, session.session_id),
                 stream=True,
                 stream_events=stream_events or team.stream_member_events,
                 yield_run_output=True,
@@ -6552,6 +6846,8 @@ def _route_requirements_to_members_stream(
                     store_events=team.store_events,
                 )
 
+        # A remote member's continue returns a new run: it takes the place of the paused copy in the team run
+        _replace_member_response(run_response, member_response)
         if member_response is None:
             log_warning(f"Member {member_id} streaming did not yield a final RunOutput")
             member_results.append(f"[{member.name or member_id}]: Task completed (no final output)")
@@ -6584,7 +6880,8 @@ async def _aroute_requirements_to_members(
     Returns:
         List of member result strings.
     """
-    from agno.utils.team import get_member_id
+    from agno.remote.base import BaseRemote
+    from agno.utils.team import get_member_id, get_member_session_id
 
     groups = _group_requirements_for_continue(team, run_response, session, run_context)
 
@@ -6607,23 +6904,20 @@ async def _aroute_requirements_to_members(
         # session_state remain accessible to member tools after continue_run.
         member_continue_kwargs = _member_continue_kwargs_from_run_context(run_context)
 
-        if member_run_output is not None:
-            member_run_output.requirements = reqs
-            updated_tools = [req.tool_execution for req in reqs if req.tool_execution is not None]
-            if updated_tools and member_run_output.tools:
-                updated_map = {t.tool_call_id: t for t in updated_tools}
-                member_run_output.tools = [updated_map.get(t.tool_call_id, t) for t in member_run_output.tools]
+        # A remote member's run is kept by the AgentOS that ran it, so it is continued by its run id
+        if member_run_output is not None and not isinstance(member, BaseRemote):
+            _apply_member_requirements(member_run_output, reqs)
 
             member_response = await member.acontinue_run(  # type: ignore[misc]
                 run_response=member_run_output,  # type: ignore[arg-type]
-                session_id=session.session_id,
+                session_id=get_member_session_id(member, session.session_id),
                 **member_continue_kwargs,
             )
         else:
             member_response = await member.acontinue_run(  # type: ignore[misc]
                 run_id=member_run_id,
                 requirements=reqs,
-                session_id=session.session_id,
+                session_id=get_member_session_id(member, session.session_id),
                 **member_continue_kwargs,
             )
 
@@ -6631,6 +6925,8 @@ async def _aroute_requirements_to_members(
         for req in reqs:
             req._member_run_response = None
 
+        # A remote member's continue returns a new run: it takes the place of the paused copy in the team run
+        _replace_member_response(run_response, member_response)
         if getattr(member_response, "is_paused", False):
             from agno.team._tools import _propagate_member_pause
 
@@ -6688,7 +6984,8 @@ async def _aroute_requirements_to_members_stream(
     Yields:
         Member streaming events (RunOutputEvent, TeamRunOutputEvent).
     """
-    from agno.utils.team import get_member_id
+    from agno.remote.base import BaseRemote
+    from agno.utils.team import get_member_id, get_member_session_id
 
     groups = _group_requirements_for_continue(team, run_response, session, run_context)
 
@@ -6704,16 +7001,13 @@ async def _aroute_requirements_to_members_stream(
         # session_state remain accessible to member tools after continue_run.
         member_continue_kwargs = _member_continue_kwargs_from_run_context(run_context)
 
-        if member_run_output is not None:
-            member_run_output.requirements = reqs
-            updated_tools = [req.tool_execution for req in reqs if req.tool_execution is not None]
-            if updated_tools and member_run_output.tools:
-                updated_map = {t.tool_call_id: t for t in updated_tools}
-                member_run_output.tools = [updated_map.get(t.tool_call_id, t) for t in member_run_output.tools]
+        # A remote member's run is kept by the AgentOS that ran it, so it is continued by its run id
+        if member_run_output is not None and not isinstance(member, BaseRemote):
+            _apply_member_requirements(member_run_output, reqs)
 
             member_response_stream = member.acontinue_run(  # type: ignore[call-overload]
                 run_response=member_run_output,  # type: ignore[arg-type]
-                session_id=session.session_id,
+                session_id=get_member_session_id(member, session.session_id),
                 stream=True,
                 stream_events=stream_events or team.stream_member_events,
                 yield_run_output=True,
@@ -6723,7 +7017,7 @@ async def _aroute_requirements_to_members_stream(
             member_response_stream = member.acontinue_run(  # type: ignore[call-overload]
                 run_id=member_run_id,
                 requirements=reqs,
-                session_id=session.session_id,
+                session_id=get_member_session_id(member, session.session_id),
                 stream=True,
                 stream_events=stream_events or team.stream_member_events,
                 yield_run_output=True,
@@ -6752,6 +7046,8 @@ async def _aroute_requirements_to_members_stream(
                     store_events=team.store_events,
                 )
 
+        # A remote member's continue returns a new run: it takes the place of the paused copy in the team run
+        _replace_member_response(run_response, member_response)
         if member_response is None:
             log_warning(f"Member {member_id} streaming did not yield a final RunOutput")
             member_results.append(f"[{member.name or member_id}]: Task completed (no final output)")
@@ -6855,11 +7151,14 @@ async def _ahandle_model_response_for_continue(
     model_response: ModelResponse = await acall_model_with_fallback(
         team.model,
         team.fallback_config,
+        recover_from_overflow=lambda: _compaction.arecompact_after_overflow(
+            team, team_session, run_messages, run_response, tools
+        ),
         messages=run_messages.messages,
         response_format=response_format,
         tools=tools,
         tool_choice=team.tool_choice,
-        tool_call_limit=team.tool_call_limit,
+        tool_call_limit=tool_call_limit_left(team.tool_call_limit, run_messages.messages, run_response),
         run_response=run_response,
         send_media_to_model=team.send_media_to_model,
         compression_manager=team.compression_manager if team.compress_tool_results else None,
@@ -6956,6 +7255,9 @@ def _truncate_team_run_to_checkpoint(run_response: "TeamRunOutput", message_inde
         ]
 
     run_response.last_checkpoint_at_message_index = message_index
+    # A fork cut before the messages it copied keeps only copied messages, so the work continued from here is its own
+    if run_response.forked_from_message_index is not None and run_response.forked_from_message_index > message_index:
+        run_response.forked_from_message_index = message_index
 
 
 def _fork_team_run(run_response: "TeamRunOutput", message_index: int) -> "TeamRunOutput":
@@ -6985,11 +7287,16 @@ def _fork_team_run(run_response: "TeamRunOutput", message_index: int) -> "TeamRu
     # Snap to a pair-safe boundary so fork metadata matches the truncation that
     # _truncate_team_run_to_checkpoint will actually perform.
     message_index = safe_truncation_index(run_response.messages or [], message_index)
+    # A negative index, or one past the last message, truncates nothing, so the fork copies every message
+    if message_index < 0 or message_index > len(run_response.messages or []):
+        message_index = len(run_response.messages or [])
 
     forked = copy.deepcopy(run_response)
     forked.run_id = str(uuid4())
     forked.forked_from_run_id = run_response.run_id
     forked.forked_from_message_index = message_index
+    # A new run of this session, counted here: only runs copied from the session it was forked from are counted there
+    forked.forked_from_session_id = None
     forked.metrics = RunMetrics()
     # Start the fork's duration timer now (dispatch-level, same granularity as
     # the run path). The fresh RunMetrics has no timer and the continue path
@@ -7015,13 +7322,25 @@ def _apply_continue_modifiers_team(
 
     Mirrors agent's :func:`_apply_continue_modifiers`. Returns the same
     instance when only truncating, a new instance (with cloned members)
-    when forking.
+    when forking. A run copied into a forked session and continued in place
+    has its copied lineage and metrics reset, so only its new work is counted.
     """
     if fork:
         idx = message_index if message_index is not None else len(run_response.messages or [])
-        return _fork_team_run(run_response, idx)
+        forked = _fork_team_run(run_response, idx)
+        forked.error_cause = None
+        return forked
+    # A run that is continued no longer ended the way its stored cause says.
+    run_response.error_cause = None
     if message_index is not None:
         _truncate_team_run_to_checkpoint(run_response, message_index)
+    # A run copied into a forked session is counted in the session it was made in, so only the work continued
+    # here is counted: its own metrics, and its messages from this point on
+    if run_response.forked_from_session_id:
+        run_response.forked_from_session_id = None
+        run_response.forked_from_message_index = len(run_response.messages or [])
+        run_response.metrics = RunMetrics()
+        run_response.metrics.start_timer()
     return run_response
 
 
@@ -7143,10 +7462,9 @@ def _normalize_regenerate_params_team(
     so history-builders skip it and the new run replaces it. Pass False to keep
     both runs visible. Only meaningful with ``regenerate=True``.
     """
-    if additional_instructions is not None and input is not None:
-        raise ValueError("Provide either `additional_instructions` or `input`, not both.")
-    if replace_original is not None and not regenerate:
-        raise ValueError("`replace_original` only makes sense with `regenerate=True`.")
+    conflict = continue_field_conflict(regenerate, replace_original, additional_instructions, input)
+    if conflict is not None:
+        raise ValueError(conflict)
 
     if not regenerate:
         return fork, continue_index, input
@@ -7211,6 +7529,8 @@ def _build_forked_team_session(source_session: TeamSession, new_user_id: Optiona
 
     new_session_data = copy.deepcopy(source_session.session_data) or {}
     new_session_data["forked_from_session_id"] = source_session.session_id
+    # A compaction's usage stays counted in the session it was made in, like the runs this session copied
+    new_session_data.pop("compaction_metrics", None)
 
     return TeamSession(
         session_id=new_session_id,
@@ -7394,6 +7714,8 @@ def continue_run_dispatch(
     knowledge_filters: Optional[Union[Dict[str, Any], List[FilterExpr]]] = None,
     dependencies: Optional[Dict[str, Any]] = None,
     metadata: Optional[Dict[str, Any]] = None,
+    add_history_to_context: Optional[bool] = None,
+    output_schema: Optional[Union[Type[BaseModel], Dict[str, Any]]] = None,
     debug_mode: Optional[bool] = None,
     yield_run_output: bool = False,
     **kwargs: Any,
@@ -7482,6 +7804,8 @@ def continue_run_dispatch(
         knowledge_filters=knowledge_filters,
         metadata=metadata,
         session_metadata=session_metadata,
+        add_history_to_context=add_history_to_context,
+        output_schema=output_schema,
     )
 
     # Initialize run context
@@ -7493,7 +7817,10 @@ def continue_run_dispatch(
         dependencies=opts.dependencies,
         knowledge_filters=opts.knowledge_filters,
         metadata=opts.metadata,
+        output_schema=opts.output_schema,
     )
+    if output_schema is not None or run_context.output_schema is None:
+        run_context.output_schema = opts.output_schema
     if user_id is not None and run_context.user_id is None:
         run_context.user_id = user_id
     if dependencies is not None:
@@ -7554,6 +7881,7 @@ def continue_run_dispatch(
 
     # Apply modifiers BEFORE the requirements machinery. If we forked, the
     # rest of the dispatch operates on the new run with cloned members.
+    rerun_pre_hooks = resumes_stopped_run(run_response.status, fork)
     _did_snapshot_dispatch = fork or _will_truncate_team_run(run_response, continue_index)
     run_response = _apply_continue_modifiers_team(run_response, fork, continue_index)
     if regenerate and original_run_id_for_lineage:
@@ -7599,7 +7927,7 @@ def continue_run_dispatch(
             team,
             input=input_messages,
             session=team_session,
-            add_history_to_context=team.add_history_to_context,
+            add_history_to_context=opts.add_history_to_context,
             run_context=run_context,
             run_response=run_response,
         )
@@ -7620,6 +7948,7 @@ def continue_run_dispatch(
                 yield_run_output=opts.yield_run_output,
                 debug_mode=debug_mode,
                 background_tasks=background_tasks,
+                rerun_pre_hooks=rerun_pre_hooks,
                 **kwargs,
             )
         else:
@@ -7634,6 +7963,7 @@ def continue_run_dispatch(
                 response_format=response_format,
                 debug_mode=debug_mode,
                 background_tasks=background_tasks,
+                rerun_pre_hooks=rerun_pre_hooks,
                 **kwargs,
             )
     # --- End snapshot dispatch ----------------------------------------------
@@ -7844,13 +8174,15 @@ def continue_run_dispatch(
             team,
             input=input_messages,
             session=team_session,
-            add_history_to_context=team.add_history_to_context,
+            add_history_to_context=opts.add_history_to_context,
             run_context=run_context,
             run_response=run_response,
         )
 
         # Handle tool call updates (execute confirmed tools, etc.)
+        messages_before = len(run_messages.messages)
         _handle_team_tool_call_updates(team, run_response=run_response, run_messages=run_messages, tools=_tools)
+        checkpoint_resolved_team_tools(team, run_response, team_session, run_messages, messages_before, run_context)
 
         # Reset run state for continuation
         run_response.status = RunStatus.running
@@ -7874,6 +8206,7 @@ def continue_run_dispatch(
                 yield_run_output=opts.yield_run_output,
                 debug_mode=debug_mode,
                 background_tasks=background_tasks,
+                rerun_pre_hooks=rerun_pre_hooks,
                 **kwargs,
             )
         else:
@@ -7888,6 +8221,7 @@ def continue_run_dispatch(
                 response_format=response_format,
                 debug_mode=debug_mode,
                 background_tasks=background_tasks,
+                rerun_pre_hooks=rerun_pre_hooks,
                 **kwargs,
             )
 
@@ -7917,7 +8251,7 @@ def continue_run_dispatch(
             team,
             input=input_messages,
             session=team_session,
-            add_history_to_context=team.add_history_to_context,
+            add_history_to_context=opts.add_history_to_context,
             run_context=run_context,
             run_response=run_response,
         )
@@ -7941,6 +8275,7 @@ def continue_run_dispatch(
                 yield_run_output=opts.yield_run_output,
                 debug_mode=debug_mode,
                 background_tasks=background_tasks,
+                rerun_pre_hooks=rerun_pre_hooks,
                 **kwargs,
             )
         else:
@@ -7955,6 +8290,7 @@ def continue_run_dispatch(
                 response_format=response_format,
                 debug_mode=debug_mode,
                 background_tasks=background_tasks,
+                rerun_pre_hooks=rerun_pre_hooks,
                 **kwargs,
             )
 
@@ -8080,12 +8416,14 @@ def _continue_run_dispatch_stream_with_member_events(
             team,
             input=input_messages,
             session=team_session,
-            add_history_to_context=team.add_history_to_context,
+            add_history_to_context=opts.add_history_to_context,
             run_context=run_context,
             run_response=run_response,
         )
 
+        messages_before = len(run_messages.messages)
         _handle_team_tool_call_updates(team, run_response=run_response, run_messages=run_messages, tools=_tools)
+        checkpoint_resolved_team_tools(team, run_response, team_session, run_messages, messages_before, run_context)
 
         run_response.status = RunStatus.running
         run_response.content = None
@@ -8132,7 +8470,7 @@ def _continue_run_dispatch_stream_with_member_events(
             team,
             input=input_messages,
             session=team_session,
-            add_history_to_context=team.add_history_to_context,
+            add_history_to_context=opts.add_history_to_context,
             run_context=run_context,
             run_response=run_response,
         )
@@ -8176,6 +8514,7 @@ def _continue_run(
     response_format: Optional[Union[Dict, Type[BaseModel]]] = None,
     debug_mode: Optional[bool] = None,
     background_tasks: Optional[Any] = None,
+    rerun_pre_hooks: bool = False,
     **kwargs: Any,
 ) -> TeamRunOutput:
     """Continue a paused team run (sync, non-streaming).
@@ -8188,7 +8527,7 @@ def _continue_run(
     5. Create session summary
     6. Cleanup and store
     """
-    from agno.team._hooks import _execute_post_hooks
+    from agno.team._hooks import _execute_post_hooks, _execute_pre_hooks
     from agno.team._init import _disconnect_connectable_tools
     from agno.team._response import (
         _convert_response_to_structured_format,
@@ -8200,6 +8539,10 @@ def _continue_run(
     from agno.utils.events import create_team_run_continued_event
 
     register_run(run_response.run_id)  # type: ignore
+
+    # Resume the run metrics timer: the run's duration runs from its start to its end, the wait included
+    run_response.metrics = run_response.metrics or RunMetrics()
+    run_response.metrics.resume_timer(run_response.created_at)
 
     # Emit RunContinued event (matching streaming variant behaviour)
     handle_event(
@@ -8215,17 +8558,35 @@ def _continue_run(
         num_attempts = team.retries + 1
         for attempt in range(num_attempts):
             try:
+                if rerun_pre_hooks and team.pre_hooks is not None and run_response.input is not None:
+                    pre_hook_iterator = _execute_pre_hooks(
+                        team,
+                        hooks=continue_pre_hooks(team.pre_hooks),
+                        run_response=run_response,
+                        run_input=run_response.input,
+                        run_context=run_context,
+                        session=session,
+                        user_id=user_id,
+                        debug_mode=debug_mode,
+                        background_tasks=background_tasks,
+                        **kwargs,
+                    )
+                    deque(pre_hook_iterator, maxlen=0)
+
                 raise_if_cancelled(run_response.run_id)  # type: ignore
 
                 # Generate model response
                 model_response: ModelResponse = call_model_with_fallback(
                     team.model,
                     team.fallback_config,
+                    recover_from_overflow=lambda: _compaction.recompact_after_overflow(
+                        team, session, run_messages, run_response, tools
+                    ),
                     messages=run_messages.messages,
                     response_format=response_format,
                     tools=tools,
                     tool_choice=team.tool_choice,
-                    tool_call_limit=team.tool_call_limit,
+                    tool_call_limit=tool_call_limit_left(team.tool_call_limit, run_messages.messages, run_response),
                     run_response=run_response,
                     send_media_to_model=team.send_media_to_model,
                     compression_manager=team.compression_manager if team.compress_tool_results else None,
@@ -8270,7 +8631,7 @@ def _continue_run(
                 if team.post_hooks is not None:
                     iterator = _execute_post_hooks(
                         team,
-                        hooks=team.post_hooks,  # type: ignore
+                        hooks=continue_post_hooks(team.post_hooks),
                         run_output=run_response,
                         run_context=run_context,
                         session=session,
@@ -8290,6 +8651,10 @@ def _continue_run(
                         )
                     except Exception as e:
                         log_warning(f"Error in session summary creation: {str(e)}")
+
+                from agno.team._response import generate_team_followups
+
+                generate_team_followups(team, run_response=run_response)
 
                 # Complete
                 run_response.status = RunStatus.completed
@@ -8375,10 +8740,11 @@ def _continue_run_stream(
     yield_run_output: bool = False,
     debug_mode: Optional[bool] = None,
     background_tasks: Optional[Any] = None,
+    rerun_pre_hooks: bool = False,
     **kwargs: Any,
 ) -> Iterator[Union[TeamRunOutputEvent, RunOutputEvent, TeamRunOutput]]:
     """Continue a paused team run (sync, streaming)."""
-    from agno.team._hooks import _execute_post_hooks
+    from agno.team._hooks import _execute_post_hooks, _execute_pre_hooks
     from agno.team._init import _disconnect_connectable_tools
     from agno.team._response import (
         _handle_model_response_stream,
@@ -8389,6 +8755,10 @@ def _continue_run_stream(
     from agno.utils.events import create_team_run_continued_event
 
     register_run(run_response.run_id)  # type: ignore
+
+    # Resume the run metrics timer: the run's duration runs from its start to its end, the wait included
+    run_response.metrics = run_response.metrics or RunMetrics()
+    run_response.metrics.resume_timer(run_response.created_at)
 
     try:
         num_attempts = team.retries + 1
@@ -8403,9 +8773,26 @@ def _continue_run_stream(
                         store_events=team.store_events,
                     )
 
+                if rerun_pre_hooks and team.pre_hooks is not None and run_response.input is not None:
+                    pre_hook_iterator = _execute_pre_hooks(
+                        team,
+                        hooks=continue_pre_hooks(team.pre_hooks),
+                        run_response=run_response,
+                        run_input=run_response.input,
+                        run_context=run_context,
+                        session=session,
+                        user_id=user_id,
+                        debug_mode=debug_mode,
+                        stream_events=stream_events,
+                        background_tasks=background_tasks,
+                        **kwargs,
+                    )
+                    yield from pre_hook_iterator
+
                 raise_if_cancelled(run_response.run_id)  # type: ignore
 
                 # Handle the updated tools (execute confirmed tools, etc.) with streaming
+                messages_before = len(run_messages.messages)
                 yield from _handle_team_tool_call_updates_stream(
                     team,
                     run_response=run_response,
@@ -8413,6 +8800,7 @@ def _continue_run_stream(
                     tools=tools,
                     stream_events=stream_events,
                 )
+                checkpoint_resolved_team_tools(team, run_response, session, run_messages, messages_before, run_context)
 
                 # Stream model response
                 if team.output_model is None:
@@ -8426,6 +8814,7 @@ def _continue_run_stream(
                         stream_events=stream_events,
                         session_state=run_context.session_state,
                         run_context=run_context,
+                        continued=True,
                     ):
                         if not isinstance(event, _MEMBER_CANCEL_BYPASS_EVENT_TYPES):
                             raise_if_cancelled(run_response.run_id)  # type: ignore
@@ -8443,6 +8832,7 @@ def _continue_run_stream(
                         stream_events=stream_events,
                         session_state=run_context.session_state,
                         run_context=run_context,
+                        continued=True,
                     ):
                         if not isinstance(event, _MEMBER_CANCEL_BYPASS_EVENT_TYPES):
                             raise_if_cancelled(run_response.run_id)  # type: ignore
@@ -8500,7 +8890,7 @@ def _continue_run_stream(
                 if team.post_hooks is not None:
                     iterator = _execute_post_hooks(
                         team,
-                        hooks=team.post_hooks,  # type: ignore
+                        hooks=continue_post_hooks(team.post_hooks),
                         run_output=run_response,
                         run_context=run_context,
                         session=session,
@@ -8545,6 +8935,10 @@ def _continue_run_stream(
                     events_to_skip=team.events_to_skip,
                     store_events=team.store_events,
                 )
+
+                from agno.team._response import generate_team_followups_stream
+
+                yield from generate_team_followups_stream(team, run_response=run_response, stream_events=stream_events)
 
                 run_response.status = RunStatus.completed
                 _cleanup_and_store(team, run_response=run_response, session=session)
@@ -9146,6 +9540,8 @@ def acontinue_run_dispatch(  # type: ignore
     knowledge_filters: Optional[Union[Dict[str, Any], List[FilterExpr]]] = None,
     dependencies: Optional[Dict[str, Any]] = None,
     metadata: Optional[Dict[str, Any]] = None,
+    add_history_to_context: Optional[bool] = None,
+    output_schema: Optional[Union[Type[BaseModel], Dict[str, Any]]] = None,
     debug_mode: Optional[bool] = None,
     yield_run_output: bool = False,
     background: bool = False,
@@ -9216,6 +9612,8 @@ def acontinue_run_dispatch(  # type: ignore
         knowledge_filters=knowledge_filters,
         metadata=metadata,
         session_metadata=session_metadata,
+        add_history_to_context=add_history_to_context,
+        output_schema=output_schema,
     )
 
     # Initialize run context
@@ -9227,7 +9625,10 @@ def acontinue_run_dispatch(  # type: ignore
         dependencies=opts.dependencies,
         knowledge_filters=opts.knowledge_filters,
         metadata=opts.metadata,
+        output_schema=opts.output_schema,
     )
+    if output_schema is not None or run_context.output_schema is None:
+        run_context.output_schema = opts.output_schema
     if user_id is not None and run_context.user_id is None:
         run_context.user_id = user_id
     if dependencies is not None:
@@ -9267,6 +9668,7 @@ def acontinue_run_dispatch(  # type: ignore
                 user_id=user_id,
                 session_id=session_id_resolved,
                 response_format=response_format,
+                add_history_to_context=opts.add_history_to_context,
                 stream_events=opts.stream_events,
                 yield_run_output=opts.yield_run_output,
                 debug_mode=debug_mode,
@@ -9292,6 +9694,7 @@ def acontinue_run_dispatch(  # type: ignore
             user_id=user_id,
             session_id=session_id_resolved,
             response_format=response_format,
+            add_history_to_context=opts.add_history_to_context,
             stream_events=opts.stream_events,
             yield_run_output=opts.yield_run_output,
             debug_mode=debug_mode,
@@ -9303,6 +9706,7 @@ def acontinue_run_dispatch(  # type: ignore
             team,
             run_response=run_response,
             run_context=run_context,
+            add_history_to_context=opts.add_history_to_context,
             requirements=requirements,
             input=input,
             continue_from=continue_from,
@@ -9324,6 +9728,7 @@ async def _acontinue_run(
     team: "Team",
     session_id: str,
     run_context: RunContext,
+    add_history_to_context: Optional[bool] = None,
     run_response: Optional[TeamRunOutput] = None,
     requirements: Optional[List[Any]] = None,
     # --- Snapshot dispatch sugar (mirrors sync continue_run_dispatch) ---
@@ -9341,7 +9746,7 @@ async def _acontinue_run(
     **kwargs: Any,
 ) -> TeamRunOutput:
     """Continue a paused team run (async, non-streaming)."""
-    from agno.team._hooks import _aexecute_post_hooks
+    from agno.team._hooks import _aexecute_post_hooks, _aexecute_pre_hooks
     from agno.team._init import _disconnect_connectable_tools, _disconnect_mcp_tools
     from agno.team._telemetry import alog_team_telemetry
     from agno.team._tools import _aget_learning_tools, _check_and_refresh_mcp_tools, _determine_tools_for_model
@@ -9361,8 +9766,12 @@ async def _acontinue_run(
     # skipped and the run would complete without the leader ever being called.
     routed_member_results: List[str] = []
 
+    # Decided once: an earlier attempt of this continue leaves the run reading as stopped.
+    rerun_pre_hooks: Optional[bool] = None
+
     try:
         num_attempts = team.retries + 1
+        context_resolution = ContextResolution() if team.context is not None else None
         for attempt in range(num_attempts):
             try:
                 # Bind run_messages early — cancellation can fire before run_messages
@@ -9426,6 +9835,8 @@ async def _acontinue_run(
                 if not fork and run_response.status == RunStatus.completed:
                     fork = True
 
+                if rerun_pre_hooks is None:
+                    rerun_pre_hooks = resumes_stopped_run(run_response.status, fork)
                 _did_snapshot_dispatch = fork or _will_truncate_team_run(run_response, continue_index)
                 run_response = _apply_continue_modifiers_team(run_response, fork, continue_index)
                 if regenerate and original_run_id_for_lineage:
@@ -9509,11 +9920,31 @@ async def _acontinue_run(
                     store_events=team.store_events,
                 )
 
+                if rerun_pre_hooks and team.pre_hooks is not None and run_response.input is not None:
+                    pre_hook_iterator = _aexecute_pre_hooks(
+                        team,
+                        hooks=continue_pre_hooks(team.pre_hooks, async_mode=True),
+                        run_response=run_response,
+                        run_context=run_context,
+                        run_input=run_response.input,
+                        session=team_session,
+                        user_id=user_id,
+                        debug_mode=debug_mode,
+                        background_tasks=background_tasks,
+                        **kwargs,
+                    )
+                    async for _ in pre_hook_iterator:
+                        pass
+
                 run_response.requirements = _reclaim_own_requirements(
                     team, run_response.requirements, run_response.run_id
                 )
                 has_member = _has_member_requirements(run_response.requirements or [])
                 has_team_level = _has_team_level_requirements(run_response.requirements or [])
+
+                # Resume the run metrics timer: the run's duration runs from its start to its end, the wait included
+                run_response.metrics = run_response.metrics or RunMetrics()
+                run_response.metrics.resume_timer(run_response.created_at)
 
                 # Guard: a member requirement the client left unresolved has to re-pause,
                 # not dispatch. Routing hands it to the member's continue_run, which reads
@@ -9598,7 +10029,7 @@ async def _acontinue_run(
                     await _check_and_refresh_mcp_tools(team)
 
                     team_run_context: Dict[str, Any] = {}
-                    learning_tools = await _aget_learning_tools(team, user_id, team_session)
+                    learning_tools = await _aget_learning_tools(team, user_id, team_session, run_response)
                     _tools = _determine_tools_for_model(
                         team,
                         model=team.model,
@@ -9616,14 +10047,32 @@ async def _acontinue_run(
                         team,
                         input=input_messages,
                         session=team_session,
-                        add_history_to_context=team.add_history_to_context,
+                        add_history_to_context=(
+                            add_history_to_context
+                            if add_history_to_context is not None
+                            else team.add_history_to_context
+                        ),
                         run_context=run_context,
                         run_response=run_response,
+                        context_resolution=context_resolution,
                     )
 
+                    messages_before = len(run_messages.messages)
                     await _ahandle_team_tool_call_updates(
                         team, run_response=run_response, run_messages=run_messages, tools=_tools
                     )
+                    await acheckpoint_resolved_team_tools(
+                        team, run_response, team_session, run_messages, messages_before, run_context
+                    )
+
+                    # A resumed team tool asked again: pause before the model sees the run
+                    if any(tool_call.is_paused and tool_call.pause_source for tool_call in run_response.tools or []):
+                        from agno.team import _hooks
+
+                        run_response.messages = [m for m in run_messages.messages if m.add_to_agent_memory]
+                        return await _hooks.ahandle_team_run_paused(
+                            team, run_response=run_response, session=team_session, run_context=run_context
+                        )
 
                     run_response.status = RunStatus.running
                     run_response.content = None
@@ -9647,7 +10096,7 @@ async def _acontinue_run(
                     await _check_and_refresh_mcp_tools(team)
 
                     team_run_context: Dict[str, Any] = {}  # type: ignore[no-redef]
-                    learning_tools = await _aget_learning_tools(team, user_id, team_session)
+                    learning_tools = await _aget_learning_tools(team, user_id, team_session, run_response)
                     _tools = _determine_tools_for_model(
                         team,
                         model=team.model,
@@ -9665,9 +10114,14 @@ async def _acontinue_run(
                         team,
                         input=input_messages,
                         session=team_session,
-                        add_history_to_context=team.add_history_to_context,
+                        add_history_to_context=(
+                            add_history_to_context
+                            if add_history_to_context is not None
+                            else team.add_history_to_context
+                        ),
                         run_context=run_context,
                         run_response=run_response,
+                        context_resolution=context_resolution,
                     )
 
                     # Prepare for member HITL continuation
@@ -9692,7 +10146,7 @@ async def _acontinue_run(
                 if team.post_hooks is not None:
                     async for _ in _aexecute_post_hooks(
                         team,
-                        hooks=team.post_hooks,  # type: ignore
+                        hooks=continue_post_hooks(team.post_hooks, async_mode=True),
                         run_output=run_response,
                         run_context=run_context,
                         session=team_session,
@@ -9712,6 +10166,10 @@ async def _acontinue_run(
                         )
                     except Exception as e:
                         log_warning(f"Error in session summary creation: {str(e)}")
+
+                from agno.team._response import agenerate_team_followups
+
+                await agenerate_team_followups(team, run_response=run_response)
 
                 run_response.status = RunStatus.completed
                 await _acleanup_and_store(team, run_response=run_response, session=team_session)
@@ -9804,6 +10262,7 @@ async def _acontinue_run_stream(
     team: "Team",
     session_id: str,
     run_context: RunContext,
+    add_history_to_context: Optional[bool] = None,
     run_response: Optional[TeamRunOutput] = None,
     requirements: Optional[List[Any]] = None,
     # --- Snapshot dispatch sugar (mirrors sync continue_run_dispatch) ---
@@ -9823,7 +10282,7 @@ async def _acontinue_run_stream(
     **kwargs: Any,
 ) -> AsyncIterator[Union[TeamRunOutputEvent, RunOutputEvent, TeamRunOutput]]:
     """Continue a paused team run (async, streaming)."""
-    from agno.team._hooks import _aexecute_post_hooks
+    from agno.team._hooks import _aexecute_post_hooks, _aexecute_pre_hooks
     from agno.team._init import _disconnect_connectable_tools, _disconnect_mcp_tools
     from agno.team._response import (
         _ahandle_model_response_stream,
@@ -9844,8 +10303,12 @@ async def _acontinue_run_stream(
     requirements_applied = False
     routed_member_results: List[str] = []
 
+    # Decided once: an earlier attempt of this continue leaves the run reading as stopped.
+    rerun_pre_hooks: Optional[bool] = None
+
     try:
         num_attempts = team.retries + 1
+        context_resolution = ContextResolution() if team.context is not None else None
         for attempt in range(num_attempts):
             try:
                 # Bind run_messages early — cancellation can fire before run_messages
@@ -9909,6 +10372,8 @@ async def _acontinue_run_stream(
                 if not fork and run_response.status == RunStatus.completed:
                     fork = True
 
+                if rerun_pre_hooks is None:
+                    rerun_pre_hooks = resumes_stopped_run(run_response.status, fork)
                 _did_snapshot_dispatch = fork or _will_truncate_team_run(run_response, continue_index)
                 run_response = _apply_continue_modifiers_team(run_response, fork, continue_index)
                 if regenerate and original_run_id_for_lineage:
@@ -9982,11 +10447,32 @@ async def _acontinue_run_stream(
 
                 await aregister_run(run_response.run_id)  # type: ignore
 
+                if rerun_pre_hooks and team.pre_hooks is not None and run_response.input is not None:
+                    pre_hook_iterator = _aexecute_pre_hooks(
+                        team,
+                        hooks=continue_pre_hooks(team.pre_hooks, async_mode=True),
+                        run_response=run_response,
+                        run_context=run_context,
+                        run_input=run_response.input,
+                        session=team_session,
+                        user_id=user_id,
+                        debug_mode=debug_mode,
+                        stream_events=stream_events,
+                        background_tasks=background_tasks,
+                        **kwargs,
+                    )
+                    async for pre_hook_event in pre_hook_iterator:
+                        yield pre_hook_event
+
                 run_response.requirements = _reclaim_own_requirements(
                     team, run_response.requirements, run_response.run_id
                 )
                 has_member = _has_member_requirements(run_response.requirements or [])
                 has_team_level = _has_team_level_requirements(run_response.requirements or [])
+
+                # Resume the run metrics timer: the run's duration runs from its start to its end, the wait included
+                run_response.metrics = run_response.metrics or RunMetrics()
+                run_response.metrics.resume_timer(run_response.created_at)
 
                 # Guard: a member requirement the client left unresolved has to re-pause,
                 # not dispatch. Routing hands it to the member's continue_run, which reads
@@ -10084,7 +10570,7 @@ async def _acontinue_run_stream(
                     await _check_and_refresh_mcp_tools(team)
 
                     team_run_context: Dict[str, Any] = {}
-                    learning_tools = await _aget_learning_tools(team, user_id, team_session)
+                    learning_tools = await _aget_learning_tools(team, user_id, team_session, run_response)
                     _tools = _determine_tools_for_model(
                         team,
                         model=team.model,
@@ -10104,9 +10590,14 @@ async def _acontinue_run_stream(
                         team,
                         input=input_messages,
                         session=team_session,
-                        add_history_to_context=team.add_history_to_context,
+                        add_history_to_context=(
+                            add_history_to_context
+                            if add_history_to_context is not None
+                            else team.add_history_to_context
+                        ),
                         run_context=run_context,
                         run_response=run_response,
+                        context_resolution=context_resolution,
                     )
 
                     run_response.status = RunStatus.running
@@ -10122,6 +10613,7 @@ async def _acontinue_run_stream(
                         )
 
                     # Handle the updated tools (execute confirmed tools, etc.) with streaming
+                    messages_before = len(run_messages.messages)
                     async for event in _ahandle_team_tool_call_updates_stream(
                         team,
                         run_response=run_response,
@@ -10131,6 +10623,22 @@ async def _acontinue_run_stream(
                     ):
                         await araise_if_cancelled(run_response.run_id)  # type: ignore
                         yield event
+                    await acheckpoint_resolved_team_tools(
+                        team, run_response, team_session, run_messages, messages_before, run_context
+                    )
+
+                    # A resumed team tool asked again: pause before the model sees the run
+                    if any(tool_call.is_paused and tool_call.pause_source for tool_call in run_response.tools or []):
+                        from agno.team import _hooks
+
+                        run_response.messages = [m for m in run_messages.messages if m.add_to_agent_memory]
+                        async for item in _hooks.ahandle_team_run_paused_stream(
+                            team, run_response=run_response, session=team_session, run_context=run_context
+                        ):
+                            yield item
+                        if yield_run_output:
+                            yield run_response
+                        return
 
                     # Stream model response
                     if team.output_model is None:
@@ -10144,6 +10652,7 @@ async def _acontinue_run_stream(
                             stream_events=stream_events,
                             session_state=run_context.session_state,
                             run_context=run_context,
+                            continued=True,
                         ):
                             if not isinstance(event, _MEMBER_CANCEL_BYPASS_EVENT_TYPES):
                                 await araise_if_cancelled(run_response.run_id)  # type: ignore
@@ -10161,6 +10670,7 @@ async def _acontinue_run_stream(
                             stream_events=stream_events,
                             session_state=run_context.session_state,
                             run_context=run_context,
+                            continued=True,
                         ):
                             if not isinstance(event, _MEMBER_CANCEL_BYPASS_EVENT_TYPES):
                                 await araise_if_cancelled(run_response.run_id)  # type: ignore
@@ -10213,7 +10723,7 @@ async def _acontinue_run_stream(
                     await _check_and_refresh_mcp_tools(team)
 
                     team_run_context: Dict[str, Any] = {}  # type: ignore[no-redef]
-                    learning_tools = await _aget_learning_tools(team, user_id, team_session)
+                    learning_tools = await _aget_learning_tools(team, user_id, team_session, run_response)
                     _tools = _determine_tools_for_model(
                         team,
                         model=team.model,
@@ -10233,9 +10743,14 @@ async def _acontinue_run_stream(
                         team,
                         input=input_messages,
                         session=team_session,
-                        add_history_to_context=team.add_history_to_context,
+                        add_history_to_context=(
+                            add_history_to_context
+                            if add_history_to_context is not None
+                            else team.add_history_to_context
+                        ),
                         run_context=run_context,
                         run_response=run_response,
+                        context_resolution=context_resolution,
                     )
 
                     # Prepare for member HITL continuation
@@ -10264,6 +10779,7 @@ async def _acontinue_run_stream(
                             stream_events=stream_events,
                             session_state=run_context.session_state,
                             run_context=run_context,
+                            continued=True,
                         ):
                             if not isinstance(event, _MEMBER_CANCEL_BYPASS_EVENT_TYPES):
                                 await araise_if_cancelled(run_response.run_id)  # type: ignore
@@ -10281,6 +10797,7 @@ async def _acontinue_run_stream(
                             stream_events=stream_events,
                             session_state=run_context.session_state,
                             run_context=run_context,
+                            continued=True,
                         ):
                             if not isinstance(event, _MEMBER_CANCEL_BYPASS_EVENT_TYPES):
                                 await araise_if_cancelled(run_response.run_id)  # type: ignore
@@ -10338,7 +10855,7 @@ async def _acontinue_run_stream(
                 if team.post_hooks is not None:
                     async for event in _aexecute_post_hooks(
                         team,
-                        hooks=team.post_hooks,  # type: ignore
+                        hooks=continue_post_hooks(team.post_hooks, async_mode=True),
                         run_output=run_response,
                         run_context=run_context,
                         session=team_session,
@@ -10383,6 +10900,13 @@ async def _acontinue_run_stream(
                     events_to_skip=team.events_to_skip,
                     store_events=team.store_events,
                 )
+
+                from agno.team._response import agenerate_team_followups_stream
+
+                async for event in agenerate_team_followups_stream(
+                    team, run_response=run_response, stream_events=stream_events
+                ):
+                    yield event
 
                 run_response.status = RunStatus.completed
                 await _acleanup_and_store(team, run_response=run_response, session=team_session)

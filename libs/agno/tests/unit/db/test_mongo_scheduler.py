@@ -211,6 +211,15 @@ def test_mongo_claim_due_schedule_returns_claimed_schedule(monkeypatch: pytest.M
         "locked_by": "worker-1",
     }
     assert collection.find_one_and_update.call_count == 1
+    assert "managed_by" not in collection.find_one_and_update.call_args.args[0]
+    assert "id" not in collection.find_one_and_update.call_args.args[0]
+    db.claim_due_schedule("worker-1", exclude_managed_by="company", exclude_schedule_id="proactive")
+    assert collection.find_one_and_update.call_args.args[0]["managed_by"] == {"$ne": "company"}
+    assert collection.find_one_and_update.call_args.args[0]["id"] == {"$ne": "proactive"}
+    db.claim_due_schedule("worker-1", allowed_endpoints_by_owner={"company": ["/agents/writer/runs"]})
+    assert collection.find_one_and_update.call_args.args[0]["$nor"] == [
+        {"managed_by": "company", "endpoint": {"$nin": ["/agents/writer/runs"]}}
+    ]
 
 
 def test_mongo_release_schedule_unlocks_and_returns_true(monkeypatch: pytest.MonkeyPatch):
@@ -536,6 +545,15 @@ async def test_async_mongo_claim_due_schedule_returns_claimed_schedule(monkeypat
         "locked_by": "worker-1",
     }
     collection.find_one_and_update.assert_called_once()
+    assert "managed_by" not in collection.find_one_and_update.call_args.args[0]
+    assert "id" not in collection.find_one_and_update.call_args.args[0]
+    await db.claim_due_schedule("worker-1", exclude_managed_by="company", exclude_schedule_id="proactive")
+    assert collection.find_one_and_update.call_args.args[0]["managed_by"] == {"$ne": "company"}
+    assert collection.find_one_and_update.call_args.args[0]["id"] == {"$ne": "proactive"}
+    await db.claim_due_schedule("worker-1", allowed_endpoints_by_owner={"company": ["/agents/writer/runs"]})
+    assert collection.find_one_and_update.call_args.args[0]["$nor"] == [
+        {"managed_by": "company", "endpoint": {"$nin": ["/agents/writer/runs"]}}
+    ]
 
 
 @pytest.mark.asyncio
@@ -666,8 +684,10 @@ def test_mongo_disable_schedules_for_target_matches_tagged_and_generic_rows(monk
     # RUN_ENDPOINT_RE accepts.
     assert {"target_type": "agent", "target_id": "analyst"} in query["$or"]
     assert {"endpoint": {"$in": ["/agents/analyst/runs", "/agents/analyst/runs/"]}} in query["$or"]
-    assert update["$set"]["enabled"] is False
-    assert update["$set"]["disabled_reason"] == "target_archived:agent:analyst"
+    # A pipeline update, so updated_at can depend on the stored managed_by.
+    (stage,) = update
+    assert stage["$set"]["enabled"] is False
+    assert stage["$set"]["disabled_reason"] == {"$literal": "target_archived:agent:analyst"}
 
 
 @pytest.mark.asyncio
@@ -707,4 +727,4 @@ async def test_async_mongo_disable_schedules_for_target_matches_both_endpoint_sp
     assert count == 2
     query, update = collection.update_many.call_args[0]
     assert {"endpoint": {"$in": ["/workflows/w1/runs", "/workflows/w1/runs/"]}} in query["$or"]
-    assert update["$set"]["disabled_reason"] == "target_archived:workflow:w1"
+    assert update[0]["$set"]["disabled_reason"] == {"$literal": "target_archived:workflow:w1"}

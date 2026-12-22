@@ -42,7 +42,11 @@ Semantics:
       runs on a per-call copy or rebuild, each such run starts a session of
       its own. Construct the component with an explicit session_id to keep
       continuity across sessionless calls.
-    * Code-defined components are dispatched on a fresh deep copy per run, so
+    * External agents run on their registered adapter: run state is per call,
+      and sharing the adapter preserves its concurrent-session guard. They are
+      available for dispatch and as a member or a step of a stored team or
+      workflow, not for Studio edits.
+    * Native code-defined components are dispatched on a fresh deep copy per run, so
       per-run mutation of a shared instance never bleeds across callers.
       DB-loaded components are reconstructed per call already. Two things sit
       outside that copy, both by the framework's own rules:
@@ -99,9 +103,10 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Literal, Optional, Sequence, Set, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Literal, Optional, Sequence, Set, Tuple, Union
 from uuid import uuid4
 
+from agno.agents.base import BaseExternalAgent
 from agno.db.schemas.scheduler import (
     DISPATCH_CHAIN_METADATA_KEY,
     DISPATCH_DEPTH_METADATA_KEY,
@@ -110,7 +115,13 @@ from agno.db.schemas.scheduler import (
 from agno.exceptions import ComponentPinError, ComponentRehydrationError
 from agno.registry._reserved import RESERVED_MANAGER_IDS, RESERVED_MEMBER_IDS
 from agno.run import RunContext
-from agno.run.authorization import arequire_permission, authorization_for, require_permission, requires_permission
+from agno.run.authorization import (
+    arequire_permission,
+    authorization_for,
+    current_authorization,
+    require_permission,
+    requires_permission,
+)
 from agno.run.cancel import aregister_member_run, register_member_run
 from agno.run.utils import run_status_string, serialized_paused_requirements
 from agno.tools.toolkit import Toolkit
@@ -126,6 +137,11 @@ if TYPE_CHECKING:
 # Page size for the display-name fallback lookup, which scans the components
 # table when an identifier is not an exact id.
 _NAME_LOOKUP_PAGE = 100
+# Claude built-in tools that only read files, and those that can change them.
+_CLAUDE_READ_TOOLS = frozenset({"Read", "Glob", "Grep"})
+_CLAUDE_EDIT_TOOLS = frozenset({"Bash", "Edit", "MultiEdit", "NotebookEdit", "Write"})
+# The coding agent SDKs: Claude Code and Codex, on the API host or in a sandbox.
+_REPOSITORY_SDKS = frozenset({"codex", "claude-agent-sdk"})
 
 
 # How deep the dispatch checks walk a component graph. A graph deeper than this
@@ -139,6 +155,16 @@ def _slugify(name: str) -> str:
     while "--" in slug:
         slug = slug.replace("--", "-")
     return slug.strip("-") or "component"
+
+
+def _company_task_authority() -> Any:
+    """The authority of a run that executes an accepted Company Task, or None for every other run.
+
+    Its run_components bounds what the Task may run: None leaves it to the permissions of the people who
+    accepted and started the Task, and a list admits only the (type, id) pairs in it.
+    """
+    authority: Any = current_authorization()
+    return authority if getattr(authority, "task_id", None) else None
 
 
 class StudioRunnerError(Exception):
@@ -282,11 +308,19 @@ def _component_references(component_type: str, config: Dict[str, Any]) -> List[t
 
 
 class StudioRunnerTools(Toolkit):
+    """Discover and run admitted components.
+
+    ``description_fallback`` optionally resolves a component id to discovery
+    text when its description is absent or blank. It never changes the
+    component or its stored configuration. OS Manager uses this to read its
+    current manifest without copying UI text into component system prompts.
+    """
+
     def __init__(
         self,
         registry: Optional["Registry"] = None,
         db: Optional["BaseDb"] = None,
-        include_agents: Optional[Sequence["Agent"]] = None,
+        include_agents: Optional[Sequence[Union["Agent", BaseExternalAgent]]] = None,
         include_teams: Optional[Sequence["Team"]] = None,
         include_workflows: Optional[Sequence["Workflow"]] = None,
         run_agents: bool = True,
@@ -297,6 +331,7 @@ class StudioRunnerTools(Toolkit):
         self_dispatch: Literal["never", "once"] = "never",
         list_limit: int = 100,
         name: str = "studio_runners",
+        description_fallback: Optional[Callable[[str], Optional[str]]] = None,
         **kwargs: Any,
     ):
         # 0 disables dispatch outright and is a valid posture; "unlimited" is
@@ -324,6 +359,8 @@ class StudioRunnerTools(Toolkit):
         self.include_agents = include_agents
         self.include_teams = include_teams
         self.include_workflows = include_workflows
+        # Discovery metadata only: never copy these descriptions into component prompts.
+        self.description_fallback = description_fallback
         # Each run_* flag exposes that kind's whole surface, list tool
         # included: the list reports exactly what dispatch admits, so a kind
         # that cannot run has nothing to list either.
@@ -403,7 +440,7 @@ class StudioRunnerTools(Toolkit):
     def db(self, value: Optional["BaseDb"]) -> None:
         self._db = value
 
-    def _iter_agents(self, for_dispatch: bool = False) -> List["Agent"]:
+    def _iter_agents(self, for_dispatch: bool = False) -> List[Union["Agent", BaseExternalAgent]]:
         """Code-defined agents: passed-in list, else registry.
 
         The registry half is opt-in for dispatch (``include_all_components``).
@@ -413,18 +450,20 @@ class StudioRunnerTools(Toolkit):
         allowlist and always runs. ``list_*`` report exactly this admitted set
         alongside the database, so what can be run can be found.
         Lookups that are not dispatch (get, edit, members, steps) see the full
-        set either way."""
+        set either way. External adapters are dispatch-only, and only from an
+        explicit ``include_agents``: the registry holds every adapter the
+        application serves, which is not consent for a Studio to run them."""
         if for_dispatch and not self.include_all_components and self.include_agents is None:
             return []
         agents = (
             self.include_agents if self.include_agents is not None else (self.registry.agents if self.registry else [])
         )
-        from agno.agents.base import BaseExternalAgent
-
+        admit_external = for_dispatch and self.include_agents is not None
         return [
             agent
             for agent in agents
-            if not isinstance(agent, BaseExternalAgent) and getattr(agent, "id", None) not in RESERVED_MEMBER_IDS
+            if (admit_external or not isinstance(agent, BaseExternalAgent))
+            and getattr(agent, "id", None) not in RESERVED_MEMBER_IDS
         ]
 
     def _iter_teams(self, for_dispatch: bool = False) -> List["Team"]:
@@ -443,7 +482,9 @@ class StudioRunnerTools(Toolkit):
             return []
         return list(self.registry.workflows) if self.registry is not None else []
 
-    def _find_agent(self, agent_id: str, for_dispatch: bool = False, actor: Optional[str] = None) -> Optional["Agent"]:
+    def _find_agent(
+        self, agent_id: str, for_dispatch: bool = False, actor: Optional[str] = None
+    ) -> Optional[Union["Agent", BaseExternalAgent]]:
         """Lookup order: code-defined exact id, DB exact id, code-defined display
         name, DB display name (ambiguous -> AmbiguousComponentNameError), then
         the identifier's slug as an id. Exact ids always win over names.
@@ -464,7 +505,7 @@ class StudioRunnerTools(Toolkit):
 
     def _find_agent_by_exact_id(
         self, agent_id: str, for_dispatch: bool = False, actor: Optional[str] = None
-    ) -> Optional["Agent"]:
+    ) -> Optional[Union["Agent", BaseExternalAgent]]:
         for a in self._iter_agents(for_dispatch=for_dispatch):
             if getattr(a, "id", None) == agent_id:
                 return a
@@ -472,7 +513,7 @@ class StudioRunnerTools(Toolkit):
 
     def _find_agent_by_name(
         self, agent_id: str, for_dispatch: bool = False, actor: Optional[str] = None
-    ) -> Optional["Agent"]:
+    ) -> Optional[Union["Agent", BaseExternalAgent]]:
         named_agents = [a for a in self._iter_agents(for_dispatch=for_dispatch) if getattr(a, "name", None) == agent_id]
         if len(named_agents) > 1:
             raise AmbiguousComponentNameError("agent", agent_id, [str(getattr(a, "id", "")) for a in named_agents])
@@ -936,7 +977,21 @@ class StudioRunnerTools(Toolkit):
             "the component in the database."
         )
 
-    def _agent_for_run(self, agent_id: str, actor: Optional[str] = None) -> Optional["Agent"]:
+    @staticmethod
+    def _refuse_sandboxed_agent_in_task_run(component: Any) -> None:
+        """Refuse a sandboxed agent inside a Company Task run, at any version.
+
+        A sandboxed agent can push code, so a person confirms the Task it executes. A run from inside
+        another Task has no such confirmation.
+        """
+        if isinstance(component, BaseExternalAgent) and component.sandbox is not None and _company_task_authority():
+            raise StudioRunnerError(
+                f"Agent '{component.id}' runs in a sandbox, and a sandboxed agent runs only as a Task's own "
+                f"executor. Do not run it from this Task. Report that a person must accept the Task on agent "
+                f"'{component.id}' for it to do this work."
+            )
+
+    def _agent_for_run(self, agent_id: str, actor: Optional[str] = None) -> Optional[Union["Agent", BaseExternalAgent]]:
         agent = self._find_agent(agent_id, for_dispatch=True, actor=actor)
         if agent is None:
             self._refuse_if_only_reachable_with_include_all("agent", agent_id, actor=actor)
@@ -947,6 +1002,11 @@ class StudioRunnerTools(Toolkit):
         # workflows in the first place.
         self._require_inspectable_depth(agent, "agent", agent_id)
         self._warn_if_unverifiable_factory(agent, "agent", agent_id)
+        self._refuse_sandboxed_agent_in_task_run(agent)
+        if isinstance(agent, BaseExternalAgent):
+            # External adapters keep run state per call and own a shared session-admission
+            # guard. Reuse the registered adapter, as the HTTP routes do.
+            return agent
         if any(a is agent for a in self._iter_agents(for_dispatch=True)):
             return self._fresh_copy(agent)
         self._warn_if_model_rebuilt(agent, "agent", agent_id)
@@ -1919,8 +1979,13 @@ class StudioRunnerTools(Toolkit):
         callers. Each step node is judged both as an executor holder and as an
         executor itself, because a step list accepts a bare component. Reads and
         edits load the same workflow without this check, so the offending step
-        stays inspectable and editable."""
-        shared = self._registry_instances()
+        stays inspectable and editable.
+
+        An external agent (ClaudeAgent, CodexAgent, ...) is the exception: Step.from_dict
+        binds the registry's own instance on purpose. It keeps no per-run state on
+        the instance, each call is told its workflow, and a workflow written in code
+        holds the same object."""
+        shared = [instance for instance in self._registry_instances() if not isinstance(instance, BaseExternalAgent)]
         if not shared:
             return
 
@@ -1995,10 +2060,12 @@ class StudioRunnerTools(Toolkit):
 
     def _load_agent_from_db(
         self, agent_id: str, version: Optional[int] = None, for_dispatch: bool = False, actor: Optional[str] = None
-    ) -> Optional["Agent"]:
+    ) -> Optional[Union["Agent", BaseExternalAgent]]:
         """Load an agent from DB via config + from_dict.
 
-        Registry-backed references resolve at their current published version."""
+        Registry-backed references resolve at their current published version.
+        A stored external adapter follows the code-registered ones: dispatchable,
+        but not in the build palette, so a non-dispatch lookup does not see it."""
         from agno.db.base import ComponentType
 
         loaded = self._load_config_row_from_db(
@@ -2009,6 +2076,29 @@ class StudioRunnerTools(Toolkit):
         config, resolved_version = loaded
         self._require_registry_for("agent", agent_id, config, version=resolved_version)
         from agno.agent.agent import Agent
+        from agno.agents._storage import (
+            external_agent_from_config,
+            is_external_agent_config,
+            require_host_execution_allowed,
+        )
+
+        if is_external_agent_config(config):
+            if not for_dispatch or self.db is None:
+                return None
+            try:
+                adapter = external_agent_from_config(
+                    config, id=agent_id, db=self.db, registry=self.registry, strict=True
+                )
+            except ComponentRehydrationError as rehydration_error:
+                raise ComponentNeedsRegistryError(str(rehydration_error)) from rehydration_error
+            # The remaining dispatch guards inspect an Agent's graph and model roles, which an
+            # adapter does not have; its db routing and host execution are held to the same rules.
+            self._require_matching_db(config, adapter, "agent", agent_id)
+            try:
+                require_host_execution_allowed(adapter, self.registry)
+            except ComponentRehydrationError as refusal:
+                raise ComponentNotDispatchableError(str(refusal)) from refusal
+            return adapter
 
         try:
             agent = Agent.from_dict(config, registry=self.registry, strict=for_dispatch)
@@ -2227,8 +2317,53 @@ class StudioRunnerTools(Toolkit):
         except NotImplementedError:
             return []
 
+    @staticmethod
+    def _coding_fields(
+        sdk: str, sandboxed: bool, ready: List[Dict[str, Any]], config: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """List fields of a coding agent: where it runs, the repositories it has ready, and its access."""
+        fields: Dict[str, Any] = {
+            "coding_agent": {"sandbox": sandboxed, "repositories": ready},
+            "repository_access": StudioRunnerTools._repository_access(sdk, config),
+        }
+        if ready:
+            fields["repository_url"] = ready[0]["url"]
+        return fields
+
+    @staticmethod
+    def _repository_access(sdk: str, config: Dict[str, Any]) -> str:
+        """Whether a coding agent can change files: edit, read-only, or unknown when no setting decides it."""
+        from agno.agents.claude import ClaudeAgent
+        from agno.agents.codex import CodexAgent
+
+        if sdk == "codex":
+            # With no mode set, Codex uses the policy configured where it runs, which may be read-only.
+            mode = CodexAgent._effective_sandbox_mode(config)
+            return {"read-only": "read-only", "workspace-write": "edit", "full-access": "edit"}.get(
+                mode or "", "unknown"
+            )
+        read_only = False
+        if sdk == "claude-agent-sdk":
+            # The settings a run uses: native options, then named settings, then options_kwargs.
+            config = ClaudeAgent._effective_access_settings(config)
+            # allowed_tools only pre-approves calls; tools selects the built-ins and disallowed_tools removes them.
+            tools = config.get("tools")
+            disallowed = set(config.get("disallowed_tools") or [])
+            if isinstance(tools, list):
+                only_read_tools = all(tool in _CLAUDE_READ_TOOLS for tool in tools if tool not in disallowed)
+            else:
+                only_read_tools = _CLAUDE_EDIT_TOOLS <= disallowed
+            read_only = config.get("permission_mode") == "plan" or (
+                only_read_tools and not config.get("mcp_servers") and not config.get("plugins")
+            )
+        return "read-only" if read_only else "edit"
+
     def _list_db_component_rows(
-        self, component_type: str, limit: Optional[int] = None, user_id: Optional[str] = None
+        self,
+        component_type: str,
+        limit: Optional[int] = None,
+        user_id: Optional[str] = None,
+        repository_fields: bool = True,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """Thin DB component summaries ({id, name, description}) plus the total count.
 
@@ -2250,19 +2385,52 @@ class StudioRunnerTools(Toolkit):
             # Not every db adapter implements component storage; degrade to an
             # empty listing like the other db helpers here.
             return [], 0
+        # Only a stored Claude Code or Codex agent can be a coding agent; its config says where it runs.
+        with_coding = repository_fields and component_type == "agent"
         summaries = []
         for r in rows:
             entry: Dict[str, Any] = {
                 "id": r.get("component_id"),
                 "name": r.get("name"),
-                "description": r.get("description"),
+                "description": self._listing_description(r["component_id"], r.get("description")),
             }
             # A caller following list-then-run needs the stage hint here, or
             # the refusal it hits is its first sign the row was a draft.
             if r.get("current_version") is None:
                 entry["status"] = "draft"
+            elif with_coding and (r.get("metadata") or {}).get("sdk") in _REPOSITORY_SDKS:
+                entry.update(self._stored_coding_fields(r["component_id"], r["current_version"]))
             summaries.append(entry)
         return summaries, total
+
+    def _stored_coding_fields(self, component_id: str, version: int) -> Dict[str, Any]:
+        """Coding agent fields of a stored agent's published version; none when it cannot be read or run."""
+        if self.db is None:
+            return {}
+        try:
+            # Use the published version, even when a newer draft changes the repository.
+            stored = self.db.get_config(component_id=component_id, version=version)
+        except Exception:
+            logger.warning("Failed to read the published config of agent %s", component_id, exc_info=True)
+            return {}
+        config = (stored or {}).get("config") or {}
+        if config.get("sdk") not in _REPOSITORY_SDKS:
+            return {}
+        sandbox = config.get("sandbox")
+        if sandbox is not None:
+            # A sandbox this AgentOS does not serve cannot run the agent.
+            if not isinstance(sandbox, dict) or not sandbox.get("id") or self.registry is None:
+                return {}
+            if self.registry.get_sandbox(sandbox["id"]) is None:
+                return {}
+        listed = [config.get("repository"), *(config.get("repositories") or [])]
+        ready: List[Dict[str, Any]] = []
+        for item in listed:
+            if not isinstance(item, dict) or not isinstance(item.get("url"), str):
+                continue
+            if all(item["url"].lower() != other["url"].lower() for other in ready):
+                ready.append({"url": item["url"], "branch": item.get("branch")})
+        return self._coding_fields(config["sdk"], sandbox is not None, ready, config)
 
     # ------------------------------------------------------------------
     # Discovery
@@ -2277,12 +2445,13 @@ class StudioRunnerTools(Toolkit):
         registry under include_all_components). What can be run can be found.
 
         Returns:
-            str: JSON object with 'agents' (each {id, name, description}; a row
-                with status 'draft' has no published version yet, so it will
-                not dispatch until published), 'count' (returned), 'total'
-                (every component this runner can run; total > count means the
-                list is capped -- components beyond the cap still run by
-                exact id) and 'other_components' (how many runnable teams and
+            str: JSON object with 'agents' (each has id, name and description; a coding agent also has
+                coding_agent (sandbox, and the repositories it has ready), repository_access (edit,
+                read-only, or unknown when no setting decides it) and, with a repository ready,
+                repository_url; a draft cannot dispatch until published), 'count' (returned),
+                'total' (every component this runner can run; total > count means the list is capped --
+                components beyond the cap still
+                run by exact id) and 'other_components' (how many runnable teams and
                 workflows exist -- this list is agents only, so check the
                 sibling list tools before concluding a component does not
                 exist).
@@ -2411,13 +2580,24 @@ class StudioRunnerTools(Toolkit):
                 admitted = self._admitted_code_components(sibling_type)
                 total = len(admitted)
                 if self.db is not None:
-                    _, db_total = self._list_db_component_rows(sibling_type, user_id=actor)
+                    _, db_total = self._list_db_component_rows(sibling_type, user_id=actor, repository_fields=False)
                     shadowed = sum(1 for entry in admitted if self._db_component_exists(sibling_type, entry["id"]))
                     total += db_total - shadowed
                 counts[plural] = total
             except Exception:
                 logger.warning("Failed to count %s for list disclosure", plural, exc_info=True)
         return {"other_components": counts} if counts else {}
+
+    def _listing_description(self, component_id: str, description: Optional[str]) -> Optional[str]:
+        """Keep component descriptions; consult the fallback only when one is absent or blank."""
+        if (description and description.strip()) or self.description_fallback is None:
+            return description
+        try:
+            return self.description_fallback(component_id)
+        except Exception:
+            # Missing discovery metadata must not fail the whole listing.
+            logger.warning("Description fallback failed for %s", component_id, exc_info=True)
+            return description
 
     def _admitted_code_components(self, component_type: str) -> List[Dict[str, Any]]:
         """The code-defined components this runner will dispatch, as list rows.
@@ -2439,13 +2619,20 @@ class StudioRunnerTools(Toolkit):
             if not isinstance(component_id, str) or component_id in seen_ids:
                 continue
             seen_ids.add(component_id)
-            rows.append(
-                {
-                    "id": component_id,
-                    "name": getattr(component, "name", None),
-                    "description": getattr(component, "description", None),
-                }
-            )
+            row = {
+                "id": component_id,
+                "name": getattr(component, "name", None),
+                "description": self._listing_description(component_id, getattr(component, "description", None)),
+            }
+            if isinstance(component, BaseExternalAgent) and component.sdk in _REPOSITORY_SDKS:
+                from agno.sandbox.repository import ready_repositories
+
+                ready = [
+                    {"url": item.url, "branch": item.branch}
+                    for item in ready_repositories(component.repository, component.repositories)
+                ]
+                row.update(self._coding_fields(component.sdk, component.sandbox is not None, ready, vars(component)))
+            rows.append(row)
         return rows
 
     # ------------------------------------------------------------------
@@ -2539,6 +2726,13 @@ class StudioRunnerTools(Toolkit):
         run -- but they still ride the outgoing lineage, so the nested run
         inherits the caller and can never re-enter it, and A -> B -> A stays
         closed in both modes."""
+        authority = _company_task_authority()
+        allowed = getattr(authority, "run_components", None)
+        if authority is not None and allowed is not None and (component_type, component_id) not in allowed:
+            raise StudioRunnerError(
+                f"The policy that accepted this Task does not allow running {component_type} '{component_id}'. "
+                "Do the work yourself, or report that a person must accept the Task for it to run components."
+            )
         target = f"{component_type}:{component_id}"
         blocked = inherited if self.self_dispatch == "once" else running
         if target in blocked:
@@ -3066,12 +3260,13 @@ class StudioRunnerTools(Toolkit):
         registry under include_all_components). What can be run can be found.
 
         Returns:
-            str: JSON object with 'agents' (each {id, name, description}; a row
-                with status 'draft' has no published version yet, so it will
-                not dispatch until published), 'count' (returned), 'total'
-                (every component this runner can run; total > count means the
-                list is capped -- components beyond the cap still run by
-                exact id) and 'other_components' (how many runnable teams and
+            str: JSON object with 'agents' (each has id, name and description; a coding agent also has
+                coding_agent (sandbox, and the repositories it has ready), repository_access (edit,
+                read-only, or unknown when no setting decides it) and, with a repository ready,
+                repository_url; a draft cannot dispatch until published), 'count' (returned),
+                'total' (every component this runner can run; total > count means the list is capped --
+                components beyond the cap still
+                run by exact id) and 'other_components' (how many runnable teams and
                 workflows exist -- this list is agents only, so check the
                 sibling list tools before concluding a component does not
                 exist).

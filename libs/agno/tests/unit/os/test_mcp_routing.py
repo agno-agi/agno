@@ -7,7 +7,7 @@ from fastapi import FastAPI
 
 from agno.agent import Agent
 from agno.db.postgres import PostgresDb
-from agno.os import AgentOS, CORSConfig, MCPConfig
+from agno.os import AgentOS, CORSConfig, MCPConfig, create_dev_token
 from agno.os.config import AuthorizationConfig
 from agno.os.public import PublicSurface
 from agno.os.public._limits import Admission
@@ -32,7 +32,9 @@ class Limiter:
 
 
 @asynccontextmanager
-async def client(*, host="mcp.example.com", mounted=False, origin_regex=None, enforce_origins=False, **options):
+async def client(
+    *, host="mcp.example.com", mounted=False, origin_regex=None, enforce_origins=False, docs_enabled=None, **options
+):
     surface = PublicSurface(mcp=True, enforce_browser_origins=enforce_origins)
     limiter = Limiter()
     surface._limiter = limiter
@@ -44,6 +46,7 @@ async def client(*, host="mcp.example.com", mounted=False, origin_regex=None, en
         authorization=True,
         authorization_config=AuthorizationConfig(verification_keys=[KEY], algorithm="HS256"),
         public=surface,
+        docs_enabled=docs_enabled,
         mcp=MCPConfig(tools=[echo], default_tools=False, stateless=True, root_host="mcp.example.com", **options),
         auto_provision_dbs=False,
         telemetry=False,
@@ -63,6 +66,18 @@ def result(response):
     if response.headers["content-type"].startswith("text/event-stream"):
         return json.loads(next(line[6:] for line in response.text.splitlines() if line.startswith("data: ")))
     return response.json()
+
+
+async def test_disabled_docs_keep_public_mcp_and_protected_api():
+    async with client(docs_enabled=False) as (http, limiter):
+        token = create_dev_token("operator", secret=KEY, scopes=["agent_os:admin"])
+        for path in ("/docs", "/redoc", "/openapi.json"):
+            assert (await http.get(path)).status_code == 401
+            assert (await http.get(path, headers={"Authorization": f"Bearer {token}"})).status_code == 404
+        response = await http.post("/mcp", headers=HEADERS, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        assert [tool["name"] for tool in result(response)["result"]["tools"]] == ["echo"]
+        assert limiter.calls == 1
+        assert (await http.get("/config")).status_code == 401
 
 
 @pytest.mark.parametrize("mounted", [False, True])
@@ -293,3 +308,29 @@ async def test_public_browser_policy_reaches_mcp_alias_and_error_headers():
         denied = await http.post("/", headers=headers, json={"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
         assert denied.status_code == 429
         assert denied.headers["access-control-allow-origin"] == origin
+
+
+# The tool runner moves with the transport path the same way the card does, but it is never
+# admitted anonymously: this harness is a public-MCP deployment, where the protocol endpoint
+# is open and the runner still is not.
+
+
+async def test_tool_runner_is_not_public_on_a_public_mcp_deployment():
+    """Public MCP opens the transport, never the operator surface."""
+    async with client() as (http, _):
+        assert (await http.post("/server/tools/echo/run", json={"arguments": {}}, headers=HEADERS)).status_code == 401
+        # The transport itself stays anonymous, so the exemption is still in place.
+        assert (
+            await http.post("/", headers=HEADERS, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        ).status_code == 200
+
+
+async def test_tool_runner_follows_a_configured_transport_path():
+    """The route moves with ``path``; the canonical prefix stops answering."""
+    async with client(host="localhost", path="/api/rpc") as (http, _):
+        moved = await http.post("/api/rpc/server/tools/echo/run", json={"arguments": {}}, headers=HEADERS)
+        canonical = await http.post("/mcp/server/tools/echo/run", json={"arguments": {}}, headers=HEADERS)
+
+    # 401 rather than 404: the route exists at the configured path and is gated.
+    assert moved.status_code == 401
+    assert canonical.status_code == 404

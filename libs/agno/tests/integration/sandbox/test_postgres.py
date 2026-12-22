@@ -5,7 +5,7 @@ import os
 import threading
 import time
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
@@ -136,6 +136,206 @@ async def rows(store):
             dict(c.execute(select(t)).mappings().one()) for t in (store.runs, store.sessions, store.bindings)
         )
     )
+
+
+async def test_native_hitl_pause_is_fenced_and_retired_on_stop(store):
+    from agno.agents._hitl import KEY
+
+    await seed(store)
+    state = await claim(store)
+    await store.aset_computer(state.lease, computer(state))
+    tool = {
+        "tool_call_id": "tool",
+        "tool_name": "Bash",
+        "tool_args": {"command": "write-marker"},
+        "requires_confirmation": True,
+    }
+    event = {
+        "event": "RunPaused",
+        "content": "I will request permission for this command.",
+        "tools": [{"tool_call_id": "earlier", "tool_name": "Read", "result": "done"}, tool],
+        "external_agent_request": {
+            "tool_call_id": "tool",
+            "owner": "owner",
+            "digest": "digest",
+            "native": {},
+            "expires_at": int(time.time()) + 60,
+            "requirement": {"tool_execution": tool},
+        },
+    }
+    await store._anative_hitl_event(state.lease, event)
+    await store._anative_hitl_event(state.lease, event)
+    run, _, _ = await rows(store)
+    assert run["status"] == "PAUSED"
+    assert run["run_data"]["content"] == event["content"]
+    assert run["run_data"]["tools"] == event["tools"]
+    assert len(run["run_data"]["requirements"]) == 1
+    native = run["run_data"]["metadata"][KEY]
+    assert native["pending"] == ["tool"]
+    assert native["requests"]["tool"]["execution_id"] == state.record["execution_id"]
+    await store.arelinquish(state.lease)
+    successor = await claim(store, owner="successor")
+    assert successor.record["execution_id"] == state.record["execution_id"]
+    with pytest.raises(SandboxLeaseLost):
+        await store._anative_hitl_event(state.lease, event)
+    await store.abegin_stop(successor.lease, status="ERROR", reason="runtime lost")
+    await store.aconfirm_stopped(successor.lease, "ref")
+    stopped = await store.afinish_stop(successor.lease)
+    assert stopped["requirements"] == []
+    assert stopped["metadata"][KEY]["pending"] == []
+
+
+@pytest.mark.parametrize("stream", [False, True, "http"])
+async def test_native_continuation_hands_over_on_the_run_and_sees_the_next_pause(store, stream, monkeypatch):
+    """A continuation records its decision on the sandbox's run with a conditional PAUSED -> RUNNING write;
+    the coordinator delivers it, and the continuation then sees the runtime's next request."""
+    import json
+
+    from agno.agents._hitl import KEY, action_digest, db_call
+    from agno.models.response import ToolExecution
+    from agno.run.agent import RunOutput, RunPausedEvent
+    from agno.run.base import RunStatus
+    from tests.unit.agents.test_native_hitl import Harness
+
+    await seed(store)
+    state = await claim(store)
+    await store.aset_computer(state.lease, computer(state))
+    agent = Harness(id="agent", db=store.db, hitl_timeout=5)
+
+    async def pause():
+        tool_call_id = str(uuid4())
+        arguments = {"command": "echo test"}
+        tool = {
+            "tool_call_id": tool_call_id,
+            "tool_name": "Bash",
+            "tool_args": arguments,
+            "requires_confirmation": True,
+        }
+        await store._anative_hitl_event(
+            state.lease,
+            {
+                "event": "RunPaused",
+                "external_agent_request": {
+                    "tool_call_id": tool_call_id,
+                    "owner": "owner",
+                    "digest": action_digest({"tool_name": "Bash", "tool_args": arguments, "native": {}}),
+                    "native": {},
+                    "expires_at": int(time.time()) + 60,
+                    "requirement": {"tool_execution": tool},
+                },
+            },
+        )
+        return tool_call_id, tool
+
+    first, first_tool = await pause()
+    confirmed = ToolExecution.from_dict({**first_tool, "confirmed": True})
+
+    async def continue_run():
+        if stream == "http":
+            from unittest.mock import AsyncMock
+
+            import httpx
+
+            from agno.os import AgentOS
+            from agno.os.event_streams import get_event_stream
+
+            # Simulate a replacement API worker with no retained live stream.
+            monkeypatch.setattr(get_event_stream(), "get_run_status", AsyncMock(return_value=None))
+            app = AgentOS(id="confirmation-test", agents=[agent], db=store.db).get_app()
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                return await client.post(
+                    "/agents/agent/runs/run/continue",
+                    data={
+                        "session_id": "session",
+                        "user_id": "user",
+                        "stream": "true",
+                        "tools": json.dumps([confirmed.to_dict()]),
+                    },
+                )
+        options = dict(run_id="run", session_id="session", user_id="user", updated_tools=[confirmed])
+        if stream:
+            return [item async for item in agent.acontinue_run(stream=True, **options)]
+        return [await agent.acontinue_run(**options)]
+
+    task = asyncio.create_task(continue_run())
+    try:
+        for _ in range(200):
+            row = await db_call(store.db, "get_run", "run")
+            decisions = ((row.metadata or {}).get(KEY) or {}).get("decisions") or {}
+            if first in decisions:
+                break
+            await asyncio.sleep(0.01)
+        else:
+            pytest.fail("The continuation did not record the first decision")
+        assert row.status == RunStatus.running
+        assert decisions[first] == {
+            "confirmed": True,
+            "digest": action_digest({"tool_name": "Bash", "tool_args": {"command": "echo test"}, "native": {}}),
+            "owner": "owner",
+        }
+        # The coordinator delivered it; the runtime continued, then asked again.
+        await store._anative_hitl_event(state.lease, {"event": "RunContinued", "external_agent_request_id": first})
+        second, _ = await pause()
+        items = await asyncio.wait_for(task, 5)
+        if stream == "http":
+            assert items.status_code == 200, items.text
+            assert "event: RunPaused" in items.text
+            assert second in items.text
+            return
+        run = items[-1]
+        assert isinstance(run, RunOutput)
+        assert run.status == RunStatus.paused
+        assert run.requirements[0].tool_execution.tool_call_id == second
+        if stream:
+            assert len([item for item in items if isinstance(item, RunPausedEvent)]) == 1
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_a_stale_continuation_cannot_overwrite_a_run_that_moved_on(store):
+    """The decision write is conditional on the pending request: once the run continued and paused again
+    for a new request, a stale continuation for the earlier one changes nothing."""
+    from agno.agents._hitl import KEY
+
+    await seed(store)
+    state = await claim(store)
+    await store.aset_computer(state.lease, computer(state))
+
+    async def pause(tool_call_id):
+        tool = {"tool_call_id": tool_call_id, "tool_name": "Bash", "tool_args": {}, "requires_confirmation": True}
+        confirmation = {
+            "tool_call_id": tool_call_id,
+            "owner": "owner",
+            "digest": "digest",
+            "native": {},
+            "expires_at": int(time.time()) + 60,
+            "requirement": {"tool_execution": tool},
+        }
+        await store._anative_hitl_event(state.lease, {"event": "RunPaused", "external_agent_request": confirmation})
+
+    async def hand_over(pending, marker):
+        fields = {"status": "RUNNING", "metadata": {KEY: {"pending": [], "marker": marker}}}
+        updated = store.db.update_run_if_matches(
+            "run", "session", {"status": "PAUSED", f"metadata.{KEY}.pending": pending}, fields, user_id="user"
+        )
+        return await updated if asyncio.iscoroutine(updated) else updated
+
+    await pause("first")
+    assert await hand_over(["first"], "first")
+    assert not await hand_over(["first"], "repeated")
+    await store._anative_hitl_event(state.lease, {"event": "RunContinued", "external_agent_request_id": "first"})
+    await pause("second")
+    run, _, _ = await rows(store)
+    assert run["status"] == "PAUSED"
+    assert not await hand_over(["first"], "stale")
+    run, _, _ = await rows(store)
+    assert run["status"] == "PAUSED"
+    assert run["run_data"]["metadata"][KEY]["pending"] == ["second"]
+    assert await hand_over(["second"], "second")
+    run, _, _ = await rows(store)
+    assert run["status"] == "RUNNING"
+    assert run["run_data"]["metadata"][KEY]["marker"] == "second"
 
 
 async def test_independent_instances_have_one_owner(store):
@@ -442,6 +642,41 @@ async def test_cancelled_stop_records_the_executing_stage(store, stored):
     run = await store.afinish_stop(stopping.lease)
     assert run["cancellation_stage"] == (stored or "EXECUTING")
     assert (await rows(store))[0]["run_data"]["cancellation_stage"] == (stored or "EXECUTING")
+
+
+@pytest.mark.parametrize("executing", [False, True])
+async def test_queue_termination_for_a_lost_worker_records_the_cause_and_the_reply(store, executing):
+    await seed(store, attempt=1)
+    lost = dict(agent_id="agent", session_id="session", user_id="user", run_id="run", queue_attempt=1)
+    if executing:
+        await claim(store, queue_attempt=1)
+    outcome = await store._aclaim_stop(
+        **lost, status="ERROR", reason="operator detail", error_cause="worker_lost", content="plain reply"
+    )
+    if executing:
+        # A run that was executing is written once its compute is confirmed gone.
+        assert "error_cause" not in (await rows(store))[0]["run_data"]
+        await store.afinish_stop(outcome.lease)
+    run = (await rows(store))[0]["run_data"]
+    assert (run["status"], run["error_cause"], run["content"]) == ("ERROR", "worker_lost", "plain reply")
+    if executing:
+        assert run["metadata"]["sandbox"]["stop_reason"] == "operator detail"
+
+
+async def test_queue_cancellation_records_no_error_cause(store):
+    await seed(store, attempt=1)
+    await claim(store, queue_attempt=1)
+    stopping = await store._aclaim_stop(
+        agent_id="agent",
+        session_id="session",
+        user_id="user",
+        run_id="run",
+        queue_attempt=1,
+        status="CANCELLED",
+        reason="cancelled",
+        error_cause="worker_lost",
+    )
+    assert "error_cause" not in await store.afinish_stop(stopping.lease)
 
 
 async def test_errored_stop_records_no_cancellation_stage(store):
@@ -1419,7 +1654,7 @@ async def test_queue_termination_racing_a_claim_does_not_deadlock(store):
 
 
 @pytest.mark.parametrize("override_kind", [None, "commit", "branch"])
-async def test_repository_marker_pin_published_at_commit(store, tmp_path, monkeypatch, override_kind):
+async def test_the_commit_a_ready_repository_was_cloned_at_is_published(store, tmp_path, monkeypatch, override_kind):
     import json
     import subprocess
 
@@ -1445,19 +1680,20 @@ async def test_repository_marker_pin_published_at_commit(store, tmp_path, monkey
         (source / "file.txt").write_text("advanced default")
         git("commit", "-am", "advance default")
 
+    configured = {"url": "https://github.com/example/application", "branch": "main"}
+
     def local_run(args, **kwargs):
-        if "fetch" in args or "ls-remote" in args:
-            args = [str(source) if value == "origin" else value for value in args]
-        return real_run(args, **kwargs)
+        # GitHub is this local repository.
+        return real_run(["file://" + str(source) if value == configured["url"] else value for value in args], **kwargs)
 
     monkeypatch.setattr(subprocess, "run", local_run)
-    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    for name in ("GITHUB_TOKEN", "GH_TOKEN", "GITHUB_READ_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
     root = tmp_path / "computer"
     directory = root / "jobs/first"
     directory.mkdir(parents=True)
     workspace, native = root / "workspace", root / "native"
     monkeypatch.setenv("AGNO_SANDBOX_WORKSPACE", str(workspace))
-    configured = {"url": "https://github.com/example/application", "branch": "main"}
     request = {
         "sdk": "fixture",
         "input": "inspect",
@@ -1470,14 +1706,14 @@ async def test_repository_marker_pin_published_at_commit(store, tmp_path, monkey
     if override_kind is not None:
         request["metadata"] = {"repository": {override_kind: sha if override_kind == "commit" else "chosen"}}
     runtime_result = await runtime._execute(directory, request)
-    raw_marker = json.loads((native / "repository.json").read_text())
-    marker = {key: raw_marker[key] for key in ("url", "branch", "commit")}
+    (entry,) = json.loads((native / "repositories.json").read_text())["repositories"]
+    marker = {key: entry[key] for key in ("url", "branch", "commit")}
     assert (
         marker
         == {**configured, "branch": "chosen" if override_kind == "branch" else "main", "commit": sha}
         == runtime_result["repository"]
     )
-    (workspace / "repository/file.txt").write_text("engineer edit")
+    (workspace / "application/file.txt").write_text("agent edit")
     checkpoint = tmp_path / "checkpoint.tar"
     archive = CheckpointArchive()
     archive.capture({"workspace": workspace, "native": native}, checkpoint, state={})
@@ -1488,7 +1724,7 @@ async def test_repository_marker_pin_published_at_commit(store, tmp_path, monkey
     second.mkdir(parents=True)
     request["native_session_id"] = runtime_result["session"]["session_data"]["fixture_session_id"]
     runtime_result = await runtime._execute(second, request)
-    assert (replacement / "workspace/repository/file.txt").read_text() == "engineer edit"
+    assert (replacement / "workspace/application/file.txt").read_text() == "agent edit"
     assert runtime_result["repository"] == marker
     await seed(store)
     state = await claim(store)
@@ -1501,3 +1737,79 @@ async def test_repository_marker_pin_published_at_commit(store, tmp_path, monkey
     assert committed["metadata"]["sandbox"]["checkpoint"]
     persisted, _, _ = await rows(store)
     assert persisted["run_data"]["metadata"]["sandbox"]["repository"] == marker
+
+
+async def test_a_native_permission_request_of_a_closed_day_reopens_the_day(store):
+    from agno.db.utils import build_aggregate_metrics_row
+
+    await seed(store)
+    state = await claim(store)
+    await store.aset_computer(state.lease, computer(state))
+    totals = await store._table("aggregate_metrics", store.db.aggregate_metrics_table_name)
+    # The seeded run's day as a finished calculation leaves it: completed, at version 1
+    day = datetime.fromtimestamp(1, tz=timezone.utc).date()
+    await store._transaction(
+        lambda c: c.execute(
+            insert(totals).values({**build_aggregate_metrics_row([], "daily", day, completed=True), "version": 1})
+        )
+    )
+    tool = {"tool_call_id": "tool", "tool_name": "Bash", "requires_confirmation": True}
+    request = {
+        "tool_call_id": "tool",
+        "owner": "owner",
+        "digest": "digest",
+        "native": {},
+        "expires_at": int(time.time()) + 60,
+        "requirement": {"tool_execution": tool},
+    }
+    try:
+        await store._anative_hitl_event(state.lease, {"event": "RunPaused", "external_agent_request": request})
+        reopened = await store._transaction(
+            lambda c: c.execute(
+                select(totals.c.completed, totals.c.version).where(totals.c.aggregation_period == "daily")
+            ).all()
+        )
+        assert [tuple(row) for row in reopened] == [(False, 2)]
+    finally:
+        await store._transaction(lambda c: totals.drop(c))
+
+
+async def test_a_completed_turn_whose_files_were_not_saved_keeps_its_answer(store):
+    lease = await staged(store)
+    await store.abegin_stop(lease, status="ERROR", reason="the sandbox's files are over the limit", unsaved=True)
+    await store.aconfirm_stopped(lease, "ref")
+    run = await store.afinish_stop(lease)
+    assert run["status"] == "COMPLETED"
+    assert run["content"].startswith(
+        "done\n\nThis turn's files were not saved: the sandbox's files are over the limit."
+    )
+    assert run["metadata"]["sandbox"]["workspace_rolled_back"] is True
+    _, _, binding = await rows(store)
+    assert binding["record"]["phase"] == "idle" and binding["record"]["checkpoint"] is None
+    assert binding["record"]["stop_unsaved"] is False
+
+
+async def test_a_turn_cancelled_after_an_unsaved_turn_is_stored_as_cancelled(store):
+    # Turn one completed and its files could not be saved.
+    lease = await staged(store)
+    await store.abegin_stop(lease, status="ERROR", reason="the sandbox's files are over the limit", unsaved=True)
+    await store.aconfirm_stopped(lease, "ref")
+    assert (await store.afinish_stop(lease))["status"] == "COMPLETED"
+    # Turn two is cancelled by the queue after its own result was staged.
+    await seed(store, run_id="second", attempt=1)
+    state = await claim(store, run_id="second", queue_attempt=1)
+    await store.aset_computer(state.lease, computer(state))
+    await store.astage_result(state.lease, result(state.lease))
+    stopping = await store._aclaim_stop(
+        agent_id="agent",
+        session_id="session",
+        user_id="user",
+        run_id="second",
+        queue_attempt=1,
+        status="CANCELLED",
+        reason="cancelled",
+    )
+    await store.aconfirm_stopped(stopping.lease, "ref")
+    run = await store.afinish_stop(stopping.lease)
+    assert run["status"] == "CANCELLED"
+    assert "This turn's files were not saved" not in (run.get("content") or "")

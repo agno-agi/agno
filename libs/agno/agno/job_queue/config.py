@@ -105,10 +105,15 @@ class QueueConfig:
     max_queue_depth: int = 1000
     # At most this many executions ever, under any failure mode (reclaim
     # included). 1 = a crashed run is failed visibly, never silently re-run.
-    # Values > 1 are safe: a swept-but-alive attempt's writes are fenced on
-    # every surface - the ticket (CAS on locked_by/attempt), the run row
-    # (worker-owned saves route through the attempt-fenced primitive), and
-    # the event stream (per-run writer generations).
+    # Values > 1 keep stale writers out: a swept-but-alive attempt's writes
+    # are fenced on every surface - the ticket (CAS on locked_by/attempt), the
+    # run row (worker-owned saves route through the attempt-fenced primitive),
+    # and the event stream (per-run writer generations). A retry or reclaim
+    # of an Agent or Team run with checkpoint="tool-batch" resumes from its
+    # last checkpoint under the same run_id: the
+    # finished tool batches are kept, and the batch that was running when the
+    # attempt stopped runs again. Any other run is re-executed from its
+    # original input, so every side effect of the earlier attempt runs again.
     max_attempts: int = 1
     # BASE retry delay: attempt N waits up to base * 2**(N-1) with full
     # jitter (capped at 10x base) - see QueueWorker._retry_delay

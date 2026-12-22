@@ -62,6 +62,10 @@ class RoleChangeRefused(ValueError):
     409, not 422, since the request was well formed."""
 
 
+class RoleNameIsUser(RoleChangeRefused):
+    """A new role would share a name with an existing user."""
+
+
 _LAST_ADMIN_MSG = (
     "Refused: this change would leave no subject holding a role that confers 'agent_os:admin', "
     "so nobody could administer authorization afterwards. Grant another subject an admin role first."
@@ -104,6 +108,23 @@ def _check_removable(role: str, scope: str) -> None:
             f"{exc} A stored entry that the parser no longer accepts cannot be removed by name; replace "
             f"the role's scopes without it via PUT /authz/roles/{role}/scopes."
         ) from None
+
+
+def _refuse_upserted_and_removed(staged: dict, removals: List[str]) -> None:
+    """Refuse a PATCH that upserts and removes one policy key.
+
+    Removes run after upserts, so the remove would erase the upsert, a deny included. Two spellings
+    can name one key (``agents:read`` and ``agents:*:read``, or ``products:read`` and ``goals:read``).
+    """
+    from agno.os.authz._scope_policy import scope_to_resource_action
+
+    both = [scope for scope in removals if scope_to_resource_action(scope) in staged]
+    if both:
+        upserted = [staged[scope_to_resource_action(scope)][0] for scope in both]
+        raise ValueError(
+            f"{', '.join(both)} in remove and {', '.join(upserted)} in upsert name the same permission. "
+            "Send it in one of the two."
+        )
 
 
 def _validate_role_slug(slug: str) -> None:
@@ -408,7 +429,7 @@ class RoleStore:
             return
         _validate_role_slug(slug)
         if self._is_directory_user(slug) or self._engine.roles_of(slug):
-            raise RoleChangeRefused(_ROLE_NAMED_AFTER_USER_MSG.format(slug=slug))
+            raise RoleNameIsUser(_ROLE_NAMED_AFTER_USER_MSG.format(slug=slug))
 
     def _refuse_user_as_role(self, role: str) -> None:
         """Refuse assigning a ROLE argument that is a user: a directory user, or a subject with
@@ -526,6 +547,7 @@ class RoleStore:
         removals = [_normalize_scope(entry)[0] for entry in remove or []]
         for scope in removals:
             _check_removable(role, scope)  # raises on an unrecognised scope, with nothing written yet
+        _refuse_upserted_and_removed(staged, removals)
         self._refuse_role_named_after_user(role)
         staged_entries = list(staged.values())
         if _confers_admin(staged_entries) and self.default_role() == role:
@@ -929,7 +951,7 @@ class RoleStore:
             return
         _validate_role_slug(slug)
         if await self._ais_directory_user(slug) or await self._engine.aroles_of(slug):
-            raise RoleChangeRefused(_ROLE_NAMED_AFTER_USER_MSG.format(slug=slug))
+            raise RoleNameIsUser(_ROLE_NAMED_AFTER_USER_MSG.format(slug=slug))
 
     async def _arefuse_user_as_role(self, role: str) -> None:
         """Async twin of :meth:`_refuse_user_as_role`."""
@@ -1029,6 +1051,7 @@ class RoleStore:
         removals = [_normalize_scope(entry)[0] for entry in remove or []]
         for scope in removals:
             _check_removable(role, scope)  # validate before the first write (see the sync twin)
+        _refuse_upserted_and_removed(staged, removals)
         await self._arefuse_role_named_after_user(role)
         staged_entries = list(staged.values())
         if _confers_admin(staged_entries) and await self.adefault_role() == role:
