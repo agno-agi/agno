@@ -1,0 +1,193 @@
+"""Tool quota decisions and lifetime through the public ASGI middleware."""
+
+import asyncio
+from contextvars import copy_context
+from threading import Event
+from time import monotonic
+from unittest.mock import AsyncMock, Mock, call
+
+import pytest
+from sqlalchemy import create_engine
+
+from agno.os._public_context import _public_request, _PublicRequest
+from agno.os.authz.run_context import RunAuthorizationMiddleware
+from agno.os.public import Admission, aconsume_public_limit, consume_public_limit, get_public_client_id
+from agno.os.public._limits import PublicLimiter
+
+from .test_public_stream_bounds import invoke, middleware
+
+
+async def test_public_helpers_require_admission_and_reject_overrides():
+    for helper in (consume_public_limit, aconsume_public_limit):
+        for name in ("client_id", "user_id", "namespace", "limiter", "headers"):
+            with pytest.raises(TypeError):
+                helper("feedback", **{name: "override"})
+    with pytest.raises(RuntimeError, match="active PublicSurface request"):
+        consume_public_limit("feedback")
+    with pytest.raises(RuntimeError, match="active PublicSurface request"):
+        await aconsume_public_limit("feedback")
+
+
+async def test_unknown_identity_and_cost_are_forwarded_once():
+    allowed = Admission(True)
+    denied = Admission(False, 37, "rate_limited")
+    limiter = Mock(
+        consume=Mock(side_effect=[allowed, denied]), aconsume=AsyncMock(side_effect=[allowed, denied, allowed])
+    )
+    decisions = []
+
+    async def endpoint(scope, receive, send):
+        decisions.append(await asyncio.to_thread(consume_public_limit, "feedback"))
+        decisions.append(consume_public_limit("feedback", cost=2))
+        decisions.append(await aconsume_public_limit("feedback"))
+        decisions.append(await aconsume_public_limit("feedback", cost=3))
+
+    app = middleware(endpoint)
+    app.surface.limiter = limiter
+    app.surface.client_id = lambda request: None
+    await invoke(app)
+    assert decisions == [allowed, denied, denied, allowed]
+    assert limiter.consume.call_args_list == [
+        call("feedback", cost=1, client_id="unknown"),
+        call("feedback", cost=2, client_id="unknown"),
+    ]
+    assert limiter.aconsume.await_args_list == [
+        call("run", client_id="unknown"),
+        call("feedback", cost=1, client_id="unknown"),
+        call("feedback", cost=3, client_id="unknown"),
+    ]
+
+
+async def test_validation_and_storage_failures_propagate():
+    engine = create_engine("postgresql+psycopg://unused@127.0.0.1:1/unused")
+    limiter = PublicLimiter(engine, "test")
+    limiter.engine.begin = Mock(side_effect=OSError("storage unavailable"))
+    token = _public_request.set(_PublicRequest(limiter, monotonic() + 10))
+    try:
+        with pytest.raises(ValueError, match="not prepared"):
+            consume_public_limit("feedback")
+        with pytest.raises(ValueError, match="not prepared"):
+            await aconsume_public_limit("feedback")
+
+        limiter.ready = True
+        for bucket, cost, error, reason in [
+            ("other", 1, ValueError, "bucket"),
+            ("feedback", 0, ValueError, "cost"),
+            ("feedback", True, ValueError, "cost"),
+            ("feedback", 101, ValueError, "cost"),
+            ("feedback", 1, OSError, "storage unavailable"),
+        ]:
+            with pytest.raises(error, match=reason):
+                consume_public_limit(bucket, cost=cost)
+            with pytest.raises(error, match=reason):
+                await aconsume_public_limit(bucket, cost=cost)
+
+        assert limiter.engine.begin.call_count == 2
+    finally:
+        _public_request.reset(token)
+        limiter.engine.dispose()
+        engine.dispose()
+
+
+@pytest.mark.parametrize("outcome", ["success", "error", "timeout", "cancel"])
+async def test_copied_context_expires_with_request(outcome):
+    entered, resume = asyncio.Event(), asyncio.Event()
+    tasks = []
+    copied = []
+
+    async def detached():
+        await resume.wait()
+        await aconsume_public_limit("feedback")
+
+    async def endpoint(scope, receive, send):
+        copied.append(copy_context())
+        tasks.append(asyncio.create_task(detached()))
+        entered.set()
+        if outcome == "success":
+            await send({"type": "http.response.start", "status": 200})
+            await send({"type": "http.response.body", "body": b"{}"})
+            # Response background work runs before the ASGI app returns.
+            with pytest.raises(RuntimeError, match="active PublicSurface request"):
+                await aconsume_public_limit("feedback")
+        elif outcome == "error":
+            raise ValueError("failed")
+        else:
+            await asyncio.Event().wait()
+
+    app = middleware(endpoint)
+    if outcome == "timeout":
+        app.surface.max_run_seconds = 0.05
+    task = asyncio.create_task(invoke(app))
+    await asyncio.wait_for(entered.wait(), 2)
+    if outcome == "cancel":
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        assert (await task)[0]["status"] == (200 if outcome == "success" else 503)
+    resume.set()
+    with pytest.raises(RuntimeError, match="active PublicSurface request"):
+        await tasks[0]
+    with pytest.raises(RuntimeError, match="active PublicSurface request"):
+        copied[0].run(consume_public_limit, "feedback")
+
+
+async def test_nested_and_concurrent_requests_restore_their_own_limits():
+    both_entered = asyncio.Event()
+    identities = []
+
+    async def inner(scope, receive, send):
+        identities.append(get_public_client_id())
+        if len(identities) == 2:
+            both_entered.set()
+        await asyncio.wait_for(both_entered.wait(), 2)
+        await aconsume_public_limit("feedback")
+
+    nested = middleware(inner)
+    nested.surface.client_id = lambda request: request.headers["x-test"]
+    nested.surface.max_active_runs = 2
+    nested.surface.limiter = Mock(aconsume=AsyncMock(return_value=Admission(True)))
+
+    async def private(scope, receive, send):
+        with pytest.raises(RuntimeError, match="active PublicSurface request"):
+            await aconsume_public_limit("feedback")
+
+    async def outer(scope, receive, send):
+        await invoke(RunAuthorizationMiddleware(private, authorization_app=object()))
+        await asyncio.gather(*(invoke(nested, headers=[(b"x-test", name)]) for name in (b"a", b"b")))
+        consume_public_limit("feedback")
+
+    app = middleware(outer)
+    app.surface.limiter = Mock(aconsume=AsyncMock(return_value=Admission(True)))
+    assert await invoke(app) == []
+    assert sorted(identities) == ["a", "b"]
+    nested.surface.limiter.aconsume.assert_has_awaits(
+        [call("feedback", client_id=name, cost=1) for name in ("a", "b")], any_order=True
+    )
+    app.surface.limiter.consume.assert_called_once_with("feedback", client_id="127.0.0.1", cost=1)
+    assert get_public_client_id() == "unknown"
+    with pytest.raises(RuntimeError, match="active PublicSurface request"):
+        consume_public_limit("feedback")
+
+
+async def test_worker_cannot_return_an_allowance_after_response():
+    started, resume = Event(), Event()
+    workers = []
+
+    def slow_consume(*args, **kwargs):
+        started.set()
+        assert resume.wait(5)
+        return Admission(True)
+
+    async def endpoint(scope, receive, send):
+        workers.append(asyncio.create_task(asyncio.to_thread(consume_public_limit, "feedback")))
+        assert await asyncio.to_thread(started.wait, 2)
+
+    app = middleware(endpoint)
+    app.surface.limiter = Mock(consume=slow_consume, aconsume=AsyncMock(return_value=Admission(True)))
+    try:
+        assert await invoke(app) == []
+    finally:
+        resume.set()
+    with pytest.raises(RuntimeError, match="active PublicSurface request"):
+        await workers[0]
