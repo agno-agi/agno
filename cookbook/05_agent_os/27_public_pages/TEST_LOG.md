@@ -570,3 +570,17 @@ the contributing guide's inline-code mentions.
 
 - PASS: `browser_origins.py --check` with `AgentOS(cors=CORSConfig(...))`.
 - PASS: 202 origin, MCP routing, JWT helper and public authorization tests, including legacy `cors_allowed_origins=[]` falling back to defaults, `cors` + `cors_allowed_origins` rejected, and `(?i)` / `(?x)` patterns from `CORSConfig` and a `base_app` combined without errors.
+
+### public_control_plane.py
+
+**Status:** PASS
+
+**Description:** Ran `--check` and both README commands against the local
+cookbook server with PostgreSQL 18 and a temporary RS256 administrator JWT.
+
+**Result:** Created the scoped service account, ran check-docs and polled
+the result with the returned token. Both responses listed /api as missing
+a title. Sending a page without a path returned HTTP 400 during validation.
+No model call was needed.
+
+---

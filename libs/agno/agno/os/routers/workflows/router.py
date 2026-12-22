@@ -97,6 +97,7 @@ from agno.os.utils import (
     is_form_field_omitted,
     is_served_from_code,
     no_stored_events_replay_meta,
+    public_payload,
     queued_run_tail_streamer,
     replayed_payload_to_sse,
     resolve_workflow,
@@ -1233,7 +1234,7 @@ async def workflow_response_streamer(
                 yield format_sse_event(paused_event)
 
                 # Legacy WorkflowRunOutput event for backwards compatibility
-                run_dict = _last_run.to_dict()
+                run_dict = public_payload(_last_run.to_dict())
                 run_json = json.dumps(run_dict, default=json_serializer, separators=(",", ":"))
                 yield f"event: WorkflowRunOutput\ndata: {run_json}\n\n"
 
@@ -1410,7 +1411,7 @@ async def workflow_continue_response_streamer(
                 yield format_sse_event(paused_event)
 
                 # Legacy WorkflowRunOutput event for backwards compatibility
-                run_dict = _last_run.to_dict()
+                run_dict = public_payload(_last_run.to_dict())
                 run_json = json.dumps(run_dict, default=json_serializer, separators=(",", ":"))
                 yield f"event: WorkflowRunOutput\ndata: {run_json}\n\n"
 
@@ -2204,7 +2205,7 @@ def get_workflow_router(
                     background_tasks=background_tasks,
                     **kwargs,
                 )
-                return run_response.to_dict()
+                return public_payload(run_response.to_dict())
 
         except InputCheckError as e:
             raise HTTPException(status_code=400, detail=str(e))
@@ -2514,7 +2515,7 @@ def get_workflow_router(
                     stream=False,
                     background_tasks=background_tasks,
                 )
-                return run_response.to_dict()
+                return public_payload(run_response.to_dict())
             # Same typed mapping as the agents continue endpoint: a
             # race-losing continue (the run moved past PAUSED between the
             # pre-check and dispatch) must answer 404/409/400 like the
@@ -2784,6 +2785,13 @@ def get_workflow_router(
             media_type="text/event-stream",
         )
 
+    async def require_poll_access(request: Request) -> None:
+        # Bounded workflow requests and verified service accounts poll with read permission.
+        public_workflow = getattr(request.state, "_agno_public_workflow_app", None) is request.app
+        service_account = getattr(request.state, "_agno_verified_pat_app", None) is request.app
+        action = "read" if public_workflow or service_account else "run"
+        await require_resource_access("workflows", action, "workflow_id")(request)
+
     @router.get(
         "/workflows/{workflow_id}/runs/{run_id}",
         tags=["Workflows"],
@@ -2797,7 +2805,7 @@ def get_workflow_router(
             200: {"description": "Run output retrieved successfully"},
             404: {"description": "Workflow or run not found", "model": NotFoundResponse},
         },
-        dependencies=[Depends(require_resource_access("workflows", "run", "workflow_id"))],
+        dependencies=[Depends(require_poll_access)],
     )
     async def get_workflow_run(
         request: Request,
@@ -2886,7 +2894,7 @@ def get_workflow_router(
             raise HTTPException(status_code=404, detail="Run not found")
 
         queue_worker = getattr(request.app.state, "queue_worker", None)
-        body = await areport_live_ticket(queue_worker, run_id, run_output.to_dict())
+        body = await areport_live_ticket(queue_worker, run_id, public_payload(run_output.to_dict()))
         return await aattach_waiting_on(queue_worker, run_id, body)
 
     @router.get(
@@ -2964,7 +2972,7 @@ def get_workflow_router(
         for run in runs:
             if not run_matches_component(run, "workflows", workflow_id):
                 continue
-            run_dict = run.to_dict()
+            run_dict = public_payload(run.to_dict())
             if status and run_dict.get("status") != status:
                 continue
             result.append(WorkflowRunSchema.from_dict(run_dict))

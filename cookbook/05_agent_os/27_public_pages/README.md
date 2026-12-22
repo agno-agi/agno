@@ -29,15 +29,77 @@ awaiting authentication. Clients must authenticate within 10 seconds; five faile
 authentication attempts close the connection. Authentication releases pending
 capacity, and ordinary authenticated connections have no authentication deadline.
 MCP always keeps its explicit tool catalog and public admission limits, even for
-admin JWTs. Use `mcp_auth` if MCP itself requires OAuth authentication. Internal
-scheduler and service-account requests retain their existing public contracts.
-With a public surface, service-account tokens can use selected public routes and
-permitted protected workflows, but cannot reach management REST routes; use a JWT
-for management access.
+admin JWTs. Use `mcp_auth` if MCP itself requires OAuth authentication. Use a verified administrator JWT for management routes.
 Mounted runtimes apply JWT and service-account permissions to the route within
 AgentOS, independent of the mount prefix, including without a public surface.
 Without `authorization=True`, the public surface continues to close management
 routes and WebSockets.
+
+## Run a private workflow from a deployment hook
+
+In `public_control_plane.py`, visitors can chat with Support. A deployment hook
+can run `check-docs` even though the workflow is absent from `PublicSurface`.
+Use an administrator JWT in `ADMIN_JWT` to create the service account once.
+The API returns the token only when you create the account. This example uses
+`jq` to capture it in `CHECK_DOCS_TOKEN`. Store it in your deployment's secret
+store.
+
+```sh
+CHECK_DOCS_TOKEN=$(curl -fsS http://localhost:7777/service-accounts \
+  -H "Authorization: Bearer $ADMIN_JWT" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "check-docs",
+    "scopes": [
+      {"scope": "workflows:check-docs:run"},
+      {"scope": "workflows:check-docs:read"}
+    ]
+  }' | jq -er '.token')
+```
+
+The hook uses `workflows:check-docs:run` to start a check. Each page needs a
+`path`. The workflow reports pages with a missing or empty `title`.
+
+```sh
+curl -fsS http://localhost:7777/workflows/check-docs/runs \
+  -H "Authorization: Bearer $CHECK_DOCS_TOKEN" \
+  -F 'message={"pages":[{"path":"/start","title":"Start"},{"path":"/api"}]}' \
+  -F stream=false
+```
+
+The result lists `/api` as missing a title. To poll a background run, also send
+`-F background=true` and use the returned IDs with the same credential at
+`GET /workflows/check-docs/runs/{run_id}?session_id={session_id}`.
+
+The `workflows:check-docs:read` scope lets the service account poll its own
+runs with or without `PublicSurface`. For agents and teams the GET route
+requires read and the run handler also checks run permission. Grant both
+on the named agent or team to poll a private run.
+
+With `PublicSurface`, service accounts need scopes naming each private
+component or administrator access. Default grants such as `workflows:run`
+and wildcards such as `workflows:*:run` only cover selected workflows.
+This rule also applies when a service account starts, continues or reconnects
+to a workflow over `/workflows/ws`.
+
+On HTTP, service accounts can start and poll private runs. Private cancellation
+routes stay closed. HTTP run requests keep the public input, output and quota
+limits. WebSockets use the connection limits described above. AgentOS checks
+the database each time it authenticates a service account so replicas see
+revocations on the next authentication.
+
+Existing `PublicSurface(workflows=[...])` selections still require a verified
+credential. They can also be used with the OS security key.
+
+### Migrating mounted AgentOS apps
+
+A mounted AgentOS now checks service account credentials against its own
+database and the route permissions inside the mount. If the parent also
+authenticates requests, both apps must recognize the same token. Use a shared
+service account store in that configuration. A token known only to the parent
+fails at the child, and a child-only token fails at the parent before the
+request reaches the mount. Both cases return HTTP 401. A recognized token
+without the required child route permissions returns HTTP 403.
 
 ## Page storage and retrieval
 
@@ -135,7 +197,7 @@ configuration accepts no arbitrary SQL or deadline overrides.
 
 `PAGE_DEMO_SERVER_URL` sets the MCP client's destination, defaulting to `http://localhost:7777`. `PAGE_DEMO_MCP_URL` optionally sets the existing explicit MCP card URL; otherwise native request-derived discovery applies. For a proxy prefix, configure the mount or ASGI root path consistently. Add the deployed host to MCP allowed hosts and the browser origin to CORS.
 
-Only the selected Agent, native MCP and protected sync Workflow are exposed. Sessions, configuration and unselected components are closed. Workflow trigger/status require verified bearer credentials even while chat is anonymous. Scoped service accounts require the workflow run/read permissions and cannot use internal-service exemptions. `PAGE_DEMO_SYNC_TOKEN` configures the existing internal-service principal for a trusted deployment hook; keep it out of browsers and MCP clients.
+Visitors can use the selected Agent and native MCP. Sessions and configuration stay private. Workflow trigger/status require verified bearer credentials even while chat is anonymous. Scoped service accounts require the workflow run/read permissions and cannot use internal-service exemptions. `PAGE_DEMO_SYNC_TOKEN` configures the existing internal-service principal for a trusted deployment hook; keep it out of browsers and MCP clients.
 
 For custom functions such as this example's MCP tools, use `MCPConfig(tools=[...], stateless=True)`. Both default and lifecycle tools are disabled by default, including when exposing agents, teams or workflows. Keep these defaults: the public surface does not allow the built-in `continue_run` and `cancel_run` tools.
 

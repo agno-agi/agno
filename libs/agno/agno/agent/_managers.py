@@ -278,7 +278,7 @@ def process_learnings(
     collector = RunMetrics()
     try:
         # Snapshot: learning runs concurrently while the model call appends to the live list
-        messages = list(run_messages.messages) if run_messages else []
+        messages = [m for m in run_messages.messages if m.add_to_agent_memory] if run_messages else []
 
         agent._learning.process(
             messages=messages,
@@ -314,7 +314,7 @@ async def aprocess_learnings(
     collector = RunMetrics()
     try:
         # Snapshot: learning runs concurrently while the model call appends to the live list
-        messages = list(run_messages.messages) if run_messages else []
+        messages = [m for m in run_messages.messages if m.add_to_agent_memory] if run_messages else []
         await agent._learning.aprocess(
             messages=messages,
             user_id=user_id,

@@ -1,11 +1,12 @@
-"""Resolve a paused agent run by asking the MCP client's user, through MCP elicitation."""
+"""Resolve a paused agent or team run by asking the MCP client's user, through MCP elicitation."""
 
 import base64
 import binascii
 import json
 import types
-from typing import Any, Dict, List, Optional, Tuple, Union, get_args, get_origin
+from typing import Any, Dict, List, Literal, Optional, Tuple, Union, cast, get_args, get_origin
 
+from agno.db.base import ComponentType
 from agno.utils.log import log_debug
 
 # How many times one run tool call asks before it returns the paused result instead.
@@ -17,6 +18,16 @@ _KEY_VERSION = 1
 
 # How much of a tool call's arguments a confirmation question quotes.
 _ARGS_LIMIT = 300
+
+# The components whose paused runs are asked about. A question's key names its component by the enum's value
+# ("agent", "team"), the name queue tickets and messages use too: an agent's keys read as they did before teams
+_ASKED_COMPONENTS = (ComponentType.AGENT, ComponentType.TEAM)
+
+
+def path_segment(component_type: ComponentType) -> Literal["agents", "teams", "workflows"]:
+    """The component's REST path segment, such as "agents", which scopes and routes use."""
+    return cast(Literal["agents", "teams", "workflows"], f"{component_type.value}s")
+
 
 _JSON_TYPES = {str: "string", int: "integer", float: "number", bool: "boolean"}
 _JSON_TYPE_NAMES = {"str": "string", "int": "integer", "float": "number", "bool": "boolean"}
@@ -62,7 +73,19 @@ def _json_type(field_type: Any) -> Optional[str]:
 
 
 def question(requirement: Any) -> Optional[Tuple[str, Dict[str, Any]]]:
-    """The message and form schema that resolve one requirement, or None when it cannot be asked."""
+    """The message and form schema that resolve one requirement, or None when it cannot be asked.
+
+    A team member's requirement names the member, so the user knows which part of the team asks.
+    """
+    found = _question(requirement)
+    member = getattr(requirement, "member_agent_name", None) or getattr(requirement, "member_agent_id", None)
+    if found is None or not member:
+        return found
+    message, schema = found
+    return f"{member}: {message}", schema
+
+
+def _question(requirement: Any) -> Optional[Tuple[str, Dict[str, Any]]]:
     tool = requirement.tool_execution
     # A pause an admin must approve is never put to the run's own caller
     if tool is None or getattr(tool, "approval_type", None):
@@ -134,11 +157,15 @@ def apply_answer(requirement: Any, action: str, content: Optional[Dict[str, Any]
 def _decline_form(requirement: Any, note: str) -> None:
     """Reject a form's tool as a declined confirmation is rejected: it does not run, and the model is told."""
     tool = requirement.tool_execution
-    # A form has no decline of its own: no longer asked, and marked for confirmation, the continue rejects the call
+    # A form has no decline of its own: no longer asked, and marked for confirmation, the continue rejects the call.
+    # The decline is recorded directly: a form a team already holds a decision for cannot be rejected through reject()
     tool.requires_user_input = False
     tool.requires_confirmation = True
     tool.answered = True
-    requirement.reject(note=note)
+    tool.confirmed = False
+    tool.confirmation_note = note
+    requirement.confirmation = False
+    requirement.confirmation_note = note
 
 
 def answered_requirements(asked: List[Tuple[Any, str, Dict[str, Any]]]) -> List[Dict[str, Any]]:
@@ -147,15 +174,17 @@ def answered_requirements(asked: List[Tuple[Any, str, Dict[str, Any]]]) -> List[
     return [requirement.to_dict() for requirement, _, _ in asked]
 
 
-def answer_key(run_output: Any, agent_id: str, round_number: int, requirement_id: str) -> str:
-    """A question's key: names the paused run, so the client's answers find it on any worker.
+def answer_key(
+    run_output: Any, component_type: ComponentType, component_id: str, round_number: int, requirement_id: str
+) -> str:
+    """A question's key: names the paused run and its agent or team, so the client's answers find it on any worker.
 
     The key is echoed back by the client and so is untrusted: the answer is checked as continue_run
     checks a call, against the caller and the stored run, never against what the key claims.
     """
     reference = {
         "v": _KEY_VERSION,
-        "agent": agent_id,
+        component_type.value: component_id,
         "run": run_output.run_id,
         "session": run_output.session_id,
         "round": round_number,
@@ -169,7 +198,7 @@ class InvalidAnswer(Exception):
 
 
 def read_answers(ctx: Any) -> Optional[Dict[str, Any]]:
-    """The paused run a 2026-07-28 client's answers name, with the answers by requirement id.
+    """The paused run a 2026-07-28 client's answers name, its agent or team, and the answers by requirement id.
 
     None only for a call that carries no reply at all: a fresh run. A run tool asks nothing but these
     questions, so any other reply is one this cannot read, and raises ``InvalidAnswer`` instead
@@ -202,11 +231,21 @@ def read_answers(ctx: Any) -> Optional[Dict[str, Any]]:
         raise InvalidAnswer("This reply's answers do not name a paused run.") from None
     if not isinstance(data, dict) or data.get("v") != _KEY_VERSION:
         raise InvalidAnswer("This reply's answers do not name a paused run.")
-    if not all(isinstance(data.get(name), str) and data[name] for name in ("agent", "run", "session")):
+    # Exactly one agent or team owns the run
+    named = [
+        (component_type, data[component_type.value])
+        for component_type in _ASKED_COMPONENTS
+        if component_type.value in data
+    ]
+    if len(named) != 1 or not all(isinstance(data.get(name), str) and data[name] for name in ("run", "session")):
+        raise InvalidAnswer("This reply's answers do not name a paused run.")
+    component_type, component_id = named[0]
+    if not isinstance(component_id, str) or not component_id:
         raise InvalidAnswer("This reply's answers do not name a paused run.")
     round_number = data.get("round")
     return {
-        "agent_id": data["agent"],
+        "component_type": component_type,
+        "component_id": component_id,
         "run_id": data["run"],
         "session_id": data["session"],
         "round": round_number if isinstance(round_number, int) else 0,
@@ -215,14 +254,18 @@ def read_answers(ctx: Any) -> Optional[Dict[str, Any]]:
 
 
 def input_required_result(
-    asked: List[Tuple[Any, str, Dict[str, Any]]], run_output: Any, agent_id: str, round_number: int
+    asked: List[Tuple[Any, str, Dict[str, Any]]],
+    run_output: Any,
+    component_type: ComponentType,
+    component_id: str,
+    round_number: int,
 ) -> Any:
     """An InputRequiredResult asking every question at once. It carries no request state: the keys name the run."""
     from mcp_types import ElicitRequest, ElicitRequestFormParams, InputRequiredResult
 
     return InputRequiredResult(
         input_requests={
-            answer_key(run_output, agent_id, round_number, requirement.id): ElicitRequest(
+            answer_key(run_output, component_type, component_id, round_number, requirement.id): ElicitRequest(
                 params=ElicitRequestFormParams(message=message, requested_schema=schema)
             )
             for requirement, message, schema in asked

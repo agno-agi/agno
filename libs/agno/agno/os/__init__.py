@@ -7,6 +7,7 @@ from agno.os.auth import create_dev_token
 from agno.os.authz import Authorization, UserDirectory
 from agno.os.config import MCP_BUILTIN_TAGS, CORSConfig, MCPBuiltinTag, MCPConfig, MCPServerConfig
 from agno.os.manager import OSManager, Proactive
+from agno.os.settings import AgentOSSettings
 
 if TYPE_CHECKING:
     from agno.os.mcp_auth_agno import AgentOSAuth
@@ -14,6 +15,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "AgentOS",
+    "AgentOSSettings",
     "GoalsConfig",
     "CompanyConfig",
     "OSManager",  # AgentOS(manager=OSManager(...)): the conversational entry point to the OS
