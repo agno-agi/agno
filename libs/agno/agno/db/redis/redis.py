@@ -4476,6 +4476,44 @@ class RedisDb(BaseDb):
         docstring); this load propagates Redis errors in both modes."""
         return self._q_load_job(job_id)
 
+    def steer_job(self, job_id: str, steered_into: Dict[str, Any]) -> bool:
+        """Record on a ticket that still waits for its first claim that its input was sent to a run as a steer.
+
+        The worker reads the record when it claims the ticket, and runs it only when the steer
+        was not delivered. False once the ticket was claimed: a run that started is not steered away.
+        False too for a ticket already sent to another run: the worker looks at one run only, so the
+        record of the first is never replaced. Both are decided where the record is written."""
+        from redis.exceptions import WatchError
+
+        from agno.db.schemas.jobs import STEERED_INTO_PAYLOAD_KEY, steered_elsewhere
+
+        job_key = self._q_job_key(job_id)
+        # A write to the ticket between the read and the record starts over: only a claim ends it.
+        for _ in range(5):
+            try:
+                with self.redis_client.pipeline() as pipe:
+                    pipe.watch(job_key)
+                    raw = pipe.get(job_key)
+                    if raw is None:
+                        pipe.unwatch()
+                        return False
+                    job = json.loads(raw if isinstance(raw, str) else raw.decode())
+                    if job["status"] != "queued" or job["attempt"] != 0:
+                        pipe.unwatch()
+                        return False
+                    if steered_elsewhere(job.get("payload"), steered_into):
+                        pipe.unwatch()
+                        return False
+                    job["payload"] = {**(job.get("payload") or {}), STEERED_INTO_PAYLOAD_KEY: dict(steered_into)}
+                    job["updated_at"] = self._q_server_now()
+                    pipe.multi()
+                    self._q_save_job_in_pipe(pipe, job)
+                    pipe.execute()
+                    return True
+            except WatchError:
+                continue
+        return False
+
     def session_blocker(self, job_id: str) -> Optional[str]:
         """The id of the ticket a queued serialized job waits behind, or None."""
         from agno.job_queue.session import is_serialized, session_blocker

@@ -122,3 +122,15 @@ scenario, or live streaming exercise was performed in this smoke check.
 **Result:** PASS. The second server logged "resumes its run from the checkpoint at message 4" and the run reached COMPLETED 45 seconds after the kill, under the same run_id, with the ticket completed on attempt 2 of 2. "create_invoice ran" appeared once in the output. "send_invoice started" appeared twice, as the docstring says: it was the step in flight. The run's messages hold one result for each tool.
 
 ---
+
+### steer_queued_run.py
+
+**Status:** PASS (2026-12-10, cookbook app run with gpt-5.6-luna against a disposable database on the local Postgres at localhost:5532)
+
+**Description:** Started the cookbook app and followed the docstring: submitted "Look up the Q3 report" as a background run, sent "Answer in French" to the same session while the lookup ran, and handed that queued run to the running one with `queued_run_id`, once with `interrupt=false` and once with `interrupt=true`. Then repeated the two messages without the steer, and sent "Skip the report. Just say bonjour." with `interrupt=true`. The app was served with uvicorn on another port.
+
+**Result:** PASS. Both steers returned 202 with the queued run's id as `steer_id`. The running run completed with a French answer, and the queued run was settled CANCELLED with the content "Delivered to run {run_id} as a steer". With `interrupt=false` the lookup finished first. With `interrupt=true` and "Answer in French" the lookup was stopped and the agent started it again, as the docstring says; with "Skip the report. Just say bonjour." the run answered "Bonjour." two seconds after the steer. Without the steer both runs completed, the second after the first.
+
+**Update (2026-12-17):** after the merge of the current steering branches, ran the app again with gpt-5.6-luna against a disposable local Postgres, served with uvicorn on another port. Handed the queued run "Skip the report. Just say bonjour." to the running one with `interrupt=false`, and two seconds later again with `interrupt=true`. Both calls returned 202 with the queued run's id as `steer_id`. The run was still RUNNING between them, then the lookup was stopped and the run completed with "Bonjour." four seconds after the first call, with the message in it once. The queued run was settled CANCELLED with "Delivered to run {run_id} as a steer". The other cases above were not run again.
+
+---

@@ -1558,6 +1558,40 @@ class QueueWorker:
             return settled
         return False
 
+    @staticmethod
+    async def _awithdraw_steer(job: Dict[str, Any]) -> None:
+        """Take back the steer a ticket's input was sent as, if it may still be held as one.
+
+        Only a ticket that was never claimed can still be held as a steer: a claim withdraws the
+        steer before it executes the run, and the record stays on the ticket afterwards.
+
+        Raises 503 when the steer could not be taken back. A cancel that answered as done would
+        leave the cancelled message for the other run to take in; the caller sends the cancel again.
+        """
+        from agno.db.schemas.jobs import STEERED_INTO_PAYLOAD_KEY
+        from agno.run.steer import awithdraw_steers
+
+        payload = job.get("payload") or {}
+        steered_into = payload.get(STEERED_INTO_PAYLOAD_KEY)
+        if not isinstance(steered_into, dict) or not steered_into.get("run_id"):
+            return
+        if job.get("attempt") or payload.get("continue"):
+            return
+        target = steered_into["run_id"]
+        try:
+            await awithdraw_steers(target, [job["id"]])
+        except Exception as e:
+            from fastapi import HTTPException
+
+            log_error(f"Job queue: could not withdraw the steer of job {job['id']} from run {target}: {e}")
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    f"Run {job['id']} was sent to run {target} as a steer, which could not be withdrawn. "
+                    "Send the cancel again."
+                ),
+            )
+
     async def acancel_queued(self, run_id: str) -> bool:
         """Cancel a still-waiting ticket (QUEUED or PAUSED): run row FIRST,
         ticket tombstone second. Claimed/running jobs are not touched here:
@@ -1570,13 +1604,28 @@ class QueueWorker:
         row write the ticket stays queued/paused and the caller's
         cancellation intent - registered right after this call by every
         cancel route - kills the eventual execution/continuation leg at its
-        first checkpoint, visibly, bounded by the intent TTL."""
+        first checkpoint, visibly, bounded by the intent TTL.
+
+        A waiting run whose input was sent to a running run as a steer has the steer withdrawn
+        with it. Raises 503 when the steer could not be withdrawn: before anything is written
+        when that is known up front, so the run still waits and the cancel can be sent again."""
         prior = None
         with contextlib.suppress(Exception):
             prior = await self.store.get_job(run_id)
-        if prior is None or prior.get("job_type", "run") != "run" or prior.get("status") not in ("queued", "paused"):
+        if prior is None or prior.get("job_type", "run") != "run":
+            return False
+        if prior.get("status") not in ("queued", "paused"):
+            if prior.get("status") == "cancelled":
+                # A cancel sent again, after one that marked the ticket and then could not take
+                # back a steer sent meanwhile. Nothing is left to cancel; the steer is.
+                await self._awithdraw_steer(prior)
             return False
         from agno.run.base import CancellationStage
+
+        # Its input may have been sent to a running run as a steer. A message that is cancelled must
+        # not be taken in there either; one the run already took in stays part of that run.
+        # Before any write: a steer that cannot be taken back leaves the run waiting, not half cancelled.
+        await self._awithdraw_steer(prior)
 
         # The stage is the status the RUN held, which the ticket's own status
         # only approximates: a continued ticket sits queued again with its
@@ -1647,6 +1696,18 @@ class QueueWorker:
                 "the racing leg is cancelled by the registered intent at its first checkpoint"
             )
             return False
+        # The ticket could be sent as a steer until it was marked just now: after it was read above,
+        # or with its steer held after the withdrawal above. The ticket as it stands says where.
+        marked = None
+        with contextlib.suppress(Exception):
+            marked = await self.store.get_job(run_id)
+        still_held: Optional[Exception] = None
+        try:
+            await self._awithdraw_steer(marked or prior)
+        except Exception as e:
+            # The run is cancelled all the same, and is reported as such below. The caller is then
+            # told the steer may still be held: a cancel sent again takes it back.
+            still_held = e
         from agno.os.event_streams import get_event_stream
         from agno.run.base import RunStatus
 
@@ -1658,6 +1719,8 @@ class QueueWorker:
             await event_stream.register_run(run_id, RunStatus.pending)
             await asyncio.shield(event_stream.complete_run(run_id, RunStatus.cancelled))
         self._notify_requester(prior, "cancelled")
+        if still_held is not None:
+            raise still_held
         return True
 
     async def _execute_streaming(self, component: Any, job: Dict[str, Any]) -> Any:
@@ -2503,6 +2566,76 @@ class QueueWorker:
             f"skipped execution and settled the ticket {ticket_status}"
         )
 
+    async def _ahonor_delivered_steer(self, component: Any, job: Dict[str, Any]) -> bool:
+        """A claimed run whose input was sent to another run as a steer executes only when that
+        run did not take the message in. True when this claim must not execute the run.
+
+        The run it was sent to has stopped executing: this ticket waited behind it in its session,
+        so what that run stores is all it took in, and it takes in nothing more while this claim
+        holds the session.
+
+        Delivered: the run row is cancelled as one that never started and the ticket is settled
+        with it. The steer is left as it is: a checkpointed run that failed before its first tool
+        result stores the steer and has not acknowledged it, so it takes the message in again if it
+        is started over from its input, and skips the id it already holds if it is continued.
+        Not delivered: the steer is withdrawn, so a later continue of that run cannot take in a
+        message this ticket ran, and the run executes as any other.
+
+        When the stored run cannot be read or the steer cannot be withdrawn, the ticket is handed
+        back and claimed again shortly, without counting as an attempt: executing on a guess would
+        answer the message twice.
+        """
+        from agno.db.schemas.jobs import STEERED_INTO_PAYLOAD_KEY
+
+        steered_into = (job.get("payload") or {}).get(STEERED_INTO_PAYLOAD_KEY)
+        target = steered_into.get("run_id") if isinstance(steered_into, dict) else None
+        db = getattr(component, "db", None)
+        if not target or db is None:
+            return False
+        from agno.run.base import CancellationStage, RunStatus
+        from agno.run.steer import aholds_steer, awithdraw_steers
+
+        job_id = job["id"]
+        try:
+            # This run's own row was made durable above, in the session of the run it was sent to:
+            # a read that shows neither run is a failed read, not a run that took nothing in.
+            delivered = await aholds_steer(db, target, job["session_id"], job_id, stored_run_id=job_id)
+            if not delivered:
+                # A withdrawal that raises when the steer may still be held, where acknowledging would not.
+                await awithdraw_steers(target, [job_id])
+        except Exception as e:
+            log_warning(
+                f"Job queue: could not tell whether run {target} took in the steer of job {job_id}, or "
+                f"withdraw it ({e}); handing the ticket back to decide on its next claim"
+            )
+            if not await self._arelease_ticket(component, job):
+                log_error(
+                    f"Job queue: could not hand back job {job_id}; leaving the claim to go stale "
+                    "so a later attempt decides whether it executes"
+                )
+            return True
+        if not delivered:
+            return False
+        reason = f"Delivered to run {target} as a steer"
+        if not await self._persist_run_error(
+            job, reason, status="cancelled", cancellation_stage=CancellationStage.pending, component=component
+        ):
+            log_error(
+                f"Job queue: could not persist the cancelled run row for job {job_id}, whose input run {target} "
+                "took in as a steer; leaving the claim to go stale so a later attempt settles it"
+            )
+            return True
+        await self._asettle_ticket(job_id, job["attempt"], "cancelled", reason)
+        with contextlib.suppress(Exception):
+            from agno.os.event_streams import get_event_stream
+
+            event_stream = get_event_stream()
+            # A queued run that does not stream was never registered; a tail attached later must see CANCELLED.
+            await event_stream.register_run(job_id, RunStatus.pending)
+            await asyncio.shield(event_stream.complete_run(job_id, RunStatus.cancelled))
+        log_info(f"Job queue: job {job_id} did not execute; run {target} took its input in as a steer")
+        return True
+
     async def _afail_unbuildable(self, job: Dict[str, Any], target: UnbuildableComponent) -> None:
         """Terminalize (or retry) a run whose component cannot be built, with
         the same row-first rule as an execution failure: the run row, reached
@@ -2845,6 +2978,13 @@ class QueueWorker:
                     f"Job queue: attempt stamp failed for job {job_id} (worker={self.worker_id}, "
                     f"attempt={attempt}): {e}"
                 )
+        if (
+            job_type == "run"
+            and component_for_stamp is not None
+            and not payload.get("continue")
+            and await self._ahonor_delivered_steer(component_for_stamp, job)
+        ):
+            return
         cont = payload.get("continue") or {}
         leg_attempt = cont.get("leg_attempt")
         if (

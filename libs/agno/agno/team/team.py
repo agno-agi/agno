@@ -859,7 +859,7 @@ class Team:
         return await _run.acancel_run(run_id=run_id)
 
     @staticmethod
-    def steer_run(run_id: str, input: str, interrupt: bool = False) -> RunSteer:
+    def steer_run(run_id: str, input: str, interrupt: bool = False, steer_id: Optional[str] = None) -> RunSteer:
         """Send a message to a team run while it executes.
 
         The leader takes it in after its current tool batch, or once it has answered when
@@ -870,6 +870,11 @@ class Team:
         the model call or the tool calls it is in, a member that is working included, is
         told which calls were interrupted, and takes the message in at once.
 
+        ``steer_id`` names the steer, and so the message the run stores for it. A steer sent again
+        under the id of one that still waits replaces it: send it again with ``interrupt=True`` to
+        have the run take in at once a message it was holding for later, without holding it twice.
+        The run does not take in an id it already holds.
+
         Fire-and-forget: the steer is held for ``run_id`` whether or not a run executes under it,
         and the returned ``RunSteer`` says only that it is held. A steer for an unknown or finished
         run stays held until the steering manager's TTL: no run reads it, unless one starts or continues
@@ -877,12 +882,12 @@ class Team:
         ``agno.run.cancel.is_run_executing(run_id)`` first when that matters; the AgentOS steer
         endpoint does, and answers 404 or 409 instead.
         """
-        return _run.steer_run(run_id, input, interrupt=interrupt)
+        return _run.steer_run(run_id, input, interrupt=interrupt, steer_id=steer_id)
 
     @staticmethod
-    async def asteer_run(run_id: str, input: str, interrupt: bool = False) -> RunSteer:
+    async def asteer_run(run_id: str, input: str, interrupt: bool = False, steer_id: Optional[str] = None) -> RunSteer:
         """Send a message to a team run while it executes (async version). Fire-and-forget, like ``steer_run``."""
-        return await _run.asteer_run(run_id, input, interrupt=interrupt)
+        return await _run.asteer_run(run_id, input, interrupt=interrupt, steer_id=steer_id)
 
     def fork_session(
         self,
