@@ -29,3 +29,18 @@ def test_object_selection_identity_and_stable_namespace():
 def test_rate_limits_reject_invalid_values():
     with pytest.raises(ValueError):
         RateLimit(0, 1)
+
+
+@pytest.mark.asyncio
+async def test_private_run_requires_service_verification_for_this_app():
+    from starlette.requests import Request
+
+    from agno.os.auth import _verify_public_run_token
+
+    app = object()
+    request = Request({"type": "http", "headers": [], "app": app})
+    request.state.authenticated = True
+    request.state.user_id = "sa:hook"
+    request.state.service_account_name = "hook"
+    request.state._agno_verified_pat_app = object()
+    assert not await _verify_public_run_token(request)

@@ -2784,6 +2784,13 @@ def get_workflow_router(
             media_type="text/event-stream",
         )
 
+    async def require_poll_access(request: Request) -> None:
+        # Bounded workflow requests and verified service accounts poll with read permission.
+        public_workflow = getattr(request.state, "_agno_public_workflow_app", None) is request.app
+        service_account = getattr(request.state, "_agno_verified_pat_app", None) is request.app
+        action = "read" if public_workflow or service_account else "run"
+        await require_resource_access("workflows", action, "workflow_id")(request)
+
     @router.get(
         "/workflows/{workflow_id}/runs/{run_id}",
         tags=["Workflows"],
@@ -2797,7 +2804,7 @@ def get_workflow_router(
             200: {"description": "Run output retrieved successfully"},
             404: {"description": "Workflow or run not found", "model": NotFoundResponse},
         },
-        dependencies=[Depends(require_resource_access("workflows", "run", "workflow_id"))],
+        dependencies=[Depends(require_poll_access)],
     )
     async def get_workflow_run(
         request: Request,
