@@ -686,7 +686,7 @@ def aborted_eval_suite_data(
     results = list(finished) + [
         CaseResult(
             name=case.name,
-            tags=case.tags,
+            tags=tuple(case.tags),
             agent_id=_component_id(case) if case.agent is not None else None,
             team_id=_component_id(case) if case.team is not None else None,
             skipped=True,
