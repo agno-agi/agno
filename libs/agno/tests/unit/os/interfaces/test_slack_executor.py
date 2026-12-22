@@ -309,7 +309,7 @@ async def test_super_followup_recovers_only_referenced_links_from_the_thread():
     ]
     await run_event(event, client, ctx)
     text = stream_text(client)
-    assert f"[Issue #52]({issue})" in text and f"[PR #84]({pr})" in text
+    assert f"[example/site#52]({issue})" in text and f"[example/site#84]({pr})" in text
     assert "912" not in text
 
 
@@ -362,7 +362,7 @@ async def test_super_followup_keeps_links_in_coding_replies(detail):
     ctx.company = SimpleNamespace(report_background_runs=False, agent_os=None)
     event = make_message_event_context(ctx, text=f"Review {link}.")
     await run_event(event, client, ctx)
-    assert stream_text(client) == f"{reply}\n\n[PR #84]({link})"
+    assert stream_text(client) == f"{reply}\n\n[example/site#84]({link})"
 
 
 @pytest.mark.asyncio
@@ -385,6 +385,8 @@ async def test_super_followup_respects_the_repository_before_a_reference(kind, p
         ("U123", "https://github.com/another/site/pull/84"),
         ("assistant", "another/site PR #84"),
         ("assistant", "PR #84 in `another/site`"),
+        ("U123", "PR #84 (another/site)"),
+        ("assistant", "In another/site, PR #84 is open"),
     ],
 )
 async def test_super_followup_skips_links_after_a_repository_switch(speaker, other):
@@ -417,7 +419,7 @@ async def test_super_followup_scopes_repository_conflicts_to_each_number(streami
     ]
     await run_event(event, client, ctx)
     if streaming:
-        assert stream_text(client) == f"{reply}\n\n[Issue #52]({issue})"
+        assert stream_text(client) == f"{reply}\n\n[example/site#52]({issue})"
     else:
         assert posted(client) == [f"{reply}\n\n{issue}"]
 
@@ -435,8 +437,182 @@ async def test_super_checks_the_whole_reply_including_run_completed(partial):
     event = make_message_event_context(ctx, text=f"Review {link} and issue #52", type="app_mention", thread_ts="99.0")
     event.queued = partial
     await run_event(event, client, ctx)
-    assert stream_text(client) == (f"{reply} {link}" if partial else f"{reply}\n\n[PR #84]({link})")
+    assert stream_text(client) == (f"{reply} {link}" if partial else f"{reply}\n\n[example/site#84]({link})")
     client.conversations_replies.assert_not_called()
+
+
+def super_context(reply, *posts, **event_fields):
+    """A Super Agent reply in a thread where the bot wrote these posts."""
+    ctx, client = make_ctx(agent=make_streaming_entity([content(reply)]), streaming=True), make_client()
+    ctx.company = SimpleNamespace(report_background_runs=False, agent_os=None)
+    event = make_message_event_context(ctx, thread_ts="99.0", **event_fields)
+    event.thread_context = [{"speaker": "assistant", "text": post[:800]} for post in posts]
+    return ctx, client, event
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Step #84 is done.",
+        "Issue #84 is open.",
+        "PR #84 in `example/client` is open.",
+        "In example/client, PR #84 is open.",
+        "PR #84, PR #85, and PR #86 in example/client are open.",
+        "example/client#84 is open.",
+        "Ran `gh view PR #84`.",
+        "PR #84（example/client）は公開中です。",
+    ],
+)
+async def test_super_reply_gets_no_link_for_a_number_that_is_not_that_pr(reply):
+    ctx, client, event = super_context(reply, "https://github.com/example/site/pull/84")
+    await run_event(event, client, ctx)
+    assert stream_text(client) == reply
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "PR#84 is open.",
+        "The PR (#84) is open.",
+        "PRs #83, #84 and #85 are open.",
+        "The PR numbers are #83 and #84.",
+        "| Type | Number |\n|---|---|\n| PR | #84 |",
+        # Japanese and Chinese put no space around it
+        "次はPR #84をレビューします。",
+        "PR #84 changes src/app.py, and CI/CD shows 11/12 checks green.",
+        "example/client#84 is open.",
+        "PR #84 in example/client and PR #84 in example/site.",
+    ],
+)
+async def test_super_reply_links_a_number_by_the_repository_it_names(reply):
+    site, other = "https://github.com/example/site/pull/84", "https://github.com/example/client/pull/84"
+    ctx, client, event = super_context(reply, f"{other} {site}" if "client" in reply else site)
+    await run_event(event, client, ctx)
+    named = [(name, link) for name, link in (("example/client", other), ("example/site", site)) if name in reply]
+    footer = " · ".join(f"[{name}#84]({link})" for name, link in named or [("example/site", site)])
+    assert stream_text(client) == f"{reply}\n\n{footer}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reply, linked",
+    [
+        ('PR #84: "Fix login" (example/client)', False),
+        ("### example/client\n\n- PR #84 is open", False),
+        ("PR #84 fixes the build in IBM/AIX.", False),
+        ("| PR | Repository |\n|---|---|\n| PR #84 | example/client |", False),
+        # The repository stands beside the other number
+        ("PR #84 waits for PR #7 in example/client.", True),
+    ],
+)
+async def test_super_reply_gets_no_link_when_it_names_another_repository(reply, linked):
+    pr = "https://github.com/example/site/pull/84"
+    ctx, client, event = super_context(reply, pr)
+    await run_event(event, client, ctx)
+    assert stream_text(client) == reply + (f"\n\n[example/site#84]({pr})" if linked else "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("brief, linked", [("PR #84 adds the retry.", False), ("It waits for the login.", True)])
+async def test_a_task_of_another_repository_rules_out_the_link_of_its_number(brief, linked):
+    pr = "https://github.com/example/site/pull/84"
+    tasks = [
+        {"title": "Docs", "brief": f"Review PR #84 ({pr})."},
+        {"title": "Login", "brief": f"Work in the repository example/client.\n{brief}"},
+    ]
+    ctx, client, event = super_context("PR #84 is open.", pr)
+    tool = ToolExecution(tool_call_id="t1", tool_name="list_company_tasks", result=json.dumps({"data": tasks}))
+    ctx.entity.arun = make_streaming_entity(
+        [ToolCallCompletedEvent(run_id="run-1", tool=tool), content("PR #84 is open.")]
+    ).arun
+    await run_event(event, client, ctx)
+    assert stream_text(client) == "PR #84 is open." + (f"\n\n[example/site#84]({pr})" if linked else "")
+
+
+@pytest.mark.asyncio
+async def test_super_reply_gets_no_link_for_a_number_two_repositories_have():
+    posts = "https://github.com/example/site/pull/84 https://github.com/example/client/pull/84"
+    reply = "PR #84 is open, and the team of example/client waits for it."
+    ctx, client, event = super_context(reply, posts)
+    await run_event(event, client, ctx)
+    assert stream_text(client) == reply
+
+
+@pytest.mark.asyncio
+async def test_super_reply_says_how_many_links_it_leaves_out():
+    links = [f"https://github.com/example/site/pull/{number}" for number in range(81, 89)]
+    reply = "PRs #81, #82, #83, #84, #85, #86, #87 and #88 are open."
+    ctx, client, event = super_context(reply, " ".join(links))
+    await run_event(event, client, ctx)
+    assert stream_text(client).endswith(f"[example/site#85]({links[4]}) · 3 more")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [True, False])
+async def test_links_of_a_super_view_follow_it(streaming):
+    pr = "https://github.com/example/site/pull/84"
+    reply = '```slack-view\n{"title": "Reviews", "table": [["Item", "State"], ["PR #84", "open"]]}\n```'
+    ctx, client, event = super_context(reply, pr)
+    ctx.streaming = streaming
+    if not streaming:
+        ctx.entity.arun = AsyncMock(return_value=RunOutput(status=RunStatus.completed, content=reply))
+    await run_event(event, client, ctx)
+    view, links = [call.kwargs for call in client.chat_postMessage.await_args_list]
+    assert view["blocks"] and links["text"] == pr
+
+
+@pytest.mark.asyncio
+async def test_super_reply_gets_no_link_from_the_cut_end_of_a_post():
+    # The quote holds 800 characters, so the address of PR #8412 ends as the one of PR #84
+    link = "https://github.com/example/site/pull/84"
+    ctx, client, event = super_context("PR #84 is open.", "x" * (799 - len(link)) + f" {link}12")
+    await run_event(event, client, ctx)
+    assert stream_text(client) == "PR #84 is open."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [True, False])
+async def test_super_reply_links_a_pr_whose_address_its_tool_read(streaming):
+    pr, reply = "https://github.com/example/site/pull/84", "Review PR #84 first. It waits for PR #77 in example/client."
+    tool = ToolExecution(tool_call_id="t1", tool_name="read_task", result=f'{{"brief": "Merge PR #84 ({pr})"}}')
+    entity = make_streaming_entity([ToolCallCompletedEvent(run_id="run-1", tool=tool), content(reply)])
+    if not streaming:
+        entity.arun = AsyncMock(return_value=RunOutput(status=RunStatus.completed, content=reply, tools=[tool]))
+    ctx, client = make_ctx(agent=entity, streaming=streaming), make_client()
+    ctx.company = SimpleNamespace(report_background_runs=False, agent_os=None)
+    await run_event(make_message_event_context(ctx, text="What is left?"), client, ctx)
+    posts = stream_text(client) if streaming else posted(client)[-1]
+    assert posts == f"{reply}\n\n" + (f"[example/site#84]({pr})" if streaming else pr)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "posts",
+    [None, [], [{"speaker": "assistant", "text": "https://github.com/example/site/pull/84"}]],
+    ids=["mention_in_a_thread", "thread_lookup_failed", "other_repository_in_the_thread"],
+)
+async def test_super_reply_gets_no_link_from_a_tool_the_thread_does_not_confirm(posts):
+    ctx, client, event = super_context("PR #84 is open.")
+    event.thread_context = posts
+    tool = ToolExecution(tool_call_id="t1", tool_name="read_task", result="https://github.com/example/client/pull/84")
+    ctx.entity.arun = make_streaming_entity(
+        [ToolCallCompletedEvent(run_id="run-1", tool=tool), content("PR #84 is open.")]
+    ).arun
+    await run_event(event, client, ctx)
+    assert stream_text(client) == "PR #84 is open."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "footer, linked", [("", False), ("\n\n<https://github.com/example/site/pull/84|example/site#84>", True)]
+)
+async def test_super_reply_gets_no_link_for_a_number_it_left_without_one_before(footer, linked):
+    pr = "https://github.com/example/site/pull/84"
+    ctx, client, event = super_context("Review PR #84 first.", f"Open: {pr}", "PR #84 adds the retry." + footer)
+    await run_event(event, client, ctx)
+    assert stream_text(client) == "Review PR #84 first." + (f"\n\n[example/site#84]({pr})" if linked else "")
 
 
 # -- Status per terminal path --

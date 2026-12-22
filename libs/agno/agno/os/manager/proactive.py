@@ -81,7 +81,7 @@ _CONFIRM_SECONDS = 24 * 60 * 60
 # Characters of an item's brief or result a check is shown, and Tasks under way it is told of per status.
 _DETAIL_SHOWN = 700
 _UNDERWAY_SHOWN = 15
-# What a check is shown of an item and a receipt does not keep.
+# What a check is shown of an item, or its post links to, and a receipt does not keep.
 _SHOWN_ONLY = ("detail", "source", "question", "waiting_since", "github_links")
 # What the receipt of an item passed over keeps: enough to know it again and to read its item.
 _PASSED_KEPT = ("key", "mark", "item_type", "item_id", "kind", "title")

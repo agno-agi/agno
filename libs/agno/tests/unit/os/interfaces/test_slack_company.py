@@ -328,7 +328,7 @@ def test_a_question_at_the_end_of_a_long_report_is_shown_once(company):
     _set_task(db, task, result={"run_id": task_run_id(task["id"], 1), **result})
     text = _result_text(db, agent_os, task)
     assert text.count("Which region?") == 1 and "Progress." not in text
-    assert f"[PR #42]({link})" in text
+    assert f"[example/site#42]({link})" in text
 
 
 def test_a_long_question_keeps_all_the_options(company):
@@ -425,8 +425,8 @@ def test_local_result_links_related_pr_from_brief_and_evidence_once(company):
         result={"run_id": task_run_id(task["id"], 1), "status": "COMPLETED", "content": "Fixed locally. No PR opened."},
     )
     body = _result_text(db, agent_os, task)
-    assert f"Related · [PR #42]({link})" in body and body.count(link) == 1
-    assert "[Issue #5](https://github.com/example/site/issues/5)" in body
+    assert f"Related · [example/site#42]({link})" in body and body.count(link) == 1
+    assert "[example/site#5](https://github.com/example/site/issues/5)" in body
 
 
 def test_task_never_builds_links_from_numbers_and_an_unrelated_repository(company):
@@ -455,7 +455,7 @@ def test_task_links_do_not_guess_a_repository_or_duplicate_existing_links(compan
     )
     body = _result_text(db, agent_os, task)
     assert body.count(link) == 1 and "/pull/84" not in body and "/issues/84" not in body
-    assert "[PR #11](https://github.com/example/other/pull/11)" in body
+    assert "[example/other#11](https://github.com/example/other/pull/11)" in body
 
 
 def test_task_preview_keeps_each_pr_once_including_prs_after_the_cut(company):
@@ -465,8 +465,22 @@ def test_task_preview_keeps_each_pr_once_including_prs_after_the_cut(company):
     content = f"Reviewed {first}. " + "Details " * 150 + f"{second} and {second}/files."
     _set_task(db, task, result={"run_id": task_run_id(task["id"], 1), "status": "COMPLETED", "content": content})
     body = _result_text(db, agent_os, task)
-    assert body.count(first) == 1 and body.count(f"[PR #42]({second})") == 1
+    assert body.count(first) == 1 and body.count(f"[example/site#42]({second})") == 1
     assert second + "\n" in _result_text(db, agent_os, task, markdown=False)
+
+
+def test_a_shortened_result_and_its_task_share_one_line_of_five_links(company):
+    db, agent_os, task = company
+    cut = [f"https://github.com/example/site/pull/{number}" for number in (41, 42, 43)]
+    held = [f"https://github.com/alice_example/client/{path}" for path in ("pull/42", "issues/5", "issues/6")]
+    result = {"run_id": task_run_id(task["id"], 1), "status": "COMPLETED"}
+    result["content"] = "Details " * 150 + " ".join(cut)
+    _set_task(db, task, brief=" ".join(held), result=result)
+    (line,) = [line for line in _result_text(db, agent_os, task).split("\n\n") if "github.com" in line]
+    assert line == (
+        f"Related · [example/site#41]({cut[0]}) · [example/site#42]({cut[1]}) · [example/site#43]({cut[2]})"
+        f" · [alice_example/client#42]({held[0]}) · [alice_example/client#5]({held[1]}) · 1 more"
+    )
 
 
 def test_task_preview_preserves_the_conclusion_and_pr_link(company):
@@ -476,7 +490,7 @@ def test_task_preview_preserves_the_conclusion_and_pr_link(company):
     content = summary + "\n\n## Checks\n- **Tests** passed.\n\n" + "Details " * 150 + link
     _set_task(db, task, result={"run_id": task_run_id(task["id"], 1), "status": "COMPLETED", "content": content})
     body = _result_text(db, agent_os, task)
-    assert body.split("\n\n")[1:4] == [summary, f"[PR #42]({link})", "Full result on the Task in AgentOS."]
+    assert body.split("\n\n")[1:4] == [summary, f"[example/site#42]({link})", "Full result on the Task in AgentOS."]
     assert task["id"] not in body
 
 

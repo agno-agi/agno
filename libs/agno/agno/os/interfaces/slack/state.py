@@ -43,6 +43,8 @@ class StreamState:
 
     skipped: bool = False
     checked_results: List[str] = field(default_factory=list)
+    # What the run's tools returned, which can hold the address of an issue or pull request the reply names
+    tool_results: List[Optional[str]] = field(default_factory=list)
     text_buffer: str = ""
     sent_text: bool = False
     # Set by the first RunContent; RunCompleted content is shown only for a run that streamed none
