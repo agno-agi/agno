@@ -1,6 +1,7 @@
 """The AgentOS MCP server asks the client's user to resolve a paused agent run (MCP elicitation)."""
 
 import asyncio
+import base64
 import json
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, Iterator, List, Optional, Tuple
@@ -14,6 +15,7 @@ from fastmcp.client.elicitation import ElicitResult  # noqa: E402
 
 import agno.os.mcp as mcp_mod  # noqa: E402
 from agno.agent import Agent  # noqa: E402
+from agno.db.base import ComponentType  # noqa: E402
 from agno.db.in_memory import InMemoryDb  # noqa: E402
 from agno.metrics import MessageMetrics  # noqa: E402
 from agno.models.base import Model  # noqa: E402
@@ -26,6 +28,7 @@ from agno.os.config import MCPConfig  # noqa: E402
 from agno.os.mcp import build_mcp_server  # noqa: E402
 from agno.run.requirement import RunRequirement  # noqa: E402
 from agno.tools.decorator import tool  # noqa: E402
+from agno.tools.function import UserInputField  # noqa: E402
 
 DELETED: List[str] = []
 ORDERED: List[str] = []
@@ -278,7 +281,7 @@ async def test_elicit_on_pause_off_refuses_an_answer_too(monkeypatch, tmp_path):
 
     # A server that does not ask about paused runs takes no answers to them either
     with pytest.raises(ToolError, match="does not ask about paused runs"):
-        await mcp_mod._answer_paused_agent_run(ctx, os, "demo-agent", state, "trimmed")
+        await mcp_mod._answer_paused_run(ctx, os, ComponentType.AGENT, "demo-agent", state, "trimmed")
     stored = await os.agents[0].aget_run_output(run_id=paused.run_id, session_id="s1")
     assert stored.status.value == "PAUSED"
     assert DELETED == []
@@ -319,7 +322,7 @@ async def test_repeated_answer_does_not_continue_the_run_twice(monkeypatch):
     # The same answer arrives again, as a client retrying its last request would send it
     state = _answered(run_id, session_id, "any")
     retry_ctx = SimpleNamespace()
-    again = await mcp_mod._answer_paused_agent_run(retry_ctx, os, "demo-agent", state, "trimmed")
+    again = await mcp_mod._answer_paused_run(retry_ctx, os, ComponentType.AGENT, "demo-agent", state, "trimmed")
 
     assert DELETED == ["a.txt"]
     assert again.structured_content["status"] == "COMPLETED"
@@ -328,7 +331,7 @@ async def test_repeated_answer_does_not_continue_the_run_twice(monkeypatch):
 def _answered(run_id: str, session_id: str, requirement_id: str, confirm: bool = True) -> Any:
     """The answer a 2026-07-28 client sends back, read the way the run tools read it."""
     run = SimpleNamespace(run_id=run_id, session_id=session_id)
-    key = mcp_elicitation.answer_key(run, "demo-agent", 0, requirement_id)
+    key = mcp_elicitation.answer_key(run, ComponentType.AGENT, "demo-agent", 0, requirement_id)
     answer = ElicitResult(action="accept", content={"confirm": confirm})
     return mcp_elicitation.read_answers(SimpleNamespace(input_responses={key: answer}))
 
@@ -353,14 +356,16 @@ async def test_retry_after_a_disconnect_does_not_run_the_tool_again(monkeypatch)
     ctx = SimpleNamespace()
 
     # The client disconnects while the continued run is still going
-    first = asyncio.ensure_future(mcp_mod._answer_paused_agent_run(ctx, os, "demo-agent", state, "trimmed"))
+    first = asyncio.ensure_future(
+        mcp_mod._answer_paused_run(ctx, os, ComponentType.AGENT, "demo-agent", state, "trimmed")
+    )
     await asyncio.sleep(0.3)
     first.cancel()
     with pytest.raises(asyncio.CancelledError):
         await first
 
     # Its retry reaches the same worker before the run finishes
-    retry = await mcp_mod._answer_paused_agent_run(ctx, os, "demo-agent", state, "trimmed")
+    retry = await mcp_mod._answer_paused_run(ctx, os, ComponentType.AGENT, "demo-agent", state, "trimmed")
 
     assert DELETED == ["a.txt"]
     assert retry.structured_content["status"] == "COMPLETED"
@@ -384,8 +389,8 @@ async def _stored_paused_run(monkeypatch, tmp_path):
 async def _concurrent_answers(monkeypatch, tmp_path):
     os, _, state, ctx = await _stored_paused_run(monkeypatch, tmp_path)
     return await asyncio.gather(
-        mcp_mod._answer_paused_agent_run(ctx, os, "demo-agent", state, "trimmed"),
-        mcp_mod._answer_paused_agent_run(ctx, os, "demo-agent", state, "trimmed"),
+        mcp_mod._answer_paused_run(ctx, os, ComponentType.AGENT, "demo-agent", state, "trimmed"),
+        mcp_mod._answer_paused_run(ctx, os, ComponentType.AGENT, "demo-agent", state, "trimmed"),
     )
 
 
@@ -410,7 +415,9 @@ async def test_manual_continue_and_an_answer_continue_the_run_once(monkeypatch, 
                 "continue_run", {**arguments, "requirements": requirements}, raise_on_error=False
             )
 
-    await asyncio.gather(mcp_mod._answer_paused_agent_run(ctx, os, "demo-agent", state, "trimmed"), manual_continue())
+    await asyncio.gather(
+        mcp_mod._answer_paused_run(ctx, os, ComponentType.AGENT, "demo-agent", state, "trimmed"), manual_continue()
+    )
 
     assert DELETED == ["a.txt"]
 
@@ -564,26 +571,43 @@ def test_external_execution_is_not_asked():
     assert mcp_elicitation.question(requirement) is None
 
 
+def _key_from(reference: dict) -> str:
+    """A question key around a hand-built run reference, as a client could forge one."""
+    encoded = base64.urlsafe_b64encode(json.dumps(reference).encode()).decode().rstrip("=")
+    return f"agno:{encoded}:req-1"
+
+
 def test_question_keys_name_the_run_and_nothing_else_is_read():
     run = SimpleNamespace(run_id="r1", session_id="s1")
-    key = mcp_elicitation.answer_key(run, "demo-agent", 2, "req-1")
+    key = mcp_elicitation.answer_key(run, ComponentType.AGENT, "demo-agent", 2, "req-1")
     answer = ElicitResult(action="accept", content={"confirm": True})
 
     read = mcp_elicitation.read_answers(SimpleNamespace(input_responses={key: answer}))
     assert read == {
-        "agent_id": "demo-agent",
+        "component_type": ComponentType.AGENT,
+        "component_id": "demo-agent",
         "run_id": "r1",
         "session_id": "s1",
         "round": 2,
         "answers": {"req-1": answer},
     }
+    # An agent's key reads as it did before teams were asked, so a reply in flight still lands
+    reference = json.loads(base64.urlsafe_b64decode(key[len("agno:") :].rsplit(":", 1)[0] + "=="))
+    assert reference == {"v": 1, "agent": "demo-agent", "run": "r1", "session": "s1", "round": 2}
+
+    # A team's key names the team
+    team_key = mcp_elicitation.answer_key(run, ComponentType.TEAM, "demo-team", 0, "req-1")
+    team_read = mcp_elicitation.read_answers(SimpleNamespace(input_responses={team_key: answer}))
+    assert (team_read["component_type"], team_read["component_id"]) == (ComponentType.TEAM, "demo-team")
 
     # No reply at all: a fresh run
     assert mcp_elicitation.read_answers(SimpleNamespace(input_responses=None)) is None
     assert mcp_elicitation.read_answers(SimpleNamespace()) is None
 
     # Answers that do not name one paused run are an error, never a fresh run
-    other = mcp_elicitation.answer_key(SimpleNamespace(run_id="r2", session_id="s1"), "demo-agent", 0, "req-2")
+    other = mcp_elicitation.answer_key(
+        SimpleNamespace(run_id="r2", session_id="s1"), ComponentType.AGENT, "demo-agent", 0, "req-2"
+    )
     for responses in (
         {},  # an explicit reply with no answers
         {"req-1": answer},  # not an AgentOS question
@@ -591,6 +615,8 @@ def test_question_keys_name_the_run_and_nothing_else_is_read():
         {"agno:W10:req-1": answer},  # JSON, but not a run reference
         {key.rsplit(":", 1)[0] + ":": answer},  # no requirement id
         {key: answer, other: answer},  # two runs in one answer
+        {_key_from({"v": 1, "agent": "a", "team": "t", "run": "r1", "session": "s1"}): answer},  # two owners
+        {_key_from({"v": 1, "run": "r1", "session": "s1"}): answer},  # no owner
     ):
         with pytest.raises(mcp_elicitation.InvalidAnswer):
             mcp_elicitation.read_answers(SimpleNamespace(input_responses=responses))
@@ -961,3 +987,238 @@ async def test_an_optional_number_is_asked_as_a_number_on_legacy_with_stored_run
     assert asked == ["integer"]
     assert _status(result) == "COMPLETED"
     assert ORDERED == ["3 x widget"]
+
+
+# ---------------------------------------------------------------------------
+# Teams: the team's own tool, or a member's, asks through run_team
+# ---------------------------------------------------------------------------
+
+WHERE = ["team", "member"]
+
+
+def _team(monkeypatch, where: str, call: Tuple[str, dict], tools: list) -> Any:
+    """A stored team whose own tool, or whose member's tool, makes the call; resolved as the same instance."""
+    from agno.team import Team
+
+    on_member = where == "member"
+    member = Agent(
+        id="helper",
+        name="Helper",
+        model=ScriptedModel([("tool", *call), ("text", None)] if on_member else [("text", None)]),
+        tools=tools if on_member else [],
+        telemetry=False,
+    )
+    lead_call = ("delegate_task_to_member", {"member_id": "helper", "task": "go"}) if on_member else call
+    team = Team(
+        id="demo-team",
+        name="Demo Team",
+        members=[member],
+        model=ScriptedModel([("tool", *lead_call), ("text", None)]),
+        tools=[] if on_member else tools,
+        db=InMemoryDb(),
+        telemetry=False,
+    )
+
+    async def resolve(os, kind, component_id, **kwargs):
+        return team
+
+    monkeypatch.setattr(mcp_mod, "_resolve_run_component", resolve)
+    return team
+
+
+async def _run_team(os: AgentOS, handler=None, mode: str = "legacy"):
+    async with Client(build_mcp_server(os), mode=mode, elicitation_handler=handler) as client:
+        return await client.call_tool("run_team", {"team_id": "demo-team", "message": "go"}, raise_on_error=False)
+
+
+def _asker(where: str) -> str:
+    """How a question names who asks: a member's question names the member."""
+    return "Helper: " if where == "member" else ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("where", WHERE)
+async def test_a_teams_confirmation_is_asked_and_runs_the_tool(monkeypatch, mode, where):
+    team = _team(monkeypatch, where, ("delete_file", {"path": "a.txt"}), [delete_file])
+    asked = []
+
+    async def handler(message, response_type, params, context):
+        asked.append(message)
+        return {"confirm": True}
+
+    result = await _run_team(AgentOS(teams=[team], mcp_server=True, telemetry=False), handler, mode)
+
+    assert asked == [f'{_asker(where)}Allow delete_file to run with {{"path": "a.txt"}}?']
+    assert DELETED == ["a.txt"]
+    assert _status(result) == "COMPLETED"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("where", WHERE)
+async def test_a_teams_declined_confirmation_rejects_the_call(monkeypatch, mode, where):
+    team = _team(monkeypatch, where, ("delete_file", {"path": "a.txt"}), [delete_file])
+
+    async def handler(message, response_type, params, context):
+        return ElicitResult(action="decline")
+
+    result = await _run_team(AgentOS(teams=[team], mcp_server=True, telemetry=False), handler, mode)
+
+    assert DELETED == []
+    assert _status(result) == "COMPLETED"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("where", WHERE)
+async def test_a_teams_user_input_is_asked_as_a_form(monkeypatch, mode, where):
+    team = _team(monkeypatch, where, ("place_order", {"item": "widget"}), [place_order])
+    asked = []
+
+    async def handler(message, response_type, params, context):
+        asked.append((message, params.requested_schema["required"]))
+        return {"quantity": 3}
+
+    result = await _run_team(AgentOS(teams=[team], mcp_server=True, telemetry=False), handler, mode)
+
+    assert asked == [(f"{_asker(where)}place_order needs some input to continue.", ["quantity"])]
+    assert ORDERED == ["3 x widget"]
+    assert _status(result) == "COMPLETED"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_a_team_client_without_elicitation_gets_the_paused_result(monkeypatch, mode):
+    team = _team(monkeypatch, "member", ("delete_file", {"path": "a.txt"}), [delete_file])
+
+    result = await _run_team(AgentOS(teams=[team], mcp_server=True, telemetry=False), None, mode)
+
+    assert DELETED == []
+    assert _status(result) == "PAUSED"
+
+
+def test_a_reply_naming_another_component_is_refused():
+    from fastmcp.exceptions import ToolError
+
+    run = SimpleNamespace(run_id="r1", session_id="s1")
+    answer = ElicitResult(action="accept", content={"confirm": True})
+    agent_reply = SimpleNamespace(
+        input_responses={mcp_elicitation.answer_key(run, ComponentType.AGENT, "demo-team", 0, "req-1"): answer}
+    )
+    team_reply = SimpleNamespace(
+        input_responses={mcp_elicitation.answer_key(run, ComponentType.TEAM, "demo-team", 0, "req-1"): answer}
+    )
+
+    # An agent's reply never answers a team of the same id, nor a team's another team
+    with pytest.raises(ToolError, match="another team's run"):
+        mcp_mod._answers_for(agent_reply, ComponentType.TEAM, "demo-team")
+    with pytest.raises(ToolError, match="another team's run"):
+        mcp_mod._answers_for(team_reply, ComponentType.TEAM, "other-team")
+    with pytest.raises(ToolError, match="another agent's run"):
+        mcp_mod._answers_for(team_reply, ComponentType.AGENT, "demo-team")
+    assert mcp_mod._answers_for(team_reply, ComponentType.TEAM, "demo-team")["run_id"] == "r1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("where", WHERE)
+async def test_a_repeated_team_answer_does_not_continue_the_run_twice(monkeypatch, where):
+    team = _team(monkeypatch, where, ("delete_file", {"path": "a.txt"}), [delete_file])
+
+    async def handler(message, response_type, params, context):
+        return {"confirm": True}
+
+    os = AgentOS(teams=[team], mcp_server=True, telemetry=False)
+    result = await _run_team(os, handler, "auto")
+    assert DELETED == ["a.txt"]
+
+    # The same answer arrives again, as a client retrying its last request would send it
+    run = SimpleNamespace(
+        run_id=result.structured_content["run_id"], session_id=result.structured_content["session_id"]
+    )
+    key = mcp_elicitation.answer_key(run, ComponentType.TEAM, "demo-team", 0, "any")
+    state = mcp_elicitation.read_answers(
+        SimpleNamespace(input_responses={key: ElicitResult(action="accept", content={"confirm": True})})
+    )
+    again = await mcp_mod._answer_paused_run(SimpleNamespace(), os, ComponentType.TEAM, "demo-team", state, "trimmed")
+
+    assert DELETED == ["a.txt"]
+    assert again.structured_content["status"] == "COMPLETED"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("where", WHERE)
+async def test_a_replayed_team_answer_cannot_resolve_a_newer_pause(where):
+    from agno.os.services import runs as run_service
+    from agno.run.base import RunStatus
+    from agno.team import Team
+
+    on_member = where == "member"
+    calls = [("tool", "delete_file", {"path": "a.txt"}), ("tool", "delete_file", {"path": "b.txt"}), ("text", None)]
+    member = Agent(
+        id="helper",
+        name="Helper",
+        model=ScriptedModel(calls if on_member else [("text", None)]),
+        tools=[delete_file] if on_member else [],
+        telemetry=False,
+    )
+    delegate = ("tool", "delegate_task_to_member", {"member_id": "helper", "task": "go"})
+    team = Team(
+        id="demo-team",
+        members=[member],
+        model=ScriptedModel([delegate, ("text", None)] if on_member else calls),
+        tools=[] if on_member else [delete_file],
+        db=InMemoryDb(),
+        telemetry=False,
+    )
+    run = await team.arun("go", session_id="s1")
+    [first] = run.active_requirements
+    first.confirm()
+    run = await run_service.continue_paused_run(
+        team, run_id=run.run_id, session_id="s1", requirements=[first.to_dict()]
+    )
+    assert DELETED == ["a.txt"] and run.status == RunStatus.paused
+
+    # The first pause's answer, sent again while the second pause is open, resolves nothing
+    with pytest.raises(run_service.RunAlreadyContinued):
+        await run_service.continue_paused_run(team, run_id=run.run_id, session_id="s1", requirements=[first.to_dict()])
+    assert DELETED == ["a.txt"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("where", WHERE)
+async def test_a_teams_declined_form_rejects_the_call_and_the_run_completes(monkeypatch, mode, where):
+    team = _team(monkeypatch, where, ("place_order", {"item": "widget"}), [place_order])
+    asked = []
+
+    async def handler(message, response_type, params, context):
+        asked.append(message)
+        return ElicitResult(action="decline")
+
+    result = await _run_team(AgentOS(teams=[team], mcp_server=True, telemetry=False), handler, mode)
+
+    # Declined as a confirmation is: the tool does not run, and the run goes on
+    assert len(asked) == 1
+    assert ORDERED == []
+    assert _status(result) == "COMPLETED"
+
+
+def test_a_form_that_already_holds_a_decision_is_still_declined():
+    # The state a team left a declined form in before it rejected one: still a form, its tool already decided
+    tool_execution = ToolExecution(
+        tool_name="place_order",
+        tool_args={"item": "widget"},
+        requires_user_input=True,
+        user_input_schema=[UserInputField(name="quantity", field_type=int)],
+        confirmed=False,
+    )
+    requirement = RunRequirement(tool_execution=tool_execution)
+    assert requirement.needs_user_input and not requirement.needs_confirmation
+
+    assert mcp_elicitation.apply_answer(requirement, "decline", {"note": "not now"})
+
+    # Recorded as a declined confirmation: the continue rejects the call, and nothing is asked again
+    assert requirement.confirmation is False and requirement.is_resolved()
+    assert tool_execution.requires_confirmation and not tool_execution.requires_user_input
+    assert tool_execution.confirmed is False and tool_execution.confirmation_note == "not now"

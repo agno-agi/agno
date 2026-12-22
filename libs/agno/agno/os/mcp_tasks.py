@@ -25,7 +25,9 @@ from mcp_types import INVALID_PARAMS, RequestParams, Result
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 from pydantic import BaseModel, ConfigDict, Field
 
+from agno.db.base import ComponentType
 from agno.os import mcp_elicitation
+from agno.os.mcp_elicitation import path_segment
 from agno.os.mcp_results import build_run_tool_result
 from agno.os.services import runs as run_service
 from agno.run.base import RunStatus
@@ -44,6 +46,10 @@ POLL_INTERVAL_MS = 2000
 MISSING_REQUIRED_CLIENT_CAPABILITY = -32021
 
 _HANDLE_VERSION = 1
+
+# The components a task can run. A task id names its component by REST path segment ("agents"), as ids already
+# handed out do; queue tickets and messages use the enum's value ("agent")
+_TASK_COMPONENTS = (ComponentType.AGENT, ComponentType.TEAM)
 
 
 class _TaskFields(BaseModel):
@@ -97,8 +103,8 @@ class UpdateTaskParams(RequestParams):
 class TaskHandle:
     """The run a task id names. Every tasks method checks the caller may reach it, as cancel_run does."""
 
-    # Only agent runs are tasks: a hand-built id for a team or workflow run is not found
-    component_type: Literal["agents"]
+    # Only agent and team runs are tasks: a hand-built id for a workflow run is not found
+    component_type: ComponentType
     component_id: str
     session_id: str
     run_id: str
@@ -106,7 +112,7 @@ class TaskHandle:
     def encode(self) -> str:
         data = {
             "v": _HANDLE_VERSION,
-            "type": self.component_type,
+            "type": path_segment(self.component_type),
             "id": self.component_id,
             "session": self.session_id,
             "run": self.run_id,
@@ -120,9 +126,12 @@ class TaskHandle:
             raw = base64.urlsafe_b64decode(task_id + "=" * (-len(task_id) % 4))
             data = json.loads(raw)
             # Any JSON decodes: only an object can be a handle
-            if not isinstance(data, dict) or data.get("v") != _HANDLE_VERSION or data.get("type") != "agents":
+            if not isinstance(data, dict) or data.get("v") != _HANDLE_VERSION:
                 raise ValueError
-            return cls(str(data["type"]), str(data["id"]), str(data["session"]), str(data["run"]))  # type: ignore[arg-type]
+            component_type = next((c for c in _TASK_COMPONENTS if path_segment(c) == data.get("type")), None)
+            if component_type is None:
+                raise ValueError
+            return cls(component_type, str(data["id"]), str(data["session"]), str(data["run"]))
         except (binascii.Error, ValueError, KeyError, TypeError, UnicodeDecodeError):
             raise task_not_found(task_id) from None
 
@@ -259,13 +268,25 @@ class TaskDeps:
     scoped_caller_user_id: Callable[[], Optional[str]]
 
 
-async def start_agent_task(
-    deps: "TaskDeps", os: "AgentOS", agent_id: str, agent: Any, message: str, user_id: Optional[str], session_id: str
+def _registry(os: "AgentOS", component_type: ComponentType) -> Any:
+    """The agents or teams the AgentOS serves, as the durable queue re-resolves them."""
+    return os.agents if component_type == ComponentType.AGENT else os.teams
+
+
+async def start_run_task(
+    deps: "TaskDeps",
+    os: "AgentOS",
+    component_type: ComponentType,
+    component_id: str,
+    component: Any,
+    message: str,
+    user_id: Optional[str],
+    session_id: str,
 ) -> "Optional[CreateTaskResult]":
-    """Start the run as a background run and name it as a task, or None when it cannot be one.
+    """Start an agent's or team's run as a background run and name it as a task, or None when it cannot be one.
 
     The run takes the path a REST background run takes: a ticket on the durable queue when one is
-    configured and can re-resolve the agent, else the accepting process. The queue stamps the
+    configured and can re-resolve the component, else the accepting process. The queue stamps the
     caller's authorization on the ticket, so the worker that runs it acts for the same caller.
     """
     from agno.agent.agent import Agent
@@ -278,20 +299,24 @@ async def start_agent_task(
         resolve_queue_scope,
     )
 
+    from agno.team.team import Team
+
     # Only a stored run can be read by a later tasks/get
-    if not isinstance(agent, Agent) or not deps.run_is_stored(agent):
+    expected = Agent if component_type == ComponentType.AGENT else Team
+    if not isinstance(component, expected) or not deps.run_is_stored(component):
         return None
+    registry = _registry(os, component_type)
     queue_worker = get_active_queue_worker()
     payload: Dict[str, Any] = {"input": message, "kwargs": {}}
     if (
         queue_worker is not None
-        and component_is_queueable(agent, agent_id, os.agents, os.db)
+        and component_is_queueable(component, component_id, registry, os.db)
         and payload_is_queueable(payload)
     ):
         run_id = _new_queued_run_id()
         payload["scope"] = resolve_queue_scope(
-            agent_id,
-            os.agents,
+            component_id,
+            registry,
             os.db,
             deps.scoped_caller_user_id(),
             None,
@@ -302,9 +327,9 @@ async def start_agent_task(
         # The task id is handed out only for an accepted ticket
         accepted = await aaccept_queued_run(
             queue_worker,
-            agent,
-            "agent",
-            getattr(agent, "id", None) or agent_id,
+            component,
+            component_type.value,
+            getattr(component, "id", None) or component_id,
             run_id=run_id,
             session_id=session_id,
             user_id=user_id,
@@ -316,12 +341,14 @@ async def start_agent_task(
     else:
         # The background run copies the current trace context: detach it from the tool-call span
         with deps.detached_trace_context():
-            run = await agent.arun(input=message, session_id=session_id, user_id=user_id, stream=False, background=True)
+            run = await component.arun(
+                input=message, session_id=session_id, user_id=user_id, stream=False, background=True
+            )
         # A background run is created with its id
         run_id = str(run.run_id)  # type: ignore[union-attr]
     now = iso_time(None)
     return CreateTaskResult(
-        task_id=TaskHandle("agents", agent_id, session_id, run_id).encode(),
+        task_id=TaskHandle(component_type, component_id, session_id, run_id).encode(),
         status="working",
         created_at=now,
         last_updated_at=now,
@@ -369,15 +396,22 @@ def _handed_off_message(handle: "TaskHandle", on_queue: bool) -> str:
         "The run is paused for something this task cannot ask about, such as an admin approval or an "
         "external tool result. Resolve it, then continue the run, and this task completes with its result. "
     )
+    # The agent route takes the resolved tool calls; the team route takes the resolved requirements
+    field = (
+        "tools holding the resolved tool calls"
+        if handle.component_type == ComponentType.AGENT
+        else ("requirements holding the resolved requirements")
+    )
     rest = (
-        f"POST /agents/{handle.component_id}/runs/{handle.run_id}/continue with session_id {handle.session_id}, "
-        "background=true and tools holding the resolved tool calls (an approved admin approval needs no tools)"
+        f"POST /{path_segment(handle.component_type)}/{handle.component_id}/runs/{handle.run_id}/continue with session_id "
+        f"{handle.session_id}, background=true and {field} (an approved admin approval needs none)"
     )
     if on_queue:
         # The queue owns a queued run's continuation: continue_run refuses it, the REST route requeues it
         return pause + f"It runs on the durable queue, so continue it over REST: {rest}."
     return pause + (
-        f"Call continue_run with agent_id {handle.component_id}, run_id {handle.run_id}, session_id "
+        f"Call continue_run with {handle.component_type.value}_id {handle.component_id}, run_id "
+        f"{handle.run_id}, session_id "
         f"{handle.session_id} and requirements holding the resolved requirements (for an external tool, its "
         f"result), or over REST: {rest}."
     )
@@ -398,10 +432,14 @@ async def _ticket_status(run_id: str) -> Optional[str]:
 
 
 def _task_questions(deps: "TaskDeps", os: "AgentOS", component: Any, run: Any) -> Optional[List[Any]]:
-    """The questions a paused agent run asks through its task, or None when it is not asked there."""
-    from agno.agent.agent import Agent
+    """The questions a paused agent or team run asks through its task, or None when it is not asked there.
 
-    if not isinstance(component, Agent) or not deps.elicits_paused_runs(os):
+    A team asks its members' questions too, each naming the member.
+    """
+    from agno.agent.agent import Agent
+    from agno.team.team import Team
+
+    if not isinstance(component, (Agent, Team)) or not deps.elicits_paused_runs(os):
         return None
     return mcp_elicitation.questions(run)
 
@@ -432,8 +470,9 @@ def make_task_methods(
         handle = TaskHandle.decode(task_id)
         try:
             # A hand-built id cannot reach a component this server does not publish
-            require_published(f"tasks/{method}", handle.component_type, handle.component_id)
-            path = f"/{handle.component_type}/{handle.component_id}/runs/{handle.run_id}{suffix}"
+            segment = path_segment(handle.component_type)
+            require_published(f"tasks/{method}", segment, handle.component_id)
+            path = f"/{segment}/{handle.component_id}/runs/{handle.run_id}{suffix}"
             if method == "GET":
                 # A poll asks every few seconds: checked without an audit row; update and cancel are audited
                 if not await deps.require_tool_scopes(method, path, check_only=True):
@@ -442,16 +481,14 @@ def make_task_methods(
                 await deps.require_tool_scopes(method, path)
             component = await deps.resolve_run_component(
                 os,
-                handle.component_type,
+                segment,
                 handle.component_id,
                 user_id=None,
                 session_id=handle.session_id,
                 strict=False,
                 published_only=False,
             )
-            await verify_run_ownership(
-                component, handle.component_type, handle.component_id, handle.session_id, handle.run_id
-            )
+            await verify_run_ownership(component, segment, handle.component_id, handle.session_id, handle.run_id)
             run = await component.aget_run_output(run_id=handle.run_id, session_id=handle.session_id)
         except Exception as e:
             # The checks above refuse with a plain Exception; a failure raises its own type
@@ -631,9 +668,16 @@ async def _continue_through_queue(os: "AgentOS", component: Any, handle: "TaskHa
     queue_worker = get_active_queue_worker()
     if queue_worker is None:
         return False
-    payload = {"updated_tools": [requirement.tool_execution.to_dict() for requirement, _, _ in asked], "kwargs": {}}
+    # What each REST continue route stores: an agent's resolved tool calls, a team's resolved requirements,
+    # which carry the member each one is routed to
+    payload: Dict[str, Any] = (
+        {"updated_tools": [requirement.tool_execution.to_dict() for requirement, _, _ in asked], "kwargs": {}}
+        if handle.component_type == ComponentType.AGENT
+        else {"requirements": mcp_elicitation.answered_requirements(asked), "kwargs": {}}
+    )
     # The checks the REST continue route makes before it requeues a ticket
-    if not (component_is_queueable(component, handle.component_id, os.agents, os.db) and payload_is_queueable(payload)):
+    registry = _registry(os, handle.component_type)
+    if not (component_is_queueable(component, handle.component_id, registry, os.db) and payload_is_queueable(payload)):
         # A run that never rode the queue takes the claim path; one that did is the queue's to continue
         if await _ticket_status(handle.run_id) is None:
             return False
@@ -642,14 +686,15 @@ async def _continue_through_queue(os: "AgentOS", component: Any, handle: "TaskHa
 
         raise MCPError(
             code=INVALID_REQUEST,
-            message=f"Run {handle.run_id} runs on the durable queue, but its agent or this answer cannot be queued "
+            message=f"Run {handle.run_id} runs on the durable queue, but its {handle.component_type.value} "
+            "or this answer cannot be queued "
             "now, so it cannot be continued here.",
         )
     outcome = await acontinue_via_queue(
         queue_worker,
         handle.run_id,
         payload,
-        component_type="agent",
+        component_type=handle.component_type.value,
         component_id=getattr(component, "id", None) or handle.component_id,
     )
     if outcome is None:
