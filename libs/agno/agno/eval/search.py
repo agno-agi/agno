@@ -113,15 +113,18 @@ def _get(obj: Any, key: str) -> Any:
     return obj.get(key) if isinstance(obj, Mapping) else getattr(obj, key, None)
 
 
+def _check_error(raw: Any) -> None:
+    if any(_get(raw, key) for key in ("error", "errors", "is_error", "tool_call_error")):
+        raise ValueError("search returned an error payload")
+
+
 def _results(raw: Any) -> Sequence[Any]:
-    if _get(raw, "is_error") or _get(raw, "tool_call_error"):
-        raise ValueError("tool reported an error")
+    _check_error(raw)
     if hasattr(raw, "structured_content"):
         raw = raw.structured_content if raw.structured_content is not None else raw.content
     if isinstance(raw, str):
         raw = json.loads(raw)
-    if _get(raw, "error") or _get(raw, "is_error") or _get(raw, "errors"):
-        raise ValueError("search returned an error payload")
+    _check_error(raw)
     if not isinstance(raw, (list, tuple)):
         raw = _get(raw, "results")
     if not isinstance(raw, (list, tuple)):
@@ -217,21 +220,35 @@ class SearchEval:
         return _identifier(_get(item, "id"))
 
     async def _one(self, case: SearchCase, pool: ThreadPoolExecutor) -> SearchCaseResult:
-        async def invoke() -> Any:
-            if inspect.iscoroutinefunction(self.search):
-                return await self.search(case.query)
-            raw = await asyncio.get_running_loop().run_in_executor(
-                pool, copy_context().run, lambda: self.search(case.query)
-            )
-            return await raw if inspect.isawaitable(raw) else raw
+        from agno.vectordb.base import strict_search
 
         start = perf_counter()
         error = None
         ranked = []
         try:
-            raw = await asyncio.wait_for(invoke(), self.timeout)
+            with strict_search():
+                if inspect.iscoroutinefunction(self.search):
+                    raw = await asyncio.wait_for(self.search(case.query), self.timeout)
+                else:
+                    # Timed-out sync calls can still occupy threads. Time only this call.
+                    loop = asyncio.get_running_loop()
+                    started = asyncio.Event()
+
+                    def invoke() -> Any:
+                        loop.call_soon_threadsafe(started.set)
+                        return self.search(case.query)
+
+                    future = loop.run_in_executor(pool, copy_context().run, invoke)
+                    await started.wait()
+                    start = perf_counter()
+                    raw = await asyncio.wait_for(future, self.timeout)
+                    if inspect.isawaitable(raw):
+                        raw = await asyncio.wait_for(raw, self.timeout - (perf_counter() - start))
             elapsed = perf_counter() - start
-            items = _results(self.result_adapter(raw) if self.result_adapter else raw)
+            if self.result_adapter:
+                _check_error(raw)
+                raw = self.result_adapter(raw)
+            items = _results(raw)
             for position, item in enumerate(items, 1):
                 try:
                     ranked.append(self._key(item))

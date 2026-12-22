@@ -13,12 +13,13 @@ envelope or ToolResult. Adapt other shapes with `result_adapter=lambda r: r.hits
 A custom function defaults to id. Use `match_on="sku"` or
 `match_on=lambda doc: doc.meta_data["source"]` for another key. Identifiers are
 nonempty strings or integers. The first occurrence wins unless deduplicate=False.
-Only DocsKnowledge normalizes paths. A backend that swallows errors and returns
+Only DocsKnowledge normalizes paths. Knowledge and PgVector propagate search
+exceptions during evaluation. A third-party backend that swallows errors and returns
 an empty list cannot be distinguished from a valid empty result.
 
 Call `run()` or `await arun()`. Use workers and timeout (seconds) to bound
 search. Cancellation cannot interrupt running synchronous Python calls. The
-thread pool bounds them until they return. Use backend deadlines as well.
+thread pool bounds them until they return. Queue time is excluded from each deadline. Use backend deadlines as well.
 `on_case_end(case, row)` receives progress. The report preserves dataset order.
 Use name, tag or an evenly spaced limit to sample. Partial runs suppress gates.
 Use `result.misses(5)` and inspect first_rank for near misses. The scores array
@@ -37,7 +38,8 @@ Latency(95) and ErrorRate without gates.
 
 Optional corpus validation runs before search and raises on invalid data.
 Use `corpus=docs` for bounded, revision-pinned reads of only the expected pages,
-a Knowledge instance for content record and size checks, or a sync/async callback
+a Knowledge instance for content status and size checks (failed or processing
+records are invalid, partial records are searchable), or a sync/async callback
 returning True for retrievable, False for empty and None for missing. Set
 expect_empty=True for known empty queries. They still count toward ErrorRate.
 If any alternative gains content, update the dataset. Supply JSON-safe metadata
