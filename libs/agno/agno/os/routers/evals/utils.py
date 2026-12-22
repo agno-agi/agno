@@ -8,7 +8,7 @@ from fastapi import HTTPException
 
 from agno.agent import Agent, RemoteAgent
 from agno.db.base import AsyncBaseDb, BaseDb
-from agno.db.schemas.evals import EvalRunRecord
+from agno.db.schemas.evals import EvalRunRecord, _eval_write_conflict
 from agno.db.schemas.scheduler import strip_reserved_run_metadata
 from agno.eval._report import resource_id
 from agno.eval.accuracy import AccuracyEval
@@ -16,7 +16,7 @@ from agno.eval.agent_as_judge import AgentAsJudgeEval
 from agno.eval.comparison import compare_runs, suite_manifest
 from agno.eval.performance import PerformanceEval
 from agno.eval.reliability import ReliabilityEval
-from agno.eval.suite import Case, CaseResult, EvalSuite, JudgeMode, SuiteResult, arun_cases
+from agno.eval.suite import Case, CaseResult, EvalSuite, JudgeMode, SuiteResult, _arun_selected
 from agno.exceptions import EvalError, RunCancelledException
 from agno.models.base import Model
 from agno.models.utils import get_model
@@ -395,15 +395,9 @@ async def astore_eval_suite_run_data_outcome(
     current = await aread_eval_suite_run(db, eval_run_id)
     if not current:
         return RunPersistOutcome.MISSING
-    saved = current["eval_data"]
-    attempt = saved.get("queue_attempt", 0)
-    if attempt > (expected_attempt or 0):
-        return RunPersistOutcome.STALE_ATTEMPT
-    status = saved["summary"]["status"]
-    if status != "RUNNING" and not (
-        status == "ERROR" and (expected_attempt or 0) > attempt and eval_data["summary"]["status"] == "RUNNING"
-    ):
-        return RunPersistOutcome.TERMINAL_REFUSED
+    conflict = _eval_write_conflict(current["eval_data"], eval_data, expected_attempt or 0)
+    if conflict is not None:
+        return conflict
     if expected_attempt is not None:
         eval_data = {**eval_data, "queue_attempt": expected_attempt}
     if isinstance(db, AsyncBaseDb):
@@ -571,7 +565,7 @@ async def arun_eval_suite_cases(
     # Already checkpointed cases must not repeat tool calls after a retry.
     previous = list(finished)
     cases_task = asyncio.ensure_future(
-        arun_cases(selected[len(previous) :], default_timeout=default_timeout, _checkpoint=checkpoint)
+        _arun_selected(selected[len(previous) :], default_timeout=default_timeout, checkpoint=checkpoint)
     )
     try:
         while True:
@@ -753,8 +747,12 @@ async def arun_queued_eval_suite(
     if any(row.get("cancelled") for row in saved.get("cases", [])):
         raise RunCancelledException(job["id"])
     finished = [CaseResult._from_dict(c) for c in saved.get("cases", []) if not c.get("skipped")]
-    if [c.name for c in finished] != [c.name for c in selected[: len(finished)]]:
-        raise EvalError("Selected cases changed after submission")
+    if finished:
+        # Match by name across reordered deployments. A completed case must never repeat its tools.
+        completed = {c.name for c in finished}
+        if len(completed) != len(finished) or not completed.issubset(c.name for c in selected):
+            raise EvalError("Selected cases changed after submission")
+        selected = tuple(sorted(selected, key=lambda c: c.name not in completed))
     try:
         suite_result = await arun_eval_suite_cases(
             selected,

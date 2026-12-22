@@ -1062,8 +1062,18 @@ def attach_routes(
                     # Answered from the ticket, as a duplicate agent run is: its row is read through the
                     # ticket's own database, and before the original prepare lands the ticket's record stands in.
                     existing_payload = existing.get("payload") or {}
-                    if existing.get("user_id") != creator_user_id or any(
-                        existing_payload.get(k) != (queue_payload or {}).get(k) for k in ("db_id", "table")
+                    existing_input = existing_payload["record"].get("eval_input") or {}
+                    if (
+                        existing.get("user_id") != creator_user_id
+                        or existing_input.get("baseline_run_id") != baseline_id
+                        or any(
+                            existing_payload.get(k) != (queue_payload or {}).get(k)
+                            for k in ("db_id", "table", "suite_id")
+                        )
+                        or any(
+                            existing_payload.get(k) != queued_payload.get(k)
+                            for k in ("tag", "case_name", "default_timeout")
+                        )
                     ):
                         raise HTTPException(status_code=409, detail="Idempotency key belongs to another request")
                     existing_run = None
@@ -1149,7 +1159,7 @@ def attach_routes(
             agent_id=agent_id,
             team_id=team_id,
         )
-        eval_run.eval_data = suite_snapshot(eval_run.id, suite_result.to_dict(), manifest, baseline)
+        suite_snapshot(eval_run.id, eval_run.eval_data, manifest, baseline)
         # Persisted like a single eval run: a failed write is logged and the report is still returned,
         # so the model calls behind it are not lost.
         await async_log_eval(

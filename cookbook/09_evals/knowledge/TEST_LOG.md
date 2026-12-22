@@ -81,3 +81,13 @@ The import requires pgvector. Database and embedding execution requires prepared
 **Result:** All three cases loaded with the shared checks and the separately named order ID check. No hosted model was called.
 
 ---
+
+### optional_grounding.py (review)
+
+**Status:** PASS
+
+**Description:** Rechecked the offline listing through the grouped CLI after the scorer validation changes.
+
+**Result:** The clarify, refuse and delivery cases loaded without a model call.
+
+---

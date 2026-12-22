@@ -1552,7 +1552,7 @@ class AgentOS:
                 cases = eval_suite._resolve()
                 for case in cases:
                     case._validate_ready()
-            except ValueError as exc:
+            except (TypeError, ValueError) as exc:
                 log_warning(f"Eval suite '{eval_suite.id}' is not served: {exc}")
                 continue
             unregistered = [

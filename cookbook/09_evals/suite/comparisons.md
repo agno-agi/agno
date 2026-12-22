@@ -43,7 +43,9 @@ run. Comparing results runs no tools, agents or judges. Use
   standalone cases. A suite can also receive its only target at execution time.
 - Set `criteria` to ask a judge for a verdict. A `GroundednessScorer` or a
   `JudgeScorer(use_case_criteria=True, ...)` grades those criteria itself.
-  Only one judge can handle them. Leave criteria and judges out for deterministic checks.
+  Only one judge can handle them. For the built-in judge, set
+  `judge_model="openai:gpt-6.1-terra"` on the suite or case to choose a model.
+  Leave criteria and judges out for deterministic checks.
 - Use `scorers=[check]` for one check. The old singular `scorer=` is gone.
   Checks default to their class name. Use `name=` for distinct checks of the
   same type. Names must be unique within the effective case. `criteria` and
@@ -207,7 +209,10 @@ These examples omit optional fields and shorten IDs.
 
 Agno aligns by suite ID, case name and scorer name. The case fingerprint
 covers the question, reference, rubric and grading configuration. Changing the
-target model or prompt keeps the same question comparable. Rows with a changed
+target model or prompt keeps the same question comparable. The manifest records
+a separate fingerprint for static target instructions. If they change while a
+durable run is waiting or retrying, start a new run so the answers come from
+one version. Dynamic prompts have no static fingerprint. Rows with a changed
 definition are marked `changed`. Older runs without a manifest or checks without
 a stable fingerprint report `insufficient_evidence`. Custom scorers can implement
 `digest()` to return a stable string covering their grading rules. A code

@@ -44,7 +44,7 @@ from agno.db.schemas.authz import (
     AUTHZ_TABLE_NAME_ATTRS,
     AUTHZ_USERS,
 )
-from agno.db.schemas.evals import EvalFilterType, EvalRunRecord, EvalType
+from agno.db.schemas.evals import EvalFilterType, EvalRunRecord, EvalType, _eval_write_conflict
 from agno.db.schemas.goals import _UNSET_OBJECTIVE
 from agno.db.schemas.knowledge import KnowledgeRow
 from agno.db.schemas.memory import UserMemory
@@ -4400,8 +4400,8 @@ class AsyncPostgresDb(AsyncBaseDb):
         update_run_in_session fences a queued run.
 
         Attempt fencing: the write is rejected if the stored eval run carries a NEWER ``queue_attempt`` (a
-        reclaimed job's later attempt owns the row). The attempt is stored in eval_data. Terminal guard: a
-        finished (PASS/FAIL) row refuses a write with a different status. Exceptions PROPAGATE - a DB failure
+        reclaimed job's later attempt owns the row). The attempt is stored in eval_data. Checkpoints cannot go backwards, and only an explicit
+        retry can reopen an error. Exceptions PROPAGATE - a DB failure
         must never read as a fallback-permitting outcome.
         """
         from agno.run.status_persist import RunPersistOutcome
@@ -4416,17 +4416,9 @@ class AsyncPostgresDb(AsyncBaseDb):
                 ).fetchone()
                 if row is None:
                     return RunPersistOutcome.MISSING
-                stored_attempt = (row[0] or {}).get("queue_attempt")
-                if stored_attempt is not None and stored_attempt > expected_attempt:
-                    return RunPersistOutcome.STALE_ATTEMPT  # zombie writer fenced out
-                stored_status = ((row[0] or {}).get("summary") or {}).get("status")
-                incoming_status = (eval_data.get("summary") or {}).get("status")
-                # Only a new attempt after an explicit requeue can reopen an error.
-                if stored_status in ("PASS", "FAIL", "CANCELLED") or (
-                    stored_status == "ERROR"
-                    and (incoming_status != "RUNNING" or expected_attempt <= (stored_attempt or 0))
-                ):
-                    return RunPersistOutcome.TERMINAL_REFUSED  # terminal row wins
+                conflict = _eval_write_conflict(row[0] or {}, eval_data, expected_attempt)
+                if conflict is not None:
+                    return conflict
                 sanitized_eval_data = sanitize_postgres_strings({**eval_data, "queue_attempt": expected_attempt})
                 await sess.execute(
                     table.update()

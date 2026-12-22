@@ -255,6 +255,8 @@ class EvalSuiteCaseInput(BaseModel):
             raise ValueError("Each case requires exactly one of agent_id or team_id")
         if bool(self.judge_model_id) != bool(self.judge_model_provider):
             raise ValueError("judge_model_id and judge_model_provider must be set together")
+        if self.criteria and not self.criteria.strip():
+            raise ValueError("criteria cannot be whitespace")
         if not self.criteria and not self.expected_tool_calls:
             raise ValueError("Each case requires criteria or expected_tool_calls")
         return self
