@@ -260,7 +260,7 @@ def attach_routes(
         eval_types: Optional[List[EvalType]] = Depends(parse_eval_types_filter),
         suite_id: Optional[str] = Query(default=None, description="Filter by registered suite ID"),
         status: Optional[EvalRunStatus] = Query(
-            default=None, description="Filter by suite status (PASS, FAIL, RUNNING, ERROR or CANCELLED)"
+            default=None, description="Filter by suite status (PASS, FAIL, SAMPLE, RUNNING, ERROR or CANCELLED)"
         ),
         limit: Optional[int] = Query(default=20, description="Number of eval runs to return", ge=1),
         page: Optional[int] = Query(default=1, description="Page number", ge=1),
@@ -989,6 +989,8 @@ def attach_routes(
             overrides["user_id"] = creator_user_id
         selected = apply_case_overrides(selected, overrides)
         manifest = suite_manifest(eval_suite, selected) if "suite_id" in eval_input else None
+        if tag is not None or name is not None:
+            manifest = {**(manifest or {}), "sampled": True}
         # A case pinned to a session must not write into another user's session, as on the run routes.
         for case in selected:
             if case.session_id:

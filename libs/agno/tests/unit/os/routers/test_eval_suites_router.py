@@ -83,10 +83,13 @@ def db():
 
 @pytest.fixture
 def suite(db):
+    from agno.eval.metrics import ToolCalls
+
     agent = Agent(id="assistant", name="Assistant", db=db)
     return EvalSuite(
         id="assistant-quality",
         name="Assistant quality",
+        metrics=[ToolCalls()],
         agent=agent,
         cases=(
             Case(name="multiplies", input="10 times 5", expected_tool_calls=("multiply",), tags=("smoke",)),
@@ -197,7 +200,8 @@ def test_run_eval_suite_selects_by_tag_or_name(client, db):
         )
         none = client.post("/eval-suites/assistant-quality/runs", json={"tag": "nightly"}, headers=auth_header("alice"))
     assert [case["name"] for case in by_tag.json()["eval_data"]["cases"]] == ["multiplies"]
-    assert by_tag.json()["eval_data"]["summary"]["status"] == "PASS"
+    assert by_tag.json()["eval_data"]["summary"]["status"] == "SAMPLE"
+    assert by_tag.json()["eval_data"]["sampled"]
     assert [case["name"] for case in by_name.json()["eval_data"]["cases"]] == ["adds"]
     assert none.status_code == 400
     _, total = db.get_eval_runs(deserialize=False)
@@ -271,6 +275,13 @@ def _posted_suite(**overrides):
     }
     body.update(overrides)
     return body
+
+
+def test_posted_selection_is_always_a_sample(client):
+    with patch.object(Agent, "arun", side_effect=_tool_run):
+        body = _posted_suite(case_name="multiplies")
+        result = client.post("/eval-suites", json=body, headers=auth_header("alice")).json()["eval_data"]
+        assert result["sampled"] and result["summary"]["status"] == "SAMPLE"
 
 
 def test_run_eval_suite_from_body_persists_one_suite_run(client, db):
@@ -979,7 +990,7 @@ def test_run_eval_suite_in_background_claim_rereads_a_row_the_accepting_request_
         patch.object(Agent, "arun", side_effect=_tool_run),
     ):
         assert asyncio.run(arun_queued_eval_suite(queued.dbs, queued.agents, None, [suite], job, _holds_lease)) is True
-    assert queued.client.get(f"/eval-runs/{run_id}").json()["eval_data"]["summary"]["status"] == "PASS"
+    assert queued.client.get(f"/eval-runs/{run_id}").json()["eval_data"]["summary"]["status"] == "SAMPLE"
 
 
 def test_run_eval_suite_in_background_replay_after_a_delete_answers_the_ticket_status(queued, db):
@@ -1278,6 +1289,7 @@ def test_comparison_access_revocation_and_read_only_override(client, db):
         assert client.get(path + "/comparison", headers=read_only).json()["summary"] == saved["eval_data"]["comparison"]
         override = client.get(path + "/comparison", params={"baseline_run_id": other["id"]}, headers=alice).json()
         assert override["summary"]["counts"] == {"unchanged": 1, "filtered": 1}
+        assert override["summary"]["sampled"] is True
         assert client.get(path, headers=alice).json()["eval_input"]["baseline_run_id"] == base["id"]
         assert client.get(f"/eval-runs/{other['id']}/comparison", headers=alice).status_code == 400
         assert client.get(f"/eval-runs/{other['id']}/comparison", params=body, headers=alice).status_code == 200
@@ -1349,6 +1361,8 @@ def test_reclaimed_attempt_resumes_from_checkpoint_and_rejects_late_writes(queue
             await asyncio.sleep(0)
         if len(calls) == 3:
             retry = db.get_eval_run(run_id).eval_data
+            assert retry["measurements"][0]["count"] == 1
+            assert retry["id"] == run_id
             assert "error" not in retry
             assert retry["comparison"]["status"] == "RUNNING"
             assert retry["comparison"]["counts"] == {"unchanged": 1, "pending": 1}
@@ -1381,6 +1395,8 @@ def test_reclaimed_attempt_resumes_from_checkpoint_and_rejects_late_writes(queue
     result = db.get_eval_run(run_id).eval_data
     assert result["comparison"]["counts"] == {"unchanged": 2}
     assert result["cases"][0] == partial_data["cases"][0]
+    assert result["measurements"][0]["count"] == 2
+    assert result["comparison"]["paired"]["tool_calls"]["count"] == 2
 
 
 def test_queued_run_refuses_changed_instructions_for_same_agent(queued, suite):
