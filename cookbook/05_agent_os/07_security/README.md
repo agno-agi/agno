@@ -28,6 +28,7 @@ the documented construction smoke.
 | `user_isolation.py` | Restrict sessions and other user-owned data to the JWT subject |
 | `user_isolation_knowledge.py` | Read shared and owned knowledge content, but modify only owned rows |
 | [`declared_service_accounts.py`](declared_service_accounts.py) | Issue an expiring credential for a code-declared account and run a private workflow |
+| [`declared_service_accounts_server.py`](declared_service_accounts_server.py) | Manage named credentials from the AgentOS UI on a persistent local server |
 | `service_accounts.py` | Mint, use, list, and revoke opaque `agno_pat_` machine credentials |
 | `workos_byot.py` | Verify WorkOS JWKS tokens and read scopes from `permissions` |
 | `test_scopes.py` | Executable and pytest enforcement matrix |
@@ -245,6 +246,40 @@ of `PublicSurface`. Name the private workflow in the role's grants as shown
 above. A broad grant like `workflows:run` does not give the account access to
 private workflows. The account starts with no credentials. A Routine can use
 the identity without a token.
+
+### Test with the AgentOS UI
+
+Connect a local AgentOS at `http://127.0.0.1:7777` with JWT enabled.
+Set `JWT_VERIFICATION_KEY` in the repository root `.env` to the public PEM
+key from the connection settings. The [server example](declared_service_accounts_server.py)
+verifies RS256 signatures and allows the local UI on port 3000. It uses a
+fixed deployment ID and skips JWT audience matching for local testing.
+For production, enable `verify_audience=True` and set `audience` to the
+connected AgentOS ID.
+
+From the repository root, with the SDK environment activated, run
+
+```sh
+python cookbook/05_agent_os/07_security/declared_service_accounts_server.py
+```
+
+SQLite stores credentials in `tmp/docs-sync-demo.db`. For the public chat
+configuration, set `PAGE_DEMO_DB_URL` to a dedicated PostgreSQL database
+before starting. Only the Docs agent is public. The workflow echoes a
+revision and needs no model credentials.
+
+As an administrator, open **User Management → Service Accounts →
+docs-sync-worker → Tokens**. Add a token named `github-actions`. Save the
+one-time secret as `SYNC_DOCS_TOKEN` in a second terminal and try
+
+```sh
+curl -sS http://127.0.0.1:7777/workflows/sync-docs/runs \
+  -H "Authorization: Bearer $SYNC_DOCS_TOKEN" \
+  -F 'message={"revision":"release-v1"}' -F 'stream=false'
+```
+
+Check for `sa:docs-sync-worker` and `release-v1` in the response. Revoke
+the token in the UI and repeat the request. Expect HTTP 401.
 
 ### Issue and manage credentials
 
