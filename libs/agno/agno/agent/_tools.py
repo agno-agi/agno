@@ -822,7 +822,7 @@ def refuse_blank_answer(
     def is_blank(value: Any) -> bool:
         return isinstance(value, str) and not value.strip()
 
-    function = (functions or {}).get(tool.tool_name)
+    function = (functions or {}).get(tool.tool_name or "")
     try:
         parameters = signature(function.entrypoint).parameters if function and function.entrypoint else {}
     except (TypeError, ValueError):
