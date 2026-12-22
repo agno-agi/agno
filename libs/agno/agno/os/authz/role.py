@@ -53,7 +53,7 @@ READ: List[str] = ["agents:read", "teams:read", "workflows:read", "sessions:read
 # Run the agents, teams and workflows, and create and rename sessions.
 RUN: List[str] = ["agents:run", "teams:run", "workflows:run", "sessions:write"]
 
-# Platform access: the built-in components, the Company, schedules, the build tools and reading files.
+# Platform access: the built-in components, the Company, schedules, evaluations, build tools and file reads.
 # It does not include agent_os:admin.
 PLATFORM: List[str] = [
     # Each built-in by name, with the actions it is reached with. A role cannot hold an action wildcard.
@@ -89,6 +89,8 @@ PLATFORM: List[str] = [
     "schedules:read",
     "schedules:write",
     "schedules:delete",
+    "evals:read",
+    "evals:write",
     # What Super Agent's build tools ask for
     "components:read",
     "components:write",

@@ -42,6 +42,30 @@ it runs offline against a simulated issuer.
 | `17_built_ins_need_their_own_scope.py` | Super Agent and its helpers are never reached by a wildcard or type-wide scope: `teams:run` runs every team but Super Agent, which needs `teams:superagent:run`, `PLATFORM` or `agent_os:admin` |
 | `console.html` | A small browser console for driving the `/authz` admin API by hand |
 
+## Evaluation access for platform users
+
+Any role built with `READ + RUN + PLATFORM` can list registered suites and read
+results (`evals:read`). It can also run suites, submit custom evaluations, update
+runs and cancel them (`evals:write`). Runs can incur model costs. The caller
+still needs permission to run the target agent or team. With user isolation
+enabled, platform users can only see their own results. Deletion requires
+`evals:delete`, which `PLATFORM` omits. A member with only `READ + RUN` has
+no evaluation access.
+
+After upgrading Agno and restarting, newly created roles using `PLATFORM`
+include both scopes. AgentOS preserves existing stored scopes, even for roles
+originally defined in code. An administrator can add the missing permissions
+with `PATCH /authz/roles/{slug}/scopes`. Review any explicit denies first.
+The following request body grants both scopes and leaves other entries intact.
+
+```json
+{"upsert": ["evals:read", "evals:write"]}
+```
+
+AgentOS checks managed roles on each request, so users can keep their current
+tokens after a role update. If access comes only from scopes embedded in a
+token, update the issuer and obtain a new token.
+
 ## Start Here
 
 `01_managed_roles.py` needs no database server and no model key. It defines three
