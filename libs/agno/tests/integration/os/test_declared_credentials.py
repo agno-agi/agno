@@ -228,7 +228,7 @@ def test_migrate_legacy_and_expire_one_credential(tmp_path):
     app, _, path = server(db)
     with TestClient(app) as client:
         assert client.post(ROUTE, data=FIELDS, headers=bearer(secret)).status_code == 200
-        assert client.get(path + "/tokens", headers=ADMIN).status_code == 503
+        assert client.get(path + "/tokens", headers=admin_headers()).status_code == 503
     assert "role_id" not in {c["name"] for c in inspect(db.db_engine).get_columns(db.service_accounts_table_name)}
     assert not inspect(db.db_engine).has_table("agno_service_account_tokens")
 

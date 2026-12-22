@@ -4,8 +4,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from agno.db.sqlite.schemas import get_table_schema_definition
 from agno.db.schemas.service_account_tokens import DECLARED_ACCOUNT_COLUMNS
+from agno.db.sqlite.schemas import get_table_schema_definition
 from agno.db.utils import (
     AGGREGATE_METRICS_KEY_COLUMNS,
     COMPONENT_METRICS_KEY_COLUMNS,

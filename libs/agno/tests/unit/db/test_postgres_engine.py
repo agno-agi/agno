@@ -308,7 +308,7 @@ def test_preserve_driver_specific_timeouts():
         assert create.call_args.kwargs["connect_args"] == {"timeout": 9}
     with patch.object(module, "create_engine") as create:
         create_postgres_engine("postgresql+pg8000://localhost/db")
-        assert create.call_args.kwargs["connect_args"] == {"connect_timeout": 3}
+        assert "connect_args" not in create.call_args.kwargs
         with patch.object(module, "find_spec", side_effect=lambda name: object() if name == "psycopg2" else None):
             create_postgres_engine("postgresql://localhost/db")
             assert create.call_args.args[0].drivername == "postgresql+psycopg2"

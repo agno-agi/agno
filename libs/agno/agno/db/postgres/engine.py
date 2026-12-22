@@ -15,9 +15,7 @@ _CONNECT_TIMEOUT = 3
 _PoolerMode = Literal["direct", "session", "transaction", "statement"]
 
 
-def _engine_options(
-    url: URL, *, pooler_mode: Optional[_PoolerMode] = None, **kwargs: Any
-) -> Dict[str, Any]:
+def _engine_options(url: URL, *, pooler_mode: Optional[_PoolerMode] = None, **kwargs: Any) -> Dict[str, Any]:
     if pooler_mode is not None:
         if pooler_mode not in ("direct", "session", "transaction", "statement"):
             raise ValueError("pooler_mode must be direct, session, transaction or statement")

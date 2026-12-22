@@ -11,8 +11,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from agno.db.schemas.service_account_tokens import (
     DECLARED_ACCOUNT_COLUMNS,
-    credential_token_table,
     credential_audit_table,
+    credential_token_table,
 )
 
 
