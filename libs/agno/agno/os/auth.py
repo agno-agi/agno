@@ -41,8 +41,18 @@ def verify_internal_service_request(request: Request) -> bool:
     return True
 
 
+async def _verify_public_run_token(request: Request) -> bool:
+    """A DB-only deployment has no outer auth middleware. Verify a supplied PAT here."""
+    if getattr(request.state, "_agno_verified_pat_app", None) is request.app:
+        return True
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not token.startswith(SERVICE_ACCOUNT_TOKEN_PREFIX):
+        return False
+    return await _authenticate_service_account(request, token, treat_unverifiable_as_anonymous=False)
+
+
 async def require_verified_public_workflow(request: Request, settings: AgnoAPISettings, workflow_id: str) -> None:
-    """Require real bearer verification on selected workflows, including open instances."""
+    """Require real bearer verification on bounded workflow routes, including open instances."""
     headers = request.headers.getlist("authorization")
     if len(headers) != 1 or not headers[0].lower().startswith("bearer ") or not headers[0][7:]:
         raise HTTPException(status_code=401, detail="Authorization required")
@@ -64,7 +74,7 @@ async def require_verified_public_workflow(request: Request, settings: AgnoAPISe
         action = "read" if request.method == "GET" else "run"
         if not await acheck_resource_access(request, workflow_id, "workflows", action):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
-    request.state._agno_public_workflow = True
+    request.state._agno_public_workflow_app = request.app
 
 
 @lru_cache(maxsize=1)
@@ -688,6 +698,13 @@ def get_authentication_dependency(settings: AgnoAPISettings):
     """
 
     async def auth_dependency(request: Request, credentials: HTTPAuthorizationCredentials = Depends(security)) -> bool:
+        # A DB-only child has no AuthMiddleware to recheck a parent's PAT against its own route and database.
+        pat_app = getattr(request.state, "_agno_verified_pat_app", None)
+        if pat_app is not None and pat_app is not request.app:
+            if not credentials or not credentials.credentials.startswith(SERVICE_ACCOUNT_TOKEN_PREFIX):
+                raise HTTPException(status_code=401, detail="Invalid authentication token")
+            return await _authenticate_service_account(request, credentials.credentials)
+
         # If JWT authorization is enabled via settings (authorization=True on AgentOS)
         if settings and settings.authorization_enabled:
             return True
@@ -1059,18 +1076,7 @@ def require_resource_access(resource_type: str, action: str, resource_id_param: 
 
         # Get the resource_id from path parameters
         resource_id = request.path_params.get(resource_id_param)
-        # A verified public workflow GET is authorized as a read, even where the route's
-        # nominal action is stricter (main's public-workflow path).
-        effective_action = (
-            "read"
-            if (
-                getattr(request.state, "_agno_public_workflow", False)
-                and resource_type == "workflows"
-                and request.method == "GET"
-            )
-            else action
-        )
-        if resource_id and not await acheck_resource_access(request, resource_id, resource_type, effective_action):
+        if resource_id and not await acheck_resource_access(request, resource_id, resource_type, action):
             # Record the per-resource DENY. The route gate already logged an allow for
             # this request (with the concrete resource in the path), so a per-resource
             # ALLOW would only duplicate it -- but a per-resource DENY is otherwise
@@ -1084,7 +1090,7 @@ def require_resource_access(resource_type: str, action: str, resource_id_param: 
                 allowed=False,
                 target=f"{request.method} /{resource_type}/{resource_id}",
                 principal=getattr(request.state, "user_id", None),
-                required_scopes=[f"{resource_type}:{resource_id}:{effective_action}"],
+                required_scopes=[f"{resource_type}:{resource_id}:{action}"],
                 scopes=list(getattr(request.state, "scopes", None) or []),
                 claims=getattr(request.state, "claims", None),
                 reason="resource_access_denied",
