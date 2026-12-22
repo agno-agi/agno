@@ -19,7 +19,7 @@ def _number(value: Any, unit: str = "") -> str:
     if unit == "USD":
         return ("-" if value < 0 else "") + f"${abs(value):.5f}"
     if unit == "ms":
-        return f"{value:,.1f} ms"
+        return f"{value:,.1f} ms" if abs(value) >= 0.05 else "0.0 ms"
     return f"{value:.3g}"
 
 
@@ -120,8 +120,8 @@ def _detail(console: Console, row: Any) -> None:
             ("Last text", "last_text_ms"),
             ("Completion", "completion_ms"),
         ):
-            if key in t:
-                line(label, _number(t[key], "ms"))
+            if key in t or key == "provider_ttft_ms":
+                line(label, _number(t.get(key), "ms"))
         if not t["complete"]:
             line("Stream", "INCOMPLETE")
         line(
@@ -213,10 +213,26 @@ def _comparison(console: Console, report: SuiteComparison, verbose: bool = False
     if s.comparable < sum(s.counts.values()):
         console.print(f"  Excluded {sum(s.counts.values()) - s.comparable} from paired measurements", style="yellow")
     if s.changed_settings:
-        console.print("  Changed  " + ", ".join(s.changed_settings), markup=False)
+        for setting in s.changed_settings:
+            label = setting.removesuffix("_fingerprint").replace("_", " ")
+            setting_values = {
+                (str((c.baseline.target or {}).get(setting)), str((c.candidate.target or {}).get(setting)))
+                for c in report.cases
+                if c.baseline and c.candidate and setting in c.changes
+            }
+            detail = ""
+            if len(setting_values) == 1 and not setting.endswith("_fingerprint"):
+                old_value, new_value = setting_values.pop()
+                detail = f"  {old_value} → {new_value}"
+            console.print(f"  Changed  {label}{detail}", markup=False)
+    timed = int(s.paired.get("first_text_ms", {}).get("count", 0))
+    if timed < s.passed_both and any(
+        c.candidate and c.candidate.timing.get("model_requests") is not None for c in report.cases
+    ):
+        console.print(f"  Complete stream pairs {timed}/{s.passed_both} passing pairs", style="yellow")
     table = _table("Paired measurements", "Baseline", "Candidate", "Paired Δ", "Pairs")
     for k, m in s.paired.items():
-        if not verbose and k in ("first_request_ms", "last_text_ms", "reciprocal_rank"):
+        if not verbose and k in ("first_request_ms", "last_text_ms"):
             continue
         unit = "ms" if k.endswith("_ms") else "USD" if k.endswith("_cost") else ""
         name = k.removesuffix("_ms").replace("_", " ").capitalize()
@@ -250,10 +266,12 @@ def _comparison(console: Console, report: SuiteComparison, verbose: bool = False
                 descriptions.append("page evidence changed" if key == "pages" else key.replace("_", " "))
             outcome = "same verdict" if row.outcome == "unchanged" else row.outcome.replace("_", " ")
             console.print(
-                f"  {outcome.upper():12} {row.name}   {', '.join(descriptions)}",
+                f"  {outcome.upper():12} {row.name}",
                 markup=False,
                 style="red" if row.outcome == "regressed" else "cyan",
             )
+            if descriptions:
+                console.print("    " + "  ·  ".join(descriptions), markup=False)
             if verbose or row.outcome == "regressed":
                 for side, item in (("Before", row.baseline), ("After", row.candidate)):
                     if item:
