@@ -17,6 +17,7 @@ from agno.db.schemas.jobs import QueuedJob
 from agno.eval.suite import Case, CaseResult, EvalSuite, arun_cases
 from agno.eval.utils import async_log_eval
 from agno.exceptions import AgnoError, RunCancelledException
+from agno.models.base import Model
 from agno.models.utils import get_model
 from agno.os.auth import INTERNAL_SCHEDULER_USER_ID, get_auth_token_from_request, get_authentication_dependency
 from agno.os.job_queue import (
@@ -663,7 +664,7 @@ def attach_routes(
             default_model = None
             if (
                 hasattr(agent, "model")
-                and agent.model is not None
+                and isinstance(agent.model, Model)
                 and eval_run_input.model_id is not None
                 and eval_run_input.model_provider is not None
             ):

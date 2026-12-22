@@ -177,7 +177,7 @@ class System:
 
     async def block(self, run_context):
         """The run lines Super Agent is sent with this run."""
-        return "\n".join(lines_of(await self.os.manager._message_context.aread(run_context)))
+        return "\n".join(lines_of(await self.os.manager.context.__acall__(run_context)))
 
 
 @pytest.fixture(autouse=True)
@@ -269,13 +269,19 @@ def test_a_plain_runner_still_runs_in_the_turn(tmp_path):
 
 def test_the_prompt_says_when_to_start_in_the_background():
     said = " ".join(MANAGER_INSTRUCTIONS.split())
-    assert "start it with start_background_run and carry on" in said
-    assert "never say it completed before you have been shown that it ended" in said
-    # A named component run is a run: it is a Task only when the person asks for the record.
-    assert "that is a run, and becomes a Task only when the person asks for a Task" in said
+    # The instructions say a run is in the turn or in the background; the tool says when to use it.
+    assert "use the run tools to run it now or in the background" in said
+    assert "Use it when the person says not to wait, or the work is long." in " ".join(
+        BackgroundRunTools.astart_background_run.__doc__.split()
+    )
+    assert "Only say it finished once you see the result" in said
+    # A named component run is a run: a result wanted back in the chat is not a Task.
+    from agno.os.manager.prompts import COMPANY_INSTRUCTIONS
+
+    assert "Work whose result the person wants back in this chat is a run." in " ".join(COMPANY_INSTRUCTIONS.split())
     # What it is shown depends on the model, so the block is described outside the fixed text.
-    assert _HEADER not in MANAGER_INSTRUCTIONS and f'under "{_HEADER}"' in " ".join(SHOWN.split())
-    assert "you are not shown their state" in NOT_SHOWN and _HEADER not in NOT_SHOWN
+    assert _HEADER not in MANAGER_INSTRUCTIONS and f'"{_HEADER}" also lists background runs started here' in SHOWN
+    assert "context doesn’t show the status of background runs" in NOT_SHOWN and _HEADER not in NOT_SHOWN
 
 
 # ----------------------------------------------------------------- the start
@@ -895,6 +901,48 @@ def test_each_state_of_a_run_is_one_line_in_plain_words(mode, status, words):
     since = time.strftime("%H:%M UTC", time.gmtime(at))
     changed = "" if status in ("PENDING", "RUNNING") else " " + CHANGED
     assert block(Runs(stored), run_context, mode) == f"{LINE}{words} since {since}.{changed}"
+
+
+@modes
+@pytest.mark.parametrize("status", ["COMPLETED", "ERROR", "CANCELLED"])
+@pytest.mark.parametrize("posted", [True, False])
+def test_only_confirmed_slack_delivery_suppresses_a_fallback(mode, status, posted, tmp_path):
+    run_context = person()
+    run_context.metadata = {"slack_thread_ts": "100.0"}
+    stored = listed_run(run_context)
+    db = Runs(stored)
+    assert block(db, run_context, mode) == LINE + "running."
+    stored["status"] = "PAUSED"
+    run_context.run_id = "run-2"
+    assert block(db, run_context, mode) == f"{LINE}paused for a person. {CHANGED}"
+    stored["status"] = status
+    run_context.run_id = "run-3"
+    receipts_db = SqliteDb(db_file=str(tmp_path / "receipts.db"))
+    if posted:
+        receipts = linked_work._SlackReceipts(receipts_db, run_context.session_id, "100.0")
+        asyncio.run(receipts.arecord("r-1"))
+    work = LinkedWork(None, run_db=lambda _: [db], receipt_db=receipts_db)
+    lines = read(work, run_context, mode)
+    if not posted:
+        assert len(lines) == 1 and CHANGED in lines[0]
+        run_context.run_id = "run-4"
+        assert read(work, run_context, mode) == []
+    else:
+        assert lines == []
+    receipts_db.close()
+    # The Slack delivery sweep and an explicit status question can both still look up the result.
+    entry = linked_work.run_entry(run_context, "r-1")
+    assert entry["ended"] and linked_work.stored_run(entry, stored, run_context) is stored
+
+
+@modes
+def test_enabling_slack_reports_does_not_hide_earlier_unreported_work(mode):
+    run_context = person()
+    stored = listed_run(run_context)
+    run_context.metadata = {"slack_thread_ts": "100.0"}
+    run_context.run_id = "run-2"
+    stored["status"] = "COMPLETED"
+    assert block(Runs(stored), run_context, mode) == f"{LINE}finished. {CHANGED}"
 
 
 @modes

@@ -5,15 +5,21 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from uuid import NAMESPACE_URL, uuid5
 
 import httpx
+from slack_sdk.errors import SlackApiError
 
 from agno.exceptions import InputCheckError, UnsupportedMediaError
 from agno.media import Audio, File, Image, Video
+from agno.os.interfaces.slack.builders import build_dismissible_blocks
 from agno.utils.log import log_error, log_warning
 
 DEFAULT_SUGGESTED_PROMPTS: List[Dict[str, str]] = [{"title": "Get started", "message": "What can you help me with?"}]
 # Slack error codes a users.info or bots.info lookup fails with on every attempt: no users:read scope,
 # no such user, no such bot, or a token whose own user or workspace is deactivated
 _PERMANENT_LOOKUP_ERRORS = frozenset({"missing_scope", "user_not_found", "bot_not_found", "account_inactive"})
+# Codes Slack gives a layout it refuses; the message is then posted again as text
+REJECTED_LAYOUT_CODES = frozenset(
+    {"invalid_blocks", "invalid_blocks_format", "msg_blocks_too_long", "invalid_arguments"}
+)
 # Slack's streaming_state of a message whose stream is still open
 _STREAMING = "in_progress"
 
@@ -29,6 +35,11 @@ def slack_error_code(exc: BaseException) -> Optional[str]:
     return None
 
 
+def escape_slack_text(text: str) -> str:
+    # Slack reads &, < and > in plain text as entities and links, so data shows as written only when escaped
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
 def run_error_reply(exc: BaseException, fallback: str, unsupported_files: str) -> str:
     # A media refusal names the adapter class, so it gets a plain line; other input checks say what to change
     if isinstance(exc, UnsupportedMediaError):
@@ -36,6 +47,23 @@ def run_error_reply(exc: BaseException, fallback: str, unsupported_files: str) -
     if isinstance(exc, InputCheckError):
         return str(exc)
     return fallback
+
+
+def is_slack_session(entity_id: str, session_id: Any) -> bool:
+    """Include legacy Slack sessions that identify a thread but have no channel to reply to."""
+    return isinstance(session_id, str) and session_id.startswith(f"{entity_id}:")
+
+
+def thread_of_session(entity_id: str, session_id: Any) -> Optional[Tuple[str, str]]:
+    """The channel and thread a Slack session of this entity is the conversation of, or None."""
+    prefix = f"{entity_id}:"
+    if not is_slack_session(entity_id, session_id):
+        return None
+    # Legacy "{entity_id}:{thread_ts}" sessions name no channel
+    coordinates = session_id[len(prefix) :].split(":")
+    if len(coordinates) != 2 or not all(coordinates):
+        return None
+    return coordinates[0], coordinates[1]
 
 
 async def resolve_session_id(
@@ -113,6 +141,10 @@ def build_run_metadata(
         metadata["action_token"] = ctx["action_token"]
     if ctx.get("message_ts"):
         metadata["slack_message_ts"] = ctx["message_ts"]
+    if ctx.get("choice") is not None:
+        metadata["slack_choice"] = ctx["choice"]
+    if ctx.get("team_id"):
+        metadata["slack_team_id"] = ctx["team_id"]
     return metadata or None
 
 
@@ -494,11 +526,22 @@ async def upload_response_media_async(async_client: Any, response: Any, channel_
                 log_error(f"Failed to upload {attr.rstrip('s')}: {str(e)}")
 
 
-async def post_ephemeral(client: Any, channel: str, user: str, text: str, thread_ts: Optional[str] = None) -> None:
+async def post_ephemeral(client: Any, channel: str, user: str, text: str, thread_ts: Optional[str] = None) -> bool:
+    # Rich text shows the note as typed: only <@U…> mentions and "* " lines are converted, other markup stays literal
+    kwargs: Dict[str, Any] = dict(channel=channel, user=user, text=text, thread_ts=thread_ts)
     try:
-        await client.chat_postEphemeral(channel=channel, user=user, text=text, thread_ts=thread_ts)
+        try:
+            # A private note stays in the channel until reload, so it carries a Dismiss button to close it
+            await client.chat_postEphemeral(**kwargs, blocks=build_dismissible_blocks(text))
+        except SlackApiError as exc:
+            # A layout Slack refuses, e.g. a very long note, is still shown as its text
+            if slack_error_code(exc) not in REJECTED_LAYOUT_CODES:
+                raise
+            await client.chat_postEphemeral(**kwargs)
+        return True
     except Exception as exc:
         log_error(f"[HITL] chat_postEphemeral failed: {exc}")
+        return False
 
 
 async def update_message(client: Any, channel: str, ts: str, text: str, blocks: List[Dict[str, Any]]) -> bool:
@@ -578,9 +621,11 @@ async def send_slack_message_async(
         )
 
 
-def slack_run_id(team_id: str, entity_id: str, channel_id: str, message_ts: str) -> str:
+def slack_run_id(team_id: str, entity_id: str, channel_id: str, message_ts: str, choice: Optional[int] = None) -> str:
     # One run per message and entity: a redelivery, a paired app_mention or a second app serving it shares the run
-    return str(uuid5(NAMESPACE_URL, f"agno:slack:{team_id}:{entity_id}:{channel_id}:{message_ts}"))
+    key = f"agno:slack:{team_id}:{entity_id}:{channel_id}:{message_ts}"
+    # One run per choice on a view: the same button runs once, another button is a new turn
+    return str(uuid5(NAMESPACE_URL, key if choice is None else f"{key}:choice:{choice}"))
 
 
 async def start_status(

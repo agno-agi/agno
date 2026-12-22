@@ -4202,7 +4202,13 @@ class MongoDb(BaseDb):
             raise e
 
     def update_schedule(
-        self, schedule_id: str, user_id: Optional[str] = None, *, preserve_updated_at: bool = False, **kwargs: Any
+        self,
+        schedule_id: str,
+        user_id: Optional[str] = None,
+        *,
+        preserve_updated_at: bool = False,
+        expected_routine: Optional[Dict[str, Any]] = None,
+        **kwargs: Any,
     ) -> Optional[Dict[str, Any]]:
         from agno.db.schemas.scheduler import validate_schedule_update
 
@@ -4221,6 +4227,8 @@ class MongoDb(BaseDb):
             query: Dict[str, Any] = {"id": schedule_id}
             if user_id is not None:
                 query["user_id"] = user_id
+            if expected_routine is not None:
+                query["$and"] = [{key: {"$eq": value}} for key, value in expected_routine.items()]
             result = collection.update_one(query, {"$set": kwargs})
             if result.matched_count == 0:
                 return None
@@ -4339,7 +4347,15 @@ class MongoDb(BaseDb):
             log_error(f"Error stamping schedule provenance: {e}")
             raise
 
-    def claim_due_schedule(self, worker_id: str, lock_grace_seconds: int = 300) -> Optional[Dict[str, Any]]:
+    def claim_due_schedule(
+        self,
+        worker_id: str,
+        lock_grace_seconds: int = 300,
+        *,
+        exclude_managed_by: Optional[str] = None,
+        exclude_schedule_id: Optional[str] = None,
+        allowed_endpoints_by_owner: Optional[Dict[str, List[str]]] = None,
+    ) -> Optional[Dict[str, Any]]:
         try:
             collection = self._get_collection(table_type="schedules")
             if collection is None:
@@ -4351,6 +4367,18 @@ class MongoDb(BaseDb):
             result = collection.find_one_and_update(
                 {
                     "enabled": True,
+                    **({"managed_by": {"$ne": exclude_managed_by}} if exclude_managed_by is not None else {}),
+                    **({"id": {"$ne": exclude_schedule_id}} if exclude_schedule_id is not None else {}),
+                    **(
+                        {
+                            "$nor": [
+                                {"managed_by": owner, "endpoint": {"$nin": endpoints}}
+                                for owner, endpoints in allowed_endpoints_by_owner.items()
+                            ]
+                        }
+                        if allowed_endpoints_by_owner
+                        else {}
+                    ),
                     "next_run_at": {"$lte": now},
                     "$or": [
                         {"locked_by": None},

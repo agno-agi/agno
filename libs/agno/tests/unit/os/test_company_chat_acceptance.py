@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -62,7 +63,9 @@ def test_asked_work_is_ready_with_the_person_as_accepter_and_mini_agent_as_execu
     client, db, agent_os, queue = system
     reply = add(agent_os, context())
     task = only_task(db)
-    assert reply.startswith("Added") and "Ready and not started" in reply and task["id"] in reply, reply
+    assert reply.startswith("Added") and "Ready and waits until someone starts it" in reply and task["id"] in reply, (
+        reply
+    )
     assert (task["status"], task["accepted_by"], task["user_id"]) == ("ready", "alice", "alice")
     assert (task["executor_type"], task["executor_id"]) == ("agent", MINI_AGENT_ID)
     assert (task["project_id"], task["goal_id"], task["origin"]) == (DEFAULT_PROJECT_ID, None, "human")
@@ -256,6 +259,7 @@ def test_work_for_an_executor_that_pushes_code_is_a_proposal_the_person_confirms
     reply = add(agent_os, context(), start=True, executor_type="agent", executor_id="writer")
     task = only_task(db)
     assert reply.startswith("Recorded") and "runs in a sandbox and can push code" in reply, reply
+    assert "start_and_open_pr_in" in reply and company_tasks.task_revision(task) in reply
     assert (task["status"], task["accepted_by"], task["executor_id"], task["job_id"], task["goal_id"]) == (
         "backlog",
         None,
@@ -322,6 +326,85 @@ def test_a_routine_a_person_creates_through_the_api_accepts_its_own_proposals(po
     assert saved[0]["principal_id"] == saved[1]["principal_id"] == "alice"
     assert saved[0]["scopes"] == saved[1]["scopes"]
     assert first[AUTHORIZATION_KEY].keys() == second[AUTHORIZATION_KEY].keys()
+
+
+@pytest.mark.parametrize("via", ["api", "chat", "sync_chat"])
+def test_another_member_can_trigger_a_findings_only_routine(policy, via, monkeypatch, tmp_path):  # noqa: F811
+    scopes = [*POLICY_SCOPES, "findings:read", "findings:write"]
+    goal_id = goal(policy)
+    path = tmp_path / "notes.md"
+    path.write_text("Acme is ready for testing.")
+    policy.manager.create_source(goal_id=goal_id, type="markdown", reference=str(path))
+    routine = {"goal_id": goal_id, "name": "watch", "skills": ["scan-sources", "report-finding"]}
+    if via == "api":
+        response = policy.client.post("/company/routines", json=routine, headers=policy_headers(scopes))
+        assert response.status_code == 201, response.text
+        created = response.json()
+        note = created["auto_accept_note"]
+    else:
+        tools = company_tools(policy)
+        args = dict(**routine, _agno_run_context=policy_chat(scopes))
+        created = json.loads(
+            asyncio.run(tools.acreate_goal_routine(**args)) if via == "chat" else tools.create_goal_routine(**args)
+        )
+        note = created["auto_accept"]
+
+    routine_id = created["id"]
+    policy.app.state.scheduler_executor = policy.executor
+    monkeypatch.setattr(policy.executor, "_get_client", AsyncMock())
+    monkeypatch.setattr(
+        policy.executor, "_background_run", AsyncMock(return_value={"status": "success", "status_code": 200})
+    )
+    triggered = policy.client.post(
+        f"/company/routines/{routine_id}/trigger", headers=policy_headers(scopes, user="bob")
+    )
+    assert triggered.status_code == 200, triggered.text
+    assert triggered.json()["user_id"] == "bob"
+    assert policy.stored(routine_id)["metadata"]["auto_accept"] is False
+    assert grant(policy, routine_id) is None
+    assert note.startswith("Auto-accept is off") and "Findings" in note
+
+
+@pytest.mark.parametrize("via", ["setup", "chat", "sync_chat"])
+def test_goal_creation_leaves_auto_accept_off_for_findings_only(policy, via):  # noqa: F811
+    scopes = [*POLICY_SCOPES, "findings:read", "findings:write"]
+    routines = [{"name": "watch", "skills": ["report-finding"]}, {"name": "work", "skills": ["propose-task"]}]
+    if via == "setup":
+        response = policy.client.post(
+            "/company/setup", json={"name": "Docs", "routines": routines}, headers=policy_headers(scopes)
+        )
+        assert response.status_code == 201, response.text
+        created = response.json()
+    else:
+        tools = company_tools(policy)
+        args = dict(name="Docs", routines=[Routine(**r) for r in routines], _agno_run_context=policy_chat(scopes))
+        created = json.loads(
+            asyncio.run(tools.acreate_company_goal(**args)) if via == "chat" else tools.create_company_goal(**args)
+        )
+    by_name = {policy.db.get_schedule(i)["name"].split(".", 1)[1]: i for i in created["metadata"]["routine_ids"]}
+    assert "Findings" in created["routines_auto_accept"]["watch"]
+    assert policy.stored(by_name["watch"])["metadata"]["auto_accept"] is False
+    assert grant(policy, by_name["watch"]) is None
+    assert bool(grant(policy, by_name["work"])) == (via != "sync_chat")
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"skills": ["report-finding", "propose-task"]},
+        {"skills": ["report-finding"], "template": "intake"},
+        {"skills": ["report-finding"], "auto_accept": True},
+    ],
+)
+def test_reporting_preserves_proposal_defaults_and_explicit_auto_accept(policy, options):  # noqa: F811
+    response = policy.client.post(
+        "/company/routines",
+        json={"goal_id": goal(policy), "name": "watch", **options},
+        headers=policy_headers([*POLICY_SCOPES, "findings:read", "findings:write"]),
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["auto_accept_note"].startswith("Auto-accept is on")
+    assert grant(policy, response.json()["id"])["user_id"] == "alice"
 
 
 def test_a_routine_created_with_auto_accept_off_stays_off(policy):  # noqa: F811
@@ -541,7 +624,7 @@ def test_the_default_policy_leaves_a_task_in_the_default_project_for_a_person(po
 def test_a_task_added_to_be_started_later_is_not_picked_up_by_the_automation_tick(policy):  # noqa: F811
     tools = CompanyTaskTools(policy.os)
     added = asyncio.run(tools.aadd_company_task("Later", "Do it.", False, _agno_run_context=policy_chat()))
-    assert added.endswith("It is Ready and not started."), added
+    assert added.endswith("It is Ready and waits until someone starts it."), added
     held = only_task(policy.db)
     assert held["transitions"][-1]["start_on_request"] is True
     # A Task accepted in the Company pages is still picked up, as before.
@@ -658,9 +741,11 @@ def test_a_task_added_for_later_is_still_held_after_a_return_to_backlog(policy, 
     assert started.startswith("Queued"), started
 
 
-def test_a_routine_created_in_chat_is_triggered_by_hand_where_authorization_is_off(tmp_path):
-    # A deployment that checks no permissions and knows no caller: the chat's user id is only a label.
-    system = PolicySystem(tmp_path, authorization=False)  # noqa: F811
+@pytest.mark.parametrize("user_isolation", [False, True])
+def test_a_routine_created_in_chat_is_triggered_by_hand_where_authorization_is_off(tmp_path, user_isolation):
+    # A deployment that checks no permissions: the chat's user id is only a label, with or without user
+    # isolation, and an administrator of the control plane sends none at all.
+    system = PolicySystem(tmp_path, authorization=False, user_isolation=user_isolation)  # noqa: F811
     try:
         goal_id = system.client.post("/company/goals", json={"name": "Docs"}).json()["id"]
         sam = RunContext(run_id="r", session_id="s", user_id="sam", authorization=None)

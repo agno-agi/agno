@@ -1,20 +1,23 @@
-"""Super Agent pauses, resumes and deletes schedules for the person in chat.
+"""Super Agent pauses, resumes and deletes schedules, and runs a Routine, for the person in chat.
 
 Every change goes through the handler of the API route that makes it, as the chatting person. The
 rules are the API's: a person changes their own schedules, a person with the Routine permissions
-pauses and resumes a Routine, and an administrator pauses, resumes and deletes any schedule and
+pauses, resumes and runs a Routine, and an administrator pauses, resumes and deletes any schedule and
 pauses and resumes Company automation. A refusal says why, and what works.
 """
 
+import asyncio
 import re
+import time
 from dataclasses import dataclass, replace
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 from weakref import ReferenceType, ref
 
 from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID, Schedule
 from agno.run import RunContext
 from agno.tools.company import _OptionalString
 from agno.tools.toolkit import Toolkit
+from agno.utils.log import log_error
 
 # What a person is told when Company automation is paused. The Scheduler page says the same.
 AUTOMATION_PAUSED_EFFECT = (
@@ -24,6 +27,17 @@ AUTOMATION_PAUSED_EFFECT = (
     "and start Tasks."
 )
 _ADMIN_ONLY = "Only an administrator can {action} it. Ask an administrator to ask here."
+# Words a person adds when they name a Routine. Its name need not hold them.
+_ADDED_WORDS = {"the", "a", "an", "my", "our", "routine", "routines"}
+_ADDED_WORDS |= {"hourly", "daily", "nightly", "weekly", "monthly", "quarterly", "yearly"}
+# How long run_routine waits for AgentOS to record the run it started.
+RUN_START_WAIT_SECONDS = 10.0
+
+
+def _log_failure(run: "asyncio.Task[Any]") -> None:
+    error = None if run.cancelled() else run.exception()
+    if error is not None:
+        log_error(f"{run.get_name()} failed after run_routine had answered: {error!r}")
 
 
 @dataclass(frozen=True)
@@ -55,7 +69,8 @@ class _Route:
     @classmethod
     def for_schedule(cls, agent_os: Any, schedule: Schedule, action: str) -> "_Route":
         routine = _kind(schedule) == "routine" and agent_os._routine_api_pause is not None
-        route = action if routine else {"pause": "disable", "resume": "enable", "delete": "delete"}[action]
+        plain = {"pause": "disable", "resume": "enable", "delete": "delete", "trigger": "trigger"}
+        route = action if routine else plain[action]
         base = f"/company/routines/{schedule.id}" if routine else f"/schedules/{schedule.id}"
         return cls(route, base, routine)
 
@@ -86,12 +101,33 @@ def _routine_name(schedule: Schedule) -> str:
     return schedule.name.removeprefix(goal_id + ".") if goal_id else schedule.name
 
 
+def _archived(schedule: Schedule) -> bool:
+    metadata = (schedule.payload or {}).get("metadata")
+    return isinstance(metadata, dict) and metadata.get("deleted_at") is not None
+
+
+def _paused_by(schedule: Schedule) -> str:
+    """What paused a schedule, as far as it is stored."""
+    reason = schedule.disabled_reason or ""
+    if reason == "company_goal_archived":
+        return "AgentOS paused it when its Goal was archived."
+    if reason.startswith("target_archived:"):
+        return "AgentOS paused it when its executor was archived."
+    if reason.startswith("endpoint_drift:"):
+        return "AgentOS paused it because its endpoint no longer matches its executor."
+    if reason:
+        return f"AgentOS paused it: {reason}."
+    return "A person paused it, or it was created paused. AgentOS does not store who."
+
+
 class ScheduleControlTools(Toolkit):
-    """Pause, resume or delete one schedule, named by ID or by name."""
+    """Pause, resume or delete one schedule, or run one Routine, named by ID or by name."""
 
     def __init__(self, agent_os: Any):
         self._agent_os: ReferenceType[Any] = ref(agent_os)
         names = ["pause_schedule", "resume_schedule", "delete_schedule"]
+        if getattr(agent_os, "_company_db", None) is not None:
+            names.append("run_routine")
         super().__init__(
             name="schedule_control",
             tools=[getattr(self, name) for name in names],
@@ -219,6 +255,30 @@ class ScheduleControlTools(Toolkit):
         return re.sub(r"[\s-]+", " ", name.casefold()).strip()
 
     @staticmethod
+    def _meant(given: str, routines: List[Schedule]) -> List[Schedule]:
+        """The Routines a person means by words that are no Routine's exact name.
+
+        "The weekly AgentOS maintenance Routine" means agentos-maintenance: every word said is in
+        the name, apart from words a person adds, such as "the", "weekly" and "Routine". Several
+        Routines can fit. Those whose names hold the most of what was said are kept, and of those
+        the ones whose whole name was said. More than one is left for the person to choose from.
+        """
+
+        def words(text: str) -> Set[str]:
+            return set(re.findall(r"[^\W_]+", text.casefold()))
+
+        said = words(given)
+        needed = said - _ADDED_WORDS
+        named = [(routine, words(_routine_name(routine))) for routine in routines]
+        named = [(routine, name) for routine, name in named if needed and needed <= name]
+        if not named:
+            return []
+        most = max(len(said & name) for _, name in named)
+        named = [(routine, name) for routine, name in named if len(said & name) == most]
+        whole = [routine for routine, name in named if name <= said]
+        return whole or [routine for routine, _ in named]
+
+    @staticmethod
     def _owner(schedule: Schedule) -> Tuple[str, Optional[str]]:
         if schedule.managed_by == "company":
             return "company", _goal_id(schedule)
@@ -242,6 +302,9 @@ class ScheduleControlTools(Toolkit):
                 schedules = await manager.alist_all()
             except Exception as exc:
                 raise LookupError("Could not read the schedule list. Try again.") from exc
+            if action == "trigger":
+                # Only a schedule Company manages is a Routine. A name does not mean an archived one.
+                schedules = [s for s in schedules if _kind(s) in ("routine", "company") and not _archived(s)]
             spoken = self._spoken(given)
             matches = [
                 s
@@ -253,6 +316,10 @@ class ScheduleControlTools(Toolkit):
                     and spoken in (self._spoken(s.name), self._spoken(_routine_name(s)))
                 )
             ]
+            if action == "trigger" and not matches:
+                matches = self._meant(given, [s for s in schedules if caller.visible(s) and _kind(s) == "routine"])
+        if action == "trigger":
+            matches = [s for s in matches if _kind(s) in ("routine", "company")]
 
         accessible = []
         for schedule in matches:
@@ -292,12 +359,15 @@ class ScheduleControlTools(Toolkit):
         if len(accessible) == 1:
             return accessible[0]
         if not accessible:
+            noun = "Routine" if action == "trigger" else "schedule"
             raise LookupError(
-                f"no schedule has the ID or the name '{given}' that you can access. Ask the person for its ID."
+                f"no {noun} has the ID or the name '{given}' that you can access. Ask the person for its ID."
             )
         choices = [item[0] for item in accessible]
         goals = await self._goal_names(caller.agent_os, choices)
         listed = "; ".join(f"{s.id} is {self._label(s, goals, caller.user_id)}" for s in choices)
+        if action == "trigger":
+            raise ValueError(f"{len(choices)} Routines match '{given}': {listed}. Ask the person which one to run.")
         raise ValueError(f"{len(choices)} schedules are named '{given}': {listed}. Ask the person to choose one ID.")
 
     @staticmethod
@@ -373,7 +443,7 @@ class ScheduleControlTools(Toolkit):
                     from agno.scheduler.cron import is_on_demand
 
                     summary += f" {warning}"
-                    if not is_on_demand(schedule.cron_expr):
+                    if not is_on_demand(schedule.cron):
                         summary += " Pausing it instead keeps it stopped across restarts."
                 if prepare:
                     if (
@@ -412,6 +482,113 @@ class ScheduleControlTools(Toolkit):
             return f"Paused {what}. It does not run until it is resumed with resume_schedule."
         next_run = _epoch_to_iso((result or {}).get("next_run_at")) if isinstance(result, dict) else None
         return f"Resumed {what}." + (f" Its next run is at {next_run}." if next_run else "")
+
+    async def _run(self, given: str, run_context: Any) -> str:
+        from fastapi import HTTPException
+
+        from agno.company.execution import _call
+        from agno.company.routines import _person_request
+        from agno.run.authorization import authorization_scope
+
+        schedule: Optional[Schedule] = None
+        what, archived = "", False
+        try:
+            caller = await self._person(run_context, "run a Routine")
+            handler = caller.agent_os._routine_api_trigger
+            if handler is None:
+                return "Not done: Company is not running here, so there is no Routine to run."
+            schedule, route, _, denied = await self._find(caller, given, "trigger")
+            goals = await self._goal_names(caller.agent_os, [schedule])
+            what = f"{self._label(schedule, goals, caller.user_id)} ({schedule.id})"
+            if _kind(schedule) == "company":
+                return f"Not done: {what} names no Goal, so it cannot run."
+            if denied:
+                return (
+                    f"Not done: to run {what} you need the following permissions: {', '.join(denied)}. "
+                    "Ask an administrator for access."
+                )
+            if _archived(schedule):
+                return f"Not done: {what} is archived, so it was not run. It runs again once it is restored."
+            goal = goals.get(str(_goal_id(schedule))) or {}
+            archived = goal.get("deleted_at") is not None
+            db = caller.agent_os.db
+            known = {row["id"] for row in (await _call(db, "get_schedule_runs", schedule.id, limit=20))[0]}
+            request = _person_request(caller.app, caller.authority, caller.user_id, *route.method_path)
+            poller = getattr(caller.app.state, "scheduler_poller", None)
+            if poller is None:
+                # The scheduler holds the run and stops it at shutdown.
+                return "Not done: Scheduler is not running"
+            saved = replace(caller.authority, enforce_tools=False) if caller.authority is not None else None
+            with authorization_scope(lambda: saved):
+                # The route answers when the run ends, so the run goes on after this tool has answered.
+                run = asyncio.create_task(handler(schedule.id, request), name=f"Routine run of {schedule.id}")
+            poller.track(run)
+            record: Optional[Dict[str, Any]] = None
+            deadline = time.monotonic() + RUN_START_WAIT_SECONDS
+            try:
+                while not run.done() and time.monotonic() < deadline and not (record or {}).get("run_id"):
+                    await asyncio.wait({run}, timeout=0.25)
+                    rows = (await _call(db, "get_schedule_runs", schedule.id, limit=20))[0]
+                    record = next((row for row in rows if row["id"] not in known), None)
+            finally:
+                if not run.done():
+                    # Nobody waits for the run from here on, so its failure is logged.
+                    run.add_done_callback(_log_failure)
+            ended = run.done()
+            if ended:
+                record = run.result()
+        except HTTPException as exc:
+            if exc.status_code == 409 and schedule is not None and not schedule.enabled:
+                return (
+                    f"Not done: {what} is paused, so it was not run. {_paused_by(schedule)} "
+                    "Tell the person. Resume it only if they ask."
+                )
+            if exc.status_code == 404 and archived:
+                return f"Not done: {what} was not run. A Routine does not run while its Goal is archived."
+            return f"Not done: {exc.detail}"
+        except (LookupError, PermissionError, ValueError) as exc:
+            return f"Not done: {exc}"
+        where = f"listed as Tasks under Goal '{goal.get('name')}' (goal_id {_goal_id(schedule)})"
+        if record is None:
+            return (
+                f"{what} was asked to run, and AgentOS has not recorded the run yet. Tell the person it may not "
+                "have started."
+            )
+        run_id = f", run {record['run_id']}" if record.get("run_id") else ""
+        if not ended:
+            return (
+                f"Started {what}{run_id}. The run has not ended, and this tool does not wait for it. Nothing it "
+                "proposes is known yet: a Task listed now is from before this run. Tell the person it has started, "
+                f"and that what it proposes will be {where} when the run ends."
+            )
+        status = record.get("status")
+        if status == "success":
+            return (
+                f"Ran {what}{run_id}, and the run has ended. What it proposed is {where}: read them with "
+                "list_company_tasks."
+            )
+        if status == "paused":
+            return f"Started {what}{run_id}. The run paused and waits for a person's approval in AgentOS."
+        error = f": {record['error']}" if record.get("error") else ""
+        return f"The run of {what}{run_id} ended as {status}{error}."
+
+    def run_routine(self, routine: str, _agno_run_context: Optional[Any] = None) -> str:
+        """Run a Company Routine now.
+
+        Args:
+            routine: The Routine's ID, or its name.
+        """
+        return "Running a Routine needs an asynchronous run. Run it from AgentOS instead."
+
+    async def arun_routine(self, routine: str, _agno_run_context: Optional[Any] = None) -> str:
+        """Run a Company Routine now, when a person asks to run or trigger it. A paused Routine is
+        not run. This returns when the run has started and does not wait for it to end, so what the
+        Routine proposes is not known yet: say it has started and where its proposals will appear.
+
+        Args:
+            routine: The Routine's ID, or its name as the person said it.
+        """
+        return await self._run(routine, _agno_run_context)
 
     def pause_schedule(self, schedule: str, _agno_run_context: Optional[Any] = None) -> str:
         """Pause a schedule so it stops running.

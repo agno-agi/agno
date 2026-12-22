@@ -8,9 +8,10 @@ messages (``fetch``) and which of the session's messages are its own (``own_mess
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import contextmanager
 from copy import copy as shallow_copy
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple, Union
 
 from agno.compaction._cut import leading_system_count
 from agno.compaction._tokens import acount_request, count_request, estimate_tokens
@@ -18,6 +19,7 @@ from agno.compaction._view import without_chaining
 from agno.compaction.compaction import Compaction
 from agno.compaction.types import CompactionRecord, CompactionResult, CompactionStatus
 from agno.metrics import RunMetrics, SessionMetrics, merge_background_metrics
+from agno.models.base import Model
 from agno.models.message import Message
 from agno.run.agent import RunOutput
 from agno.run.base import RunStatus
@@ -237,7 +239,7 @@ def _sync_counter(owner: "CompactionOwner") -> Any:
     """What counts a request in a sync run: the model's own count_tokens when use_model_token_count
     is set, else the token_counter, else nothing - the local estimate."""
     compaction = owner.compaction
-    if getattr(compaction, "use_model_token_count", False) and owner.model is not None:
+    if getattr(compaction, "use_model_token_count", False) and isinstance(owner.model, Model):
         return owner.model.count_tokens
     return getattr(compaction, "token_counter", None)
 
@@ -250,7 +252,7 @@ async def _acount(owner: "CompactionOwner", messages: List[Message], tools: Opti
     event loop.
     """
     compaction = owner.compaction
-    if getattr(compaction, "use_model_token_count", False) and owner.model is not None:
+    if getattr(compaction, "use_model_token_count", False) and isinstance(owner.model, Model):
         try:
             return int(await owner.model.acount_tokens(messages, tools))
         except Exception as e:  # noqa: BLE001 - counting is never worth failing a run
@@ -611,6 +613,32 @@ def add_usage_to_latest_run(
     return latest_run
 
 
+@contextmanager
+def _without_turn_context(run_messages: "RunMessages") -> Iterator[None]:
+    """Keep only the injected context out of the fold. Unstored examples fold with their replies."""
+    context_id = getattr(run_messages, "context_message_id", None)
+    if context_id is None:
+        yield
+        return
+
+    messages = run_messages.messages
+    index = next((i for i, m in enumerate(messages) if m.id == context_id), None)
+    if index is None or index + 1 == len(messages):
+        yield
+        return
+
+    # Anchor to the question so tool calls and results stay after it on the retry.
+    question_id = messages[index + 1].id
+    context = messages.pop(index)
+    try:
+        yield
+    finally:
+        for position, message in enumerate(messages):
+            if message.id == question_id:
+                messages.insert(position, context)
+                break
+
+
 def _plan_overflow_fold(
     owner: "CompactionOwner", run_messages: "RunMessages"
 ) -> Optional[Tuple[Compaction, Compaction, List[Message]]]:
@@ -744,21 +772,22 @@ def recompact_after_overflow(
     ratio does not: the request has already failed, so a fold that merely helps beats the run
     dying.
     """
-    plan = _plan_overflow_fold(owner, run_messages)
-    if plan is None:
-        return False
-    compaction, folder, messages = plan
-    before = _request_tokens(owner, messages, tools)
-    # min_fold_ratio is the run-start question - is this fold worth paying for. Here the request
-    # has already been rejected, so any fold that shrinks it is worth making.
-    record = replace(folder, min_fold_ratio=0, stats=compaction.stats).compact(
-        messages, **_overflow_fold_kwargs(owner, session, run_response, before, messages, own_message_ids)
-    )
-    if record is None:
-        return False
-    compacted = compaction.apply_record(messages, record)
-    after = _request_tokens(owner, compacted, tools)
-    return _finish_overflow_fold(messages, record, compacted, before, after, run_response)
+    with _without_turn_context(run_messages):
+        plan = _plan_overflow_fold(owner, run_messages)
+        if plan is None:
+            return False
+        compaction, folder, messages = plan
+        before = _request_tokens(owner, messages, tools)
+        # min_fold_ratio is the run-start question - is this fold worth paying for. Here the request
+        # has already been rejected, so any fold that shrinks it is worth making.
+        record = replace(folder, min_fold_ratio=0, stats=compaction.stats).compact(
+            messages, **_overflow_fold_kwargs(owner, session, run_response, before, messages, own_message_ids)
+        )
+        if record is None:
+            return False
+        compacted = compaction.apply_record(messages, record)
+        after = _request_tokens(owner, compacted, tools)
+        return _finish_overflow_fold(messages, record, compacted, before, after, run_response)
 
 
 async def arecompact_after_overflow(
@@ -772,19 +801,20 @@ async def arecompact_after_overflow(
 ) -> bool:
     """Async variant of :func:`recompact_after_overflow`. The summarizer is awaited, so a recovery
     on the async path does not block the event loop for the length of a model call."""
-    plan = _plan_overflow_fold(owner, run_messages)
-    if plan is None:
-        return False
-    compaction, folder, messages = plan
-    before = await _arequest_tokens(owner, messages, tools)
-    record = await replace(folder, min_fold_ratio=0, stats=compaction.stats).acompact(
-        messages, **_overflow_fold_kwargs(owner, session, run_response, before, messages, own_message_ids)
-    )
-    if record is None:
-        return False
-    compacted = compaction.apply_record(messages, record)
-    after = await _arequest_tokens(owner, compacted, tools)
-    return _finish_overflow_fold(messages, record, compacted, before, after, run_response)
+    with _without_turn_context(run_messages):
+        plan = _plan_overflow_fold(owner, run_messages)
+        if plan is None:
+            return False
+        compaction, folder, messages = plan
+        before = await _arequest_tokens(owner, messages, tools)
+        record = await replace(folder, min_fold_ratio=0, stats=compaction.stats).acompact(
+            messages, **_overflow_fold_kwargs(owner, session, run_response, before, messages, own_message_ids)
+        )
+        if record is None:
+            return False
+        compacted = compaction.apply_record(messages, record)
+        after = await _arequest_tokens(owner, compacted, tools)
+        return _finish_overflow_fold(messages, record, compacted, before, after, run_response)
 
 
 def apply_compaction(

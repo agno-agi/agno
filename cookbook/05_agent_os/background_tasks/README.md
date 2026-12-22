@@ -2,6 +2,7 @@
 
 - `durable_queue.py`: submit, poll, stream and recover durable background runs.
 - `durable_continue.py`: resume a paused run through its durable queue ticket.
+- `resume_from_checkpoint.py`: a crashed run picks up from its last checkpoint on the next attempt.
 - `durable_queue_eval_suite.py`: run an eval suite in the background through the durable queue.
 - `redis_event_stream.py`: share queued-run events across replicas.
 

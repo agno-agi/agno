@@ -16,8 +16,7 @@ from agno.eval import Case, EvalSuite
 from agno.knowledge.embedder.openai import OpenAIEmbedder
 from agno.knowledge.knowledge import Knowledge
 from agno.models.openai import OpenAIResponses
-from agno.os import AgentOS
-from agno.os.settings import AgnoAPISettings
+from agno.os import AgentOS, AgentOSSettings
 from agno.team import Team
 from agno.tools.calculator import CalculatorTools
 from agno.vectordb.chroma import ChromaDb
@@ -98,7 +97,7 @@ agent_os = AgentOS(
     workflows=[qa_workflow],
     knowledge=[knowledge],
     eval_suites=[assistant_quality],
-    settings=AgnoAPISettings(os_security_key=os.getenv("OS_SECURITY_KEY")),
+    settings=AgentOSSettings(os_security_key=os.getenv("OS_SECURITY_KEY")),
 )
 app = agent_os.get_app()
 

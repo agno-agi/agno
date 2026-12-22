@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from agno.team.team import Team
 
-import json
 import re
 import string
 from collections import ChainMap
@@ -30,6 +29,7 @@ from agno.models.base import Model
 from agno.models.message import Message, MessageReferences
 from agno.models.response import ModelResponse
 from agno.run import RunContext
+from agno.run._context import ContextResolution, input_index
 from agno.run.messages import RunMessages
 from agno.run.team import (
     TeamRunOutput,
@@ -49,7 +49,14 @@ from agno.utils.log import (
     log_debug,
     log_warning,
 )
-from agno.utils.message import copy_history_message, filter_tool_calls, get_text_from_message, render_instructions
+from agno.utils.message import (
+    copy_history_message,
+    filter_tool_calls,
+    get_text_from_message,
+    message_from_dict,
+    render_instructions,
+)
+from agno.utils.prompts import get_json_output_prompt
 from agno.utils.team import (
     get_member_id,
 )
@@ -419,7 +426,7 @@ def _build_trailing_sections(
             and not team.use_json_mode
         )
     ):
-        content += f"{_get_json_output_prompt(team, output_schema)}"
+        content += f"{get_json_output_prompt(output_schema)}"
 
     return content
 
@@ -1009,21 +1016,6 @@ def _attach_media_to_last_user_message(
     log_warning("Input messages contain no user message; media passed to the run was not sent to the model")
 
 
-def _context_input_index(messages: List[Message], input_start: int) -> Optional[int]:
-    """Where the Team's message context goes: right before the last user message of this run's input.
-
-    A provider that continues from its previous response is sent only what follows the last
-    assistant message, so the context is never placed before one. Input with no user message after
-    its last assistant message takes no context.
-    """
-    for index in range(len(messages) - 1, input_start - 1, -1):
-        if messages[index].role == "user":
-            return index
-        if messages[index].role == "assistant":
-            break
-    return None
-
-
 def _get_run_messages(
     team: "Team",
     *,
@@ -1040,6 +1032,7 @@ def _get_run_messages(
     add_dependencies_to_context: Optional[bool] = None,
     add_session_state_to_context: Optional[bool] = None,
     tools: Optional[List[Union[Function, dict]]] = None,
+    context_resolution: Optional[ContextResolution] = None,
     **kwargs: Any,
 ) -> RunMessages:
     """This function returns a RunMessages object with the following attributes:
@@ -1168,16 +1161,15 @@ def _get_run_messages(
             run_messages.user_message = user_message
             run_messages.messages.append(user_message)
 
-    if team._message_context is not None:
-        index = _context_input_index(run_messages.messages, input_start)
-        if index is not None:
-            text = team._message_context.read(run_context, session)
-            if text is not None:
-                # Sent as a user message of its own and not stored with the run. A provider that
-                # refuses two user messages in a row has to merge them in its own formatter.
-                # A fold after a refused request leaves it out: team/_compaction.py knows it by
-                # being a user message that is not stored and not from history.
-                run_messages.messages.insert(index, Message(role="user", content=text, add_to_agent_memory=False))
+    if team.context is not None:
+        (context_resolution or ContextResolution()).insert(
+            run_messages,
+            input_index(run_messages.messages, input_start),
+            team,
+            run_context,
+            run_response.input,
+            session,
+        )
 
     # Set messages on run_context so tool hooks can access the current message history
     run_context.messages = run_messages.messages
@@ -1201,6 +1193,7 @@ async def _aget_run_messages(
     add_dependencies_to_context: Optional[bool] = None,
     add_session_state_to_context: Optional[bool] = None,
     tools: Optional[List[Union[Function, dict]]] = None,
+    context_resolution: Optional[ContextResolution] = None,
     **kwargs: Any,
 ) -> RunMessages:
     """This function returns a RunMessages object with the following attributes:
@@ -1329,16 +1322,15 @@ async def _aget_run_messages(
             run_messages.user_message = user_message
             run_messages.messages.append(user_message)
 
-    if team._message_context is not None:
-        index = _context_input_index(run_messages.messages, input_start)
-        if index is not None:
-            text = await team._message_context.aread(run_context, session)
-            if text is not None:
-                # Sent as a user message of its own and not stored with the run. A provider that
-                # refuses two user messages in a row has to merge them in its own formatter.
-                # A fold after a refused request leaves it out: team/_compaction.py knows it by
-                # being a user message that is not stored and not from history.
-                run_messages.messages.insert(index, Message(role="user", content=text, add_to_agent_memory=False))
+    if team.context is not None:
+        await (context_resolution or ContextResolution()).ainsert(
+            run_messages,
+            input_index(run_messages.messages, input_start),
+            team,
+            run_context,
+            run_response.input,
+            session,
+        )
 
     # Set messages on run_context so tool hooks can access the current message history
     run_context.messages = run_messages.messages
@@ -1407,7 +1399,7 @@ def _get_user_message(
         # If message is provided as a Message, use it directly
         elif isinstance(input_message, Message):
             return input_message
-        # If message is provided as a dict, try to validate it as a Message
+        # If message is provided as a dict, use it as a Message or send it as JSON
         elif isinstance(input_message, dict):
             try:
                 if team.input_schema and is_typed_dict(team.input_schema):
@@ -1416,7 +1408,7 @@ def _get_user_message(
                     content = json.dumps(input_message, indent=2, ensure_ascii=False)
                     return Message(role="user", content=content)
                 else:
-                    return Message.model_validate(input_message)
+                    return message_from_dict(input_message)
             except Exception as e:
                 log_warning(f"Failed to validate input: {str(e)}")
 
@@ -1566,7 +1558,7 @@ async def _aget_user_message(
         # If message is provided as a Message, use it directly
         elif isinstance(input_message, Message):
             return input_message
-        # If message is provided as a dict, try to validate it as a Message
+        # If message is provided as a dict, use it as a Message or send it as JSON
         elif isinstance(input_message, dict):
             try:
                 if team.input_schema and is_typed_dict(team.input_schema):
@@ -1575,7 +1567,7 @@ async def _aget_user_message(
                     content = json.dumps(input_message, indent=2, ensure_ascii=False)
                     return Message(role="user", content=content)
                 else:
-                    return Message.model_validate(input_message)
+                    return message_from_dict(input_message)
             except Exception as e:
                 log_warning(f"Failed to validate input: {str(e)}")
 
@@ -1671,7 +1663,6 @@ def _get_messages_for_parser_model(
     run_context: Optional[RunContext] = None,
 ) -> List[Message]:
     """Get the messages for the parser model."""
-    from agno.utils.prompts import get_json_output_prompt
 
     # Get output_schema from run_context
     output_schema = run_context.output_schema if run_context else None
@@ -1698,7 +1689,6 @@ def _get_messages_for_parser_model_stream(
     run_context: Optional[RunContext] = None,
 ) -> List[Message]:
     """Get the messages for the parser model."""
-    from agno.utils.prompts import get_json_output_prompt
 
     # Get output_schema from run_context
     output_schema = run_context.output_schema if run_context else None
@@ -1785,74 +1775,3 @@ def _format_message_with_state_variables(
     except Exception as e:
         log_warning(f"Template substitution failed: {str(e)}")
         return message
-
-
-def _get_json_output_prompt(
-    team: "Team", output_schema: Optional[Union[Type[BaseModel], Dict[str, Any]]] = None
-) -> str:
-    """Return the JSON output prompt for the Agent.
-
-    This is added to the system prompt when the output_schema is set and structured_outputs is False.
-    """
-
-    json_output_prompt = "Provide your output as a JSON containing the following fields:"
-    if output_schema is not None:
-        if isinstance(output_schema, str):
-            json_output_prompt += "\n<json_fields>"
-            json_output_prompt += f"\n{output_schema}"
-            json_output_prompt += "\n</json_fields>"
-        elif isinstance(output_schema, list):
-            json_output_prompt += "\n<json_fields>"
-            json_output_prompt += f"\n{json.dumps(output_schema, ensure_ascii=False)}"
-            json_output_prompt += "\n</json_fields>"
-        elif isinstance(output_schema, dict):
-            json_output_prompt += "\n<json_fields>"
-            json_output_prompt += f"\n{json.dumps(output_schema, ensure_ascii=False)}"
-            json_output_prompt += "\n</json_fields>"
-        elif isinstance(output_schema, type) and issubclass(output_schema, BaseModel):
-            json_schema = output_schema.model_json_schema()
-            if json_schema is not None:
-                response_model_properties = {}
-                json_schema_properties = json_schema.get("properties")
-                if json_schema_properties is not None:
-                    for field_name, field_properties in json_schema_properties.items():
-                        formatted_field_properties = {
-                            prop_name: prop_value
-                            for prop_name, prop_value in field_properties.items()
-                            if prop_name != "title"
-                        }
-                        response_model_properties[field_name] = formatted_field_properties
-                json_schema_defs = json_schema.get("$defs")
-                if json_schema_defs is not None:
-                    response_model_properties["$defs"] = {}
-                    for def_name, def_properties in json_schema_defs.items():
-                        def_fields = def_properties.get("properties")
-                        formatted_def_properties = {}
-                        if def_fields is not None:
-                            for field_name, field_properties in def_fields.items():
-                                formatted_field_properties = {
-                                    prop_name: prop_value
-                                    for prop_name, prop_value in field_properties.items()
-                                    if prop_name != "title"
-                                }
-                                formatted_def_properties[field_name] = formatted_field_properties
-                        if len(formatted_def_properties) > 0:
-                            response_model_properties["$defs"][def_name] = formatted_def_properties
-
-                if len(response_model_properties) > 0:
-                    json_output_prompt += "\n<json_fields>"
-                    json_output_prompt += f"\n{json.dumps([key for key in response_model_properties.keys() if key != '$defs'], ensure_ascii=False)}"
-                    json_output_prompt += "\n</json_fields>"
-                    json_output_prompt += "\n\nHere are the properties for each field:"
-                    json_output_prompt += "\n<json_field_properties>"
-                    json_output_prompt += f"\n{json.dumps(response_model_properties, indent=2, ensure_ascii=False)}"
-                    json_output_prompt += "\n</json_field_properties>"
-        else:
-            log_warning(f"Could not build json schema for {output_schema}")
-    else:
-        json_output_prompt += "Provide the output as JSON."
-
-    json_output_prompt += "\nStart your response with `{` and end it with `}`."
-    json_output_prompt += "\nYour output will be passed to json.loads() to convert it to a Python object."
-    json_output_prompt += "\nMake sure it only contains valid JSON."
-    return json_output_prompt

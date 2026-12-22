@@ -517,6 +517,30 @@ def test_user_session_store_and_file_checkpointing_disable_injection(fake_sdk, t
 
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("use_async", [False, True])
+def test_every_run_starts_claude_code_with_the_foreground_settings(fake_sdk, monkeypatch, stream, use_async):
+    for name in claude_module._FOREGROUND_ENV:
+        monkeypatch.delenv(name, raising=False)
+    agent = ClaudeAgent(id="foreground")
+
+    async def async_run():
+        if stream:
+            return [event async for event in agent.arun("go", session_id="session", stream=True)]
+        return await agent.arun("go", session_id="session")
+
+    if use_async:
+        asyncio.run(async_run())
+    elif stream:
+        list(agent.run("go", session_id="session", stream=True))
+    else:
+        agent.run("go", session_id="session")
+    assert fake_sdk.options[-1]["env"] == {
+        "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
+        "BASH_MAX_TIMEOUT_MS": "7200000",
+    }
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("use_async", [False, True])
 def test_typed_options_flow_through_run_and_preserve_resume(fake_sdk, monkeypatch, stream, use_async):
     @dataclass
     class NativeOptions:
@@ -524,6 +548,7 @@ def test_typed_options_flow_through_run_and_preserve_resume(fake_sdk, monkeypatc
         tools: Optional[List[str]] = None
         resume: Optional[str] = None
         include_partial_messages: bool = False
+        env: Dict[str, str] = field(default_factory=dict)
         extra_args: Dict[str, Any] = field(default_factory=dict)
 
     sdk = claude_module._sdk()
@@ -2173,6 +2198,43 @@ def _follow_up(agent: ClaudeAgent, stream: bool, **kwargs: Any) -> Any:
         return agent.run("add the sentence", session_id="s", **kwargs)
     events = list(agent.run("add the sentence", session_id="s", stream=True, yield_run_output=True, **kwargs))
     return events[-1]
+
+
+def test_stream_does_not_trim_an_answer_that_only_ends_with_the_sdk_result(fake_sdk, tmp_db, monkeypatch):
+    _scripted_client(
+        monkeypatch,
+        [
+            [
+                SystemMessage("init", {"session_id": "sdk-1"}),
+                AssistantMessage([TextBlock("The work is done")]),
+                ResultMessage("sdk-1", "done"),
+            ]
+        ],
+    )
+    run = _follow_up(ClaudeAgent(name="Claude 1", id="claude-1", db=tmp_db), True)
+    assert run.content == "The work is done"
+
+
+def test_stream_keeps_progress_out_of_the_completed_answer(fake_sdk, tmp_db, monkeypatch):
+    progress = "Checking the patch."
+    answer = "PR #42 is ready for review.\n\n## Tests\n- **Unit tests** passed."
+    _scripted_client(
+        monkeypatch,
+        [
+            [
+                SystemMessage("init", {"session_id": "sdk-1"}),
+                AssistantMessage([TextBlock(progress)]),
+                AssistantMessage([TextBlock(answer)]),
+                ResultMessage("sdk-1", answer, num_turns=2),
+            ]
+        ],
+    )
+    agent = ClaudeAgent(name="Claude 1", id="claude-1", db=tmp_db)
+    events = list(agent.run("Review", session_id="s", stream=True, yield_run_output=True))
+    assert [event.content for event in events if isinstance(event, RunContentEvent)] == [progress, answer]
+    assert next(event.content for event in events if isinstance(event, RunCompletedEvent)) == answer
+    stored = agent.get_run_output(events[-1].run_id, "s")
+    assert stored.content == stored.messages[-1].content == answer
 
 
 @pytest.mark.parametrize("stream", [False, True])

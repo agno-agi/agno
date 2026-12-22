@@ -39,6 +39,7 @@ from agno.run.team import (
 )
 from agno.session import TeamSession
 from agno.tools.function import Function
+from agno.utils.agent import tool_call_limit_left
 from agno.utils.events import (
     create_team_compression_completed_event,
     create_team_compression_started_event,
@@ -977,8 +978,13 @@ def _handle_model_response_stream(
     stream_events: bool = False,
     session_state: Optional[Dict[str, Any]] = None,
     run_context: Optional[RunContext] = None,
+    continued: bool = False,
 ) -> Iterator[Union[TeamRunOutputEvent, RunOutputEvent]]:
     team.model = cast(Model, team.model)
+    # A continued run has already spent part of its limit.
+    tool_call_limit = team.tool_call_limit
+    if continued:
+        tool_call_limit = tool_call_limit_left(tool_call_limit, run_messages.messages, run_response)
 
     reasoning_state = {
         "reasoning_started": False,
@@ -1010,7 +1016,7 @@ def _handle_model_response_stream(
         response_format=response_format,
         tools=tools,
         tool_choice=team.tool_choice,
-        tool_call_limit=team.tool_call_limit,
+        tool_call_limit=tool_call_limit,
         stream_model_response=stream_model_response,
         run_response=run_response,
         send_media_to_model=team.send_media_to_model,
@@ -1143,8 +1149,13 @@ async def _ahandle_model_response_stream(
     stream_events: bool = False,
     session_state: Optional[Dict[str, Any]] = None,
     run_context: Optional[RunContext] = None,
+    continued: bool = False,
 ) -> AsyncIterator[Union[TeamRunOutputEvent, RunOutputEvent]]:
     team.model = cast(Model, team.model)
+    # A continued run has already spent part of its limit.
+    tool_call_limit = team.tool_call_limit
+    if continued:
+        tool_call_limit = tool_call_limit_left(tool_call_limit, run_messages.messages, run_response)
 
     reasoning_state = {
         "reasoning_started": False,
@@ -1176,7 +1187,7 @@ async def _ahandle_model_response_stream(
         response_format=response_format,
         tools=tools,
         tool_choice=team.tool_choice,
-        tool_call_limit=team.tool_call_limit,
+        tool_call_limit=tool_call_limit,
         stream_model_response=stream_model_response,
         send_media_to_model=team.send_media_to_model,
         run_response=run_response,
