@@ -584,7 +584,12 @@ def get_default_scope_mappings(*, company: bool = False) -> Dict[str, List[str]]
         "GET /eval-runs/*": ["evals:read"],
         "POST /eval-runs": ["evals:write"],
         "PATCH /eval-runs/*": ["evals:write"],
+        "POST /eval-runs/*/cancel": ["evals:write"],
         "DELETE /eval-runs": ["evals:delete"],
+        "GET /eval-suites": ["evals:read"],
+        "GET /eval-suites/*": ["evals:read"],
+        "POST /eval-suites": ["evals:write"],
+        "POST /eval-suites/*/runs": ["evals:write"],
         # Trace endpoints
         "GET /traces": ["traces:read"],
         "GET /traces/*": ["traces:read"],
@@ -592,6 +597,9 @@ def get_default_scope_mappings(*, company: bool = False) -> Dict[str, List[str]]
         # Service account endpoints
         "POST /service-accounts": ["service_accounts:write"],
         "GET /service-accounts": ["service_accounts:read"],
+        "GET /service-accounts/*": ["service_accounts:read"],
+        "PATCH /service-accounts/*": ["service_accounts:write"],
+        "POST /service-accounts/*": ["service_accounts:write"],
         "DELETE /service-accounts/*": ["service_accounts:delete"],
         # Schedule endpoints
         "GET /schedules": ["schedules:read"],
@@ -809,6 +817,15 @@ class RouteScopeCheck:
     # trail: ``provider_error`` when the enforcing provider raised (an FGA outage, an unreachable
     # role database) and the gate failed closed.
     reason: Optional[str] = None
+
+
+def _check_named_resource_scopes(
+    scopes: Collection[str], resource_type: str, resource_id: str, actions: Collection[str]
+) -> RouteScopeCheck:
+    """Require each action to name the resource explicitly, excluding global and wildcard grants."""
+    required = [f"{resource_type}:{resource_id}:{action}" for action in actions]
+    allowed = resource_id != "*" and all(scope in scopes for scope in required)
+    return RouteScopeCheck(allowed=allowed, required_scopes=required)
 
 
 def check_route_scopes(

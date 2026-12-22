@@ -129,11 +129,13 @@ ROUTINES: List[str] = [
 ]
 
 
-# The scheduler also runs schedules and checks Company Goals, Findings, Projects, and Tasks.
+# The scheduler also runs schedules and eval suites, and checks Company Goals, Findings, Projects, and Tasks.
 SCHEDULER: List[str] = [
     *_COMPONENT_RUN_SCOPES,
     "schedules:read",
     "schedules:run",
+    "evals:read",
+    "evals:write",
     "goals:read",
     "findings:read",
     "findings:write",

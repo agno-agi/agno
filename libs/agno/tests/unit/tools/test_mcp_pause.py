@@ -237,7 +237,11 @@ class ScriptedModel(Model):
         if step[0] == "tool":
             _, name, arguments = step
             response.tool_calls = [
-                {"id": f"call-{self._turn}", "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}
+                {
+                    "id": f"call-{self._turn}",
+                    "type": "function",
+                    "function": {"name": name, "arguments": json.dumps(arguments)},
+                }
             ]
         else:
             last_tool = next((m for m in reversed(messages or []) if getattr(m, "role", None) == "tool"), None)
@@ -355,7 +359,7 @@ async def test_pause_resume_on_another_worker_and_pause_again(server_command, tm
         await tools_b.close()
 
 
-def test_a_team_and_its_members_pause_but_a_workflow_step_does_not():
+def test_a_team_and_its_members_pause_in_a_workflow_step_too():
     from types import SimpleNamespace
 
     from agno.tools.mcp import pause
@@ -366,8 +370,8 @@ def test_a_team_and_its_members_pause_but_a_workflow_step_does_not():
     # A team's own tool, and a member's: the team's acontinue_run resumes either
     assert pause.can_pause(None, None, object())
     assert pause.can_pause(None, member, None)
-    # A workflow's continue does not resume a call paused mid-way
-    assert not pause.can_pause(SimpleNamespace(workflow_id="w"), member, None)
+    # A workflow's continue routes the answer back to its step's team
+    assert pause.can_pause(SimpleNamespace(workflow_id="w"), member, None)
     assert not pause.can_pause(None, None, None)
 
 
@@ -390,7 +394,10 @@ def test_a_question_asked_twice_keeps_its_answers_apart():
     )
     assert arguments == {"city": "x"}
     assert state == "s"
-    assert {key: value.content for key, value in responses.items()} == {"from": {"city": "Paris"}, "to": {"city": "Rome"}}
+    assert {key: value.content for key, value in responses.items()} == {
+        "from": {"city": "Paris"},
+        "to": {"city": "Rome"},
+    }
 
 
 def test_pause_on_elicitation_rejects_conflicting_options():
@@ -425,7 +432,9 @@ def test_an_optional_field_left_empty_is_left_out_of_the_answer():
 
     # Answering only the required field resolves the requirement
     requirement = RunRequirement(
-        tool_execution=ToolExecution(tool_name="review", requires_user_input=True, user_input_schema=paused.user_input_schema)
+        tool_execution=ToolExecution(
+            tool_name="review", requires_user_input=True, user_input_schema=paused.user_input_schema
+        )
     )
     requirement.provide_user_input({"approve": True})
     assert requirement.is_resolved()
@@ -690,7 +699,9 @@ async def test_answered_questions_stay_on_the_run(server_command, tmp_path, styl
         run = await agent.aget_last_run_output(session_id="s1")
         [first] = run.active_requirements
 
-        await agent.acontinue_run(run_id=run.run_id, session_id="s1", requirements=_answer(run, {"city": "Paris"}, style))
+        await agent.acontinue_run(
+            run_id=run.run_id, session_id="s1", requirements=_answer(run, {"city": "Paris"}, style)
+        )
         run = await agent.aget_run_output(run.run_id, session_id="s1")
         [second] = run.active_requirements
         # The answered question stays, resolved under the id the UI first saw, next to the new one
@@ -704,7 +715,6 @@ async def test_answered_questions_stay_on_the_run(server_command, tmp_path, styl
         assert _questions(run) == [(first.id, [("city", "Paris")], True), (second.id, [("nights", 3)], True)]
     finally:
         await tools.close()
-
 
 
 @pytest.mark.parametrize("replay", ["answered requirement", "old tools"])
@@ -727,7 +737,9 @@ async def test_a_replayed_answer_cannot_answer_the_next_question(server_command,
         run = await agent.aget_last_run_output(session_id="s1")
         [first] = run.active_requirements
         first_tools = deepcopy(run.tools)
-        await agent.acontinue_run(run_id=run.run_id, session_id="s1", requirements=_answer(run, {"city": "Paris"}, "requirements"))
+        await agent.acontinue_run(
+            run_id=run.run_id, session_id="s1", requirements=_answer(run, {"city": "Paris"}, "requirements")
+        )
         run = await agent.aget_run_output(run.run_id, session_id="s1")
         [second] = run.active_requirements
         assert "fly back" in second.user_input_schema[0].description
@@ -747,12 +759,13 @@ async def test_a_replayed_answer_cannot_answer_the_next_question(server_command,
         assert _questions(run) == [(first.id, [("city", "Paris")], True), (second.id, [("city", None)], False)]
         assert "fly back" in run.active_requirements[0].user_input_schema[0].description
 
-        await agent.acontinue_run(run_id=run.run_id, session_id="s1", requirements=_answer(run, {"city": "Lisbon"}, "requirements"))
+        await agent.acontinue_run(
+            run_id=run.run_id, session_id="s1", requirements=_answer(run, {"city": "Lisbon"}, "requirements")
+        )
         run = await agent.aget_run_output(run.run_id, session_id="s1")
         assert run.content == "done: Rome: out from Paris, back to Lisbon"
     finally:
         await tools.close()
-
 
 
 PAID: List[int] = []
@@ -783,7 +796,9 @@ async def test_an_answered_mcp_question_survives_a_later_ordinary_pause(server_c
     mcp_tools = MCPTools(command=server_command, protocol_mode="auto", pause_on_elicitation=True)
     agent = Agent(
         id="trip-agent",
-        model=ScriptedModel([("tool", "book_hotel", {"city": "Rome"}), ("tool", "pay", {"amount": 100}), ("text", None)]),
+        model=ScriptedModel(
+            [("tool", "book_hotel", {"city": "Rome"}), ("tool", "pay", {"amount": 100}), ("text", None)]
+        ),
         tools=[mcp_tools, pay],
         db=db,
         telemetry=False,
@@ -837,10 +852,14 @@ async def test_an_answer_to_an_earlier_round_cannot_answer_the_same_question_ask
         await agent.arun("ask twice", session_id="s1")
         run = await agent.aget_last_run_output(session_id="s1")
         round_one = deepcopy(run)
-        await agent.acontinue_run(run_id=run.run_id, session_id="s1", requirements=_answer(run, {"city": "Paris"}, "tools"))
+        await agent.acontinue_run(
+            run_id=run.run_id, session_id="s1", requirements=_answer(run, {"city": "Paris"}, "tools")
+        )
         run = await agent.aget_run_output(run.run_id, session_id="s1")
         [second] = run.active_requirements
-        assert second.user_input_schema[0].description == round_one.active_requirements[0].user_input_schema[0].description
+        assert (
+            second.user_input_schema[0].description == round_one.active_requirements[0].user_input_schema[0].description
+        )
 
         # Round one's payload, rebuilt and answered: same field, same question, but not this round
         [stale] = _rebuilt_from_tools(round_one)
@@ -850,7 +869,9 @@ async def test_an_answer_to_an_earlier_round_cannot_answer_the_same_question_ask
         assert run.status == RunStatus.paused
         assert [req.id for req in run.active_requirements] == [second.id]
 
-        await agent.acontinue_run(run_id=run.run_id, session_id="s1", requirements=_answer(run, {"city": "Lisbon"}, "tools"))
+        await agent.acontinue_run(
+            run_id=run.run_id, session_id="s1", requirements=_answer(run, {"city": "Lisbon"}, "tools")
+        )
         run = await agent.aget_run_output(run.run_id, session_id="s1")
         assert run.content == "done: first Paris, second Lisbon"
     finally:
@@ -877,7 +898,9 @@ def test_a_sync_continue_is_refused_before_any_tool_runs(stream, pause):
     run = RunOutput(
         run_id="r1",
         tools=[
-            ToolExecution(tool_call_id="c1", tool_name="send_email", tool_args={}, requires_confirmation=True, confirmed=True),
+            ToolExecution(
+                tool_call_id="c1", tool_name="send_email", tool_args={}, requires_confirmation=True, confirmed=True
+            ),
             ToolExecution(
                 tool_call_id="c2",
                 tool_name="plan_trip",
@@ -1014,7 +1037,9 @@ def add(a: int, b: int) -> str:
 
 
 def test_a_sync_run_refuses_a_mid_call_pause_clearly():
-    agent = Agent(model=ScriptedModel([("tool", "ask_mid_call", {}), ("text", None)]), tools=[ask_mid_call], telemetry=False)
+    agent = Agent(
+        model=ScriptedModel([("tool", "ask_mid_call", {}), ("text", None)]), tools=[ask_mid_call], telemetry=False
+    )
     run = agent.run("go")
     # Not a silent tool failure the model reads as a result: the run fails and says why
     assert run.status == RunStatus.error
@@ -1101,7 +1126,9 @@ def test_agentos_never_sends_the_resume_record_and_continue_still_works(server_c
     agent, tools = _worker(server_command, db)
     app = AgentOS(agents=[agent], telemetry=False).get_app()
     with TestClient(app) as client:
-        created = client.post("/agents/trip-agent/runs", data={"message": "plan", "session_id": "s1", "stream": "false"})
+        created = client.post(
+            "/agents/trip-agent/runs", data={"message": "plan", "session_id": "s1", "stream": "false"}
+        )
         assert created.status_code == 200, created.text
         body = created.json()
         assert body["status"] == "PAUSED"
@@ -1113,7 +1140,11 @@ def test_agentos_never_sends_the_resume_record_and_continue_still_works(server_c
         assert body["requirements"][0]["tool_execution"]["pause_id"] == paused["pause_id"]
 
         run_id = body["run_id"]
-        for path in (f"/agents/trip-agent/runs/{run_id}?session_id=s1", "/sessions/s1/runs", "/agents/trip-agent/runs?session_id=s1"):
+        for path in (
+            f"/agents/trip-agent/runs/{run_id}?session_id=s1",
+            "/sessions/s1/runs",
+            "/agents/trip-agent/runs?session_id=s1",
+        ):
             response = client.get(path)
             assert response.status_code == 200, (path, response.text)
             assert "resume_state" not in response.text, path
@@ -1170,7 +1201,9 @@ def test_agentos_passes_ordinary_tool_results_and_metadata_through(tmp_path, str
 
 
 @pytest.mark.parametrize("description", [None, "How many nights?", "Wie viele Nächte?"])
-async def test_an_answer_lands_by_field_name_whatever_description_the_client_sends(server_command, tmp_path, description):
+async def test_an_answer_lands_by_field_name_whatever_description_the_client_sends(
+    server_command, tmp_path, description
+):
     db = SqliteDb(db_file=str(tmp_path / "runs.db"))
     agent, tools = _worker(server_command, db)
     try:
@@ -1254,7 +1287,9 @@ def _url_reply(run: Any, action: str) -> List[RunRequirement]:
     "action,server_saw",
     [("continue", "accept"), ("rest_continue", "accept"), ("reject", "decline"), ("rest_reject", "decline")],
 )
-async def test_a_link_round_pauses_and_the_reply_reaches_the_server(server_command, tmp_path, stream, action, server_saw):
+async def test_a_link_round_pauses_and_the_reply_reaches_the_server(
+    server_command, tmp_path, stream, action, server_saw
+):
     db = SqliteDb(db_file=str(tmp_path / "runs.db"))
     agent_a, tools_a = _url_worker(server_command, db, "connect_accounts")
     agent_b, tools_b = _url_worker(server_command, db, None)
@@ -1506,9 +1541,7 @@ async def test_a_team_pauses_on_each_question_and_resumes_on_another_worker(serv
 
 
 @pytest.mark.parametrize("where", ["team", "member"])
-@pytest.mark.parametrize(
-    "reply,server_saw", [("confirm", "accept"), ("reject", "decline"), ("rest_confirm", "accept")]
-)
+@pytest.mark.parametrize("reply,server_saw", [("confirm", "accept"), ("reject", "decline"), ("rest_confirm", "accept")])
 async def test_a_team_pauses_on_a_link_and_the_reply_reaches_the_server(
     server_command, tmp_path, where, reply, server_saw
 ):
@@ -1548,25 +1581,6 @@ async def test_a_sync_team_continue_is_refused_for_a_call_paused_mid_way(server_
             team.continue_run(
                 run_id=run.run_id, session_id="s1", requirements=_client_answer(origin, {"city": "Paris"})
             )
-    finally:
-        await tools.close()
-
-
-
-@pytest.mark.parametrize("where", ["team", "member"])
-async def test_a_team_in_a_workflow_step_does_not_pause(server_command, tmp_path, where):
-    from agno.workflow import Step, Workflow
-
-    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
-    team, tools = _team_worker(server_command, db, where, "plan_trip", {"city": "Rome"})
-    team.db = None
-    workflow = Workflow(id="trip-flow", steps=[Step(name="plan", team=team)], db=db, telemetry=False)
-    try:
-        run = await workflow.arun("plan my trip", session_id="s1")
-        assert run.status == RunStatus.completed
-        assert "a workflow step cannot pause for it" in str(run.content)
-        # The step's mark comes off with the step
-        assert team.workflow_id is None and team.members[0].workflow_id is None
     finally:
         await tools.close()
 
