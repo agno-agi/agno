@@ -8,25 +8,30 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from agno.db.utils import json_serializer
 
-_PoolMode = Literal["direct", "session", "transaction", "statement"]
+_PoolerMode = Literal["direct", "session", "transaction", "statement"]
 
 
 def _engine_options(
-    url: Optional[URL] = None, *, pool_mode: Optional[_PoolMode] = None, **kwargs: Any
+    url: Optional[URL] = None, *, pooler_mode: Optional[_PoolerMode] = None, **kwargs: Any
 ) -> Dict[str, Any]:
-    if pool_mode is not None:
-        if pool_mode not in ("direct", "session", "transaction", "statement"):
-            raise ValueError("pool_mode must be direct, session, transaction or statement")
+    if pooler_mode is not None:
+        if pooler_mode not in ("direct", "session", "transaction", "statement"):
+            raise ValueError("pooler_mode must be direct, session, transaction or statement")
         # Keep the endpoint declaration on the engine, out of the DSN and driver arguments.
-        kwargs["execution_options"] = {**kwargs.get("execution_options", {}), "agno_pool_mode": pool_mode}
-        # Prepared statements belong to one backend, which these poolers can change between transactions.
-        if (
-            pool_mode in ("transaction", "statement")
-            and url is not None
-            and url.get_driver_name() in ("psycopg", "psycopg_async")
-            and "prepare_threshold" not in url.query
-        ):
-            kwargs["connect_args"] = {"prepare_threshold": None, **(kwargs.get("connect_args") or {})}
+        kwargs["execution_options"] = {**(kwargs.get("execution_options") or {}), "agno_pooler_mode": pooler_mode}
+    if url is not None and url.get_driver_name() in ("psycopg", "psycopg_async"):
+        connect_args = kwargs.get("connect_args") or {}
+        if "prepare_threshold" not in connect_args:
+            if "prepare_threshold" in url.query:
+                # URL values arrive as strings, but Psycopg compares this one with an integer.
+                try:
+                    threshold = int(url.query["prepare_threshold"])  # type: ignore[arg-type]
+                except (TypeError, ValueError):
+                    raise ValueError("prepare_threshold in the database URL must be an integer") from None
+                kwargs["connect_args"] = {**connect_args, "prepare_threshold": threshold}
+            elif pooler_mode in ("transaction", "statement"):
+                # Prepared statements belong to one backend, which these poolers can change between transactions.
+                kwargs["connect_args"] = {**connect_args, "prepare_threshold": None}
     return {"pool_pre_ping": True, "pool_recycle": 3600, "json_serializer": json_serializer, **kwargs}
 
 
@@ -39,12 +44,15 @@ def _postgres_url(db_url: Union[str, URL]) -> URL:
     return url
 
 
-def create_postgres_engine(db_url: Union[str, URL], *, pool_mode: Optional[_PoolMode] = None, **kwargs: Any) -> Engine:
+def create_postgres_engine(
+    db_url: Union[str, URL], *, pooler_mode: Optional[_PoolerMode] = None, **kwargs: Any
+) -> Engine:
     """Create a synchronous PostgreSQL engine without opening a connection.
 
     Defaults to pool_pre_ping=True, pool_recycle=3600 and Agno's JSON serializer.
-    pool_mode declares the upstream endpoint for page storage. It does not
-    configure SQLAlchemy's pool or change the server. Omit it for direct use.
+    pooler_mode declares the upstream endpoint for page storage. It does not
+    configure SQLAlchemy's pool or change the server. None (the default) means
+    undeclared and is treated as "direct".
     With Psycopg 3, transaction and statement modes disable automatic prepared
     statements unless you set prepare_threshold.
     Other keyword arguments go to SQLAlchemy and override these defaults;
@@ -60,11 +68,11 @@ def create_postgres_engine(db_url: Union[str, URL], *, pool_mode: Optional[_Pool
     not cache engines or read environment variables.
     """
     url = _postgres_url(db_url)
-    return create_engine(url, **_engine_options(url, pool_mode=pool_mode, **kwargs))
+    return create_engine(url, **_engine_options(url, pooler_mode=pooler_mode, **kwargs))
 
 
 def create_async_postgres_engine(
-    db_url: Union[str, URL], *, pool_mode: Optional[_PoolMode] = None, **kwargs: Any
+    db_url: Union[str, URL], *, pooler_mode: Optional[_PoolerMode] = None, **kwargs: Any
 ) -> AsyncEngine:
     """Create an asynchronous PostgreSQL engine with create_postgres_engine's defaults.
 
@@ -73,4 +81,4 @@ def create_async_postgres_engine(
     AsyncPostgresDb(db_engine=engine). Explicit drivers must support asyncio.
     """
     url = _postgres_url(db_url)
-    return create_async_engine(url, **_engine_options(url, pool_mode=pool_mode, **kwargs))
+    return create_async_engine(url, **_engine_options(url, pooler_mode=pooler_mode, **kwargs))

@@ -50,7 +50,7 @@ def test_public_limiter_rejects_statement_pooling():
     from agno.db.postgres import create_postgres_engine
     from agno.os.public._limits import PublicLimiter
 
-    engine = create_postgres_engine("postgresql://user:secret@localhost/db", pool_mode="statement")
+    engine = create_postgres_engine("postgresql://user:secret@localhost/db", pooler_mode="statement")
     with pytest.raises(ValueError, match="statement pooling") as error:
         PublicLimiter(engine, "docs")
     assert "secret" not in str(error.value)

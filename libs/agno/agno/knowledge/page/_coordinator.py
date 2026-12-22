@@ -132,7 +132,7 @@ class PageCoordinator:
             raise ValueError("page_store requires FileSystem and synchronous PostgresDb contents_db")
         # Setup can write before the first refresh. Validate the source of the
         # bounded pool here, before any entry point can initialize storage.
-        if self.db.db_engine.get_execution_options().get("agno_pool_mode") in ("transaction", "statement"):
+        if self.db.db_engine.get_execution_options().get("agno_pooler_mode") in ("transaction", "statement"):
             raise ValueError(
                 "Page sync requires a direct or session-pooled PostgreSQL connection for its advisory lock. "
                 "Pass a separate PostgresDb using a direct or session-pooled endpoint for page storage."

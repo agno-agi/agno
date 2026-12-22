@@ -172,14 +172,14 @@ def test_native_tls_and_connect_args_precedence(factory, query, overrides, expec
     url = "postgres://user%40name:p%40ss%3A%2F%23%25@localhost:6432/db?application_name=test&" + query
     options = {"prepare_threshold": None, **overrides}
     execution = {"logging_token": "test"}
-    engine = sync_engine(factory(url, connect_args=options, execution_options=execution, pool_mode="session"))
+    engine = sync_engine(factory(url, connect_args=options, execution_options=execution, pooler_mode="session"))
     captured = driver_params(engine)
     assert captured["user"] == "user@name" and captured["password"] == "p@ss:/#%"
     assert captured["application_name"] == "test" and captured["prepare_threshold"] is None
     assert {k: v for k, v in captured.items() if k.startswith("ssl")} == expected
-    assert "pool_mode" not in captured and "agno_pool_mode" not in captured
+    assert "pooler_mode" not in captured and "agno_pooler_mode" not in captured
     assert options == {"prepare_threshold": None, **overrides}
-    assert engine.get_execution_options() == {"logging_token": "test", "agno_pool_mode": "session"}
+    assert engine.get_execution_options() == {"logging_token": "test", "agno_pooler_mode": "session"}
     assert execution == {"logging_token": "test"}
     engine.dispose()
 
@@ -197,10 +197,30 @@ def test_native_tls_and_connect_args_precedence(factory, query, overrides, expec
 )
 def test_transaction_pooling_disables_prepared_statements(factory, mode, options, expected):
     original = dict(options)
-    engine = sync_engine(factory("postgresql://localhost/db", pool_mode=mode, connect_args=options))
+    engine = sync_engine(factory("postgresql://localhost/db", pooler_mode=mode, connect_args=options))
     captured = driver_params(engine)
     assert {k: v for k, v in captured.items() if k == "prepare_threshold"} == expected
     assert options == original
+    engine.dispose()
+
+
+@pytest.mark.parametrize("mode", [None, "transaction"])
+@pytest.mark.parametrize("options,expected", [(None, 0), ({"prepare_threshold": 7}, 7)])
+def test_url_prepare_threshold_reaches_driver_as_integer(factory, mode, options, expected):
+    url = "postgresql://localhost/db?prepare_threshold=0"
+    engine = sync_engine(factory(url, pooler_mode=mode, connect_args=options or {}))
+    assert driver_params(engine)["prepare_threshold"] == expected
+    engine.dispose()
+
+
+def test_invalid_url_prepare_threshold_is_rejected_without_credentials(factory):
+    with pytest.raises(ValueError, match="^prepare_threshold in the database URL must be an integer$"):
+        factory("postgresql://user:secret@localhost/db?prepare_threshold=none")
+
+
+def test_pooler_mode_accepts_empty_execution_options(factory):
+    engine = sync_engine(factory("postgresql://localhost/db", pooler_mode="session", execution_options=None))
+    assert engine.get_execution_options() == {"agno_pooler_mode": "session"}
     engine.dispose()
 
 
@@ -208,13 +228,13 @@ def test_transaction_pooling_leaves_other_drivers_unchanged():
     from agno.db.postgres import engine as module
 
     with patch.object(module, "create_engine") as create:
-        module.create_postgres_engine("postgresql+psycopg2://localhost/db", pool_mode="transaction")
+        module.create_postgres_engine("postgresql+psycopg2://localhost/db", pooler_mode="transaction")
     assert "connect_args" not in create.call_args.kwargs
 
 
-def test_invalid_pool_mode_is_rejected_without_credentials(factory):
-    with pytest.raises(ValueError, match="^pool_mode must be direct, session, transaction or statement$"):
-        factory("postgresql://user:secret@localhost/db", pool_mode="transacton")
+def test_invalid_pooler_mode_is_rejected_without_credentials(factory):
+    with pytest.raises(ValueError, match="^pooler_mode must be direct, session, transaction or statement$"):
+        factory("postgresql://user:secret@localhost/db", pooler_mode="transacton")
 
 
 @pytest.mark.parametrize("mode", ["direct", "session", "transaction"])
@@ -231,7 +251,7 @@ def test_bounded_connect_parameters_leave_application_engine_unchanged(mode, tim
         url += "&connect_timeout=" + timeout
     elif timeout is not None:
         args["connect_timeout"] = timeout
-    source = create_postgres_engine(url, pool_mode=mode, connect_args=args)
+    source = create_postgres_engine(url, pooler_mode=mode, connect_args=args)
     bounded = bounded_engine(source, capacity=1)
     try:
         with patch.object(source.dialect, "connect", side_effect=RuntimeError("stop before network")) as connect:

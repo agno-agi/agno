@@ -83,7 +83,7 @@ def bounded_engine(source: Engine, *, capacity: int) -> Engine:
     creator = source.pool._creator
     if getattr(creator, "__module__", None) != "sqlalchemy.engine.create":
         raise ValueError("Bounded PostgreSQL pools require connect_args or do_connect hooks, not custom creators")
-    mode = source.get_execution_options().get("agno_pool_mode", "direct")
+    mode = source.get_execution_options().get("agno_pooler_mode", "direct")
     with _configuration_lock:
         if source not in _configured:
 

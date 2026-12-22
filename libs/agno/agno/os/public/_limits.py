@@ -53,7 +53,7 @@ class PublicLimiter:
 
         self.engine = bounded_engine(engine, capacity=8)
         # Quota updates span several statements and must roll back as a unit.
-        if engine.get_execution_options().get("agno_pool_mode") == "statement":
+        if engine.get_execution_options().get("agno_pooler_mode") == "statement":
             raise ValueError(
                 "Public rate limits require transactions, which statement pooling does not support. "
                 "Use a direct, session-pooled or transaction-pooled PostgreSQL connection for AgentOS."
