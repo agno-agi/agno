@@ -7,6 +7,7 @@ search_content), which read a directory on disk.
 
 from typing import Any, List, Optional
 
+from agno.company.config import GoalsConfig
 from agno.company.execution import _ExecutorAuthorization
 from agno.company.files import CompanyFiles, _locate, _Location
 from agno.company.routines import _RoutineAuthorization
@@ -66,6 +67,7 @@ class CompanyFileTools(Toolkit):
 
     Args:
         db: The Company database.
+        config: The owning AgentOS Goals settings for writes before server startup.
         user_isolation: Deployment setting. With it on, a write to a Company folder needs a caller
             identity. It never narrows what is listed, searched or read.
         include_tools: Limit the tools registered.
@@ -75,13 +77,14 @@ class CompanyFileTools(Toolkit):
         self,
         db: Any,
         *,
+        config: Optional[GoalsConfig] = None,
         user_isolation: bool = False,
         include_tools: Optional[List[str]] = None,
     ):
         if db is None:
             raise ValueError("CompanyFileTools needs the Company database")
         self.user_isolation = user_isolation
-        self.files = CompanyFiles(db)
+        self.files = CompanyFiles(db, config=config)
         names = [*READ_TOOLS, "write_company_file", "save_company_page"]
         super().__init__(
             name="company_files",

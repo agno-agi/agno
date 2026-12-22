@@ -248,6 +248,14 @@ def _only_tool_confirmations(requirements: List[Dict[str, Any]]) -> bool:
     return True
 
 
+def _only_links(requirements: List[Dict[str, Any]]) -> bool:
+    """True when every requirement is a tool call waiting for the person to open a link (an MCP URL request)."""
+    return bool(requirements) and all(
+        isinstance(requirement.get("tool_execution"), dict) and requirement["tool_execution"].get("requires_url_action")
+        for requirement in requirements
+    )
+
+
 def paused_notice(run_output: AnyRunOutput, continue_run_available: bool = True) -> str:
     """The sentences that open a paused run's result.
 
@@ -273,6 +281,17 @@ def paused_notice(run_output: AnyRunOutput, continue_run_available: bool = True)
         answer = (
             f"Ask the person. If they say yes, call {call} and this result's requirements with "
             '"confirmation": true on each. If they say no, send "confirmation": false.'
+        )
+    elif _only_links(requirements):
+        links = "; ".join(
+            f"{link.get('message')} {link.get('url')}".strip()
+            for requirement in requirements
+            for link in requirement["tool_execution"].get("url_requests") or []
+        )
+        notice = f"This run is paused and waits for the person to open a link: {links}. {waiting} has not finished yet."
+        answer = (
+            f"Show the person the link. Once they have finished on the page, call {call} and this result's "
+            'requirements with "confirmation": true on each. If they decline, send "confirmation": false.'
         )
     else:
         notice = "This run is paused and has not finished."

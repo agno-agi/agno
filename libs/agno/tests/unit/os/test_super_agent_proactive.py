@@ -186,7 +186,7 @@ class System:
             manager=OSManager(model=self.model, access_docs=False, proactive=setting),
             scheduler=scheduler,
             telemetry=False,
-            **({"company": CompanyConfig()} if company else {}),
+            goals=CompanyConfig() if company else False,
             **settings,
         )
         self.app = self.os.get_app()
@@ -392,7 +392,7 @@ def test_a_check_says_exactly_what_it_still_lacks(tmp_path, monkeypatch):
     assert proactive._missing(System(tmp_path / "off", setting=False).os) is None
     lacks = {
         "no-scheduler": (dict(scheduler=False), "the scheduler is off. Set AgentOS(scheduler=True)."),
-        "no-company": (dict(company=False), "Company is off. Set AgentOS(company=...)."),
+        "no-company": (dict(company=False), "Goals are off. Set AgentOS(goals=GoalsConfig())."),
         "no-slack": (dict(slack=False), "no Slack interface serves Super Agent. Attach Slack(team=agent_os.manager)."),
     }
     for name, (settings, said) in lacks.items():

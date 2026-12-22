@@ -229,9 +229,9 @@ class _TaskStarter:
         self.db = os._company_db
         db = self.db
         self.manager = (
-            AsyncCompanyManager(db, os.registry, schedule_db=os.db)
+            AsyncCompanyManager(db, os.registry, schedule_db=os.db, _agent_os=os)
             if isinstance(db, AsyncBaseDb)
-            else CompanyManager(db, os.registry, schedule_db=os.db)
+            else CompanyManager(db, os.registry, schedule_db=os.db, _agent_os=os)
             if db
             else None
         )
@@ -249,7 +249,7 @@ class _TaskStarter:
 
     def executor(self, value: Dict[str, Any]):
         try:
-            return _executor(self.os.registry, value["executor_type"], value["executor_id"])
+            return _executor(self.os.registry, value["executor_type"], value["executor_id"], agent_os=self.os)
         except ValueError as exc:
             raise HTTPException(409, str(exc))
 

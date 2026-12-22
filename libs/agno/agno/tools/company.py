@@ -553,6 +553,10 @@ class CompanyTools(Toolkit):
         agent_os = self._agent_os_ref() if self._agent_os_ref else None
         return bool(getattr(agent_os, "authorization", None))
 
+    def _company_config(self):
+        owner = self._agent_os_ref() if self._agent_os_ref else None
+        return owner.company if owner is not None and owner._company_db is self.db else None
+
     def _sync(self):
         if isinstance(self.db, AsyncBaseDb):
             raise TypeError("Use async Company tools with an asynchronous database")
@@ -562,6 +566,7 @@ class CompanyTools(Toolkit):
             schedule_db=self._schedule_db,
             automation_history_retention_days=self._automation_history_retention_days,
             slack=self._slack(),
+            config=self._company_config(),
         )
 
     def _slack(self):
@@ -577,6 +582,7 @@ class CompanyTools(Toolkit):
                 schedule_db=self._schedule_db,
                 automation_history_retention_days=self._automation_history_retention_days,
                 slack=self._slack(),
+                config=self._company_config(),
             )
         return _AsyncSyncManager(
             CompanyManager(
@@ -585,6 +591,7 @@ class CompanyTools(Toolkit):
                 schedule_db=self._schedule_db,
                 automation_history_retention_days=self._automation_history_retention_days,
                 slack=self._slack(),
+                config=self._company_config(),
             )
         )
 
