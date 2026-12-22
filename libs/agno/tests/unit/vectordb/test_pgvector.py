@@ -1306,3 +1306,39 @@ def test_hybrid_search_falls_back_to_vector_on_no_usable_tokens(mock_engine):
         # Embedder was called — vector search still runs even with no text tokens
         local_embedder.get_embedding.assert_called_once_with("!@#$")
         assert results == []
+
+
+@pytest.mark.parametrize("mode", list(SearchType))
+def test_search_eval_preserves_content_ids_and_reports_store_errors(mode, mock_engine):
+    from types import SimpleNamespace
+
+    from agno.eval import SearchCase, SearchEval
+    from agno.eval.metrics import ErrorRate, HitRate
+    from agno.knowledge.knowledge import Knowledge
+
+    db = PgVector(
+        table_name="guides",
+        db_engine=mock_engine,
+        search_type=mode,
+        vector_index=None,
+        embedder=SimpleNamespace(dimensions=2, get_embedding=lambda q: [1.0, 0.0]),
+    )
+    db.Session = MagicMock()
+    db.exists = MagicMock(return_value=True)
+    session = db.Session.return_value.__enter__.return_value
+    rows = []
+    for key in ("1", "2"):
+        doc = Document(content="text" + key, id=key, content_id="returns", embedding=[1.0, 0.0])
+        record = db._get_document_record(doc, prepared=True)
+        rows.append(SimpleNamespace(**record, distance=0.1, hybrid_score=0.9))
+    session.execute.return_value.fetchall.return_value = rows
+    ev = SearchEval(
+        knowledge=Knowledge(vector_db=db),
+        cases=[SearchCase("returns", ["returns"])],
+        metrics=[HitRate(1, 1), ErrorRate(0)],
+    )
+    result = ev.run()
+    assert "guides.content_id" in str(session.execute.call_args.args[0])
+    assert result.status == "PASS" and result.results[0].ranked == ["returns"]
+    session.execute.side_effect = ConnectionError("offline")
+    assert ev.run().results[0].error == "ConnectionError"
