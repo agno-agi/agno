@@ -58,9 +58,16 @@ class PublicLimiter:
             raise ValueError("Unknown public rate-limit bucket or invalid RateLimit")
         self.ready = False
 
+    @staticmethod
+    def _set_timeouts(conn: Any, budget: WorkBudget) -> None:
+        conn.execute(
+            text("SELECT set_config('statement_timeout', :ms, true), set_config('lock_timeout', :ms, true)"),
+            {"ms": str(max(1, int(min(2.5, budget.remaining()) * 1000)))},
+        )
+
     def _prepare(self, *, budget: WorkBudget) -> None:
         with self.engine.begin() as conn:
-            conn.execute(text("SET LOCAL statement_timeout = '2500ms'"))
+            self._set_timeouts(conn, budget)
             conn.execute(text("SELECT pg_advisory_xact_lock(7148274142891)"))
             conn.execute(
                 text(
@@ -104,10 +111,7 @@ class PublicLimiter:
         ]
         try:
             with self.engine.begin() as conn:
-                conn.execute(
-                    text("SELECT set_config('statement_timeout', :ms, true), set_config('lock_timeout', :ms, true)"),
-                    {"ms": str(max(1, int(min(2.5, budget.remaining()) * 1000)))},
-                )
+                self._set_timeouts(conn, budget)
                 for subject, minute_limit, daily in checks:
                     day_limit = daily or 2**62
                     if cost > min(minute_limit, day_limit):

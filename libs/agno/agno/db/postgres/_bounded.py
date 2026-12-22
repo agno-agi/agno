@@ -91,8 +91,16 @@ def bounded_engine(source: Engine, *, capacity: int) -> Engine:
                 active_mode = _connecting.get()
                 if active_mode is not None:
                     bounded = dict(params)
-                    bounded.setdefault("connect_timeout", _CONNECT_TIMEOUT)
-                    if active_mode != "session":
+                    # A nonpositive libpq timeout disables the limit. Keep shorter
+                    # application limits without letting a stalled dial hold a worker.
+                    try:
+                        timeout = int(float(bounded.get("connect_timeout") or 0))
+                    except (TypeError, ValueError, OverflowError):
+                        raise ValueError("Invalid PostgreSQL connect_timeout") from None
+                    bounded["connect_timeout"] = timeout if 0 < timeout < _CONNECT_TIMEOUT else _CONNECT_TIMEOUT
+                    # Transaction poolers can reject startup options and cannot
+                    # retain session settings. The limiter sets local limits instead.
+                    if active_mode == "direct":
                         options = bounded.get("options", "")
                         bounded["options"] = options + " -c statement_timeout=30000 -c lock_timeout=30000"
                     return dialect.connect(*args, **bounded)
@@ -137,4 +145,13 @@ def bounded_engine(source: Engine, *, capacity: int) -> Engine:
         _dispatch=source.pool.dispatch,
         dialect=source.dialect,
     )
+
+    @event.listens_for(pool, "checkout")
+    def require_transactions(connection, record, proxy):
+        # SQLAlchemy applies the source isolation level after the driver connects.
+        # A page publication or quota update must roll back as a unit, even when
+        # the application uses autocommit on its own connections.
+        if connection.autocommit:
+            connection.autocommit = False
+
     return create_engine(source.url, pool=pool)
