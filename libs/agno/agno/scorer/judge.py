@@ -4,6 +4,8 @@ import asyncio
 import hashlib
 import inspect
 import json
+from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Any, Literal, Optional, Tuple, Union
 
 from pydantic import BaseModel, Field
@@ -80,6 +82,16 @@ def _build_judge_prompt(
         )
     parts.extend(["", fence_untrusted(output_text, label="output")])
     return "\n".join(parts)
+
+
+@dataclass
+class _JudgeCall:
+    scorer: "JudgeScorer"
+    case: Any
+    metrics: Optional[RunMetrics] = None
+
+
+_call: ContextVar[Optional[_JudgeCall]] = ContextVar("agno_judge_call", default=None)
 
 
 class JudgeScorer:
@@ -175,15 +187,23 @@ class JudgeScorer:
 
         def has_evidence(data: Any) -> bool:
             if isinstance(data, dict):
+                if any(data.get(key) for key in ("error", "errors", "is_error", "tool_call_error")):
+                    return False
+                # Only the payload of a reference, document or tool result is evidence.
+                for key in ("references", "results", "structured_content", "content", "result", "text"):
+                    if key in data:
+                        return has_evidence(data[key])
                 return any(has_evidence(v) for v in data.values())
             if isinstance(data, (list, tuple)):
                 return any(has_evidence(v) for v in data)
             if isinstance(data, str):
+                if data.lstrip().startswith(("{", "[")):
+                    try:
+                        return has_evidence(json.loads(data))
+                    except json.JSONDecodeError:
+                        pass  # Plain reference text may start with a brace or bracket.
                 return bool(data.strip())
             return data is not None
-
-        if not has_evidence(value):
-            raise ValueError("missing evidence")
 
         def encode(item: Any) -> Any:
             if hasattr(item, "model_dump"):
@@ -193,24 +213,46 @@ class JudgeScorer:
             raise TypeError("provide JSON-compatible evidence")
 
         text = value if isinstance(value, str) else json.dumps(value, default=encode, ensure_ascii=False)
-        if not text.strip() or (not isinstance(value, str) and not has_evidence(json.loads(text))):
-            raise ValueError("empty evidence")
+        if not has_evidence(value if isinstance(value, str) else json.loads(text)):
+            raise ValueError("missing evidence")
         if len(text) > self.max_evidence_chars:
             raise ValueError("evidence exceeds max_evidence_chars")
         return text, {"evidence_chars": len(text)}
 
     async def _ascore_case(self, run: AnyRunOutput, expected: Any, case: Any) -> Tuple[Score, Optional[RunMetrics]]:
+        # Preserve public dispatch, including overrides that call super().ascore().
+        call = _JudgeCall(self, case)
+        token = _call.set(call)
+        try:
+            return await self.ascore(run, expected), call.metrics
+        finally:
+            _call.reset(token)
+
+    async def ascore(self, run: AnyRunOutput, expected: Any = None) -> Score:
+        call = _call.get()
+        case = call.case if call is not None and call.scorer is self else None
         try:
             evidence, detail = await self._evidence(run, case)
-        except Exception as exc:
+        except ValueError as exc:
             return Score(
                 0, False, f"evidence: {type(exc).__name__}: {exc}", {"stage": "evidence", "error": type(exc).__name__}
-            ), None
+            )
+        except Exception as exc:
+            raise RuntimeError(f"evidence: {type(exc).__name__}") from exc
         response = await self._evaluator.arun(self._prompt_for(run, expected, case, evidence), stream=False)
         score = self._to_score(response.content)
         if detail:
             score.detail = {**(score.detail or {}), **detail}
-        return score, getattr(response, "metrics", None)
+        if call is not None and call.scorer is self:
+            call.metrics = getattr(response, "metrics", None)
+        if (
+            self.use_case_criteria
+            and case is not None
+            and getattr(case, "judge_mode", None) == "numeric"
+            and isinstance(response.content, NumericJudgeResponse)
+        ):
+            score.passed = score.passed and response.content.score >= case.judge_threshold
+        return score
 
     def _to_score(self, content: Any) -> Score:
         if self.mode == "numeric":
@@ -231,9 +273,6 @@ class JudgeScorer:
             return asyncio.run(self.ascore(run, expected))
         response = self._evaluator.run(self._prompt_for(run, expected), stream=False)
         return self._to_score(response.content)
-
-    async def ascore(self, run: AnyRunOutput, expected: Any = None) -> Score:
-        return (await self._ascore_case(run, expected, None))[0]
 
     def digest(self) -> str:
         """sha256 hex over criteria, mode, threshold and the judge model's identity.
