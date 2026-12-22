@@ -20,8 +20,8 @@ def test_release_calculations():
         return json.dumps({"results": [{"path": x} for x in hits]})
 
     cases = [
-        SearchCase("hit", ["b", "c"], category="help"),
-        SearchCase("near", ["g"], category="help"),
+        SearchCase("hit", ["b", "c"], tags=["help"]),
+        SearchCase("near", ["g"], tags=["help"]),
         SearchCase("miss", ["x"]),
         SearchCase("error", ["z"]),
     ]
@@ -40,7 +40,7 @@ def test_release_calculations():
         ],
     ).run()
     assert [r.first_rank for r in report.results] == [2, 7, None, None]
-    assert [m.value for m in report.metrics] == [
+    assert [m.value for m in report.measurements] == [
         0.25,
         0.5,
         (0.5 + 1 / 7) / 4,
@@ -49,12 +49,12 @@ def test_release_calculations():
         0.125,
         0.05,
     ]
-    assert report.by_category["help"][0].value == 0.5
-    assert report.metrics[-1].passed is None
+    assert report.by_tag["help"][0].value == 0.5
+    assert report.measurements[-1].passed is None
     assert report.error_count == 1 and report.status == "FAIL" and len(report.failures) == 4
     assert report.results[1] in report.misses(5) and report.results[1] not in report.misses(10)
     assert json.loads(json.dumps(report.to_dict()))["misses"]["5"] == ["near", "miss", "error"]
-    assert Latency(50).aggregate([9, 3, 7, 6]) == 6
+    assert Latency(50).aggregate([9, 3, 7, 6]) == 6.5
     assert Latency(95).aggregate(list(range(1, 21))) == 19
 
 
@@ -300,7 +300,7 @@ async def test_registered_search_once_per_case_with_structured_text_and_errors()
     queries = ["structured", "text", "empty", "error", "failure"]
     ev = SearchEval(
         search=lookup,
-        cases=[SearchCase(q, "/ok", category="valid" if q in queries[:2] else "other") for q in queries],
+        cases=[SearchCase(q, "/ok", tags=["valid" if q in queries[:2] else "other"]) for q in queries],
         match_on="path",
     )
     assert ev.search is lookup
@@ -309,11 +309,11 @@ async def test_registered_search_once_per_case_with_structured_text_and_errors()
     assert [r.first_rank for r in report.results] == [2, 1, None, None, None]
     assert report.error_count == 2 and report.results[2].error is None
     assert "private details" not in json.dumps(report.to_dict())
-    assert report.metrics[0].value == 0.4
+    assert report.measurements[0].value == 0.4
     calls.clear()
-    sample = await ev.arun(category="valid")
+    sample = await ev.arun(tag="valid")
     assert sorted(calls) == ["structured", "text"]
-    assert sample.status == "SAMPLE" and sample.metrics[0].value == 1
+    assert sample.status == "SAMPLE" and sample.measurements[0].value == 1
 
 
 def test_toolkit_selection_and_adapter():
@@ -420,19 +420,30 @@ def test_invalid_identifier(key):
         SearchCase("q", key)
 
 
-def test_category_intersection_before_sampling():
+def test_tag_intersection_before_sampling():
     cases = [
-        SearchCase("a", 1, category="other", tags=["help"]),
-        SearchCase("b", 1, "second", "help", ["fast"]),
-        SearchCase("c", 2, category="help"),
+        SearchCase("a", 1),
+        SearchCase("b", 1, "second", tags=["help", "fast", "help"]),
+        SearchCase("c", 2, tags=["help"]),
     ]
     ev = SearchEval(cases=cases, search=lambda q: [], metrics=[HitRate(1, 1)])
-    assert ev.select(category="help", tag="fast", name="second", limit=1) == (cases[1],)
-    assert ev.select(category="help", tag="help") == ()
+    assert ev.select(tag="fast", name="second", limit=1) == (cases[1],)
+    assert ev.select(tag="help", name="absent") == ()
     with pytest.raises(ValueError, match="no retrievable"):
-        ev.run(category="unknown")
-    for report in (ev.run(category="help"), asyncio.run(ev.arun(category="help"))):
+        ev.run(tag="unknown")
+    for report in (ev.run(tag="help"), asyncio.run(ev.arun(tag="help"))):
         assert report.status == "SAMPLE" and not report.failures
-        assert report.metrics[0].passed is None and list(report.by_category) == ["help"]
-        assert report.configuration["category"] == "help"
+        assert report.measurements[0].passed is None and list(report.by_tag) == ["help", "fast"]
+        assert report.configuration["tag"] == "help"
         assert [r.query for r in report.results] == ["b", "c"]
+    full = ev.run()
+    assert full.total == 3 and full.by_tag["help"][0].count == 2 and full.by_tag["fast"][0].count == 1
+    assert SearchEval(cases=cases[1:], search=lambda q: []).run(tag="help").status == "SAMPLE"
+    assert Latency(50).aggregate([1, 2]) == 1.5
+    assert Latency(95).aggregate(list(range(1, 21))) == 19
+
+
+@pytest.mark.parametrize("tags", ["help", [""], [" "], [None], ["bad "]])
+def test_invalid_tags(tags):
+    with pytest.raises((TypeError, ValueError), match="tags"):
+        SearchCase("a", 1, tags=tags)

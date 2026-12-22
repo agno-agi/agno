@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import asdict, dataclass, is_dataclass
+from statistics import median
 from typing import TYPE_CHECKING, Any, Literal, Optional, Sequence
 
 if TYPE_CHECKING:
@@ -24,6 +25,8 @@ class MetricResult:
     direction: Literal["min", "max"]
     passed: Optional[bool]
     unit: str
+    count: int
+    total: int
 
 
 class Metric:
@@ -42,14 +45,28 @@ class Metric:
 
     def measure(self, rows: Sequence[SearchCaseResult], index: int, *, gate: bool = True) -> MetricResult:
         values = [row.scores[index] for row in rows if self.include_empty or not row.expect_empty]
-        value = self.aggregate([v for v in values if v is not None])
+        return self._summarize(values, gate=gate)
+
+    def _summarize(self, values: Sequence[Optional[float]], *, gate: bool) -> MetricResult:
+        observed = [v for v in values if v is not None]
+        value = self.aggregate(observed)
         passed = None
         if gate and self.threshold is not None:
             passed = value is not None and (
                 value >= self.threshold if self.direction == "min" else value <= self.threshold
             )
         params: dict[str, Any] = asdict(self) if is_dataclass(self) else {}
-        return MetricResult(type(self).__name__, params, value, self.threshold, self.direction, passed, self.unit)
+        return MetricResult(
+            type(self).__name__,
+            params,
+            value,
+            self.threshold,
+            self.direction,
+            passed,
+            self.unit,
+            len(observed),
+            len(values),
+        )
 
 
 @dataclass(frozen=True)
@@ -93,7 +110,7 @@ class MRR(RankingMetric):
 
 @dataclass(frozen=True)
 class Latency(Metric):
-    """Nearest rank among successful searches, excluding queue time."""
+    """Median at p50, otherwise nearest rank among successful searches, excluding queue time."""
 
     percentile: float = 95
     max_ms: Optional[float] = None
@@ -115,6 +132,8 @@ class Latency(Metric):
         return None if row.error else row.latency_ms
 
     def aggregate(self, values: Sequence[float]) -> Optional[float]:
+        if values and self.percentile == 50:
+            return median(values)
         return sorted(values)[math.ceil(self.percentile * len(values) / 100) - 1] if values else None
 
 
