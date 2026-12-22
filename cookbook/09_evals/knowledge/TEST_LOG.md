@@ -28,7 +28,7 @@ The import requires pgvector. Database and embedding execution requires prepared
 
 **Status:** PASS
 
-**Description:** Ran the combined CLI with --list and --suite products --workers 2.
+**Description:** Listed the answer case with its shared suite agent using `--list` and ran `--suite products --workers 2`.
 
 **Result:** Both evaluations listed offline. Only the product search ran. The model-backed answer was not executed.
 
@@ -38,7 +38,7 @@ The import requires pgvector. Database and embedding execution requires prepared
 
 **Status:** PASS
 
-**Description:** Registered the suite with AgentOS and checked the example Markdown.
+**Description:** Registered the suite with a shared agent on AgentOS and checked the example Markdown.
 
 **Result:** The citation resolved to /returns and passed. No provider calls.
 
@@ -48,6 +48,6 @@ The import requires pgvector. Database and embedding execution requires prepared
 
 **Description:** Ran `python cookbook/09_evals/knowledge/optional_grounding.py --list`.
 
-**Result:** Listed all three cases offline. Judge tests use deterministic responses.
+**Result:** Listed all three cases with the suite agent and shared checks offline. Judge tests use deterministic responses.
 
 ---

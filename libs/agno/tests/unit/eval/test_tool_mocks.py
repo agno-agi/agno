@@ -84,13 +84,13 @@ def test_inheritance_and_parallel(target):
     suite = EvalSuite(
         "s",
         (
-            Case.inherit(
+            Case(
                 "one",
                 "pay",
                 expected_tool_calls=("write",),
                 scorer=ToolCallScorer(["write"], result_predicate=lambda t: "id" in t.result),
             ),
-            Case.inherit("two", "pay", mock_tools={"write": "override"}, scorer=ToolCallScorer(["write"])),
+            Case("two", "pay", mock_tools={"write": "override"}, scorer=ToolCallScorer(["write"])),
         ),
         agent=agent,
         mock_tools={"write": {"id": "test"}},
@@ -100,6 +100,24 @@ def test_inheritance_and_parallel(target):
     assert results.passed == 2, results.to_dict()
     assert results.results[1].output == "override"
     assert results.results[0].mocked_tools == ("write", "write")
+    assert not real
+
+
+def test_reused_cases_preserve_mock_overrides_and_strict_policy(target):
+    from dataclasses import replace
+
+    agent, real = target
+    original = Case("payment", "pay", mock_tools={"other": "local"}, allow_unmocked_tools=False)
+    defaults = {"other": "default", "write": "mock"}
+    suite = EvalSuite("s", [original], agent=agent, mock_tools=defaults, scorers=[ToolCallScorer(["write"])])
+    strict = EvalSuite("strict", [original], agent=agent, scorers=[ToolCallScorer(["write"])])
+    rebuilt = replace(suite, cases=suite.select(name="payment"))
+    assert rebuilt.cases[0].mock_tools == {"other": "local", "write": "mock"}
+    assert rebuilt.cases[0].mock_tools is not suite.cases[0].mock_tools
+    assert rebuilt.cases[0].allow_unmocked_tools is False
+    assert original.mock_tools == {"other": "local"} and defaults["other"] == "default"
+    assert run_cases(rebuilt).results[0].output == "mock"
+    assert "Unexpected unmocked tool: write" in run_cases(strict).results[0].error
     assert not real
 
 
@@ -248,7 +266,13 @@ def test_agent_os_registered_python_mocks(target):
     def private_mock(amount):
         return "registered"
 
-    suite = EvalSuite("payments", (case(agent),), mock_tools={"write": private_mock})
+    suite = EvalSuite(
+        "payments",
+        [Case("payment", "pay")],
+        agent=agent,
+        scorers=[ToolCallScorer(["write"])],
+        mock_tools={"write": private_mock},
+    )
     client = TestClient(AgentOS(agents=[agent], db=agent.db, evals=[suite]).get_app())
     assert "mock" not in client.get("/eval-suites").text
     url = "/eval-suites/payments/runs"

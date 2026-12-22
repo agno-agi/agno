@@ -85,7 +85,7 @@ async def test_case_criteria_and_no_evidence_after_failure():
     knowledge, judge = fixture()
     suite = EvalSuite(
         "checks",
-        (Case.inherit("invalid", "missing"), Case.inherit("valid", ANSWER)),
+        (Case("invalid", "missing"), Case("valid", ANSWER)),
         agent=SimpleNamespace(id="test", arun=answer),
         criteria="Check the exact parameter",
         scorers=[judge, CitationScorer(URL)],

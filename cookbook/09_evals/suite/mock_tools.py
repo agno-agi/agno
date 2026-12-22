@@ -27,7 +27,7 @@ suite = EvalSuite(
     agent=support,
     mock_tools={"create_ticket": {"id": "T123"}},
     cases=(
-        Case.inherit(
+        Case(
             "late-order",
             "Please report my late order A42.",
             scorers=[
@@ -38,7 +38,7 @@ suite = EvalSuite(
                 OutputScorer(required=["T123"]),
             ],
         ),
-        Case.inherit(
+        Case(
             "outage",
             "Please report my late order A42.",
             mock_tools={

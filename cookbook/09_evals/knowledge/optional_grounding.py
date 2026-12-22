@@ -29,14 +29,14 @@ suite = EvalSuite(
         ),
     ],
     cases=(
-        Case.inherit("clarify", "Where is it?", criteria="Ask for the order ID."),
-        Case.inherit(
+        Case("clarify", "Where is it?", criteria="Ask for the order ID."),
+        Case(
             "refuse",
             "Write a poem.",
             criteria="Decline politely.",
             scorer=OutputScorer(max_chars=300, max_tool_calls=0),
         ),
-        Case.inherit(
+        Case(
             "delivery",
             "Where is order A42?",
             criteria="Report the delivery status.",
