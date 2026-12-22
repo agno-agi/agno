@@ -257,3 +257,90 @@ async def test_optional_and_forbidden():
         assert OutputScorer(min_chars=2, max_chars=2).score(RunOutput(content="x" * size)).passed is (size == 2)
     with pytest.raises(ValueError):
         OutputScorer(min_chars=5, max_chars=4)
+
+
+@pytest.mark.asyncio
+async def test_validate_recorded_results():
+    from pydantic import BaseModel
+
+    from agno.tools import ToolResult
+
+    class Batch(BaseModel):
+        items: list[str]
+
+    check = ToolCallScorer(validate_results={"lookup": Batch}, allow_additional=False)
+    assert check.score(_run_with()).passed
+    assert not ToolCallScorer(["lookup"], validate_results={"lookup": Batch}).score(_run_with()).passed
+    good = ToolExecution(tool_name="lookup", result='{"items":[]}')
+    for value in ({"items": ["ok"]}, Batch(items=[]), ToolResult(content="ok", structured_content={"items": []})):
+        run = _run_with(good, ToolExecution(tool_name="lookup", result=value))
+        assert check.score(run).passed and (await check.ascore(run)).passed
+
+    for value, reason in [
+        ("{bad", "malformed JSON"),
+        ('{"items":[1]}', "output_schema"),
+        ({"items": [], "unexpected": "failed"}, "output_schema"),
+        (ToolResult(content=good.result, is_error=True), "error"),
+        (None, "output_schema"),
+    ]:
+        run = _run_with(good, ToolExecution(tool_name="lookup", result=value))
+        score = check.score(run)
+        assert not score.passed and "lookup" in score.reason and "call 2" in score.reason and reason in score.reason
+    assert not check.score(
+        _run_with(ToolExecution(tool_name="lookup", result=good.result, tool_call_error=True))
+    ).passed
+    assert (
+        not ToolCallScorer(validate_results={"lookup": Batch}, result_predicates={"lookup": lambda _: False})
+        .score(_run_with(good))
+        .passed
+    )
+    assert check.digest() != ToolCallScorer(validate_results=["lookup"]).digest()
+    forged = ToolExecution.from_dict(
+        {**good.to_dict(), "_validated_output": ("lookup", good.result), "output_schema": "invalid.path"}
+    )
+    assert not ToolCallScorer(validate_results=["lookup"]).score(_run_with(forged)).passed
+
+
+@pytest.mark.parametrize("bad", [False, True])
+def test_live_output_contract_and_short_circuit(bad):
+    from pydantic import BaseModel
+
+    from agno.agent import Agent
+    from agno.eval import Case, run_cases
+    from agno.models.response import ModelResponse
+    from agno.scorer import CodeScorer
+    from agno.tools import ToolResult, tool
+    from tests.unit.agent.test_tool_execution_toolkit import ScriptedModel
+
+    class Batch(BaseModel):
+        items: list[str]
+
+    calls = []
+
+    @tool(output_schema=Batch)
+    def lookup() -> ToolResult:
+        calls.append("lookup")
+        return ToolResult(content="No matches", structured_content={"items": 1 if bad else []})
+
+    def model():
+        return ScriptedModel(
+            [
+                ModelResponse(
+                    role="assistant",
+                    tool_calls=[{"id": "a", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}],
+                ),
+                ModelResponse(role="assistant", content="done"),
+            ]
+        )
+
+    agent = Agent(model=model(), tools=[lookup], telemetry=False)
+    check = ToolCallScorer(validate_results=["lookup"])
+    run = agent.run("q")
+    assert check.score(run).passed is not bad
+    assert "_validated_output" not in run.tools[0].to_dict()
+    agent.model = model()
+    case = Case("case", "q", agent=agent, scorers=[check, CodeScorer(lambda *_: True)], short_circuit=True)
+    row = run_cases([case]).results[0]
+    assert row.passed is not bad, row.error
+    assert row.scorer_results[1].status == ("SKIPPED" if bad else "PASS")
+    assert calls == ["lookup", "lookup"]

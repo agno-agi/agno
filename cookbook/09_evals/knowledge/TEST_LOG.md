@@ -58,7 +58,7 @@ The import requires pgvector. Database and embedding execution requires prepared
 
 **Description:** Ran `python cookbook/09_evals/knowledge/optional_grounding.py --list`.
 
-**Result:** Listed all three cases with the suite agent and shared checks offline. Judge tests use deterministic responses.
+**Result:** Listed all three cases with the suite agent and typed order lookup validation offline. Judge tests use deterministic responses.
 
 ---
 

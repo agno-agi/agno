@@ -173,6 +173,11 @@ data is appropriate to share. Failed attempts can explain an outage. Paused
 calls supply no evidence. See scorer details for `evidence_state`, page
 revisions, tool count or a failure at `stage="evidence"`.
 
+For live calls, `ToolCallScorer(validate_results=["search_orders"])` checks
+the registered output contract even when the model sees plain text. Use
+`expected_tools` to require a call. When grading recorded JSON, pass the
+trusted type explicitly with `validate_results={"search_orders": Delivery}`.
+
 `ToolCallScorer(expected_tools=["read"])` needs a clean execution.
 `fail_on_error=["read"]` allows no calls but fails on any error, rejection
 or pause, even before a successful retry. `forbidden_tools=["write"]` fails

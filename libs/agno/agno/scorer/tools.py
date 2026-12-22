@@ -3,11 +3,12 @@
 import hashlib
 import inspect
 import json
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Union
+from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence, Type, Union
 
 from agno.models.response import ToolExecution
 from agno.run.team import TeamRunOutput
 from agno.scorer.base import AnyRunOutput, FingerprintError, Score
+from agno.tools.function import ToolResult, _declared_output_keys, _public_json, _tool_output_schema
 
 
 def _members_carry_tools(response: Any) -> bool:
@@ -48,6 +49,10 @@ class ToolCallScorer:
     per-task expectations are answers can still use this scorer; they simply don't
     reach it.
 
+    `validate_results` checks every call of an optional tool. Names use the
+    live FunctionCall validation. For recorded JSON supply a mapping from tool
+    names to trusted output types. Use `expected_tools` to require a call.
+
     For a `TeamRunOutput` only the top-level `tools` -- the leader's executions -- are
     inspected. Member tool matching is out of scope for 2.8.0; when member responses
     carry tools the `Score.reason` names the limitation.
@@ -66,6 +71,7 @@ class ToolCallScorer:
         fail_on_error: Sequence[str] = (),
         forbidden_tools: Sequence[str] = (),
         result_predicates: Optional[Dict[str, ResultPredicate]] = None,
+        validate_results: Union[Sequence[str], Mapping[str, Type[Any]]] = (),
     ) -> None:
         if isinstance(expected_tools, str):
             raise TypeError(f"expected_tools must be a sequence of tool names, not the bare string {expected_tools!r}")
@@ -76,6 +82,12 @@ class ToolCallScorer:
         self.fail_on_error = tuple(dict.fromkeys(fail_on_error))
         self.forbidden_tools = tuple(dict.fromkeys(forbidden_tools))
         self.result_predicates = dict(result_predicates or {})
+        if isinstance(validate_results, str):
+            raise TypeError("validate_results expects tool names or a mapping to output types")
+        self.validate_results = tuple(dict.fromkeys(validate_results))
+        self._schemas = dict(validate_results) if isinstance(validate_results, Mapping) else {}
+        for schema in self._schemas.values():
+            _tool_output_schema(schema)
         self.arguments = arguments
         self.result_predicate = result_predicate
         self.allow_additional = allow_additional
@@ -89,7 +101,12 @@ class ToolCallScorer:
                 raise ValueError(f"argument specs for {tool_name!r} are empty; an empty list checks nothing")
             n_spec_checks += len(specs)
         if not (
-            self.expected_tools or n_spec_checks or self.fail_on_error or self.forbidden_tools or self.result_predicates
+            self.expected_tools
+            or n_spec_checks
+            or self.fail_on_error
+            or self.forbidden_tools
+            or self.result_predicates
+            or self.validate_results
         ):
             raise ValueError("ToolCallScorer needs expected_tools, arguments, or an optional or forbidden tool check")
 
@@ -121,6 +138,30 @@ class ToolCallScorer:
                     rejected.append(tool.tool_name)
         return self._score(run, clean, rejected)
 
+    def _validation_error(self, call: ToolExecution, name: str) -> Optional[str]:
+        value: Any = call.result
+        if call.tool_call_error or call.is_paused or call.confirmed is False:
+            return "execution failed, was rejected or is paused"
+        if isinstance(value, ToolResult):
+            if value.is_error:
+                return "tool returned an error"
+            value = value.structured_content if value.structured_content is not None else value.content
+        schema = self._schemas.get(name)
+        if schema is None:
+            if getattr(call, "_validated_output", None) == (name, call.result):
+                return None
+            return "missing or invalid output_schema result, supply the output type for recorded JSON"
+        try:
+            payload = _public_json(json.loads(value) if isinstance(value, str) else value)
+            contract, valid = _tool_output_schema(schema)
+            if isinstance(payload, dict) and _declared_output_keys(payload, contract) and valid(payload):
+                return None
+        except json.JSONDecodeError:
+            return "malformed JSON"
+        except (ValueError, TypeError, RecursionError):
+            pass
+        return "result does not match output_schema"
+
     def _score(self, run: AnyRunOutput, clean: List[ToolExecution], rejected: List[Optional[str]]) -> Score:
         clean_names = {t.tool_name for t in clean if t.tool_name}
 
@@ -135,6 +176,17 @@ class ToolCallScorer:
                 for t in run.tools or []
             ):
                 notes.append(f"tool {name!r} failed, was rejected or is paused")
+            else:
+                n_satisfied += 1
+
+        for name in self.validate_results:
+            n_checks += 1
+            for index, call in enumerate(run.tools or [], 1):
+                if call.tool_name == name:
+                    error = self._validation_error(call, name)
+                    if error:
+                        notes.append(f"tool {name!r} (call {index}): {error}")
+                        break
             else:
                 n_satisfied += 1
 
@@ -173,7 +225,11 @@ class ToolCallScorer:
         # A call the scorer itself expects -- by name or through an argument spec --
         # is never "additional": an arguments-only strict scorer must be satisfiable.
         allowed_names = (
-            set(self.expected_tools) | set(self.arguments or {}) | set(self.fail_on_error) | set(self.result_predicates)
+            set(self.expected_tools)
+            | set(self.arguments or {})
+            | set(self.fail_on_error)
+            | set(self.result_predicates)
+            | set(self.validate_results)
         )
         additional = [name for name in sorted(clean_names) if name not in allowed_names]
         all_satisfied = n_satisfied == n_checks
@@ -211,11 +267,16 @@ class ToolCallScorer:
         """sha256 hex over the scorer's expectations, for `env_fingerprint`."""
         if self.result_predicate is not None or self.result_predicates:
             raise FingerprintError("tool result predicates require an explicit fingerprint")
-        payload = {
+        payload: Dict[str, Any] = {
             "expected_tools": sorted(self.expected_tools),
             "arguments": self.arguments,
             "allow_additional": self.allow_additional,
         }
+        if self.validate_results:
+            payload["validate_results"] = {
+                name: _tool_output_schema(self._schemas[name])[0] if name in self._schemas else None
+                for name in self.validate_results
+            }
         if self.fail_on_error:
             payload["fail_on_error"] = sorted(self.fail_on_error)
         if self.forbidden_tools:

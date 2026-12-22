@@ -3,13 +3,23 @@
 from agno.agent import Agent
 from agno.eval import Case, EvalSuite, cli
 from agno.scorer import GroundednessScorer, OutputScorer, ToolCallScorer
+from agno.tools import ToolResult, tool
+from pydantic import BaseModel
 
 MODEL = "openai:gpt-6.1-terra"
 
 
-def search_orders(order_id: str) -> str:
+class Delivery(BaseModel):
+    status: str
+
+
+@tool(output_schema=Delivery)
+def search_orders(order_id: str) -> ToolResult:
     """Check the delivery status of an order."""
-    return "Delivered yesterday" if order_id == "A42" else "Unknown order"
+    delivery = Delivery(
+        status="Delivered yesterday" if order_id == "A42" else "Unknown order"
+    )
+    return ToolResult(content=delivery.status, structured_content=delivery)
 
 
 assistant = Agent(
@@ -23,7 +33,9 @@ suite = EvalSuite(
     agent=assistant,
     short_circuit=True,
     scorers=[
-        ToolCallScorer(fail_on_error=["search_orders"]),
+        ToolCallScorer(
+            fail_on_error=["search_orders"], validate_results=["search_orders"]
+        ),
         GroundednessScorer(
             model=MODEL, require_evidence=False, include_tool_results=["search_orders"]
         ),

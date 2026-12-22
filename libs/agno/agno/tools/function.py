@@ -3478,6 +3478,16 @@ def _compile_tool_output(adapter: Any) -> Tuple[Dict[str, Any], Callable[[Any], 
     return schema, validator.is_valid
 
 
+def _declared_output_keys(payload: Mapping[str, Any], schema: Dict[str, Any]) -> bool:
+    # TypedDict allows unknown keys. When scoring a success, reject extra
+    # fields unless the tool explicitly declares an open result object.
+    return (
+        "properties" not in schema
+        or bool(schema.get("additionalProperties"))
+        or payload.keys() <= schema["properties"].keys()
+    )
+
+
 def _validated_tool_result(result: Any, output_type: Type[Any]) -> ToolResult:
     """An invalid success must never publish the rejected data or validator diagnostics."""
     if isinstance(result, ToolResult):
