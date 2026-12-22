@@ -1,6 +1,23 @@
 # Eval Suite Cookbooks
 
-Suite examples run multiple eval cases as one aggregated suite with tag selection, per-case timeouts, a JSON report, and CI exit codes.
+Start with [suite_basic.py](suite_basic.py). Give each `Case` a question and
+the criteria for a good answer. Set the agent once on the `EvalSuite`.
+
+```python
+from agno.eval import Case, EvalSuite, run_cases
+
+cases = [
+    Case("overview", "What is Agno?", criteria="Explain what developers can build with Agno."),
+    Case("first-agent", "How do I build an agent?", criteria="Give a working Python example."),
+]
+suite = EvalSuite(id="docs", agent=docs_agent, cases=cases)
+result = run_cases(suite)
+```
+
+Reuse `cases` with another agent or team to compare results. You can also
+put `criteria` or `scorers` on the suite to check every answer. Suite scorers
+run before case scorers. Set `inherit_scorers=False` on a case to skip the
+shared scorers. To run a case on its own, give it a target and a check.
 
 ## Files
 
@@ -23,4 +40,4 @@ python cookbook/09_evals/suite/suite_agent_os.py              # serve the suite 
 
 Pin a case's `session_id` only to share one conversation across cases. On AgentOS a pinned session belongs to the first user who writes to it, as on the run routes; leave it unset for a fresh session per run.
 
-For programmatic use (CI workflows, embedding), call `run_cases(CASES)` or `await arun_cases(CASES)` instead and read `SuiteResult.to_dict()` - the runner does no console I/O.
+For programmatic use (CI workflows, embedding), call `run_cases(suite)` or `await arun_cases(suite)` instead and read `SuiteResult.to_dict()` - the runner does no console I/O.
