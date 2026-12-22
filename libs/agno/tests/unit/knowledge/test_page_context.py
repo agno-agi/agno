@@ -274,3 +274,29 @@ def test_context_rejects_invalid_options_before_retrieving(docs, options):
     with pytest.raises(ValueError):
         docs.context(**options)
     docs.search_pages.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_observation_isolated_by_run_and_scope(docs):
+    from agno.knowledge.page.context import _observations
+
+    docs.asearch_pages.return_value = SearchResult(results=(hit("/guide.md", "intro"),))
+    docs.search_pages.side_effect = SearchUnavailable()
+    provider = docs.context(renderer=lambda evidence: "hidden")
+    scope = {}
+    token = _observations.set(scope)
+    try:
+
+        async def resolve(key):
+            return await provider.__acall__(RunInput(input_content="ask"), run_context=SimpleNamespace(run_id=key))
+
+        assert await asyncio.gather(resolve("first"), resolve("child")) == ["hidden", "hidden"]
+        provider(RunInput(input_content="ask"), run_context=SimpleNamespace(run_id="other"))
+        assert scope["first"] is not scope["child"]
+        assert scope["first"].revisions == {"/guide": {"one"}}
+        assert scope["first"].duration_ms >= 0
+        assert scope["first"].rendered == "hidden"
+        assert scope["other"].evidence.error
+    finally:
+        _observations.reset(token)
+    assert _observations.get() is None

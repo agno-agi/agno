@@ -243,3 +243,26 @@ def test_optional_reference_does_not_swallow_errors():
     assert not scorer.score(RunOutput(content="Hi")).passed
     assert scorer.score(RunOutput(content="Hi")).detail["evidence_state"] == "absent"
     stub._evaluator.arun.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_citation_uses_run_revision_or_reports_unavailable():
+    from agno.models.message import MessageReferences
+
+    knowledge, judge = fixture()
+    run = RunOutput(
+        content=ANSWER,
+        references=[MessageReferences(query="q", references=[{"meta_data": {"path": "/guide.md", "revision": "r17"}}])],
+    )
+    knowledge.aread_page.return_value.revision = "r18"
+    result = await judge.ascore(run)
+    assert result.detail["revisions"] == {"/guide": "r17"}
+    knowledge.aread_page.assert_not_awaited()
+    knowledge.aread_full_page.assert_awaited_once_with("/guide.md", revision="r17", max_chars=72000)
+    knowledge.aread_full_page.side_effect = PageChanged()
+    with pytest.raises(RuntimeError, match="PageChanged"):
+        await judge.ascore(run)
+    run.references[0].references.append({"meta_data": {"path": "/guide.md", "revision": "r18"}})
+    with pytest.raises(RuntimeError, match="conflicting"):
+        await judge.ascore(run)
+    judge._evaluator.arun.assert_awaited_once()
