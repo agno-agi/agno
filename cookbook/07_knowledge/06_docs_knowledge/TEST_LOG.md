@@ -94,7 +94,7 @@ an explicit setup call.
 
 **Description:** Run `09_local.py` with a localhost URL, disposable PostgreSQL and deterministic embeddings.
 
-**Result:** The example fetched the index and its Markdown page without a flag. Search returned the configured citation URL and the full page was readable.
+**Result:** The example fetched the index and its Markdown page using only the configured local URL. Search returned the configured citation URL and the full page was readable.
 
 ---
 

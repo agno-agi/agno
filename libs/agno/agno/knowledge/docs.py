@@ -47,8 +47,8 @@ class DocsKnowledge(Knowledge):
     vector_db instead. An explicit transform replaces format. Custom callables
     require a manual index_version.
 
-    Local HTTP URLs work on loopback and host.docker.internal. Set
-    allow_local=False to require public HTTPS for user-supplied URLs.
+    Use a trusted site URL. HTTP is supported on loopback and
+    host.docker.internal for development. Other sites require public HTTPS.
 
     Use refresh() and its async and streaming variants to update the index.
     They call the inherited sync_pages() with this collection's url, public_url,
@@ -79,13 +79,12 @@ class DocsKnowledge(Knowledge):
         page_search: Optional[PageSearchConfig] = None,
         transform: Optional[Callable[..., str]] = None,
         index_version: Optional[str] = None,
-        allow_local: bool = True,
     ):
         from agno.db.postgres import PostgresDb
         from agno.fs import FileSystem
         from agno.fs.db import DbFileSystem
         from agno.knowledge.page._coordinator import _identifier
-        from agno.knowledge.page._source import site_url, source_url
+        from agno.knowledge.page._source import configured_url, site_url
         from agno.vectordb.pgvector import HNSW, PgVector, SearchType
 
         if not isinstance(db, PostgresDb):
@@ -103,15 +102,15 @@ class DocsKnowledge(Knowledge):
             raise ValueError("Configure the embedder on the supplied vector_db instead of passing both")
         if id is not None and (not isinstance(id, str) or not id.strip()):
             raise ValueError("id must be a non-empty string")
-        if type(allow_local) is not bool:
-            raise ValueError("allow_local must be a boolean")
-        self.url = site_url(url, allow_local, resolve_index=True)
+        self.url = site_url(url, resolve_index=True)
         self._setup_lock = Lock()
         self._pending_setup: Optional[Future[None]] = None
         self._page_ready = False
-        self._page_index_url = source_url(self.url + "/llms.txt", allow_local=allow_local)
+        self._page_index_url = configured_url(self.url + "/llms.txt")
         self._local_origin = "http://" + urlsplit(self.url).netloc if self.url.startswith("http://") else None
-        self.public_url = self.url if public_url is None else site_url(public_url, self._local_origin is not None)
+        self.public_url = self.url if public_url is None else site_url(public_url)
+        if self._local_origin is None and self.public_url.startswith("http://"):
+            raise ValueError("A public HTTPS source requires an HTTPS public_url")
 
         if transform is None:
             transform = DocumentationMarkdown(profile=format)
