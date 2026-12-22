@@ -15,7 +15,7 @@ from agno.knowledge.page.search import (
     _search_pages,
 )
 from agno.knowledge.page.types import PageCommandResult, PageError, SearchResult, tool_error
-from agno.tools.function import ToolResult
+from agno.tools.function import ToolResult, _run_bound
 
 if TYPE_CHECKING:
     from agno.knowledge.knowledge import Knowledge
@@ -252,6 +252,10 @@ def page_search_tool(
 
     async def asearch(query: str, alternatives: Optional[list[str]] = None) -> Any:
         return await asearch_pages(query, alternatives)
+
+    if run_response is not None:
+        for handler in (search, asearch, search_pages, asearch_pages):
+            _run_bound(handler)
 
     entrypoint = asearch if async_mode else search
     if transport in ("mcp", "shared") and output is not None:

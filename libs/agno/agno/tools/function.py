@@ -1349,6 +1349,12 @@ def _release_validator_frame_namespace(wrapped: Callable) -> None:
             _release_validator_frame_namespace(contents)
 
 
+def _run_bound(entrypoint: T) -> T:
+    """Mark a framework closure whose captured run state survives a Function copy."""
+    setattr(entrypoint, "_agno_run_bound", True)
+    return entrypoint
+
+
 class Function(BaseModel):
     """Model for storing functions that can be called by an agent."""
 
@@ -1615,6 +1621,8 @@ class Function(BaseModel):
     def _invocation_call(self, arguments: Dict[str, Any]) -> "FunctionCall":
         from agno.tools.toolkit import _is_connectable
 
+        if getattr(self.entrypoint, "_agno_run_bound", False) is True:
+            raise AgnoError(f"Tool '{self.name}' is bound to a run. Use the original unbound tool for direct calls.")
         if (
             self.requires_confirmation
             or self.prepare_confirmation is not None

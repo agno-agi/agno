@@ -474,3 +474,21 @@ async def test_same_tool_across_python_agent_team_mcp_context_and_evaluation(doc
     assert [ref.query for ref in a.references] == ["agent"]
     assert [ref.query for ref in b.references] == ["team"]
     assert [ref["content"] for ref in b.references[0].references] == ["First"]
+
+
+@pytest.mark.parametrize("transport", ["chat", "mcp", "shared"])
+async def test_run_bound_page_search_cannot_append_references_from_python_or_eval(docs, transport):
+    from agno.eval import SearchCase, SearchEval
+    from agno.exceptions import AgnoError
+
+    output = RunOutput()
+    (search,) = docs.get_tools(page_results=True, transport=transport, run_response=output)
+    with pytest.raises(AgnoError, match="bound to a run"):
+        search.invoke(query="new")
+    with pytest.raises(AgnoError, match="bound to a run"):
+        await search.ainvoke(query="new")
+    result = await SearchEval(search=search, cases=[SearchCase("new", ["guide"])]).arun()
+    assert result.results[0].error == "AgnoError"
+    assert output.references is None
+    docs.search_pages.assert_not_called()
+    docs.asearch_pages.assert_not_called()
