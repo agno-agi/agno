@@ -133,7 +133,7 @@ class System:
             registry=Registry(agents=self.writers, workflows=[self.investigator]),
             manager=OSManager(model=self.chat, access_docs=False, **manager),
             telemetry=False,
-            **({"company": CompanyConfig()} if company else {}),
+            goals=CompanyConfig() if company else False,
             **({"user_isolation": True} if user_isolation else {}),
             **(
                 {"authorization": Authorization(verification_keys=[SECRET], algorithm="HS256")} if authorization else {}

@@ -1305,6 +1305,10 @@ class WorkflowRunSchema(BaseModel):
 
     @classmethod
     def from_dict(cls, run_response: Dict[str, Any]) -> "WorkflowRunSchema":
+        from agno.os.utils import public_payload
+
+        # A step's paused executor carries server-only fields, as an agent's run does
+        run_response = public_payload(run_response)
         run_input = get_run_input(run_response, is_workflow_run=True)
         return cls(
             run_id=run_response.get("run_id", ""),
