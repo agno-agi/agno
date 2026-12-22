@@ -18,8 +18,10 @@ from starlette.datastructures import UploadFile
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from agno.os.auth import require_verified_public_workflow, verify_internal_service_request
+from agno.os.auth import _verify_public_run_token, require_verified_public_workflow, verify_internal_service_request
+from agno.os.authz.audit import arecord_decision
 from agno.os.middleware.cors import OriginPolicy
+from agno.os.middleware.user_scope import caller_is_admin
 from agno.os.public import _client_id
 from agno.os.public._policy import RUN_ROUTE, PublicRoutePolicy
 from agno.utils.bounded import BoundedWorkers
@@ -439,14 +441,46 @@ class PublicMiddleware:
                 await self.app(scope, receive, send)
                 return
             if not mcp:
-                if not match or component_id not in self.selected[component_kind]:
+                if not match:
                     raise Rejected(404, "not_found")
                 workflow = component_kind == "workflows"
+                selected = component_id in self.selected[component_kind]
+                polling = method == "GET" and bool(run_id) and not cancellation
+                starting = method == "POST" and not run_id
+                if not selected and not (starting or polling):
+                    raise Rejected(404, "not_found")
+                if not selected or (polling and not workflow):
+                    # Authenticate before looking up private IDs so invalid tokens get the same response.
+                    if not await _verify_public_run_token(request):
+                        raise Rejected(404, "not_found")
+                if not selected:
+                    private_check = self.policy._check_service_account(
+                        component_kind,
+                        component_id,
+                        request.state.scopes,
+                        is_admin=caller_is_admin(request),
+                        polling=polling,
+                    )
+                    await arecord_decision(
+                        request,
+                        allowed=private_check.allowed,
+                        target=f"{method} {path}",
+                        principal=request.state.user_id,
+                        required_scopes=private_check.required_scopes or request.state.required_scopes,
+                        scopes=request.state.scopes,
+                        token=request.headers.get("authorization", "").partition(" ")[2],
+                        reason=None if private_check.allowed else "private_component_denied",
+                    )
+                    if not private_check.allowed:
+                        raise Rejected(403, "access_denied")
+                    if component_id not in self.registered[component_kind]:
+                        raise Rejected(404, "not_found")
                 if workflow:
                     await require_verified_public_workflow(request, self.agent_os.settings, component_id)
                 if run_id:
                     _uuid(run_id)
-                if method == "GET" and workflow and run_id and not cancellation:
+                public_run = not workflow and not cancellation
+                if polling:
                     params = parse_qsl(scope.get("query_string", b"").decode(), keep_blank_values=True)
                     if len(params) != 1 or params[0][0] != "session_id":
                         raise Rejected(400, "invalid_query")
@@ -491,7 +525,6 @@ class PublicMiddleware:
                     raise Rejected(400, "mcp_batch_not_supported")
             else:
                 await self._validate_form(scope, body, workflow=workflow, cancel=bool(cancellation))
-                public_run = component_kind in ("agents", "teams") and not cancellation
             delivered = False
 
             async def replay():
