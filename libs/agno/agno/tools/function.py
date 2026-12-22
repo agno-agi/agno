@@ -1701,19 +1701,23 @@ class Function(BaseModel):
     async def ainvoke(self, /, **kwargs: Any) -> Any:
         """Invoke asynchronously. Synchronous tools run in a worker thread."""
         import asyncio
-        from inspect import isasyncgenfunction, iscoroutinefunction
 
         if not self._requires_async():
             return await asyncio.to_thread(self.invoke, **kwargs)
-        call = self._invocation_call(kwargs)
+        return await self._ainvoke(kwargs, in_worker=False)
+
+    async def _ainvoke(self, arguments: Dict[str, Any], *, in_worker: bool) -> Any:
+        import asyncio
+
+        call = self._invocation_call(arguments)
         entrypoint = call.function.entrypoint
-        if entrypoint is not None and not (iscoroutinefunction(entrypoint) or isasyncgenfunction(entrypoint)):
+        if not in_worker and entrypoint is not None and _async_callable(entrypoint) is None:
             # Async hooks need aexecute, which otherwise runs a sync entrypoint inline.
             @wraps(entrypoint)
-            async def in_worker(**arguments: Any) -> Any:
+            async def offload(**arguments: Any) -> Any:
                 return await asyncio.to_thread(entrypoint, **arguments)
 
-            call.function.entrypoint = in_worker
+            call.function.entrypoint = offload
         return self._invocation_result(await call.aexecute())
 
     def _invocation_result(self, outcome: "FunctionExecutionResult") -> Any:
