@@ -21,3 +21,15 @@ The import requires pgvector. Database and embedding execution requires prepared
 **Description:** Listed the answer case with its shared suite agent using `--list` and ran `--suite products --workers 2`.
 
 **Result:** Both evaluations listed offline. Only the product search ran. The model-backed answer was not executed.
+
+---
+
+### search.py
+
+**Status:** PASS
+
+**Description:** Ran the full lookup and the lighting category offline.
+
+**Result:** The scalar and multiple identifiers matched. The category run reported SAMPLE.
+
+---

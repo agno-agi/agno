@@ -250,3 +250,41 @@ def test_error_envelopes_cannot_be_hidden_by_adapter_or_json():
     ]:
         ev = SearchEval(search=lambda q: raw, result_adapter=adapter, cases=[SearchCase("q", [1])])
         assert ev.run().error_count == 1
+
+
+@pytest.mark.parametrize("key", ["long-id", 0, 42])
+def test_single_identifier(key):
+    cases = [
+        SearchCase("one", key),
+        SearchCase("two", [key]),
+        SearchCase("three", (key,)),
+        {"query": "four", "expected": key},
+    ]
+    report = SearchEval(
+        cases=cases, search=lambda q: [{"id": "other"}, {"id": key}], metrics=[HitRate(2), MRR(2)]
+    ).run()
+    assert all(row.expected == (key,) and row.scores == [1, 0.5] for row in report.results)
+
+
+@pytest.mark.parametrize("key", ["", " ", (), False, 1.2, None, {}, ["ok", " "]])
+def test_invalid_identifier(key):
+    with pytest.raises(ValueError, match="identifier"):
+        SearchCase("q", key)
+
+
+def test_category_intersection_before_sampling():
+    cases = [
+        SearchCase("a", 1, category="other", tags=["help"]),
+        SearchCase("b", 1, "second", "help", ["fast"]),
+        SearchCase("c", 2, category="help"),
+    ]
+    ev = SearchEval(cases=cases, search=lambda q: [], metrics=[HitRate(1, 1)])
+    assert ev.select(category="help", tag="fast", name="second", limit=1) == (cases[1],)
+    assert ev.select(category="help", tag="help") == ()
+    with pytest.raises(ValueError, match="no retrievable"):
+        ev.run(category="unknown")
+    for report in (ev.run(category="help"), asyncio.run(ev.arun(category="help"))):
+        assert report.status == "SAMPLE" and not report.failures
+        assert report.metrics[0].passed is None and list(report.by_category) == ["help"]
+        assert report.configuration["category"] == "help"
+        assert [r.query for r in report.results] == ["b", "c"]
