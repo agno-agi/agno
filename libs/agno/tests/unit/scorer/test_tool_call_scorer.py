@@ -225,3 +225,35 @@ async def test_awaitable_result_predicates():
         with pytest.raises(TypeError, match="ascore"):
             scorer.score(run)
         assert (await scorer.ascore(_run_with(ToolExecution(tool_name="lookup", result="ok")))).passed
+
+
+@pytest.mark.asyncio
+async def test_optional_and_forbidden():
+    from agno.scorer import OutputScorer
+
+    check = ToolCallScorer(fail_on_error=["search"], forbidden_tools=["write"])
+    ok = ToolExecution(tool_name="search", result="ok")
+    error = ToolExecution(tool_name="search", tool_call_error=True)
+    other = ToolExecution(tool_name="other", tool_call_error=True)
+    for tools in [[], [ok], [other]]:
+        assert check.score(RunOutput(tools=tools)).passed
+    for tools in [
+        [error],
+        [error, ok],
+        [ToolExecution(tool_name="search", requires_confirmation=True)],
+        [ToolExecution(tool_name="search", confirmed=False)],
+        [ToolExecution(tool_name="write", tool_call_error=True)],
+    ]:
+        assert not (await check.ascore(RunOutput(tools=tools))).passed
+    assert ToolCallScorer(["search"]).score(RunOutput(tools=[error, ok])).passed
+
+    async def valid(t):
+        return t.result == "ok"
+
+    combined = ToolCallScorer(["search"], fail_on_error=["search"], result_predicates={"search": valid})
+    assert (await combined.ascore(RunOutput(tools=[ok, other]))).passed
+    assert not (await combined.ascore(RunOutput(tools=[ok, ToolExecution(tool_name="search", result="bad")]))).passed
+    for size in (1, 2, 3):
+        assert OutputScorer(min_chars=2, max_chars=2).score(RunOutput(content="x" * size)).passed is (size == 2)
+    with pytest.raises(ValueError):
+        OutputScorer(min_chars=5, max_chars=4)
