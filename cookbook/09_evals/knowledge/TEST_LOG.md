@@ -131,3 +131,33 @@ The import requires pgvector. Database and embedding execution requires prepared
 **Result:** Both full answer runs passed. Full-page context raised term coverage from 0.5 to 1.0. Both reports counted two cases, recorded first text before completion and reconciled the reader and judge costs. The single case reported SAMPLE.
 
 ---
+
+### search.py (PR #12608)
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/09_evals/knowledge/search.py` on the original PR and the local changes.
+
+**Result:** The full product run passed with first ranks 1 and 2. The lighting sample reported SAMPLE with rank 2.
+
+---
+
+### indexes.py (PR #12608)
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/09_evals/knowledge/indexes.py` against disposable PostgreSQL with pgvector, three product chunks, two published local pages and deterministic embeddings on the original PR and the local changes.
+
+**Result:** Both reports ranked the returns content first with zero errors. The page report recorded a corpus revision.
+
+---
+
+### search.py and history.py after the retrieval merge
+
+**Status:** PASS
+
+**Description:** Ran both examples offline and checked the JSON reports for history search, answers and discovery filtered by the memory tag.
+
+**Result:** Product ranks were 1 and 2. Filtering products returned SAMPLE. History search and answers passed, and both memory cases appeared in discovery.
+
+---
