@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+from inspect import Parameter, signature
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -22,6 +23,8 @@ if TYPE_CHECKING:
     from agno.agent.agent import Agent
     from agno.fs.toolkit import FileSystemTools
     from agno.offload.store import ResultStore
+
+from pydantic.fields import FieldInfo
 
 from agno.metrics import MessageMetrics
 from agno.models.base import Model
@@ -808,6 +811,51 @@ def handle_user_input_update(agent: Agent, tool: ToolExecution):
         tool.tool_args[field.name] = field.value
 
 
+def refuse_blank_answer(
+    agent: Agent, run_messages: RunMessages, tool: ToolExecution, functions: Optional[Dict[str, Function]] = None
+) -> bool:
+    """Refuse a user-input tool call whose required field a person left blank or None, instead of running it.
+
+    A parameter with a default in the tool's signature is optional: every user-input field is marked required,
+    so the signature decides. tool_args holds what the model supplied. A blank value the model supplied is its
+    own argument and is kept; a person clearing a value the model prefilled is refused like any other blank answer.
+    """
+
+    def is_blank(value: Any) -> bool:
+        return isinstance(value, str) and not value.strip()
+
+    function = (functions or {}).get(tool.tool_name or "")
+    try:
+        parameters = signature(function.entrypoint).parameters if function and function.entrypoint else {}
+    except (TypeError, ValueError):
+        parameters = {}
+    # A pydantic Field default without a value (Field(...), Field(description=...)) keeps the parameter required.
+    optional = {
+        name
+        for name, parameter in parameters.items()
+        if parameter.default is not Parameter.empty
+        and not (isinstance(parameter.default, FieldInfo) and parameter.default.is_required())
+    }
+    model_args = tool.tool_args or {}
+    blank = [
+        field.name
+        for field in tool.user_input_schema or []
+        if field.required
+        and field.name not in optional
+        and (field.value is None or is_blank(field.value))
+        and not is_blank(model_args.get(field.name))
+    ]
+    if not blank:
+        return False
+    tool.confirmation_note = f"Required input was left blank: {', '.join(blank)}"
+    reject_tool_call(agent, run_messages, tool, functions=functions)
+    tool.requires_user_input = False
+    tool.answered = True
+    tool.confirmed = False
+    tool.tool_call_error = True
+    return True
+
+
 def handle_get_user_input_tool_update(
     agent: Agent, run_messages: RunMessages, tool: ToolExecution, run_response: Optional[RunOutput] = None
 ):
@@ -1252,6 +1300,10 @@ def handle_tool_call_updates(
             _t.requires_user_input = False
             _t.answered = True
 
+        # A required field answered with a blank: the call is refused, not run
+        elif _t.requires_user_input is True and refuse_blank_answer(agent, run_messages, _t, functions=_functions):
+            _maybe_create_audit_approval(agent, _t, run_response, "rejected")
+
         # Case 4: Handle user input required tools
         elif _t.requires_user_input is not None and _t.requires_user_input is True:
             handle_user_input_update(agent, tool=_t)
@@ -1305,6 +1357,10 @@ def handle_tool_call_updates_stream(
             handle_ask_user_tool_update(agent, run_messages=run_messages, tool=_t, run_response=run_response)
             _t.requires_user_input = False
             _t.answered = True
+
+        # A required field answered with a blank: the call is refused, not run
+        elif _t.requires_user_input is True and refuse_blank_answer(agent, run_messages, _t, functions=_functions):
+            _maybe_create_audit_approval(agent, _t, run_response, "rejected")
 
         # Case 4: Handle user input required tools
         elif _t.requires_user_input is not None and _t.requires_user_input is True:
@@ -1367,6 +1423,10 @@ async def ahandle_tool_call_updates(
             )
             _t.requires_user_input = False
             _t.answered = True
+        # A required field answered with a blank: the call is refused, not run
+        elif _t.requires_user_input is True and refuse_blank_answer(agent, run_messages, _t, functions=_functions):
+            await _amaybe_create_audit_approval(agent, _t, run_response, "rejected")
+
         # Case 4: Handle user input required tools
         elif _t.requires_user_input is not None and _t.requires_user_input is True:
             handle_user_input_update(agent, tool=_t)
@@ -1435,6 +1495,10 @@ async def ahandle_tool_call_updates_stream(
             )
             _t.requires_user_input = False
             _t.answered = True
+        # A required field answered with a blank: the call is refused, not run
+        elif _t.requires_user_input is True and refuse_blank_answer(agent, run_messages, _t, functions=_functions):
+            await _amaybe_create_audit_approval(agent, _t, run_response, "rejected")
+
         # Case 4: Handle user input required tools
         elif _t.requires_user_input is not None and _t.requires_user_input is True:
             handle_user_input_update(agent, tool=_t)

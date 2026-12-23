@@ -113,7 +113,10 @@ async def test_concurrent_cold_start_survives_and_recovers(db):
     try:
         # A replica that loses first-time table creation keeps starting, and its next attempt works.
         await asyncio.gather(
-            *(_seed_company(SimpleNamespace(company=config, _company_db=replica)) for replica in replicas)
+            *(
+                _seed_company(SimpleNamespace(company=config, _company_db=replica, _implicit_goals=False))
+                for replica in replicas
+            )
         )
         rows = [await invoke(replica, "initialize_company", "Initial") for replica in replicas]
         assert all(row == rows[0] for row in rows)

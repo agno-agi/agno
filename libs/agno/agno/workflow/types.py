@@ -588,6 +588,16 @@ class StepOutput:
     # processes it.
     requires_iteration_review_pause: bool = False
 
+    # Outside the dataclass fields so the constructor and asdict() stay compatible.
+    _missing_success = False
+
+    @property
+    def explicit_success(self) -> Optional[bool]:
+        """Return a boolean outcome, or None for missing or malformed stored evidence."""
+        if not isinstance(self.success, bool) or (self._missing_success and self.success):
+            return None
+        return self.success
+
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary"""
         # Handle the unified content field
@@ -621,6 +631,10 @@ class StepOutput:
             "is_paused": self.is_paused,
         }
 
+        # Keep the legacy success default in memory without manufacturing evidence on a round trip.
+        if self._missing_success and self.success is True:
+            del result["success"]
+
         # Add nested steps if they exist
         if self.steps:
             result["steps"] = [step.to_dict() if hasattr(step, "to_dict") else step for step in self.steps]
@@ -650,7 +664,7 @@ class StepOutput:
         if steps_data:
             steps = [cls.from_dict(step_data) for step_data in steps_data]
 
-        return cls(
+        result = cls(
             step_name=data.get("step_name"),
             step_id=data.get("step_id"),
             step_type=data.get("step_type"),
@@ -669,6 +683,9 @@ class StepOutput:
             is_paused=data.get("is_paused", False),
             steps=steps,
         )
+        if "success" not in data:
+            result._missing_success = True
+        return result
 
 
 @dataclass

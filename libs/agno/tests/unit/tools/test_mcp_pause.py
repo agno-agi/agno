@@ -359,7 +359,7 @@ async def test_pause_resume_on_another_worker_and_pause_again(server_command, tm
         await tools_b.close()
 
 
-def test_a_team_and_its_members_pause_but_a_workflow_step_does_not():
+def test_a_team_and_its_members_pause_in_a_workflow_step_too():
     from types import SimpleNamespace
 
     from agno.tools.mcp import pause
@@ -370,8 +370,8 @@ def test_a_team_and_its_members_pause_but_a_workflow_step_does_not():
     # A team's own tool, and a member's: the team's acontinue_run resumes either
     assert pause.can_pause(None, None, object())
     assert pause.can_pause(None, member, None)
-    # A workflow's continue does not resume a call paused mid-way
-    assert not pause.can_pause(SimpleNamespace(workflow_id="w"), member, None)
+    # A workflow's continue routes the answer back to its step's team
+    assert pause.can_pause(SimpleNamespace(workflow_id="w"), member, None)
     assert not pause.can_pause(None, None, None)
 
 
@@ -1401,6 +1401,7 @@ async def test_a_round_that_cannot_be_asked_returns_why(server_command, tmp_path
         run = await agent.aget_last_run_output(session_id="s1")
         assert run.status == RunStatus.completed
         assert run.tools[0].result == f"MCP tool '{tool_name}' {reason}."
+        assert run.tools[0].tool_call_error
     finally:
         await tools.close()
 
@@ -1581,24 +1582,6 @@ async def test_a_sync_team_continue_is_refused_for_a_call_paused_mid_way(server_
             team.continue_run(
                 run_id=run.run_id, session_id="s1", requirements=_client_answer(origin, {"city": "Paris"})
             )
-    finally:
-        await tools.close()
-
-
-@pytest.mark.parametrize("where", ["team", "member"])
-async def test_a_team_in_a_workflow_step_does_not_pause(server_command, tmp_path, where):
-    from agno.workflow import Step, Workflow
-
-    db = SqliteDb(db_file=str(tmp_path / "runs.db"))
-    team, tools = _team_worker(server_command, db, where, "plan_trip", {"city": "Rome"})
-    team.db = None
-    workflow = Workflow(id="trip-flow", steps=[Step(name="plan", team=team)], db=db, telemetry=False)
-    try:
-        run = await workflow.arun("plan my trip", session_id="s1")
-        assert run.status == RunStatus.completed
-        assert "a workflow step cannot pause for it" in str(run.content)
-        # The step's mark comes off with the step
-        assert team.workflow_id is None and team.members[0].workflow_id is None
     finally:
         await tools.close()
 

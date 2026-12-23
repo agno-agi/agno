@@ -14,6 +14,7 @@ The store is shared. The tree is not isolated by user, including when user isola
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence
 
+from agno.company.config import GoalsConfig
 from agno.company.execution import _call
 from agno.company.filesystem import CompanyFilesUnsettledError, company_folder, folder_name
 from agno.db.base import AsyncBaseDb
@@ -152,15 +153,23 @@ class CompanyFiles:
     ``db`` is the Company database. Each folder is opened as a view that reaches no file outside it.
     Goal writes keep a Routine or Task run on its own Goal. Every other limit on who may write is
     the caller's to check.
+
+    The owning AgentOS passes its Goals configuration for writes before server startup.
+    Standalone writes without a configuration never initialize Company details.
     """
 
-    def __init__(self, db: Any):
+    def __init__(self, db: Any, *, config: Optional[GoalsConfig] = None):
+        self.config = config
         self.db = db
 
     def _manager(self) -> Any:
         from agno.company.manager import AsyncCompanyManager, CompanyManager
 
-        return AsyncCompanyManager(self.db) if isinstance(self.db, AsyncBaseDb) else CompanyManager(self.db)
+        return (
+            AsyncCompanyManager(self.db, config=self.config)
+            if isinstance(self.db, AsyncBaseDb)
+            else CompanyManager(self.db, config=self.config)
+        )
 
     def _sync_manager(self) -> Any:
         if isinstance(self.db, AsyncBaseDb):
@@ -169,7 +178,7 @@ class CompanyFiles:
 
     def _task_store(self, location: _Location) -> FileSystem:
         """The folder of one Task, which needs no Company record to open."""
-        return company_folder(self.db, location.stored_folder, max_folder_bytes=TASK_FOLDER_BYTES)
+        return company_folder(self.db, location.stored_folder, max_folder_bytes=TASK_FOLDER_BYTES, config=self.config)
 
     def _filesystem(self, location: _Location) -> FileSystem:
         if location.area in ("wiki", "goals"):

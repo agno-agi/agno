@@ -26,16 +26,19 @@ from typing import (
 from uuid import uuid4
 
 from fastmcp import Context, FastMCP
-from fastmcp.exceptions import ToolError
+from fastmcp.exceptions import FastMCPError, ToolError
 from fastmcp.server.http import (
     StarletteWithLifespan,
 )
 from fastmcp.tools import ToolResult
+from mcp.shared.exceptions import MCPError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from agno.db.base import SessionType
+from agno.db.base import ComponentType, SessionType
+from agno.exceptions import AgentRunException
 from agno.os import mcp_elicitation, mcp_tasks
+from agno.os.mcp_elicitation import path_segment
 from agno.os.mcp_results import build_custom_tool_result, build_run_tool_result, trim_session_run
 from agno.os.schema import (
     AgentSummaryResponse,
@@ -69,6 +72,8 @@ from agno.utils.schema import (
     annotation_binds,
     annotation_reaches,
     identity_injected_types,
+    tool_callable,
+    tool_return_hint,
     unwrap_annotation,
 )
 from agno.utils.string import generate_component_id_from_name, generate_id_from_name
@@ -414,7 +419,7 @@ def _mcp_hidden_params(
             claim(param_name, _Hidden(bind=lambda: None, always=True))
 
     try:
-        hints = get_type_hints(fn)
+        hints = get_type_hints(tool_callable(fn))
     except Exception:
         # One unreadable annotation fails the whole walk. The reserved names above still
         # stand; the typed rule is skipped rather than guessed at by evaluating
@@ -455,6 +460,16 @@ def _reject_gated_function(tool: Any, name: "Optional[str]", toolkit: Any) -> No
     ``run_command`` on the wire ungated. Refused at startup rather than downgraded.
     """
     gates = [gate for gate in _MCP_UNSUPPORTED_GATES if getattr(tool, gate, None)]
+    # A standalone @approval stamps the callable. A Toolkit can wrap it in a
+    # Function without copying that marker onto the Function itself.
+    entrypoint = getattr(tool, "entrypoint", None)
+    if not callable(entrypoint):
+        entrypoint = tool
+    if "approval_type" not in gates and (
+        getattr(entrypoint, "_agno_approval_type", None)
+        or getattr(tool_callable(entrypoint), "_agno_approval_type", None)
+    ):
+        gates.append("approval_type")
     if not gates:
         return
     raise ValueError(
@@ -585,6 +600,8 @@ def _register_custom_tool(
     """
     from fastmcp.tools import FunctionTool, Tool
 
+    from agno.tools.function import Function, _tool_output_schema
+
     # Agno tool / Function: a callable ``entrypoint`` plus name/description metadata.
     entrypoint = getattr(tool, "entrypoint", None)
     if callable(entrypoint):
@@ -606,16 +623,23 @@ def _register_custom_tool(
         # object means something else entirely. Marketplace scans reject tools that carry
         # no annotations, so a custom tool that wants a listing sets them on its Function.
         title, annotations = _custom_tool_presentation(tool)
-        returns_tool_result = _returns_tool_result(entrypoint)
-        wrapped = _build_mcp_wrapper(entrypoint, hidden, convert_result=returns_tool_result)
-        if uses_declared_schema:
-            declared = _declared_parameters(tool, entrypoint, hidden)
+        output_type = tool.output_schema if isinstance(tool, Function) else None
+        output_schema = deepcopy(_tool_output_schema(output_type)[0]) if output_type is not None else None
+        returns_tool_result = output_type is not None or _returns_tool_result(entrypoint)
+        declared = _declared_parameters(tool, entrypoint, hidden) if uses_declared_schema else None
+        wrapped = _build_mcp_wrapper(
+            entrypoint,
+            hidden,
+            convert_result=returns_tool_result,
+            output_type=output_type,
+            validate=_schema_validator(declared) if declared is not None else None,
+        )
+        if declared is not None:
             # Built directly rather than through ``Tool.from_function``, which would
             # re-derive the schema from a signature that cannot express one.
             tool_obj = FunctionTool(
-                fn=_build_mcp_wrapper(
-                    entrypoint, hidden, convert_result=returns_tool_result, validate=_schema_validator(declared)
-                ),
+                fn=wrapped,
+                output_schema=output_schema,
                 name=name,
                 title=title,
                 description=description,
@@ -623,19 +647,19 @@ def _register_custom_tool(
                 parameters=declared,
             )
         else:
+            # Suppress inference from the internal ToolResult envelope even without a public schema.
+            schema_options: Dict[str, Any] = {"output_schema": output_schema} if returns_tool_result else {}
             tool_obj = Tool.from_function(
                 wrapped,
                 name=name,
                 title=title,
                 description=description,
                 annotations=annotations,
-                # A ``ToolResult`` return is converted into content blocks on the way
-                # out, so the schema FastMCP would derive from that model describes
-                # something the tool never sends.
-                **({"output_schema": None} if returns_tool_result else {}),
+                **schema_options,
             )
     elif callable(tool):
         # Plain callable: name/description inferred from ``__name__``/docstring.
+        _reject_gated_function(tool, getattr(tool, "__name__", None), toolkit)
         hidden = _mcp_hidden_params(tool, owner=getattr(tool, "__name__", "custom tool"), drop_var_keyword=True)
         returns_tool_result = _returns_tool_result(tool)
         tool_obj = Tool.from_function(
@@ -679,19 +703,19 @@ def _returns_tool_result(fn: Callable) -> bool:
     ``tools/list`` advertises a ToolResult-shaped ``outputSchema`` describing something
     the tool never sends.
     """
-    from agno.tools.function import ToolResult
+    from agno.tools.function import ToolResult, _member_names_type
 
-    try:
-        hint = get_type_hints(fn).get("return")
-    except Exception:
-        hint = getattr(fn, "__annotations__", {}).get("return")
-    return isinstance(hint, type) and issubclass(hint, ToolResult)
+    # A direct union arm can be the entire result. Nested ToolResults inside
+    # containers, on the other hand, are data and keep the container schema.
+    return _member_names_type(tool_return_hint(fn), (ToolResult,))
 
 
-def _converted_result(value: Any) -> Any:
+def _converted_result(value: Any, output_type: Optional[type]) -> Any:
     """An Agno ``ToolResult`` rendered as MCP content; anything else untouched."""
-    from agno.tools.function import ToolResult
+    from agno.tools.function import ToolResult, _validated_tool_result
 
+    if output_type is not None:
+        value = _validated_tool_result(value, output_type)
     if isinstance(value, ToolResult):
         return build_custom_tool_result(value)
     return value
@@ -701,6 +725,7 @@ def _build_mcp_wrapper(
     fn: Callable,
     hidden: "Dict[str, _Hidden]",
     convert_result: bool = False,
+    output_type: Optional[type] = None,
     validate: "Optional[Callable[[Dict[str, Any]], None]]" = None,
 ) -> Callable:
     """Give FastMCP a signature without the framework's parameters, and fill them in.
@@ -717,11 +742,23 @@ def _build_mcp_wrapper(
     Tools with nothing to hide and nothing to convert are returned unchanged, so they
     register exactly as they did before this wrapper existed.
     """
-    if not hidden and not convert_result and validate is None:
+    sig = inspect.signature(fn)
+    # An unannotated callable may also return a ToolResult. Leave FastMCP's
+    # schema inference and exception handling alone for those callables.
+    dynamic_result = sig.return_annotation is inspect.Signature.empty or tool_return_hint(fn) is Any
+    if not hidden and not convert_result and validate is None and not dynamic_result:
         return fn
 
-    sig = inspect.signature(fn)
     visible = [param for name, param in sig.parameters.items() if name not in hidden]
+    # Toolkit binds a method in another module. Its signature can still contain
+    # strings even though its annotations have already been resolved at binding.
+    if convert_result:
+        try:
+            hints = get_type_hints(tool_callable(fn), include_extras=True)
+        except Exception:
+            hints = {}
+        visible = [p.replace(annotation=hints.get(p.name, p.annotation)) for p in visible]
+        sig = sig.replace(return_annotation=hints.get("return", sig.return_annotation))
     new_sig = sig.replace(parameters=visible)
     # Positional arguments can only be re-bound by name when every visible parameter can
     # take a keyword. Without that step a hidden parameter sitting BEFORE a visible one
@@ -767,25 +804,50 @@ def _build_mcp_wrapper(
                 kwargs[param_name] = value
         return args
 
-    if inspect.iscoroutinefunction(fn):
+    @contextmanager
+    def protect_result() -> Iterator[None]:
+        # FastMCP may include str(exc) verbatim. Only deliberate, caller-facing errors
+        # (protocol errors, agent run exceptions, ToolResult errors) cross this boundary.
+        try:
+            yield
+        except (FastMCPError, MCPError):
+            raise
+        except Exception as exc:
+            if not convert_result:
+                raise
+            if isinstance(exc, AgentRunException):
+                raise ToolError(str(exc)) from None
+            logger.exception("ToolResult call failed")
+            raise ToolError("The tool could not complete the request.") from None
+
+    if inspect.iscoroutinefunction(tool_callable(fn)):
 
         @functools.wraps(fn)
         async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
-            result = await fn(*prepare(args, kwargs), **kwargs)
-            return _converted_result(result) if convert_result else result
+            with protect_result():
+                result = await fn(*prepare(args, kwargs), **kwargs)
+                return _converted_result(result, output_type)
 
-        async_wrapper.__signature__ = new_sig  # type: ignore[attr-defined]
-        async_wrapper.__annotations__ = visible_annotations()
-        return async_wrapper
+        wrapped: Any = async_wrapper
+    else:
 
-    @functools.wraps(fn)
-    def wrapper(*args: Any, **kwargs: Any) -> Any:
-        result = fn(*prepare(args, kwargs), **kwargs)
-        return _converted_result(result) if convert_result else result
+        @functools.wraps(fn)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            with protect_result():
+                result = fn(*prepare(args, kwargs), **kwargs)
+                return _converted_result(result, output_type)
 
-    wrapper.__signature__ = new_sig  # type: ignore[attr-defined]
-    wrapper.__annotations__ = visible_annotations()
-    return wrapper
+        wrapped = wrapper
+
+    # functools.wraps cannot copy a missing name. Match FastMCP's names for
+    # partials and callable instances instead of publishing every one as wrapper.
+    target = fn.func if isinstance(fn, functools.partial) else fn
+    wrapped.__name__ = getattr(fn, "__name__", None) or getattr(target, "__name__", type(target).__name__)
+    if isinstance(fn, functools.partial) and "__doc__" not in fn.__dict__:
+        wrapped.__doc__ = target.__doc__
+    wrapped.__signature__ = new_sig
+    wrapped.__annotations__ = visible_annotations()
+    return wrapped
 
 
 def _resolve_user_id(caller_user_id: Optional[str]) -> Optional[str]:
@@ -957,12 +1019,11 @@ async def _require_tool_scopes(method: str, path: str, *, check_only: bool = Fal
     # has_required_scopes, so the tool gate stays byte-identical to v2.7's
     # check_route_scopes. (The MCP tools have no GET-listing escape hatch: an
     # unauthorised call is a hard denial, matching the prior behaviour.)
-    # A service-account PAT carries its own scopes as its ACL and has no subject/role in
-    # a managed store, so it is evaluated by the scope provider here too -- mirroring the
-    # REST per-resource gate. Routing PATs through a configured provider would deny every
-    # MCP tool call for a caller the transport already authenticated on scope math.
+    # Legacy PATs carry stored scopes. Declared accounts use the current managed role.
     provider = _provider_for(request)
+    role = getattr(state, "_agno_service_role", None)
     ctx = AuthorizationContext(
+        roles=[role] if role else None,
         principal_id=getattr(state, "user_id", None),
         scopes=list(getattr(state, "scopes", None) or []),
         claims=getattr(state, "claims", None) or {},
@@ -1513,7 +1574,7 @@ async def _continue_once(
         continuation.done.set_result(None)
 
 
-async def _continue_answered_run(agent: Any, run_output: Any, asked: List[Any], user_id: Optional[str]) -> Any:
+async def _continue_answered_run(component: Any, run_output: Any, asked: List[Any], user_id: Optional[str]) -> Any:
     """Continue a paused run with the requirements the user just resolved over the open call.
 
     The run is read again first: it is continued only while it still waits on the requirements the user
@@ -1523,47 +1584,49 @@ async def _continue_answered_run(agent: Any, run_output: Any, asked: List[Any], 
     asked_ids = {requirement.id for requirement, _, _ in asked}
 
     async def continue_paused() -> Any:
-        stored = await agent.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id)
+        stored = await component.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id)
         if stored is None or stored.status != RunStatus.paused:
             return stored or run_output
         if not asked_ids <= {requirement.id for requirement in stored.active_requirements}:
             return stored
         try:
             continued, _ = await _continue_once(
-                agent, run_id, session_id, user_id, mcp_elicitation.answered_requirements(asked)
+                component, run_id, session_id, user_id, mcp_elicitation.answered_requirements(asked)
             )
         except run_service.RunAlreadyContinued:
-            return await agent.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id) or stored
+            return await component.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id) or stored
         return continued or stored
 
     # The continued run goes on when this call ends early, like a run a run tool started.
-    return await _outlive_the_call(continue_paused(), agent, run_id)
+    return await _outlive_the_call(continue_paused(), component, run_id)
 
 
-async def _finish_agent_run(
+async def _finish_run(
     ctx: Context,
     os: "AgentOS",
-    agent_id: str,
-    agent: Any,
+    component_type: ComponentType,
+    component_id: str,
+    component: Any,
     run_output: Any,
     user_id: Optional[str],
     result_mode: str,
     continue_run_available: bool = True,
     round_number: int = 0,
 ) -> Any:
-    """A run tool's result, after asking the client's user to resolve a pause it can ask about.
+    """An agent's or team's run tool result, after asking the client's user to resolve a pause it can ask about.
 
     On the legacy protocol the questions go out over the open call and the run is continued
     here. On 2026-07-28 the tool returns InputRequiredResult and the client's retry continues
-    the run (``_answer_paused_agent_run``). Anything that cannot be asked returns the paused
-    result, which continue_run resumes.
+    the run (``_answer_paused_run``). Anything that cannot be asked returns the paused
+    result, which continue_run resumes. A team asks about its members' pauses too.
     """
     from agno.agent.agent import Agent
+    from agno.team.team import Team
 
     # Continuing an answered run reads it back from storage, so a run that is not stored is not asked about
     if not (
-        isinstance(agent, Agent)
-        and _run_is_stored(agent)
+        isinstance(component, (Agent, Team))
+        and _run_is_stored(component)
         and _elicits_paused_runs(os)
         and mcp_elicitation.client_can_elicit(ctx)
     ):
@@ -1573,12 +1636,12 @@ async def _finish_agent_run(
         if asked is None:
             break
         if mcp_elicitation.is_modern_protocol(ctx):
-            return mcp_elicitation.input_required_result(asked, run_output, agent_id, round_number)
+            return mcp_elicitation.input_required_result(asked, run_output, component_type, component_id, round_number)
         if not mcp_elicitation.can_ask_now(ctx):
             break
         await _enforce_run_continuation_allowed(os.db, run_output.run_id)
         # Ask about the pause as stored: a continue_run may have moved the run on since it paused
-        stored = await agent.aget_run_output(
+        stored = await component.aget_run_output(
             run_id=run_output.run_id, session_id=run_output.session_id, user_id=user_id
         )
         if stored is None or stored.status != RunStatus.paused:
@@ -1595,30 +1658,32 @@ async def _finish_agent_run(
         except Exception as e:
             logger.warning("Could not ask the MCP client to resolve run %s: %s", run_output.run_id, e)
             break
-        run_output = await _continue_answered_run(agent, run_output, asked, user_id)
+        run_output = await _continue_answered_run(component, run_output, asked, user_id)
         round_number += 1
     return build_run_tool_result(run_output, result_mode, continue_run_available=continue_run_available)
 
 
-def _answers_for(ctx: Context, agent_id: str) -> Optional[Dict[str, Any]]:
-    """The answers a run tool call carries for this agent's paused run, or None for a fresh run.
+def _answers_for(ctx: Context, component_type: ComponentType, component_id: str) -> Optional[Dict[str, Any]]:
+    """The answers a run tool call carries for this agent's or team's paused run, or None for a fresh run.
 
-    A reply that cannot be read, or that names another agent's run, is an error: taking it for a
-    fresh call would run the original message a second time.
+    A reply that cannot be read, or that names another agent's or team's run, is an error: taking it
+    for a fresh call would run the original message a second time.
     """
     try:
         answered = mcp_elicitation.read_answers(ctx)
     except mcp_elicitation.InvalidAnswer as e:
         raise ToolError(str(e)) from None
-    if answered is not None and answered["agent_id"] != agent_id:
-        raise ToolError("This reply answers another agent's run.")
+    named = None if answered is None else (answered["component_type"], answered["component_id"])
+    if named is not None and named != (component_type, component_id):
+        raise ToolError(f"This reply answers another {component_type.value}'s run.")
     return answered
 
 
-async def _answer_paused_agent_run(
+async def _answer_paused_run(
     ctx: Context,
     os: "AgentOS",
-    agent_id: str,
+    component_type: ComponentType,
+    component_id: str,
     answered: Dict[str, Any],
     result_mode: str,
     caller_user_id: Optional[str] = None,
@@ -1636,15 +1701,15 @@ async def _answer_paused_agent_run(
     run_id = answered["run_id"]
     session_id = answered["session_id"]
     user_id = _resolve_user_id(caller_user_id)
-    await _require_tool_scopes("POST", f"/agents/{agent_id}/runs/{run_id}/continue")
+    await _require_tool_scopes("POST", f"/{path_segment(component_type)}/{component_id}/runs/{run_id}/continue")
     # The checks continue_run makes: session ownership and the approval gate
-    agent = await _resolve_paused_run_component(
-        os, "agents", agent_id, run_id=run_id, session_id=session_id, user_id=user_id
+    component = await _resolve_paused_run_component(
+        os, path_segment(component_type), component_id, run_id=run_id, session_id=session_id, user_id=user_id
     )
     responses = answered["answers"]
 
     async def resume() -> Tuple[Any, bool]:
-        stored = await agent.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id)
+        stored = await component.aget_run_output(run_id=run_id, session_id=session_id, user_id=user_id)
         if stored is None:
             raise Exception(f"Run {run_id} was not found.")
         # Answers go on a copy: a pause answered only in part is returned as stored, every question open
@@ -1654,20 +1719,21 @@ async def _answer_paused_agent_run(
             return stored, False
         try:
             run, continued = await _continue_once(
-                agent, run_id, session_id, user_id, mcp_elicitation.answered_requirements(asked)
+                component, run_id, session_id, user_id, mcp_elicitation.answered_requirements(asked)
             )
         except run_service.RunAlreadyContinued:
             return stored, False
         return run or stored, continued
 
-    run_output, continued = await _outlive_the_call(resume(), agent, run_id)
+    run_output, continued = await _outlive_the_call(resume(), component, run_id)
     if not continued:
         return build_run_tool_result(run_output, result_mode, continue_run_available=continue_run_available)
-    return await _finish_agent_run(
+    return await _finish_run(
         ctx,
         os,
-        agent_id,
-        agent,
+        component_type,
+        component_id,
+        component,
         run_output,
         user_id,
         result_mode,
@@ -2364,6 +2430,7 @@ def _make_exposed_run_tool(
     lookup, versioning, and factories behave identically to the generic tools."""
     session_type = SessionType.AGENT if kind == "agents" else SessionType.TEAM
     label_prefix = "Agent" if kind == "agents" else "Team"
+    component_type = ComponentType.AGENT if kind == "agents" else ComponentType.TEAM
 
     async def run_exposed(
         message: _RunMessage,
@@ -2371,19 +2438,19 @@ def _make_exposed_run_tool(
         user_id: _RunUserId = None,
         session_id: _RunSessionId = None,
     ) -> ToolResult:
-        if kind == "agents":
-            # A 2026-07-28 client retries with its answers to the run this call paused
-            answered = _answers_for(ctx, component_id)
-            if answered is not None:
-                return await _answer_paused_agent_run(
-                    ctx,
-                    os,
-                    component_id,
-                    answered,
-                    result_mode,
-                    caller_user_id=user_id,
-                    continue_run_available=continue_run_available,
-                )
+        # A 2026-07-28 client retries with its answers to the run this call paused
+        answered = _answers_for(ctx, component_type, component_id)
+        if answered is not None:
+            return await _answer_paused_run(
+                ctx,
+                os,
+                component_type,
+                component_id,
+                answered,
+                result_mode,
+                caller_user_id=user_id,
+                continue_run_available=continue_run_available,
+            )
         await _require_tool_scopes("POST", f"/{kind}/{component_id}/runs")
         resolved_user_id = _resolve_user_id(user_id)
         component = await _resolve_run_component(
@@ -2396,8 +2463,8 @@ def _make_exposed_run_tool(
         # published version may carry a different name than the roster instance. Safe
         # read: on a remote component the name is a network-backed property.
         resolved_name, _ = _safe_component_metadata(component)
-        if kind == "agents" and await _started_as_task(
-            os, component_id, component, message, resolved_user_id, new_session_id
+        if await _started_as_task(
+            os, component_type, component_id, component, message, resolved_user_id, new_session_id
         ):
             return ToolResult(content="")
         run_output = await _run_agentic_component(
@@ -2408,18 +2475,17 @@ def _make_exposed_run_tool(
             new_session_id,
             label=f"{label_prefix} {resolved_name or component_id}",
         )
-        if kind == "agents":
-            return await _finish_agent_run(
-                ctx,
-                os,
-                component_id,
-                component,
-                run_output,
-                resolved_user_id,
-                result_mode,
-                continue_run_available=continue_run_available,
-            )
-        return build_run_tool_result(run_output, result_mode, continue_run_available=continue_run_available)
+        return await _finish_run(
+            ctx,
+            os,
+            component_type,
+            component_id,
+            component,
+            run_output,
+            resolved_user_id,
+            result_mode,
+            continue_run_available=continue_run_available,
+        )
 
     return run_exposed
 
@@ -2601,7 +2667,7 @@ def _register_exposed_components(
             title=title,
             description=f"{description} {cut_short}" if cut_short else description,
             annotations=annotations,
-            **_task_support(kind == "agents" and _tasks_enabled(os)),
+            **_task_support(kind in ("agents", "teams") and _tasks_enabled(os)),
         )(fn)
 
 
@@ -2855,7 +2921,6 @@ def _register_tool_run_endpoint(
     from fastmcp.exceptions import NotFoundError
     from fastmcp.exceptions import ValidationError as ToolValidationError
     from fastmcp.utilities.versions import VersionSpec
-    from mcp.shared.exceptions import MCPError
     from starlette.requests import Request
     from starlette.responses import JSONResponse, Response
 
@@ -3003,6 +3068,8 @@ def _register_tool_run_endpoint(
             _stop_run_with_the_call.reset(stopping)
 
         payload = _tool_result_payload(result)
+        if payload["isError"]:
+            payload["error"] = "tool_error"
         payload["durationMs"] = round((time.perf_counter() - started) * 1000)
         return _json(payload)
 
@@ -3087,16 +3154,25 @@ def _task_support(enabled: bool) -> Dict[str, Any]:
 
 
 async def _started_as_task(
-    os: "AgentOS", agent_id: str, agent: Any, message: str, user_id: Optional[str], session_id: str
+    os: "AgentOS",
+    component_type: ComponentType,
+    component_id: str,
+    component: Any,
+    message: str,
+    user_id: Optional[str],
+    session_id: str,
 ) -> bool:
-    """Start the run as a task when the client asked for one and the agent stores its runs."""
+    """Start the run as a task when the client asked for one and the agent or team stores its runs."""
     slot = mcp_tasks.requested_task()
     if slot is None:
         return False
-    # tasks/get reads the run as REST does (agents:read): a caller who could not poll answers inline
-    if not await _require_tool_scopes("GET", f"/agents/{agent_id}/runs/{_TASK_RUN_PLACEHOLDER}", check_only=True):
+    # tasks/get reads the run as REST does (agents:read or teams:read): a caller who could not poll answers inline
+    path = f"/{path_segment(component_type)}/{component_id}/runs/{_TASK_RUN_PLACEHOLDER}"
+    if not await _require_tool_scopes("GET", path, check_only=True):
         return False
-    slot.created = await mcp_tasks.start_agent_task(_task_deps(), os, agent_id, agent, message, user_id, session_id)
+    slot.created = await mcp_tasks.start_run_task(
+        _task_deps(), os, component_type, component_id, component, message, user_id, session_id
+    )
     return slot.created is not None
 
 
@@ -3373,21 +3449,23 @@ def build_mcp_server(
         session_id: _RunSessionId = None,
     ) -> ToolResult:
         # A 2026-07-28 client retries with its answers to the run this call paused
-        answered = _answers_for(ctx, agent_id)
+        answered = _answers_for(ctx, ComponentType.AGENT, agent_id)
         if answered is not None:
-            return await _answer_paused_agent_run(ctx, os, agent_id, answered, result_mode, caller_user_id=user_id)
+            return await _answer_paused_run(
+                ctx, os, ComponentType.AGENT, agent_id, answered, result_mode, caller_user_id=user_id
+            )
         await _require_tool_scopes("POST", f"/agents/{agent_id}/runs")
         user_id = _resolve_user_id(user_id)
         agent = await _resolve_run_component(os, "agents", agent_id, user_id=user_id, session_id=session_id)
         # Mint a fresh session per call when omitted (matches REST), never the sticky default.
         session_id = _session_id_or_new(session_id)
         await _assert_session_writable_mcp(os, agent, session_id, user_id, SessionType.AGENT)
-        if await _started_as_task(os, agent_id, agent, message, user_id, session_id):
+        if await _started_as_task(os, ComponentType.AGENT, agent_id, agent, message, user_id, session_id):
             return ToolResult(content="")
         run_output = await _run_agentic_component(
             ctx, agent, message, user_id, session_id, label=f"Agent {agent.name or agent_id}"
         )
-        return await _finish_agent_run(ctx, os, agent_id, agent, run_output, user_id, result_mode)
+        return await _finish_run(ctx, os, ComponentType.AGENT, agent_id, agent, run_output, user_id, result_mode)
 
     @register_builtin_tool(
         name="run_team",
@@ -3395,6 +3473,7 @@ def build_mcp_server(
         description=f"Run a team of agents with a message and get its response. {_PAUSED_SENTENCE}",
         tags={"core"},
         annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True},
+        **_task_support(tasks_enabled),
     )  # type: ignore
     async def run_team(
         team_id: Annotated[str, Field(description="ID of the team to run, returned by get_agentos_config.")],
@@ -3403,16 +3482,24 @@ def build_mcp_server(
         user_id: _RunUserId = None,
         session_id: _RunSessionId = None,
     ) -> ToolResult:
+        # A 2026-07-28 client retries with its answers to the run this call paused
+        answered = _answers_for(ctx, ComponentType.TEAM, team_id)
+        if answered is not None:
+            return await _answer_paused_run(
+                ctx, os, ComponentType.TEAM, team_id, answered, result_mode, caller_user_id=user_id
+            )
         await _require_tool_scopes("POST", f"/teams/{team_id}/runs")
         user_id = _resolve_user_id(user_id)
         team = await _resolve_run_component(os, "teams", team_id, user_id=user_id, session_id=session_id)
         # Mint a fresh session per call when omitted (matches REST), never the sticky default.
         session_id = _session_id_or_new(session_id)
         await _assert_session_writable_mcp(os, team, session_id, user_id, SessionType.TEAM)
+        if await _started_as_task(os, ComponentType.TEAM, team_id, team, message, user_id, session_id):
+            return ToolResult(content="")
         run_output = await _run_agentic_component(
             ctx, team, message, user_id, session_id, label=f"Team {team.name or team_id}"
         )
-        return build_run_tool_result(run_output, result_mode)
+        return await _finish_run(ctx, os, ComponentType.TEAM, team_id, team, run_output, user_id, result_mode)
 
     @register_builtin_tool(
         name="run_workflow",

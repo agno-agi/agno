@@ -19,9 +19,33 @@ Run with the development environment:
 .venv/bin/python cookbook/05_agent_os/30_company/01_manage_goals.py
 ```
 
-For HTTP access, configure `AgentOS(db=db, company=CompanyConfig())` using
-`AgentOS` and `CompanyConfig` from `agno.os`. An explicit `CompanyConfig(db=...)`
-overrides the OS database. Omitting Company leaves its routes and scopes absent.
+## Enable Goals
+
+With `AgentOS(db=db, manager=OSManager(model=model))`, you can create Goals in
+chat or over HTTP. To declare a Goal at startup, pass a list.
+
+```python
+from agno.goals import Goal
+from agno.os import AgentOS, OSManager
+
+docs = Goal(id="docs", name="Improve our documentation")
+agent_os = AgentOS(db=db, manager=OSManager(model=model), goals=[docs])
+```
+
+Without a manager, use `AgentOS(db=db, goals=[docs])` or pass `goals=[]` to start
+without declarations. To use a separate database or model for Goals, import
+`GoalsConfig` from `agno.os` and pass `goals=GoalsConfig(db=goals_db, model=mini_model, goals=[docs])`.
+Super Agent still needs its own synchronous AgentOS database.
+
+The earlier `company=CompanyConfig(...)` and `agno.company` imports still work.
+Use either `goals=` or `company=` in Python. To turn Goals off, remove any
+Goals or Company settings from YAML and pass `goals=False`. Saved work remains
+in the database. See the [manager upgrade notes](../29_manager/README.md).
+
+If you switch from explicit to automatic Goals, check `GET /company/routines`.
+A Routine that uses a registry-only executor reports `executor_unavailable_reason`
+and keeps its saved schedule. To make it runnable, serve the executor on AgentOS
+or change the Routine to use a served executor with `PATCH /company/routines/{id}`.
 
 The routes are `GET` and `POST /company/goals`, `GET`, `PATCH` and
 `DELETE /company/goals/{id}`, and `POST /company/goals/{id}/archive` and `/restore`.
@@ -175,7 +199,7 @@ whether it was newly created under `output.findings`. This also works without
 By default, AgentOS seeds a Goal once. Enable sync to update its name, objective,
 and the Sources and Routines declared on it when the deployment starts. Sync requires a stable ID.
 For an existing Goal, copy its ID from the UI or `GET /company/goals`. For example, add
-this Goal to `CompanyConfig.goals` on an AgentOS with Slack and Mini Agent configured.
+this Goal to the `goals` list on an AgentOS with Slack and Mini Agent configured.
 
 ```python
 from agno.company import Goal, Routine, Source
@@ -427,7 +451,7 @@ restricted agent for unattended work. In a Routine run it holds Company tools
 and the Routine skills only, no Platform Builder, no run or platform tools, and
 proposal-only authority. In a Task run it does the accepted work; see
 "Decisions from chat and Mini Agent Tasks" below. It works with or without `manager=OSManager(...)`. Its
-model is `CompanyConfig(model=...)`, else Super Agent's model when `manager=OSManager(model=...)` is set,
+model is `GoalsConfig(model=...)`, else Super Agent's model when `manager=OSManager(model=...)` is set,
 else the first registry model. The stored schedule, the
 Routine API and the run and session records all name it: endpoint
 `/agents/miniagent/runs`, `target_type` `agent`, `target_id` `miniagent`.
@@ -709,10 +733,11 @@ move them as it starts.
   `company_files_left(db)` lists them, and
   `move_company_files(db, owners={namespace: id})` moves a namespace to the
   owner you name. Both are in `agno.db.migrations.versions.v3_3_0`.
-- The namespace `company` belongs to the Company file system. On an AgentOS
-  with Company, an agent whose own `FileSystem` uses the shared partition of
-  that namespace in the same database is refused when its run starts. Give that
-  filesystem another namespace, and move its files there.
+- Goals use the shared `company` file namespace. If the manager detects an
+  existing notebook there during automatic setup, it logs a warning and starts
+  with Goals off. When you explicitly enable Goals, an agent using that shared
+  namespace in the same database loses access to it. Move the notebook to
+  another namespace or give Goals a separate database first.
 
 **On the File System page.** With Company on, the Company file system is one entry
 of the page: namespace `company`, with `wiki/`, `goals/` and `tasks/` under
@@ -867,14 +892,14 @@ the 50 newest Tasks. When there are more, the reply says how many it searched;
 name a folder, `goals/<goal-id>` or `tasks/<task-id>`, to search another.
 
 A file holds at most 1 MB. The Company file system holds 1 GB in total, across
-every folder; `CompanyConfig(max_filesystem_bytes=...)` sets another limit. Each
+every folder; `GoalsConfig(max_filesystem_bytes=...)` sets another limit. Each
 Task's folder also holds at most 20 MB, so a Task that fills its folder does not
 stop the writes of the wiki, a Goal or another Task. Nothing removes a
 Task's files, not even archiving the Task, because an archived Task can be
 restored. There are no write routes for `tasks/`, and no tool appends to, moves
 or deletes a file in the tree.
 
-With `CompanyConfig`, Super Agent holds the Company tools itself. People do
+Super Agent has the Company tools by default on supported databases. People do
 Company work by talking to Super Agent at `/teams/superagent`. It reads company
 details, Goals, Projects, Tasks, Sources and the playbook, proposes Projects
 and Backlog Tasks, edits owned proposals, writes `status.md` with a version check,
@@ -883,7 +908,7 @@ Sources with permission and Goal ownership. When the person asks, it approves
 a Project, accepts a Task and reviews a finished one; see "Decisions from chat
 and Mini Agent Tasks". Ownership changes, local Source additions, Goal
 maintenance and outbound summaries are
-not among its Company tools. Routines use the model from `CompanyConfig(model=...)`,
+not among its Company tools. Routines use the model from `GoalsConfig(model=...)`,
 otherwise Super Agent's model, otherwise the first registry model. If none exists,
 diagnostics warns, a Routine on Mini Agent fails with that reason, and manual APIs
 still work.
@@ -1337,25 +1362,25 @@ and table names if you configured a custom database schema or Goals table.
 | `07_heartbeat.py` | Code-declared Goals, a reader Source, an Intake Skill, scheduler rows and duplicate-free scans without a model call. |
 | `11_disabled_routine.py` | A visible, initially disabled Routine that a human enables through the API used by the UI; activation survives restart. |
 
-Declare `Goal`, `Source` and `Routine` from `agno.company`, then pass
-`CompanyConfig(goals=[...])`. The same declarations work in OS configuration:
+Import `Goal`, `Source` and `Routine` from `agno.goals` and pass `goals=[...]` to
+`AgentOS`. You can also declare them in YAML. Choose one place for declarations.
+The earlier `company.goals` and `company.products` YAML keys still work.
 
 ```yaml
-company:
-  goals:
-    - id: documentation
-      name: Documentation
-      objective: Keep docs current
-      sources:
-        - type: markdown
-          reference: /workspace/docs
-          credential_ref: DOCS_ACCESS_TOKEN
-      routines:
-        - name: intake
-          template: intake
-          executor_type: agent
-          executor_id: source-reader
-          cron: "0 9 * * 1-5"
+goals:
+  - id: documentation
+    name: Documentation
+    objective: Keep docs current
+    sources:
+      - type: markdown
+        reference: /workspace/docs
+        credential_ref: DOCS_ACCESS_TOKEN
+    routines:
+      - name: intake
+        template: intake
+        executor_type: agent
+        executor_id: source-reader
+        cron: "0 9 * * 1-5"
 ```
 
 Set `enabled=False` on a Python `Routine` (or `enabled: false` in YAML) to
@@ -1602,7 +1627,7 @@ timestamp and are not fenced by this comparison.
 
 Each hour it checks Ready Tasks and authorized Routine proposals using the
 scheduler's ordinary claims and release. The cadence is
-`CompanyConfig(cron="0 * * * *")`. The setting must be a cron
+`GoalsConfig(cron="0 * * * *")`. The setting must be a cron
 expression; a changed cron is applied to the existing schedule on restart. A tick
 records history only when it accepts, dispatches, completes, or recovers work, or
 encounters an execution error. Dispatch failures, including unavailable queue
@@ -1636,7 +1661,7 @@ schedule-history row. `/company/attention` includes an `automation_failures` lis
 when actionable failures exist, with `task_id`, `reason` and `count`; `failed`
 counts each active streak once. A changed reason, Task move or successful check
 ends that streak. Refresh deletes completed automation history after
-`CompanyConfig(automation_history_retention_days=30)` days, measured from the most
+`GoalsConfig(automation_history_retention_days=30)` days, measured from the most
 recent occurrence. The setting must be a positive integer. Routine history and
 ordinary executor runs are unaffected. Retention also supports sync and async
 MongoDB schedule storage paired with SQL Company storage. Synchronous
@@ -1748,7 +1773,7 @@ checks and application checks run before Source IO. Source bounds
 and `has_source_evidence` share one fresh evidence read per acceptance.
 
 Applications can add checks with
-`CompanyConfig(acceptance_checks={"custom_check": callable})`. Every built-in
+`GoalsConfig(acceptance_checks={"custom_check": callable})`. Every built-in
 and custom callable has the same `(task, manager)` signature: a copy of the
 proposal and the sync or async Company manager for the configured database.
 A callable may be sync or async and must return exactly `True` to pass. Errors,
@@ -2037,10 +2062,9 @@ Routine and proposal name, preserving human edits and archives. Intake's Task
 dedupe survives completion and archive; a returned row with `deleted_at` set is
 an archived existing proposal, not newly created work.
 
-Supply Goal declarations in code or YAML, not both. An explicit `CompanyConfig`
-with no Goals can still provide the database/model while YAML declares them.
-Conflicting declaration lists fail clearly at startup instead of silently losing
-one list.
+When YAML declares the Goals, you can still pass `goals=GoalsConfig(model=model)`
+to select a model in Python. AgentOS raises an error if you supply declarations
+in both places.
 
 Summary serializes delivery per Goal with a versioned lease. A live overlapping
 delivery is refused; retry after it finishes. A lost worker's lease expires after

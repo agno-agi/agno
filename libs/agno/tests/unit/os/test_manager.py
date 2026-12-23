@@ -365,11 +365,11 @@ def workspace(tmp_path):
     return root
 
 
-def test_manager_true_uses_the_registry_model_and_serves_only_the_team(db, workspace):
+def test_manager_true_uses_the_registry_model_for_super_agent_and_mini_agent(db, workspace):
     model = OfflineModel()
     os = AgentOS(db=db, registry=Registry(models=[model]), manager=True, telemetry=False)
     # Source access does not change the one-member composition.
-    assert os.agents == []
+    assert os.agents == [os._mini_agent] and os._mini_agent.model is model
     assert [a.id for a in os.manager.members] == [BUILDER_ID]
     assert [t.id for t in os.teams] == [MANAGER_TEAM_ID]
     assert os.manager is not None and os.manager.name == MANAGER_TEAM_NAME == "Super Agent"
@@ -378,7 +378,7 @@ def test_manager_true_uses_the_registry_model_and_serves_only_the_team(db, works
     assert not any("read_file" in getattr(t, "functions", {}) for t in os.manager.tools)
 
     os = AgentOS(db=db, manager=OSManager(model=model, root=workspace), telemetry=False)
-    assert os.agents == []
+    assert os.agents == [os._mini_agent] and os._mini_agent.model is model
     assert [a.id for a in os.manager.members] == [BUILDER_ID]
     assert any("read_file" in getattr(t, "functions", {}) for t in os.manager.tools)
 
@@ -450,7 +450,7 @@ def test_builder_and_lead_carry_the_framework_toolkits(db, workspace, company_en
             root=workspace if with_root else None,
             access_docs=access_docs,
         ),
-        company=CompanyConfig(model=OfflineModel()) if company_enabled else None,
+        goals=CompanyConfig(model=OfflineModel()) if company_enabled else False,
         telemetry=False,
     )
     assert [member.id for member in os.manager.members] == [BUILDER_ID]
@@ -700,6 +700,7 @@ def test_diagnostics_report_sync_async_and_required_env(db, monkeypatch):
     clean = asyncio.run(inside_loop())
     assert clean.status == "WARN"  # authorization is off in this fixture
     assert {c.name for c in clean.checks} == {
+        "company",
         "database",
         "authorization",
         "components",
@@ -1106,12 +1107,12 @@ def test_registry_exclusion_does_not_mutate_the_served_lists(db, workspace):
     app = os.get_app()
     foreign = Registry(agents=os.agents, teams=os.teams)
     assert foreign.agents == [] and foreign.teams == []
-    assert os.agents == [] and os.teams == [os.manager]
+    assert os.agents == [os._mini_agent] and os.teams == [os.manager]
     os.registry.agents = os.agents
     os.registry.teams = os.teams
     os.resync(app)
     assert os.registry.agents == [] and os.registry.teams == []
-    assert os.agents == [] and os.teams == [os.manager]
+    assert os.agents == [os._mini_agent] and os.teams == [os.manager]
 
 
 @pytest.mark.parametrize("enabled", [None, False])
@@ -2185,7 +2186,7 @@ def test_manager_details_show_members_without_exposing_them_in_registry(db, comp
         agents=[ordinary],
         registry=registry,
         manager=OSManager(access_docs=False),
-        company=CompanyConfig() if company_enabled else None,
+        goals=CompanyConfig() if company_enabled else False,
         telemetry=False,
     )
     app = os.get_app()
@@ -2226,7 +2227,7 @@ def test_manager_member_details_show_tools_without_instructions_or_source_root(d
         db=db,
         registry=Registry(models=[OfflineModel()]),
         manager=OSManager(root=workspace, access_docs=False),
-        company=CompanyConfig() if company_enabled else None,
+        goals=CompanyConfig() if company_enabled else False,
         telemetry=False,
     )
     client = TestClient(os.get_app())
@@ -2257,6 +2258,7 @@ def test_reserved_ids_have_clear_rest_errors(db, tmp_path, kind, deployment):
         agents=[Agent(id="ordinary", model=OfflineModel())],
         db=os_db,
         manager=OSManager(model=OfflineModel(), access_docs=False) if deployment == "manager" else False,
+        goals=False,  # Exercise reserved IDs without mounting Mini Agent.
         base_app=FastAPI() if deployment == "base_app" else None,
         telemetry=False,
     )
@@ -2486,7 +2488,7 @@ def test_instruction_sections_follow_the_attached_tools(db, company_enabled, acc
     os = AgentOS(
         db=db,
         manager=OSManager(model=OfflineModel(), access_docs=access_docs),
-        company=CompanyConfig(model=OfflineModel()) if company_enabled else None,
+        goals=CompanyConfig(model=OfflineModel()) if company_enabled else False,
         telemetry=False,
     )
     lead = os.manager.instructions()

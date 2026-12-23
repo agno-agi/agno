@@ -280,11 +280,12 @@ def get_entrypoint_for_tool(
                 return result
             if not pause.can_pause(_agno_run_context, _agno_agent, _agno_team):
                 return ToolResult(
-                    content=f"MCP tool '{tool_name}' needs user input, but a workflow step cannot pause for it."
+                    content=f"MCP tool '{tool_name}' needs user input, but a Parallel workflow step cannot pause for it.",
+                    is_error=True,
                 )
             paused = pause.input_required(tool_name, arguments, result)
             if isinstance(paused, str):
-                return ToolResult(content=f"MCP tool '{tool_name}' {paused}.")
+                return ToolResult(content=f"MCP tool '{tool_name}' {paused}.", is_error=True)
             raise paused
 
         async def _call_with_session(active_session: MCPSession) -> ToolResult:
@@ -314,6 +315,7 @@ def get_entrypoint_for_tool(
             if result.is_error:
                 return ToolResult(
                     content=f"Error from MCP tool '{tool_name}': {result.content}",
+                    is_error=True,
                     metadata=_build_mcp_metadata(result),
                 )
 
@@ -462,10 +464,10 @@ def get_entrypoint_for_tool(
         except MCPError as e:
             msg = f"MCP tool '{tool_name}' failed: {e}. The MCP server may be unreachable or the request timed out."
             log_error(msg)
-            return ToolResult(content=msg)
+            return ToolResult(content=msg, is_error=True)
         except Exception as e:
             log_exception(f"Failed to call MCP tool '{tool_name}': {e}")
-            return ToolResult(content=f"Error: {e}")
+            return ToolResult(content=f"Error: {e}", is_error=True)
         finally:
             current_run_id.reset(run_id_token)
             current_run_context.reset(run_context_token)
