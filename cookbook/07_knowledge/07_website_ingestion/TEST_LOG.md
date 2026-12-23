@@ -5,13 +5,13 @@ Ran from `cookbook/07_knowledge/07_website_ingestion/` with Python 3.12 and the 
 | Script | Status | Observed result |
 | --- | --- | --- |
 | `knowledge.py` | PASS | Found 4,163 candidates. Indexed 25 pages in a clean SQLite and LanceDB collection with no failed pages. |
-| `knowledge_agent.py` | PASS | A fresh Python process streamed a getting-started answer with links to SDK setup and the first-agent guide. |
-| `server.py` | PASS | Uvicorn served health, agents and teams. A live Knowledge Agent run searched the existing collection and cited a tool example. Super Agent used ingest_url to add the tool call limit page. A repeat after restart skipped that page. |
-| `01_documentation.py` | PASS | Read llms.txt and sitemap.xml. Indexed 19 and skipped 6 unchanged pages. |
+| `knowledge_agent.py` | PASS | A fresh Python process searched the index and streamed a getting-started answer citing the personal agent guide. |
+| `server.py` | PASS | Uvicorn served health, agents and teams. A live Knowledge Agent run searched the existing collection and cited a tool example. Super Agent used ingest_url to add the tool call limit page. The HTTP refresh returned 202. All 26 pages survived a restart and Super Agent skipped the unchanged page. |
+| `01_documentation.py` | PASS | Read llms.txt and sitemap.xml. Indexed 20 and skipped 5 unchanged pages. |
 | `02_product.py` | PASS | Indexed five pages from www.agno.com including setup, running agents and the SDK. |
-| `03_representative.py` | PASS | Selected ten representative pages. All ten were already indexed. |
+| `03_representative.py` | PASS | Selected ten representative pages. Indexed one new page and skipped nine. |
 | `04_by_topic.py` | PASS | Added four team and workflow pages and skipped one unchanged page. |
-| `05_single_page.py` | PASS | Fetched one Markdown page and retained its rendered URL for citations. |
+| `05_single_page.py` | PASS | Fetched the exact Markdown URL previously added by Super Agent. Skipped the unchanged page. |
 | `06_refresh.py` | PASS | The second async run skipped all three unchanged pages. |
 
 ## Selection quality

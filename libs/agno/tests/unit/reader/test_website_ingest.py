@@ -141,8 +141,8 @@ async def test_untrusted_fetch_results_and_oversized_pages_do_not_replace_conten
     custom = AsyncMock()
     custom.afetch_many.return_value = [FetchedPage(DOCS, "Unrequested page")]
     (page,) = await site._extract(report.pages, page_fetcher=custom)
-    assert not page.ok and page.url == ROOT + "/guide"
-    custom.afetch_many.assert_awaited_once_with([ROOT + "/guide"], allowed_hosts=["product.example"])
+    assert not page.ok and page.url == ROOT + "/guide.md"
+    custom.afetch_many.assert_awaited_once_with([ROOT + "/guide.md"], allowed_hosts=["product.example"])
 
 
 async def test_cancellation_stops_queued_extraction(monkeypatch):
@@ -178,3 +178,10 @@ async def test_fetch_exact_page_before_canonicalization(serve, suffix):
     (page,) = await site._extract(discovery.pages)
     assert seen == [url]
     assert page.content == "Exact page" and page.url == ROOT + "/docs"
+
+
+async def test_same_page_redirect_keeps_the_source(monkeypatch):
+    url = ROOT + "/guide"
+    monkeypatch.setattr(site, "afetch_public_page", AsyncMock(return_value=(url + "/", b"<main>Welcome</main>")))
+    page = await site._fetch(site.Candidate(url))
+    assert page.ok and page.url == url

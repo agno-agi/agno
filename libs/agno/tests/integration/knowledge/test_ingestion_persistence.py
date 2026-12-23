@@ -120,9 +120,17 @@ def _run(stage, schema):
                 assert AGENTS in before and "Legacy instructions" in before
                 added = json.loads(_request(client, TOOLS))
                 assert added["indexed"] == [TOOLS], added
-                site[AGENTS] = "# Agents\n\nUpdated instructions."
+                site[AGENTS] = "# Agents\n\nInterim instructions."
                 changed = json.loads(_request(client, AGENTS))
                 assert changed["updated"] == [AGENTS], changed
+                assert "Interim instructions" in _request(client)
+
+                row = next(row for row in knowledge.get_content()[0] if row.metadata["_agno"]["source_url"] == AGENTS)
+                site[AGENTS] = "# Agents\n\nUpdated instructions."
+                response = client.post(f"/knowledge/content/{row.id}/refresh")
+                assert response.status_code == 202, response.text
+                assert response.json()["id"] == row.id
+                assert knowledge.get_content()[1] == 2
             after = _request(client)
             assert AGENTS in after and "Updated instructions" in after
             assert TOOLS in after and "Register tools" in after
@@ -158,6 +166,33 @@ def test_ingestion_persists_across_agentos_restarts(backend, tmp_path):
             with engine.begin() as conn:
                 conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
             engine.dispose()
+
+
+@pytest.mark.parametrize("backend", ["chromadb", "qdrant_client"])
+def test_native_upsert_cannot_destroy_an_ingested_page(backend, tmp_path):
+    pytest.importorskip(backend)
+    pytest.importorskip("bs4")
+    from agno.db.sqlite import SqliteDb
+
+    embedder = LocalEmbedder(dimensions=3)
+    if backend == "chromadb":
+        from agno.vectordb.chroma import ChromaDb
+
+        vector = ChromaDb(collection="docs_" + uuid4().hex, embedder=embedder, path=str(tmp_path))
+    else:
+        from agno.vectordb.qdrant import Qdrant
+
+        vector = Qdrant(collection="docs", location=":memory:", embedder=embedder)
+
+    knowledge = Knowledge(content_db=SqliteDb(db_url="sqlite:///:memory:"), vector_db=vector)
+    with patch("agno.knowledge.reader._website_ingest.afetch_public_page") as fetch:
+        fetch.return_value = (AGENTS, b"<main>Original instructions for agents</main>")
+        assert knowledge.ingest(url=AGENTS, max_pages=1).indexed == [AGENTS]
+        assert knowledge.ingest(url=AGENTS, max_pages=1).skipped == [AGENTS]
+        fetch.return_value = (AGENTS, b"<main>Changed instructions for agents</main>")
+        result = knowledge.ingest(url=AGENTS, max_pages=1)
+        assert "cannot safely replace" in result.failed[AGENTS]
+        assert "Original instructions" in knowledge.search("agents")[0].content
 
 
 if __name__ == "__main__":

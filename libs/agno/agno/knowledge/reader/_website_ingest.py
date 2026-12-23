@@ -60,16 +60,12 @@ def _validate(url: str, hosts: Optional[List[str]]) -> str:
     return parts._replace(fragment="").geturl()
 
 
+def _rendered_url(url: str) -> str:
+    return canonical_page_url(url.removesuffix("/index.md") if url.endswith("/index.md") else url.removesuffix(".md"))
+
+
 def _candidate(url: str, title: str = "", section: str = "", description: str = "") -> Candidate:
-    # Fumadocs links to /llms.mdx/... but serves the resolved Markdown at /....md.
-    parts = urlsplit(url)
-    if "/llms.mdx/" in parts.path:
-        path = parts.path.replace("/llms.mdx/", "/")
-        url = parts._replace(path=path.removesuffix(".md") + ".md").geturl()
-    fetch_url = url
-    if urlsplit(url).path.endswith(".md"):
-        url = url.removesuffix("/index.md") if url.endswith("/index.md") else url.removesuffix(".md")
-    return Candidate(canonical_page_url(url), title[:256], section[:128], description[:512], fetch_url)
+    return Candidate(canonical_page_url(url), title[:256], section[:128], description[:512], url)
 
 
 def _links(html: bytes) -> List[tuple[str, str]]:
@@ -109,6 +105,7 @@ async def _discover(url: str, allowed_hosts: Optional[List[str]] = None, *, sing
     root = f"{parts.scheme}://{parts.netloc}"
     report = Discovery()
     pages: dict[str, Candidate] = {}
+    markdown_pages: dict[str, Candidate] = {}
     queue: deque[tuple[str, int]] = deque()
     scheduled: set[str] = set()
     reader = LLMsTxtReader()
@@ -140,8 +137,15 @@ async def _discover(url: str, allowed_hosts: Optional[List[str]] = None, *, sing
                 limited = True
                 return
             page = _candidate(target, title, section, description)
-            if page.url not in pages or (page.markdown_url and not pages[page.url].markdown_url):
-                pages[page.url] = page
+            if _is_markdown_index(requested):
+                # Fumadocs publishes the Markdown for /guide as /llms.mdx/guide.
+                if "/llms.mdx/" in page.url:
+                    path = page.url.replace("/llms.mdx/", "/").removesuffix(".md")
+                    page = _candidate(path + ".md", title, section, description)
+                    page.url = _rendered_url(page.url)
+                elif page.markdown_url:
+                    markdown_pages.setdefault(page.url, page)
+            pages.setdefault(page.url, page)
 
     if explicit_index:
         schedule(url, 0)
@@ -207,6 +211,14 @@ async def _discover(url: str, allowed_hosts: Optional[List[str]] = None, *, sing
     if not explicit_index and len(pages) < _MAX_CANDIDATES:
         seed = _candidate(url)
         pages.setdefault(seed.url, seed)
+    # Only associate a Markdown index entry with a rendered page when both
+    # are advertised. An arbitrary standalone .md file keeps its own identity.
+    for url, page in markdown_pages.items():
+        rendered = _rendered_url(url)
+        if rendered in pages:
+            pages.pop(url, None)
+            page.url = rendered
+            pages[rendered] = page
     if not pages:
         report.warnings.append("No eligible pages found")
     report.pages = list(pages.values())
@@ -232,7 +244,9 @@ def _html(page: Candidate, text: str) -> FetchedPage:
 async def _fetch(page: Candidate) -> FetchedPage:
     target = page.fetch_url or page.url
     try:
-        _, raw = await afetch_public_page(target, max_bytes=_MAX_BYTES, deadline=15)
+        final, raw = await afetch_public_page(target, max_bytes=_MAX_BYTES, deadline=15)
+        if canonical_page_url(_validate(final, None)) not in (canonical_page_url(target), page.url):
+            return FetchedPage(page.url, error="Redirected to a different page")
         text = raw.decode()
         if "\x00" in text:
             return FetchedPage(page.url, error="binary content")
@@ -242,7 +256,8 @@ async def _fetch(page: Candidate) -> FetchedPage:
             content = await asyncio.to_thread(_MARKDOWN, text, path=urlsplit(target).path)
             from agno.knowledge.chunking.page import clean_heading
 
-            title = page.title or clean_heading(content.split("\n", 1)[0].lstrip("# "), page_title=True)
+            first_line = content.split("\n", 1)[0]
+            title = clean_heading(first_line[2:], page_title=True) if first_line.startswith("# ") else page.title
             return FetchedPage(page.url, content, title[:256], "markdown")
         result = await asyncio.to_thread(_html, page, text)
         if result.content and len(result.content) > _MAX_CHARS:
@@ -260,7 +275,7 @@ async def _extract(
     hosts = validate_allowed_hosts(allowed_hosts)
     if hosts is None:
         hosts = [urlsplit(pages[0].url).hostname or ""]
-    urls = [_validate(page.url, hosts) for page in pages]
+    urls = [_validate(page.fetch_url or page.url, hosts) for page in pages]
     if page_fetcher is not None:
         # Explicitly supplied providers own their transport. Do not trust them to
         # introduce new URLs or associate content with a different source.
@@ -275,13 +290,12 @@ async def _extract(
 
         async def read(page: Candidate) -> FetchedPage:
             async with limit:
-                if page.fetch_url:
-                    _validate(page.fetch_url, hosts)
                 return await _fetch(page)
 
         fetched = list(await asyncio.gather(*(read(page) for page in pages)))
 
     for item, candidate in zip(fetched, pages):
+        item.url = candidate.url
         item.title = (item.title or candidate.title)[:256]
         if not item.error and not (item.content or "").strip():
             item.error = "empty page"

@@ -39,7 +39,7 @@ async def test_page_identity_and_metadata(tmp_path, vector_db):
     assert len(set(vector_db.writes)) == 3
     assert vector_db.owners == ["a", "b", "a"]
 
-    docs = vector_db.upserted_documents
+    docs = vector_db.inserted_documents
     assert len({doc.content_id for doc in docs}) == 3
     assert docs[0].content_id == rows[0].id
     assert all(doc.meta_data["url"] == URL and f"Source: {URL}" in doc.content for doc in docs)
@@ -56,10 +56,11 @@ async def test_page_identity_and_metadata(tmp_path, vector_db):
     assert get_agno_metadata(stale.metadata, "last_error") == "timeout"
     assert await _write(first, user_id="a") == "skipped"
     assert get_agno_metadata(first.get_content_by_id(row.id, user_id="a").metadata, "last_error") is None
-    assert await _write(first, "Version two", user_id="a") == "updated"
+    with pytest.raises(PageStorageError, match="cannot safely replace"):
+        await _write(first, "Version two", user_id="a")
     assert first.get_content_by_id(row.id, user_id="a").metadata["project"] == "tools"
-    assert vector_db.writes[-1] == vector_db.writes[0]
-    assert len(vector_db.writes) == 4
+    assert not vector_db.upserted_documents
+    assert len(vector_db.writes) == 3
 
 
 @pytest.mark.asyncio
@@ -108,7 +109,7 @@ async def test_lance_failed_refresh_and_interrupted_catalog_commit(tmp_path):
     assert await _write(kb) == "skipped"
 
     # The vector commit succeeded but the catalog still has the old digest.
-    with patch.object(kb, "_insert_contents_db", side_effect=RuntimeError("interrupted")):
+    with patch.object(kb, "_ainsert_contents_db", side_effect=RuntimeError("interrupted")):
         with pytest.raises(RuntimeError, match="interrupted"):
             await _write(kb, "changed")
     assert len(contents()) == 2

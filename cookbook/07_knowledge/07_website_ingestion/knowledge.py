@@ -16,11 +16,13 @@ if __name__ == "__main__":
     report = knowledge.ingest(
         url="https://docs.agno.com",
         max_pages=25,
-        instructions="""\
-        Focus on building agents, tools and knowledge bases.
-        """,
+        instructions="Focus on building agents, tools and knowledge bases.",
         model="openai:gpt-6.1-terra",
         on_progress=print,
     )
-    if report.warnings or report.failed:
-        print(report.model_dump_json(indent=2))
+    for warning in report.warnings:
+        print(warning)
+    for url, error in report.failed.items():
+        print(f"{url} — {error}")
+    if not (report.indexed or report.updated or report.skipped):
+        raise SystemExit("No pages were indexed. Check the URL and errors above.")

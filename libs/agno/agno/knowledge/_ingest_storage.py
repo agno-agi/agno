@@ -10,7 +10,6 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, AsyncIterator, List, Literal, Optional, Tuple
 from urllib.parse import urlsplit
 
-from agno.db.base import AsyncBaseDb
 from agno.knowledge.chunking.page import PageMarkdownChunking
 from agno.knowledge.content import Content, ContentStatus
 from agno.knowledge.document import Document
@@ -87,22 +86,31 @@ def _chunks(document: Document, url: str) -> List[Document]:
     return result
 
 
+def _page_scope(knowledge: "Knowledge", user_id: Optional[str]) -> Content:
+    return Content(user_id=user_id, metadata={"_agno": {"website_ingest": knowledge.name or ""}})
+
+
+def page_id(knowledge: "Knowledge", url: str, user_id: Optional[str]) -> str:
+    """Reproduce the page's identity before a single-URL refresh."""
+    from agno.utils.string import generate_id
+
+    doc = Document(content="", meta_data={"url": url})
+    return generate_id(knowledge._build_document_content_hash(doc, _page_scope(knowledge, user_id)))
+
+
 async def _page_row(
     knowledge: "Knowledge", document: Document, user_id: Optional[str]
 ) -> Tuple[Content, Optional[Content]]:
     # Include the knowledge name in the per-URL hash, independently of the seed,
     # selection instructions and mutable page title. No site row owns these pages.
-    scope = Content(user_id=user_id, metadata={"_agno": {"website_ingest": knowledge.name or ""}})
+    scope = _page_scope(knowledge, user_id)
     url = document.meta_data["url"]
     document.meta_data["source"] = "website_ingest"
     page, *_ = knowledge._prepare_page_child(scope, url, [document])
     assert page.id and page.metadata
     page.metadata["_agno"].pop("parent_id")
     page.metadata = set_agno_metadata(page.metadata, "knowledge_name", knowledge.name or "")
-    if isinstance(knowledge.content_db, AsyncBaseDb):
-        previous = await knowledge.aget_content_by_id(page.id, user_id=user_id)
-    else:
-        previous = await asyncio.to_thread(knowledge.get_content_by_id, page.id, user_id=user_id)
+    previous = await knowledge.aget_content_by_id(page.id, user_id=user_id)
     if previous:
         if (
             previous.user_id != user_id
@@ -114,13 +122,6 @@ async def _page_row(
         page.description = previous.description
         page.metadata = merge_user_metadata(strip_agno_metadata(previous.metadata), page.metadata)
     return page, previous
-
-
-async def _save(knowledge: "Knowledge", page: Content, indexed: Optional[bool] = None) -> None:
-    if isinstance(knowledge.content_db, AsyncBaseDb):
-        await knowledge._ainsert_contents_db(page, vectors_indexed=indexed)
-    else:
-        await asyncio.to_thread(knowledge._insert_contents_db, page, vectors_indexed=indexed)
 
 
 async def record_failure(
@@ -138,7 +139,7 @@ async def record_failure(
         page.status_message = error
         page.metadata = set_agno_metadata(page.metadata, "fetch_url", fetch_url or url)
     page.metadata = set_agno_metadata(page.metadata, "last_error", error)
-    await _save(knowledge, page)
+    await knowledge._ainsert_contents_db(page)
 
 
 async def store_page(
@@ -170,7 +171,7 @@ async def store_page(
     publish = getattr(vectors, "_replace_ingested_page", None)
     # Atomic adapters replace by page ID and stamp vectors with the revision.
     # If the process dies before the catalog commit, a stale digest cannot skip
-    # the next refresh. Generic adapters upsert by stable content hash.
+    # the next refresh. Other stores only support the first write.
     content_hash = page.content_hash
     if publish is not None:
         content_hash = hashlib.sha256(f"{page.id}:{digest}:{title}".encode()).hexdigest()
@@ -182,8 +183,12 @@ async def store_page(
     ):
         if await asyncio.to_thread(knowledge._should_skip, content_hash, True, user_id):
             page.status = ContentStatus.COMPLETED
-            await _save(knowledge, page, indexed=True)
+            await knowledge._ainsert_contents_db(page, vectors_indexed=True)
             return "skipped"
+
+    if publish is None and (published or await asyncio.to_thread(knowledge._should_skip, content_hash, True, user_id)):
+        # Ordinary upserts may delete live chunks before embedding their replacements.
+        raise PageStorageError("This vector database cannot safely replace an existing page")
 
     doc.id = page.id
     chunks = await asyncio.to_thread(_chunks, doc, url)
@@ -209,29 +214,22 @@ async def store_page(
             ):
                 raise PageStorageError("Missing or invalid page embedding")
 
-        # A running thread cannot be cancelled. Finish this page's catalog write
-        # before propagating cancellation, without starting another page.
-        async def commit() -> None:
-            await asyncio.to_thread(publish, content_hash, chunks, filters, user_id=user_id)
-            page.status = ContentStatus.COMPLETED
-            await _save(knowledge, page, indexed=True)
-
-        task = asyncio.create_task(commit())
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError:
-            await asyncio.gather(task, return_exceptions=True)
-            raise
-    else:
-        if published and vectors.__class__.__name__ == "PineconeDb":
-            raise PageStorageError("Pinecone cannot safely replace an existing page")
-        if vectors.upsert_available():
-            write = vectors.async_upsert
-        elif published or await asyncio.to_thread(knowledge._should_skip, content_hash, True, user_id):
-            raise PageStorageError("This vector database cannot safely replace an existing page")
+    # Finish an in-flight vector write and its catalog update together on
+    # cancellation. Use the same client as creation and content_hash_exists
+    # for stores whose sync and async clients own separate local databases.
+    async def commit() -> None:
+        if publish is None:
+            write = vectors.insert
+            await asyncio.to_thread(write, content_hash, chunks, filters, **strict_user_id_kwarg(write, user_id))
         else:
-            write = vectors.async_insert
-        await write(content_hash, chunks, filters, **strict_user_id_kwarg(write, user_id))
+            await asyncio.to_thread(publish, content_hash, chunks, filters, user_id=user_id)
         page.status = ContentStatus.COMPLETED
-        await _save(knowledge, page, indexed=True)
+        await knowledge._ainsert_contents_db(page, vectors_indexed=True)
+
+    task = asyncio.create_task(commit())
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await asyncio.gather(task, return_exceptions=True)
+        raise
     return "updated" if published else "indexed"

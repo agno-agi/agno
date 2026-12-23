@@ -5,12 +5,13 @@ from typing_extensions import Literal
 
 from agno.knowledge.embedder.base import (
     Embedder,
+    _embedding_error,
     aembed_texts_individually,
     first_embedding,
     pad_batch_embeddings,
     raise_embedding_error,
 )
-from agno.utils.log import log_info, log_warning
+from agno.utils.log import log_debug, log_warning
 
 try:
     from openai import AsyncOpenAI
@@ -163,7 +164,7 @@ class OpenAIEmbedder(Embedder):
         """
         all_embeddings = []
         all_usage = []
-        log_info(f"Getting embeddings and usage for {len(texts)} texts in batches of {self.batch_size} (async)")
+        log_debug(f"Getting embeddings and usage for {len(texts)} texts in batches of {self.batch_size} (async)")
 
         for i in range(0, len(texts), self.batch_size):
             batch_texts = texts[i : i + self.batch_size]
@@ -192,10 +193,11 @@ class OpenAIEmbedder(Embedder):
                 usage_dict = response.usage.model_dump() if response.usage else None
                 all_usage.extend([usage_dict] * len(batch_embeddings))
             except Exception as e:
-                log_warning(f"Error in async batch embedding, falling back to individual calls: {str(e)}")
-                # Fall back to individual calls: a whole-batch failure is often transient
-                # (or caused by a single bad text). Successes are kept so one bad chunk
-                # does not discard the rest of the batch.
+                # A provider-wide failure cannot be fixed by sending each chunk separately.
+                error = _embedding_error(e, self.id, "OpenAI")
+                if error.reason in ("authentication", "rate_limit"):
+                    raise error from e
+                log_warning(f"Batch embedding failed, trying individual chunks: {error.safe_message}")
                 batch_embeddings, batch_usage = await aembed_texts_individually(self, batch_texts)
                 all_embeddings.extend(batch_embeddings)
                 all_usage.extend(batch_usage)

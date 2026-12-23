@@ -21,7 +21,15 @@ SITE = "https://docs.example.com"
 
 @pytest.fixture
 def kb(tmp_path, vector_db):
-    vector_db.upsert_supported = True
+    from agno.knowledge.embedder import Embedder
+
+    class LocalEmbedder(Embedder):
+        async def async_get_embedding_and_usage(self, text):
+            return [1.0, 0.0], None
+
+    vector_db.embedder = LocalEmbedder(dimensions=2)
+    vector_db.dimensions = 2
+    vector_db._replace_ingested_page = vector_db.upsert
     return Knowledge(name="test", vector_db=vector_db, content_db=SqliteDb(db_file=str(tmp_path / "test.db")))
 
 
@@ -30,6 +38,10 @@ def site(monkeypatch):
     pages = ["teams/overview", "teams/quickstart", "knowledge/overview", "knowledge/quickstart"]
     index = "\n".join(f"- [{path.split('/')[0]}](/{path}.md)" for path in pages)
     data = {f"{SITE}/llms.txt": index, **{f"{SITE}/{p}.md": f"# Documentation\n\nRead {p}" for p in pages}}
+
+    data[SITE + "/sitemap.xml"] = (
+        "<urlset>" + "".join(f"<url><loc>{SITE}/{path}</loc></url>" for path in pages) + "</urlset>"
+    )
 
     async def fetch(url, **kwargs):
         return url, data[url].encode()
@@ -70,7 +82,7 @@ async def test_model_sees_only_bounded_metadata_once():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("response", [None, "bogus", {"ids": [True, "https://elsewhere.test"]}, {"ids": []}])
+@pytest.mark.parametrize("response", [None, "bogus", {"ids": [True, "https://elsewhere.test"]}, {"ids": [9999]}])
 async def test_invalid_model_falls_back(kb, site, response):
     pytest.importorskip("openai")
     with patch("agno.agent.Agent.arun", new=AsyncMock(return_value=SimpleNamespace(content=response))):
@@ -87,7 +99,7 @@ async def test_sync_async_topics_and_failures_are_additive(kb, site, vector_db):
         teams = kb.ingest(url=SITE, instructions="teams", max_pages=2, on_progress=progress.append)
         other = await kb.aingest(url=SITE, instructions="knowledge", max_pages=2)
         model.assert_not_called()
-    assert teams.discovered == 5 and teams.sources == [SITE + "/llms.txt"]
+    assert teams.discovered == 5 and teams.sources == [SITE + "/llms.txt", SITE + "/sitemap.xml"]
     assert progress and "Indexed 2" in progress[-1]
     assert len(set(teams.indexed + other.indexed)) == kb.get_content()[1] == 4
     assert len(vector_db.writes) == 4
@@ -183,8 +195,9 @@ def test_legacy_schema_and_invalid_urls(kb, caplog):
 
 
 @pytest.mark.asyncio
-async def test_shared_tools_cannot_inspect_or_delete_personal_content(kb, site):
-    tools = KnowledgeManagementTools(knowledge=kb, intelligent=True)
+@pytest.mark.parametrize("intelligent", [True, False])
+async def test_shared_tools_cannot_inspect_or_delete_personal_content(kb, site, intelligent):
+    tools = KnowledgeManagementTools(knowledge=kb, intelligent=intelligent)
     ctx = RunContext(run_id="r", session_id="s")
     kb.ingest(url=SITE + "/teams/overview.md", max_pages=1, user_id="personal")
     row = kb.get_content(user_id="personal")[0][0]
@@ -207,15 +220,138 @@ def test_refresh_uses_original_markdown_url(kb, site):
     url = SITE + "/teams/overview.md"
     assert json.loads(tools.ingest_url(ctx, url, max_pages=1))["ok"]
     row = json.loads(tools.list_content(ctx))["other"][0]
-    assert row["refresh_url"] == url and row["url"] == url[:-3]
+    assert row["refresh_url"] == url and row["url"] == url
     assert json.loads(tools.ingest_url(ctx, row["refresh_url"], max_pages=1))["skipped"] == [row["url"]]
 
 
-def test_manager_copy_shares_live_storage(kb):
+@pytest.mark.parametrize("intelligent", [True, False])
+def test_manager_copy_shares_live_storage(kb, intelligent):
     from copy import deepcopy
 
-    tools = KnowledgeManagementTools(knowledge=kb, intelligent=True)
+    tools = KnowledgeManagementTools(knowledge=kb, intelligent=intelligent)
     copied = deepcopy(tools)
     assert copied.knowledge is kb
     assert copied.functions is not tools.functions
     assert copied.functions["ingest_url"].entrypoint.__self__ is copied
+
+    assert copied.async_functions["ingest_url"].entrypoint.__self__ is copied
+    if not intelligent:
+        copied.scope = "user"
+        ctx = RunContext(run_id="r", session_id="s", user_id="alice")
+        with patch.object(kb, "insert") as insert:
+            copied.functions["ingest_url"].entrypoint(ctx, SITE)
+        assert insert.call_args.kwargs["user_id"] == "alice"
+
+
+def test_single_page_keeps_markdown_distinct(kb, site):
+    url = SITE + "/teams/overview"
+    site[url] = "<main>A separate landing page</main>"
+    assert kb.ingest(url=url, max_pages=1).indexed == [url]
+    assert kb.ingest(url=url + ".md", max_pages=1).indexed == [url + ".md"]
+    assert kb.get_content()[1] == 2
+
+
+def test_redirect_preserves_previous_revision(kb, site, vector_db):
+    url = SITE + "/teams/overview.md"
+    assert kb.ingest(url=url, max_pages=1).indexed == [url]
+    login = (SITE + "/login", b"<html><main>Sign in to continue</main></html>")
+    with patch("agno.knowledge.reader._website_ingest.afetch_public_page", new=AsyncMock(return_value=login)):
+        report = kb.ingest(url=url, max_pages=1)
+    assert "Redirected" in report.failed[url]
+    assert kb.ingest(url=url, max_pages=1).skipped == [url]
+    assert len(vector_db.writes) == 1
+
+
+def test_in_memory_sqlite_uses_callers_catalog(vector_db, site):
+    kb = Knowledge(content_db=SqliteDb(db_url="sqlite:///:memory:"), vector_db=vector_db)
+    url = SITE + "/teams/overview.md"
+    assert kb.ingest(url=url, max_pages=1).indexed == [url]
+    assert kb.get_content()[1] == 1
+    assert asyncio.run(kb.aingest(url=url, max_pages=1)).skipped == [url]
+    assert len(vector_db.writes) == 1
+
+
+def test_focused_selection_can_be_smaller_than_the_budget(kb, site):
+    pytest.importorskip("openai")
+    with patch("agno.agent.Agent.arun", new=AsyncMock(return_value=SimpleNamespace(content={"ids": [0]}))):
+        report = kb.ingest(url=SITE, instructions="Only the teams overview", model="openai:gpt-6.1-terra")
+    assert report.selection == "model" and len(report.indexed) == 1
+
+
+@pytest.mark.parametrize("status", [401, 403, 429])
+def test_provider_failure_stops_the_run_without_per_chunk_calls(kb, site, vector_db, status):
+    pytest.importorskip("openai")
+    from agno.knowledge.embedder.openai import OpenAIEmbedder
+
+    for url in site:
+        if url.endswith(".md"):
+            site[url] = "# Guide\n\nIntro\n\n## Tools\n\nUse a tool."
+    vector_db.embedder = OpenAIEmbedder(api_key="unused", dimensions=2)
+    error = RuntimeError("provider failure")
+    error.status_code = status
+    create = AsyncMock(side_effect=error)
+    client = SimpleNamespace(embeddings=SimpleNamespace(create=create), close=AsyncMock())
+    with patch("agno.knowledge.embedder.openai.AsyncOpenAI", return_value=client):
+        report = kb.ingest(url=SITE, max_pages=3, instructions="teams")
+    assert len(report.failed) == 3 and report.warnings
+    assert not vector_db.writes
+    create.assert_awaited_once()
+    assert len(create.await_args.kwargs["input"]) > 1
+    client.close.assert_awaited_once()
+
+
+def test_agentos_refresh_uses_the_indexed_source_and_owner(kb, site, vector_db):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from agno.os.routers.knowledge import get_knowledge_router
+
+    app = FastAPI()
+    app.include_router(get_knowledge_router([kb]))
+    url = SITE + "/teams/overview"
+    report = kb.ingest(url=SITE, instructions="teams", max_pages=2, user_id="alice")
+    assert url in report.indexed
+    row = next(r for r in kb.get_content()[0] if r.metadata["_agno"]["source_url"] == url)
+    client = TestClient(app)
+    endpoint = f"/knowledge/content/{row.id}/refresh"
+    assert client.post(endpoint).status_code == 202
+    assert len(vector_db.writes) == 2
+    site[url + ".md"] = "# Teams\n\nNew instructions."
+    assert client.post(endpoint).status_code == 202
+    assert vector_db.owners == ["alice"] * 3
+    assert kb.get_content()[1] == 2
+    assert vector_db.upserted_documents[-1].content_id == row.id
+
+    other = Knowledge(name="unrelated", vector_db=vector_db, content_db=kb.content_db)
+    other_app = FastAPI()
+    other_app.include_router(get_knowledge_router([other]))
+    assert TestClient(other_app).post(endpoint).status_code == 404
+    assert len(vector_db.writes) == 3
+
+
+def test_exact_markdown_ingested_before_site_keeps_its_id(kb, site):
+    url = SITE + "/teams/overview.md"
+    assert kb.ingest(url=url, max_pages=1).indexed == [url]
+    report = kb.ingest(url=SITE, instructions="teams", max_pages=2)
+    assert report.skipped == [url]
+    assert kb.get_content()[1] == 2
+
+
+@pytest.mark.asyncio
+async def test_in_memory_sqlite_in_notebook_requires_async_api(vector_db, site):
+    kb = Knowledge(content_db=SqliteDb(db_url="sqlite:///:memory:"), vector_db=vector_db)
+    url = SITE + "/teams/overview.md"
+    with pytest.raises(ValueError, match="await knowledge.aingest"):
+        kb.ingest(url=url, max_pages=1)
+    assert not vector_db.writes
+    assert (await kb.aingest(url=url, max_pages=1)).indexed == [url]
+    assert kb.get_content()[1] == 1
+
+
+def test_no_matching_pages_does_not_spend_the_embedding_budget(kb, site, vector_db):
+    pytest.importorskip("openai")
+    with patch("agno.agent.Agent.arun", new=AsyncMock(return_value=SimpleNamespace(content={"ids": []}))):
+        report = kb.ingest(url=SITE, instructions="Only billing", model="openai:gpt-6.1-terra")
+    assert report.selection == "model" and not report.selected
+    assert report.warnings and not vector_db.writes
+    assert kb.get_content()[1] == 0

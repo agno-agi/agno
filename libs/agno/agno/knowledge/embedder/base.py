@@ -9,7 +9,13 @@ def raise_embedding_error(error: Exception, model_id: Optional[str] = None, prov
     """Re-raise a provider exception as an ``EmbeddingError``, preserving its status code."""
     if isinstance(error, EmbeddingError):
         raise error
+    raise _embedding_error(error, model_id, provider) from error
 
+
+def _embedding_error(error: Exception, model_id: Optional[str], provider: Optional[str]) -> EmbeddingError:
+    """Classify a provider failure before deciding whether to retry the batch."""
+    if isinstance(error, EmbeddingError):
+        return error
     status_code = getattr(error, "status_code", None)
     if not isinstance(status_code, int):
         # Some SDKs expose the HTTP status on a nested response object instead
@@ -19,14 +25,14 @@ def raise_embedding_error(error: Exception, model_id: Optional[str] = None, prov
             # botocore reports it under a response metadata dict
             status_code = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
 
-    raise EmbeddingError(
+    return EmbeddingError(
         f"Failed to generate embedding: {error}",
         # None when the provider reported no HTTP status, so classification falls back to
         # the message text rather than reading a synthesized code as the provider's word.
         status_code=status_code if isinstance(status_code, int) else None,
         model_id=model_id,
         provider=provider,
-    ) from error
+    )
 
 
 def first_embedding(entries: Optional[List[Any]], provider: Optional[str] = None) -> Optional[Any]:

@@ -115,9 +115,8 @@ class KnowledgeManagementTools(Toolkit):
         tools: List[Any] = []
         async_tools: List[Any] = []
         if ingest_url:
-            sync_url, async_url = self._url_tools()
-            tools.append(sync_url)
-            async_tools.append((async_url, "ingest_url"))
+            tools.append(self.ingest_url)
+            async_tools.append((self.aingest_url if self.intelligent else self._aingest_sitemap, "ingest_url"))
         if ingest_path:
             tools.append(self.ingest_path)
             async_tools.append((self.aingest_path, "ingest_path"))
@@ -145,6 +144,10 @@ class KnowledgeManagementTools(Toolkit):
             add_instructions=add_instructions,
             **kwargs,
         )
+        # Preserve the legacy schema and bind both entrypoints to the toolkit
+        # so copies use their own owner, limits and fetcher.
+        if ingest_url and not self.intelligent:
+            self.register(self._ingest_sitemap, name="ingest_url")
 
     # ------------------------------------------------------------------
     # Helpers
@@ -208,14 +211,14 @@ class KnowledgeManagementTools(Toolkit):
         return str(getattr(status, "value", status) or "").lower()
 
     def _visible(self, row: Content) -> bool:
-        if not self.intelligent:
-            return True
-        # Unscoped catalog reads include personal rows. Never expose them via a shared tool.
+        website = get_agno_metadata(row.metadata, "source_type") == "website_ingest"
+        # Legacy sitemap administration stays unchanged. Website rows always
+        # enforce their owner and collection, whichever toolkit reads them.
+        if not website:
+            return not self.intelligent or self.scope == "user" or row.user_id is None
         if self.scope == "shared" and row.user_id is not None:
             return False
-        if get_agno_metadata(row.metadata, "source_type") == "website_ingest":
-            return get_agno_metadata(row.metadata, "knowledge_name") == (self.knowledge.name or "")
-        return True
+        return get_agno_metadata(row.metadata, "knowledge_name") == (self.knowledge.name or "")
 
     def _site_report(self, row: Optional[Content], site_id: str, seconds: Optional[float] = None) -> str:
         if row is None or not self._visible(row):
@@ -247,21 +250,6 @@ class KnowledgeManagementTools(Toolkit):
     # Ingest
     # ------------------------------------------------------------------
 
-    def _url_tools(self):
-        if self.intelligent:
-            return self.ingest_url, self.aingest_url
-
-        # Keep the original model-facing schema for existing sitemap users.
-        def ingest_url(run_context: RunContext, url: str, max_pages: Optional[int] = None) -> str:
-            """Ingest a website from its sitemap. Re-running refreshes changed pages and removes departed pages."""
-            return self.ingest_url(run_context, url, max_pages)
-
-        async def aingest_url(run_context: RunContext, url: str, max_pages: Optional[int] = None) -> str:
-            """Ingest a website from its sitemap. Re-running refreshes changed pages and removes departed pages."""
-            return await self.aingest_url(run_context, url, max_pages)
-
-        return ingest_url, aingest_url
-
     def _ingest_options(
         self, owner: Optional[str], max_pages: Optional[int], instructions: Optional[str]
     ) -> Dict[str, Any]:
@@ -288,14 +276,26 @@ class KnowledgeManagementTools(Toolkit):
             max_pages: Maximum pages to ingest. In intelligent mode, 1 loads just this URL.
             instructions: Topic or goal for page selection in intelligent mode only.
         """
+        if not self.intelligent:
+            if instructions:
+                return self._error("Topic selection requires intelligent ingestion")
+            return self._ingest_sitemap(run_context, url, max_pages)
+        try:
+            options = self._ingest_options(self._owner_id(run_context), max_pages, instructions)
+            return self._ingest_report(self.knowledge.ingest(url=url, **options))
+        except Exception as e:
+            return self._error(str(e))
+
+    def _ingest_sitemap(self, run_context: RunContext, url: str, max_pages: Optional[int] = None) -> str:
+        """Ingest a website from its sitemap. Re-running refreshes changed pages and removes departed pages.
+
+        Args:
+            url: Any page of the website. Prefer the docs subdomain for documentation.
+            max_pages: Maximum pages to ingest (default from the toolkit, hard cap 500).
+        """
         started = time.monotonic()
         try:
             owner = self._owner_id(run_context)
-            if self.intelligent:
-                result = self.knowledge.ingest(url=url, **self._ingest_options(owner, max_pages, instructions))
-                return self._ingest_report(result)
-            if instructions:
-                return self._error("Topic selection requires intelligent ingestion")
             site_id = self._predict_url_row_id(url, owner)
             self.knowledge.insert(url=url, reader=self._build_reader(max_pages), user_id=owner)
             row = self.knowledge.get_content_by_id(site_id, user_id=owner)
@@ -314,14 +314,26 @@ class KnowledgeManagementTools(Toolkit):
             max_pages: Maximum pages to ingest. In intelligent mode, 1 loads just this URL.
             instructions: Topic or goal for page selection in intelligent mode only.
         """
+        if not self.intelligent:
+            if instructions:
+                return self._error("Topic selection requires intelligent ingestion")
+            return await self._aingest_sitemap(run_context, url, max_pages)
+        try:
+            options = self._ingest_options(self._owner_id(run_context), max_pages, instructions)
+            return self._ingest_report(await self.knowledge.aingest(url=url, **options))
+        except Exception as e:
+            return self._error(str(e))
+
+    async def _aingest_sitemap(self, run_context: RunContext, url: str, max_pages: Optional[int] = None) -> str:
+        """Ingest a website from its sitemap. Re-running refreshes changed pages and removes departed pages.
+
+        Args:
+            url: Any page of the website. Prefer the docs subdomain for documentation.
+            max_pages: Maximum pages to ingest (default from the toolkit, hard cap 500).
+        """
         started = time.monotonic()
         try:
             owner = self._owner_id(run_context)
-            if self.intelligent:
-                result = await self.knowledge.aingest(url=url, **self._ingest_options(owner, max_pages, instructions))
-                return self._ingest_report(result)
-            if instructions:
-                return self._error("Topic selection requires intelligent ingestion")
             site_id = self._predict_url_row_id(url, owner)
             await self.knowledge.ainsert(url=url, reader=self._build_reader(max_pages), user_id=owner)
             row = await self.knowledge.aget_content_by_id(site_id, user_id=owner)

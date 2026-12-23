@@ -742,6 +742,20 @@ class Knowledge(RemoteKnowledge):
         """
         from agno.agents.base import run_coroutine_sync
 
+        # Inside a running loop the sync bridge switches threads. SQLite's
+        # thread-local in-memory pool would silently write a different catalog.
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        else:
+            engine = getattr(self.content_db, "db_engine", None)
+            if engine is not None:
+                from sqlalchemy.pool import SingletonThreadPool
+
+                if isinstance(getattr(engine, "pool", None), SingletonThreadPool):
+                    raise ValueError("Use await knowledge.aingest() with in-memory SQLite inside an event loop")
+
         return run_coroutine_sync(
             self.aingest(
                 url=url,
