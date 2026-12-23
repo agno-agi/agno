@@ -2465,18 +2465,47 @@ class Model(ABC):
 
             # The function requires user input (HITL)
             if fc.function.requires_user_input:
-                user_input_schema = fc.function.user_input_schema
+                # Clone the schema per call: get_function_call hands every call
+                # the same Function, so sharing its UserInputField objects
+                # would let an answer written for one call leak into a parallel
+                # or later call and skip asking the user again. The clone
+                # deliberately does not carry `value` over.
+                user_input_schema = (
+                    [
+                        type(field)(name=field.name, field_type=field.field_type, description=field.description)
+                        for field in fc.function.user_input_schema
+                    ]
+                    if fc.function.user_input_schema is not None
+                    else None
+                )
+                # User-only fields are hidden from the model and reserved for
+                # the user. A model-supplied value for one must never be
+                # treated as the user's answer: a prompt-injected model could
+                # otherwise fill a user-only field (e.g. a recipient) and the
+                # tool would run with that value without ever asking the user.
+                # Only copy model values for the remaining (model-visible)
+                # fields, which the user-input merge at continue time needs to
+                # run the tool, and keep user-only keys out of tool_args so
+                # there is no model-chosen value left to fall back to.
+                user_only_fields = fc.function.user_only_field_names()
                 if fc.arguments and user_input_schema:
                     for name, value in fc.arguments.items():
+                        if name in user_only_fields:
+                            continue
                         for user_input_field in user_input_schema:
                             if user_input_field.name == name:
                                 user_input_field.value = value
+                tool_args = (
+                    {name: value for name, value in fc.arguments.items() if name not in user_only_fields}
+                    if fc.arguments
+                    else fc.arguments
+                )
 
                 paused_tool_executions.append(
                     ToolExecution(
                         tool_call_id=fc.call_id,
                         tool_name=fc.function.name,
-                        tool_args=fc.arguments,
+                        tool_args=tool_args,
                         toolkit=fc.function.owning_toolkit,
                         requires_user_input=True,
                         approval_type=fc.function.approval_type,
@@ -2690,18 +2719,37 @@ class Model(ABC):
                 )
             # If the function requires user input, we yield a message to the user
             if fc.function.requires_user_input and not skip_pause_check:
-                user_input_schema = fc.function.user_input_schema
+                # Clone per call, as in the sync path: a shared schema would
+                # leak one call's answer into the next.
+                user_input_schema = (
+                    [
+                        type(field)(name=field.name, field_type=field.field_type, description=field.description)
+                        for field in fc.function.user_input_schema
+                    ]
+                    if fc.function.user_input_schema is not None
+                    else None
+                )
+                # See the sync path: never copy a model-supplied value into a
+                # user-only field, and keep user-only keys out of tool_args.
+                user_only_fields = fc.function.user_only_field_names()
                 if fc.arguments and user_input_schema:
                     for name, value in fc.arguments.items():
+                        if name in user_only_fields:
+                            continue
                         for user_input_field in user_input_schema:
                             if user_input_field.name == name:
                                 user_input_field.value = value
+                tool_args = (
+                    {name: value for name, value in fc.arguments.items() if name not in user_only_fields}
+                    if fc.arguments
+                    else fc.arguments
+                )
 
                 paused_tool_executions.append(
                     ToolExecution(
                         tool_call_id=fc.call_id,
                         tool_name=fc.function.name,
-                        tool_args=fc.arguments,
+                        tool_args=tool_args,
                         toolkit=fc.function.owning_toolkit,
                         requires_user_input=True,
                         approval_type=fc.function.approval_type,

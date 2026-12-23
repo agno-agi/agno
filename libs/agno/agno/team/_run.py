@@ -5556,6 +5556,7 @@ def _handle_team_tool_call_updates(
         handle_ask_user_tool_update,
         handle_external_execution_update,
         handle_get_user_input_tool_update,
+        _unresolved_user_input_fields,
         handle_user_input_update,
         refuse_blank_answer,
         reject_tool_call,
@@ -5601,10 +5602,22 @@ def _handle_team_tool_call_updates(
 
         # Case 4: Handle user input required tools
         elif _t.requires_user_input is not None and _t.requires_user_input is True:
-            handle_user_input_update(team, tool=_t)  # type: ignore
-            _t.requires_user_input = False
-            _t.answered = True
-            deque(run_tool(team, run_response, run_messages, _t, functions=_functions, team_mode=True), maxlen=0)  # type: ignore
+            unresolved_fields = _unresolved_user_input_fields(_t, _functions)
+            if unresolved_fields:
+                # Mirror the agent path: never run the tool until the user has
+                # supplied every user-only field.
+                _t.confirmation_note = "Tool call was rejected: required user input was not provided for: " + ", ".join(
+                    unresolved_fields
+                )
+                reject_tool_call(team, run_messages, _t, functions=_functions)  # type: ignore
+                _t.requires_user_input = False
+                _t.answered = True
+                _t.tool_call_error = True
+            else:
+                handle_user_input_update(team, tool=_t)  # type: ignore
+                _t.requires_user_input = False
+                _t.answered = True
+                deque(run_tool(team, run_response, run_messages, _t, functions=_functions, team_mode=True), maxlen=0)  # type: ignore
 
 
 def _handle_team_tool_call_updates_stream(
@@ -5624,6 +5637,7 @@ def _handle_team_tool_call_updates_stream(
         handle_ask_user_tool_update,
         handle_external_execution_update,
         handle_get_user_input_tool_update,
+        _unresolved_user_input_fields,
         handle_user_input_update,
         refuse_blank_answer,
         reject_tool_call,
@@ -5677,18 +5691,30 @@ def _handle_team_tool_call_updates_stream(
 
         # Case 4: Handle user input required tools
         elif _t.requires_user_input is not None and _t.requires_user_input is True:
-            handle_user_input_update(team, tool=_t)  # type: ignore
-            yield from run_tool(
-                team,  # type: ignore[arg-type]
-                run_response,  # type: ignore[arg-type]
-                run_messages,
-                _t,
-                functions=_functions,
-                stream_events=stream_events,  # type: ignore
-                team_mode=True,
-            )
-            _t.requires_user_input = False
-            _t.answered = True
+            unresolved_fields = _unresolved_user_input_fields(_t, _functions)
+            if unresolved_fields:
+                # Mirror the agent path: never run the tool until the user has
+                # supplied every user-only field.
+                _t.confirmation_note = "Tool call was rejected: required user input was not provided for: " + ", ".join(
+                    unresolved_fields
+                )
+                reject_tool_call(team, run_messages, _t, functions=_functions)  # type: ignore
+                _t.requires_user_input = False
+                _t.answered = True
+                _t.tool_call_error = True
+            else:
+                handle_user_input_update(team, tool=_t)  # type: ignore
+                yield from run_tool(
+                    team,  # type: ignore[arg-type]
+                    run_response,  # type: ignore[arg-type]
+                    run_messages,
+                    _t,
+                    functions=_functions,
+                    stream_events=stream_events,  # type: ignore
+                    team_mode=True,
+                )
+                _t.requires_user_input = False
+                _t.answered = True
 
 
 async def _ahandle_team_tool_call_updates(
@@ -5707,6 +5733,7 @@ async def _ahandle_team_tool_call_updates(
         handle_ask_user_tool_update,
         handle_external_execution_update,
         handle_get_user_input_tool_update,
+        _unresolved_user_input_fields,
         handle_user_input_update,
         refuse_blank_answer,
         reject_tool_call,
@@ -5780,11 +5807,23 @@ async def _ahandle_team_tool_call_updates(
             pass
 
         elif _t.requires_user_input is not None and _t.requires_user_input is True:
-            handle_user_input_update(team, tool=_t)  # type: ignore
-            _t.requires_user_input = False
-            _t.answered = True
-            async for _ in arun_tool(team, run_response, run_messages, _t, functions=_functions, team_mode=True):  # type: ignore
-                pass
+            unresolved_fields = _unresolved_user_input_fields(_t, _functions)
+            if unresolved_fields:
+                # Mirror the agent path: never run the tool until the user has
+                # supplied every user-only field.
+                _t.confirmation_note = "Tool call was rejected: required user input was not provided for: " + ", ".join(
+                    unresolved_fields
+                )
+                reject_tool_call(team, run_messages, _t, functions=_functions)  # type: ignore
+                _t.requires_user_input = False
+                _t.answered = True
+                _t.tool_call_error = True
+            else:
+                handle_user_input_update(team, tool=_t)  # type: ignore
+                _t.requires_user_input = False
+                _t.answered = True
+                async for _ in arun_tool(team, run_response, run_messages, _t, functions=_functions, team_mode=True):  # type: ignore
+                    pass
 
 
 async def _ahandle_team_tool_call_updates_stream(
@@ -5805,6 +5844,7 @@ async def _ahandle_team_tool_call_updates_stream(
         handle_ask_user_tool_update,
         handle_external_execution_update,
         handle_get_user_input_tool_update,
+        _unresolved_user_input_fields,
         handle_user_input_update,
         refuse_blank_answer,
         reject_tool_call,
@@ -5890,19 +5930,31 @@ async def _ahandle_team_tool_call_updates_stream(
 
         # Case 4: Handle user input required tools
         elif _t.requires_user_input is not None and _t.requires_user_input is True:
-            handle_user_input_update(team, tool=_t)  # type: ignore
-            async for event in arun_tool(
-                team,  # type: ignore[arg-type]
-                run_response,  # type: ignore[arg-type]
-                run_messages,
-                _t,
-                functions=_functions,
-                stream_events=stream_events,  # type: ignore
-                team_mode=True,
-            ):
-                yield event  # type: ignore
-            _t.requires_user_input = False
-            _t.answered = True
+            unresolved_fields = _unresolved_user_input_fields(_t, _functions)
+            if unresolved_fields:
+                # Mirror the agent path: never run the tool until the user has
+                # supplied every user-only field.
+                _t.confirmation_note = "Tool call was rejected: required user input was not provided for: " + ", ".join(
+                    unresolved_fields
+                )
+                reject_tool_call(team, run_messages, _t, functions=_functions)  # type: ignore
+                _t.requires_user_input = False
+                _t.answered = True
+                _t.tool_call_error = True
+            else:
+                handle_user_input_update(team, tool=_t)  # type: ignore
+                async for event in arun_tool(
+                    team,  # type: ignore[arg-type]
+                    run_response,  # type: ignore[arg-type]
+                    run_messages,
+                    _t,
+                    functions=_functions,
+                    stream_events=stream_events,  # type: ignore
+                    team_mode=True,
+                ):
+                    yield event  # type: ignore
+                _t.requires_user_input = False
+                _t.answered = True
 
 
 def _normalize_requirements_payload(
