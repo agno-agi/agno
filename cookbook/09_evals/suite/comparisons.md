@@ -20,9 +20,10 @@ to reuse the original case definitions without binding the target or shared chec
 
 ## Cases and checks
 
-- Give each case a unique name. Set shared checks on the suite and specific
-  checks on the case. Scorer names default to class names. Give repeated types
-  distinct names, such as `OutputScorer(name="link", required=["/returns"])`.
+- Give each case a unique name; an `EvalSuite` rejects duplicates. Set shared
+  checks on the suite and specific checks on the case. Scorer names default to
+  class names. Give repeated types distinct names, such as
+  `OutputScorer(name="link", required=["/returns"])`.
 - Use `criteria` for one judge verdict. `GroundednessScorer` and
   `JudgeScorer(use_case_criteria=True)` handle the criteria themselves.
   For deterministic checks, omit criteria and judges.

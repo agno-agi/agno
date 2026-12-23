@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agno.eval import Case, EvalSuite, SuiteComparison
+from agno.eval import Case, EvalSuite, SuiteComparison, run_cases
 from agno.eval.comparison import compare_runs, compare_saved
 from agno.metrics import RunMetrics
 from agno.run.agent import RunOutput
@@ -117,14 +117,13 @@ def test_skips_errors_and_cancellation_do_not_change_pass_rate():
 
 
 def test_duplicate_case_names_are_rejected_only_when_compared():
-    case = Case("answer", "q", scorers=[OutputScorer()])
-    suite = EvalSuite("s", [case, case], agent=agent("ok"))
-    before, after = suite.run(), suite.run()
+    case = Case("answer", "q", agent=agent("ok"), scorers=[OutputScorer()])
+    before, after = run_cases([case, case]), run_cases([case, case])
     assert len(after.results) == 2
     with pytest.raises(ValueError, match="unique case names"):
         after.compare(before)
     with pytest.raises(ValueError, match="unique case names"):
-        compare_saved(after.to_dict(), before.to_dict())
+        compare_saved(after.to_dict(), before.to_dict(), suite_id="cases")
     with pytest.raises(ValueError, match="duplicate scorer"):
         Case("x", "q", scorers=[OutputScorer(), OutputScorer()])
 

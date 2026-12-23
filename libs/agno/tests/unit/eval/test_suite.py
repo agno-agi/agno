@@ -2539,10 +2539,16 @@ def test_payload_keeps_text_and_scorer_detail(tmp_path):
     assert payload["cases"][0]["scorers"][0]["detail"] == {"day": "2026-01-01", "max_tokens": 5}
 
 
-def test_duplicate_case_names_run_but_do_not_compare(monkeypatch):
+def test_duplicate_case_names_are_rejected_when_the_suite_is_created(monkeypatch):
     _install_fake_evals(monkeypatch)
-    ev = EvalSuite("s", (_make_case(), _make_case()))
-    first, second = ev.run(), ev.run()
+    agent = StubAgent()
+    refund = _make_case(agent, name="policy", input="Refund days?", tags=("refund",))
+    ship = _make_case(agent, name="policy", input="Ship days?", tags=("ship",))
+    with pytest.raises(ValueError, match="duplicate case name"):
+        EvalSuite("s", (refund, ship))
+    assert not agent.run_count
+    # A plain case list still runs, and its runs refuse to compare.
+    first, second = run_cases([refund, ship]), run_cases([refund, ship])
     assert first.passed == 2
     with pytest.raises(ValueError, match="unique case names"):
         second.compare(first)

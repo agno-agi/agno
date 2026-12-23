@@ -264,6 +264,10 @@ class EvalSuite:
         if self.agent is not None and self.team is not None:
             raise ValueError("provide at most one suite agent or team")
         object.__setattr__(self, "cases", tuple(self.cases))
+        # Runs pair cases by name, so two runs selecting different cases of one name would compare unrelated questions.
+        names = [c.name for c in self.cases]
+        if len(names) != len(set(names)):
+            raise ValueError(f"suite {self.id!r}: duplicate case name, give each case a distinct name")
         object.__setattr__(self, "metrics", tuple(self.metrics))
         for metric in self.metrics:
             if not isinstance(metric, (RankingMetric, TermCoverage, FirstText, CompletionTime, ToolCalls, Cost)):
