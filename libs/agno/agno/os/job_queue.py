@@ -1561,7 +1561,7 @@ class QueueWorker:
 
         dbs, _, _, _ = self._eval_suite_handles()
         row_status = await aread_queued_eval_suite_status(dbs, job)
-        if row_status not in ("PASS", "FAIL", "SAMPLE", "CANCELLED"):
+        if row_status not in ("PASS", "FAIL", "CANCELLED"):
             return False
         ticket_status = "cancelled" if row_status == "CANCELLED" else "completed"
         settled = await self.store.settle_swept_job(job["id"], self.worker_id, ticket_status)
@@ -2958,7 +2958,7 @@ class QueueWorker:
 
         dbs, _, _, _ = self._eval_suite_handles()
         row_status = await aread_queued_eval_suite_status(dbs, job)
-        if row_status not in ("PASS", "FAIL", "SAMPLE", "CANCELLED"):
+        if row_status not in ("PASS", "FAIL", "CANCELLED"):
             return False
         await self._asettle_ticket(
             job["id"], job["attempt"], "cancelled" if row_status == "CANCELLED" else "completed", shielded=True

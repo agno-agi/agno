@@ -22,7 +22,6 @@ class EvalFilterType(str, Enum):
 
 class EvalRunStatus(str, Enum):
     PASS = "PASS"
-    SAMPLE = "SAMPLE"
     FAIL = "FAIL"
     RUNNING = "RUNNING"
     ERROR = "ERROR"
@@ -54,9 +53,6 @@ def _eval_write_conflict(saved: Dict[str, Any], incoming: Dict[str, Any], attemp
     status = (saved.get("summary") or {}).get("status")
     if status == "ERROR" and attempt > generation and incoming.get("summary", {}).get("status") == "RUNNING":
         return None  # An operator requeued this failure.
-    if status in ("PASS", "FAIL", "SAMPLE", "CANCELLED", "ERROR"):
+    if status in ("PASS", "FAIL", "CANCELLED", "ERROR"):
         return RunPersistOutcome.TERMINAL_REFUSED
-    # Another checkpoint can land between reading a claim and stamping its generation.
-    if len(incoming.get("cases", [])) < len(saved.get("cases", [])):
-        return RunPersistOutcome.STALE_ATTEMPT
     return None

@@ -2776,7 +2776,7 @@ class AgentOSClient:
             table: Optional table name to use
             headers: HTTP headers to include in the request (optional)
             suite_id: Filter by registered suite ID
-            status: Filter by suite status (PASS, FAIL, SAMPLE, RUNNING, ERROR or CANCELLED)
+            status: Filter by suite status (PASS, FAIL, RUNNING, ERROR or CANCELLED)
 
         Returns:
             PaginatedResponse[EvalSchema]: Paginated list of evaluation runs
@@ -3051,7 +3051,7 @@ class AgentOSClient:
         By default the call returns when every selected case has finished, so the client timeout
         (``AgentOSClient(timeout=...)``, 60 seconds by default) must cover the whole suite.
         With background=True the server returns 202 with the run while its summary status is
-        RUNNING; poll get_eval_run until it is PASS, FAIL, SAMPLE, ERROR or CANCELLED.
+        RUNNING; poll get_eval_run until it is PASS, FAIL, ERROR or CANCELLED.
 
         Args:
             suite_id: ID of the eval suite to run
@@ -3107,7 +3107,7 @@ class AgentOSClient:
         By default the call returns when every selected case has finished, so the client timeout
         (``AgentOSClient(timeout=...)``, 60 seconds by default) must cover the whole suite.
         With background=True the server returns 202 with the run while its summary status is
-        RUNNING; poll get_eval_run until it is PASS, FAIL, SAMPLE, ERROR or CANCELLED.
+        RUNNING; poll get_eval_run until it is PASS, FAIL, ERROR or CANCELLED.
 
         Args:
             name: Name for the suite run

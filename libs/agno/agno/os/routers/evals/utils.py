@@ -1,7 +1,8 @@
 import asyncio
+from collections import Counter
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, Union, cast
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple, Union, cast
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -12,19 +13,8 @@ from agno.db.schemas.evals import EvalRunRecord, _eval_write_conflict
 from agno.db.schemas.scheduler import strip_reserved_run_metadata
 from agno.eval.accuracy import AccuracyEval
 from agno.eval.agent_as_judge import AgentAsJudgeEval
-from agno.eval.comparison import compare_runs, suite_manifest
-from agno.eval.metrics import (
-    MRR,
-    CompletionTime,
-    Cost,
-    FirstText,
-    HitRate,
-    Metric,
-    Precision,
-    Recall,
-    TermCoverage,
-    ToolCalls,
-)
+from agno.eval.comparison import suite_manifest
+from agno.eval.metrics import Metric
 from agno.eval.performance import PerformanceEval
 from agno.eval.reliability import ReliabilityEval
 from agno.eval.suite import Case, CaseResult, EvalSuite, JudgeMode, SuiteResult, _arun_selected
@@ -263,22 +253,12 @@ async def run_reliability_eval(
     return eval_run
 
 
-# Only restore known measurements. A saved record can never import executable code.
-_SUITE_METRICS: Dict[str, type[Metric]] = {
-    cls.__name__: cls
-    for cls in (HitRate, MRR, Recall, Precision, FirstText, CompletionTime, ToolCalls, Cost, TermCoverage)
-}
-
-
 def build_registered_suite(
     eval_suite: EvalSuite,
     agents: Optional[List[Union[Agent, RemoteAgent]]],
     teams: Optional[List[Union[Team, RemoteTeam]]],
 ) -> EvalSuite:
     """Build a registered suite against a copy of its agent or team"""
-    for metric in eval_suite.metrics:
-        if type(metric) not in _SUITE_METRICS.values():
-            raise HTTPException(status_code=400, detail=f"Unsupported registered suite metric: {type(metric).__name__}")
     # create_fresh, as for the posted-body suite: the cases run on one copy for this request, never the
     # instance shared with live traffic. A registered suite runs exactly one registered agent or team.
     target = eval_suite._target
@@ -513,70 +493,64 @@ def valid_baseline(row: Optional[Dict[str, Any]], suite_id: str) -> bool:
         row
         and row.get("eval_type") == "suite"
         and (row.get("eval_input") or {}).get("suite_id") == suite_id
-        and row["eval_data"]["summary"]["status"] in ("PASS", "FAIL", "SAMPLE")
+        and row["eval_data"]["summary"]["status"] in ("PASS", "FAIL")
     )
 
 
 def suite_snapshot(
-    run_id: str, data: Dict[str, Any], manifest: Optional[Dict[str, Any]], baseline: Optional[Dict[str, Any]]
+    run_id: str, data: Dict[str, Any], manifest: Optional[Dict[str, Any]], metrics: Sequence[Metric] = ()
 ) -> Dict[str, Any]:
-    """Only the summary is cached. The baseline's cases never enter the candidate row."""
+    """Add the run id, progress, manifest and measurements to the eval data of a suite run"""
     data["id"] = run_id
     data["summary"]["completed"] = sum(not c.get("skipped") for c in data["cases"])
     data["sampled"] = bool((manifest or {}).get("sampled"))
-    if data["sampled"] and data["summary"]["status"] == "PASS":
-        data["summary"]["status"] = "SAMPLE"
-    if manifest and manifest.get("metrics"):
+    if metrics:
         # Use the same reducer for checkpoints, resumed runs and final snapshots.
         # Pending cases do not participate in thresholds.
         report = SuiteResult(
             results=[CaseResult._from_dict(row) for row in data["cases"]],
             id=run_id,
             sampled=data["sampled"],
-            _metrics=[_SUITE_METRICS[spec["name"]](**spec["parameters"]) for spec in manifest["metrics"]],
+            _metrics=metrics,
         )
         snapshot = report.to_dict()
         for key in ("measurements", "by_tag", "coverage", "spend"):
             data[key] = snapshot[key]
-        if data["summary"]["status"] in ("PASS", "FAIL", "SAMPLE"):
+        if data["summary"]["status"] in ("PASS", "FAIL"):
             data["summary"]["status"] = report.status
         else:
             for measurement in data["measurements"]:
                 measurement["passed"] = None
     if manifest is not None:
         data["manifest"] = manifest
-        if baseline is not None:
-            comparison = compare_runs(run_id, data, baseline["run_id"], baseline["eval_data"])
-            data["comparison"] = comparison.summary.model_dump()
     return data
 
 
-async def _queue_snapshot(
-    db: Union[BaseDb, AsyncBaseDb], job: Dict[str, Any], saved: Dict[str, Any], status: str, error: Optional[str] = None
+def _queue_snapshot(
+    job: Dict[str, Any],
+    saved: Dict[str, Any],
+    status: str,
+    error: Optional[str] = None,
+    metrics: Sequence[Metric] = (),
 ) -> Dict[str, Any]:
-    """Keep the cached comparison in step with a retry or termination between cases."""
+    """The saved eval data of a queued suite run with another status"""
     data = {**saved, "summary": {**saved["summary"], "status": status}}
     data.pop("error", None)
-    if status == "RUNNING" and any(case.get("skipped") for case in saved.get("cases", [])):
-        # A timeout fills out the terminal row with skipped cases. On retry only completed
-        # cases count as progress, or the first new checkpoint can look like a stale write.
-        data["cases"] = [case for case in saved["cases"] if not case.get("skipped")]
-        finished = SuiteResult(results=[CaseResult._from_dict(case) for case in data["cases"]])
-        restored = finished.to_dict()
-        for key in ("summary", "coverage", "spend", "by_tag"):
-            data[key] = restored[key]
-        data["summary"].update(status=status, total=saved["summary"]["total"], completed=len(data["cases"]))
     if status == "ERROR":
         data["error"] = error
-    payload = job.get("payload") or {}
-    baseline_id = ((payload.get("record") or {}).get("eval_input") or {}).get("baseline_run_id")
-    baseline = None
-    if baseline_id:
-        data.pop("comparison", None)
-        baseline = await aread_eval_suite_run(db, baseline_id, user_id=payload.get("baseline_user_id"))
-        if not valid_baseline(baseline, payload["suite_id"]):
-            baseline = None
-    return suite_snapshot(job["id"], data, data.get("manifest"), baseline)
+    return suite_snapshot(job["id"], data, data.get("manifest"), metrics)
+
+
+def _unfinished(selected: Tuple[Case, ...], finished: List[CaseResult]) -> List[Case]:
+    """The selected cases without a result, matched by name one to one since names can repeat"""
+    left = Counter(result.name for result in finished)
+    pending = []
+    for case in selected:
+        if left[case.name]:
+            left[case.name] -= 1
+        else:
+            pending.append(case)
+    return pending
 
 
 class _LostAttempt(Exception):
@@ -592,7 +566,7 @@ async def arun_eval_suite_cases(
     *,
     db: Union[BaseDb, AsyncBaseDb],
     manifest: Optional[Dict[str, Any]],
-    baseline: Optional[Dict[str, Any]],
+    metrics: Sequence[Metric] = (),
     holds_lease: Optional[Callable[[], Awaitable[bool]]] = None,
     attempt: Optional[int] = None,
 ) -> SuiteResult:
@@ -608,14 +582,19 @@ async def arun_eval_suite_cases(
             raise RunCancelledException(eval_run_id)
         data = SuiteResult(results=finished).to_dict()
         data["summary"].update(total=len(selected), status="RUNNING")
-        if not await astore_eval_suite_run_data(
-            db, eval_run_id, suite_snapshot(eval_run_id, data, manifest, baseline), attempt
-        ):
+        try:
+            stored = await astore_eval_suite_run_data(
+                db, eval_run_id, suite_snapshot(eval_run_id, data, manifest, metrics), attempt
+            )
+        except Exception as e:
+            # The final write carries every finished case, so a failed checkpoint only delays progress.
+            log_warning(f"Could not store the progress of eval suite run {eval_run_id}: {e}")
+            return
+        if not stored:
             raise _LostAttempt
 
     # Resume by name so a reordered deployment never repeats a finished case's tools.
-    completed = {result.name for result in finished}
-    pending = [case for case in selected if case.name not in completed]
+    pending = _unfinished(selected, finished)
     if len(finished) + len(pending) != len(selected):
         raise EvalError("Selected cases changed after submission")
     cases_task = asyncio.create_task(
@@ -641,6 +620,7 @@ class EvalSuiteProgress:
 
     selected: Tuple[Case, ...] = ()
     finished: List[CaseResult] = field(default_factory=list)
+    metrics: Sequence[Metric] = ()
 
 
 async def arun_queued_eval_suite(
@@ -718,7 +698,7 @@ async def arun_queued_eval_suite(
         )
         return None
     status = ((eval_run.get("eval_data") or {}).get("summary") or {}).get("status")
-    if status in ("PASS", "FAIL", "SAMPLE"):
+    if status in ("PASS", "FAIL"):
         # An earlier attempt stored the result and stopped before settling: it is kept, as a run ticket honors
         # a terminal run row.
         return True
@@ -730,7 +710,7 @@ async def arun_queued_eval_suite(
         return None
     # Stamp the claim before executing. A requeue keeps the completed cases.
     if status == "ERROR":
-        saved = await _queue_snapshot(db, job, saved, "RUNNING")
+        saved = _queue_snapshot(job, saved, "RUNNING")
     if not await astore_eval_suite_run_data(db, job["id"], saved, expected_attempt=job.get("attempt")):
         return None
     try:
@@ -758,7 +738,6 @@ async def arun_queued_eval_suite(
     # submitting credential against the rebuilt target before executing any case.
     from agno.run.authorization import current_authorization
 
-    baseline_id = (eval_run.get("eval_input") or {}).get("baseline_run_id")
     authority = current_authorization()
     if authority is not None and authority.context._credential_id:
         from agno.exceptions import InputCheckError
@@ -775,35 +754,20 @@ async def arun_queued_eval_suite(
         ctx = replace(authority.context, resource_type=None, resource_id=None, action="write")
         if not await authority.provider.aauthorize_route(ctx, ["evals:write"]):
             raise InputCheckError("Service account no longer authorized to run evals")
-    if baseline_id and authority is not None:
-        from agno.exceptions import InputCheckError
-
-        read_ctx = replace(authority.context, resource_type=None, resource_id=None, action="read")
-        if not await authority.provider.aauthorize_route(read_ctx, ["evals:read"]):
-            raise InputCheckError("No longer authorized to read evals")
-
     selected = eval_suite._resolve(tag=payload.get("tag"), name=payload.get("case_name"))
     if not selected:
         raise EvalError("No cases match the given tag or name")
     selected = apply_case_overrides(selected, payload.get("overrides") or {})
-    manifest = saved.get("manifest")
-    if manifest is not None and "suite_id" in manifest:
-        current = suite_manifest(eval_suite, selected)
-        if payload.get("tag") is not None or payload.get("case_name") is not None:
-            current["sampled"] = True
-        if current != manifest:
-            raise EvalError("Registered suite changed after submission")
-    baseline = None
-    if baseline_id:
-        baseline = await aread_eval_suite_run(db, baseline_id, user_id=payload.get("baseline_user_id"))
-        if not valid_baseline(baseline, eval_suite.id):
-            raise EvalError("Comparison baseline is unavailable")
+    manifest = suite_manifest(eval_suite, selected) if payload.get("suite_id") is not None else None
+    if payload.get("tag") is not None or payload.get("case_name") is not None:
+        manifest = {**(manifest or {}), "sampled": True}
     if any(row.get("cancelled") for row in saved.get("cases", [])):
         raise RunCancelledException(job["id"])
     finished = [CaseResult._from_dict(c) for c in saved.get("cases", []) if not c.get("skipped")]
     if progress is not None:
         progress.selected = selected
         progress.finished = finished
+        progress.metrics = eval_suite.metrics
     try:
         suite_result = await arun_eval_suite_cases(
             selected,
@@ -813,7 +777,7 @@ async def arun_queued_eval_suite(
             cancellation_poll_interval,
             db=db,
             manifest=manifest,
-            baseline=baseline,
+            metrics=eval_suite.metrics,
             holds_lease=holds_lease,
             attempt=job.get("attempt"),
         )
@@ -828,7 +792,10 @@ async def arun_queued_eval_suite(
                     db,
                     job["id"],
                     suite_snapshot(
-                        job["id"], aborted_eval_suite_data(selected, finished, "CANCELLED"), manifest, baseline
+                        job["id"],
+                        aborted_eval_suite_data(selected, finished, "CANCELLED"),
+                        manifest,
+                        eval_suite.metrics,
                     ),
                     expected_attempt=job.get("attempt"),
                 )
@@ -839,7 +806,7 @@ async def arun_queued_eval_suite(
     if not await astore_eval_suite_run_data(
         db,
         job["id"],
-        suite_snapshot(job["id"], suite_result.to_dict(), manifest, baseline),
+        suite_snapshot(job["id"], suite_result.to_dict(), manifest, eval_suite.metrics),
         expected_attempt=job.get("attempt"),
     ):
         return None
@@ -850,8 +817,7 @@ def aborted_eval_suite_data(
     selected: Tuple[Case, ...], finished: List[CaseResult], status: str, error: Optional[str] = None
 ) -> Dict[str, Any]:
     """The eval data of a suite run that stopped early: the cases that finished, then the rest skipped"""
-    completed = {result.name for result in finished}
-    results = finished + [CaseResult._skipped(case, status) for case in selected if case.name not in completed]
+    results = finished + [CaseResult._skipped(case, status) for case in _unfinished(selected, finished)]
     eval_data = SuiteResult(results=results).to_dict()
     eval_data["summary"]["status"] = status
     if error is not None:
@@ -944,12 +910,12 @@ async def afail_queued_eval_suite_outcome(
                 return None
             record = EvalRunRecord.model_validate(payload["record"])
             eval_data = record.eval_data or {}
-            record.eval_data = await _queue_snapshot(db, job, eval_data, status, error)
+            record.eval_data = _queue_snapshot(job, eval_data, status, error)
             await aprepare_eval_suite_run(db, record, job.get("user_id"))
             return RunPersistOutcome.UPDATED
         eval_data = eval_run.get("eval_data") or {}
         row_status = (eval_data.get("summary") or {}).get("status")
-        if row_status in ("PASS", "FAIL", "SAMPLE"):
+        if row_status in ("PASS", "FAIL"):
             return RunPersistOutcome.TERMINAL_REFUSED
         if row_status != "RUNNING":
             return RunPersistOutcome.UPDATED
@@ -958,7 +924,12 @@ async def afail_queued_eval_suite_outcome(
             partial = aborted_eval_suite_data(progress.selected, progress.finished, status, error)
             eval_data = {**eval_data, **partial}
             eval_data["summary"]["completed"] = len(progress.finished)
-        data = await _queue_snapshot(db, job, eval_data, status, error)
+        try:
+            data = _queue_snapshot(job, eval_data, status, error, progress.metrics if progress is not None else ())
+        except Exception as e:
+            # A custom metric can raise: the row still ends ERROR with its cases, never a stuck RUNNING.
+            log_error(f"Could not measure eval suite run {job['id']}: {e}")
+            data = _queue_snapshot(job, eval_data, status, error)
         # A newer attempt that owns the row fences this write out: the row is that attempt's, not stuck.
         return await astore_eval_suite_run_data_outcome(
             db,
