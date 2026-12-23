@@ -65,3 +65,13 @@ Re-run with `?background=true` on `POST /eval-suites/math-tutor-quality/runs`: i
 **Result:** Both cases listed. Repeated after the runner cleanup. Both answers improved and the link score increased by one in each case. No hosted model was called.
 
 ---
+
+### compare_agents.py, mock_tools.py, suite_basic.py, suite_session.py and suite_team_scoring.py
+
+**Status:** PASS
+
+**Description:** Checked offline discovery with `--list` on the combined release stack.
+
+**Result:** All five commands listed their cases without invoking a hosted model.
+
+---

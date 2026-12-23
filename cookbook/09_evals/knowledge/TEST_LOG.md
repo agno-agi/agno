@@ -121,3 +121,13 @@ The import requires pgvector. Database and embedding execution requires prepared
 **Result:** All three completed without live model calls.
 
 ---
+
+### history.py, search.py, diagnostic.py, grounded.py, evaluate.py, search_outage.py and optional_grounding.py
+
+**Status:** PASS
+
+**Description:** Ran offline history discovery, including the memory tag, and checked the JSON reports for search, both answer modes and a single named case. Rechecked search, diagnostic and citation examples offline and listed the other three examples.
+
+**Result:** Both full answer runs passed. Full-page context raised term coverage from 0.5 to 1.0. Both reports counted two cases, recorded first text before completion and reconciled the reader and judge costs. The single case reported SAMPLE.
+
+---
