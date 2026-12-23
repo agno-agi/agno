@@ -1588,7 +1588,7 @@ class Agent:
             output_schema=output_schema,
             yield_run_output=yield_run_output,
             debug_mode=debug_mode,
-            **kwargs,
+            extra_kwargs=kwargs,
         )
 
     @overload
@@ -1697,7 +1697,7 @@ class Agent:
             yield_run_output=yield_run_output,
             debug_mode=debug_mode,
             background=background,
-            **kwargs,
+            extra_kwargs=kwargs,
         )
 
     @overload
@@ -1756,6 +1756,8 @@ class Agent:
         knowledge_filters: Optional[Union[Dict[str, Any], List[FilterExpr]]] = None,
         dependencies: Optional[Dict[str, Any]] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        add_history_to_context: Optional[bool] = None,
+        output_schema: Optional[Union[Type[BaseModel], Dict[str, Any]]] = None,
         debug_mode: Optional[bool] = None,
         yield_run_output: bool = False,
         **kwargs,
@@ -1779,9 +1781,11 @@ class Agent:
             knowledge_filters=knowledge_filters,
             dependencies=dependencies,
             metadata=metadata,
+            add_history_to_context=add_history_to_context,
+            output_schema=output_schema,
             debug_mode=debug_mode,
             yield_run_output=yield_run_output,
-            **kwargs,
+            extra_kwargs=kwargs,
         )
 
     @overload
@@ -1840,6 +1844,8 @@ class Agent:
         knowledge_filters: Optional[Union[Dict[str, Any], List[FilterExpr]]] = None,
         dependencies: Optional[Dict[str, Any]] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        add_history_to_context: Optional[bool] = None,
+        output_schema: Optional[Union[Type[BaseModel], Dict[str, Any]]] = None,
         debug_mode: Optional[bool] = None,
         yield_run_output: bool = False,
         background: bool = False,
@@ -1864,10 +1870,12 @@ class Agent:
             knowledge_filters=knowledge_filters,
             dependencies=dependencies,
             metadata=metadata,
+            add_history_to_context=add_history_to_context,
+            output_schema=output_schema,
             debug_mode=debug_mode,
             yield_run_output=yield_run_output,
             background=background,
-            **kwargs,
+            extra_kwargs=kwargs,
         )
 
 
