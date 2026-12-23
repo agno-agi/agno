@@ -1585,9 +1585,9 @@ def test_acli_cancel_swallowed_by_close_still_propagates(monkeypatch):
     assert after.events == ["connect", "close"]  # the rest were still released
 
 
-def test_real_mcp_close_swallows_a_delivered_cancel():
-    # Pins the contract the teardown loop compensates for: close() eats even a
-    # CancelledError raised from its teardown internals and returns normally.
+def test_real_mcp_close_reraises_a_delivered_cancel():
+    # MCPTools.close() detaches session state and cleans up before re-raising
+    # a CancelledError raised from its teardown internals.
     pytest.importorskip("mcp")
     from agno.tools.mcp import MCPTools as RealMCPTools
 
@@ -1600,7 +1600,8 @@ def test_real_mcp_close_swallows_a_delivered_cancel():
 
     tool._session_context = CancellingContext()
 
-    asyncio.run(tool.close())  # must not raise
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(tool.close())
 
     assert tool.initialized is False
 
