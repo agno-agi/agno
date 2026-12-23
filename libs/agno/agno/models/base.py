@@ -46,7 +46,6 @@ from agno.run.requirement import RunRequirement
 from agno.run.team import TEAM_RUN_OUTPUT_EVENT_TYPES, TeamRunOutput, TeamRunOutputEvent
 from agno.run.team import RunContentEvent as TeamRunContentEvent
 from agno.run.workflow import WORKFLOW_RUN_OUTPUT_EVENT_TYPES
-from agno.tools._mocks import active_mocks
 from agno.tools.function import (
     Function,
     FunctionCall,
@@ -2007,7 +2006,6 @@ class Model(ABC):
         """
         Prepare function calls for the assistant message.
         """
-        mocks = active_mocks.get()
         function_calls_to_run: List[FunctionCall] = []
         if assistant_message.tool_calls is not None:
             # Decide before dispatch: asynchronous calls in one batch may run concurrently.
@@ -2052,8 +2050,6 @@ class Model(ABC):
                         )
                     )
                     continue
-                if mocks is not None:
-                    mocks.check(_function_call.function)
                 function_calls_to_run.append(_function_call)
         return function_calls_to_run
 
@@ -2424,6 +2420,10 @@ class Model(ABC):
         if additional_input is None:
             additional_input = []
 
+        # Prepare the whole batch first: a call refused here must stop the calls before it too.
+        for fc in function_calls:
+            fc._prepare(async_mode=False)
+
         for fc in function_calls:
             # The read-back tools exist only because offloading replaced a result
             # the model was told to go and read. Counting them against the limit
@@ -2597,12 +2597,10 @@ class Model(ABC):
         function_call_timer.start()
         success: Union[bool, AgentRunException] = False
         result: FunctionExecutionResult = FunctionExecutionResult(status="failure")
-        mocks = active_mocks.get()
 
         try:
             if (
-                (mocks is not None and iscoroutinefunction(mocks.responses.get(function_call.function.name)))
-                or iscoroutinefunction(function_call.function.entrypoint)
+                iscoroutinefunction(function_call.function.entrypoint)
                 or isasyncgenfunction(function_call.function.entrypoint)
                 or iscoroutine(function_call.function.entrypoint)
             ):
@@ -2645,6 +2643,10 @@ class Model(ABC):
             additional_input = []
 
         from agno.offload.types import NEVER_OFFLOADED_TOOLS
+
+        # Prepare the whole batch first: calls run concurrently, so a refusal must precede them all.
+        for fc in function_calls:
+            fc._prepare(async_mode=True)
 
         function_calls_to_run = []
         for fc in function_calls:

@@ -265,6 +265,10 @@ class EvalSuite:
         if self.agent is not None and self.team is not None:
             raise ValueError("provide at most one suite agent or team")
         object.__setattr__(self, "cases", tuple(self.cases))
+        # Runs pair cases by name, so two runs selecting different cases of one name would compare unrelated questions.
+        names = [c.name for c in self.cases]
+        if len(names) != len(set(names)):
+            raise ValueError(f"suite {self.id!r}: duplicate case name, give each case a distinct name")
         object.__setattr__(self, "metrics", tuple(self.metrics))
         for metric in self.metrics:
             if not isinstance(metric, (RankingMetric, TermCoverage, FirstText, CompletionTime, ToolCalls, Cost)):
@@ -335,7 +339,7 @@ class EvalSuite:
         selected = self._resolve(tag=tag, name=name, agent=agent, team=team)
         if not selected:
             raise ValueError("no cases selected")
-        return await _arun_selected(selected, suite=self, sampled=name is not None or tag is not None)
+        return await _arun_selected(selected, suite=self, sampled=len(selected) < len(self.cases))
 
     def select(self, *, tag: Optional[str] = None, name: Optional[str] = None) -> Tuple[Case, ...]:
         """The cases a tag or case name selects."""
@@ -1141,15 +1145,16 @@ async def arun_cases(
     fires on a cancelled RunOutput - a server-side cancel_run, or a KeyboardInterrupt
     agno converts into one.
     """
+    pool = cases.cases if isinstance(cases, EvalSuite) else tuple(cases)
     selected = (
         cases._resolve(tag=tag, name=name)
         if isinstance(cases, EvalSuite)
-        else tuple(c for c in cases if _case_matches(c, tag=tag, name=name))
+        else tuple(c for c in pool if _case_matches(c, tag=tag, name=name))
     )
     return await _arun_selected(
         selected,
         suite=cases if isinstance(cases, EvalSuite) else None,
-        sampled=tag is not None or name is not None,
+        sampled=len(selected) < len(pool),
         default_timeout=default_timeout,
         judge_model=judge_model,
         db=db,
@@ -1668,7 +1673,7 @@ async def acli(
         suite = await _arun_selected(
             selected,
             suite=registered,
-            sampled=args.tag is not None or args.name is not None,
+            sampled=len(selected) < len(registered.cases if registered else cast(Sequence[Case], cases)),
             default_timeout=args.timeout,
             judge_model=judge_model,
             db=db,

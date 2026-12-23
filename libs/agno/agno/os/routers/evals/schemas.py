@@ -280,6 +280,14 @@ class EvalSuiteInput(BaseModel):
     case_name: Optional[str] = Field(None, description="Run only the case with this name")
     default_timeout: int = Field(120, description="Default per-case timeout in seconds", ge=1)
 
+    @model_validator(mode="after")
+    def unique_cases(self) -> "EvalSuiteInput":
+        if len({c.name for c in self.cases}) != len(self.cases) or any(
+            not c.name.strip() or c.name.strip() != c.name for c in self.cases
+        ):
+            raise ValueError("case names must be unique and nonblank without surrounding whitespace")
+        return self
+
 
 class EvalSuiteRunInput(BaseModel):
     baseline_run_id: Optional[str] = Field(

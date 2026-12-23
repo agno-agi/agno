@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 if TYPE_CHECKING:
     from agno.eval.suite import Case, EvalSuite
 
-Outcome = Literal["improved", "regressed", "unchanged", "pending", "skipped", "error", "added", "removed"]
+Outcome = Literal["improved", "regressed", "unchanged", "changed", "pending", "skipped", "error", "added", "removed"]
 
 
 class CheckEvidence(BaseModel):
@@ -210,6 +210,15 @@ def compare_runs(
         )
         right = _evidence(b or {}, summary["status"]) if b is not None or name in current.get("cases", []) else None
         outcome = _outcome(left, right)
+        # A case that recorded a different question in each run: its verdicts do not measure the same thing.
+        if (
+            outcome in ("improved", "regressed", "unchanged")
+            and left
+            and right
+            and None not in (left.question, right.question)
+            and left.question != right.question
+        ):
+            outcome = "changed"
         pair = CaseComparison(name=name, baseline=left, candidate=right, outcome=outcome, scorers=[])
         matched = outcome in ("improved", "regressed", "unchanged")
         if matched and left and right:
@@ -295,13 +304,19 @@ def compare_saved(
 ) -> SuiteComparison:
     """Compare saved JSON including grouped CLI reports. Never resolve a live suite."""
 
-    def snapshot(data: dict[str, Any], baseline: bool) -> dict[str, Any]:
+    def select(data: dict[str, Any]) -> dict[str, Any]:
         if "evaluations" in data:
             reports = data["evaluations"]
             if suite_id is None and len(reports) != 1:
                 raise ValueError("select one evaluation with --suite")
             data = reports[suite_id] if suite_id else next(iter(reports.values()))
-        if data.get("configuration", {}).get("type") == "SearchEval":
+        return data
+
+    def is_search(data: dict[str, Any]) -> bool:
+        return data.get("configuration", {}).get("type") == "SearchEval"
+
+    def snapshot(data: dict[str, Any], baseline: bool) -> dict[str, Any]:
+        if is_search(data):
             searches = _search_snapshot(data)
             # A search baseline whose searches partly failed is completed: its failed cases compare as errors.
             if baseline and searches["cases"] and searches["summary"]["status"] == "ERROR":
@@ -309,7 +324,10 @@ def compare_saved(
             return searches
         return data
 
-    current, previous = snapshot(candidate, baseline=False), snapshot(baseline, baseline=True)
+    current, previous = select(candidate), select(baseline)
+    if is_search(current) != is_search(previous):
+        raise ValueError("comparison requires reports of the same evaluation type")
+    current, previous = snapshot(current, baseline=False), snapshot(previous, baseline=True)
     return compare_runs(
         current.get("id") or "candidate",
         current,

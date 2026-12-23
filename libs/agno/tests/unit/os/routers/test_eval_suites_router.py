@@ -306,6 +306,8 @@ def test_run_eval_suite_from_body_rejects_a_bad_body(client):
     assert client.post("/eval-suites", json=no_checks, headers=auth_header("alice")).status_code == 422
     typo = _posted_suite(cases=[{**_posted_suite()["cases"][0], "criterias": "k"}])
     assert client.post("/eval-suites", json=typo, headers=auth_header("alice")).status_code == 422
+    repeated = _posted_suite(cases=[_posted_suite()["cases"][0]] * 2)
+    assert client.post("/eval-suites", json=repeated, headers=auth_header("alice")).status_code == 422
     selector_typo = {"name": "adds"}
     assert (
         client.post("/eval-suites/assistant-quality/runs", json=selector_typo, headers=auth_header("alice")).status_code

@@ -7,7 +7,7 @@ import inspect
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, Mapping, NoReturn, get_type_hints
+from typing import TYPE_CHECKING, Any, Callable, Mapping, NoReturn, Sequence, get_type_hints
 
 from pydantic import validate_call
 
@@ -43,7 +43,9 @@ class ToolMocks:
         if function.requires_confirmation or function.requires_user_input or function.external_execution:
             self.reject(f"Cannot defer or resume {function.name} in a mocked evaluation")
 
-    def bind(self, call: FunctionCall, *, asynchronous: bool) -> Function:
+    def bind(self, call: FunctionCall, *, async_mode: bool) -> Function:
+        from agno.tools.function import _async_callable
+
         function = call.function
         self.check(function)
         if function.name not in self.responses:
@@ -85,7 +87,11 @@ class ToolMocks:
                 return asyncio.run(value)
             return value
 
-        entrypoint: Callable[..., Any] = ainvoke if asynchronous else sync
+        # Dispatch awaits only async entrypoints: keep the tool's mode unless the mock or a hook needs the loop.
+        awaited = async_mode and any(
+            _async_callable(fn) is not None for fn in (original, response, *(function.tool_hooks or []))
+        )
+        entrypoint: Callable[..., Any] = ainvoke if awaited else sync
         entrypoint.__signature__ = signature  # type: ignore[attr-defined]
         entrypoint.__annotations__ = hints
         local = function.model_copy()
@@ -95,6 +101,13 @@ class ToolMocks:
 
 
 active_mocks: ContextVar[ToolMocks | None] = ContextVar("agno_eval_tool_mocks", default=None)
+
+
+def check_tools(tools: Sequence[Function | dict]) -> None:
+    mocks = active_mocks.get()
+    # Provider-hosted tools run on the provider and never reach FunctionCall.
+    if mocks is not None and any(isinstance(tool, dict) for tool in tools):
+        mocks.reject("Provider-hosted tools cannot be intercepted in mocked evaluations")
 
 
 @dataclass

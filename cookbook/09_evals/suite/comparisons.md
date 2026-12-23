@@ -20,9 +20,10 @@ to reuse the original case definitions without binding the target or shared chec
 
 ## Cases and checks
 
-- Give each case a unique name. Set shared checks on the suite and specific
-  checks on the case. Scorer names default to class names. Give repeated types
-  distinct names, such as `OutputScorer(name="link", required=["/returns"])`.
+- Give each case a unique name; an `EvalSuite` rejects duplicates. Set shared
+  checks on the suite and specific checks on the case. Scorer names default to
+  class names. Give repeated types distinct names, such as
+  `OutputScorer(name="link", required=["/returns"])`.
 - Use `criteria` for one judge verdict. `GroundednessScorer` and
   `JudgeScorer(use_case_criteria=True)` handle the criteria themselves.
   For deterministic checks, omit criteria and judges.
@@ -36,8 +37,10 @@ name. Only `improved`, `regressed` and `unchanged` pairs contribute to
 `summary.comparable`. Deltas are candidate minus baseline. The pass-rate delta
 is the difference in passes divided by comparable pairs. Missing deltas are null.
 
-Cases are compared by name only. If you change a case's question or checks,
-rename the case so the comparison does not pair the old and new versions.
+Cases are compared by name. A case whose question differs between the two runs
+is reported as `changed` and left out of `summary.comparable`. If you change a
+case's checks, rename the case so the comparison does not pair the old and new
+versions.
 
 ## AgentOS
 

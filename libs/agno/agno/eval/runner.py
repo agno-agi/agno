@@ -118,7 +118,7 @@ async def arun_evals(
     for ev in selected:
         config[ev.id] = {"name": ev.name, "type": type(ev).__name__, "tag": tag, "case": name}
         if isinstance(ev, SearchEval):
-            sampled = tag is not None or name is not None or limit is not None
+            sampled = len(ev.select(tag=tag, name=name, limit=limit)) < len(ev.cases)
             if cancelled:
                 error = "skipped: suite aborted after cancelled run"
                 search_report = _search_error(ev, timestamp, error, sampled=sampled)
@@ -135,7 +135,7 @@ async def arun_evals(
             config[ev.id]["corpus_revision"] = search_report.corpus_revision
         else:
             cases = ev._resolve(name=name, tag=tag)
-            sampled = name is not None or tag is not None
+            sampled = len(cases) < len(ev.cases)
             if cancelled:
                 reports[ev.id] = SuiteResult(
                     results=[CaseResult._skipped(case, "CANCELLED") for case in cases],
