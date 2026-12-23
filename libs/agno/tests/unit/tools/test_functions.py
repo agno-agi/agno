@@ -1,6 +1,6 @@
 import sys
 from inspect import isasyncgen, isawaitable
-from typing import Annotated, Any, Callable, Dict, List, Optional, Union
+from typing import Annotated, Any, Awaitable, Callable, Dict, Iterator, List, Literal, Optional, Union
 
 import pytest
 from pydantic import BaseModel, BeforeValidator, Field, ValidationError
@@ -4968,3 +4968,166 @@ async def test_nested_output_schema_rejects_undeclared_fields(monkeypatch, bare_
             else:
                 assert result.status == "failure" and result.result.structured_content is None
                 assert "private" not in result.error
+
+
+@pytest.mark.parametrize("bare_sdk", [True, False])
+@pytest.mark.parametrize("use_async", [True, False])
+async def test_structured_model_keeps_a_default_list_filled_in_place(monkeypatch, bare_sdk, use_async):
+    if bare_sdk:
+        monkeypatch.setitem(sys.modules, "jsonschema", None)
+
+    class Results(BaseModel):
+        hits: List[str] = []
+        note: Optional[str] = None
+
+    @tool(output_schema=Results)
+    def search() -> ToolResult:
+        results = Results()
+        results.hits.append("a")
+        return ToolResult(content="1 hit", structured_content=results)
+
+    call = FunctionCall(function=search)
+    result = await call.aexecute() if use_async else call.execute()
+    assert result.status == "success"
+    assert result.result.structured_content == {"hits": ["a"], "note": None}
+
+
+def test_structured_model_keeps_a_defaulted_union_tag():
+    pytest.importorskip("jsonschema")
+
+    class Film(BaseModel):
+        kind: Literal["film"] = "film"
+        title: str
+
+    class Book(BaseModel):
+        kind: Literal["book"] = "book"
+        title: str
+
+    class Results(BaseModel):
+        item: Union[Film, Book] = Field(discriminator="kind")
+
+    @tool(output_schema=Results)
+    def find() -> ToolResult:
+        return ToolResult(content="found", structured_content=Results(item=Book(title="Atlas")))
+
+    result = FunctionCall(function=find).execute()
+    assert result.status == "success"
+    assert result.result.structured_content == {"item": {"kind": "book", "title": "Atlas"}}
+
+
+@pytest.mark.parametrize("bare_sdk", [True, False])
+@pytest.mark.parametrize("use_async", [True, False])
+async def test_a_schema_mismatch_logs_the_fields_and_not_the_values(monkeypatch, bare_sdk, use_async):
+    if bare_sdk:
+        monkeypatch.setitem(sys.modules, "jsonschema", None)
+    warnings: List[str] = []
+    monkeypatch.setattr(function_module, "log_warning", warnings.append)
+
+    class Row(BaseModel):
+        count: int
+
+    class Table(BaseModel):
+        rows: List[Row]
+
+    @tool(output_schema=Table)
+    def read(payload: dict) -> ToolResult:
+        return ToolResult(content="secret text", structured_content=payload)
+
+    @tool(output_schema=Table)
+    def text_only() -> ToolResult:
+        return ToolResult(content="secret text")
+
+    async def logged(function, arguments):
+        warnings.clear()
+        call = FunctionCall(function=function, arguments=arguments)
+        result = await call.aexecute() if use_async else call.execute()
+        assert result.status == "failure"
+        assert result.error == "Tool structured_content does not match its output_schema."
+        (warning,) = warnings
+        assert "output_schema Table" in warning and "secret" not in warning
+        return warning
+
+    assert "rows.0.count" in await logged(read, {"payload": {"rows": [{"count": "secret value"}]}})
+    assert "rows" in await logged(read, {"payload": {}})
+    assert "internal" in await logged(read, {"payload": {"rows": [], "internal": "secret value"}})
+    assert "structured_content is missing" in await logged(text_only, {})
+
+
+def _details_type():
+    class Details(BaseModel):
+        count: int
+
+    return Details
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize(
+    "returns", [dict, str, None, List[ToolResult], Optional[str], Iterator[ToolResult], "Dict[str, int]"]
+)
+def test_output_schema_rejects_a_return_type_that_cannot_be_a_tool_result(use_async, returns):
+    def sync_read():
+        raise AssertionError("The body must never run")
+
+    async def async_read():
+        raise AssertionError("The body must never run")
+
+    read = async_read if use_async else sync_read
+    read.__annotations__["return"] = returns
+    with pytest.raises(ValidationError, match="annotate the function with -> ToolResult"):
+        tool(output_schema=_details_type())(read)
+    with pytest.raises(ValidationError, match="annotate the function with -> ToolResult"):
+        Function(name="read", entrypoint=read, output_schema=_details_type())
+    # Without an output_schema the same annotation stays valid.
+    assert tool(read).output_schema is None
+
+
+def test_output_schema_rejects_returning_the_schema_type_itself():
+    from typing_extensions import TypedDict
+
+    class Row(TypedDict):
+        count: int
+
+    for schema in (_details_type(), Row):
+
+        def read():
+            raise AssertionError("The body must never run")
+
+        read.__annotations__["return"] = schema
+        with pytest.raises(ValidationError, match="annotated to return " + schema.__name__):
+            tool(output_schema=schema)(read)
+
+
+class _CustomResult(ToolResult):
+    pass
+
+
+@pytest.mark.parametrize(
+    "returns",
+    [
+        ToolResult,
+        _CustomResult,
+        Any,
+        object,
+        Optional[ToolResult],
+        Union[ToolResult, str],
+        Annotated[ToolResult, "note"],
+        Awaitable[ToolResult],
+        "ToolResult",
+        "OnlyKnownToATypeChecker",
+    ],
+)
+def test_output_schema_accepts_a_return_type_that_may_be_a_tool_result(returns):
+    def read():
+        return ToolResult(content="ok", structured_content={"count": 1})
+
+    read.__annotations__["return"] = returns
+    function = tool(output_schema=_details_type())(read)
+    assert FunctionCall(function=function, arguments={}).execute().status == "success"
+
+
+def test_output_schema_accepts_an_unannotated_tool():
+    @tool(output_schema=_details_type())
+    def read():
+        return ToolResult(content="ok", structured_content={"count": 1})
+
+    assert FunctionCall(function=read, arguments={}).execute().status == "success"

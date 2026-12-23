@@ -2106,6 +2106,7 @@ def get_teams_from_components(
         registry: Optional registry for rehydrating tools
         user_id: Owner scope the teams were listed under.
     """
+    from agno.exceptions import ComponentRehydrationError
     from agno.utils.component_scope import component_owner_scope
 
     teams: List[Team] = []
@@ -2124,7 +2125,15 @@ def get_teams_from_components(
                     # per-version pin links are a detail-read concern.
                     # Resolve DB-backed members under the same owner scope as the team.
                     with component_owner_scope(user_id):
-                        team = Team.from_dict(team_config, db=db, registry=registry, strict=False)
+                        try:
+                            team = Team.from_dict(team_config, db=db, registry=registry, strict=False)
+                        except ComponentRehydrationError as e:
+                            if "db" not in team_config:
+                                raise
+                            # Listing does not bind a fallback: show the team without its unavailable database.
+                            log_warning(f"Team {component_id} is listed without its database: {e}")
+                            listed_config = {k: v for k, v in team_config.items() if k != "db"}
+                            team = Team.from_dict(listed_config, db=db, registry=registry, strict=False)
                     team.id = component_id
                     team._version = component.get("current_version")
                     team._stage = config.get("stage")
