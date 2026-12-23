@@ -963,6 +963,8 @@ class PgVector(VectorDb):
     def _search_columns(self) -> List[Any]:
         c = self.table.c
         columns = [c.id, c.name, c.meta_data, c.content, c.embedding, c.usage, self._recency_column()]
+        # Direct vector, keyword and hybrid searches skip the inspection in search().
+        self._user_id_column_exists()
         if self._has_content_id and "content_id" in c:
             columns.append(c.content_id)
         return columns

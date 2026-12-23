@@ -29,8 +29,8 @@ envelope or ToolResult. Adapt other shapes with `result_adapter=lambda r: r.hits
 A custom function defaults to id. Use `match_on="sku"` or
 `match_on=lambda doc: doc.meta_data["source"]` for another key. Identifiers are
 nonempty strings or integers. The first occurrence wins unless deduplicate=False.
-Only DocsKnowledge normalizes paths. Knowledge and PgVector propagate search
-exceptions during evaluation. A third-party backend that swallows errors and returns
+Only DocsKnowledge normalizes paths. Knowledge and the vector stores in agno propagate
+search exceptions during evaluation. A custom backend that swallows errors and returns
 an empty list cannot be distinguished from a valid empty result.
 
 Call `run()` or `await arun()`. Use `workers` and `timeout` (seconds) to bound

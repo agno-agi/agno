@@ -13,7 +13,7 @@ from agno.models.message import Message
 from agno.models.openai import OpenAIChat
 from agno.os import AgentOS
 from agno.os.utils import get_session_name
-from agno.run.agent import RunOutput
+from agno.run.agent import RunInput, RunOutput
 from agno.run.base import RunStatus
 from agno.run.team import TeamRunOutput
 from agno.session.agent import AgentSession
@@ -1157,6 +1157,40 @@ def test_get_session_run_previews_are_lightweight(mixed_status_session, shared_d
     assert entry["status"] == "COMPLETED"
     assert len(entry["content_preview"]) <= 280
     assert "messages" not in entry and "events" not in entry and "metrics" not in entry
+
+
+def test_get_session_run_previews_return_the_whole_input(shared_db, test_agent: Agent):
+    """A queued message is shown and edited from this listing, so only the output is cut."""
+    now = int(time.time())
+    message = "Translate this: " + "y" * 1000
+    run = RunOutput(
+        run_id="run-long-input",
+        agent_id=test_agent.id,
+        user_id="test-user",
+        status=RunStatus.pending,
+        input=RunInput(input_content=message),
+        content="z" * 1000,
+        messages=[],
+        created_at=now,
+    )
+    session = AgentSession(
+        session_id="long-input-session",
+        agent_id=test_agent.id,
+        user_id="test-user",
+        session_data={"session_name": "Long input"},
+        agent_data={"name": test_agent.name, "agent_id": test_agent.id},
+        runs=[run],
+        created_at=now,
+        updated_at=now,
+    )
+    shared_db.upsert_session(session)
+    shared_db.upsert_run(run=run, session_id=session.session_id, user_id=session.user_id, run_index=0)
+
+    response = _mixed_client(shared_db).get(f"/sessions/{session.session_id}/run-previews")
+    assert response.status_code == 200
+    entry = response.json()[0]
+    assert entry["run_input"] == message
+    assert len(entry["content_preview"]) == 280
 
 
 @pytest.fixture
