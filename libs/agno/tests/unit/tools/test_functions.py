@@ -5013,3 +5013,41 @@ def test_structured_model_keeps_a_defaulted_union_tag():
     result = FunctionCall(function=find).execute()
     assert result.status == "success"
     assert result.result.structured_content == {"item": {"kind": "book", "title": "Atlas"}}
+
+
+@pytest.mark.parametrize("bare_sdk", [True, False])
+@pytest.mark.parametrize("use_async", [True, False])
+async def test_a_schema_mismatch_logs_the_fields_and_not_the_values(monkeypatch, bare_sdk, use_async):
+    if bare_sdk:
+        monkeypatch.setitem(sys.modules, "jsonschema", None)
+    warnings: List[str] = []
+    monkeypatch.setattr(function_module, "log_warning", warnings.append)
+
+    class Row(BaseModel):
+        count: int
+
+    class Table(BaseModel):
+        rows: List[Row]
+
+    @tool(output_schema=Table)
+    def read(payload: dict) -> ToolResult:
+        return ToolResult(content="secret text", structured_content=payload)
+
+    @tool(output_schema=Table)
+    def text_only() -> ToolResult:
+        return ToolResult(content="secret text")
+
+    async def logged(function, arguments):
+        warnings.clear()
+        call = FunctionCall(function=function, arguments=arguments)
+        result = await call.aexecute() if use_async else call.execute()
+        assert result.status == "failure"
+        assert result.error == "Tool structured_content does not match its output_schema."
+        (warning,) = warnings
+        assert "output_schema Table" in warning and "secret" not in warning
+        return warning
+
+    assert "rows.0.count" in await logged(read, {"payload": {"rows": [{"count": "secret value"}]}})
+    assert "rows" in await logged(read, {"payload": {}})
+    assert "internal" in await logged(read, {"payload": {"rows": [], "internal": "secret value"}})
+    assert "structured_content is missing" in await logged(text_only, {})

@@ -38,6 +38,7 @@ from pydantic import (
     ConfigDict,
     Field,
     SerializerFunctionWrapHandler,
+    ValidationError,
     field_validator,
     model_serializer,
     validate_call,
@@ -3270,7 +3271,7 @@ def _public_json(value: Any) -> Any:
     raise ValueError("structured_content must contain JSON-compatible values")
 
 
-def _tool_output_schema(output_type: Any) -> Tuple[Dict[str, Any], Callable[[Any], bool]]:
+def _tool_output_schema(output_type: Any) -> Tuple[Dict[str, Any], Callable[[Any], List[str]]]:
     adapter = _return_type_adapter(output_type)
     if adapter is None:
         raise ValueError("output_schema must be a Pydantic model or TypedDict supported by Pydantic")
@@ -3278,8 +3279,11 @@ def _tool_output_schema(output_type: Any) -> Tuple[Dict[str, Any], Callable[[Any
 
 
 @lru_cache(maxsize=128)
-def _compile_tool_output(adapter: Any) -> Tuple[Dict[str, Any], Callable[[Any], bool]]:
-    """Compile the public contract once. Check the serialized object without rebuilding it."""
+def _compile_tool_output(adapter: Any) -> Tuple[Dict[str, Any], Callable[[Any], List[str]]]:
+    """Compile the public contract once, with a check that lists where an object breaks it.
+
+    The check does not rebuild the object. It names fields and rules, never values.
+    """
     from pydantic.json_schema import GenerateJsonSchema
 
     class PublicOutputSchema(GenerateJsonSchema):
@@ -3315,30 +3319,58 @@ def _compile_tool_output(adapter: Any) -> Tuple[Dict[str, Any], Callable[[Any], 
 
             validators.append(TypeAdapter(json_schema_to_model(schema)))
 
-        def is_valid(payload: Any) -> bool:
-            if schema.get("additionalProperties") is False and payload.keys() - schema.get("properties", {}).keys():
-                return False
+        def model_problems(payload: Any) -> List[str]:
+            if schema.get("additionalProperties") is False:
+                undeclared = sorted(payload.keys() - schema.get("properties", {}).keys())
+                if undeclared:
+                    return [f"undeclared fields {undeclared}"]
             data = json.dumps(payload)
             for validator in validators:
-                validator.validate_json(data, strict=True)
-            return True
+                try:
+                    validator.validate_json(data, strict=True)
+                except ValidationError as e:
+                    # The type, not the message: a custom validator can put the input in its message.
+                    return [
+                        f"{'.'.join(map(str, error['loc'])) or '<root>'}: {error['type']}"
+                        for error in e.errors(include_url=False, include_context=False, include_input=False)
+                    ]
+            return []
 
-        return schema, is_valid
+        return schema, model_problems
 
-    validator = Draft202012Validator(schema, format_checker=Draft202012Validator.FORMAT_CHECKER)
-    return schema, validator.is_valid
+    schema_validator = Draft202012Validator(schema, format_checker=Draft202012Validator.FORMAT_CHECKER)
+
+    def schema_problems(payload: Any) -> List[str]:
+        problems = []
+        for error in schema_validator.iter_errors(payload):
+            if error.validator in ("required", "additionalProperties"):
+                rule = error.message  # These two name fields only. Other messages quote the value.
+            elif isinstance(error.validator_value, (str, int, float)):
+                rule = f"does not satisfy {error.validator} {error.validator_value!r}"
+            else:
+                rule = f"does not satisfy {error.validator}"
+            problems.append(f"{'.'.join(map(str, error.absolute_path)) or '<root>'}: {rule}")
+        return problems
+
+    return schema, schema_problems
 
 
 def _validated_tool_result(result: Any, output_type: Type[Any]) -> ToolResult:
     """An invalid success must never publish the rejected data or validator diagnostics."""
-    if isinstance(result, ToolResult):
-        if result.is_error:
+    if not isinstance(result, ToolResult):
+        problems = [f"the tool returned {type(result).__name__}, not a ToolResult"]
+    elif result.is_error:
+        return result
+    elif result.structured_content is None:
+        problems = ["structured_content is missing"]
+    else:
+        _, find_problems = _tool_output_schema(output_type)
+        try:
+            problems = find_problems(result.structured_content)
+        except Exception as e:
+            problems = [f"the check raised {type(e).__name__}"]
+        if not problems:
             return result
-        if result.structured_content is not None:
-            _, is_valid = _tool_output_schema(output_type)
-            try:
-                if is_valid(result.structured_content):
-                    return result
-            except Exception:
-                pass
+    shown = "; ".join(problems[:5]) + (f"; and {len(problems) - 5} more" if len(problems) > 5 else "")
+    log_warning(f"Tool result does not match output_schema {getattr(output_type, '__name__', output_type)}: {shown}")
     return ToolResult(content="Tool structured_content does not match its output_schema.", is_error=True)
