@@ -58,3 +58,29 @@ async def test_psycopg_verifies_trust_and_hostname(asynchronous, monkeypatch, tm
         await check(sslmode="require")
     with pytest.raises(OperationalError, match="does not exist"):
         await check(sslrootcert=str(tmp_path / "missing.pem"), sslmode="verify-full")
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_url_database_verifies_system_roots(asynchronous, monkeypatch):
+    ca = os.getenv("AGNO_TEST_POSTGRES_CA")
+    if not ca or not os.getenv("AGNO_TEST_POSTGRES_TLS_URL"):
+        pytest.skip("requires a local PostgreSQL TLS server and its CA")
+    monkeypatch.setenv("SSL_CERT_FILE", ca)
+    url = make_url(os.environ["AGNO_TEST_POSTGRES_TLS_URL"])
+    assert url.host == "localhost"
+    endpoint = url.set(drivername="postgres").update_query_dict({"sslrootcert": "system", "hostaddr": "127.0.0.1"})
+    sql = text("SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()")
+    if asynchronous:
+        db = AsyncPostgresDb(db_url=endpoint)
+        try:
+            async with db.db_engine.connect() as conn:
+                assert await conn.scalar(sql) is True
+        finally:
+            await db.db_engine.dispose()
+    else:
+        db = PostgresDb(db_url=endpoint)
+        try:
+            with db.db_engine.connect() as conn:
+                assert conn.scalar(sql) is True
+        finally:
+            db.db_engine.dispose()
