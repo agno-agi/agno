@@ -1,6 +1,16 @@
 """Public page types; storage and discovery are loaded only when needed."""
 
+from agno.knowledge.page.context import EvidencePage, PageContext, PageEvidence
 from agno.knowledge.page.filesystem import PageFileSystem
+from agno.knowledge.page.search import (
+    CompactResult,
+    ConfidenceResult,
+    PageSearchResult,
+    SearchResultFormat,
+    prepare_page_query,
+    to_page_path,
+    to_site_path,
+)
 from agno.knowledge.page.types import (
     GrepMatch,
     GrepResult,
@@ -30,14 +40,19 @@ from agno.knowledge.page.types import (
 from agno.knowledge.reader.utils.mdx import DocumentationMarkdown, normalize_mdx
 
 __all__ = [
+    "CompactResult",
+    "ConfidenceResult",
     "DocumentationMarkdown",
+    "EvidencePage",
     "GrepMatch",
     "GrepResult",
     "Page",
-    "PageFileSystem",
     "PageChanged",
     "PageCommandResult",
+    "PageContext",
     "PageError",
+    "PageEvidence",
+    "PageFileSystem",
     "PageList",
     "PageMoved",
     "PageNotFound",
@@ -45,16 +60,21 @@ __all__ = [
     "PageRead",
     "PageResult",
     "PageSearchConfig",
+    "PageSearchResult",
     "PageSourceBinding",
-    "PageSourceMigration",
     "PageSourceBusy",
+    "PageSourceMigration",
+    "PageSyncProgress",
     "SearchHit",
     "SearchResult",
+    "SearchResultFormat",
     "SearchUnavailable",
     "SyncFailed",
     "SyncReport",
-    "PageSyncProgress",
     "encoded_size",
     "normalize_mdx",
+    "prepare_page_query",
+    "to_page_path",
+    "to_site_path",
     "tool_error",
 ]

@@ -1,10 +1,12 @@
+import asyncio
 from collections import OrderedDict
+from functools import partial
 from inspect import iscoroutinefunction
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Union, cast, get_type_hints
 
 from agno.exceptions import AgnoError, PathSecurityError
-from agno.tools.function import Function
+from agno.tools.function import Function, _async_callable
 from agno.utils.log import log_debug, log_warning
 from agno.utils.path_safety import safe_join_relative_path
 from agno.utils.string import generate_id_from_name
@@ -562,3 +564,25 @@ class Toolkit:
 
     def __str__(self):
         return self.__repr__()
+
+
+def prepare_invocation(
+    tool: Union[Function, Toolkit], name: Optional[str], arguments: Dict[str, Any], *, timeout: float
+) -> Callable[[], Any]:
+    """Bind a standalone call for an async scheduler that owns its worker pool.
+
+    Resolve the function under the current caller's authority on every invocation.
+    The scheduler awaits coroutine functions and runs blocking calls in its pool.
+    """
+    function = tool._select_function(name, async_mode=True) if isinstance(tool, Toolkit) else tool
+    if not function._requires_async():
+        return partial(function.invoke, **arguments)
+    if _async_callable(function.entrypoint) is not None:
+        return partial(function.ainvoke, **arguments)
+
+    # A blocking entrypoint must keep its worker until it returns. Run its async
+    # hooks on the same worker, with a deadline for hooks that suspend.
+    def run_with_hooks() -> Any:
+        return asyncio.run(asyncio.wait_for(function._ainvoke(arguments, in_worker=True), timeout))
+
+    return run_with_hooks

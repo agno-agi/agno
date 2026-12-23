@@ -2,6 +2,7 @@ import asyncio
 import json
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from hashlib import md5
 from typing import Any, Dict, List, Mapping, Optional, Tuple, Union, cast
 
@@ -26,6 +27,7 @@ from agno.vectordb.base import (
     embed_before_replace,
     is_rate_limit_error,
     raise_embedding_failures,
+    raise_search_errors,
 )
 from agno.vectordb.distance import Distance
 from agno.vectordb.search import SearchType
@@ -801,11 +803,15 @@ class ChromaDb(VectorDb):
             for name in self._user_collection_names():
                 result.append(self.client.get_collection(name=name))
         except Exception:
+            if raise_search_errors.get():
+                raise
             log_debug("Could not list collections for an unscoped query")
 
         try:
             result.append(self._get_or_create_collection(None))
         except Exception:
+            if raise_search_errors.get():
+                raise
             log_debug("Base collection unavailable for an unscoped query")
 
         return result
@@ -858,6 +864,8 @@ class ChromaDb(VectorDb):
         try:
             result.append(self._get_or_create_collection(None))
         except Exception:
+            if raise_search_errors.get():
+                raise
             log_debug("Base collection unavailable for scoped query")
 
         return result
@@ -953,6 +961,8 @@ class ChromaDb(VectorDb):
         """
         query_embedding = self.embedder.get_embedding(query)
         if query_embedding is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Missing query embedding")
             log_error(f"Error getting embedding for Query: {query}")
             return []
 
@@ -1015,6 +1025,8 @@ class ChromaDb(VectorDb):
 
             return self._build_get_results(cast(Dict[str, Any], result), query)
         except Exception:
+            if raise_search_errors.get():
+                raise
             logger.exception("Error in keyword search")
             return []
 
@@ -1044,6 +1056,8 @@ class ChromaDb(VectorDb):
         """
         query_embedding = self.embedder.get_embedding(query)
         if query_embedding is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Missing query embedding")
             log_error(f"Error getting embedding for Query: {query}")
             return []
 
@@ -1074,6 +1088,8 @@ class ChromaDb(VectorDb):
                         ranked.append((doc_id, score))
                 return ranked
             except Exception as e:
+                if raise_search_errors.get():
+                    raise
                 log_error(f"Error in vector search component: {str(e)}")
                 return []
 
@@ -1110,13 +1126,16 @@ class ChromaDb(VectorDb):
                 ranked.sort(key=lambda x: x[1], reverse=True)
                 return ranked
             except Exception as e:
+                if raise_search_errors.get():
+                    raise
                 log_error(f"Error in FTS search component: {str(e)}")
                 return []
 
         # Execute searches in parallel for better performance
         with ThreadPoolExecutor(max_workers=2) as executor:
-            vector_future = executor.submit(dense_vector_similarity_search)
-            fts_future = executor.submit(fts_search)
+            # Worker threads do not inherit the caller's strict_search setting.
+            vector_future = executor.submit(copy_context().run, dense_vector_similarity_search)
+            fts_future = executor.submit(copy_context().run, fts_search)
 
             vector_results = vector_future.result()
             fts_results = fts_future.result()
@@ -1140,6 +1159,8 @@ class ChromaDb(VectorDb):
                 include=["documents", "metadatas", "embeddings"],
             )
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             log_error(f"Error fetching full results: {str(e)}")
             return []
 
@@ -1304,6 +1325,8 @@ class ChromaDb(VectorDb):
                     )
                 )
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             log_error(f"Error building search results: {str(e)}")
 
         return search_results

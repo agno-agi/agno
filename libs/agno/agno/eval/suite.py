@@ -35,6 +35,7 @@ from agno.run.team import RunErrorEvent as TeamRunErrorEvent
 from agno.run.team import TeamRunOutput
 from agno.run.workflow import WorkflowErrorEvent
 from agno.scorer.base import Score, Scorer
+from agno.scorer.judge import JudgeScorer
 from agno.team.team import Team
 from agno.utils.log import log_debug
 from agno.utils.message import get_text_from_message
@@ -583,7 +584,11 @@ async def _run_case_body(
         # Same placement as the judge: inside the case timeout, gradeable runs only
         # (non-gradeable runs returned above -- the scorer is skipped, not failed).
         try:
-            result.score = await case.scorer.ascore(response, case.expected)
+            if isinstance(case.scorer, JudgeScorer):
+                # Evidence retrieval needs the target's default filters and this case's overrides.
+                result.score, _ = await case.scorer._ascore_case(response, case.expected, case)
+            else:
+                result.score = await case.scorer.ascore(response, case.expected)
         except Exception as exc:
             _append_error(result, f"scorer: {type(exc).__name__}: {exc}")
 

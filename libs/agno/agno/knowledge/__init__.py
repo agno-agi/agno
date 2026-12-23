@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from agno.knowledge.docs import DocsKnowledge
     from agno.knowledge.filesystem import FileSystemKnowledge
     from agno.knowledge.knowledge import Knowledge
+    from agno.knowledge.page.search import SearchResultFormat
     from agno.knowledge.protocol import KnowledgeProtocol
 
 __all__ = [
@@ -18,6 +19,7 @@ __all__ = [
     "FileSystemKnowledge",
     "Knowledge",
     "KnowledgeProtocol",
+    "SearchResultFormat",
 ]
 
 _LAZY_ATTRS = {
@@ -25,6 +27,7 @@ _LAZY_ATTRS = {
     "FileSystemKnowledge": "agno.knowledge.filesystem",
     "Knowledge": "agno.knowledge.knowledge",
     "KnowledgeProtocol": "agno.knowledge.protocol",
+    "SearchResultFormat": "agno.knowledge.page.search",
 }
 
 
