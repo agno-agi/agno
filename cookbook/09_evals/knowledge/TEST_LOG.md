@@ -118,7 +118,7 @@ The import requires pgvector. Database and embedding execution requires prepared
 
 **Description:** Ran `cookbook/09_evals/knowledge/search.py` on the original PR and the local changes.
 
-**Result:** The full product run passed with first ranks 1 and 2. The lighting sample reported SAMPLE with rank 2.
+**Result:** The full product run passed with first ranks 1 and 2. The lighting sample reported PASS with sampled=True and rank 2.
 
 ---
 

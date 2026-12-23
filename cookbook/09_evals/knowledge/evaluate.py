@@ -8,7 +8,7 @@ from search import products
 
 assistant = Agent(
     id="support",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
+    model=OpenAIResponses(id="gpt-6.1-terra"),
     instructions="The return window is 30 days.",
 )
 answers = EvalSuite(
@@ -18,7 +18,7 @@ answers = EvalSuite(
     scorers=[
         OutputScorer(required=["30"]),
         JudgeScorer(
-            model=OpenAIResponses(id="gpt-5.6-luna"),
+            model=OpenAIResponses(id="gpt-6.1-terra"),
             reference={"return_window_days": 30},
             use_case_criteria=True,
         ),
