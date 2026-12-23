@@ -996,10 +996,8 @@ def attach_routes(
         if creator_user_id is not None:
             overrides["user_id"] = creator_user_id
         selected = apply_case_overrides(selected, overrides)
-        if baseline_id and len({case.name for case in selected}) != len(selected):
-            raise HTTPException(status_code=400, detail="Comparison requires unique case names")
         manifest = suite_manifest(eval_suite, selected) if "suite_id" in eval_input else None
-        if tag is not None or name is not None:
+        if len(selected) < len(eval_suite.cases):
             manifest = {**(manifest or {}), "sampled": True}
         # A case pinned to a session must not write into another user's session, as on the run routes.
         for case in selected:

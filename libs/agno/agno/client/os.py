@@ -224,6 +224,10 @@ def _segment(value: str, name: str) -> str:
     return quote(_identifier(value, name), safe="")
 
 
+def _edit_form(message: str, session_id: Optional[str]) -> Dict[str, Any]:
+    return {"message": message, "session_id": session_id} if session_id else {"message": message}
+
+
 def _run_result(data: Any, parse: Callable[[Dict[str, Any]], _Run], expected: Optional[tuple[str, str]] = None) -> _Run:
     if not isinstance(data, dict):
         raise ValueError("Expected an AgentOS run object")
@@ -1133,6 +1137,50 @@ class AgentOSClient:
         async for event in self._parse_sse_events(raw_stream, run_output_event_from_dict):
             yield event
 
+    async def edit_queued_agent_run(
+        self,
+        agent_id: str,
+        run_id: str,
+        message: str,
+        session_id: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Replace the message of an agent run that is still waiting in the durable queue.
+
+        Args:
+            agent_id: ID of the agent
+            run_id: ID of the queued run
+            message: The new input message
+            session_id: Session the run belongs to (required for non-admin JWT users)
+            headers: HTTP headers to include in the request (optional)
+
+        Returns:
+            The run's id, session id and status
+
+        Raises:
+            HTTPStatusError: On HTTP errors (409 once the run has started)
+        """
+        return await self._apost(
+            f"/agents/{agent_id}/runs/{run_id}/edit", _edit_form(message, session_id), headers=headers, as_form=True
+        )
+
+    def edit_queued_agent_run_sync(
+        self,
+        agent_id: str,
+        run_id: str,
+        message: str,
+        session_id: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Blocking equivalent of edit_queued_agent_run."""
+        return self._request(
+            "POST",
+            f"/agents/{agent_id}/runs/{run_id}/edit",
+            data=_edit_form(message, session_id),
+            headers=headers,
+            as_form=True,
+        )
+
     async def cancel_agent_run(self, agent_id: str, run_id: str, headers: Optional[Dict[str, str]] = None) -> None:
         """Cancel an agent run.
 
@@ -1356,6 +1404,50 @@ class AgentOSClient:
         raw_stream = self._astream_post_form_data(endpoint, data, headers=headers)
         async for event in self._parse_sse_events(raw_stream, team_run_output_event_from_dict):
             yield event
+
+    async def edit_queued_team_run(
+        self,
+        team_id: str,
+        run_id: str,
+        message: str,
+        session_id: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Replace the message of a team run that is still waiting in the durable queue.
+
+        Args:
+            team_id: ID of the team
+            run_id: ID of the queued run
+            message: The new input message
+            session_id: Session the run belongs to (required for non-admin JWT users)
+            headers: HTTP headers to include in the request (optional)
+
+        Returns:
+            The run's id, session id and status
+
+        Raises:
+            HTTPStatusError: On HTTP errors (409 once the run has started)
+        """
+        return await self._apost(
+            f"/teams/{team_id}/runs/{run_id}/edit", _edit_form(message, session_id), headers=headers, as_form=True
+        )
+
+    def edit_queued_team_run_sync(
+        self,
+        team_id: str,
+        run_id: str,
+        message: str,
+        session_id: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Blocking equivalent of edit_queued_team_run."""
+        return self._request(
+            "POST",
+            f"/teams/{team_id}/runs/{run_id}/edit",
+            data=_edit_form(message, session_id),
+            headers=headers,
+            as_form=True,
+        )
 
     async def cancel_team_run(self, team_id: str, run_id: str, headers: Optional[Dict[str, str]] = None) -> None:
         """Cancel a team run.
@@ -1790,6 +1882,53 @@ class AgentOSClient:
         raw_stream = self._astream_post_form_data(endpoint, data, headers=headers)
         async for event in self._parse_sse_events(raw_stream, workflow_run_output_event_from_dict):
             yield event
+
+    async def edit_queued_workflow_run(
+        self,
+        workflow_id: str,
+        run_id: str,
+        message: str,
+        session_id: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Replace the message of a workflow run that is still waiting in the durable queue.
+
+        Args:
+            workflow_id: ID of the workflow
+            run_id: ID of the queued run
+            message: The new input message
+            session_id: Session the run belongs to (required for non-admin JWT users)
+            headers: HTTP headers to include in the request (optional)
+
+        Returns:
+            The run's id, session id and status
+
+        Raises:
+            HTTPStatusError: On HTTP errors (409 once the run has started)
+        """
+        return await self._apost(
+            f"/workflows/{workflow_id}/runs/{run_id}/edit",
+            _edit_form(message, session_id),
+            headers=headers,
+            as_form=True,
+        )
+
+    def edit_queued_workflow_run_sync(
+        self,
+        workflow_id: str,
+        run_id: str,
+        message: str,
+        session_id: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Blocking equivalent of edit_queued_workflow_run."""
+        return self._request(
+            "POST",
+            f"/workflows/{workflow_id}/runs/{run_id}/edit",
+            data=_edit_form(message, session_id),
+            headers=headers,
+            as_form=True,
+        )
 
     async def cancel_workflow_run(
         self, workflow_id: str, run_id: str, headers: Optional[Dict[str, str]] = None
@@ -2477,8 +2616,8 @@ class AgentOSClient:
         table: Optional[str] = None,
         headers: Optional[Dict[str, str]] = None,
     ) -> List[SessionRunPreviewSchema]:
-        """Get lightweight previews of a session's runs: ids, status, timestamps and
-        truncated input/output, without messages, events, media or metrics.
+        """Get lightweight previews of a session's runs: ids, status, timestamps, the full
+        input and a truncated output preview, without messages, events, media or metrics.
 
         Args:
             session_id: ID of the session

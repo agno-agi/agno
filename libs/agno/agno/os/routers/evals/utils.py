@@ -1,5 +1,4 @@
 import asyncio
-from collections import Counter
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple, Union, cast
@@ -542,15 +541,9 @@ def _queue_snapshot(
 
 
 def _unfinished(selected: Tuple[Case, ...], finished: List[CaseResult]) -> List[Case]:
-    """The selected cases without a result, matched by name one to one since names can repeat"""
-    left = Counter(result.name for result in finished)
-    pending = []
-    for case in selected:
-        if left[case.name]:
-            left[case.name] -= 1
-        else:
-            pending.append(case)
-    return pending
+    """The selected cases without a result, matched by name"""
+    done = {result.name for result in finished}
+    return [case for case in selected if case.name not in done]
 
 
 class _LostAttempt(Exception):
@@ -759,7 +752,7 @@ async def arun_queued_eval_suite(
         raise EvalError("No cases match the given tag or name")
     selected = apply_case_overrides(selected, payload.get("overrides") or {})
     manifest = suite_manifest(eval_suite, selected) if payload.get("suite_id") is not None else None
-    if payload.get("tag") is not None or payload.get("case_name") is not None:
+    if len(selected) < len(eval_suite.cases):
         manifest = {**(manifest or {}), "sampled": True}
     if any(row.get("cancelled") for row in saved.get("cases", [])):
         raise RunCancelledException(job["id"])
@@ -787,18 +780,15 @@ async def arun_queued_eval_suite(
         # Cancelled or deleted while its cases ran: the row is marked CANCELLED with the cases that finished, as
         # the in-process run marks it, and a deleted run stays deleted.
         if await holds_lease():
+            cancelled = aborted_eval_suite_data(selected, finished, "CANCELLED")
+            try:
+                snapshot = suite_snapshot(job["id"], cancelled, manifest, eval_suite.metrics)
+            except Exception as e:
+                # A custom metric can raise: the row still ends CANCELLED with its cases.
+                log_error(f"Could not measure eval suite run {job['id']}: {e}")
+                snapshot = suite_snapshot(job["id"], cancelled, manifest)
             with suppress(Exception):
-                await astore_eval_suite_run_data(
-                    db,
-                    job["id"],
-                    suite_snapshot(
-                        job["id"],
-                        aborted_eval_suite_data(selected, finished, "CANCELLED"),
-                        manifest,
-                        eval_suite.metrics,
-                    ),
-                    expected_attempt=job.get("attempt"),
-                )
+                await astore_eval_suite_run_data(db, job["id"], snapshot, expected_attempt=job.get("attempt"))
         raise
     if not await holds_lease():
         # Another worker owns the ticket now: anything written here would contradict its record.

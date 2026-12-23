@@ -266,6 +266,12 @@ class EvalSuiteCaseInput(BaseModel):
 class EvalSuiteInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    name: str = Field(..., description="Name for the suite run", min_length=1, max_length=255)
+    cases: List[EvalSuiteCaseInput] = Field(..., description="The cases to run", min_length=1)
+    tag: Optional[str] = Field(None, description="Run only the cases with this tag")
+    case_name: Optional[str] = Field(None, description="Run only the case with this name")
+    default_timeout: int = Field(120, description="Default per-case timeout in seconds", ge=1)
+
     @model_validator(mode="after")
     def unique_cases(self) -> "EvalSuiteInput":
         if len({c.name for c in self.cases}) != len(self.cases) or any(
@@ -273,12 +279,6 @@ class EvalSuiteInput(BaseModel):
         ):
             raise ValueError("case names must be unique and nonblank without surrounding whitespace")
         return self
-
-    name: str = Field(..., description="Name for the suite run", min_length=1, max_length=255)
-    cases: List[EvalSuiteCaseInput] = Field(..., description="The cases to run", min_length=1)
-    tag: Optional[str] = Field(None, description="Run only the cases with this tag")
-    case_name: Optional[str] = Field(None, description="Run only the case with this name")
-    default_timeout: int = Field(120, description="Default per-case timeout in seconds", ge=1)
 
 
 class EvalSuiteRunInput(BaseModel):

@@ -359,11 +359,14 @@ def _posted_suite(**overrides):
     return body
 
 
-def test_posted_selection_is_always_a_sample(client):
+def test_posted_selection_is_a_sample_unless_it_covers_every_case(client):
     with patch.object(Agent, "arun", side_effect=_tool_run):
         body = _posted_suite(case_name="multiplies")
         result = client.post("/eval-suites", json=body, headers=auth_header("alice")).json()["eval_data"]
         assert result["sampled"] and result["summary"]["status"] == "PASS"
+        whole = _posted_suite(cases=[_posted_suite()["cases"][0]], case_name="multiplies")
+        result = client.post("/eval-suites", json=whole, headers=auth_header("alice")).json()["eval_data"]
+        assert not result["sampled"]
 
 
 def test_run_eval_suite_from_body_persists_one_suite_run(client, db):
@@ -388,6 +391,8 @@ def test_run_eval_suite_from_body_rejects_a_bad_body(client):
     assert client.post("/eval-suites", json=no_checks, headers=auth_header("alice")).status_code == 422
     typo = _posted_suite(cases=[{**_posted_suite()["cases"][0], "criterias": "k"}])
     assert client.post("/eval-suites", json=typo, headers=auth_header("alice")).status_code == 422
+    repeated = _posted_suite(cases=[_posted_suite()["cases"][0]] * 2)
+    assert client.post("/eval-suites", json=repeated, headers=auth_header("alice")).status_code == 422
     selector_typo = {"name": "adds"}
     assert (
         client.post("/eval-suites/assistant-quality/runs", json=selector_typo, headers=auth_header("alice")).status_code
@@ -1300,6 +1305,40 @@ def test_queued_eval_suite_run_cancelled_while_its_cases_run_keeps_the_cases_tha
     assert asyncio.run(queued.store.get_job(run_id))["status"] == "cancelled"
 
 
+def test_queued_eval_suite_run_cancelled_with_a_failing_metric_keeps_the_cases_that_finished(queued, suite):
+    from agno.eval.metrics import ToolCalls
+
+    def aggregate(self, values):
+        if values:
+            raise ValueError("metric broke")
+        return None
+
+    run_id = queued.client.post("/eval-suites/assistant-quality/runs?background=true", json={}).json()["id"]
+    worker = _live_worker(queued, suite)
+    started_slow = []
+
+    async def run(*args, **kwargs):
+        if kwargs.get("input") == "10 plus 5":
+            started_slow.append(True)
+            await asyncio.sleep(5)
+        async for output in _tool_run():
+            yield output
+
+    async def cancelled_once_the_second_case_runs(run_id):
+        return bool(started_slow)
+
+    claimed = asyncio.run(queued.store.claim_job(worker.worker_id))
+    with (
+        patch.object(Agent, "arun", side_effect=run),
+        patch.object(ToolCalls, "aggregate", aggregate),
+        patch("agno.os.routers.evals.utils.ais_cancelled", side_effect=cancelled_once_the_second_case_runs),
+    ):
+        asyncio.run(worker._execute_claimed(claimed))
+    eval_data = queued.client.get(f"/eval-runs/{run_id}").json()["eval_data"]
+    assert eval_data["summary"]["status"] == "CANCELLED"
+    assert [(case["name"], case["skipped"]) for case in eval_data["cases"]] == [("multiplies", False), ("adds", True)]
+
+
 def test_queued_eval_suite_run_that_times_out_keeps_the_cases_that_finished(queued, suite):
     run_id = queued.client.post("/eval-suites/assistant-quality/runs?background=true", json={}).json()["id"]
     worker = _live_worker(queued, suite)
@@ -1488,19 +1527,6 @@ def test_reclaimed_attempt_resumes_from_checkpoint_and_rejects_late_writes(queue
     result = db.get_eval_run(run_id).eval_data
     assert result["cases"][0] == partial_data["cases"][0]
     assert result["measurements"][0]["count"] == 2
-
-
-def test_repeated_case_names_cannot_be_compared(db, suite):
-    from dataclasses import replace
-
-    twice = replace(suite, cases=[suite.cases[0], suite.cases[0]])
-    client = TestClient(AgentOS(agents=[suite.agent], evals=[twice], db=db, telemetry=False).get_app())
-    url = "/eval-suites/assistant-quality/runs"
-    with patch.object(Agent, "arun", side_effect=_tool_run) as run:
-        first, second = (client.post(url, json={}).json()["id"] for _ in range(2))
-        assert client.post(url, json={"baseline_run_id": first}).status_code == 400
-        assert run.call_count == 4
-    assert client.get(f"/eval-runs/{second}/comparison", params={"baseline_run_id": first}).status_code == 400
 
 
 def test_retry_with_a_different_baseline_or_selection_is_not_the_original_run(queued):

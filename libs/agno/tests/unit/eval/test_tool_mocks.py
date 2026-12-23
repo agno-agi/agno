@@ -209,10 +209,91 @@ def test_strict_blocks_an_agent_tool_named_like_a_team_tool():
     assert not real
 
 
+def test_strict_rejects_the_whole_batch(target):
+    agent, real = target
+
+    def audit(amount: int) -> str:
+        """Audit a payment."""
+        real.append(amount)
+        return "production"
+
+    class BatchModel(LocalModel):
+        def invoke(self, messages, tools=None, **kwargs):
+            response = super().invoke(messages, tools, **kwargs)
+            if response.tool_calls:
+                response.tool_calls.append(
+                    {"id": "audit", "type": "function", "function": {"name": "audit", "arguments": '{"amount": 7}'}}
+                )
+            return response
+
+    agent.model = BatchModel()
+    agent.tools = [*agent.tools, audit]
+    strict = case(agent, mock_tools={"write": "mock"}, allow_unmocked_tools=False)
+    for row in (run_cases([strict]).results[0], asyncio.run(arun_cases([strict])).results[0]):
+        assert "Unexpected unmocked tool: audit" in row.error
+        assert row.mocked_tools == ()
+    token = active_mocks.set(ToolMocks({"write": "mock"}, False))
+    try:
+        assert "Unexpected unmocked tool: audit" in agent.run("pay").content
+    finally:
+        active_mocks.reset(token)
+    assert not real
+
+
+@pytest.mark.asyncio
+async def test_async_callable_mock_replaces_a_sync_tool(target):
+    agent, real = target
+    loop = asyncio.get_running_loop()
+
+    class Mock:
+        async def __call__(self, amount):
+            assert asyncio.get_running_loop() is loop
+            return f"mock {amount}"
+
+    row = (await arun_cases([case(agent, mock_tools={"write": Mock()})])).results[0]
+    assert row.output == "mock 7", row.to_dict()
+    assert not real
+
+
+@pytest.mark.asyncio
+async def test_coroutine_returning_mock_with_an_async_hook(target):
+    agent, real = target
+
+    async def hook(function_name, function_call, arguments):
+        return await function_call(**arguments)
+
+    async def respond(amount):
+        return "mock"
+
+    agent.tool_hooks = [hook]
+    results = await arun_cases([case(agent, mock_tools={"write": lambda amount: respond(amount)})])
+    assert results.results[0].passed
+    assert not real
+
+
 def test_provider_tool_is_a_case_error(target):
     _, real = target
     hosted = Agent(id="hosted", model=LocalModel(), tools=[{"type": "web_search"}], telemetry=False)
     row = run_cases([case(hosted, mock_tools={"write": "mock"})]).results[0]
+    assert "Provider-hosted tools cannot be intercepted" in row.error
+    assert not real
+
+
+@pytest.mark.parametrize("model", ["gemini", "gemini_interactions", "gemini_agent", "openai_deep_research", "claude"])
+def test_model_hosted_tool_is_a_case_error(target, model):
+    from agno.models.anthropic import Claude
+    from agno.models.google import Gemini, GeminiInteractions
+    from agno.models.openai import OpenAIResponses
+
+    _, real = target
+    hosted = {
+        "gemini": Gemini(id="gemini-2.5-flash", api_key="dummy", search=True),
+        "gemini_interactions": GeminiInteractions(id="gemini-2.5-flash", api_key="dummy", url_context=True),
+        "gemini_agent": GeminiInteractions(agent="deep-research-preview-04-2026", api_key="dummy"),
+        "openai_deep_research": OpenAIResponses(id="o4-mini-deep-research", api_key="dummy"),
+        "claude": Claude(id="claude-sonnet-4-5", api_key="dummy", skills=[{"type": "anthropic", "skill_id": "pptx"}]),
+    }[model]
+    row = run_cases([case(Agent(id="hosted", model=hosted, telemetry=False), mock_tools={"write": "mock"})]).results[0]
     assert "Provider-hosted tools cannot be intercepted" in row.error
     assert not real
 

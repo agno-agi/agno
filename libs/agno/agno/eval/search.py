@@ -146,7 +146,7 @@ class SearchEvalResult:
     def would_pass(self) -> Optional[bool]:
         if self.sampled:
             return None
-        return not self.failures and self._has_successful_search
+        return self.status == "PASS"
 
     @property
     def _has_successful_search(self) -> bool:
@@ -321,20 +321,21 @@ class SearchEval:
         for metric in self.metrics:
             if isinstance(metric, (FirstText, CompletionTime, Cost, ToolCalls, TermCoverage)):
                 raise ValueError(f"{type(metric).__name__} requires an EvalSuite")
-        names = set()
+        # Comparisons pair cases by name, or by query when a case has no name.
+        keys = set()
         seen = set()
         dataset = []
         for item in cases:
             case = SearchCase(**item) if isinstance(item, dict) else item
             if case.name is not None:
-                if not case.name.strip() or case.name != case.name.strip() or case.name in names:
+                if not case.name.strip() or case.name != case.name.strip() or case.name in keys:
                     raise ValueError(f"empty or duplicate search case name: {case.name!r}")
-                names.add(case.name)
             else:
                 key = case.query.strip().casefold()
-                if key in seen:
+                if key in seen or case.query in keys:
                     raise ValueError(f"duplicate query: {case.query}")
                 seen.add(key)
+            keys.add(case.name or case.query)
             if self._pages and match_on is None:
                 from agno.knowledge.page import to_page_path, to_site_path
 
@@ -439,7 +440,7 @@ class SearchEval:
             case.expected,
             case.name,
             case.tags,
-            case.metadata,
+            safe_data(case.metadata),
             case.expect_empty,
             ranked,
             first,
@@ -490,7 +491,8 @@ class SearchEval:
         if not selected or all(case.expect_empty for case in selected):
             raise ValueError("no retrievable cases selected")
         count = self.workers if workers is None else _positive(workers, "workers")
-        sampled = tag is not None or name is not None or limit is not None
+        # Thresholds still apply when a selection covers the whole dataset.
+        sampled = len(selected) < len(self.cases)
         metadata = await resolve_metadata(self.metadata)
         revision = None
         if self.corpus is not None:

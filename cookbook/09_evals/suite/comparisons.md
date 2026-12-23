@@ -20,9 +20,10 @@ to reuse the original case definitions without binding the target or shared chec
 
 ## Cases and checks
 
-- Give each case a unique name. Set shared checks on the suite and specific
-  checks on the case. Scorer names default to class names. Give repeated types
-  distinct names, such as `OutputScorer(name="link", required=["/returns"])`.
+- Give each case a unique name; an `EvalSuite` rejects duplicates. Set shared
+  checks on the suite and specific checks on the case. Scorer names default to
+  class names. Give repeated types distinct names, such as
+  `OutputScorer(name="link", required=["/returns"])`.
 - Use `criteria` for one judge verdict. `GroundednessScorer` and
   `JudgeScorer(use_case_criteria=True)` handle the criteria themselves.
   For deterministic checks, omit criteria and judges.
@@ -36,8 +37,10 @@ name. Only `improved`, `regressed` and `unchanged` pairs contribute to
 `summary.comparable`. Deltas are candidate minus baseline. The pass-rate delta
 is the difference in passes divided by comparable pairs. Missing deltas are null.
 
-Cases are compared by name only. If you change a case's question or checks,
-rename the case so the comparison does not pair the old and new versions.
+Cases are compared by name. A case whose question differs between the two runs
+is reported as `changed` and left out of `summary.comparable`. If you change a
+case's checks, rename the case so the comparison does not pair the old and new
+versions.
 
 ## AgentOS
 
@@ -48,7 +51,7 @@ ID across deployments and use the same `db_id` and `table` on each request.
    `POST /eval-suites/returns/runs?background=true` and `{}`. Poll
    `GET /eval-runs/{id}` while `eval_data.summary.status` is `RUNNING`.
 2. List baselines with `GET /eval-runs?suite_id=returns&eval_types=suite`.
-   Choose a `PASS` or `FAIL` run. Comparisons involving a tag or name run are marked `sampled`.
+   Choose a `PASS` or `FAIL` run. Comparisons involving a run that left cases out are marked `sampled`.
 3. Repeat the POST with `{"baseline_run_id":"base"}`. Poll
    `GET /eval-runs/{id}/comparison` for `summary.completed` and `summary.total`.
    Stop when `summary.status` is `PASS`, `FAIL`, `ERROR` or `CANCELLED`.

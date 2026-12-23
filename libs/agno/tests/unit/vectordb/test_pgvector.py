@@ -1412,3 +1412,23 @@ async def test_search_eval_child_task_can_use_pgvector_after_run(mock_engine):
     assert await children[0] == []
     assert report.results[0].first_rank == 1
     db.search.assert_called_once()
+
+
+@pytest.mark.parametrize("method", ["vector_search", "keyword_search", "hybrid_search"])
+def test_direct_searches_skip_content_id_on_legacy_tables(method, mock_engine):
+    from types import SimpleNamespace
+
+    db = PgVector(
+        table_name="legacy",
+        db_engine=mock_engine,
+        vector_index=None,
+        embedder=SimpleNamespace(dimensions=2, get_embedding=lambda q: [1.0, 0.0]),
+    )
+    db.Session = MagicMock()
+    session = db.Session.return_value.__enter__.return_value
+    session.execute.return_value.fetchall.return_value = []
+    legacy_columns = [{"name": name} for name in ("id", "name", "meta_data", "content", "embedding", "usage")]
+    with patch("agno.vectordb.pgvector.pgvector.inspect") as inspect:
+        inspect.return_value.get_columns.return_value = legacy_columns
+        getattr(db, method)("returns")
+    assert "content_id" not in str(session.execute.call_args.args[0])

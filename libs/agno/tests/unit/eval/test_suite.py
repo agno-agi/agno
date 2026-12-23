@@ -2265,10 +2265,10 @@ def test_aggregate_runner_cli_and_exit_codes(tmp_path):
     assert cli(evaluations, argv=["--json-output", str(target)]) == 1
     data = json.loads(target.read_text())
     assert list(data["evaluations"]) == ["search", "answers"]
-    assert data["evaluations"]["search"]["metadata"] == {"api_key": "secret", "embedder": "tiny"}
+    assert data["evaluations"]["search"]["metadata"] == {"embedder": "tiny"}
     assert data["evaluations"]["answers"]["cases"][0]["scorers"][0]["passed"]
     assert cli(evaluations, argv=["--suite", "answers", "--tag", "smoke", "--name", "case"]) == 0
-    assert cli(evaluations, argv=["--suite", "search", "--limit", "1", "--workers", "1"]) == 0
+    assert cli(evaluations, argv=["--suite", "search", "--limit", "1", "--workers", "1"]) == 1
     assert cli(evaluations, argv=["--workers", "2"]) == 2
     assert cli([group, group], argv=[]) == 2
     assert cli([search, group.cases[0]], argv=[]) == 2
@@ -2534,18 +2534,52 @@ def test_payload_keeps_text_and_scorer_detail(tmp_path):
     case = Case("dated", "q", agent=StubAgent(output=_output(content=answer)), scorers=[scorer], tags=("smoke",))
     assert cli((c for c in [case]), argv=["--tag", "smoke", "--json-output", str(dest)]) == 0
     payload = json.loads(dest.read_text())
-    assert payload["summary"]["status"] == "PASS" and payload["sampled"]
+    assert payload["summary"]["status"] == "PASS" and not payload["sampled"]
     assert payload["cases"][0]["output"] == answer
     assert payload["cases"][0]["scorers"][0]["detail"] == {"day": "2026-01-01", "max_tokens": 5}
 
 
-def test_duplicate_case_names_run_but_do_not_compare(monkeypatch):
+def test_duplicate_case_names_are_rejected_when_the_suite_is_created(monkeypatch):
     _install_fake_evals(monkeypatch)
-    ev = EvalSuite("s", (_make_case(), _make_case()))
-    first, second = ev.run(), ev.run()
+    agent = StubAgent()
+    refund = _make_case(agent, name="policy", input="Refund days?", tags=("refund",))
+    ship = _make_case(agent, name="policy", input="Ship days?", tags=("ship",))
+    with pytest.raises(ValueError, match="duplicate case name"):
+        EvalSuite("s", (refund, ship))
+    assert not agent.run_count
+    # A plain case list still runs, and its runs refuse to compare.
+    first, second = run_cases([refund, ship]), run_cases([refund, ship])
     assert first.passed == 2
     with pytest.raises(ValueError, match="unique case names"):
         second.compare(first)
+
+
+def test_saved_metadata_drops_credentials_and_keeps_settings(tmp_path):
+    from agno.scorer import OutputScorer
+
+    case = Case("one", "q", agent=StubAgent(), scorers=[OutputScorer()])
+    dest = tmp_path / "out.json"
+    metadata = {
+        "api_key": "dummy-123",
+        "dbpassword": "dummy-000",
+        "max_tokens": 256,
+        "model": {"id": "m", "access_token": "dummy-456", "chunk_size_tokens": 64, "client_secret": "dummy-789"},
+    }
+    assert cli([case], argv=["--json-output", str(dest)], metadata=metadata) == 0
+    payload = json.loads(dest.read_text())
+    assert payload["metadata"] == {"max_tokens": 256, "model": {"id": "m", "chunk_size_tokens": 64}}
+
+
+def test_selection_of_every_case_keeps_thresholds():
+    from agno.eval.metrics import Cost
+    from agno.scorer import OutputScorer
+
+    cases = [Case("one", "q", tags=("smoke",)), Case("two", "r", tags=("smoke",))]
+    ev = EvalSuite("cost", cases, agent=StubAgent(), scorers=[OutputScorer()], metrics=[Cost(max_cost=0.03)])
+    for report in (ev.run(), ev.run(tag="smoke"), run_cases(ev, tag="smoke")):
+        assert not report.sampled and report.failed == 0 and report.status == "FAIL"
+    subset = ev.run(name="one")
+    assert subset.sampled and subset.status == "PASS"
 
 
 def test_cli_metadata_failure_stops_before_the_run(tmp_path):

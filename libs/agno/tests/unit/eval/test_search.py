@@ -67,7 +67,7 @@ def test_search_outage_cannot_pass_without_thresholds():
     assert report["status"] == "ERROR"
     assert report["error_count"] == 1
     assert report["failures"] == []
-    assert ev.run(limit=1).would_pass is None
+    assert ev.run(limit=1).would_pass is False
 
 
 @pytest.mark.asyncio
@@ -489,6 +489,41 @@ def test_same_query_under_two_names():
         SearchEval(search=lambda q: [], cases=[SearchCase("q", 1), SearchCase("Q ", 2)])
 
 
+def test_case_name_cannot_match_an_unnamed_query():
+    named, unnamed = SearchCase("foo", "a", name="bar"), SearchCase("bar", "b")
+    with pytest.raises(ValueError, match="duplicate query: bar"):
+        SearchEval(search=lambda q: [], cases=[named, unnamed])
+    with pytest.raises(ValueError, match="duplicate search case name: 'bar'"):
+        SearchEval(search=lambda q: [], cases=[unnamed, named])
+
+
+def test_selection_of_every_case_keeps_thresholds():
+    from agno.eval import run_evals
+
+    ev = SearchEval(search=lambda q: [], cases=[SearchCase("q", 1, tags=["help"])], metrics=[HitRate(1, min_score=1)])
+    for report in (ev.run(limit=10), ev.run(tag="help")):
+        assert not report.sampled and report.status == "FAIL" and report.would_pass is False
+    assert run_evals([ev], limit=10).exit_code == 1
+
+
+def test_would_pass_follows_status():
+    def search(query):
+        if query == "offline":
+            raise ConnectionError()
+        return [{"id": 1}]
+
+    report = SearchEval(search=search, cases=[SearchCase("q", 1), SearchCase("offline", 2)], metrics=[HitRate(1)]).run()
+    assert report.status == "ERROR" and report.would_pass is False
+
+
+def test_case_metadata_hides_secrets():
+    metadata = {"api_key": "secret", "owner": "docs", "cache": "redis://:pw-1@host", "note": "db_password=pw-2"}
+    report = SearchEval(search=lambda q: [{"id": 1}], cases=[SearchCase("q", 1, metadata=metadata)]).run()
+    assert report.results[0].metadata["owner"] == "docs"
+    saved = json.dumps(report.to_dict())
+    assert "secret" not in saved and "pw-1" not in saved and "pw-2" not in saved
+
+
 def test_shared_validation_snapshot_and_metadata():
     from agno.eval import run_evals
 
@@ -590,13 +625,13 @@ def test_tag_intersection_before_sampling():
     with pytest.raises(ValueError, match="no retrievable"):
         ev.run(tag="unknown")
     for report in (ev.run(tag="help"), asyncio.run(ev.arun(tag="help"))):
-        assert report.status == "PASS" and not report.failures
+        assert report.status == "PASS" and not report.failures and report.would_pass is None
         assert report.measurements[0].passed is None and list(report.by_tag) == ["help", "fast"]
         assert report.configuration["tag"] == "help"
         assert [r.query for r in report.results] == ["b", "c"]
     full = ev.run()
     assert full.total == 3 and full.by_tag["help"][0].count == 2 and full.by_tag["fast"][0].count == 1
-    assert SearchEval(cases=cases[1:], search=lambda q: []).run(tag="help").sampled
+    assert not SearchEval(cases=cases[1:], search=lambda q: []).run(tag="help").sampled
     assert Latency(50).aggregate([1, 2]) == 1.5
     assert Latency(95).aggregate(list(range(1, 21))) == 19
 

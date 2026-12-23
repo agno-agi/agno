@@ -21,6 +21,7 @@ from agno.vectordb.base import (
     embed_before_replace,
     is_rate_limit_error,
     raise_embedding_failures,
+    raise_search_errors,
 )
 from agno.vectordb.distance import Distance
 from agno.vectordb.search import SearchType
@@ -589,6 +590,8 @@ class Clickhouse(VectorDb):
             log_warning("Filters are not yet supported in Clickhouse. No filters will be applied.")
         query_embedding = self.embedder.get_embedding(query)
         if query_embedding is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Missing query embedding")
             log_error(f"Error getting embedding for Query: {query}")
             return []
 
@@ -617,6 +620,8 @@ class Clickhouse(VectorDb):
                 parameters=parameters,
             )
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             logger.exception("Error searching for documents")
             log_error(f"Table might not exist, creating for future use: {str(e)}")
             self.create()
@@ -657,6 +662,8 @@ class Clickhouse(VectorDb):
 
         query_embedding = self.embedder.get_embedding(query)
         if query_embedding is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Missing query embedding")
             log_error(f"Error getting embedding for Query: {query}")
             return []
 
@@ -685,6 +692,8 @@ class Clickhouse(VectorDb):
                 parameters=parameters,
             )
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             logger.exception("Async error searching for documents")
             log_error(f"Table might not exist, creating for future use: {str(e)}")
             await self.async_create()

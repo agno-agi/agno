@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agno.eval import Case, EvalSuite, SuiteComparison
+from agno.eval import Case, EvalSuite, SearchCase, SearchEval, SuiteComparison, run_cases, run_evals
 from agno.eval.comparison import compare_runs, compare_saved
 from agno.metrics import RunMetrics
 from agno.run.agent import RunOutput
@@ -88,10 +88,10 @@ def test_cases_align_by_name_and_missing_evidence_is_not_scored():
     after = changed.run(agent=agent("no"))
     comp = after.compare(before)
     assert comp.cases[0].outcome == "regressed"
-    assert comp.summary.counts == {"regressed": 2, "unchanged": 1, "removed": 1, "added": 1}
-    assert comp.summary.comparable == 3
+    assert comp.summary.counts == {"regressed": 1, "changed": 1, "unchanged": 1, "removed": 1, "added": 1}
+    assert comp.summary.comparable == 2
     for row in comp.cases:
-        if row.outcome in ("added", "removed"):
+        if row.outcome in ("added", "removed", "changed"):
             assert not row.deltas and all(s.delta is None for s in row.scorers)
     assert suite.run(name="same").compare(before).summary.counts == {"unchanged": 1}
     legacy = before.to_dict()
@@ -117,16 +117,27 @@ def test_skips_errors_and_cancellation_do_not_change_pass_rate():
 
 
 def test_duplicate_case_names_are_rejected_only_when_compared():
-    case = Case("answer", "q", scorers=[OutputScorer()])
-    suite = EvalSuite("s", [case, case], agent=agent("ok"))
-    before, after = suite.run(), suite.run()
+    case = Case("answer", "q", agent=agent("ok"), scorers=[OutputScorer()])
+    before, after = run_cases([case, case]), run_cases([case, case])
     assert len(after.results) == 2
     with pytest.raises(ValueError, match="unique case names"):
         after.compare(before)
     with pytest.raises(ValueError, match="unique case names"):
-        compare_saved(after.to_dict(), before.to_dict())
+        compare_saved(after.to_dict(), before.to_dict(), suite_id="cases")
     with pytest.raises(ValueError, match="duplicate scorer"):
         Case("x", "q", scorers=[OutputScorer(), OutputScorer()])
+
+
+def test_saved_reports_of_different_evaluation_types_do_not_compare():
+    search = SearchEval(id="s", search=lambda q: [{"id": 1}], cases=[SearchCase("q", 1, "answer")])
+    suite = EvalSuite("s", [Case("answer", "q", scorers=[OutputScorer()])], agent=agent("ok"))
+    for candidate, baseline in (
+        (search.run().to_dict(), suite.run().to_dict()),
+        (run_evals([suite]).to_dict(), run_evals([search]).to_dict()),
+    ):
+        with pytest.raises(ValueError, match="same evaluation type"):
+            compare_saved(candidate, baseline)
+    assert compare_saved(search.run().to_dict(), run_evals([search]).to_dict()).summary.counts == {"unchanged": 1}
 
 
 def test_followups_require_distinct_nonblank_questions():
