@@ -1785,7 +1785,8 @@ class QueueWorker:
         Returns the updated ticket, or None when the run can no longer be
         edited. The ticket's compare-and-set decides the edit: when a claim
         wins it, the run executes its original input and its own saves put
-        that input back on the row."""
+        that input back on the row. Raises NotImplementedError for a
+        sandboxed agent."""
         from agno.db.schemas.jobs import job_is_editable
 
         edit = getattr(self.store, "edit_job", None)
@@ -1798,6 +1799,9 @@ class QueueWorker:
         component = await self._aresolve_job_component(prior)
         if component is None:
             return None
+        if getattr(component, "sandbox", None) is not None:
+            # A sandboxed run's claim refuses a row whose input differs from its ticket's.
+            raise NotImplementedError("Editing a queued run is not supported for sandboxed agents")
         validate_seam_input(component, input)
         await self._ashow_edited_input(component, prior, input)
         return await edit(run_id, input)
@@ -4448,7 +4452,8 @@ async def aedit_queued_run(
     """Edit a queued run for the run routes, or raise the HTTP error that says why not.
 
     404 for a run with no ticket the caller can see, 409 once the run has
-    started or settled, 501 when the queue store cannot edit a ticket."""
+    started or settled, 501 when the queue store cannot edit a ticket or the
+    agent runs in a sandbox."""
     from fastapi import HTTPException
 
     if user_scoped and not session_id:
@@ -4466,7 +4471,10 @@ async def aedit_queued_run(
         raise HTTPException(status_code=501, detail="The queue store does not support editing a queued run")
     if not payload_is_queueable(input):
         raise HTTPException(status_code=400, detail="Input must be JSON-serializable")
-    edited = await queue_worker.aedit_queued(run_id, input)
+    try:
+        edited = await queue_worker.aedit_queued(run_id, input)
+    except NotImplementedError as e:
+        raise HTTPException(status_code=501, detail=str(e))
     if edited is None:
         raise HTTPException(status_code=409, detail="Run is no longer waiting in the queue and cannot be edited")
     return {"run_id": run_id, "session_id": edited["session_id"], "status": "PENDING"}

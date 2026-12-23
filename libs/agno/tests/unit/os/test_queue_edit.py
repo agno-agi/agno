@@ -279,6 +279,23 @@ class TestEditDoor:
         assert await stored_input(inner) == "first draft"
 
     @pytest.mark.asyncio
+    async def test_a_sandboxed_agents_run_is_501(self):
+        store = InMemoryQueueStore()
+        await store.enqueue_job(make_ticket())
+        agent = RowlessAgent()
+        agent.sandbox = object()
+        seen: list = []
+        agent.aget_run_output = lambda *args, **kwargs: seen.append(args)  # type: ignore[method-assign]
+        worker = make_worker(store, {("agent", "agent-1"): agent})
+
+        with pytest.raises(HTTPException) as refused:
+            await door(worker)
+
+        assert refused.value.status_code == 501
+        assert await stored_input(store) == "first draft"
+        assert seen == [], "the run row must not be touched either"
+
+    @pytest.mark.asyncio
     async def test_a_company_task_run_is_not_editable(self):
         store = InMemoryQueueStore()
         await store.enqueue_job(make_ticket(payload={"input": "do the task", "company_task_id": "t1"}))
