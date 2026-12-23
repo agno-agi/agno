@@ -1302,6 +1302,23 @@ async def test_tool_result_keeps_unexpected_failures_private():
         assert closed.is_error and closed.content[0].text == "Closed"
 
 
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_agent_run_exception_messages_reach_mcp_clients(use_async):
+    from agno.exceptions import RetryAgentRun, StopAgentRun
+
+    def sync_lookup(stop: bool) -> ToolResult:
+        raise (StopAgentRun if stop else RetryAgentRun)("Pass the city as well.")
+
+    async def async_lookup(stop: bool) -> ToolResult:
+        return sync_lookup(stop)
+
+    lookup = async_lookup if use_async else sync_lookup
+    async with Client(build_mcp_server(_os(lookup))) as client:
+        for stop in (False, True):
+            result = await client.call_tool(lookup.__name__, {"stop": stop}, raise_on_error=False)
+            assert result.is_error and "Pass the city as well." in result.content[0].text
+
+
 async def test_ordinary_return_types_still_use_fastmcp_schemas():
     from pydantic import BaseModel
 

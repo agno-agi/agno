@@ -234,7 +234,9 @@ For an expected failure, return `ToolResult(content="No match", is_error=True)`.
 The failed call stays out of the cache. The model can recover and MCP receives
 `isError=true` without validating the success schema. Use `mcp_error` when
 MCP needs different text, for example if the model expects JSON. Let unexpected
-exceptions propagate so the server can log them. Keep authorization, quotas
+exceptions propagate so the server can log them. For a tool annotated
+`-> ToolResult`, MCP clients then see a generic message instead of the exception
+text. A `RetryAgentRun` or `StopAgentRun` message still reaches them. Keep authorization, quotas
 and writes in the shared implementation because direct MCP calls bypass agent
 hooks.
 

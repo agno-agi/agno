@@ -37,6 +37,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from agno.db.base import ComponentType, SessionType
+from agno.exceptions import AgentRunException
 from agno.os import mcp_elicitation, mcp_tasks
 from agno.os.mcp_elicitation import path_segment
 from agno.os.mcp_results import build_custom_tool_result, build_run_tool_result, trim_session_run
@@ -828,15 +829,17 @@ def _build_mcp_wrapper(
 
     @contextmanager
     def protect_result() -> Iterator[None]:
-        # FastMCP may include str(exc) verbatim. Only deliberate, caller-facing
-        # protocol errors and explicit ToolResult errors should cross this boundary.
+        # FastMCP may include str(exc) verbatim. Only deliberate, caller-facing errors
+        # (protocol errors, agent run exceptions, ToolResult errors) cross this boundary.
         try:
             yield
         except (FastMCPError, MCPError):
             raise
-        except Exception:
+        except Exception as exc:
             if not convert_result:
                 raise
+            if isinstance(exc, AgentRunException):
+                raise ToolError(str(exc)) from None
             logger.exception("ToolResult call failed")
             raise ToolError("The tool could not complete the request.") from None
 
