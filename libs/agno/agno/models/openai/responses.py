@@ -15,6 +15,7 @@ from agno.models.message import Citations, Message, UrlCitation
 from agno.models.openai.types import ReasoningEffort, ReasoningSummary, ServiceTier, Verbosity
 from agno.models.response import ModelResponse
 from agno.run.agent import RunOutput
+from agno.tools._mocks import active_mocks
 from agno.tools.function import Function
 from agno.utils.log import log_debug, log_error, log_warning
 from agno.utils.models.openai_responses import images_to_message
@@ -458,6 +459,10 @@ class OpenAIResponses(Model):
 
         # Deep research models require web_search_preview tool or MCP tool
         if "deep-research" in self.id:
+            # Web search is run by OpenAI, not the Agent
+            mocks = active_mocks.get()
+            if mocks is not None:
+                mocks.reject("Provider-hosted tools cannot be intercepted in mocked evaluations")
             if tools is None:
                 tools = []
 

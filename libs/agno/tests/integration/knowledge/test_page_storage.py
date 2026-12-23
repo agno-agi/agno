@@ -4010,7 +4010,7 @@ async def test_shared_page_tools_and_registered_eval_use_published_revision(docs
         match_on="path",
         cases=[SearchCase("Agent", "/agent", tags=["guide"]), SearchCase("skip", "/missing", tags=["other"])],
     ).arun(tag="guide")
-    assert sample.status == "SAMPLE" and sample.results[0].first_rank == 1
+    assert sample.status == "PASS" and sample.sampled and sample.results[0].first_rank == 1
     assert set(sample.by_tag) == {"guide"} and sample.measurements[0].count == 1
     assert docs.vector_db.embedder.calls[calls:] == ["Agent", "Agent"]
 

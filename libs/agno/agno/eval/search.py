@@ -12,13 +12,30 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from functools import partial
 from time import perf_counter
-from typing import Any, Callable, Mapping, Optional, Sequence, Union
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Sequence, Union
+from uuid import uuid4
 
 from agno.eval._corpus import validate_corpus
 from agno.eval._report import Metadata, knowledge_info, resolve_metadata, safe_data
-from agno.eval.metrics import MRR, ErrorRate, HitRate, Latency, Metric, MetricResult
+from agno.eval.metrics import (
+    MRR,
+    CompletionTime,
+    Cost,
+    ErrorRate,
+    FirstText,
+    HitRate,
+    Latency,
+    Metric,
+    MetricResult,
+    TermCoverage,
+    ToolCalls,
+)
 from agno.tools import Function, Toolkit
 from agno.tools.toolkit import prepare_invocation
+
+if TYPE_CHECKING:
+    from agno.eval.comparison import SuiteComparison
+    from agno.eval.suite import Case
 
 Identifier = Union[str, int]
 
@@ -49,6 +66,20 @@ class SearchCase:
     tags: Sequence[str] = ()
     metadata: Optional[dict[str, Any]] = None
     expect_empty: bool = False
+
+    @classmethod
+    def from_cases(cls, cases: Sequence[Case]) -> tuple[SearchCase, ...]:
+        """Project only labeled text cases without resolving or running any target."""
+        rows = []
+        for case in cases:
+            if not case.retrieval or not case.retrieval.sources:
+                continue
+            if not isinstance(case.input, str):
+                raise TypeError(f"case {case.name!r}: search requires text input")
+            rows.append(cls(case.input, case.retrieval.sources, name=case.name, tags=case.tags))
+        if not rows:
+            raise ValueError("no cases with retrieval sources")
+        return tuple(rows)
 
     def __init__(
         self,
@@ -102,13 +133,20 @@ class SearchEvalResult:
     corpus_revision: Optional[str]
     metadata: dict[str, Any]
     configuration: dict[str, Any]
-    gate: bool = True
+    error: Optional[str] = None
+    run_id: str = field(default_factory=lambda: str(uuid4()))
+
+    def compare(self, baseline: SearchEvalResult) -> SuiteComparison:
+        """Compare recorded search results without calling search again."""
+        from agno.eval.comparison import compare_saved
+
+        return compare_saved(self.to_dict(), baseline.to_dict())
 
     @property
     def would_pass(self) -> Optional[bool]:
         if self.sampled:
             return None
-        return not self.failures and self._has_successful_search
+        return self.status == "PASS"
 
     @property
     def _has_successful_search(self) -> bool:
@@ -128,12 +166,14 @@ class SearchEvalResult:
 
     @property
     def status(self) -> str:
-        if (self.sampled or not self.gate) and self.error_count:
+        if self.error or (self.error_count and all(r.error for r in self.results if not r.expect_empty)):
             return "ERROR"
-        if self.sampled:
-            return "SAMPLE"
-        if not self.gate:
-            return "DIAGNOSTIC"
+        # A sample enforces no thresholds, so no ErrorRate limit can judge its errors.
+        if self.sampled and self.error_count:
+            return "ERROR"
+        # An ErrorRate limit decides how many failed searches are acceptable. Without one, any is an error.
+        if self.error_count and not any(m.name == "ErrorRate" and m.passed is not None for m in self.measurements):
+            return "ERROR"
         if self.failures:
             return "FAIL"
         return "PASS" if self._has_successful_search else "ERROR"
@@ -148,7 +188,6 @@ class SearchEvalResult:
             "total": self.total,
             "error_count": self.error_count,
             "status": self.status,
-            "would_pass": self.would_pass,
             "failures": [asdict(m) for m in self.failures],
             "misses": {
                 str(m.parameters["k"]): [r.query for r in self.misses(m.parameters["k"])]
@@ -279,19 +318,24 @@ class SearchEval:
         self.metrics = tuple(metrics) if metrics is not None else (HitRate(5), MRR(10), Latency(), ErrorRate())
         if not self.metrics or not cases or not id:
             raise ValueError("search requires an id, cases and metrics")
-        names = set()
+        for metric in self.metrics:
+            if isinstance(metric, (FirstText, CompletionTime, Cost, ToolCalls, TermCoverage)):
+                raise ValueError(f"{type(metric).__name__} requires an EvalSuite")
+        # Comparisons pair cases by name, or by query when a case has no name.
+        keys = set()
         seen = set()
         dataset = []
         for item in cases:
             case = SearchCase(**item) if isinstance(item, dict) else item
             if case.name is not None:
-                if not case.name.strip() or case.name != case.name.strip() or case.name in names:
+                if not case.name.strip() or case.name != case.name.strip() or case.name in keys:
                     raise ValueError(f"empty or duplicate search case name: {case.name!r}")
-                names.add(case.name)
-            key = case.query.strip().casefold()
-            if key in seen:
-                raise ValueError(f"duplicate query: {case.query}")
-            seen.add(key)
+            else:
+                key = case.query.strip().casefold()
+                if key in seen or case.query in keys:
+                    raise ValueError(f"duplicate query: {case.query}")
+                seen.add(key)
+            keys.add(case.name or case.query)
             if self._pages and match_on is None:
                 from agno.knowledge.page import to_page_path, to_site_path
 
@@ -403,8 +447,20 @@ class SearchEval:
             round(elapsed * 1000, 3),
             error,
         )
-        row.scores = [metric.score(row) for metric in self.metrics]
+        failed = []
+        for metric in self.metrics:
+            try:
+                row.scores.append(metric.score(row))
+            except Exception as exc:
+                row.scores.append(None)
+                failed.append(f"metric: {type(metric).__name__} {type(exc).__name__}: {exc}")
+        if failed:
+            self._fail(row, "; ".join(failed))
         return row
+
+    def _fail(self, row: SearchCaseResult, message: str) -> None:
+        row.error = "; ".join(part for part in (row.error, safe_data(message)) if part)
+        row.scores = [m.score(row) if isinstance(m, ErrorRate) else s for m, s in zip(self.metrics, row.scores)]
 
     async def arun(
         self,
@@ -413,23 +469,35 @@ class SearchEval:
         name: Optional[str] = None,
         limit: Optional[int] = None,
         workers: Optional[int] = None,
-        gate: bool = True,
         on_case_end: Optional[Callable[[SearchCase, SearchCaseResult], Any]] = None,
     ) -> SearchEvalResult:
-        if type(gate) is not bool:
-            raise ValueError("gate must be a boolean")
+        return await self._arun(tag=tag, name=name, limit=limit, workers=workers, on_case_end=on_case_end)
+
+    async def _arun(
+        self,
+        *,
+        tag: Optional[str],
+        name: Optional[str],
+        limit: Optional[int],
+        workers: Optional[int],
+        on_case_end: Optional[Callable[[SearchCase, SearchCaseResult], Any]],
+        catalogs: Optional[dict[int, Any]] = None,
+    ) -> SearchEvalResult:
+        from agno.eval.suite import _call_presentation_hook
+
         timestamp = datetime.now(timezone.utc).isoformat()
         start = perf_counter()
         selected = self.select(tag=tag, name=name, limit=limit)
         if not selected or all(case.expect_empty for case in selected):
             raise ValueError("no retrievable cases selected")
         count = self.workers if workers is None else _positive(workers, "workers")
-        sampled = tag is not None or name is not None or limit is not None
+        # Thresholds still apply when a selection covers the whole dataset.
+        sampled = len(selected) < len(self.cases)
         metadata = await resolve_metadata(self.metadata)
         revision = None
         if self.corpus is not None:
             revision = await asyncio.wait_for(
-                validate_corpus(selected, self.corpus, self.max_corpus_chars), self.corpus_timeout
+                validate_corpus(selected, self.corpus, self.max_corpus_chars, catalogs), self.corpus_timeout
             )
 
         pool = ThreadPoolExecutor(max_workers=count)
@@ -442,14 +510,10 @@ class SearchEval:
             async with slots:
                 row = await self._one(case, pool, capacity)
                 if on_case_end:
-                    # Imported only when a hook is set: eval.suite loads agents and teams.
-                    from agno.eval.suite import _call_presentation_hook
-
                     try:
                         _call_presentation_hook(on_case_end, case, row)
                     except Exception as exc:
-                        message = f"hook: on_case_end {type(exc).__name__}: {exc}"
-                        row.error = "; ".join(part for part in (row.error, message) if part)
+                        self._fail(row, f"hook: on_case_end {type(exc).__name__}: {exc}")
                 return row
 
         tasks = [asyncio.create_task(run_one(case)) for case in selected]
@@ -482,6 +546,7 @@ class SearchEval:
             metadata,
             {
                 "type": "SearchEval",
+                "filtered": [c.name or c.query for c in self.cases if c not in selected],
                 "search_backend": "knowledge" if self._knowledge else "callable",
                 **knowledge_info(self._source),
                 **({"validation_corpus": knowledge_info(self.corpus)} if self.corpus is not None else {}),
@@ -502,7 +567,6 @@ class SearchEval:
                 if self._knowledge
                 else "id",
             },
-            gate=gate,
         )
 
     def run(self, **kwargs: Any) -> SearchEvalResult:

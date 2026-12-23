@@ -66,6 +66,7 @@ from agno.knowledge.utils import (
     set_agno_metadata,
     strip_agno_metadata,
 )
+from agno.tools._mocks import check_search
 from agno.utils.http import async_fetch_with_retry
 from agno.utils.knowledge import strict_user_id_kwarg
 from agno.utils.log import log_debug, log_error, log_info, log_warning
@@ -600,6 +601,7 @@ class Knowledge(RemoteKnowledge):
         max_output_bytes bounds the UTF-8 serialized SearchResult, including metadata,
         from 24,000 through 32,000 bytes. It controls output clipping, not ranking.
         """
+        check_search(self)
         self._ensure_page_setup()
         return self._pages().search(query, alternatives=alternatives, limit=limit, max_output_bytes=max_output_bytes)
 
@@ -616,6 +618,7 @@ class Knowledge(RemoteKnowledge):
         max_output_bytes includes framework metadata and controls output clipping,
         without changing ranking or the overall search deadline.
         """
+        check_search(self)
         from agno.knowledge.page import SearchUnavailable
         from agno.knowledge.page._coordinator import READ_WORKERS
 

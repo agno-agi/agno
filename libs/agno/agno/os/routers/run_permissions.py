@@ -18,7 +18,7 @@ def _eval_suite_run_target(request: Request, suite_id: str) -> Optional[Tuple[st
     eval_suite = get_eval_suite_by_id(suite_id, getattr(request.app.state, "eval_suites", None))
     if eval_suite is None:
         return None
-    case = eval_suite.cases[0]
+    case = eval_suite._target
     if case.agent is not None:
         return "agents", cast(str, case.agent.id)
     if case.team is not None:
@@ -96,7 +96,7 @@ async def _require_endpoint_permission(
         if not (scopes_decide and has_required_scopes(list(caller_scopes), ["evals:write"], admin_scope=admin_scope)):
             if scopes_decide and not planes_beside_token_scopes(request):
                 raise HTTPException(status_code=403, detail=build_insufficient_permissions_detail(["evals:write"]))
-            evals_ctx = _authorization_context(request, action="write")
+            evals_ctx = _authorization_context(request, resource_type=None, resource_id=None, action="write")
             evals_ctx.scopes = scopes_left_for_the_provider(request, caller_scopes)
             evals_ctx.roles = evals_ctx.roles or getattr(request.state, "roles", None)
             evals_ctx.admin_scope = admin_scope

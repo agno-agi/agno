@@ -2420,6 +2420,10 @@ class Model(ABC):
         if additional_input is None:
             additional_input = []
 
+        # Prepare the whole batch first: a call refused here must stop the calls before it too.
+        for fc in function_calls:
+            fc._prepare(async_mode=False)
+
         for fc in function_calls:
             # The read-back tools exist only because offloading replaced a result
             # the model was told to go and read. Counting them against the limit
@@ -2639,6 +2643,10 @@ class Model(ABC):
             additional_input = []
 
         from agno.offload.types import NEVER_OFFLOADED_TOOLS
+
+        # Prepare the whole batch first: calls run concurrently, so a refusal must precede them all.
+        for fc in function_calls:
+            fc._prepare(async_mode=True)
 
         function_calls_to_run = []
         for fc in function_calls:
