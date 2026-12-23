@@ -31,7 +31,7 @@ from agno.eval.metrics import (
     ToolCalls,
 )
 from agno.tools import Function, Toolkit
-from agno.tools.function import _async_callable
+from agno.tools.toolkit import prepare_invocation
 
 if TYPE_CHECKING:
     from agno.eval.comparison import SuiteComparison
@@ -92,6 +92,8 @@ class SearchCase:
     ) -> None:
         if not isinstance(query, str) or not query.strip():
             raise ValueError("empty query")
+        if type(expect_empty) is not bool:
+            raise ValueError("expect_empty must be a boolean")
         keys = expected if isinstance(expected, (list, tuple)) else (expected,)
         if not keys:
             raise ValueError("expected must contain one or more identifiers")
@@ -142,7 +144,13 @@ class SearchEvalResult:
 
     @property
     def would_pass(self) -> Optional[bool]:
-        return None if self.sampled else not self.failures
+        if self.sampled:
+            return None
+        return not self.failures and self._has_successful_search
+
+    @property
+    def _has_successful_search(self) -> bool:
+        return any(not row.expect_empty and row.error is None for row in self.results)
 
     @property
     def total(self) -> int:
@@ -164,7 +172,9 @@ class SearchEvalResult:
             return "SAMPLE"
         if not self.gate:
             return "DIAGNOSTIC"
-        return "FAIL" if self.failures else "PASS"
+        if self.failures:
+            return "FAIL"
+        return "PASS" if self._has_successful_search else "ERROR"
 
     def misses(self, k: int) -> list[SearchCaseResult]:
         """Includes near misses (first_rank > k), complete misses and search errors."""
@@ -190,22 +200,40 @@ def _get(obj: Any, key: str) -> Any:
     return obj.get(key) if isinstance(obj, Mapping) else getattr(obj, key, None)
 
 
+class _QueueTimeout(TimeoutError):
+    """All available workers are still busy after earlier timeouts."""
+
+
+class _ResultError(ValueError):
+    """Only evaluator-owned diagnostics may be included in the report."""
+
+
 def _check_error(raw: Any) -> None:
     if any(_get(raw, key) for key in ("error", "errors", "is_error", "tool_call_error")):
-        raise ValueError("search returned an error payload")
+        raise _ResultError("search returned an error payload")
 
 
-def _results(raw: Any) -> Sequence[Any]:
+def _payload(raw: Any) -> Any:
     _check_error(raw)
     if hasattr(raw, "structured_content"):
         raw = raw.structured_content if raw.structured_content is not None else raw.content
     if isinstance(raw, str):
-        raw = json.loads(raw)
+        try:
+            raw = json.loads(raw)
+        except json.JSONDecodeError:
+            # A custom adapter may accept arbitrary text.
+            return raw
     _check_error(raw)
+    return raw
+
+
+def _results(raw: Any, adapter: Optional[Callable[[Any], Sequence[Any]]]) -> Sequence[Any]:
+    payload = _payload(raw)
+    raw = _payload(adapter(raw)) if adapter is not None else payload
     if not isinstance(raw, (list, tuple)):
         raw = _get(raw, "results")
     if not isinstance(raw, (list, tuple)):
-        raise ValueError("expected a sequence or a results collection")
+        raise _ResultError("expected a sequence or a results collection")
     return raw
 
 
@@ -213,6 +241,20 @@ def _positive(value: int, label: str) -> int:
     if type(value) is not int or value < 1:
         raise ValueError(f"{label} must be a positive integer")
     return value
+
+
+def _is_vector_search(search: Any) -> bool:
+    """Identify direct and Knowledge-backed vector searches that may delegate to threads."""
+    from agno.vectordb.base import VectorDb
+
+    owner = getattr(search, "__self__", None)
+    if isinstance(owner, VectorDb):
+        return search == owner.async_search
+    return (
+        isinstance(getattr(owner, "vector_db", None), VectorDb)
+        and getattr(owner, "page_store", None) is None
+        and search == getattr(owner, "asearch", None)
+    )
 
 
 class SearchEval:
@@ -237,6 +279,7 @@ class SearchEval:
         metrics: Optional[Sequence[Metric]] = None,
         workers: int = 4,
         timeout: float = 30,
+        queue_timeout: float = 30,
         corpus: Any = None,
         max_corpus_chars: int = 64_000_000,
         corpus_timeout: float = 300,
@@ -250,7 +293,7 @@ class SearchEval:
         if tool_name is not None and not isinstance(search, Toolkit):
             raise ValueError("tool_name requires a Toolkit")
         if isinstance(search, Toolkit) and (tool_name is not None or not callable(search)):
-            search._select_function(tool_name, async_mode=True)
+            prepare_invocation(search, tool_name, {}, timeout=timeout)
         if not callable(search_fn) and not isinstance(search_fn, (Function, Toolkit)):
             raise ValueError("search must be callable or a registered Function or Toolkit")
         self.search: Union[Callable[[str], Any], Function, Toolkit] = search_fn
@@ -258,14 +301,17 @@ class SearchEval:
         if match_on is not None and not (callable(match_on) or isinstance(match_on, str) and match_on.strip()):
             raise ValueError("match_on must be a field name or callable")
         self.id, self.name, self.metadata = id, name, metadata
+        if type(deduplicate) is not bool:
+            raise ValueError("deduplicate must be a boolean")
         self.match_on, self.deduplicate, self.result_adapter = match_on, deduplicate, result_adapter
         self._pages = getattr(knowledge, "page_store", None) is not None
         self._knowledge = knowledge is not None
         self._source = knowledge
         self.workers = _positive(workers, "workers")
-        for seconds in (timeout, corpus_timeout):
+        for seconds in (timeout, queue_timeout, corpus_timeout):
             if type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds <= 0:
                 raise ValueError("timeouts must be positive seconds")
+        self.queue_timeout = queue_timeout
         self.timeout, self.corpus_timeout = timeout, corpus_timeout
         self.corpus, self.max_corpus_chars = corpus, _positive(max_corpus_chars, "max_corpus_chars")
         self.metrics = tuple(metrics) if metrics is not None else (HitRate(5), MRR(10), Latency(), ErrorRate())
@@ -324,66 +370,67 @@ class SearchEval:
         if callable(search) and self.tool_name is None:
             # Existing callable adapters, including subclasses, take a positional argument.
             return partial(search, query)
-        if isinstance(search, Toolkit):
-            # Resolve under the current caller's authority. A toolkit can filter by caller.
-            search = search._select_function(self.tool_name, async_mode=True)
-        assert isinstance(search, Function)
-        if not search._requires_async():
-            return partial(search.invoke, query=query)
-        if _async_callable(search.entrypoint) is not None:
-            return partial(search.ainvoke, query=query)
+        assert isinstance(search, (Function, Toolkit))
+        return prepare_invocation(search, self.tool_name, {"query": query}, timeout=self.timeout)
 
-        # A timed-out sync entrypoint still occupies its worker. Run its async hooks
-        # there too, so they finish in order and no work escapes to the default pool.
-        def run_with_hooks() -> Any:
-            return asyncio.run(asyncio.wait_for(search._ainvoke({"query": query}, in_worker=True), self.timeout))
-
-        return run_with_hooks
-
-    async def _one(self, case: SearchCase, pool: ThreadPoolExecutor) -> SearchCaseResult:
+    async def _execute(self, query: str, pool: ThreadPoolExecutor, capacity: asyncio.Semaphore) -> Any:
+        """Release the acquired slot only when its underlying work has finished."""
         from agno.vectordb.base import strict_search
 
+        work: Optional[asyncio.Future[Any]] = None
+        try:
+            with strict_search():
+                call = self._search_call(query)
+                if inspect.iscoroutinefunction(call):
+                    if not _is_vector_search(self.search):
+                        return await asyncio.wait_for(call(), self.timeout)
+                    # Cancelling a vector adapter's to_thread waiter hides the
+                    # running query. Retain its task to observe actual completion.
+                    work = asyncio.ensure_future(call())
+                else:
+                    work = asyncio.get_running_loop().run_in_executor(pool, copy_context().run, call)
+
+                start = perf_counter()
+                raw = await asyncio.wait_for(asyncio.shield(work), self.timeout)
+                if inspect.isawaitable(raw):
+                    return await asyncio.wait_for(raw, self.timeout - (perf_counter() - start))
+                return raw
+        finally:
+            if work is None or work.done():
+                capacity.release()
+            else:
+                # Consume late exceptions without changing the recorded timeout.
+                asyncio.gather(work, return_exceptions=True).add_done_callback(lambda _: capacity.release())
+
+    async def _one(self, case: SearchCase, pool: ThreadPoolExecutor, capacity: asyncio.Semaphore) -> SearchCaseResult:
         start = perf_counter()
         error = None
         ranked = []
         try:
-            with strict_search():
-                call = self._search_call(case.query)
-                if inspect.iscoroutinefunction(call):
-                    raw = await asyncio.wait_for(call(), self.timeout)
-                else:
-                    # Timed-out sync calls can still occupy threads. Time only this call.
-                    loop = asyncio.get_running_loop()
-                    started = asyncio.Event()
-
-                    def invoke() -> Any:
-                        loop.call_soon_threadsafe(started.set)
-                        return call()
-
-                    future = loop.run_in_executor(pool, copy_context().run, invoke)
-                    await started.wait()
-                    start = perf_counter()
-                    raw = await asyncio.wait_for(future, self.timeout)
-                    if inspect.isawaitable(raw):
-                        raw = await asyncio.wait_for(raw, self.timeout - (perf_counter() - start))
+            try:
+                await asyncio.wait_for(capacity.acquire(), self.queue_timeout)
+            except asyncio.TimeoutError as exc:
+                raise _QueueTimeout from exc
+            start = perf_counter()
+            raw = await self._execute(case.query, pool, capacity)
             elapsed = perf_counter() - start
-            if self.result_adapter:
-                _check_error(raw)
-                raw = self.result_adapter(raw)
-            items = _results(raw)
+            items = _results(raw, self.result_adapter)
             for position, item in enumerate(items, 1):
                 try:
                     ranked.append(self._key(item))
                 except Exception as exc:
-                    raise ValueError(
-                        f"invalid identifier at result {position} for {self.match_on if isinstance(self.match_on, str) else 'match_on'}"
-                    ) from exc
+                    raise _ResultError(f"invalid identifier at result {position}") from exc
             if self.deduplicate:
                 ranked = list(dict.fromkeys(ranked))
         except Exception as exc:
             elapsed = perf_counter() - start
             ranked = []
-            error = safe_data(f"{type(exc).__name__}: {exc}") if isinstance(exc, ValueError) else type(exc).__name__
+            if isinstance(exc, _QueueTimeout):
+                error = "TimeoutError waiting for a search worker"
+            elif isinstance(exc, _ResultError):
+                error = f"ValueError: {exc}"
+            else:
+                error = type(exc).__name__
         first = _first_rank(ranked, case.expected)
         row = SearchCaseResult(
             case.query,
@@ -427,13 +474,23 @@ class SearchEval:
             )
 
         pool = ThreadPoolExecutor(max_workers=count)
+        # Queue ordinary cases without a deadline. Only waiting for threads
+        # left behind by a previous timeout counts against queue_timeout.
         slots = asyncio.Semaphore(count)
+        capacity = asyncio.Semaphore(count)
 
         async def run_one(case: SearchCase) -> SearchCaseResult:
             async with slots:
-                row = await self._one(case, pool)
+                row = await self._one(case, pool, capacity)
                 if on_case_end:
-                    on_case_end(case, row)
+                    # Imported only when a hook is set: eval.suite loads agents and teams.
+                    from agno.eval.suite import _call_presentation_hook
+
+                    try:
+                        _call_presentation_hook(on_case_end, case, row)
+                    except Exception as exc:
+                        message = f"hook: on_case_end {type(exc).__name__}: {exc}"
+                        row.error = "; ".join(part for part in (row.error, message) if part)
                 return row
 
         tasks = [asyncio.create_task(run_one(case)) for case in selected]
@@ -475,6 +532,7 @@ class SearchEval:
                 "tag": tag,
                 "name": name,
                 "timeout_seconds": self.timeout,
+                "queue_timeout_seconds": self.queue_timeout,
                 "deduplicate": self.deduplicate,
                 "match_on": self.match_on
                 if isinstance(self.match_on, str)

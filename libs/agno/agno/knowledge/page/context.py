@@ -19,6 +19,7 @@ from agno.knowledge.page.search import (
     to_page_path,
 )
 from agno.knowledge.page.types import SearchUnavailable
+from agno.utils.log import log_debug
 
 if TYPE_CHECKING:
     from agno.knowledge.knowledge import Knowledge
@@ -101,6 +102,21 @@ def _observation(run_context: Any) -> Optional[_PageObservation]:
     if observations is None or not getattr(run_context, "run_id", None):
         return None
     return observations.setdefault(run_context.run_id, _PageObservation())
+
+
+def _record_revisions(run_context: Any, revisions: Iterator[tuple[str, Optional[str]]]) -> None:
+    """Keep only revision identifiers on the live output, even outside an evaluation scope."""
+    output = run_context._reference_output() if hasattr(run_context, "_reference_output") else None
+    observation = _observation(run_context)
+    if output is None and observation is None:
+        return
+    # An empty mapping distinguishes observed but unversioned pages from an unpinned answer.
+    live = vars(output).setdefault("_page_revisions", {}) if output is not None else None
+    for path, revision in revisions:
+        if observation is not None:
+            observation.record(path, revision)
+        if live is not None and revision and (path in live or len(live) < 256):
+            live.setdefault(path, set()).add(revision)
 
 
 def _group(result: PageSearchResult) -> PageEvidence:
@@ -240,8 +256,11 @@ class PageContext:
                         page.unavailable = True
                         continue
                 text = self.knowledge.read_full_page(path, revision=page.revision, max_chars=remaining, timeout=timeout)
-            except Exception:
+            except Exception as exc:
                 # A failed optional read must not discard other pages or expose storage errors.
+                from agno.knowledge.page._coordinator import _failure
+
+                log_debug(f"Page expansion failed for {page.path}: {_failure(exc)}")
                 page.unavailable = True
             else:
                 page._complete(text, remaining)
@@ -257,7 +276,10 @@ class PageContext:
                 )
                 # The worker deadline starts after setup. Bound cold setup too when a deadline was requested.
                 text = await read if self.expansion_timeout is None else await asyncio.wait_for(read, timeout)
-            except Exception:
+            except Exception as exc:
+                from agno.knowledge.page._coordinator import _failure
+
+                log_debug(f"Page expansion failed for {page.path}: {_failure(exc)}")
                 page.unavailable = True
             else:
                 page._complete(text, remaining)
@@ -270,8 +292,7 @@ class PageContext:
             observation.duration_ms = (time.perf_counter() - started) * 1000
             observation.evidence = evidence
             observation.rendered = text
-            for page in evidence.pages:
-                observation.record(page.path, page.revision)
+        _record_revisions(run_context, ((page.path, page.revision) for page in evidence.pages))
         return text
 
     def __call__(self, run_input: Any, session: Any = None, run_context: Optional[RunContext] = None) -> str:

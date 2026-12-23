@@ -205,6 +205,32 @@ async def test_tools_and_context_share_clipping_and_failure_presentation(docs):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("async_mode", [False, True])
+async def test_context_logs_hidden_search_and_expansion_failures(docs, async_mode, monkeypatch):
+    import agno.knowledge.page.context as context_module
+    import agno.knowledge.page.search as search_module
+
+    # Agno's logger sets propagate=False, so caplog never sees these.
+    warnings, debug = [], []
+    monkeypatch.setattr(search_module, "log_warning", lambda message, *a, **k: warnings.append(str(message)))
+    monkeypatch.setattr(context_module, "log_debug", lambda message, *a, **k: debug.append(str(message)))
+    provider = docs.context()
+    docs.search_pages.side_effect = docs.asearch_pages.side_effect = RuntimeError("private")
+    body = await provider.__acall__(RunInput("question")) if async_mode else provider(RunInput("question"))
+    assert body == "error: search_unavailable"
+    (message,) = warnings
+    assert message.startswith("Page search failed:") and "RuntimeError" in message
+
+    docs.read_full_page.side_effect = docs.aread_full_page.side_effect = RuntimeError("private")
+    result = SearchResultFormat().format(SearchResult(results=(hit("/a.md", "a"),)))
+    evidence = await provider.aexpand(result) if async_mode else provider.expand(result)
+    (page,) = evidence.pages
+    assert page.unavailable and page.coverage == "excerpts" and "body a" in page.body
+    (message,) = debug
+    assert message.startswith("Page expansion failed for /a:") and "RuntimeError" in message
+
+
+@pytest.mark.asyncio
 async def test_async_deadline_cancels_slow_read_and_keeps_excerpts(docs):
     stopped = asyncio.Event()
 

@@ -491,3 +491,33 @@ class TestUnfencedWarningCoversTheAgentOsDb:
         with caplog.at_level("WARNING"):
             warn_unfenced_session_stores(agent_os)
         assert not any("UNFENCED" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_worker_resolves_postgres_reference_with_rotated_credentials(db):
+    from agno.agent import Agent
+    from agno.db.postgres import PostgresDb
+    from agno.registry import Registry
+
+    original = PostgresDb(id="runtime", db_url="postgresql://u:old-secret@localhost/db")
+    version = Agent(id="worker-agent", name="Worker", db=original).save(db=db)
+    assert "old-secret" not in str(db.get_config("worker-agent"))
+    replacement = PostgresDb(id="runtime", db_url="postgresql://u:new-secret@localhost/db")
+    agent_os = SimpleNamespace(
+        queue=QueueConfig(durable=True, db=InMemoryQueueStore()),
+        db=db,
+        registry=Registry(dbs=[replacement]),
+        agents=[],
+        teams=[],
+        workflows=[],
+    )
+    async with queue_lifespan(SimpleNamespace(state=SimpleNamespace()), agent_os):
+        worker = get_active_queue_worker()
+        resolved = await worker._aresolve_job_component(
+            {
+                "component_type": "agent",
+                "component_id": "worker-agent",
+                "payload": {"scope": queue_scope(None, version)},
+            }
+        )
+        assert resolved.db is replacement

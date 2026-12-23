@@ -2448,3 +2448,66 @@ def test_tag_runners_and_offline_listing(tmp_path):
         assert [r.query for r in report.results["search"].results] == ["one", "two"]
     with pytest.raises(ValueError, match="tag"):
         run_evals([suite], tag="help")
+
+
+@pytest.mark.parametrize("target", ["agent", "team"])
+@pytest.mark.parametrize("override", [False, True])
+async def test_grounding_uses_case_and_target_scope(target, override):
+    from unittest.mock import AsyncMock
+
+    from agno.knowledge.document import Document
+    from agno.scorer import GroundednessScorer
+    from agno.scorer.judge import BinaryJudgeResponse
+
+    runner = StubAgent()
+    runner.knowledge_filters = {"org": "one", "department": "default"}
+    runner.user_id = "owner"
+    search = AsyncMock(return_value=[Document(id="a", content="evidence")])
+    scorer = GroundednessScorer("openai:test", knowledge=SimpleNamespace(asearch=search))
+    scorer._evaluator = SimpleNamespace(
+        arun=AsyncMock(return_value=SimpleNamespace(content=BinaryJudgeResponse(passed=True, reason="ok")))
+    )
+    case = Case(
+        name="filtered",
+        input="q",
+        scorer=scorer,
+        knowledge_filters={"department": "allowed"} if override else None,
+        user_id="caller" if override else None,
+        **{target: runner},
+    )
+    result = (await arun_cases([case])).results[0]
+    assert result.error is None and result.score.passed
+    search.assert_awaited_once_with(
+        "q",
+        user_id="caller" if override else "owner",
+        filters={"org": "one", "department": "allowed" if override else "default"},
+    )
+    assert runner.knowledge_filters["department"] == "default"
+
+
+@pytest.mark.parametrize("validation", [False, True])
+async def test_reference_errors_do_not_publish_private_inputs(validation):
+    from unittest.mock import AsyncMock
+
+    from pydantic import BaseModel
+
+    from agno.scorer import JudgeScorer
+
+    class Credentials(BaseModel):
+        password: int
+
+    def resolve(run, case):
+        assert case.name == "private"
+        if validation:
+            Credentials.model_validate({"password": "synthetic-private-value"})
+        raise ValueError("synthetic-private-value")
+
+    scorer = JudgeScorer("openai:test", reference=resolve)
+    scorer._evaluator = SimpleNamespace(arun=AsyncMock())
+    case = Case(name="private", input="q", agent=StubAgent(), scorer=scorer)
+    suite_result = await arun_cases([case])
+    result = suite_result.results[0]
+    assert result.score is None
+    assert ("ValidationError" if validation else "ValueError") in result.error
+    assert "synthetic-private-value" not in json.dumps(suite_result.to_dict())
+    scorer._evaluator.arun.assert_not_awaited()

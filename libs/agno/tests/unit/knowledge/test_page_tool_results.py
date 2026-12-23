@@ -111,6 +111,19 @@ def test_literal_grep_reports_incomplete_without_text_inference():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_command_bookkeeping_stays_private_and_hashable(corpus, asynchronous):
+    files, _ = corpus
+    command = "cat /a /missing"
+    result = await files.arun_command_result(command) if asynchronous else files.run_command_result(command)
+    assert hash(result) == hash(result) and result in {result}
+    assert result._read_revisions == {"/a.md": "r1"} and "/missing" in result._first_file_error
+    assert set(json.loads(result.model_dump_json())) == set(PageCommandResult.model_json_schema()["properties"])
+    assert not {"read_revisions", "first_file_error"} & set(result.model_dump())
+    assert "empty_index" in PageCommandResult.model_fields and result.empty_index is False
+
+
+@pytest.mark.asyncio
 async def test_native_mcp_command_schema_and_error_status(corpus):
     files, _ = corpus
     toolkit = files.tools(transport="mcp", tool_name="read_docs", description="Product-owned docs command")
