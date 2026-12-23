@@ -22,7 +22,7 @@ def search_orders(order_id: str) -> ToolResult:
 
 
 assistant = Agent(
-    model=OpenAIResponses(id="gpt-5.6-luna"),
+    model=OpenAIResponses(id="gpt-6.1-terra"),
     tools=[search_orders],
     instructions="""Help only with deliveries. Ask for the order ID if missing.
     Look up the order before reporting its delivery status.""",
@@ -36,7 +36,7 @@ suite = EvalSuite(
             fail_on_error=["search_orders"], validate_results=["search_orders"]
         ),
         GroundednessScorer(
-            model=OpenAIResponses(id="gpt-5.6-luna"),
+            model=OpenAIResponses(id="gpt-6.1-terra"),
             require_evidence=False,
             include_tool_results=["search_orders"],
         ),

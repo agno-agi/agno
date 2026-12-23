@@ -19,7 +19,7 @@ example = (
 citations = CitationScorer(base_url="https://example.org")
 assistant = Agent(
     id="support",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
+    model=OpenAIResponses(id="gpt-6.1-terra"),
     instructions=f"""{policy}
 Cite the policy using [1]({url}) after the claim.
 End with Sources: [Returns]({url})""",
@@ -37,7 +37,7 @@ suite = EvalSuite(
     scorers=[
         citations,
         GroundednessScorer(
-            model=OpenAIResponses(id="gpt-5.6-luna"), reference={url: policy}
+            model=OpenAIResponses(id="gpt-6.1-terra"), reference={url: policy}
         ),
     ],
     short_circuit=True,

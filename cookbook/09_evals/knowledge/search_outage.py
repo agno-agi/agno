@@ -17,7 +17,7 @@ docs = DocsKnowledge(
     ),
 )
 assistant = Agent(
-    model=OpenAIResponses(id="gpt-5.6-luna"),
+    model=OpenAIResponses(id="gpt-6.1-terra"),
     context=docs.context(),
     tools=[docs.search_tool(), docs.filesystem.tool()],
     instructions="""Answer from the published guides. If search is unavailable,

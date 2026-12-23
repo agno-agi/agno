@@ -9,12 +9,12 @@ from agno.scorer import OutputScorer
 
 original = Agent(
     id="returns",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
+    model=OpenAIResponses(id="gpt-6.1-terra"),
     instructions="Returns are accepted within 30 days. Answer in one sentence.",
 )
 revised = Agent(
     id="returns",
-    model=OpenAIResponses(id="gpt-5.6-luna"),
+    model=OpenAIResponses(id="gpt-6.1-terra"),
     instructions="""Returns are accepted within 30 days. Answer in one sentence.
     Include the phrase '30 days' and link to /returns for instructions.""",
 )

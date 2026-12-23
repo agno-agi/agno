@@ -18,7 +18,7 @@ def create_ticket(order_id: str, problem: str) -> str:
 
 
 support = Agent(
-    model=OpenAIResponses(id="gpt-5.6-luna"),
+    model=OpenAIResponses(id="gpt-6.1-terra"),
     tools=[search_orders, create_ticket],
     instructions="""Check the order, then create a ticket.
     Give the customer the ticket ID or say 'unavailable' if filing failed.""",
