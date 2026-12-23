@@ -1,4 +1,4 @@
-"""Tests for ShellTools confirmation gating.
+"""Tests for ShellTools confirmation gating, tail handling, and shell output decoding.
 
 ShellTools.run_shell_command executes an arbitrary List[str] command — an RCE
 sink under prompt injection. The toolkit's requires_confirmation_tools gates it
@@ -6,6 +6,7 @@ behind human approval; these tests lock that documented pattern and guard the
 kwargs passthrough against regressions.
 """
 
+import locale
 import sys
 import tempfile
 
@@ -59,3 +60,29 @@ def test_utils_shell_zero_tail_returns_empty():
         [sys.executable, "-c", "import sys; sys.stdout.write(chr(97) + chr(10) + chr(98) + chr(10) + chr(99))"], tail=0
     )
     assert out == ""
+
+
+def test_run_shell_command_non_utf8_bytes_do_not_error(monkeypatch):
+    """Undecodable stdout must not fail the call (#11580)."""
+    # Pin the locale: on a cp1252 machine (e.g. Windows CI) the byte would
+    # otherwise decode as e-acute and this assertion would fail.
+    monkeypatch.setattr(locale, "getpreferredencoding", lambda do_setlocale=False: "ascii")
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tools = ShellTools(base_dir=tmp_dir)
+        out = tools.run_shell_command(
+            [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'caf' + bytes([0xE9]))"]
+        )
+        assert out == "caf\ufffd"
+        assert not out.startswith("Error")
+
+
+def test_utils_shell_non_utf8_bytes_do_not_error(monkeypatch):
+    """Undecodable stdout must not fail the utils helper (#11580)."""
+    # Pin the locale: on a cp1252 machine (e.g. Windows CI) the byte would
+    # otherwise decode as e-acute and this assertion would fail.
+    monkeypatch.setattr(locale, "getpreferredencoding", lambda do_setlocale=False: "ascii")
+    from agno.utils.shell import run_shell_command as util_run_shell_command
+
+    out = util_run_shell_command([sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'caf' + bytes([0xE9]))"])
+    assert out == "caf\ufffd"
+    assert not out.startswith("Error")

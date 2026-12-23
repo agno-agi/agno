@@ -1,5 +1,6 @@
 import asyncio
 import json
+import locale
 import sys
 import tempfile
 from pathlib import Path
@@ -838,6 +839,50 @@ def test_async_run_command():
         assert "marker.txt" in out
 
 
+def test_run_command_non_utf8_bytes_do_not_error(monkeypatch):
+    """Output bytes that are not valid UTF-8 must not fail the tool call (#11580).
+
+    run_command used subprocess.run(text=True), so it raised on undecodable
+    bytes while arun_command decoded with errors="replace". Both must now
+    return the same text.
+    """
+    # Pin the locale: on a cp1252 machine (e.g. Windows CI) the byte would
+    # otherwise decode as e-acute and these assertions would fail.
+    monkeypatch.setattr(locale, "getpreferredencoding", lambda do_setlocale=False: "ascii")
+    utf8_cmd = [
+        sys.executable,
+        "-c",
+        "import sys; sys.stdout.buffer.write('He said \\u201chi\\u201d'.encode('utf-8'))",
+    ]
+    latin1_cmd = [
+        sys.executable,
+        "-c",
+        "import sys; sys.stdout.buffer.write(b'caf' + bytes([0xE9]))",
+    ]
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        ws = Workspace(tmp_dir)
+        assert ws.run_command(utf8_cmd) == "He said \u201chi\u201d"
+        assert asyncio.run(ws.arun_command(utf8_cmd)) == "He said \u201chi\u201d"
+        assert ws.run_command(latin1_cmd) == "caf\ufffd"
+        assert asyncio.run(ws.arun_command(latin1_cmd)) == "caf\ufffd"
+
+
+def test_run_command_non_utf8_stderr_does_not_error(monkeypatch):
+    """Undecodable bytes on stderr must surface as an error message, not a decode failure."""
+    # Pin the locale: on a cp1252 machine (e.g. Windows CI) the byte would
+    # otherwise decode as e-acute and this assertion would fail.
+    monkeypatch.setattr(locale, "getpreferredencoding", lambda do_setlocale=False: "ascii")
+    latin1_err_cmd = [
+        sys.executable,
+        "-c",
+        "import sys; sys.stderr.buffer.write(b'caf' + bytes([0xE9])); sys.exit(1)",
+    ]
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        ws = Workspace(tmp_dir)
+        out = ws.run_command(latin1_err_cmd)
+        assert out == "Error (exit 1): caf\ufffd"
+
+
 def test_async_move_file():
     with tempfile.TemporaryDirectory() as tmp_dir:
         ws = Workspace(tmp_dir)
@@ -1044,6 +1089,24 @@ def test_symlink_aliases_are_hidden_from_listing_and_search():
         assert json.loads(ws.list_files(pattern="*.txt"))["files"] == []
         assert json.loads(ws.search_content("OPENAI_API_KEY"))["matches_found"] == 0
         assert ws.read_file("gl/config") == "Error: path is excluded from this workspace: gl/config"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlinks require admin on Windows")
+def test_symlink_loop_is_skipped_not_fatal():
+    """A self-referential symlink must not fail the whole listing.
+
+    Path.resolve() raises RuntimeError on a symlink loop; the entry is
+    unresolvable, so listings skip it like any other hidden entry.
+    """
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        base = Path(tmp_dir)
+        (base / "app.py").write_text("print('app')\n")
+        (base / "loop").symlink_to(base / "loop")
+        ws = Workspace(tmp_dir)
+        assert [e["path"] for e in json.loads(ws.list_files())["files"]] == ["app.py"]
+        assert [e["path"] for e in json.loads(ws.list_files(recursive=True))["files"]] == ["app.py"]
+        assert [e["path"] for e in json.loads(ws.list_files(pattern="*"))["files"]] == ["app.py"]
+        assert json.loads(ws.search_content("print"))["matches_found"] == 1
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlinks require admin on Windows")
