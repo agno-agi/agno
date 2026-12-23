@@ -364,6 +364,48 @@ async def test_command_reads_record_the_first_chunk_revision(docs, async_mode):
 
 
 @pytest.mark.parametrize("async_mode", [False, True])
+async def test_shared_command_records_revisions_the_model_received(docs, async_mode):
+    from agno.knowledge.page.context import _observations
+    from agno.run.base import RunContext
+
+    files = PageFileSystem(knowledge=docs)
+    _, kit = tools_for(docs, files)
+    function = (kit.async_functions if async_mode else kit.functions)["browse"]
+    function._run_context = RunContext(run_id="run", session_id="s")
+    pages = {"/guide.md": "r1", "/guide/..md": "r2"}
+
+    def read(path, **kwargs):
+        if path == "/broken.md":
+            raise PageError()
+        if path not in pages:
+            raise PageNotFound()
+        return SimpleNamespace(text="# Guide\n", revision=pages[path], next_offset=None)
+
+    docs.read_page = Mock(side_effect=read)
+    docs.list_pages.return_value = PageList.model_construct(pages=tuple(SimpleNamespace(path=p) for p in pages))
+
+    async def invoke(cmd):
+        scope = {}
+        token = _observations.set(scope)
+        try:
+            call = FunctionCall(function=function, arguments={"command": cmd})
+            execution = await call.aexecute() if async_mode else call.execute()
+        finally:
+            _observations.reset(token)
+        return execution, scope["run"].revisions if "run" in scope else {}
+
+    execution, recorded = await invoke("cat /guide /missing")
+    assert execution.result.is_error and "# Guide" in execution.result.content
+    assert "/missing" in execution.result.content
+    assert recorded == {"/guide": {"r1"}}
+    execution, recorded = await invoke("cat /guide /broken")
+    assert execution.result.content == "Files offline" and not recorded
+    execution, recorded = await invoke("cat /guide /guide/..md")
+    assert execution.status == "success" and execution.result.content.count("# Guide") == 2
+    assert recorded == {"/guide": {"r1"}}
+
+
+@pytest.mark.parametrize("async_mode", [False, True])
 async def test_shared_command_logs_hidden_failures(docs, async_mode, monkeypatch):
     import agno.knowledge.page.tools as tools_module
 

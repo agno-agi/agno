@@ -75,18 +75,24 @@ def command_mcp_tools(
 
     def present(result: PageCommandResult, run_context: Any) -> PageCommandResult | ToolResult:
         if shared:
+            from agno.fs.errors import InvalidPathError
             from agno.knowledge.page.context import _observation
             from agno.knowledge.page.search import to_site_path
 
-            observation = _observation(run_context)
-            if observation is not None and not result.is_error:
-                for path, revision in result._read_revisions.items():
-                    observation.record(to_site_path(path), revision)
             if result.empty_index:
                 return ToolResult(content=empty_index_message or EMPTY_INDEX, is_error=True)
             if "page_unavailable" in result.errors or "command_failed" in result.errors:
                 log_warning(f"Page command failed: {', '.join(result.errors)}")
                 return unavailable()
+            # The model receives this text, including pages read before a later operand failed.
+            observation = _observation(run_context)
+            if observation is not None:
+                for path, revision in result._read_revisions.items():
+                    try:
+                        site_path = to_site_path(path)
+                    except (ValueError, InvalidPathError):
+                        continue  # A stored name with no site path cannot be cited.
+                    observation.record(site_path, revision)
             text = result.text
             if result.truncated and not result.continuation:
                 # A byte cut can discard the error on a later operand. Put the
