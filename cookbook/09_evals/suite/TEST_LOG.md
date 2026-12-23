@@ -8,7 +8,9 @@
 
 **Result:** 2/2 cases passed with exit code 0. JSON payload written with the expected summary/cases shape. Unknown tag exited with code 2 and listed the available case names.
 
-**Re-test (2026-07-05, after the external-review fix round):** full run with `--json-output` passed 2/2 with exit code 0 and the expected payload (`tools_called: ["factorial"]`, `status: "PASS"`); the falsy-check guard rejects `expected_tool_calls=()` at construction; the `python -m agno.eval` module entry is removed.
+**Re-test (2026-07-05, after the external-review fix round):** full run with `--json-output` passed 2/2 with exit code 0 and the expected payload (`tools_called: ["factorial"]`, `status: "PASS"`); the `python -m agno.eval` module entry is removed.
+
+**Shared agent re-test:** PASS. `--list` showed both cases with the suite’s math-tutor agent without running a model.
 
 ---
 
@@ -41,5 +43,25 @@
 **Result:** The list shows the suite with both cases. The tag run reported `summary: {"total": 1, "passed": 1}` with `tools_called: ["factorial"]`; the full run `{"total": 2, "passed": 2}`. Each run is one eval run of type `suite` stamped `agent_id: "math-tutor"`, with no per-case rows beside it.
 
 Re-run with `?background=true` on `POST /eval-suites/math-tutor-quality/runs`: it answered 202 with `summary: {"total": 2, "passed": 0, "failed": 0, "status": "RUNNING"}`, and polling `GET /eval-runs/{id}` returned `{"total": 2, "passed": 2, "status": "PASS"}` with both cases once they finished.
+
+---
+
+### mock_tools.py
+
+**Status:** PASS
+
+**Description:** Ran `python cookbook/09_evals/suite/mock_tools.py --list` offline.
+
+**Result:** Both cases listed with a shared agent and separate ticket responses. Local model tests cover the tool loop. No hosted model was called.
+
+---
+
+### compare_agents.py
+
+**Status:** PASS
+
+**Description:** Ran `python cookbook/09_evals/suite/compare_agents.py --list` and exercised the full example offline with fixed responses from a stubbed `Agent.arun`.
+
+**Result:** Both cases listed. Repeated after the runner cleanup. Both answers improved and the link score increased by one in each case. No hosted model was called.
 
 ---

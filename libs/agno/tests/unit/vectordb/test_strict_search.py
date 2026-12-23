@@ -73,7 +73,7 @@ def test_chroma_outage_is_an_evaluation_error(mode, tmp_path):
     offline.query.side_effect = offline.get.side_effect = ConnectionError("offline")
     with patch.object(db, "_all_owner_collections", return_value=[offline]):
         report = evaluate(db)
-        assert report.status == "FAIL" and report.results[0].error == "ConnectionError"
+        assert report.status == "ERROR" and report.results[0].error == "ConnectionError"
         if mode != SearchType.vector:
             # Outside an evaluation these modes still degrade to an empty result.
             assert db.search("returns") == []
