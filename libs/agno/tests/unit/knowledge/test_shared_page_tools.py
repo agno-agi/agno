@@ -96,6 +96,13 @@ def tools_for(docs, files, field="score", response=None, budget=32_000):
     ]
 
 
+def captured_warnings(monkeypatch, module):
+    """Agno's logger sets propagate=False, so caplog never sees these."""
+    messages = []
+    monkeypatch.setattr(module, "log_warning", lambda message, *a, **k: messages.append(str(message)))
+    return messages
+
+
 def check_bounds(properties):
     query = properties["query"]
     assert query["minLength"] == 1 and query["maxLength"] == 500
@@ -221,6 +228,32 @@ async def test_shared_search_failures(docs, async_mode):
     assert backend.call_count == 3
 
 
+@pytest.mark.parametrize("async_mode", [False, True])
+async def test_shared_search_logs_hidden_failures(docs, async_mode, monkeypatch):
+    import agno.knowledge.page.search as search_module
+
+    warnings = captured_warnings(monkeypatch, search_module)
+    (kit,) = docs.get_tools(page_results=True, transport="shared")
+    function = (kit.async_functions if async_mode else kit.functions)["search_pages"]
+    backend = docs.asearch_pages if async_mode else docs.search_pages
+
+    async def error(arguments):
+        call = FunctionCall(function=function, arguments=arguments)
+        execution = await call.aexecute() if async_mode else call.execute()
+        return execution.result.mcp_error
+
+    assert "query" in await error({"query": ""})
+    assert warnings == []
+    wrapped = SearchUnavailable()
+    wrapped.__cause__ = RuntimeError("private")
+    for failure in (RuntimeError("private"), wrapped):
+        backend.side_effect = failure
+        assert await error(ARGS) == "search_unavailable"
+        (message,) = warnings
+        assert message.startswith("Page search failed:") and "RuntimeError" in message
+        warnings.clear()
+
+
 @pytest.mark.parametrize("as_team", [False, True])
 @pytest.mark.parametrize("async_mode", [False, True])
 async def test_shared_calls_in_a_real_run(docs, as_team, async_mode):
@@ -313,6 +346,94 @@ async def test_shared_command_limits_and_errors(docs, async_mode):
     for error in (PageError(), TimeoutError(), RuntimeError("private")):
         docs.list_pages.side_effect = error
         assert await invoke("ls /", True) == "Files offline"
+
+
+@pytest.mark.parametrize("async_mode", [False, True])
+async def test_command_reads_record_the_first_chunk_revision(docs, async_mode):
+    files = PageFileSystem(knowledge=docs)
+
+    async def run(command):
+        return await files.arun_command_result(command) if async_mode else files.run_command_result(command)
+
+    for command in ("cat /guide", "head -1 /guide", "wc /guide"):
+        docs.read_page = Mock(return_value=SimpleNamespace(text="# Guide\n", revision="r1", next_offset=None))
+        assert (await run(command))._read_revisions == {"/guide.md": "r1"}
+    docs.read_page = Mock(
+        side_effect=[
+            SimpleNamespace(text="# Guide\n", revision="r1", next_offset=24000),
+            SimpleNamespace(text="end\n", revision="r1", next_offset=None),
+        ]
+    )
+    assert (await run("cat /guide"))._read_revisions == {"/guide.md": "r1"}
+    assert docs.read_page.call_args.kwargs["revision"] == "r1"
+
+
+@pytest.mark.parametrize("async_mode", [False, True])
+async def test_shared_command_records_revisions_the_model_received(docs, async_mode):
+    from agno.knowledge.page.context import _observations
+    from agno.run.base import RunContext
+
+    files = PageFileSystem(knowledge=docs)
+    _, kit = tools_for(docs, files)
+    function = (kit.async_functions if async_mode else kit.functions)["browse"]
+    function._run_context = RunContext(run_id="run", session_id="s")
+    pages = {"/guide.md": "r1", "/guide/..md": "r2"}
+
+    def read(path, **kwargs):
+        if path == "/broken.md":
+            raise PageError()
+        if path not in pages:
+            raise PageNotFound()
+        return SimpleNamespace(text="# Guide\n", revision=pages[path], next_offset=None)
+
+    docs.read_page = Mock(side_effect=read)
+    docs.list_pages.return_value = PageList.model_construct(pages=tuple(SimpleNamespace(path=p) for p in pages))
+
+    async def invoke(cmd):
+        scope = {}
+        token = _observations.set(scope)
+        try:
+            call = FunctionCall(function=function, arguments={"command": cmd})
+            execution = await call.aexecute() if async_mode else call.execute()
+        finally:
+            _observations.reset(token)
+        return execution, scope["run"].revisions if "run" in scope else {}
+
+    execution, recorded = await invoke("cat /guide /missing")
+    assert execution.result.is_error and "# Guide" in execution.result.content
+    assert "/missing" in execution.result.content
+    assert recorded == {"/guide": {"r1"}}
+    execution, recorded = await invoke("cat /guide /broken")
+    assert execution.result.content == "Files offline" and not recorded
+    execution, recorded = await invoke("cat /guide /guide/..md")
+    assert execution.status == "success" and execution.result.content.count("# Guide") == 2
+    assert recorded == {"/guide": {"r1"}}
+
+
+@pytest.mark.parametrize("async_mode", [False, True])
+async def test_shared_command_logs_hidden_failures(docs, async_mode, monkeypatch):
+    import agno.knowledge.page.tools as tools_module
+
+    warnings = captured_warnings(monkeypatch, tools_module)
+    files = PageFileSystem(knowledge=docs)
+    _, kit = tools_for(docs, files)
+    function = (kit.async_functions if async_mode else kit.functions)["browse"]
+
+    async def invoke(cmd):
+        call = FunctionCall(function=function, arguments={"command": cmd})
+        execution = await call.aexecute() if async_mode else call.execute()
+        return execution.result.content
+
+    docs.list_pages.side_effect = RuntimeError("private")
+    assert await invoke("ls /") == "Files offline"
+    (message,) = warnings
+    assert message.startswith("Page command failed:") and "RuntimeError" in message
+    warnings.clear()
+    docs.list_pages.side_effect = None
+    docs.read_page = Mock(side_effect=PageError())
+    assert await invoke("cat /guide") == "Files offline"
+    (message,) = warnings
+    assert message.startswith("Page command failed:")
 
 
 async def test_empty_index_keeps_existing_chat_and_mcp_contracts(docs):
@@ -511,6 +632,7 @@ async def test_grounding_pins_live_page_reads(docs, source, use_async, as_team):
     if source == "context":
         options = {"context": docs.context(expand_pages=False)}
     else:
+        docs.list_pages.return_value = PageList.model_construct(pages=(SimpleNamespace(path="/guide.md"),))
         docs.read_page = Mock(return_value=SimpleNamespace(text="First", revision="r1", next_offset=None))
         options = {"tools": [PageFileSystem(knowledge=docs).tool(name="browse")]}
         responses.insert(
@@ -534,6 +656,8 @@ async def test_grounding_pins_live_page_reads(docs, source, use_async, as_team):
     )
     run = await runner.arun("guide") if use_async else runner.run("guide")
     assert run.content == answer
+    if source == "filesystem":
+        assert "First" in run.tools[0].result and not run.tools[0].tool_call_error
     assert "_page_revisions" not in run.to_dict()
     docs.aread_page = AsyncMock(return_value=SimpleNamespace(revision="r2"))
     docs.aread_full_page = AsyncMock(side_effect=PageChanged())

@@ -531,6 +531,49 @@ def test_report_omits_external_value_error_messages():
     assert "sensitive" not in json.dumps(report.to_dict())
 
 
+def _hook_eval():
+    def search(query):
+        if query == "bad":
+            raise ValueError("backend")
+        return [{"id": 1}]
+
+    return SearchEval(search=search, cases=[SearchCase("good", 1), SearchCase("bad", 1)])
+
+
+async def test_raising_case_end_hook_is_recorded_and_the_run_continues():
+    def hook(case, row):
+        raise KeyError("oops")
+
+    report = await _hook_eval().arun(on_case_end=hook)
+    assert [row.error for row in report.results] == [
+        "hook: on_case_end KeyError: 'oops'",
+        "ValueError; hook: on_case_end KeyError: 'oops'",
+    ]
+
+
+async def test_async_case_end_hook_is_rejected_without_an_unawaited_coroutine():
+    import gc
+    import warnings
+
+    async def hook(case, row):
+        pass
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        report = await _hook_eval().arun(on_case_end=hook)
+        gc.collect()
+    assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
+    for row in report.results:
+        assert "hook: on_case_end TypeError: presentation hooks must be sync callables" in row.error
+
+
+async def test_sync_case_end_hook_runs_once_per_case():
+    calls = []
+    report = await _hook_eval().arun(on_case_end=lambda case, row: calls.append((case.query, row.query)))
+    assert sorted(calls) == [("bad", "bad"), ("good", "good")]
+    assert [row.error for row in report.results] == [None, "ValueError"]
+
+
 @pytest.mark.asyncio
 async def test_blocked_sync_worker_bounds_admission_without_starting_queued_calls():
     from threading import Event

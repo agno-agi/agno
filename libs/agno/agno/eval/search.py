@@ -442,7 +442,14 @@ class SearchEval:
             async with slots:
                 row = await self._one(case, pool, capacity)
                 if on_case_end:
-                    on_case_end(case, row)
+                    # Imported only when a hook is set: eval.suite loads agents and teams.
+                    from agno.eval.suite import _call_presentation_hook
+
+                    try:
+                        _call_presentation_hook(on_case_end, case, row)
+                    except Exception as exc:
+                        message = f"hook: on_case_end {type(exc).__name__}: {exc}"
+                        row.error = "; ".join(part for part in (row.error, message) if part)
                 return row
 
         tasks = [asyncio.create_task(run_one(case)) for case in selected]
