@@ -1,5 +1,6 @@
 """One runtime serving anonymous clients and the JWT-authenticated Control Plane."""
 
+import json
 import time
 from contextlib import ExitStack
 from types import SimpleNamespace
@@ -16,7 +17,7 @@ from agno.db.sqlite import SqliteDb
 from agno.models.base import Model
 from agno.models.message import MessageMetrics
 from agno.models.response import ModelResponse
-from agno.os import AgentOS, MCPConfig
+from agno.os import AgentOS, CORSConfig, MCPConfig
 from agno.os.config import AuthorizationConfig
 from agno.os.middleware.jwt import AuthMiddleware
 from agno.os.public import PublicSurface
@@ -215,7 +216,8 @@ def test_scheduler_keeps_its_narrow_access(runtime):
     assert not runtime.limiter.calls
 
 
-def test_scoped_workflow_service_account_keeps_public_input_and_quota_rules(runtime):
+@pytest.mark.parametrize("selected", [False, True])
+def test_scoped_workflow_service_account_keeps_public_input_and_quota_rules(runtime, selected):
     from uuid import uuid4
 
     from pydantic import BaseModel
@@ -232,7 +234,7 @@ def test_scoped_workflow_service_account_keeps_public_input_and_quota_rules(runt
 
     workflow = Workflow(id="sync", input_schema=SyncInput, db=runtime.db, steps=[Step(name="sync", executor=sync)])
     runtime.os.workflows = [workflow]
-    runtime.surface.workflows = [workflow]
+    runtime.surface.workflows = [workflow] if selected else []
     runtime.os._service_account_verifier = ServiceAccountVerifier(runtime.db)
     plaintext, digest, prefix = generate_token()
     runtime.db.create_service_account(
@@ -600,3 +602,288 @@ def test_public_surface_does_not_override_mcp_auth_provider(runtime):
 
     runtime.os.mcp_auth = object()
     assert _mcp_server_is_open(runtime.os) is False
+
+
+PREVIEW = "https://docs-feature.example.com"
+PREVIEW_PATTERN = r"https://docs-[a-z0-9-]+\.example\.com"
+
+
+def browser_runtime(runtime):
+    runtime.os.cors_allowed_origins = [ORIGIN]
+    runtime.os.cors = CORSConfig(origins=[ORIGIN], origin_regex=PREVIEW_PATTERN)
+    runtime.surface.enforce_browser_origins = True
+    return TestClient(runtime.os.get_app())
+
+
+@pytest.mark.parametrize("origin", [ORIGIN, PREVIEW])
+def test_browser_policy_preflight_and_execution(runtime, origin):
+    client = browser_runtime(runtime)
+    headers = {"Origin": origin}
+    preflight = client.options("/agents/docs/runs", headers={**headers, "Access-Control-Request-Method": "POST"})
+    assert preflight.status_code == 200
+    assert preflight.headers["access-control-allow-origin"] == origin
+    response = client.post("/agents/docs/runs", headers=headers, data={"message": "hi", "stream": "false"})
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == origin
+
+
+@pytest.mark.parametrize("origin", ["https://evil.example.com", PREVIEW + ".evil.test", "null"])
+def test_unlisted_browser_origin_cannot_start_a_run(runtime, origin):
+    client = browser_runtime(runtime)
+    response = client.post("/agents/docs/runs", headers={"Origin": origin}, data={"message": "hi"})
+    assert response.status_code == 403
+    assert "access-control-allow-origin" not in response.headers
+    assert runtime.limiter.calls == []
+    preflight = client.options("/agents/docs/runs", headers={"Origin": origin, "Access-Control-Request-Method": "POST"})
+    assert preflight.status_code == 400
+
+
+@pytest.mark.parametrize("status", [401, 403, 413, 429])
+def test_preview_cors_headers_survive_auth_and_admission_errors(runtime, status):
+    client = browser_runtime(runtime)
+    headers = {"Origin": PREVIEW}
+    if status == 401:
+        response = client.get("/config", headers=headers)
+    elif status == 403:
+        response = client.get("/config", headers={**headers, **auth(token(scopes=[]))})
+    else:
+        if status == 413:
+            runtime.surface.max_body_bytes = 10
+        else:
+            runtime.limiter.allowed = False
+        response = client.post("/agents/docs/runs", headers=headers, data={"message": "a long enough request"})
+    assert response.status_code == status, response.text
+    assert response.headers["access-control-allow-origin"] == PREVIEW
+
+
+def test_browser_policy_rejects_ambiguous_origins_and_allows_non_browser_clients(runtime):
+    client = browser_runtime(runtime)
+    response = client.post(
+        "/agents/docs/runs", headers=[("Origin", ORIGIN), ("Origin", PREVIEW)], data={"message": "hi"}
+    )
+    assert response.status_code == 403
+    assert client.post("/agents/docs/runs", data={"message": "hi", "stream": "false"}).status_code == 200
+
+
+def test_browser_policy_websocket_origin(runtime):
+    client = browser_runtime(runtime)
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect("/workflows/ws", headers={"Origin": "https://evil.example.com"}):
+            pass
+    with client.websocket_connect("/workflows/ws", headers={"Origin": PREVIEW}) as socket:
+        assert socket.receive_json()["event"] == "connected"
+        socket.send_json({"action": "authenticate", "token": token()})
+        assert socket.receive_json()["event"] == "authenticated"
+
+
+def test_explicit_empty_cors_origins_do_not_reflect_auth_errors(runtime):
+    runtime.os.cors_allowed_origins = []
+    client = TestClient(runtime.os.get_app())
+    response = client.get("/config", headers={"Origin": ORIGIN})
+    assert response.status_code == 401
+    assert "access-control-allow-origin" not in response.headers
+
+
+def _mint_token(db, scopes, name=None):
+    from uuid import uuid4
+
+    from agno.db.schemas.service_accounts import ServiceAccount
+    from agno.os.service_accounts import generate_token
+
+    plaintext, digest, prefix = generate_token()
+    db.create_service_account(
+        ServiceAccount(
+            id=str(uuid4()),
+            name=name or "test-" + uuid4().hex,
+            token_hash=digest,
+            token_prefix=prefix,
+            scopes=scopes,
+        ).to_dict()
+    )
+    return plaintext
+
+
+@pytest.mark.parametrize("kind", ["agents", "teams"])
+def test_service_account_private_components_keep_bounded_admission(runtime, kind):
+    from agno.os.service_accounts import DEFAULT_SERVICE_ACCOUNT_SCOPES, ServiceAccountVerifier
+    from agno.team import Team
+
+    runtime.os.teams = [
+        Team(id="private", members=[runtime.os.agents[0]], db=runtime.db, model=AnswerModel(), telemetry=False)
+    ]
+    runtime.os._service_account_verifier = ServiceAccountVerifier(runtime.db)
+    token = _mint_token(runtime.db, [f"{kind}:private:run", f"{kind}:private:read", "config:read"], name="hook")
+    client = TestClient(runtime.os.get_app())
+    headers = auth(token)
+    route = f"/{kind}/private/runs"
+    fields = {"message": "hello", "stream": "false"}
+    assert client.post(route, data=fields).status_code == 401
+    assert client.post(route, headers=auth("agno_pat_invalid"), data=fields).status_code == 401
+    assert client.post(route, headers=auth(token + "bad"), data=fields).status_code == 401
+    for scopes in (DEFAULT_SERVICE_ACCOUNT_SCOPES, [f"{kind}:*:run"], [f"{kind}:run", f"{kind}:private:read"]):
+        assert client.post(route, headers=auth(_mint_token(runtime.db, scopes)), data=fields).status_code == 403
+    assert client.post(route, headers=headers, data={**fields, "user_id": "owner"}).status_code == 400
+    assert client.post(route, headers=headers, data={**fields, "background": "true"}).status_code == 400
+    assert client.post(route + "?user_id=owner", headers=headers, data=fields).status_code == 400
+    response = client.post(route, headers=headers, data=fields)
+    assert response.status_code == 200, response.text
+    run = response.json()
+    assert run["user_id"] == "sa:hook"
+    poll = route + "/" + run["run_id"]
+    params = {"session_id": run["session_id"]}
+    assert client.get(poll, headers=headers, params=params).status_code == 200
+    for scopes in ([f"{kind}:private:run", f"{kind}:read"], [f"{kind}:run", f"{kind}:private:read"]):
+        assert client.get(poll, headers=auth(_mint_token(runtime.db, scopes)), params=params).status_code == 403
+    assert client.get("/config", headers=headers).status_code == 404
+    assert client.get(f"/{kind}/private", headers=headers).status_code == 404
+    admin = auth(_mint_token(runtime.db, ["agent_os:admin"]))
+    for caller in (headers, admin):
+        assert client.post(poll + "/cancel", headers=caller, params=params).status_code == 404
+        assert client.post(poll + "/cancel", headers=caller, data=params).status_code == 404
+    assert client.post("/agents/docs/runs", headers=headers, data=fields).status_code == 403
+    assert runtime.limiter.calls == ["run"] * 3
+    runtime.limiter.allowed = False
+    assert client.post(route, headers=headers, data=fields).status_code == 429
+
+
+@pytest.mark.parametrize("kind", ["agents", "teams"])
+@pytest.mark.parametrize("selected", [False, True])
+def test_service_account_poll_sanitizes_failed_runs(runtime, kind, selected):
+    from agno.os.service_accounts import ServiceAccountVerifier
+    from agno.team import Team
+
+    class FailingModel(AnswerModel):
+        def invoke(self, *args, **kwargs):
+            raise RuntimeError("private-diagnostic-marker")
+
+    agent = Agent(id="failed", db=runtime.db, model=FailingModel(), telemetry=False)
+    team = Team(id="failed", members=[agent], db=runtime.db, model=FailingModel(), telemetry=False)
+    runtime.os.agents.append(agent)
+    runtime.os.teams = [team]
+    if selected:
+        runtime.surface.agents.append(agent)
+        runtime.surface.teams = [team]
+    runtime.os._service_account_verifier = ServiceAccountVerifier(runtime.db)
+    headers = auth(_mint_token(runtime.db, [f"{kind}:failed:run", f"{kind}:failed:read"]))
+    client = TestClient(runtime.os.get_app())
+    route = f"/{kind}/failed/runs"
+    response = client.post(route, headers=headers, data={"message": "hello", "stream": "true"})
+    assert "run_failed" in response.text and "private-diagnostic-marker" not in response.text
+    started = next(json.loads(line[5:]) for line in response.text.splitlines() if line.startswith("data:"))
+    poll = client.get(route + "/" + started["run_id"], headers=headers, params={"session_id": started["session_id"]})
+    assert poll.status_code == 503
+    assert poll.json()["error"]["code"] == "run_failed"
+    assert "private-diagnostic-marker" not in poll.text
+
+
+def test_selected_workflow_poll_with_manual_jwt_middleware(runtime):
+    from agno.workflow import Step, StepInput, StepOutput, Workflow
+
+    def sync(step_input: StepInput) -> StepOutput:
+        return StepOutput(content="done")
+
+    workflow = Workflow(id="sync", db=runtime.db, steps=[Step(name="sync", executor=sync)])
+    surface = PublicSurface(workflows=[workflow])
+    surface._limiter = runtime.limiter
+    app = AgentOS(
+        id="mixed-os", db=runtime.os.db, workflows=[workflow], public=surface, telemetry=False, auto_provision_dbs=False
+    ).get_app()
+    app.add_middleware(
+        AuthMiddleware, verification_keys=[KEY], algorithm="HS256", authorization=True, verify_audience=True
+    )
+    client = TestClient(app)
+    route = "/workflows/sync/runs"
+    read, run = "workflows:sync:read", "workflows:sync:run"
+    response = client.post(route, headers=auth(token([run])), data={"message": "{}", "stream": "false"})
+    assert response.status_code == 200, response.text
+    result = response.json()
+    poll = route + "/" + result["run_id"]
+    params = {"session_id": result["session_id"]}
+    assert client.get(poll, headers=auth(token([read])), params=params).status_code == 200
+    assert client.get(poll, headers=auth(token([run])), params=params).status_code == 403
+
+
+@pytest.mark.parametrize(
+    "selected,scopes,allowed",
+    [
+        (False, None, False),
+        (False, ["workflows:*:run"], False),
+        (False, ["workflows:sync:run"], True),
+        (False, ["agent_os:admin"], True),
+        (True, None, True),
+        (True, ["workflows:*:run"], True),
+        (True, ["workflows:sync:read"], False),
+    ],
+)
+def test_public_workflow_socket_respects_service_account_scopes(runtime, selected, scopes, allowed):
+    from agno.os.service_accounts import DEFAULT_SERVICE_ACCOUNT_SCOPES, ServiceAccountVerifier
+    from agno.workflow import Step, StepInput, StepOutput, Workflow
+
+    calls = []
+
+    def sync(step_input: StepInput) -> StepOutput:
+        calls.append(step_input.input)
+        return StepOutput(content="done")
+
+    workflow = Workflow(id="sync", db=runtime.db, steps=[Step(name="sync", executor=sync)])
+    runtime.os.workflows = [workflow]
+    runtime.surface.workflows = [workflow] if selected else []
+    runtime.os._service_account_verifier = ServiceAccountVerifier(runtime.db)
+    pat = _mint_token(runtime.db, DEFAULT_SERVICE_ACCOUNT_SCOPES if scopes is None else scopes)
+    client = TestClient(runtime.os.get_app())
+    with client.websocket_connect("/workflows/ws") as socket:
+        assert socket.receive_json()["event"] == "connected"
+        socket.send_json({"action": "authenticate", "token": pat})
+        assert socket.receive_json()["event"] == "authenticated"
+        assert socket.receive_json()["event"] == "authenticated"
+        socket.send_json({"action": "start-workflow", "workflow_id": "sync", "message": "deploy"})
+        if allowed:
+            for _ in range(20):
+                frame = socket.receive_text()
+                assert frame.startswith("event: ") and "WorkflowError" not in frame, frame
+                if frame.startswith("event: WorkflowCompleted"):
+                    break
+            else:
+                pytest.fail("No completion event for the authorized workflow")
+            assert calls == ["deploy"]
+        else:
+            assert socket.receive_json() == {"event": "error", "error": "Insufficient permissions to run this workflow"}
+            for action in ("continue-workflow", "reconnect"):
+                socket.send_json({"action": action, "workflow_id": "sync"})
+                assert "Insufficient permissions" in socket.receive_json()["error"]
+            assert not calls
+
+
+def test_private_service_account_http_decisions(runtime):
+    from unittest.mock import AsyncMock
+
+    from agno.os.authz.audit import token_reference
+    from agno.os.service_accounts import ServiceAccountVerifier
+
+    runtime.os._service_account_verifier = ServiceAccountVerifier(runtime.db)
+    app = runtime.os.get_app()
+    sink = AsyncMock()
+    app.state.authz_audit = sink
+    client = TestClient(app)
+    route = "/agents/private/runs"
+    fields = {"message": "hello", "stream": "false"}
+    broad = _mint_token(runtime.db, ["agents:run"], name="broad")
+    named = _mint_token(runtime.db, ["agents:private:run", "agents:private:read"], name="hook")
+    assert client.post(route, data=fields, headers=auth(broad)).status_code == 403
+    response = client.post(route, data=fields, headers=auth(named))
+    assert response.status_code == 200
+    run = response.json()
+    poll = route + "/" + run["run_id"]
+    assert client.get(poll, params={"session_id": run["session_id"]}, headers=auth(named)).status_code == 200
+
+    events = [call.args[0] for call in sink.arecord.await_args_list]
+    assert [(event.action, event.actor, event.target) for event in events] == [
+        ("access.denied", "sa:broad", "POST " + route),
+        ("access.allowed", "sa:hook", "POST " + route),
+        ("access.allowed", "sa:hook", "GET " + poll),
+    ]
+    assert events[0].metadata["reason"] == "private_component_denied"
+    assert events[0].metadata["required"] == ["agents:private:run"]
+    assert events[2].metadata["required"] == ["agents:private:read", "agents:private:run"]
+    assert events[2].metadata["token"] == token_reference(named, None)
+    assert named not in repr(events) and broad not in repr(events)

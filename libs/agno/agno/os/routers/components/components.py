@@ -18,7 +18,7 @@ from agno.db.base import (
     project_config_identity,
 )
 from agno.db.base import ComponentType as DbComponentType
-from agno.db.utils import DB_TABLE_NAME_KEYS
+from agno.db.utils import TABLE_NAME_KEYS, component_config_without_credentials, db_reference
 from agno.exceptions import AgnoError
 from agno.os.auth import get_authentication_dependency
 from agno.os.middleware.user_scope import get_scoped_user_id
@@ -41,7 +41,7 @@ from agno.os.schema import (
     ValidationErrorResponse,
 )
 from agno.os.settings import AgnoAPISettings
-from agno.os.utils import AgnoHTTPException, draft_preview_identity, may_read_draft_configs
+from agno.os.utils import AgnoHTTPException, adraft_preview_identity, draft_preview_identity, may_read_draft_configs
 from agno.registry import Registry
 from agno.utils.log import log_error, log_warning
 from agno.utils.string import generate_component_id_from_name, hash_string_sha256, validate_component_id
@@ -163,53 +163,22 @@ def _resolve_db_in_config(
     os_db: BaseDb,
     registry: Optional[Registry] = None,
 ) -> Dict[str, Any]:
-    """
-    Resolve db reference in config by looking up in registry or OS db.
-
-    If config contains a db dict with an id, this function will:
-    1. Check if the id matches the OS db
-    2. Check if the id exists in the registry
-    3. Merge the resolved db's connection details with the caller-provided
-       fields, with caller-provided fields (e.g. custom table names) taking
-       precedence. This preserves user-specified overrides like
-       ``session_table`` / ``memory_table`` while still reusing the resolved
-       db's connection configuration.
-
-    Args:
-        config: The config dict that may contain a db reference
-        os_db: The OS database instance
-        registry: Optional registry containing registered databases
-
-    Returns:
-        Updated config dict with resolved db
-    """
-    component_db = config.get("db")
-    if component_db is not None and isinstance(component_db, dict):
-        component_db_id = component_db.get("id")
-        if component_db_id is not None:
-            resolved_db = None
-            # First check if it matches the OS db
-            if component_db_id == os_db.id:
-                resolved_db = os_db
-            # Then check the registry
-            elif registry is not None:
-                resolved_db = registry.get_db(component_db_id)
-
-            # Merge resolved db with caller-provided table-name overrides.
-            # Connection-defining fields (type, db_url, db_file, db_schema,
-            # id, ...) always come from the resolved db so the caller can't
-            # redirect a referenced db to a different backend. Only the
-            # whitelisted table-name keys are taken from the caller.
-            if resolved_db is not None:
-                resolved_dict = resolved_db.to_dict()
-                table_overrides = {key: component_db[key] for key in DB_TABLE_NAME_KEYS if key in component_db}
-                config["db"] = {**resolved_dict, **table_overrides}
-            else:
-                log_error(f"Could not resolve db with id: {component_db_id}")
-    elif component_db is None and "db" in config:
-        # Explicitly set to None, remove the key
+    """Store host-defined database references and the caller's table overrides."""
+    raw = config.get("db")
+    if raw is not None and (not isinstance(raw, dict) or (not raw.get("id") and raw.get("db_url"))):
+        raise HTTPException(status_code=400, detail="Supply a database reference with an id.")
+    config = component_config_without_credentials(config, public=True)
+    block = config.get("db")
+    if block is None:
         config.pop("db", None)
-
+    elif isinstance(block, dict) and block.get("id"):
+        db_id = block["id"]
+        resolved: Optional[Union[BaseDb, AsyncBaseDb]] = os_db if db_id == os_db.id else None
+        if resolved is None and registry is not None:
+            resolved = registry.get_db(db_id)
+        if resolved is not None:
+            overrides = {k: v for k, v in block.items() if k in TABLE_NAME_KEYS}
+            config["db"] = {**db_reference(resolved.to_dict()), **overrides}
     return config
 
 
@@ -406,60 +375,6 @@ def _validate_pinned_versions_readable(
         raise HTTPException(status_code=404, detail=f"Config {child_id} v{child_version} not found")
 
 
-def _redact_db_connection(value: Any) -> Any:
-    """Strip connection-defining fields from every ``db`` block in a config.
-
-    ``_resolve_db_in_config`` stores the resolved database's full ``to_dict()``
-    so the component rebuilds without the registry. That dict carries whatever
-    the adapter exposes -- ``db_url`` with its credentials on Postgres, a
-    ``db_file`` path on SQLite, a plaintext ``password`` on ClickHouse -- and
-    publishing a component now makes its config readable by every actor.
-
-    The keep-list is positive, not a list of secrets to remove: an adapter that
-    grows a new connection field must not silently start leaking it. What
-    survives is what a reader legitimately needs to understand the component --
-    which database it points at, and which tables it uses.
-    """
-    if isinstance(value, list):
-        return [_redact_db_connection(item) for item in value]
-    if not isinstance(value, dict):
-        return value
-    redacted = {key: _redact_db_connection(item) for key, item in value.items()}
-    db_block = redacted.get("db")
-    if isinstance(db_block, dict):
-        redacted["db"] = {
-            key: item for key, item in db_block.items() if key in ("id", "type") or key.endswith("_table")
-        }
-    return redacted
-
-
-def _config_response(
-    config: Dict[str, Any], component_row: Optional[Dict[str, Any]], scoped_user_id: Optional[str]
-) -> ComponentConfigResponse:
-    """A config as this caller may read it.
-
-    Redaction is for configs the caller cannot write back, so it is decided by
-    the write rule itself rather than by a second rule of its own. The only
-    write the API offers is a whole config: hand a caller a redacted body it is
-    allowed to save, and the next save stores the redaction, destroying the
-    connection - permanently for a nested block, since the resolver repairs
-    only the top-level one.
-
-    So the predicate here is exactly the negation of ``_require_write_ownership``:
-    a caller that guard would refuse reads the config without the database's
-    connection details, and a caller it would let through reads it whole. Both
-    rules must read the SAME identity - ``get_scoped_user_id`` - because it is
-    the one that honours ``user_isolation``; deciding reads from a different
-    identity is what let the two disagree.
-    """
-    owner = (component_row or {}).get("user_id")
-    if scoped_user_id is not None and owner != scoped_user_id:
-        blob = config.get("config")
-        if isinstance(blob, dict):
-            config = {**config, "config": _redact_db_connection(blob)}
-    return ComponentConfigResponse(**config)
-
-
 def _require_write_ownership(existing: Dict[str, Any], scoped_user_id: Optional[str], verb: str = "modify") -> None:
     """Refuse a scoped caller writing to a component it does not own.
 
@@ -476,6 +391,63 @@ def _require_write_ownership(existing: Dict[str, Any], scoped_user_id: Optional[
         raise HTTPException(status_code=403, detail=f"Cannot {verb} shared component")
     if owner != scoped_user_id:
         raise HTTPException(status_code=403, detail=f"Cannot {verb} component owned by another user")
+
+
+def _config_agent_sdk(config: Optional[Dict[str, Any]]) -> Optional[str]:
+    """The adapter a stored agent config names, or None for an Agent config."""
+    from agno.agents._storage import is_external_agent_config
+
+    if config is None or not is_external_agent_config(config):
+        return None
+    return str(config["sdk"])
+
+
+def _keep_agent_sdk(db: BaseDb, existing: Dict[str, Any], metadata: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Row metadata for a component update, keeping the adapter its stored config names."""
+    if str(existing.get("component_type")) != ComponentType.AGENT.value:
+        return metadata
+    from agno.agents._storage import stored_agent_sdk, with_agent_sdk
+
+    stored = stored_agent_sdk(db, str(existing["component_id"]))
+    return with_agent_sdk(metadata, stored[1] if stored else None)
+
+
+def _describe_agent_kind(sdk: Optional[str]) -> str:
+    return "an Agent" if sdk is None else f"a {sdk!r} external agent"
+
+
+def _require_agent_kind_kept(db: BaseDb, existing: Dict[str, Any], config: Optional[Dict[str, Any]]) -> None:
+    """Refuse a config version that would change what an agent component loads as.
+
+    The SDK save() refuses an Agent over a stored external agent and the
+    reverse; the config routes write versions of the same catalog and hold the
+    same rule, so an id never switches runtime through a config write.
+    """
+    if config is None or str(existing.get("component_type")) != ComponentType.AGENT.value:
+        return
+    from agno.agents._storage import require_same_agent_kind
+
+    require_same_agent_kind(db, str(existing["component_id"]), _config_agent_sdk(config))
+
+
+def _require_version_kind_kept(db: BaseDb, existing: Dict[str, Any], version: int) -> None:
+    """Refuse making current a version whose agent kind differs from the live one."""
+    if str(existing.get("component_type")) != ComponentType.AGENT.value:
+        return
+    live_version = existing.get("current_version")
+    if not isinstance(live_version, int) or live_version == version:
+        return
+    target = db.get_config(component_id=str(existing["component_id"]), version=version)
+    live = db.get_config(component_id=str(existing["component_id"]), version=live_version)
+    if not isinstance(target, dict) or not isinstance(live, dict):
+        return
+    target_sdk = _config_agent_sdk(target.get("config"))
+    live_sdk = _config_agent_sdk(live.get("config"))
+    if target_sdk != live_sdk:
+        raise ValueError(
+            f"Version {version} of {existing['component_id']!r} is stored as {_describe_agent_kind(target_sdk)} "
+            f"while the live version is {_describe_agent_kind(live_sdk)}; a component cannot change kind."
+        )
 
 
 def _resolve_member_links(
@@ -512,7 +484,7 @@ def _resolve_member_links(
         member_type = member.get("type")
         if member_type == "agent":
             child_id = member.get("agent_id")
-            in_registry = bool(registry and child_id and registry.get_agent(child_id) is not None)
+            in_registry = bool(registry and isinstance(child_id, str) and registry.get_agent(child_id) is not None)
         elif member_type == "team":
             child_id = member.get("team_id")
             in_registry = bool(registry and child_id and registry.get_team(child_id) is not None)
@@ -808,6 +780,9 @@ def attach_routes(
                 if problem is not None:
                     raise HTTPException(status_code=400, detail=problem)
 
+            if registry is not None and component_id in registry.excluded_component_ids:
+                raise HTTPException(status_code=409, detail="This component is excluded from the registry")
+
             # Prepare config - ensure it's a dict and resolve db reference
             config = body.config or {}
             config = _resolve_db_in_config(config, db, registry)
@@ -850,12 +825,23 @@ def attach_routes(
                 db, config, links=links, scoped_user_id=scoped_user_id, own_component_id=component_id
             )
 
+            # Falls back to the unscoped JWT sub so admin-created components still carry an owner.
+            creator_user_id = scoped_user_id or getattr(request.state, "user_id", None)
+
+            _validate_referenced_component_ownership(
+                db, config, links=links, scoped_user_id=scoped_user_id, own_component_id=component_id
+            )
+
+            from agno.agents._storage import with_agent_sdk
+
             component, _config = db.create_component_with_config(
                 component_id=component_id,
                 component_type=DbComponentType(body.component_type.value),
                 name=body.name,
                 description=body.description,
-                metadata=body.metadata,
+                metadata=with_agent_sdk(
+                    body.metadata, _config_agent_sdk(config) if body.component_type == ComponentType.AGENT else None
+                ),
                 config=config,
                 label=body.label,
                 stage=body.stage or "draft",
@@ -956,7 +942,7 @@ def attach_routes(
             if body.description is not None:
                 update_kwargs["description"] = body.description
             if body.metadata is not None:
-                update_kwargs["metadata"] = body.metadata
+                update_kwargs["metadata"] = _keep_agent_sdk(db, existing, body.metadata)
             if body.component_type is not None:
                 update_kwargs["component_type"] = DbComponentType(body.component_type)
             # Whether this request changes anything of its own decides how a
@@ -1152,10 +1138,10 @@ def attach_routes(
             if component_row is None:
                 raise HTTPException(status_code=404, detail=f"Component {component_id} not found")
             configs = db.list_configs(component_id, include_config=include_config)
-            actor, privileged = draft_preview_identity(request)
+            actor, privileged = await adraft_preview_identity(request)
             if not may_read_draft_configs(component_row, actor, privileged):
                 configs = [c for c in configs if c.get("stage") == "published"]
-            return [_config_response(c, component_row, scoped_user_id) for c in configs]
+            return [ComponentConfigResponse(**c) for c in configs]
         except HTTPException:
             raise
         except AgnoError as e:
@@ -1187,6 +1173,7 @@ def attach_routes(
             _require_write_ownership(existing, scoped_user_id)
             # Resolve db from config if present
             config_data = body.config or {}
+            _require_agent_kind_kept(db, existing, config_data)
             config_data = _resolve_db_in_config(config_data, db, registry)
 
             _validate_referenced_component_ownership(
@@ -1254,6 +1241,7 @@ def attach_routes(
             # Resolve db from config if present
             config_data = body.config
             if config_data is not None:
+                _require_agent_kind_kept(db, existing, config_data)
                 config_data = _resolve_db_in_config(config_data, db, registry)
 
             _validate_referenced_component_ownership(
@@ -1319,7 +1307,7 @@ def attach_routes(
             config = db.get_config(component_id)
             if config is None:
                 raise HTTPException(status_code=404, detail=f"No current config for {component_id}")
-            return _config_response(config, component_row, scoped_user_id)
+            return ComponentConfigResponse(**config)
         except HTTPException:
             raise
         except AgnoError as e:
@@ -1348,7 +1336,7 @@ def attach_routes(
             if component_row is None:
                 raise HTTPException(status_code=404, detail=f"Component {component_id} not found")
             config = db.get_config(component_id, version=version)
-            actor, privileged = draft_preview_identity(request)
+            actor, privileged = await adraft_preview_identity(request)
             if (
                 config is not None
                 and config.get("stage") != "published"
@@ -1360,7 +1348,7 @@ def attach_routes(
 
             if config is None:
                 raise HTTPException(status_code=404, detail=f"Config {component_id} v{version} not found")
-            return _config_response(config, component_row, scoped_user_id)
+            return ComponentConfigResponse(**config)
         except HTTPException:
             raise
         except AgnoError as e:
@@ -1431,6 +1419,7 @@ def attach_routes(
             # Reads share on publish; writes stay owner-scoped.
             _require_write_ownership(existing, scoped_user_id)
             _reject_unsupported_guard(body.guard if body else None, "current_version")
+            _require_version_kind_kept(db, existing, version)
             success = db.set_current_version(
                 component_id,
                 version=version,

@@ -4,14 +4,33 @@ import re
 import unicodedata
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
+from pydantic.json_schema import SkipJsonSchema
+
+from agno.scheduler.cron import CRON_NAMES_DIFFER, one_cron
 
 _NAME_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9 ._-]*$")
 
 
+def _use_sent_cron(model: Any) -> None:
+    """Store the cron an update sent under either name in cron_expr, which the handlers read."""
+    sent = model.model_fields_set
+    if {"cron", "cron_expr"} <= sent and model.cron != model.cron_expr:
+        raise ValueError(CRON_NAMES_DIFFER)
+    if "cron" in sent:
+        model.cron_expr = model.cron
+
+
 class ScheduleCreate(BaseModel):
     name: str = Field(..., max_length=255)
-    cron_expr: str = Field(..., max_length=128)
+    cron: str = Field(
+        default="",
+        max_length=128,
+        exclude=True,
+        description="An empty or omitted cron makes the schedule on demand; it runs only through trigger.",
+    )
+    # The earlier name of cron: still read, and left out of the schema.
+    cron_expr: SkipJsonSchema[str] = Field(default="", max_length=128)
     endpoint: str = Field(..., max_length=512)
     method: str = Field(default="POST", max_length=10)
     description: Optional[str] = Field(default=None, max_length=1024)
@@ -48,10 +67,29 @@ class ScheduleCreate(BaseModel):
             raise ValueError("Endpoint must not contain whitespace or control characters")
         return v
 
+    @model_validator(mode="after")
+    def one_cron_value(self) -> "ScheduleCreate":
+        # An empty value is the default, so it does not count as given.
+        cron = one_cron(self.cron or None, self.cron_expr or None)
+        if cron is not None:
+            self.cron = self.cron_expr = cron
+        return self
+
 
 class ScheduleUpdate(BaseModel):
+    # Populated by the Routine handler after loading the row. Never populated from request JSON.
+    _routine_before: Optional[Dict[str, Any]] = PrivateAttr(default=None)
+    _binding_selected: bool = PrivateAttr(default=False)
+
     name: Optional[str] = Field(default=None, max_length=255)
-    cron_expr: Optional[str] = Field(default=None, max_length=128)
+    cron: Optional[str] = Field(
+        default=None,
+        max_length=128,
+        exclude=True,
+        description="An empty cron makes the schedule on demand; it runs only through trigger. Omit to keep the current cron.",
+    )
+    # The earlier name of cron: still read, and left out of the schema.
+    cron_expr: SkipJsonSchema[Optional[str]] = Field(default=None, max_length=128)
     endpoint: Optional[str] = Field(default=None, max_length=512)
     method: Optional[str] = Field(default=None, max_length=10)
     description: Optional[str] = Field(default=None, max_length=1024)
@@ -93,6 +131,7 @@ class ScheduleUpdate(BaseModel):
     def reject_null_required_fields(self) -> "ScheduleUpdate":
         non_nullable = (
             "name",
+            "cron",
             "cron_expr",
             "endpoint",
             "method",
@@ -102,9 +141,12 @@ class ScheduleUpdate(BaseModel):
             "retry_delay_seconds",
         )
         data = self.model_dump(exclude_unset=True)
+        if "cron" in self.model_fields_set:
+            data["cron"] = self.cron
         for field_name in non_nullable:
             if field_name in data and data[field_name] is None:
                 raise ValueError(f"'{field_name}' cannot be set to null")
+        _use_sent_cron(self)
         return self
 
 
@@ -117,7 +159,8 @@ class ScheduleResponse(BaseModel):
     method: str
     endpoint: str
     payload: Optional[Dict[str, Any]] = None
-    cron_expr: str
+    cron: Optional[str] = None
+    cron_expr: Optional[str] = Field(default=None, description="The earlier name of cron; it holds the same value.")
     timezone: str
     timeout_seconds: int
     max_retries: int
@@ -134,6 +177,28 @@ class ScheduleResponse(BaseModel):
     created_at: Optional[int] = None
     updated_at: Optional[int] = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def cron_under_both_names(cls, data: Any) -> Any:
+        """A stored row has cron_expr only; the response carries it as cron too."""
+        if isinstance(data, dict) and "cron" not in data and "cron_expr" in data:
+            return {**data, "cron": data["cron_expr"]}
+        return data
+
+    @field_validator("cron", "cron_expr", mode="before")
+    @classmethod
+    def public_cron(cls, value: Optional[str]) -> Optional[str]:
+        from agno.scheduler.cron import is_on_demand
+
+        return None if value is None or is_on_demand(value) else value
+
+    @field_validator("payload", mode="before")
+    @classmethod
+    def hide_authorization(cls, value: Any) -> Any:
+        from agno.run.authorization import public_payload
+
+        return public_payload(value)
+
 
 class ScheduleStateResponse(BaseModel):
     """Trimmed response for state-changing operations (enable/disable)."""
@@ -148,7 +213,7 @@ class ScheduleStateResponse(BaseModel):
 class ScheduleRunResponse(BaseModel):
     id: str
     schedule_id: str
-    # Denormalised from the parent schedule when the run is recorded.
+    # Execution identity: the principal used to execute the run, including a bound Routine service account.
     user_id: Optional[str] = None
     attempt: int
     triggered_at: Optional[int] = None

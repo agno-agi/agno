@@ -8,10 +8,15 @@ from types import SimpleNamespace
 import pytest
 
 from agno.eval import suite
-from agno.eval.suite import Case, CaseResult, JudgeMode, SuiteResult, acli, arun_cases, cli, run_cases
+from agno.eval.suite import Case, CaseResult, EvalSuite, JudgeMode, SuiteResult, acli, arun_cases, cli, run_cases
 from agno.models.response import ToolExecution
 from agno.run.agent import RunErrorEvent, RunOutput, ToolCallCompletedEvent, ToolCallStartedEvent
 from agno.run.base import RunStatus
+
+
+def _counts(summary: dict) -> dict:
+    """The summary's counts and status, without its duration and metrics."""
+    return {key: summary[key] for key in ("total", "passed", "failed", "status")}
 
 
 def _output(**kwargs):
@@ -50,11 +55,36 @@ class StubAgent:
         self._emit_output = emit_output
         self.run_count = 0
         self.session_ids = []
+        self.inputs = []
+        self.run_arguments = []
         self.loops = []
 
-    async def arun(self, *, input, stream, stream_events, yield_run_output, session_id):
+    async def arun(
+        self,
+        *,
+        input,
+        stream,
+        stream_events,
+        yield_run_output,
+        session_id,
+        user_id,
+        session_state,
+        dependencies,
+        metadata,
+        knowledge_filters,
+    ):
         self.run_count += 1
         self.session_ids.append(session_id)
+        self.inputs.append(input)
+        self.run_arguments.append(
+            {
+                "user_id": user_id,
+                "session_state": session_state,
+                "dependencies": dependencies,
+                "metadata": metadata,
+                "knowledge_filters": knowledge_filters,
+            }
+        )
         self.loops.append(asyncio.get_running_loop())
         if self._error is not None:
             raise self._error
@@ -95,9 +125,10 @@ def _install_fake_evals(
             self.kwargs = kwargs
             judge_instances.append(self)
 
-        async def arun(self, *, input, output):
+        async def arun(self, *, input, output, run_metrics=None):
             self.input = input
             self.output = output
+            self.run_metrics = run_metrics
             if judge_delay:
                 await asyncio.sleep(judge_delay)
             if judge_error is not None:
@@ -149,6 +180,57 @@ def test_case_with_falsy_checks_raises():
         Case(name="x", agent=StubAgent(), input="q", criteria="")
     with pytest.raises(ValueError, match="has no checks"):
         Case(name="x", agent=StubAgent(), input="q", expected_tool_calls=())
+
+
+def test_run_cases_accepts_an_eval_suite(monkeypatch):
+    # The wrapper stands in for its cases, so one file can serve a suite and run it in CI.
+    _install_fake_evals(monkeypatch)
+    eval_suite = EvalSuite(id="s", cases=(_make_case(name="a", tags=("smoke",)), _make_case(name="b")))
+
+    result = run_cases(eval_suite, tag="smoke")
+
+    assert [r.name for r in result.results] == ["a"]
+    assert cli(eval_suite, argv=["--list"]) == 0
+
+
+def test_judge_metrics_are_added_to_the_case_run_metrics(monkeypatch):
+    # The judge gets a copy of the case's run metrics, and the payload carries the copy.
+    from agno.metrics import RunMetrics
+
+    judge_instances, _ = _install_fake_evals(monkeypatch)
+    run_metrics = RunMetrics(input_tokens=10, output_tokens=5, total_tokens=15)
+    case = _make_case(agent=StubAgent(output=_output(content="stub response", metrics=run_metrics)))
+
+    result = run_cases([case])
+    # The judge adds its own tokens to the copy it was given, as accumulate_eval_metrics does.
+    judge_instances[0].run_metrics.total_tokens += 7
+
+    assert judge_instances[0].run_metrics is not run_metrics
+    assert result.to_dict()["cases"][0]["metrics"]["total_tokens"] == 22
+    # The run itself, which a cached session holds, keeps only the agent's tokens.
+    assert run_metrics.total_tokens == 15
+
+
+def test_suite_summary_sums_the_case_metrics_and_each_case_links_its_run(monkeypatch):
+    # The summary carries the suite's totals, as a workflow run sums its steps', and each case its run id.
+    from agno.metrics import RunMetrics
+
+    _install_fake_evals(monkeypatch)
+    cases = [
+        _make_case(
+            name=name,
+            agent=StubAgent(
+                output=_output(content="ok", run_id=f"run-{name}", metrics=RunMetrics(total_tokens=tokens))
+            ),
+        )
+        for name, tokens in (("a", 10), ("b", 5))
+    ]
+
+    payload = run_cases(cases).to_dict()
+
+    assert payload["summary"]["metrics"]["total_tokens"] == 15
+    assert payload["summary"]["duration_seconds"] == round(sum(c["duration_seconds"] for c in payload["cases"]), 3)
+    assert [c["run_id"] for c in payload["cases"]] == ["run-a", "run-b"]
 
 
 def test_empty_expected_tool_calls_with_criteria_skips_reliability(monkeypatch):
@@ -277,7 +359,14 @@ def test_unknown_tag_returns_empty_suite(monkeypatch):
     assert agent.run_count == 0
     # An empty selection must not green-light a CI gate comparing == "PASS"
     assert result.status == "FAIL"
-    assert result.to_dict()["summary"] == {"total": 0, "passed": 0, "failed": 0, "status": "FAIL"}
+    assert result.to_dict()["summary"] == {
+        "total": 0,
+        "passed": 0,
+        "failed": 0,
+        "status": "FAIL",
+        "duration_seconds": 0.0,
+        "metrics": None,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -358,6 +447,22 @@ def test_cancelled_run_is_not_judged(monkeypatch):
     assert reliability_instances == []
 
 
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="Task.cancelling() needed to tell a real cancel apart")
+def test_cancelled_error_raised_inside_a_case_fails_only_that_case(monkeypatch):
+    # A tool can raise CancelledError while the task itself is not cancelled; the suite goes on.
+    _install_fake_evals(monkeypatch)
+    cases = [
+        _make_case(name="raises", agent=StubAgent(error=asyncio.CancelledError())),
+        _make_case(name="answers", agent=StubAgent(output=_output(content="ok"))),
+    ]
+
+    results = run_cases(cases).results
+
+    assert results[0].error == "agent: CancelledError"
+    assert results[0].passed is False
+    assert results[1].error is None
+
+
 def test_team_labels_errors_as_team(monkeypatch):
     # A team reports failures as 'team:', not 'agent:' - the label follows team=.
     _install_fake_evals(monkeypatch)
@@ -418,7 +523,7 @@ def test_cancelled_run_aborts_the_suite_and_records_skipped_cases(monkeypatch):
     # disagree with to_dict() about how many cases the suite accounted for.
     assert ended == [("interrupted", False), ("never_run", True)]
     payload = result.to_dict()
-    assert payload["summary"] == {"total": 2, "passed": 0, "failed": 2, "status": "FAIL"}
+    assert _counts(payload["summary"]) == {"total": 2, "passed": 0, "failed": 2, "status": "FAIL"}
     assert [case["skipped"] for case in payload["cases"]] == [False, True]
 
 
@@ -861,7 +966,9 @@ def test_to_dict_matches_contract(monkeypatch):
 
     payload = run_cases([case]).to_dict()
 
-    assert payload["summary"] == {"total": 1, "passed": 1, "failed": 0, "status": "PASS"}
+    assert _counts(payload["summary"]) == {"total": 1, "passed": 1, "failed": 0, "status": "PASS"}
+    assert list(payload["summary"]) == ["total", "passed", "failed", "status", "duration_seconds", "metrics"]
+    assert payload["summary"]["duration_seconds"] == payload["cases"][0]["duration_seconds"]
     case_payload = payload["cases"][0]
     assert list(case_payload.keys()) == [
         "name",
@@ -883,6 +990,8 @@ def test_to_dict_matches_contract(monkeypatch):
         "score_value",
         "score_passed",
         "score_reason",
+        "metrics",
+        "run_id",
     ]
     assert case_payload["name"] == "capital_of_france"
     assert case_payload["agent_id"] == "geo-agent"
@@ -910,7 +1019,7 @@ def test_failed_suite_summary(monkeypatch):
     _install_fake_evals(monkeypatch, judge_passed=False)
     payload = run_cases([_make_case(name="a"), _make_case(name="b")]).to_dict()
 
-    assert payload["summary"] == {"total": 2, "passed": 0, "failed": 2, "status": "FAIL"}
+    assert _counts(payload["summary"]) == {"total": 2, "passed": 0, "failed": 2, "status": "FAIL"}
 
 
 # ---------------------------------------------------------------------------
@@ -1176,7 +1285,7 @@ def test_cli_json_output_writes_payload(monkeypatch, tmp_path):
 
     assert exit_code == 0
     payload = json.loads(json_path.read_text(encoding="utf-8"))
-    assert payload["summary"] == {"total": 1, "passed": 1, "failed": 0, "status": "PASS"}
+    assert _counts(payload["summary"]) == {"total": 1, "passed": 1, "failed": 0, "status": "PASS"}
     assert payload["cases"][0]["name"] == "json_case"
 
 
@@ -1655,16 +1764,16 @@ def test_case_scorer_inside_timeout_and_gradeable_only(monkeypatch):
 
 
 def test_suite_to_dict_is_additive(monkeypatch):
-    # With no scorer configured the payload is byte-identical except for the three new
-    # null keys at the end of the case payload. This is the frozen CI contract.
+    # With no scorer configured the payload is byte-identical except for the new keys
+    # appended at the end of the case payload. This is the frozen CI contract.
     _install_fake_evals(monkeypatch)
 
     payload = run_cases([_make_case()]).to_dict()
 
     case_payload = payload["cases"][0]
     keys = list(case_payload.keys())
-    assert keys[-3:] == ["score_value", "score_passed", "score_reason"]
-    assert keys[:-3] == [
+    assert keys[-5:] == ["score_value", "score_passed", "score_reason", "metrics", "run_id"]
+    assert keys[:-5] == [
         "name",
         "agent_id",
         "team_id",
@@ -1779,6 +1888,8 @@ def test_case_positional_construction_unchanged():
     assert case.setup is setup_fn
     assert case.teardown is teardown_fn
     assert case.scorer is None and case.expected is None
+    assert case.session_id is None and case.user_id is None and case.session_state is None
+    assert case.dependencies is None and case.metadata is None and case.knowledge_filters is None
 
 
 def test_case_result_positional_construction_unchanged():
@@ -1814,3 +1925,160 @@ def test_case_and_case_result_type_hints_resolve():
 
     assert typing.get_type_hints(Case)["scorer"] is not None
     assert typing.get_type_hints(CaseResult)["score"] is not None
+
+
+# ---------------------------------------------------------------------------
+# Run arguments (session_id, user_id, session_state, dependencies, metadata, knowledge_filters)
+# and Message input
+# ---------------------------------------------------------------------------
+
+
+def test_session_id_replaces_the_generated_session(monkeypatch):
+    _install_fake_evals(monkeypatch)
+    agent = StubAgent()
+    case = _make_case(agent=agent, session_id="booking-1")
+
+    suite_result = run_cases([case])
+    result = suite_result.results[0]
+
+    assert agent.session_ids == ["booking-1"]
+    assert result.session_id == "booking-1"
+    assert suite_result.to_dict()["cases"][0]["session_id"] == "booking-1"
+
+
+def test_cases_sharing_a_session_id_run_in_the_same_session(monkeypatch):
+    _install_fake_evals(monkeypatch)
+    agent = StubAgent()
+    cases = [
+        _make_case(agent=agent, name="turn_1", session_id="booking-1"),
+        _make_case(agent=agent, name="turn_2", session_id="booking-1"),
+        _make_case(agent=agent, name="unrelated"),
+    ]
+
+    results = run_cases(cases).results
+
+    assert agent.session_ids[:2] == ["booking-1", "booking-1"]
+    assert agent.session_ids[2].startswith("eval-unrelated-")
+    assert [result.session_id for result in results] == agent.session_ids
+
+
+def test_run_arguments_are_forwarded_to_the_run(monkeypatch):
+    _install_fake_evals(monkeypatch)
+    agent = StubAgent()
+    run_arguments = {
+        "user_id": "lead-42",
+        "session_state": {"calendar_id": "cal-1"},
+        "dependencies": {"plan": "pro"},
+        "metadata": {"source": "eval"},
+        "knowledge_filters": {"team": "alpha"},
+    }
+
+    run_cases([_make_case(agent=agent, **run_arguments)])
+
+    assert agent.run_arguments == [run_arguments]
+
+
+def test_run_arguments_default_to_none(monkeypatch):
+    _install_fake_evals(monkeypatch)
+    agent = StubAgent()
+
+    run_cases([_make_case(agent=agent)])
+
+    assert agent.run_arguments == [
+        dict.fromkeys(("user_id", "session_state", "dependencies", "metadata", "knowledge_filters"))
+    ]
+
+
+def test_session_state_is_copied_for_each_run(monkeypatch):
+    # A run writes into the session_state it is handed; the case keeps its declared
+    # state so a second run of the same case starts from it.
+    _install_fake_evals(monkeypatch)
+
+    class MutatingAgent(StubAgent):
+        async def arun(self, *, session_state, **kwargs):
+            async for event in super().arun(session_state=session_state, **kwargs):
+                yield event
+            session_state["contact"]["booked"] = True
+
+    agent = MutatingAgent()
+    case = _make_case(agent=agent, session_state={"contact": {"id": "c-1"}})
+
+    run_cases([case])
+    run_cases([case])
+
+    assert case.session_state == {"contact": {"id": "c-1"}}
+    assert agent.run_arguments[0]["session_state"] is not agent.run_arguments[1]["session_state"]
+
+
+def test_dependencies_are_copied_for_each_run(monkeypatch):
+    # A tool appending to a nested value must not change the case's dict for the next run;
+    # a value deepcopy cannot handle is passed through as the same object.
+    _install_fake_evals(monkeypatch)
+
+    class MutatingAgent(StubAgent):
+        async def arun(self, *, dependencies, **kwargs):
+            async for event in super().arun(dependencies=dependencies, **kwargs):
+                yield event
+            dependencies["notes"].append("hello")
+
+    class Uncopyable:
+        def __deepcopy__(self, memo):
+            raise TypeError("cannot copy")
+
+    agent = MutatingAgent()
+    client = Uncopyable()
+    case = _make_case(agent=agent, dependencies={"notes": [], "client": client})
+
+    run_cases([case])
+    run_cases([case])
+
+    assert case.dependencies == {"notes": [], "client": client}
+    assert [run["dependencies"]["notes"] for run in agent.run_arguments] == [["hello"], ["hello"]]
+    assert agent.run_arguments[0]["dependencies"]["client"] is client
+
+
+def test_team_case_forwards_run_arguments(monkeypatch):
+    _install_fake_evals(monkeypatch)
+    team = StubAgent(id="research-team")
+    case = Case(name="t", team=team, input="q", criteria="c", session_id="booking-1", user_id="lead-42")
+
+    result = run_cases([case]).results[0]
+
+    assert result.session_id == "booking-1"
+    assert team.session_ids == ["booking-1"]
+    assert team.run_arguments[0]["user_id"] == "lead-42"
+
+
+def test_message_input_is_passed_to_the_run_and_its_text_to_the_judge(monkeypatch):
+    from agno.media import Image
+    from agno.models.message import Message
+
+    judge_instances, _ = _install_fake_evals(monkeypatch)
+    agent = StubAgent()
+    message = Message(
+        role="user", content="What colour is this image?", images=[Image(url="https://example.com/red.png")]
+    )
+
+    run_cases([_make_case(agent=agent, input=message)])
+
+    assert agent.inputs == [message]
+    assert judge_instances[0].input == "What colour is this image?"
+
+
+def test_message_input_with_content_parts_gives_the_judge_the_text_parts_only(monkeypatch):
+    # An image-first parts list must not reach the judge as a json dump of the media.
+    from agno.models.message import Message
+
+    judge_instances, _ = _install_fake_evals(monkeypatch)
+    message = Message(
+        role="user",
+        content=[
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}},
+            {"type": "text", "text": "What colour is this image?"},
+            {"type": "text", "text": "One word."},
+        ],
+    )
+
+    run_cases([_make_case(input=message)])
+
+    assert judge_instances[0].input == "What colour is this image?\nOne word."

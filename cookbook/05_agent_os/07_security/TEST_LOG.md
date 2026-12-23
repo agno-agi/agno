@@ -1,6 +1,22 @@
 # Test Log: 07_security
 
-Last updated: 2026-08-07
+Last updated: 2026-11-24
+
+Added `multiple_verification_keys.py` for several comma-separated keys in
+`JWT_VERIFICATION_KEY`. Ran it and `asymmetric_keys.py` with the branch's `.venv`, with
+`AgentOS.serve()` stubbed so each file builds its app, runs its smoke and returns. Both exit 0.
+
+Earlier (2026-09-24):
+
+After the low-severity authorization fixes, re-ran `asymmetric_keys.py`, `basic_scopes.py`,
+`excluded_routes.py`, `per_resource_scopes.py`, `service_accounts.py`, `test_scopes.py`,
+`user_isolation.py` and `user_isolation_knowledge.py` with `.venvs/demo` against the branch's
+`libs/agno`, with `AgentOS.serve()` stubbed so each file builds its app and returns. All exit 0.
+`test_scopes.py` prints "RBAC enforcement smoke passed" and `user_isolation_knowledge.py` prints
+"Per-user knowledge ownership smoke passed"; the 403 and 404 lines in the second are the refusals
+it checks for.
+
+Earlier (2026-08-07):
 
 Server verification used `.venvs/demo` with the pinned worktree library on
 `PYTHONPATH`. The ten local server examples (`basic_scopes.py`,
@@ -35,6 +51,21 @@ verification enabled, then exercised its REST routes with a FastAPI
 key, and verified it in AgentOS with only the public key.
 
 **Result:** Audience-bound `GET /agents` returned 200.
+
+---
+
+### multiple_verification_keys.py
+
+**Status:** PASS
+
+**Test mode:** LIVE
+
+**Description:** Generated three RS256 key pairs, put two public keys in
+`JWT_VERIFICATION_KEY` separated by a comma, and built an AgentOS with
+`authorization=True`. Signed a token with each private key and called `GET /agents`.
+
+**Result:** The first and second issuers' tokens returned 200. The token signed by the
+key AgentOS was not given returned 401.
 
 ---
 
@@ -191,5 +222,38 @@ pytest.
 reader agent/team/workflow runs 403; authorized local workflow run 200;
 component create 403; admin config 200; mismatched audience 401. Pytest
 reported `1 passed`.
+
+---
+
+### declared_service_accounts.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/05_agent_os/07_security/declared_service_accounts.py` with temporary SQLite and PostgreSQL 18. The first PostgreSQL run rejected an unstructured message. Updated the example to send a typed release payload and reran both variants.
+
+**Result:** Both variants issued an expiring credential, ran and read the private workflow as `sa:docs-sync-worker`, revoked the credential and verified a 401 on reuse. PostgreSQL also served with anonymous Docs chat configured. Reran both variants after switching to automatic startup binding. Both passed without a separate administrator synchronization step.
+
+---
+
+### declared_service_accounts_server.py
+
+**Status:** PASS
+
+Started the server on loopback with a temporary RS256 key and administrator JWT.
+Tested SQLite and a dedicated PostgreSQL database with PublicSurface. Verified
+the CORS header for localhost:3000, listed accounts, issued a named credential,
+and started and polled sync-docs as sa:docs-sync-worker. The credential worked
+after a server restart. Anonymous requests and reuse after revocation returned
+401. These checks used HTTP directly and did not exercise browser login.
+
+---
+
+### declared_service_accounts.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/05_agent_os/07_security/declared_service_accounts.py` on fresh temporary SQLite storage after separating initial provisioning from upgrades.
+
+**Result:** The deployment hook issued a credential, started and read a private workflow run, and rejected the revoked credential.
 
 ---

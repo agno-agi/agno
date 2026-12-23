@@ -1,9 +1,15 @@
 import re
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
 from agno.models.message import Message
+
+if TYPE_CHECKING:
+    from agno.run.agent import RunOutput
+    from agno.run.team import TeamRunOutput
+    from agno.run.workflow import WorkflowRunOutput
+    from agno.workflow.types import StepOutput
 
 # Credential shapes that provider error messages sometimes echo back. Applied to text
 # that gets persisted or served over an API, where it reaches a wider audience than logs.
@@ -116,6 +122,56 @@ class AgnoError(Exception):
         return str(self.message)
 
 
+class RunWaitError(Exception):
+    """Polling an accepted run failed. Use run_id and session_id to resume waiting without resubmitting."""
+
+    def __init__(self, run_id: str, session_id: str, reason: str):
+        self.run_id = run_id
+        self.session_id = session_id
+        super().__init__(f"Stopped waiting for run {run_id} (session {session_id}): {reason}")
+
+
+class RunWaitTimeout(RunWaitError, TimeoutError):
+    """Polling expired. Use run_id and session_id to resume waiting without resubmitting."""
+
+    def __init__(self, run_id: str, session_id: str, timeout: Optional[float]):
+        super().__init__(run_id, session_id, f"timed out after {timeout}s")
+
+
+class RunStatusError(AgnoError):
+    """An explicit run.raise_for_status() check did not find a successful result."""
+
+    def __init__(
+        self,
+        run: Union["RunOutput", "TeamRunOutput", "WorkflowRunOutput"],
+        failed_steps: Optional[List["StepOutput"]] = None,
+        *,
+        detail: Optional[str] = None,
+    ):
+        from agno.run.base import RunStatus
+
+        self.run_id = run.run_id
+        self.session_id = run.session_id
+        self.status = run.status
+        self.failed_steps = failed_steps or []
+        status = getattr(run.status, "value", run.status)
+        message = f"Run {run.run_id} (session {run.session_id}) has status {status}"
+        if run.status in (RunStatus.error, RunStatus.cancelled):
+            cause = run.error_cause or run.cancellation_stage
+            if cause:
+                message += f" ({getattr(cause, 'value', cause)})"
+            if run.content:
+                message += f": {run.content}"
+        if self.failed_steps:
+            step = self.failed_steps[0]
+            message += f". Failed step {step.step_name or step.step_id or '<unnamed>'}"
+            if step.error or step.content:
+                message += f": {step.error or step.content}"
+        if detail:
+            message += f". {detail}"
+        super().__init__(redact_secrets(message))
+
+
 class ModelAuthenticationError(AgnoError):
     """Raised when model authentication fails."""
 
@@ -130,6 +186,9 @@ class ModelAuthenticationError(AgnoError):
 class ModelProviderError(AgnoError):
     """Exception raised when a model provider returns an error."""
 
+    # HTTP statuses for requests that fail the same way on every attempt
+    NON_RETRYABLE_STATUS_CODES = frozenset({400, 401, 403, 404, 413, 422})
+
     # Patterns that indicate a context window / token limit exceeded error
     CONTEXT_WINDOW_PATTERNS = [
         "context_length_exceeded",
@@ -142,9 +201,18 @@ class ModelProviderError(AgnoError):
         "content_too_large",
         "request too large",
         "input too long",
+        # Bedrock: "Input is too long for requested model."
+        "input is too long",
         "prompt is too long",
         "prompt too long",
         "exceeds the model",
+        # Gemini reports the count rather than the limit and never says "context window", in
+        # more than one wording. "token count exceeds" matches the short forms ("input token count
+        # exceeds the maximum"); the long form puts the count between those words ("The input token
+        # count (1050000) exceeds the maximum number of tokens allowed"), so it needs the second
+        # pattern. "token count" alone is not enough - it also appears in billing messages.
+        "token count exceeds",
+        "exceeds the maximum number of tokens",
     ]
 
     def __init__(
@@ -156,6 +224,9 @@ class ModelProviderError(AgnoError):
 
         self.type = "model_provider_error"
         self.error_id = "model_provider_error"
+        # The response a non-streamed tool loop had gathered when a later model call failed: the
+        # tool executions, media and session state of the calls that succeeded before it.
+        self.partial_response: Optional[Any] = None
 
     @classmethod
     def classify(cls, error: "ModelProviderError") -> "ModelProviderError":
@@ -190,6 +261,34 @@ class ModelProviderError(AgnoError):
             )
 
         return error
+
+    @classmethod
+    def is_retryable(cls, error: "ModelProviderError") -> bool:
+        """Determine if an error is worth retrying.
+
+        Non-retryable errors include:
+        - ContextWindowExceededError (fast path after ModelProviderError.classify)
+        - Client errors (400, 401, 403, 404, 413, 422) that won't change on retry
+        - Context window/token limit patterns in error message (defense-in-depth)
+
+        Retryable errors include:
+        - Rate limit errors (429)
+        - Server errors (500, 502, 503, 504)
+        - Anything else not explicitly non-retryable
+        """
+        # Fast path: already classified by ModelProviderError.classify()
+        if isinstance(error, ContextWindowExceededError):
+            return False
+
+        if error.status_code in cls.NON_RETRYABLE_STATUS_CODES:
+            return False
+
+        # Defense-in-depth: catch context window errors even if not pre-classified
+        error_msg = str(error.message).lower()
+        if any(pattern in error_msg for pattern in cls.CONTEXT_WINDOW_PATTERNS):
+            return False
+
+        return True
 
 
 class ModelRateLimitError(ModelProviderError):
@@ -365,6 +464,31 @@ class InputCheckError(Exception):
         self.additional_data = additional_data
 
 
+class MediaStagingError(InputCheckError, ValueError):
+    """Raised when an attachment cannot be staged safely in the harness workspace: a run id that
+    is not a single path component, or a symlink where the uploads directory or file should be.
+
+    An input check error, so it is never retried and AgentOS reports it as an input problem;
+    also a ValueError for callers that validated paths that way before.
+    """
+
+    def __init__(self, message: str):
+        super().__init__(message, check_trigger=CheckTrigger.INPUT_NOT_ALLOWED)
+
+
+class UnsupportedMediaError(InputCheckError, ValueError):
+    """Raised when media (images, audio, videos, files) is passed to an agent that cannot take it.
+
+    An input check error, so AgentOS answers with a 400 or a RunError event instead of a
+    server error; also a ValueError for callers that validated inputs that way before.
+    """
+
+    def __init__(self, message: str, media: Optional[List[str]] = None):
+        super().__init__(
+            message, check_trigger=CheckTrigger.INPUT_NOT_ALLOWED, additional_data={"unsupported_media": media or []}
+        )
+
+
 class OutputCheckError(Exception):
     """Exception raised when an output check fails."""
 
@@ -497,6 +621,39 @@ class MigrationRequiredError(SchemaMismatchError):
         self.error_id = "migration_required_error"
 
 
+class DecisionRefusedError(AgnoError):
+    """A decision model declined to answer one or more questions.
+
+    `refused` names the questions and `result` holds the full result, including the answers that were given.
+    """
+
+    def __init__(self, refused: List[str], result: Optional[Any] = None, required: bool = False):
+        names = ", ".join(f"'{name}'" for name in refused)
+        hint = (
+            "The schema field is not Optional"
+            if required
+            else "Pass allow_refusals=True to receive a RefusalAnswer instead"
+        )
+        super().__init__(f"The decision model declined to answer {names}. {hint}", status_code=422)
+        self.refused = refused
+        self.result = result
+        self.type = "decision_refused_error"
+        self.error_id = "decision_refused_error"
+
+
+class DecisionOutputError(AgnoError):
+    """The answers of a decision model do not satisfy the schema they were asked for.
+
+    `result` holds the answers and usage, which were already paid for.
+    """
+
+    def __init__(self, message: str, result: Optional[Any] = None):
+        super().__init__(message, status_code=422)
+        self.result = result
+        self.type = "decision_output_error"
+        self.error_id = "decision_output_error"
+
+
 class RunNotFoundError(RuntimeError):
     """Raised when a run_id cannot be found in the session.
 
@@ -511,3 +668,35 @@ class RunNotContinuableError(ValueError):
     Subclasses ``ValueError`` so existing SDK callers that catch ``ValueError``
     keep working; the OS layer maps it to HTTP 409.
     """
+
+
+class AgentBusyError(AgnoError):
+    """Raised when an agent that runs one piece of work at a time is asked to start a second.
+
+    A Codex agent signed in with a ChatGPT sign-in (auth.json) refreshes it while it works, and two runs
+    refreshing it at once can invalidate it. The OS layer maps this to HTTP 409. The durable queue
+    puts a run that meets it back in the queue, to start when the agent is free.
+    """
+
+    def __init__(self, message: str, agent_id: Optional[str] = None):
+        super().__init__(message, 409)
+        self.agent_id = agent_id
+        self.type = "agent_busy"
+        self.error_id = "agent_busy"
+
+
+class SessionBusyError(AgnoError):
+    """Raised when a turn is started on a session that already has a turn in flight.
+
+    External agents (Claude Code, Codex) keep one conversation per session on their own side,
+    and two turns writing to it at once corrupt it, so a session accepts one turn at a time.
+    The OS layer maps this to HTTP 409; the durable queue and agent retries re-drive the turn
+    after their delay, which serializes it behind the one in flight.
+    """
+
+    def __init__(self, message: str, run_id: Optional[str] = None, session_id: Optional[str] = None):
+        super().__init__(message, 409)
+        self.run_id = run_id
+        self.session_id = session_id
+        self.type = "session_busy"
+        self.error_id = "session_busy"

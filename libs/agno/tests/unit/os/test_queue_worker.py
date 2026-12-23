@@ -3,6 +3,7 @@
 import asyncio
 from types import SimpleNamespace
 from typing import Any, Optional
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -11,6 +12,7 @@ from agno.job_queue.config import QueueConfig
 from agno.job_queue.store import InMemoryQueueStore
 from agno.os.job_queue import QueueWorker
 from agno.run.base import RunStatus
+from agno.run.status_persist import RunPersistOutcome
 
 
 class FakeAgent:
@@ -77,6 +79,18 @@ def make_job(job_id: str = "r1", max_attempts: int = 1) -> dict:
     ).to_dict()
 
 
+def make_eval_suite_job(job_id: str = "e1", max_attempts: int = 1) -> dict:
+    return QueuedJob(
+        id=job_id,
+        component_type="eval_suite",
+        component_id="suite-1",
+        session_id=job_id,
+        job_type="eval_suite",
+        payload={"suite_id": "suite-1", "default_timeout": 120},
+        max_attempts=max_attempts,
+    ).to_dict()
+
+
 def make_worker(store: InMemoryQueueStore, agent: Optional[FakeAgent], config: QueueConfig) -> QueueWorker:
     return QueueWorker(
         store=store,
@@ -97,6 +111,71 @@ async def wait_for_status(store: InMemoryQueueStore, job_id: str, status: str, t
     return await asyncio.wait_for(poll(), timeout=timeout)
 
 
+def stub_eval_suite(
+    monkeypatch: pytest.MonkeyPatch,
+    outcomes: list,
+    row_status: Optional[str] = "RUNNING",
+    persisted: bool = True,
+    persist_outcome: RunPersistOutcome = RunPersistOutcome.UPDATED,
+) -> list:
+    """Stub the evals router's queued-suite runner, row reader and row-error writer; returns the rows marked ERROR."""
+    marked: list = []
+
+    async def runner(
+        dbs: Any,
+        agents: Any,
+        teams: Any,
+        eval_suites: Any,
+        job: dict,
+        holds_lease: Any,
+        cancellation_poll_interval: float = 0.5,
+        progress: Any = None,
+    ) -> Optional[bool]:
+        outcome = outcomes.pop(0) if outcomes else True
+        if isinstance(outcome, BaseException):
+            raise outcome
+        if outcome == "slow":
+            await asyncio.sleep(30)
+        return None if outcome is None else bool(outcome)
+
+    async def row_reader(dbs: Any, job: dict) -> Optional[str]:
+        return row_status
+
+    async def error_writer(
+        dbs: Any,
+        job: dict,
+        error: str,
+        create_missing: bool = False,
+        missing_ok: bool = False,
+        status: str = "ERROR",
+        progress: Any = None,
+    ) -> bool:
+        marked.append((job["id"], error))
+        return persisted
+
+    async def error_outcome_writer(
+        dbs: Any,
+        job: dict,
+        error: str,
+        create_missing: bool = False,
+        missing_ok: bool = False,
+        status: str = "ERROR",
+        progress: Any = None,
+    ) -> Optional[RunPersistOutcome]:
+        marked.append((job["id"], error))
+        return persist_outcome if persisted else None
+
+    async def deleted_reader(dbs: Any, job: dict) -> Optional[bool]:
+        return row_status is None
+
+    monkeypatch.setattr("agno.os.routers.evals.utils.arun_queued_eval_suite", runner)
+    monkeypatch.setattr("agno.os.routers.evals.utils.aread_queued_eval_suite_status", row_reader)
+    monkeypatch.setattr("agno.os.routers.evals.utils.afail_queued_eval_suite", error_writer)
+    monkeypatch.setattr("agno.os.routers.evals.utils.afail_queued_eval_suite_outcome", error_outcome_writer)
+    monkeypatch.setattr("agno.os.routers.evals.utils.ais_deleted_queued_eval_suite", deleted_reader)
+    return marked
+
+
 class TestExecution:
     @pytest.mark.asyncio
     async def test_claims_and_completes_job(self):
@@ -112,6 +191,34 @@ class TestExecution:
             assert agent.calls[0]["stream"] is False
         finally:
             await worker.stop()
+
+    @pytest.mark.asyncio
+    async def test_credential_revoked_while_waiting_for_capacity(self, monkeypatch):
+        from contextlib import asynccontextmanager
+
+        from agno.exceptions import InputCheckError
+
+        revoked = False
+
+        @asynccontextmanager
+        async def slot(run_id):
+            nonlocal revoked
+            revoked = True
+            yield
+
+        async def check_credential(app, authority, job):
+            if revoked:
+                raise InputCheckError("credential revoked")
+
+        monkeypatch.setattr("agno.run.concurrency.background_run_slot", slot)
+        monkeypatch.setattr("agno.os.authz.run_context._check_job_credential", check_credential)
+        store, agent = InMemoryQueueStore(), FakeAgent()
+        worker = make_worker(store, agent, make_config())
+        await store.enqueue_job(make_job())
+        await worker._execute_claimed(await store.claim_job(worker.worker_id))
+        job = await store.get_job("r1")
+        assert job["status"] == "failed" and "credential revoked" in job["error"]
+        assert not agent.calls
 
     @pytest.mark.asyncio
     async def test_error_result_fails_job_with_default_budget(self):
@@ -138,6 +245,139 @@ class TestExecution:
             assert "model exploded" in job["error"]
         finally:
             await worker.stop()
+
+    @pytest.mark.asyncio
+    async def test_a_run_whose_agent_is_busy_goes_back_to_the_queue_and_runs_later(self, monkeypatch):
+        from agno.exceptions import AgentBusyError
+
+        monkeypatch.setattr("agno.os.job_queue._BUSY_RETRY_SECONDS", 0)
+        store = InMemoryQueueStore()
+
+        class BusyTwice(FakeAgent):
+            async def arun(self, **kwargs: Any) -> SimpleNamespace:
+                if len(self.calls) < 2:
+                    self.calls.append(kwargs)
+                    raise AgentBusyError("agent-1 is busy", agent_id="agent-1")
+                return await super().arun(**kwargs)
+
+        agent = BusyTwice()
+        worker = make_worker(store, agent, make_config())
+        await store.enqueue_job(make_job())  # max_attempts=1
+        await worker.start()
+        try:
+            job = await wait_for_status(store, "r1", "completed")
+            # Waiting for the agent spent none of the one execution the ticket allows.
+            assert job["attempt"] == 1 and job["max_attempts"] == 1
+            assert len(agent.calls) == 3
+        finally:
+            await worker.stop()
+
+    @pytest.mark.asyncio
+    async def test_a_run_waiting_for_a_busy_agent_survives_a_worker_stop(self, monkeypatch):
+        from agno.exceptions import AgentBusyError
+
+        monkeypatch.setattr("agno.os.job_queue._BUSY_RETRY_SECONDS", 0)
+        store = InMemoryQueueStore()
+        agent = FakeAgent(raises=AgentBusyError("agent-1 is busy", agent_id="agent-1"))
+        worker = make_worker(store, agent, make_config())
+        await store.enqueue_job(make_job())  # max_attempts=1
+        await worker.start()
+        try:
+            while len(agent.calls) < 2:
+                await asyncio.sleep(0.01)
+        finally:
+            await worker.stop()
+        # Still waiting in the queue, not failed as a run the stop interrupted.
+        job = await store.get_job("r1")
+        assert (job["status"], job["attempt"], job["error"]) == ("queued", 0, None)
+        # The agent is free when a worker starts again, and the run gets its one execution.
+        agent.raises = None
+        again = make_worker(store, agent, make_config())
+        await again.start()
+        try:
+            assert (await wait_for_status(store, "r1", "completed"))["attempt"] == 1
+        finally:
+            await again.stop()
+
+    @pytest.mark.asyncio
+    async def test_cancelling_a_run_handed_back_for_a_busy_agent_cancels_its_row(self, monkeypatch):
+        from agno.exceptions import AgentBusyError
+        from agno.run.status_persist import RunPersistOutcome
+
+        monkeypatch.setattr("agno.os.job_queue._BUSY_RETRY_SECONDS", 60)
+        row = {"status": "PENDING", "queue_attempt": 0}
+
+        class Db:
+            """The run row behind PostgreSQL's fenced update: a write from an older attempt is refused."""
+
+            async def update_run_in_session(self, session_id, run_id, fields, expected_attempt=None, **kwargs):
+                if expected_attempt is not None and row["queue_attempt"] > expected_attempt:
+                    return RunPersistOutcome.STALE_ATTEMPT
+                row.update(fields)
+                if expected_attempt is not None:
+                    row["queue_attempt"] = expected_attempt
+                return RunPersistOutcome.UPDATED
+
+        class Busy:
+            id = "agent-1"
+            db = Db()
+
+            async def arun(self, **kwargs: Any) -> Any:
+                raise AgentBusyError("agent-1 is busy", agent_id="agent-1")
+
+        store = InMemoryQueueStore()
+        worker = make_worker(store, Busy(), make_config())  # type: ignore[arg-type]
+        await store.enqueue_job(make_job())
+        await worker._execute_claimed(await store.claim_job(worker.worker_id))
+        # Handed back: the ticket and its run row read as they did before the claim.
+        job = await store.get_job("r1")
+        assert (job["status"], job["attempt"]) == ("queued", 0)
+        assert (row["status"].upper(), row["queue_attempt"]) == ("PENDING", 0)
+
+        # The user cancels while it waits for the agent: the run row is cancelled with the ticket.
+        assert await worker.acancel_queued("r1")
+        assert (await store.get_job("r1"))["status"] == "cancelled"
+        assert row["status"].upper() == "CANCELLED"
+
+    @pytest.mark.asyncio
+    async def test_a_handed_back_run_reads_pending_on_a_database_without_the_fenced_update(self, monkeypatch):
+        from agno.exceptions import AgentBusyError
+
+        monkeypatch.setattr("agno.os.job_queue._BUSY_RETRY_SECONDS", 60)
+        stored = SimpleNamespace(run_id="r1", status=RunStatus.pending)
+
+        class Busy:
+            id = "agent-1"
+            db = object()  # SQLite and Redis: no update_run_in_session
+
+            async def arun(self, **kwargs: Any) -> Any:
+                raise AgentBusyError("agent-1 is busy", agent_id="agent-1")
+
+            async def aget_run_output(self, run_id: str, session_id: str, user_id: Optional[str] = None) -> Any:
+                return SimpleNamespace(run_id=stored.run_id, status=stored.status)
+
+            async def _apersist_run_fallback(self, session_id: str, run: Any, user_id: Optional[str] = None) -> None:
+                stored.status = run.status
+
+            async def _aprepare_pending_run(self, *args: Any, **kwargs: Any) -> Any:
+                return stored
+
+        seen: list = []
+        store = InMemoryQueueStore()
+        agent = Busy()
+        real_arun = agent.arun
+
+        async def arun(**kwargs: Any) -> Any:
+            seen.append(stored.status)
+            return await real_arun(**kwargs)
+
+        agent.arun = arun  # type: ignore[method-assign]
+        worker = make_worker(store, agent, make_config())  # type: ignore[arg-type]
+        await store.enqueue_job(make_job())
+        await worker._execute_claimed(await store.claim_job(worker.worker_id))
+        assert seen == [RunStatus.running], "the claim showed RUNNING while it tried the agent"
+        assert (await store.get_job("r1"))["status"] == "queued"
+        assert stored.status == RunStatus.pending
 
     @pytest.mark.asyncio
     async def test_cancelled_result_marks_cancelled(self):
@@ -880,7 +1120,7 @@ class TestSweepOwnership:
 
         persists = {"fail": True, "calls": 0}
 
-        async def flaky_persist(job, error, status="error"):
+        async def flaky_persist(job, error, status="error", **kwargs):
             from agno.run.status_persist import RunPersistOutcome
 
             persists["calls"] += 1
@@ -1749,18 +1989,16 @@ class TestForegroundCancelPersistGuard:
         from agno.run.agent import RunOutput
 
         session = AgentSession(session_id="s1", runs=[])
+        # The helper reads the agent's workflow mark, which every Agent has; the stand-in runs on its own.
+        agent = SimpleNamespace(workflow_id=None)
         mark_worker_managed("wm-a")
         try:
-            _persist_cancelled_run_in_background(
-                SimpleNamespace(), run_response=RunOutput(run_id="wm-a"), session=session
-            )  # type: ignore[arg-type]
+            _persist_cancelled_run_in_background(agent, run_response=RunOutput(run_id="wm-a"), session=session)  # type: ignore[arg-type]
             await asyncio.sleep(0.02)
             assert agent_persists == []
         finally:
             unmark_worker_managed("wm-a")
-        _persist_cancelled_run_in_background(
-            SimpleNamespace(), run_response=RunOutput(run_id="free-a"), session=session
-        )  # type: ignore[arg-type]
+        _persist_cancelled_run_in_background(agent, run_response=RunOutput(run_id="free-a"), session=session)  # type: ignore[arg-type]
         await asyncio.sleep(0.02)
         assert agent_persists == ["free-a"]
 
@@ -1771,16 +2009,16 @@ class TestForegroundCancelPersistGuard:
             team_persists.append(run_response.run_id)
 
         monkeypatch.setattr("agno.team._run._acleanup_and_store", team_store)
+        # The team helper reads the same mark.
+        team = SimpleNamespace(workflow_id=None)
         mark_worker_managed("wm-t")
         try:
-            _persist_cancelled_team_run_in_background(
-                SimpleNamespace(), TeamRunOutput(run_id="wm-t"), SimpleNamespace()
-            )  # type: ignore[arg-type]
+            _persist_cancelled_team_run_in_background(team, TeamRunOutput(run_id="wm-t"), SimpleNamespace())  # type: ignore[arg-type]
             await asyncio.sleep(0.02)
             assert team_persists == []
         finally:
             unmark_worker_managed("wm-t")
-        _persist_cancelled_team_run_in_background(SimpleNamespace(), TeamRunOutput(run_id="free-t"), SimpleNamespace())  # type: ignore[arg-type]
+        _persist_cancelled_team_run_in_background(team, TeamRunOutput(run_id="free-t"), SimpleNamespace())  # type: ignore[arg-type]
         await asyncio.sleep(0.02)
         assert team_persists == ["free-t"]
 
@@ -2221,7 +2459,7 @@ class TestDrainLifecycle:
 
         persist_done: list = []
 
-        async def slow_persist(self_worker, job, error, status="error"):
+        async def slow_persist(self_worker, job, error, status="error", **kwargs):
             await asyncio.sleep(0.3)  # the second cancel used to land in here
             persist_done.append(job["id"])
             return True
@@ -2387,6 +2625,123 @@ class TestTerminalRowClaim:
             f"an unreadable row must leave the claim stale for the sweep, got {job['status']!r} - "
             "never a manufactured terminal status"
         )
+
+
+class TestLocalWake:
+    """wake(): the accepting replica claims its own submission NOW instead
+    of waiting out the poll tick. Long ticks below make the difference
+    observable: without a wake the job sits queued; with one it completes
+    well inside the tick."""
+
+    @pytest.mark.asyncio
+    async def test_wake_claims_without_waiting_for_the_tick(self):
+        store, agent = InMemoryQueueStore(), FakeAgent()
+        worker = make_worker(store, agent, make_config(poll_interval=5.0))
+        await worker.start()
+        try:
+            # Let the start-up claim pass finish and park in its 5s wait
+            await asyncio.sleep(0.1)
+            await store.enqueue_job(make_job("r1"))
+            # Control: no wake, the job waits (the tick is 5s away)
+            await asyncio.sleep(0.3)
+            assert (await store.get_job("r1"))["status"] == "queued"
+            worker.wake()
+            job = await wait_for_status(store, "r1", "completed", timeout=1.0)
+            assert job["status"] == "completed" and len(agent.calls) == 1
+        finally:
+            await worker.stop()
+
+    @pytest.mark.asyncio
+    async def test_wake_during_claim_pass_is_not_lost(self):
+        """A wake arriving while the loop is busy claiming must be honoured on
+        the next pass, not swallowed: the flag is checked before waiting."""
+        store, agent = InMemoryQueueStore(), FakeAgent(delay=0.2)
+        worker = make_worker(store, agent, make_config(poll_interval=5.0))
+        await store.enqueue_job(make_job("r1"))
+        await worker.start()
+        try:
+            # r1 is claimed by the start-up pass and executes for 0.2s; r2
+            # lands (with its wake) while that pass is still in flight
+            await asyncio.sleep(0.05)
+            await store.enqueue_job(make_job("r2"))
+            worker.wake()
+            job = await wait_for_status(store, "r2", "completed", timeout=1.5)
+            assert job["status"] == "completed"
+        finally:
+            await worker.stop()
+
+    @pytest.mark.asyncio
+    async def test_wake_is_a_noop_before_start_and_after_stop(self):
+        store = InMemoryQueueStore()
+        worker = make_worker(store, FakeAgent(), make_config(poll_interval=5.0))
+        worker.wake()  # before start: no event yet, must not raise
+        await worker.start()
+        await worker.stop()
+        worker.wake()  # after stop: must not raise or resurrect the loop
+        assert worker._task is None
+
+    @pytest.mark.asyncio
+    async def test_wake_off_the_loop_is_dispatched_threadsafe(self):
+        """asyncio.Event.set() is not thread-safe: a wake from another thread
+        must hop onto the worker's loop instead of touching the event."""
+        worker = make_worker(InMemoryQueueStore(), FakeAgent(), make_config(poll_interval=5.0))
+        worker._running = True
+        worker._wake = asyncio.Event()
+        worker._loop = MagicMock()
+        await asyncio.to_thread(worker.wake)
+        worker._loop.call_soon_threadsafe.assert_called_once_with(worker._wake.set)
+        assert not worker._wake.is_set()
+
+    @pytest.mark.asyncio
+    async def test_wake_on_the_loop_sets_the_event_directly(self):
+        worker = make_worker(InMemoryQueueStore(), FakeAgent(), make_config(poll_interval=5.0))
+        worker._running = True
+        worker._wake = asyncio.Event()
+        worker._loop = asyncio.get_running_loop()
+        worker.wake()
+        assert worker._wake.is_set()
+
+    @pytest.mark.asyncio
+    async def test_finished_run_wakes_a_saturated_worker(self):
+        """At the concurrency cap a wake is consumed by a claim pass that can
+        take nothing; the next finished run must re-wake the loop so the
+        backlog does not wait out the tick."""
+        store, agent = InMemoryQueueStore(), FakeAgent(delay=0.2)
+        worker = make_worker(store, agent, make_config(poll_interval=5.0, max_concurrency=1))
+        await store.enqueue_job(make_job("r1"))
+        await worker.start()
+        try:
+            await asyncio.sleep(0.05)
+            await store.enqueue_job(make_job("r2"))
+            worker.wake()
+            job = await wait_for_status(store, "r2", "completed", timeout=1.5)
+            assert job["status"] == "completed"
+        finally:
+            await worker.stop()
+
+
+class TestWakeQueueWorkerHelper:
+    """wake_queue_worker is duck-typed and swallowing on purpose: a wake is
+    a latency optimization and must never be able to fail the request that
+    triggered it."""
+
+    def test_tolerates_none_and_doubles_without_wake(self):
+        from agno.os.job_queue import wake_queue_worker
+
+        wake_queue_worker(None)
+        wake_queue_worker(SimpleNamespace(store=None))
+
+    def test_calls_wake_and_swallows_its_errors(self):
+        from agno.os.job_queue import wake_queue_worker
+
+        calls: list = []
+        wake_queue_worker(SimpleNamespace(wake=lambda: calls.append(1)))
+        assert calls == [1]
+
+        def boom() -> None:
+            raise RuntimeError("no")
+
+        wake_queue_worker(SimpleNamespace(wake=boom))  # must not raise
 
 
 class TestCancellationStage:
@@ -2577,3 +2932,299 @@ class TestCancellationStage:
         worker = make_worker(store, agent, make_config())
         assert await worker._persist_run_error(make_job("e1"), "boom") is True
         assert captured == [{"status": "ERROR"}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+async def test_component_cleanup_gates_cancelled_ticket(cleanup_fails):
+    from agno.exceptions import RunCancelledException
+    from agno.run.status_persist import RunPersistOutcome
+
+    store = InMemoryQueueStore()
+    calls = []
+
+    class CleanupAgent(FakeAgent):
+        def _queue_terminal_writer(self):
+            async def write(job, error, status, cancellation_stage):
+                calls.append((await store.get_job(job["id"]))["status"])
+                if cleanup_fails:
+                    raise OSError("provider unavailable")
+                return RunPersistOutcome.UPDATED
+
+            return write
+
+    agent = CleanupAgent(raises=RunCancelledException("cancelled"))
+    worker = make_worker(store, agent, make_config())
+    await store.enqueue_job(make_job("cleanup"))
+    claimed = await store.claim_job(worker.worker_id)
+    await worker._execute_claimed(claimed)
+    assert calls == ["running"]
+    assert (await store.get_job("cleanup"))["status"] == ("running" if cleanup_fails else "cancelled")
+
+
+class TestEvalSuiteJobs:
+    @pytest.mark.asyncio
+    async def test_claims_and_completes_eval_suite_job(self, monkeypatch):
+        store = InMemoryQueueStore()
+        marked = stub_eval_suite(monkeypatch, [True])
+        worker = make_worker(store, None, make_config())
+        await store.enqueue_job(make_eval_suite_job())
+        await worker.start()
+        try:
+            await wait_for_status(store, "e1", "completed")
+            assert marked == []
+        finally:
+            await worker.stop()
+
+    @pytest.mark.asyncio
+    async def test_failing_eval_suite_is_retried_when_budget_remains(self, monkeypatch):
+        store = InMemoryQueueStore()
+        marked = stub_eval_suite(monkeypatch, [RuntimeError("boom"), True])
+        worker = make_worker(store, None, make_config(retry_delay_seconds=0))
+        await store.enqueue_job(make_eval_suite_job(max_attempts=2))
+        await worker.start()
+        try:
+            job = await wait_for_status(store, "e1", "completed")
+            assert job["attempt"] == 2
+            assert marked == []
+        finally:
+            await worker.stop()
+
+    @pytest.mark.asyncio
+    async def test_failing_eval_suite_marks_its_row_when_budget_is_spent(self, monkeypatch):
+        store = InMemoryQueueStore()
+        marked = stub_eval_suite(monkeypatch, [RuntimeError("boom")])
+        worker = make_worker(store, None, make_config())
+        await store.enqueue_job(make_eval_suite_job())
+        await worker.start()
+        try:
+            job = await wait_for_status(store, "e1", "failed")
+            assert job["error"] == "boom"
+            assert marked == [("e1", "boom")]
+        finally:
+            await worker.stop()
+
+    @pytest.mark.asyncio
+    async def test_unwritten_row_error_leaves_the_ticket_for_the_sweep(self, monkeypatch):
+        store = InMemoryQueueStore()
+        stub_eval_suite(monkeypatch, [RuntimeError("boom")], persisted=False)
+        worker = make_worker(store, None, make_config())
+        await store.enqueue_job(make_eval_suite_job())
+        claimed = await store.claim_job(worker.worker_id)
+        await worker._execute_claimed(claimed)
+        assert (await store.get_job("e1"))["status"] == "running", "claim left to go stale"
+
+    @pytest.mark.asyncio
+    async def test_unensured_eval_suite_row_leaves_the_claim(self, monkeypatch):
+        store = InMemoryQueueStore()
+        marked = stub_eval_suite(monkeypatch, [None])
+        worker = make_worker(store, None, make_config())
+        await store.enqueue_job(make_eval_suite_job())
+        claimed = await store.claim_job(worker.worker_id)
+        await worker._execute_claimed(claimed)
+        assert (await store.get_job("e1"))["status"] == "running", "claim left to go stale"
+        assert marked == []
+
+    @pytest.mark.asyncio
+    async def test_unresolved_eval_suite_leaves_the_claim(self, monkeypatch):
+        store = InMemoryQueueStore()
+        marked = stub_eval_suite(monkeypatch, [False])
+        worker = make_worker(store, None, make_config())
+        await store.enqueue_job(make_eval_suite_job())
+        claimed = await store.claim_job(worker.worker_id)
+        await worker._execute_claimed(claimed)
+        assert (await store.get_job("e1"))["status"] == "running", "claim left to go stale"
+        assert marked == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("max_attempts, status", [(1, "failed"), (2, "queued")])
+    async def test_stop_drains_eval_suite_job(self, monkeypatch, max_attempts, status):
+        store = InMemoryQueueStore()
+        marked = stub_eval_suite(monkeypatch, ["slow"])
+        worker = make_worker(store, None, make_config())
+        worker.stop_timeout = 0  # cancel stragglers immediately
+        await store.enqueue_job(make_eval_suite_job(max_attempts=max_attempts))
+        await worker.start()
+        await wait_for_status(store, "e1", "running")
+        await asyncio.sleep(0.05)  # let the execution enter its sleep
+
+        await worker.stop()
+
+        job = await store.get_job("e1")
+        assert job["status"] == status
+        assert "shutdown" in job["error"].lower()
+        assert marked == ([("e1", "interrupted by worker shutdown")] if max_attempts == 1 else [])
+
+    @pytest.mark.asyncio
+    async def test_lost_lease_writes_nothing(self, monkeypatch):
+        store = InMemoryQueueStore()
+        marked = stub_eval_suite(monkeypatch, ["slow"])
+        worker = make_worker(store, None, make_config())
+        await store.enqueue_job(make_eval_suite_job())
+        await worker.start()
+        try:
+            await wait_for_status(store, "e1", "running")
+            await asyncio.sleep(0.05)
+            store._jobs["e1"]["locked_by"] = "other-worker"
+            await worker._check_leases(["e1"])
+            await asyncio.sleep(0.05)
+            job = await store.get_job("e1")
+            assert job["status"] == "running" and job["locked_by"] == "other-worker"
+            assert marked == []
+        finally:
+            await worker.stop()
+
+    @pytest.mark.asyncio
+    async def test_cancelled_eval_suite_settles_cancelled(self, monkeypatch):
+        from agno.exceptions import RunCancelledException
+
+        store = InMemoryQueueStore()
+        marked = stub_eval_suite(monkeypatch, [RunCancelledException("e1")])
+        worker = make_worker(store, None, make_config())
+        await store.enqueue_job(make_eval_suite_job())
+        claimed = await store.claim_job(worker.worker_id)
+        await worker._execute_claimed(claimed)
+        assert (await store.get_job("e1"))["status"] == "cancelled"
+        assert marked == [("e1", "cancelled")], "a row that still exists is marked before the ticket settles"
+
+    @pytest.mark.asyncio
+    async def test_cancelled_eval_suite_with_an_unwritten_row_leaves_the_ticket(self, monkeypatch):
+        from agno.exceptions import RunCancelledException
+
+        store = InMemoryQueueStore()
+        stub_eval_suite(monkeypatch, [RunCancelledException("e1")], persisted=False)
+        worker = make_worker(store, None, make_config())
+        await store.enqueue_job(make_eval_suite_job())
+        claimed = await store.claim_job(worker.worker_id)
+        await worker._execute_claimed(claimed)
+        assert (await store.get_job("e1"))["status"] == "running", "an unwritten row leaves the ticket for the sweep"
+
+    @pytest.mark.asyncio
+    async def test_unbuildable_eval_suite_fails_without_a_retry(self, monkeypatch):
+        from agno.exceptions import EvalError
+
+        store = InMemoryQueueStore()
+        marked = stub_eval_suite(monkeypatch, [EvalError("No cases match the given tag or name")])
+        worker = make_worker(store, None, make_config(retry_delay_seconds=0))
+        await store.enqueue_job(make_eval_suite_job(max_attempts=3))
+        claimed = await store.claim_job(worker.worker_id)
+        await worker._execute_claimed(claimed)
+        job = await store.get_job("e1")
+        assert job["status"] == "failed" and job["attempt"] == 1
+        assert marked == [("e1", "No cases match the given tag or name")]
+
+    @pytest.mark.asyncio
+    async def test_timed_out_eval_suite_keeps_a_stored_result(self, monkeypatch):
+        store = InMemoryQueueStore()
+        marked = stub_eval_suite(monkeypatch, ["slow"], row_status="PASS")
+        worker = make_worker(store, None, make_config(timeout_seconds=1))
+        await store.enqueue_job(make_eval_suite_job())
+        claimed = await store.claim_job(worker.worker_id)
+        await worker._execute_claimed(claimed)
+        assert (await store.get_job("e1"))["status"] == "completed"
+        assert marked == []
+
+    @pytest.mark.asyncio
+    async def test_deleted_eval_suite_run_tombstones_its_waiting_ticket(self, monkeypatch):
+        stub_eval_suite(monkeypatch, [], row_status=None)
+        store = InMemoryQueueStore()
+        worker = make_worker(store, None, make_config())
+        await store.enqueue_job(make_eval_suite_job("e1"))
+        await store.enqueue_job(make_eval_suite_job("e2"))
+        await store.claim_job(worker.worker_id)
+
+        assert await worker.acancel_queued_eval_suite("e2") is True
+        assert await worker.acancel_queued_eval_suite("e1") is False, "a claimed ticket is reached by intent"
+
+        assert (await store.get_job("e2"))["status"] == "cancelled"
+        assert (await store.get_job("e1"))["status"] == "running"
+
+    @pytest.mark.asyncio
+    async def test_unreadable_ticket_counts_as_a_lost_lease(self, monkeypatch):
+        store = InMemoryQueueStore()
+        worker = make_worker(store, None, make_config())
+        await store.enqueue_job(make_eval_suite_job())
+        claimed = await store.claim_job(worker.worker_id)
+        assert await worker._aholds_lease("e1", claimed["attempt"]) is True
+
+        async def unreadable(job_id: str, strict: bool = False) -> None:
+            raise RuntimeError("store down")
+
+        monkeypatch.setattr(store, "get_job", unreadable)
+        assert await worker._aholds_lease("e1", claimed["attempt"]) is False
+
+    @pytest.mark.asyncio
+    async def test_sweep_cancels_an_eval_suite_run_deleted_after_its_first_attempt(self, monkeypatch):
+        store = InMemoryQueueStore()
+        marked = stub_eval_suite(monkeypatch, [], row_status=None)
+        await store.enqueue_job(make_eval_suite_job(max_attempts=2))
+        await store.claim_job("dead-worker")
+        await store.retry_or_fail_job("e1", "dead-worker", 1, "Worker lost", 0)
+        await store.claim_job("dead-worker")
+        store._jobs["e1"]["locked_at"] -= 1000
+
+        worker = make_worker(store, None, make_config())
+        await worker.start()
+        try:
+            await wait_for_status(store, "e1", "cancelled")
+            assert marked == [], "a row missing after attempt 1 was deleted: it is not recreated as ERROR"
+        finally:
+            await worker.stop()
+
+    @pytest.mark.asyncio
+    async def test_sweep_cancels_a_deleted_eval_suite_run(self, monkeypatch):
+        from agno.run.cancel import acancel_run, acleanup_run
+
+        store = InMemoryQueueStore()
+        marked = stub_eval_suite(monkeypatch, [], row_status=None)
+        await store.enqueue_job(make_eval_suite_job(max_attempts=1))
+        await store.claim_job("dead-worker")
+        store._jobs["e1"]["locked_at"] -= 1000
+        await acancel_run("e1")
+
+        worker = make_worker(store, None, make_config())
+        await worker.start()
+        try:
+            await wait_for_status(store, "e1", "cancelled")
+            assert marked == [("e1", "cancelled")], "a deleted run is not recreated as ERROR"
+        finally:
+            await worker.stop()
+            await acleanup_run("e1")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("row_status, status", [("RUNNING", "failed"), ("PASS", "completed")])
+    async def test_sweep_settles_eval_suite_job_from_its_row(self, monkeypatch, row_status, status):
+        store = InMemoryQueueStore()
+        marked = stub_eval_suite(monkeypatch, [], row_status=row_status)
+        await store.enqueue_job(make_eval_suite_job(max_attempts=1))
+        await store.claim_job("dead-worker")
+        store._jobs["e1"]["locked_at"] -= 1000
+
+        worker = make_worker(store, None, make_config())
+        await worker.start()
+        try:
+            await wait_for_status(store, "e1", status)
+            assert bool(marked) is (row_status == "RUNNING"), "a finished row is reconciled, not marked ERROR"
+        finally:
+            await worker.stop()
+
+    @pytest.mark.asyncio
+    async def test_sweep_reconciles_eval_suite_job_whose_error_write_was_refused_as_terminal(self, monkeypatch):
+        store = InMemoryQueueStore()
+        row_statuses = iter(["RUNNING", "PASS"])
+
+        async def row_reader(dbs: Any, job: dict) -> Optional[str]:
+            return next(row_statuses, "PASS")
+
+        stub_eval_suite(monkeypatch, [], persist_outcome=RunPersistOutcome.TERMINAL_REFUSED)
+        monkeypatch.setattr("agno.os.routers.evals.utils.aread_queued_eval_suite_status", row_reader)
+        await store.enqueue_job(make_eval_suite_job(max_attempts=1))
+        await store.claim_job("dead-worker")
+        store._jobs["e1"]["locked_at"] -= 1000
+
+        worker = make_worker(store, None, make_config())
+        await worker.start()
+        try:
+            await wait_for_status(store, "e1", "completed")
+        finally:
+            await worker.stop()

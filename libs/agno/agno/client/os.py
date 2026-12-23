@@ -1,13 +1,19 @@
 import json
+import math
 from datetime import date
-from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Sequence, Union
+from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Sequence, TypeVar, Union, overload
+from urllib.parse import quote
 
 from fastapi import UploadFile
-from httpx import ConnectError, ConnectTimeout, TimeoutException
+from httpx import ConnectError, ConnectTimeout, Headers, Response, TimeoutException
+from pydantic import BaseModel, ConfigDict, TypeAdapter
 
+from agno.client._http import follow_redirects, request_sync
+from agno.client._polling import Wait, poll, poll_sync
 from agno.db.base import SessionType
-from agno.db.schemas.evals import EvalFilterType, EvalType
-from agno.exceptions import RemoteServerUnavailableError
+from agno.db.schemas.evals import EvalFilterType, EvalRunStatus, EvalType
+from agno.exceptions import RemoteServerUnavailableError, RunWaitError, RunWaitTimeout
+from agno.filters import FilterExpr
 from agno.media import Audio, File, Image, Video
 from agno.media import File as MediaFile
 from agno.models.response import ToolExecution
@@ -16,6 +22,10 @@ from agno.os.routers.evals.schemas import (
     DeleteEvalRunsRequest,
     EvalRunInput,
     EvalSchema,
+    EvalSuiteCaseInput,
+    EvalSuiteInput,
+    EvalSuiteRunInput,
+    EvalSuiteSchema,
     UpdateEvalRunRequest,
 )
 from agno.os.routers.knowledge.schemas import (
@@ -39,6 +49,14 @@ from agno.os.routers.metrics.schemas import (
     MetricsRefreshResponse,
     MetricsRefreshStatusResponse,
     MetricsResponse,
+    OSLatencyMetricsResponse,
+    OSMetricsRefreshResponse,
+    OSMetricsRefreshStatusResponse,
+    OSModelMetricsResponse,
+    OSRunMetricsResponse,
+    OSSessionMetricsResponse,
+    OSTokenMetricsResponse,
+    OSUserMetricsResponse,
 )
 from agno.os.routers.teams.schema import TeamResponse
 from agno.os.routers.traces.schemas import (
@@ -58,6 +76,9 @@ from agno.os.schema import (
     PaginatedResponse,
     PaginationInfo,
     RunSchema,
+    RunsPage,
+    RunsPageInfo,
+    SessionRunPreviewSchema,
     SessionSchema,
     TeamRunSchema,
     TeamSessionDetailSchema,
@@ -68,9 +89,177 @@ from agno.os.schema import (
     WorkflowSummaryResponse,
 )
 from agno.run.agent import RunOutput, RunOutputEvent, run_output_event_from_dict
+from agno.run.base import RunStatus
 from agno.run.team import TeamRunOutput, TeamRunOutputEvent, team_run_output_event_from_dict
 from agno.run.workflow import WorkflowRunOutput, WorkflowRunOutputEvent, workflow_run_output_event_from_dict
 from agno.utils.http import get_default_async_client, get_default_sync_client
+from agno.utils.log import log_warning
+from agno.utils.serialize import json_serializer
+
+
+def _form_json_default(obj: Any) -> Any:
+    if isinstance(obj, FilterExpr):
+        return obj.to_dict()
+    if isinstance(obj, BaseModel):
+        return obj.model_dump(mode="json")
+    return json_serializer(obj)
+
+
+def _encode_form_fields(kwargs: Dict[str, Any]) -> Dict[str, Any]:
+    """Encode extra run fields for a multipart form, in the shapes the AgentOS run routes parse."""
+    fields: Dict[str, Any] = {}
+    for key, value in kwargs.items():
+        if value is None:
+            continue
+        if isinstance(value, (str, bytes, bool, int, float)):
+            fields[key] = value
+        elif isinstance(value, type) and issubclass(value, BaseModel):
+            fields[key] = json.dumps(value.model_json_schema())
+        elif isinstance(value, (dict, list, tuple, FilterExpr, BaseModel)):
+            fields[key] = json.dumps(value, default=_form_json_default)
+        else:
+            log_warning(f"Not sending '{key}' to the remote AgentOS: {type(value).__name__} has no form encoding")
+    return fields
+
+
+_RunMessage = Union[str, Dict[Any, Any], BaseModel]
+# Keep non-finite numbers visible to the JSON check instead of silently sending null.
+_message_dict: TypeAdapter[Dict[Any, Any]] = TypeAdapter(
+    Dict[Any, Any], config=ConfigDict(ser_json_inf_nan="constants")
+)
+
+
+def _check_message_keys(pairs: List[tuple[str, Any]]) -> None:
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError("Cannot serialize message with duplicate JSON keys")
+
+
+def _reject_nonfinite(value: str) -> None:
+    raise ValueError(f"Cannot serialize message with non-finite number {value}")
+
+
+def _lost_number(value: Any, sent: Any) -> bool:
+    """True if a NaN or infinity in value was sent as null."""
+    if isinstance(value, float):
+        return sent is None and not math.isfinite(value)
+    if isinstance(value, dict) and isinstance(sent, dict):
+        return any(map(_lost_number, value.values(), sent.values()))
+    if isinstance(value, (list, tuple, set, frozenset)) and isinstance(sent, list):
+        return any(map(_lost_number, value, sent))
+    return False
+
+
+def _encode_message(message: _RunMessage) -> str:
+    if isinstance(message, str):
+        return message
+    if not isinstance(message, (dict, BaseModel)):
+        raise TypeError("message must be a string, dictionary or Pydantic model")
+    try:
+        # Send the keys the input schema accepts: aliases, without computed fields.
+        encoded = (
+            message.model_dump_json(by_alias=True, round_trip=True)
+            if isinstance(message, BaseModel)
+            else _message_dict.dump_json(message, by_alias=True, round_trip=True).decode()
+        )
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Could not serialize message as JSON") from exc
+    # Check the serialized keys, including those produced by nested models and custom serializers.
+    json.loads(encoded, object_pairs_hook=_check_message_keys, parse_constant=_reject_nonfinite)
+    # A model's own JSON settings can turn a non-finite number into null.
+    if "null" in encoded:
+        value = (
+            message.model_dump(by_alias=True, round_trip=True)
+            if isinstance(message, BaseModel)
+            else _message_dict.dump_python(message, by_alias=True, round_trip=True)
+        )
+        if _lost_number(value, json.loads(encoded)):
+            raise ValueError("Cannot serialize message with non-finite number")
+    return encoded
+
+
+def _run_form(
+    message: _RunMessage,
+    session_id: Optional[str],
+    user_id: Optional[str],
+    images: Optional[Sequence[Image]],
+    audio: Optional[Sequence[Audio]],
+    videos: Optional[Sequence[Video]],
+    files: Optional[Sequence[MediaFile]],
+    kwargs: Dict[str, Any],
+    *,
+    stream: bool = False,
+) -> Dict[str, Any]:
+    data: Dict[str, Any] = {"message": _encode_message(message), "stream": "true" if stream else "false"}
+    if session_id is not None:
+        data["session_id"] = session_id
+    if user_id is not None:
+        data["user_id"] = user_id
+    if images:
+        data["images"] = json.dumps([img.to_dict() for img in images])
+    if audio:
+        data["audio"] = json.dumps([a.to_dict() for a in audio])
+    if videos:
+        data["videos"] = json.dumps([v.to_dict() for v in videos])
+    if files:
+        # Sent as "input_files" because the run endpoints already use the "files"
+        # field for multipart uploads (List[UploadFile]).
+        data["input_files"] = json.dumps([f.to_dict() for f in files])
+
+    data.update(_encode_form_fields(kwargs))
+
+    return {k: v for k, v in data.items() if v is not None}
+
+
+_Run = TypeVar("_Run", RunOutput, TeamRunOutput, WorkflowRunOutput)
+
+
+def _identifier(value: Any, name: str) -> str:
+    if not isinstance(value, str) or not value.strip() or value in (".", ".."):
+        raise ValueError(f"Missing or invalid {name}")
+    return value
+
+
+def _segment(value: str, name: str) -> str:
+    return quote(_identifier(value, name), safe="")
+
+
+def _run_result(data: Any, parse: Callable[[Dict[str, Any]], _Run], expected: Optional[tuple[str, str]] = None) -> _Run:
+    if not isinstance(data, dict):
+        raise ValueError("Expected an AgentOS run object")
+    ids = (_identifier(data.get("run_id"), "run_id"), _identifier(data.get("session_id"), "session_id"))
+    if expected is not None and ids != expected:
+        raise ValueError("AgentOS returned a different run_id or session_id")
+    # Historical deserializers default missing statuses and may unwrap a nested run.
+    # Check both the wire fields and the object the caller will actually receive.
+    try:
+        status = RunStatus(data.get("status"))
+    except ValueError as exc:
+        raise ValueError(f"Missing or unknown run status: {data.get('status')!r}") from exc
+    if "run" in data:
+        raise ValueError("Unexpected nested run in AgentOS response")
+    run = parse(data)
+    if (run.run_id, run.session_id) != ids or run.status is not status:
+        raise ValueError("Deserialized run does not match the AgentOS response")
+    return run
+
+
+def _stopped(run: Union[RunOutput, TeamRunOutput, WorkflowRunOutput]) -> bool:
+    return run.status not in (RunStatus.pending, RunStatus.running)
+
+
+def _ready(response: Response) -> bool:
+    response.raise_for_status()
+    if response.status_code == 204:
+        return True
+    if response.status_code != 200:
+        return False
+    if "json" in response.headers.get("content-type", ""):
+        body = response.json()
+        if isinstance(body, dict):
+            if "ready" in body:
+                return body["ready"] is True
+            return str(body.get("status")).lower() in ("ok", "healthy", "ready")
+    return response.text.strip().lower() in ("", "ok", "ready", "healthy")
 
 
 class AgentOSClient:
@@ -85,15 +274,24 @@ class AgentOSClient:
         self,
         base_url: str,
         timeout: float = 60.0,
+        headers: Optional[Dict[str, str]] = None,
     ):
         """Initialize AgentOSClient.
 
         Args:
             base_url: Base URL of the AgentOS instance (e.g., "http://localhost:7777")
             timeout: Request timeout in seconds (default: 60.0)
+            headers: Default HTTP headers. Request headers override these case-insensitively.
         """
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+        self._headers = Headers(headers)
+
+    def _request_headers(self, headers: Optional[Dict[str, str]]) -> Headers:
+        merged = self._headers.copy()
+        if headers:
+            merged.update(headers)
+        return merged
 
     def _request(
         self,
@@ -103,6 +301,7 @@ class AgentOSClient:
         params: Optional[Dict[str, Any]] = None,
         headers: Optional[Dict[str, str]] = None,
         as_form: bool = False,
+        deadline: Optional[float] = None,
     ) -> Any:
         """Execute synchronous HTTP request.
 
@@ -123,7 +322,7 @@ class AgentOSClient:
         """
         url = f"{self.base_url}{endpoint}"
 
-        kwargs: Dict[str, Any] = {"headers": headers or {}}
+        kwargs: Dict[str, Any] = {"headers": self._request_headers(headers)}
         if data is not None:
             if as_form:
                 kwargs["data"] = data
@@ -135,7 +334,7 @@ class AgentOSClient:
         sync_client = get_default_sync_client()
 
         try:
-            response = sync_client.request(method, url, timeout=self.timeout, **kwargs)
+            response = request_sync(sync_client, method, url, self.timeout, deadline=deadline, **kwargs)
             response.raise_for_status()
 
             # Return None for empty responses (204 No Content, etc.)
@@ -183,7 +382,7 @@ class AgentOSClient:
         """
         url = f"{self.base_url}{endpoint}"
 
-        kwargs: Dict[str, Any] = {"headers": headers or {}}
+        kwargs: Dict[str, Any] = {"headers": self._request_headers(headers)}
         if data is not None:
             if as_form:
                 kwargs["data"] = data
@@ -195,7 +394,10 @@ class AgentOSClient:
         async_client = get_default_async_client()
 
         try:
-            response = await async_client.request(method, url, timeout=self.timeout, **kwargs)
+            response = await async_client.request(method, url, timeout=self.timeout, follow_redirects=False, **kwargs)
+            # Never replay a background submission, even for a same-origin 307.
+            if not (as_form and data and data.get("background") is True):
+                response = await follow_redirects(async_client, response)
             response.raise_for_status()
 
             # Return None for empty responses (204 No Content, etc.)
@@ -349,11 +551,20 @@ class AgentOSClient:
 
         try:
             async with async_client.stream(
-                "POST", url, data=data, headers=headers or {}, timeout=self.timeout
+                "POST",
+                url,
+                data=data,
+                timeout=self.timeout,
+                headers=self._request_headers(headers),
+                follow_redirects=False,
             ) as response:
-                response.raise_for_status()
-                async for line in response.aiter_lines():
-                    yield line
+                stream = await follow_redirects(async_client, response, stream=True)
+                try:
+                    stream.raise_for_status()
+                    async for line in stream.aiter_lines():
+                        yield line
+                finally:
+                    await stream.aclose()
         except (ConnectError, ConnectTimeout) as e:
             raise RemoteServerUnavailableError(
                 message=f"Failed to connect to remote server at {self.base_url}",
@@ -406,6 +617,166 @@ class AgentOSClient:
                 except ValueError:
                     logger.exception(f"Unknown event type: {line[:100]}...")
                     continue  # Skip unknown events, continue stream
+
+    def _health_url(self, path: str, timeout: float) -> str:
+        if timeout is None:
+            raise ValueError("timeout must be a positive finite number of seconds")
+        if (
+            not isinstance(path, str)
+            or not path.startswith("/")
+            or path.startswith("//")
+            or "\\" in path
+            or "#" in path
+        ):
+            raise ValueError("Use an absolute path on this AgentOS, such as /health")
+        return self.base_url + path
+
+    async def wait_until_ready(
+        self,
+        path: str = "/health",
+        timeout: float = 60,
+        poll_interval: float = 2.0,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> None:
+        """Wait for a healthy response at path, e.g. /readyz. Never fall back to another endpoint.
+
+        timeout and poll_interval are in seconds. Permanent HTTP errors propagate immediately.
+        Raises TimeoutError if the endpoint stays unavailable.
+        """
+        url = self._health_url(path, timeout)
+
+        async def check() -> bool:
+            response = await get_default_async_client().get(
+                url, timeout=self.timeout, headers=self._request_headers(headers), follow_redirects=False
+            )
+            return _ready(response)
+
+        await poll(
+            check,
+            bool,
+            Wait(timeout, poll_interval),
+            TimeoutError(f"Timed out waiting for {path} after {timeout}s"),
+        )
+
+    def wait_until_ready_sync(
+        self,
+        path: str = "/health",
+        timeout: float = 60,
+        poll_interval: float = 2.0,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> None:
+        """Blocking equivalent of wait_until_ready."""
+        url = self._health_url(path, timeout)
+
+        def check(deadline: Optional[float]) -> bool:
+            response = request_sync(
+                get_default_sync_client(),
+                "GET",
+                url,
+                self.timeout,
+                deadline=deadline,
+                headers=self._request_headers(headers),
+                redirect=False,
+            )
+            return _ready(response)
+
+        poll_sync(
+            check,
+            bool,
+            Wait(timeout, poll_interval),
+            TimeoutError(f"Timed out waiting for {path} after {timeout}s"),
+        )
+
+    async def _submit_run(
+        self,
+        endpoint: str,
+        data: Dict[str, Any],
+        headers: Optional[Dict[str, str]],
+        parse: Callable[[Dict[str, Any]], _Run],
+        background: Union[bool, Wait],
+    ) -> _Run:
+        # Older clients also supplied form strings like "true" and "false" through **kwargs.
+        if background is not None and not isinstance(background, (bool, Wait)):
+            background = TypeAdapter(bool).validate_python(background)
+        if background:
+            data["background"] = True
+        if isinstance(background, Wait):
+            data["stream"] = "false"
+        response = await self._apost(endpoint, data, headers=headers, as_form=True)
+        if not background:
+            return parse(response)
+        ticket = _run_result(response, parse)
+        if not isinstance(background, Wait):
+            return ticket
+        # Even a terminal idempotency replay may only contain an acceptance ticket.
+        assert ticket.run_id and ticket.session_id
+        try:
+            return await self._wait_for_run(endpoint, ticket.run_id, ticket.session_id, headers, parse, background)
+        except RunWaitTimeout:
+            raise
+        except Exception as exc:
+            raise RunWaitError(ticket.run_id, ticket.session_id, str(exc)) from exc
+
+    async def _get_run(
+        self,
+        endpoint: str,
+        run_id: str,
+        session_id: str,
+        headers: Optional[Dict[str, str]],
+        parse: Callable[[Dict[str, Any]], _Run],
+    ) -> _Run:
+        url = f"{endpoint}/{_segment(run_id, 'run_id')}"
+        data = await self._aget(url, params={"session_id": _identifier(session_id, "session_id")}, headers=headers)
+        return _run_result(data, parse, (run_id, session_id))
+
+    def _get_run_sync(
+        self,
+        endpoint: str,
+        run_id: str,
+        session_id: str,
+        headers: Optional[Dict[str, str]],
+        parse: Callable[[Dict[str, Any]], _Run],
+        deadline: Optional[float] = None,
+    ) -> _Run:
+        url = f"{endpoint}/{_segment(run_id, 'run_id')}"
+        data = self._request(
+            "GET", url, params={"session_id": _identifier(session_id, "session_id")}, headers=headers, deadline=deadline
+        )
+        return _run_result(data, parse, (run_id, session_id))
+
+    async def _wait_for_run(
+        self,
+        endpoint: str,
+        run_id: str,
+        session_id: str,
+        headers: Optional[Dict[str, str]],
+        parse: Callable[[Dict[str, Any]], _Run],
+        wait: Wait,
+    ) -> _Run:
+        return await poll(
+            lambda: self._get_run(endpoint, run_id, session_id, headers, parse),
+            _stopped,
+            wait,
+            RunWaitTimeout(run_id, session_id, wait.timeout),
+            max_retries=3 if wait.timeout is None else None,
+        )
+
+    def _wait_for_run_sync(
+        self,
+        endpoint: str,
+        run_id: str,
+        session_id: str,
+        headers: Optional[Dict[str, str]],
+        parse: Callable[[Dict[str, Any]], _Run],
+        wait: Wait,
+    ) -> _Run:
+        return poll_sync(
+            lambda deadline: self._get_run_sync(endpoint, run_id, session_id, headers, parse, deadline),
+            _stopped,
+            wait,
+            RunWaitTimeout(run_id, session_id, wait.timeout),
+            max_retries=3 if wait.timeout is None else None,
+        )
 
     # Discovery & Configuration Operations
 
@@ -523,7 +894,7 @@ class AgentOSClient:
     async def run_agent(
         self,
         agent_id: str,
-        message: str,
+        message: _RunMessage,
         session_id: Optional[str] = None,
         user_id: Optional[str] = None,
         images: Optional[Sequence[Image]] = None,
@@ -531,13 +902,15 @@ class AgentOSClient:
         videos: Optional[Sequence[Video]] = None,
         files: Optional[Sequence[MediaFile]] = None,
         headers: Optional[Dict[str, str]] = None,
+        *,
+        background: Union[bool, Wait] = False,
         **kwargs: Any,
     ) -> RunOutput:
         """Execute an agent run.
 
         Args:
             agent_id: ID of the agent to run
-            message: The message/prompt for the agent
+            message: Text sent unchanged, or a dictionary or Pydantic model sent as JSON.
             session_id: Optional session ID for context
             user_id: Optional user ID
             images: Optional list of Image objects
@@ -545,6 +918,9 @@ class AgentOSClient:
             videos: Optional list of Video objects
             files: Optional list of MediaFile objects
             headers: HTTP headers to include in the request (optional)
+            background: True returns the accepted run immediately. Wait(timeout=300) submits
+                once and polls for up to 300 seconds until the run stops or pauses.
+                Timing out or cancelling the wait leaves the server run alone.
             **kwargs: Additional parameters passed to the agent run, such as:
                 - session_state: Dict for session state
                 - dependencies: Dict for dependencies
@@ -557,40 +933,90 @@ class AgentOSClient:
 
         Raises:
             HTTPStatusError: On HTTP errors
+            RunWaitError: Polling failed or expired (RunWaitTimeout) after the run was accepted.
+                Resume with the run_id and session_id on the error.
+            ValueError: Unserializable message, invalid polling options or malformed background response.
         """
-        endpoint = f"/agents/{agent_id}/runs"
-        data: Dict[str, Any] = {"message": message, "stream": "false"}
-        if session_id is not None:
-            data["session_id"] = session_id
-        if user_id is not None:
-            data["user_id"] = user_id
-        if images:
-            data["images"] = json.dumps([img.to_dict() for img in images])
-        if audio:
-            data["audio"] = json.dumps([a.to_dict() for a in audio])
-        if videos:
-            data["videos"] = json.dumps([v.to_dict() for v in videos])
-        if files:
-            # Sent as "input_files" because the run endpoints already use the "files"
-            # field for multipart uploads (List[UploadFile]).
-            data["input_files"] = json.dumps([f.to_dict() for f in files])
+        endpoint = f"/agents/{_segment(agent_id, 'agent_id')}/runs"
+        return await self._submit_run(
+            endpoint,
+            _run_form(message, session_id, user_id, images, audio, videos, files, kwargs),
+            headers,
+            RunOutput.from_dict,
+            background,
+        )
 
-        # Add kwargs to data, serializing dicts as JSON
-        for key, value in kwargs.items():
-            if isinstance(value, dict):
-                data[key] = json.dumps(value)
-            else:
-                data[key] = value
+    async def get_agent_run(
+        self,
+        agent_id: str,
+        run_id: str,
+        session_id: str,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> RunOutput:
+        """Fetch the run in session_id, including its current status. HTTP errors and invalid results propagate."""
+        return await self._get_run(
+            f"/agents/{_segment(agent_id, 'agent_id')}/runs", run_id, session_id, headers, RunOutput.from_dict
+        )
 
-        data = {k: v for k, v in data.items() if v is not None}
+    async def wait_for_agent_run(
+        self,
+        agent_id: str,
+        run_id: str,
+        session_id: str,
+        *,
+        timeout: Optional[float] = None,
+        poll_interval: float = 2.0,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> RunOutput:
+        """Poll until the run stops or pauses. timeout and poll_interval are in seconds.
 
-        response_data = await self._apost(endpoint, data, headers=headers, as_form=True)
-        return RunOutput.from_dict(response_data)
+        Raises RunWaitTimeout with both IDs on expiry. HTTP errors and invalid results propagate.
+        """
+        return await self._wait_for_run(
+            f"/agents/{_segment(agent_id, 'agent_id')}/runs",
+            run_id,
+            session_id,
+            headers,
+            RunOutput.from_dict,
+            Wait(timeout, poll_interval),
+        )
+
+    def get_agent_run_sync(
+        self,
+        agent_id: str,
+        run_id: str,
+        session_id: str,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> RunOutput:
+        """Blocking equivalent of get_agent_run."""
+        return self._get_run_sync(
+            f"/agents/{_segment(agent_id, 'agent_id')}/runs", run_id, session_id, headers, RunOutput.from_dict
+        )
+
+    def wait_for_agent_run_sync(
+        self,
+        agent_id: str,
+        run_id: str,
+        session_id: str,
+        *,
+        timeout: Optional[float] = None,
+        poll_interval: float = 2.0,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> RunOutput:
+        """Blocking equivalent of wait_for_agent_run."""
+        return self._wait_for_run_sync(
+            f"/agents/{_segment(agent_id, 'agent_id')}/runs",
+            run_id,
+            session_id,
+            headers,
+            RunOutput.from_dict,
+            Wait(timeout, poll_interval),
+        )
 
     async def run_agent_stream(
         self,
         agent_id: str,
-        message: str,
+        message: _RunMessage,
         session_id: Optional[str] = None,
         user_id: Optional[str] = None,
         images: Optional[Sequence[Image]] = None,
@@ -604,7 +1030,7 @@ class AgentOSClient:
 
         Args:
             agent_id: ID of the agent to run
-            message: The message/prompt for the agent
+            message: Text sent unchanged, or a dictionary or Pydantic model sent as JSON.
             session_id: Optional session ID for context
             user_id: Optional user ID
             images: Optional list of Image objects
@@ -619,31 +1045,10 @@ class AgentOSClient:
 
         Raises:
             HTTPStatusError: On HTTP errors
+            ValueError: The message cannot be serialized as JSON.
         """
-        endpoint = f"/agents/{agent_id}/runs"
-        data: Dict[str, Any] = {"message": message, "stream": "true"}
-        if session_id is not None:
-            data["session_id"] = session_id
-        if user_id is not None:
-            data["user_id"] = user_id
-        if images:
-            data["images"] = json.dumps([img.to_dict() for img in images])
-        if audio:
-            data["audio"] = json.dumps([a.to_dict() for a in audio])
-        if videos:
-            data["videos"] = json.dumps([v.to_dict() for v in videos])
-        if files:
-            # Sent as "input_files" because the run endpoints already use the "files"
-            # field for multipart uploads (List[UploadFile]).
-            data["input_files"] = json.dumps([f.to_dict() for f in files])
-
-        for key, value in kwargs.items():
-            if isinstance(value, dict):
-                data[key] = json.dumps(value)
-            else:
-                data[key] = value
-
-        data = {k: v for k, v in data.items() if v is not None}
+        endpoint = f"/agents/{_segment(agent_id, 'agent_id')}/runs"
+        data = _run_form(message, session_id, user_id, images, audio, videos, files, kwargs, stream=True)
 
         # Get raw SSE stream and parse into typed events
         raw_stream = self._astream_post_form_data(endpoint, data, headers=headers)
@@ -666,7 +1071,6 @@ class AgentOSClient:
             agent_id: ID of the agent
             run_id: ID of the run to continue
             tools: List of ToolExecution objects with tool results
-            stream: Whether to stream the response
             session_id: Optional session ID
             user_id: Optional user ID
             headers: HTTP headers to include in the request (optional)
@@ -684,11 +1088,7 @@ class AgentOSClient:
         if user_id is not None:
             data["user_id"] = user_id
 
-        for key, value in kwargs.items():
-            if isinstance(value, dict):
-                data[key] = json.dumps(value)
-            else:
-                data[key] = value
+        data.update(_encode_form_fields(kwargs))
 
         response_data = await self._apost(endpoint, data, headers=headers, as_form=True)
         return RunOutput.from_dict(response_data)
@@ -726,11 +1126,7 @@ class AgentOSClient:
         if user_id is not None:
             data["user_id"] = user_id
 
-        for key, value in kwargs.items():
-            if isinstance(value, dict):
-                data[key] = json.dumps(value)
-            else:
-                data[key] = value
+        data.update(_encode_form_fields(kwargs))
 
         raw_stream = self._astream_post_form_data(endpoint, data, headers=headers)
         async for event in self._parse_sse_events(raw_stream, run_output_event_from_dict):
@@ -804,7 +1200,7 @@ class AgentOSClient:
     async def run_team(
         self,
         team_id: str,
-        message: str,
+        message: _RunMessage,
         session_id: Optional[str] = None,
         user_id: Optional[str] = None,
         images: Optional[Sequence[Image]] = None,
@@ -812,13 +1208,15 @@ class AgentOSClient:
         videos: Optional[Sequence[Video]] = None,
         files: Optional[Sequence[MediaFile]] = None,
         headers: Optional[Dict[str, str]] = None,
+        *,
+        background: Union[bool, Wait] = False,
         **kwargs: Any,
     ) -> TeamRunOutput:
         """Execute a team run.
 
         Args:
             team_id: ID of the team to run
-            message: The message/prompt for the team
+            message: Text sent unchanged, or a dictionary or Pydantic model sent as JSON.
             session_id: Optional session ID for context
             user_id: Optional user ID
             images: Optional list of images
@@ -826,6 +1224,9 @@ class AgentOSClient:
             videos: Optional list of videos
             files: Optional list of files
             headers: HTTP headers to include in the request (optional)
+            background: True returns the accepted run immediately. Wait(timeout=300) submits
+                once and polls for up to 300 seconds until the run stops or pauses.
+                Timing out or cancelling the wait leaves the server run alone.
             **kwargs: Additional parameters passed to the team run
 
         Returns:
@@ -833,40 +1234,90 @@ class AgentOSClient:
 
         Raises:
             HTTPStatusError: On HTTP errors
+            RunWaitError: Polling failed or expired (RunWaitTimeout) after the run was accepted.
+                Resume with the run_id and session_id on the error.
+            ValueError: Unserializable message, invalid polling options or malformed background response.
         """
-        endpoint = f"/teams/{team_id}/runs"
-        data: Dict[str, Any] = {"message": message, "stream": "false"}
-        if session_id is not None:
-            data["session_id"] = session_id
-        if user_id is not None:
-            data["user_id"] = user_id
-        if images:
-            data["images"] = json.dumps([img.to_dict() for img in images])
-        if audio:
-            data["audio"] = json.dumps([a.to_dict() for a in audio])
-        if videos:
-            data["videos"] = json.dumps([v.to_dict() for v in videos])
-        if files:
-            # Sent as "input_files" because the run endpoints already use the "files"
-            # field for multipart uploads (List[UploadFile]).
-            data["input_files"] = json.dumps([f.to_dict() for f in files])
+        endpoint = f"/teams/{_segment(team_id, 'team_id')}/runs"
+        return await self._submit_run(
+            endpoint,
+            _run_form(message, session_id, user_id, images, audio, videos, files, kwargs),
+            headers,
+            TeamRunOutput.from_dict,
+            background,
+        )
 
-        # Add kwargs to data, serializing dicts as JSON
-        for key, value in kwargs.items():
-            if isinstance(value, dict):
-                data[key] = json.dumps(value)
-            else:
-                data[key] = value
+    async def get_team_run(
+        self,
+        team_id: str,
+        run_id: str,
+        session_id: str,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> TeamRunOutput:
+        """Fetch the run in session_id, including its current status. HTTP errors and invalid results propagate."""
+        return await self._get_run(
+            f"/teams/{_segment(team_id, 'team_id')}/runs", run_id, session_id, headers, TeamRunOutput.from_dict
+        )
 
-        data = {k: v for k, v in data.items() if v is not None}
+    async def wait_for_team_run(
+        self,
+        team_id: str,
+        run_id: str,
+        session_id: str,
+        *,
+        timeout: Optional[float] = None,
+        poll_interval: float = 2.0,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> TeamRunOutput:
+        """Poll until the run stops or pauses. timeout and poll_interval are in seconds.
 
-        response_data = await self._apost(endpoint, data, headers=headers, as_form=True)
-        return TeamRunOutput.from_dict(response_data)
+        Raises RunWaitTimeout with both IDs on expiry. HTTP errors and invalid results propagate.
+        """
+        return await self._wait_for_run(
+            f"/teams/{_segment(team_id, 'team_id')}/runs",
+            run_id,
+            session_id,
+            headers,
+            TeamRunOutput.from_dict,
+            Wait(timeout, poll_interval),
+        )
+
+    def get_team_run_sync(
+        self,
+        team_id: str,
+        run_id: str,
+        session_id: str,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> TeamRunOutput:
+        """Blocking equivalent of get_team_run."""
+        return self._get_run_sync(
+            f"/teams/{_segment(team_id, 'team_id')}/runs", run_id, session_id, headers, TeamRunOutput.from_dict
+        )
+
+    def wait_for_team_run_sync(
+        self,
+        team_id: str,
+        run_id: str,
+        session_id: str,
+        *,
+        timeout: Optional[float] = None,
+        poll_interval: float = 2.0,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> TeamRunOutput:
+        """Blocking equivalent of wait_for_team_run."""
+        return self._wait_for_run_sync(
+            f"/teams/{_segment(team_id, 'team_id')}/runs",
+            run_id,
+            session_id,
+            headers,
+            TeamRunOutput.from_dict,
+            Wait(timeout, poll_interval),
+        )
 
     async def run_team_stream(
         self,
         team_id: str,
-        message: str,
+        message: _RunMessage,
         session_id: Optional[str] = None,
         user_id: Optional[str] = None,
         images: Optional[Sequence[Image]] = None,
@@ -880,7 +1331,7 @@ class AgentOSClient:
 
         Args:
             team_id: ID of the team to run
-            message: The message/prompt for the team
+            message: Text sent unchanged, or a dictionary or Pydantic model sent as JSON.
             session_id: Optional session ID for context
             user_id: Optional user ID
             images: Optional list of images
@@ -895,32 +1346,10 @@ class AgentOSClient:
 
         Raises:
             HTTPStatusError: On HTTP errors
+            ValueError: The message cannot be serialized as JSON.
         """
-        endpoint = f"/teams/{team_id}/runs"
-        data: Dict[str, Any] = {"message": message, "stream": "true"}
-        if session_id is not None:
-            data["session_id"] = session_id
-        if user_id is not None:
-            data["user_id"] = user_id
-        if images:
-            data["images"] = json.dumps([img.to_dict() for img in images])
-        if audio:
-            data["audio"] = json.dumps([a.to_dict() for a in audio])
-        if videos:
-            data["videos"] = json.dumps([v.to_dict() for v in videos])
-        if files:
-            # Sent as "input_files" because the run endpoints already use the "files"
-            # field for multipart uploads (List[UploadFile]).
-            data["input_files"] = json.dumps([f.to_dict() for f in files])
-
-        # Add kwargs to data, serializing dicts as JSON
-        for key, value in kwargs.items():
-            if isinstance(value, dict):
-                data[key] = json.dumps(value)
-            else:
-                data[key] = value
-
-        data = {k: v for k, v in data.items() if v is not None}
+        endpoint = f"/teams/{_segment(team_id, 'team_id')}/runs"
+        data = _run_form(message, session_id, user_id, images, audio, videos, files, kwargs, stream=True)
 
         # Get raw SSE stream and parse into typed events
         raw_stream = self._astream_post_form_data(endpoint, data, headers=headers)
@@ -985,11 +1414,7 @@ class AgentOSClient:
         if user_id is not None:
             data["user_id"] = user_id
 
-        for key, value in kwargs.items():
-            if isinstance(value, dict):
-                data[key] = json.dumps(value)
-            else:
-                data[key] = value
+        data.update(_encode_form_fields(kwargs))
 
         response_data = await self._apost(endpoint, data, headers=headers, as_form=True)
         return TeamRunOutput.from_dict(response_data)
@@ -1039,11 +1464,7 @@ class AgentOSClient:
         if user_id is not None:
             data["user_id"] = user_id
 
-        for key, value in kwargs.items():
-            if isinstance(value, dict):
-                data[key] = json.dumps(value)
-            else:
-                data[key] = value
+        data.update(_encode_form_fields(kwargs))
 
         raw_stream = self._astream_post_form_data(endpoint, data, headers=headers)
         async for event in self._parse_sse_events(raw_stream, team_run_output_event_from_dict):
@@ -1113,7 +1534,7 @@ class AgentOSClient:
     async def run_workflow(
         self,
         workflow_id: str,
-        message: str,
+        message: _RunMessage,
         session_id: Optional[str] = None,
         user_id: Optional[str] = None,
         images: Optional[Sequence[Image]] = None,
@@ -1121,13 +1542,15 @@ class AgentOSClient:
         videos: Optional[Sequence[Video]] = None,
         files: Optional[Sequence[MediaFile]] = None,
         headers: Optional[Dict[str, str]] = None,
+        *,
+        background: Union[bool, Wait] = False,
         **kwargs: Any,
     ) -> WorkflowRunOutput:
         """Execute a workflow run.
 
         Args:
             workflow_id: ID of the workflow to run
-            message: The message/prompt for the workflow
+            message: Text sent unchanged, or a dictionary or Pydantic model sent as JSON.
             session_id: Optional session ID for context
             user_id: Optional user ID
             images: Optional list of images
@@ -1135,46 +1558,107 @@ class AgentOSClient:
             videos: Optional list of videos
             files: Optional list of files
             headers: HTTP headers to include in the request (optional)
+            background: True returns the accepted run immediately. Wait(timeout=300) submits
+                once and polls for up to 300 seconds until the run stops or pauses.
+                Timing out or cancelling the wait leaves the server run alone.
             **kwargs: Additional parameters passed to the workflow run
         Returns:
             WorkflowRunOutput: The workflow run response
 
         Raises:
             HTTPStatusError: On HTTP errors
+            RunWaitError: Polling failed or expired (RunWaitTimeout) after the run was accepted.
+                Resume with the run_id and session_id on the error.
+            ValueError: Unserializable message, invalid polling options or malformed background response.
         """
-        endpoint = f"/workflows/{workflow_id}/runs"
-        data: Dict[str, Any] = {"message": message, "stream": "false"}
-        if session_id is not None:
-            data["session_id"] = session_id
-        if user_id is not None:
-            data["user_id"] = user_id
-        if images:
-            data["images"] = json.dumps([img.to_dict() for img in images])
-        if audio:
-            data["audio"] = json.dumps([a.to_dict() for a in audio])
-        if videos:
-            data["videos"] = json.dumps([v.to_dict() for v in videos])
-        if files:
-            # Sent as "input_files" because the run endpoints already use the "files"
-            # field for multipart uploads (List[UploadFile]).
-            data["input_files"] = json.dumps([f.to_dict() for f in files])
+        endpoint = f"/workflows/{_segment(workflow_id, 'workflow_id')}/runs"
+        return await self._submit_run(
+            endpoint,
+            _run_form(message, session_id, user_id, images, audio, videos, files, kwargs),
+            headers,
+            WorkflowRunOutput.from_dict,
+            background,
+        )
 
-        # Add kwargs to data, serializing dicts as JSON
-        for key, value in kwargs.items():
-            if isinstance(value, dict):
-                data[key] = json.dumps(value)
-            else:
-                data[key] = value
+    async def get_workflow_run(
+        self,
+        workflow_id: str,
+        run_id: str,
+        session_id: str,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> WorkflowRunOutput:
+        """Fetch the run in session_id, including its current status. HTTP errors and invalid results propagate."""
+        return await self._get_run(
+            f"/workflows/{_segment(workflow_id, 'workflow_id')}/runs",
+            run_id,
+            session_id,
+            headers,
+            WorkflowRunOutput.from_dict,
+        )
 
-        data = {k: v for k, v in data.items() if v is not None}
+    async def wait_for_workflow_run(
+        self,
+        workflow_id: str,
+        run_id: str,
+        session_id: str,
+        *,
+        timeout: Optional[float] = None,
+        poll_interval: float = 2.0,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> WorkflowRunOutput:
+        """Poll until the run stops or pauses. timeout and poll_interval are in seconds.
 
-        response_data = await self._apost(endpoint, data, headers=headers, as_form=True)
-        return WorkflowRunOutput.from_dict(response_data)
+        Raises RunWaitTimeout with both IDs on expiry. HTTP errors and invalid results propagate.
+        """
+        return await self._wait_for_run(
+            f"/workflows/{_segment(workflow_id, 'workflow_id')}/runs",
+            run_id,
+            session_id,
+            headers,
+            WorkflowRunOutput.from_dict,
+            Wait(timeout, poll_interval),
+        )
+
+    def get_workflow_run_sync(
+        self,
+        workflow_id: str,
+        run_id: str,
+        session_id: str,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> WorkflowRunOutput:
+        """Blocking equivalent of get_workflow_run."""
+        return self._get_run_sync(
+            f"/workflows/{_segment(workflow_id, 'workflow_id')}/runs",
+            run_id,
+            session_id,
+            headers,
+            WorkflowRunOutput.from_dict,
+        )
+
+    def wait_for_workflow_run_sync(
+        self,
+        workflow_id: str,
+        run_id: str,
+        session_id: str,
+        *,
+        timeout: Optional[float] = None,
+        poll_interval: float = 2.0,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> WorkflowRunOutput:
+        """Blocking equivalent of wait_for_workflow_run."""
+        return self._wait_for_run_sync(
+            f"/workflows/{_segment(workflow_id, 'workflow_id')}/runs",
+            run_id,
+            session_id,
+            headers,
+            WorkflowRunOutput.from_dict,
+            Wait(timeout, poll_interval),
+        )
 
     async def run_workflow_stream(
         self,
         workflow_id: str,
-        message: str,
+        message: _RunMessage,
         session_id: Optional[str] = None,
         user_id: Optional[str] = None,
         images: Optional[Sequence[Image]] = None,
@@ -1188,7 +1672,7 @@ class AgentOSClient:
 
         Args:
             workflow_id: ID of the workflow to run
-            message: The message/prompt for the workflow
+            message: Text sent unchanged, or a dictionary or Pydantic model sent as JSON.
             session_id: Optional session ID for context
             user_id: Optional user ID
             images: Optional list of images
@@ -1203,32 +1687,10 @@ class AgentOSClient:
 
         Raises:
             HTTPStatusError: On HTTP errors
+            ValueError: The message cannot be serialized as JSON.
         """
-        endpoint = f"/workflows/{workflow_id}/runs"
-        data: Dict[str, Any] = {"message": message, "stream": "true"}
-        if session_id is not None:
-            data["session_id"] = session_id
-        if user_id is not None:
-            data["user_id"] = user_id
-        if images:
-            data["images"] = json.dumps([img.to_dict() for img in images])
-        if audio:
-            data["audio"] = json.dumps([a.to_dict() for a in audio])
-        if videos:
-            data["videos"] = json.dumps([v.to_dict() for v in videos])
-        if files:
-            # Sent as "input_files" because the run endpoints already use the "files"
-            # field for multipart uploads (List[UploadFile]).
-            data["input_files"] = json.dumps([f.to_dict() for f in files])
-
-        # Add kwargs to data, serializing dicts as JSON
-        for key, value in kwargs.items():
-            if isinstance(value, dict):
-                data[key] = json.dumps(value)
-            else:
-                data[key] = value
-
-        data = {k: v for k, v in data.items() if v is not None}
+        endpoint = f"/workflows/{_segment(workflow_id, 'workflow_id')}/runs"
+        data = _run_form(message, session_id, user_id, images, audio, videos, files, kwargs, stream=True)
 
         # Get raw SSE stream and parse into typed events
         raw_stream = self._astream_post_form_data(endpoint, data, headers=headers)
@@ -1276,11 +1738,7 @@ class AgentOSClient:
         if user_id is not None:
             data["user_id"] = user_id
 
-        for key, value in kwargs.items():
-            if isinstance(value, dict):
-                data[key] = json.dumps(value)
-            else:
-                data[key] = value
+        data.update(_encode_form_fields(kwargs))
 
         response_data = await self._apost(endpoint, data, headers=headers, as_form=True)
         return WorkflowRunOutput.from_dict(response_data)
@@ -1326,11 +1784,7 @@ class AgentOSClient:
         if user_id is not None:
             data["user_id"] = user_id
 
-        for key, value in kwargs.items():
-            if isinstance(value, dict):
-                data[key] = json.dumps(value)
-            else:
-                data[key] = value
+        data.update(_encode_form_fields(kwargs))
 
         raw_stream = self._astream_post_form_data(endpoint, data, headers=headers)
         async for event in self._parse_sse_events(raw_stream, workflow_run_output_event_from_dict):
@@ -1714,6 +2168,64 @@ class AgentOSClient:
         else:
             raise ValueError(f"Invalid session type: {session_type}")
 
+    def search_sessions(
+        self,
+        filter_expr: Optional[Dict[str, Any]] = None,
+        session_type: Optional[SessionType] = None,
+        user_id: Optional[str] = None,
+        page: int = 1,
+        limit: int = 20,
+        sort_by: str = "created_at",
+        sort_order: str = "desc",
+        db_id: Optional[str] = None,
+        table: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> PaginatedResponse[SessionSchema]:
+        """Search sessions using the filter DSL, preserving database and user scope."""
+        if user_id is not None:
+            user_filter = {"op": "EQ", "key": "user_id", "value": user_id}
+            filter_expr = {"op": "AND", "conditions": [user_filter, filter_expr]} if filter_expr else user_filter
+        body = {
+            "filter": filter_expr,
+            "session_type": session_type.value if session_type else None,
+            "page": page,
+            "limit": limit,
+            "sort_by": sort_by,
+            "sort_order": sort_order,
+        }
+        params = {key: value for key, value in {"db_id": db_id, "table": table}.items() if value is not None}
+        data = self._request("POST", "/sessions/search", data=body, params=params, headers=headers)
+        return PaginatedResponse[SessionSchema].model_validate(data)
+
+    async def asearch_sessions(
+        self,
+        filter_expr: Optional[Dict[str, Any]] = None,
+        session_type: Optional[SessionType] = None,
+        user_id: Optional[str] = None,
+        page: int = 1,
+        limit: int = 20,
+        sort_by: str = "created_at",
+        sort_order: str = "desc",
+        db_id: Optional[str] = None,
+        table: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> PaginatedResponse[SessionSchema]:
+        """Search sessions using the filter DSL, preserving database and user scope."""
+        if user_id is not None:
+            user_filter = {"op": "EQ", "key": "user_id", "value": user_id}
+            filter_expr = {"op": "AND", "conditions": [user_filter, filter_expr]} if filter_expr else user_filter
+        body = {
+            "filter": filter_expr,
+            "session_type": session_type.value if session_type else None,
+            "page": page,
+            "limit": limit,
+            "sort_by": sort_by,
+            "sort_order": sort_order,
+        }
+        params = {key: value for key, value in {"db_id": db_id, "table": table}.items() if value is not None}
+        data = await self._apost("/sessions/search", data=body, params=params, headers=headers)
+        return PaginatedResponse[SessionSchema].model_validate(data)
+
     async def get_sessions(
         self,
         session_type: Optional[SessionType] = None,
@@ -1814,6 +2326,7 @@ class AgentOSClient:
         else:
             raise ValueError(f"Could not determine session type for session {session_id}")
 
+    @overload
     async def get_session_runs(
         self,
         session_id: str,
@@ -1824,8 +2337,55 @@ class AgentOSClient:
         db_id: Optional[str] = None,
         table: Optional[str] = None,
         headers: Optional[Dict[str, str]] = None,
-    ) -> List[Union[RunSchema, TeamRunSchema, WorkflowRunSchema]]:
-        """Get all runs for a specific session.
+        status: Optional[List[str]] = None,
+        limit: None = None,
+    ) -> List[Union[RunSchema, TeamRunSchema, WorkflowRunSchema]]: ...
+
+    @overload
+    async def get_session_runs(
+        self,
+        session_id: str,
+        session_type: Optional[SessionType] = None,
+        user_id: Optional[str] = None,
+        created_after: Optional[int] = None,
+        created_before: Optional[int] = None,
+        db_id: Optional[str] = None,
+        table: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+        status: Optional[List[str]] = None,
+        *,
+        limit: int,
+        before_run_index: Optional[int] = None,
+        after_run_index: Optional[int] = None,
+    ) -> RunsPage[Union[RunSchema, TeamRunSchema, WorkflowRunSchema]]: ...
+
+    async def get_session_runs(
+        self,
+        session_id: str,
+        session_type: Optional[SessionType] = None,
+        user_id: Optional[str] = None,
+        created_after: Optional[int] = None,
+        created_before: Optional[int] = None,
+        db_id: Optional[str] = None,
+        table: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+        status: Optional[List[str]] = None,
+        limit: Optional[int] = None,
+        before_run_index: Optional[int] = None,
+        after_run_index: Optional[int] = None,
+    ) -> Union[
+        List[Union[RunSchema, TeamRunSchema, WorkflowRunSchema]],
+        RunsPage[Union[RunSchema, TeamRunSchema, WorkflowRunSchema]],
+    ]:
+        """Get the runs for a specific session.
+
+        Pagination is opt-in: without ``limit`` the server returns every run as a list. With
+        ``limit`` it returns a :class:`RunsPage` holding the newest ``limit`` runs,
+        or those before ``before_run_index`` / after ``after_run_index``. Pages count top-level
+        runs; member and step runs come with their parent. Take the next cursor from
+        ``meta.oldest_run_index`` (as ``before_run_index``) / ``meta.newest_run_index``
+        (as ``after_run_index``). Runs are always in chronological
+        order and carry their ``run_index``.
 
         Args:
             session_id: ID of the session
@@ -1836,9 +2396,13 @@ class AgentOSClient:
             db_id: Optional database ID to use
             table: Optional table name to use
             headers: HTTP headers to include in the request (optional)
+            status: Optional run status filter, matching any of the given statuses (case-insensitive)
+            limit: Maximum number of runs to return (enables pagination)
+            before_run_index: Return the newest runs with a lower run_index (requires limit)
+            after_run_index: Return the oldest runs with a higher run_index (requires limit)
 
         Returns:
-            List of runs (RunSchema, TeamRunSchema, or WorkflowRunSchema)
+            A list of runs, or a RunsPage of runs when limit is provided.
 
         Raises:
             HTTPStatusError: On HTTP errors
@@ -1848,23 +2412,114 @@ class AgentOSClient:
             "user_id": user_id,
             "created_after": created_after,
             "created_before": created_before,
+            "status": status,
+            "limit": limit,
+            "before_run_index": before_run_index,
+            "after_run_index": after_run_index,
             "db_id": db_id,
             "table": table,
         }
         params = {k: v for k, v in params.items() if v is not None}
 
-        data = await self._aget(f"/sessions/{session_id}/runs", params=params, headers=headers)
+        response = await self._aget(f"/sessions/{session_id}/runs", params=params, headers=headers)
 
-        # Parse runs based on session type and run content
+        # The server returns a bare list unless limit was passed, in which case it
+        # returns a {"data": [...], "meta": {...}} envelope.
+        raw_runs = response["data"] if isinstance(response, dict) else response
         runs: List[Union[RunSchema, TeamRunSchema, WorkflowRunSchema]] = []
-        for run in data:
+        for run in raw_runs:
             if run.get("workflow_id") is not None:
                 runs.append(WorkflowRunSchema.model_validate(run))
             elif run.get("team_id") is not None:
                 runs.append(TeamRunSchema.model_validate(run))
             else:
                 runs.append(RunSchema.model_validate(run))
-        return runs
+
+        if not isinstance(response, dict):
+            return runs
+
+        return RunsPage[Union[RunSchema, TeamRunSchema, WorkflowRunSchema]](
+            data=runs,
+            meta=RunsPageInfo.model_validate(response["meta"]),
+        )
+
+    @staticmethod
+    def _session_run_preview_params(
+        session_type: Optional[SessionType],
+        user_id: Optional[str],
+        created_after: Optional[int],
+        created_before: Optional[int],
+        status: Optional[List[str]],
+        db_id: Optional[str],
+        table: Optional[str],
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {
+            "type": session_type.value if session_type else None,
+            "user_id": user_id,
+            "created_after": created_after,
+            "created_before": created_before,
+            "status": status,
+            "db_id": db_id,
+            "table": table,
+        }
+        return {k: v for k, v in params.items() if v is not None}
+
+    def get_session_run_previews(
+        self,
+        session_id: str,
+        session_type: Optional[SessionType] = None,
+        user_id: Optional[str] = None,
+        created_after: Optional[int] = None,
+        created_before: Optional[int] = None,
+        status: Optional[List[str]] = None,
+        db_id: Optional[str] = None,
+        table: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> List[SessionRunPreviewSchema]:
+        """Get lightweight previews of a session's runs: ids, status, timestamps and
+        truncated input/output, without messages, events, media or metrics.
+
+        Args:
+            session_id: ID of the session
+            session_type: Type of session (agent, team, or workflow). If None, auto-detected by the server.
+            user_id: Optional user ID filter
+            created_after: Filter runs created after this Unix timestamp
+            created_before: Filter runs created before this Unix timestamp
+            status: Optional run status filter, matching any of the given statuses (case-insensitive)
+            db_id: Optional database ID to use
+            table: Optional table name to use
+            headers: HTTP headers to include in the request (optional)
+
+        Returns:
+            List of SessionRunPreviewSchema
+
+        Raises:
+            HTTPStatusError: On HTTP errors
+        """
+        params = self._session_run_preview_params(
+            session_type, user_id, created_after, created_before, status, db_id, table
+        )
+        data = self._get(f"/sessions/{session_id}/run-previews", params=params, headers=headers)
+        return [SessionRunPreviewSchema.model_validate(run) for run in data]
+
+    async def aget_session_run_previews(
+        self,
+        session_id: str,
+        session_type: Optional[SessionType] = None,
+        user_id: Optional[str] = None,
+        created_after: Optional[int] = None,
+        created_before: Optional[int] = None,
+        status: Optional[List[str]] = None,
+        db_id: Optional[str] = None,
+        table: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> List[SessionRunPreviewSchema]:
+        """Async variant of get_session_run_previews."""
+        params = self._session_run_preview_params(
+            session_type, user_id, created_after, created_before, status, db_id, table
+        )
+        data = await self._aget(f"/sessions/{session_id}/run-previews", params=params, headers=headers)
+        return [SessionRunPreviewSchema.model_validate(run) for run in data]
 
     async def get_session_run(
         self,
@@ -2100,6 +2755,7 @@ class AgentOSClient:
         db_id: Optional[str] = None,
         table: Optional[str] = None,
         headers: Optional[Dict[str, str]] = None,
+        status: Optional[EvalRunStatus] = None,
     ) -> PaginatedResponse[EvalSchema]:
         """List evaluation runs with filtering and pagination.
 
@@ -2117,6 +2773,7 @@ class AgentOSClient:
             db_id: Optional database ID to use
             table: Optional table name to use
             headers: HTTP headers to include in the request (optional)
+            status: Filter by suite status (PASS, FAIL, RUNNING, ERROR or CANCELLED)
 
         Returns:
             PaginatedResponse[EvalSchema]: Paginated list of evaluation runs
@@ -2135,6 +2792,7 @@ class AgentOSClient:
             "model_id": model_id,
             "type": filter_type.value if filter_type else None,
             "eval_types": ",".join(et.value for et in eval_types) if eval_types else None,
+            "status": status.value if status else None,
             "db_id": db_id,
             "table": table,
         }
@@ -2305,6 +2963,168 @@ class AgentOSClient:
             return None
         return EvalSchema.model_validate(data)
 
+    async def list_eval_suites(self, headers: Optional[Dict[str, str]] = None) -> List[EvalSuiteSchema]:
+        """List the eval suites registered on the OS that the caller may read.
+
+        Args:
+            headers: HTTP headers to include in the request (optional)
+
+        Returns:
+            List[EvalSuiteSchema]: The registered eval suites with their cases
+
+        Raises:
+            HTTPStatusError: On HTTP errors
+        """
+        data = await self._aget("/eval-suites", headers=headers)
+        return [EvalSuiteSchema.model_validate(item) for item in data]
+
+    async def get_eval_suite(self, suite_id: str, headers: Optional[Dict[str, str]] = None) -> EvalSuiteSchema:
+        """Get a registered eval suite by ID.
+
+        Args:
+            suite_id: ID of the eval suite to retrieve
+            headers: HTTP headers to include in the request (optional)
+
+        Returns:
+            EvalSuiteSchema: The eval suite and its cases
+
+        Raises:
+            HTTPStatusError: On HTTP errors (404 if not found)
+        """
+        data = await self._aget(f"/eval-suites/{suite_id}", headers=headers)
+        return EvalSuiteSchema.model_validate(data)
+
+    async def run_eval_suite(
+        self,
+        suite_id: str,
+        tag: Optional[str] = None,
+        case_name: Optional[str] = None,
+        default_timeout: int = 120,
+        db_id: Optional[str] = None,
+        table: Optional[str] = None,
+        background: bool = False,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> EvalSchema:
+        """Run a registered eval suite, or the cases selected by tag or name.
+
+        By default the call returns when every selected case has finished, so the client timeout
+        (``AgentOSClient(timeout=...)``, 60 seconds by default) must cover the whole suite.
+        With background=True the server returns 202 with the run while its summary status is
+        RUNNING; poll get_eval_run until it is PASS, FAIL, ERROR or CANCELLED.
+
+        Args:
+            suite_id: ID of the eval suite to run
+            tag: Run only the cases with this tag
+            case_name: Run only the case with this name
+            default_timeout: Default per-case timeout in seconds
+            db_id: Optional database ID to use
+            table: Optional table name to use
+            background: Run the cases in the background and return the running eval run
+            headers: HTTP headers to include in the request (optional)
+
+        Returns:
+            EvalSchema: The suite run, with per-case results in eval_data
+
+        Raises:
+            HTTPStatusError: On HTTP errors
+        """
+        params: Dict[str, Any] = {
+            "db_id": db_id,
+            "table": table,
+        }
+        params = {k: v for k, v in params.items() if v is not None}
+        if background:
+            params["background"] = True
+
+        # Use schema for type-safe payload construction
+        payload = EvalSuiteRunInput(tag=tag, case_name=case_name, default_timeout=default_timeout)
+        data = await self._apost(
+            f"/eval-suites/{suite_id}/runs",
+            payload.model_dump(exclude_none=True, mode="json"),
+            params=params,
+            headers=headers,
+        )
+        return EvalSchema.model_validate(data)
+
+    async def run_eval_suite_from_body(
+        self,
+        name: str,
+        cases: List[EvalSuiteCaseInput],
+        tag: Optional[str] = None,
+        case_name: Optional[str] = None,
+        default_timeout: int = 120,
+        db_id: Optional[str] = None,
+        table: Optional[str] = None,
+        background: bool = False,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> EvalSchema:
+        """Run eval cases sent in the request against a registered agent or team.
+
+        By default the call returns when every selected case has finished, so the client timeout
+        (``AgentOSClient(timeout=...)``, 60 seconds by default) must cover the whole suite.
+        With background=True the server returns 202 with the run while its summary status is
+        RUNNING; poll get_eval_run until it is PASS, FAIL, ERROR or CANCELLED.
+
+        Args:
+            name: Name for the suite run
+            cases: The cases to run; all must target the same agent or team
+            tag: Run only the cases with this tag
+            case_name: Run only the case with this name
+            default_timeout: Default per-case timeout in seconds
+            db_id: Optional database ID to use
+            table: Optional table name to use
+            background: Run the cases in the background and return the running eval run
+            headers: HTTP headers to include in the request (optional)
+
+        Returns:
+            EvalSchema: The suite run, with per-case results in eval_data
+
+        Raises:
+            HTTPStatusError: On HTTP errors
+        """
+        params: Dict[str, Any] = {
+            "db_id": db_id,
+            "table": table,
+        }
+        params = {k: v for k, v in params.items() if v is not None}
+        if background:
+            params["background"] = True
+
+        # Use schema for type-safe payload construction
+        payload = EvalSuiteInput(name=name, cases=cases, tag=tag, case_name=case_name, default_timeout=default_timeout)
+        data = await self._apost(
+            "/eval-suites", payload.model_dump(exclude_none=True, mode="json"), params=params, headers=headers
+        )
+        return EvalSchema.model_validate(data)
+
+    async def cancel_eval_run(
+        self,
+        eval_run_id: str,
+        db_id: Optional[str] = None,
+        table: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> None:
+        """Cancel a background eval suite run.
+
+        The run is kept with summary status CANCELLED once its cases stop; poll get_eval_run to see it.
+
+        Args:
+            eval_run_id: ID of the evaluation run to cancel
+            db_id: Optional database ID to use
+            table: Optional table name to use
+            headers: HTTP headers to include in the request (optional)
+
+        Raises:
+            HTTPStatusError: On HTTP errors (404 if not found)
+        """
+        params: Dict[str, Any] = {
+            "db_id": db_id,
+            "table": table,
+        }
+        params = {k: v for k, v in params.items() if v is not None}
+
+        await self._apost(f"/eval-runs/{eval_run_id}/cancel", params=params, headers=headers)
+
     # Knowledge Operations
 
     async def _apost_multipart(
@@ -2336,14 +3156,16 @@ class AgentOSClient:
         async_client = get_default_async_client()
 
         try:
-            if files:
-                response = await async_client.post(
-                    url, data=form_data, files=files, params=params, headers=headers or {}, timeout=self.timeout
-                )
-            else:
-                response = await async_client.post(
-                    url, data=form_data, params=params, headers=headers or {}, timeout=self.timeout
-                )
+            response = await async_client.post(
+                url,
+                data=form_data,
+                files=files,
+                params=params,
+                timeout=self.timeout,
+                headers=self._request_headers(headers),
+                follow_redirects=False,
+            )
+            response = await follow_redirects(async_client, response)
             response.raise_for_status()
             return response.json()
         except (ConnectError, ConnectTimeout) as e:
@@ -2380,7 +3202,7 @@ class AgentOSClient:
         Args:
             name: Content name (auto-generated from file/URL if not provided)
             description: Content description
-            url: URL to fetch content from (can be a single URL string or a JSON-encoded array of URLs)
+            url: A single URL to fetch content from. Upload each URL in a separate call.
             metadata: Metadata dictionary for the content
             file: File object containing content (bytes or file-like object), filename, and mime_type. Can also be a FastAPI UploadFile.
             text_content: Raw text content to process
@@ -2923,6 +3745,7 @@ class AgentOSClient:
         db_id: Optional[str] = None,
         table: Optional[str] = None,
         headers: Optional[Dict[str, str]] = None,
+        user_id: Optional[str] = None,
     ) -> MetricsResponse:
         """Retrieve AgentOS metrics and analytics data for a specified date range.
 
@@ -2934,9 +3757,10 @@ class AgentOSClient:
             db_id: Optional database ID to use
             table: Optional database table to use
             headers: HTTP headers to include in the request (optional)
+            user_id: Optional user ID
 
         Returns:
-            MetricsResponse: Metrics data including daily aggregated metrics
+            MetricsResponse: Metrics data including daily aggregated metrics and the refresh status
 
         Raises:
             HTTPStatusError: On HTTP errors
@@ -2946,6 +3770,7 @@ class AgentOSClient:
             "ending_date": ending_date.strftime("%Y-%m-%d") if ending_date else None,
             "db_id": db_id,
             "table": table,
+            "user_id": user_id,
         }
         params = {k: v for k, v in params.items() if v is not None}
 
@@ -2958,6 +3783,8 @@ class AgentOSClient:
         table: Optional[str] = None,
         background: bool = False,
         headers: Optional[Dict[str, str]] = None,
+        user_id: Optional[str] = None,
+        rebuild_from: Optional[date] = None,
     ) -> Union[List[DayAggregatedMetrics], MetricsRefreshResponse]:
         """Manually trigger recalculation of system metrics from raw data.
 
@@ -2973,6 +3800,8 @@ class AgentOSClient:
             table: Optional database table to use
             background: Run the refresh in the background and return immediately
             headers: HTTP headers to include in the request (optional)
+            user_id: Optional user ID
+            rebuild_from: Also rebuild every day from this date to today (YYYY-MM-DD format)
 
         Returns:
             List[DayAggregatedMetrics]: The refreshed daily aggregated metrics (synchronous refresh)
@@ -2981,7 +3810,12 @@ class AgentOSClient:
         Raises:
             HTTPStatusError: On HTTP errors
         """
-        params: Dict[str, Any] = {"db_id": db_id, "table": table}
+        params: Dict[str, Any] = {
+            "db_id": db_id,
+            "table": table,
+            "user_id": user_id,
+            "rebuild_from": rebuild_from.strftime("%Y-%m-%d") if rebuild_from else None,
+        }
         params = {k: v for k, v in params.items() if v is not None}
         if background:
             params["background"] = True
@@ -3001,9 +3835,9 @@ class AgentOSClient:
 
         Returns 'running' while a refresh is in progress, then 'completed' or 'failed'
         with the finish timestamp. The state updates even when a refresh completes
-        without writing new data. Returns 'idle' if no refresh has been triggered
-        since the server process started. Intended for polling after starting a
-        background refresh via refresh_metrics(background=True).
+        without writing new data. Returns 'idle' if no refresh has run on the
+        database. Intended for polling after starting a background refresh via
+        refresh_metrics(background=True).
 
         Args:
             db_id: Optional database ID to use
@@ -3021,3 +3855,285 @@ class AgentOSClient:
 
         data = await self._aget("/metrics/refresh/status", params=params, headers=headers)
         return MetricsRefreshStatusResponse.model_validate(data)
+
+    async def get_os_session_metrics(
+        self,
+        starting_date: Optional[date] = None,
+        ending_date: Optional[date] = None,
+        user_id: Optional[str] = None,
+        db_id: Optional[List[str]] = None,
+        timeout_seconds: Optional[float] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> OSSessionMetricsResponse:
+        """Retrieve the sessions created on each day of a date range, their total, and how that total
+        compares with the date range of the same length before it.
+
+        If no date range is specified, covers the last 30 days.
+
+        Args:
+            starting_date: Starting date for metrics range (YYYY-MM-DD format)
+            ending_date: Ending date for metrics range (YYYY-MM-DD format)
+            user_id: Optional user ID
+            db_id: Optional database IDs to read, every database by default
+            timeout_seconds: Optional seconds to wait for each database to answer
+            headers: HTTP headers to include in the request (optional)
+
+        Returns:
+            OSSessionMetricsResponse: Session counts per day, their total and its change
+
+        Raises:
+            HTTPStatusError: On HTTP errors
+        """
+        params: Dict[str, Any] = {
+            "starting_date": starting_date.strftime("%Y-%m-%d") if starting_date else None,
+            "ending_date": ending_date.strftime("%Y-%m-%d") if ending_date else None,
+            "user_id": user_id,
+            "db_id": db_id,
+            "timeout_seconds": timeout_seconds,
+        }
+        params = {k: v for k, v in params.items() if v is not None}
+
+        data = await self._aget("/os/metrics/sessions", params=params, headers=headers)
+        return OSSessionMetricsResponse.model_validate(data)
+
+    async def get_os_token_metrics(
+        self,
+        starting_date: Optional[date] = None,
+        ending_date: Optional[date] = None,
+        user_id: Optional[str] = None,
+        db_id: Optional[List[str]] = None,
+        timeout_seconds: Optional[float] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> OSTokenMetricsResponse:
+        """Retrieve the tokens used on each day of a date range, their total, and how that total
+        compares with the date range of the same length before it.
+
+        If no date range is specified, covers the last 30 days.
+
+        Args:
+            starting_date: Starting date for metrics range (YYYY-MM-DD format)
+            ending_date: Ending date for metrics range (YYYY-MM-DD format)
+            user_id: Optional user ID
+            db_id: Optional database IDs to read, every database by default
+            timeout_seconds: Optional seconds to wait for each database to answer
+            headers: HTTP headers to include in the request (optional)
+
+        Returns:
+            OSTokenMetricsResponse: Token counts per day, their total and its change
+
+        Raises:
+            HTTPStatusError: On HTTP errors
+        """
+        params: Dict[str, Any] = {
+            "starting_date": starting_date.strftime("%Y-%m-%d") if starting_date else None,
+            "ending_date": ending_date.strftime("%Y-%m-%d") if ending_date else None,
+            "user_id": user_id,
+            "db_id": db_id,
+            "timeout_seconds": timeout_seconds,
+        }
+        params = {k: v for k, v in params.items() if v is not None}
+
+        data = await self._aget("/os/metrics/tokens", params=params, headers=headers)
+        return OSTokenMetricsResponse.model_validate(data)
+
+    async def get_os_user_metrics(
+        self,
+        starting_date: Optional[date] = None,
+        ending_date: Optional[date] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> OSUserMetricsResponse:
+        """Retrieve the users in the user directory at the end of each day of a date range, their total,
+        and how that total compares with the date range of the same length before it.
+
+        If no date range is specified, covers the last 30 days.
+
+        Args:
+            starting_date: Starting date for metrics range (YYYY-MM-DD format)
+            ending_date: Ending date for metrics range (YYYY-MM-DD format)
+            headers: HTTP headers to include in the request (optional)
+
+        Returns:
+            OSUserMetricsResponse: User counts per day, their total and its change
+
+        Raises:
+            HTTPStatusError: On HTTP errors
+        """
+        params: Dict[str, Any] = {
+            "starting_date": starting_date.strftime("%Y-%m-%d") if starting_date else None,
+            "ending_date": ending_date.strftime("%Y-%m-%d") if ending_date else None,
+        }
+        params = {k: v for k, v in params.items() if v is not None}
+
+        data = await self._aget("/os/metrics/users", params=params, headers=headers)
+        return OSUserMetricsResponse.model_validate(data)
+
+    async def get_os_model_metrics(
+        self,
+        starting_date: Optional[date] = None,
+        ending_date: Optional[date] = None,
+        user_id: Optional[str] = None,
+        db_id: Optional[List[str]] = None,
+        timeout_seconds: Optional[float] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> OSModelMetricsResponse:
+        """Retrieve how many runs each model served over a date range.
+
+        If no date range is specified, covers the last 30 days.
+
+        Args:
+            starting_date: Starting date for metrics range (YYYY-MM-DD format)
+            ending_date: Ending date for metrics range (YYYY-MM-DD format)
+            user_id: Optional user ID
+            db_id: Optional database IDs to read, every database by default
+            timeout_seconds: Optional seconds to wait for each database to answer
+            headers: HTTP headers to include in the request (optional)
+
+        Returns:
+            OSModelMetricsResponse: Run counts and shares per model
+
+        Raises:
+            HTTPStatusError: On HTTP errors
+        """
+        params: Dict[str, Any] = {
+            "starting_date": starting_date.strftime("%Y-%m-%d") if starting_date else None,
+            "ending_date": ending_date.strftime("%Y-%m-%d") if ending_date else None,
+            "user_id": user_id,
+            "db_id": db_id,
+            "timeout_seconds": timeout_seconds,
+        }
+        params = {k: v for k, v in params.items() if v is not None}
+
+        data = await self._aget("/os/metrics/models", params=params, headers=headers)
+        return OSModelMetricsResponse.model_validate(data)
+
+    async def get_os_run_metrics(
+        self,
+        starting_date: Optional[date] = None,
+        ending_date: Optional[date] = None,
+        user_id: Optional[str] = None,
+        db_id: Optional[List[str]] = None,
+        timeout_seconds: Optional[float] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> OSRunMetricsResponse:
+        """Retrieve the runs started on each day of a date range by status, their total and success rate,
+        and how that total compares with the date range of the same length before it.
+
+        If no date range is specified, covers the last 30 days.
+
+        Args:
+            starting_date: Starting date for metrics range (YYYY-MM-DD format)
+            ending_date: Ending date for metrics range (YYYY-MM-DD format)
+            user_id: Optional user ID
+            db_id: Optional database IDs to read, every database by default
+            timeout_seconds: Optional seconds to wait for each database to answer
+            headers: HTTP headers to include in the request (optional)
+
+        Returns:
+            OSRunMetricsResponse: Run counts per day by status, their total and its change
+
+        Raises:
+            HTTPStatusError: On HTTP errors
+        """
+        params: Dict[str, Any] = {
+            "starting_date": starting_date.strftime("%Y-%m-%d") if starting_date else None,
+            "ending_date": ending_date.strftime("%Y-%m-%d") if ending_date else None,
+            "user_id": user_id,
+            "db_id": db_id,
+            "timeout_seconds": timeout_seconds,
+        }
+        params = {k: v for k, v in params.items() if v is not None}
+
+        data = await self._aget("/os/metrics/runs", params=params, headers=headers)
+        return OSRunMetricsResponse.model_validate(data)
+
+    async def get_os_latency_metrics(
+        self,
+        starting_date: Optional[date] = None,
+        ending_date: Optional[date] = None,
+        user_id: Optional[str] = None,
+        db_id: Optional[List[str]] = None,
+        timeout_seconds: Optional[float] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> OSLatencyMetricsResponse:
+        """Retrieve the average, median, p95 and slowest duration, time to the first token and model call
+        of the completed runs on each day of a date range and across it.
+
+        If no date range is specified, covers the last 30 days.
+
+        Args:
+            starting_date: Starting date for metrics range (YYYY-MM-DD format)
+            ending_date: Ending date for metrics range (YYYY-MM-DD format)
+            user_id: Optional user ID
+            db_id: Optional database IDs to read, every database by default
+            timeout_seconds: Optional seconds to wait for each database to answer
+            headers: HTTP headers to include in the request (optional)
+
+        Returns:
+            OSLatencyMetricsResponse: Latency per day and across the window
+
+        Raises:
+            HTTPStatusError: On HTTP errors
+        """
+        params: Dict[str, Any] = {
+            "starting_date": starting_date.strftime("%Y-%m-%d") if starting_date else None,
+            "ending_date": ending_date.strftime("%Y-%m-%d") if ending_date else None,
+            "user_id": user_id,
+            "db_id": db_id,
+            "timeout_seconds": timeout_seconds,
+        }
+        params = {k: v for k, v in params.items() if v is not None}
+
+        data = await self._aget("/os/metrics/latency", params=params, headers=headers)
+        return OSLatencyMetricsResponse.model_validate(data)
+
+    async def refresh_os_metrics(
+        self,
+        db_id: Optional[List[str]] = None,
+        timeout_seconds: Optional[float] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> OSMetricsRefreshResponse:
+        """Recalculate the metrics of every database the /os/metrics routes read, in the background.
+
+        Returns at once with the status of each database. Poll get_os_metrics_refresh_status for the outcome.
+
+        Args:
+            db_id: Optional database IDs to refresh, every database by default
+            timeout_seconds: Optional seconds to wait for each database to answer
+            headers: HTTP headers to include in the request (optional)
+
+        Returns:
+            OSMetricsRefreshResponse: The status of the refresh of each database
+
+        Raises:
+            HTTPStatusError: On HTTP errors
+        """
+        params: Dict[str, Any] = {"db_id": db_id, "timeout_seconds": timeout_seconds}
+        params = {k: v for k, v in params.items() if v is not None}
+
+        data = await self._apost("/os/metrics/refresh", params=params, headers=headers)
+        return OSMetricsRefreshResponse.model_validate(data)
+
+    async def get_os_metrics_refresh_status(
+        self,
+        db_id: Optional[List[str]] = None,
+        timeout_seconds: Optional[float] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> OSMetricsRefreshStatusResponse:
+        """Get the status of the most recent metrics refresh of every database the /os/metrics routes read.
+
+        Args:
+            db_id: Optional database IDs to read, every database by default
+            timeout_seconds: Optional seconds to wait for each database to answer
+            headers: HTTP headers to include in the request (optional)
+
+        Returns:
+            OSMetricsRefreshStatusResponse: The status that answers for every database, and each database's own
+
+        Raises:
+            HTTPStatusError: On HTTP errors
+        """
+        params: Dict[str, Any] = {"db_id": db_id, "timeout_seconds": timeout_seconds}
+        params = {k: v for k, v in params.items() if v is not None}
+
+        data = await self._aget("/os/metrics/refresh/status", params=params, headers=headers)
+        return OSMetricsRefreshStatusResponse.model_validate(data)

@@ -7,6 +7,37 @@ from packaging.version import Version
 from agno.db.base import AsyncBaseDb, BaseDb
 from agno.utils.log import log_error, log_info, log_warning
 
+# The Company tables are migrated together and before every other table. Their migration can refuse
+# a database, and a database it refuses is then left as it was.
+_COMPANY_TABLE_ATTRS = {
+    "goals": "goals_table_name",
+    "sources": "sources_table_name",
+    "projects": "projects_table_name",
+    "tasks": "tasks_table_name",
+}
+
+# Every table type the manager migrates, with the db attribute that holds the table's name.
+TABLE_TYPE_TO_ATTR = {
+    **_COMPANY_TABLE_ATTRS,
+    "memories": "memory_table_name",
+    "sessions": "session_table_name",
+    "metrics": "metrics_table_name",
+    "evals": "eval_table_name",
+    "knowledge": "knowledge_table_name",
+    "approvals": "approvals_table_name",
+    "components": "components_table_name",
+    "schedules": "schedules_table_name",
+    "schedule_runs": "schedule_runs_table_name",
+    "learnings": "learnings_table_name",
+    "compactions": "compactions_table_name",
+    "service_accounts": "service_accounts_table_name",
+}
+
+_CREDENTIALS_VERSION = packaging_version.parse("3.3.6")
+_BEFORE_CREDENTIALS = packaging_version.parse("3.3.0")
+_COMPANY_RENAME_VERSION = packaging_version.parse("3.3.0")
+_BEFORE_COMPANY_RENAME = packaging_version.parse("3.0.0")
+
 
 class MigrationManager:
     """Manager class to handle database migrations"""
@@ -17,6 +48,8 @@ class MigrationManager:
         ("v2_5_0", packaging_version.parse("2.5.0")),
         ("v2_5_6", packaging_version.parse("2.5.6")),
         ("v3_0_0", packaging_version.parse("3.0.0")),
+        ("v3_3_0", packaging_version.parse("3.3.0")),
+        ("v3_3_6", _CREDENTIALS_VERSION),
     ]
 
     def __init__(self, db: Union[AsyncBaseDb, BaseDb]):
@@ -49,18 +82,7 @@ class MigrationManager:
             _target_version = packaging_version.parse(target_version)
 
         # Mapping from table_type to db attribute name
-        _table_type_to_attr = {
-            "memories": "memory_table_name",
-            "sessions": "session_table_name",
-            "metrics": "metrics_table_name",
-            "evals": "eval_table_name",
-            "knowledge": "knowledge_table_name",
-            "approvals": "approvals_table_name",
-            "components": "components_table_name",
-            "schedules": "schedules_table_name",
-            "schedule_runs": "schedule_runs_table_name",
-            "learnings": "learnings_table_name",
-        }
+        _table_type_to_attr = TABLE_TYPE_TO_ATTR
 
         # Select tables to migrate
         if table_type:
@@ -86,6 +108,35 @@ class MigrationManager:
                 )
                 continue
             current_version = packaging_version.parse(raw_version)
+
+            # A Company table is stamped current when it is created, so its stamp cannot be trusted while
+            # a table waits to be renamed or a Company file waits to be moved.
+            if (
+                table_type in _COMPANY_TABLE_ATTRS
+                and current_version >= _COMPANY_RENAME_VERSION <= _target_version
+                and (await self._company_rename_pending() or await self._company_files_pending())
+            ):
+                current_version = _BEFORE_COMPANY_RENAME
+
+            # A compactions table created by a 3.3.0 development build is stamped current and can still
+            # be without the owner column, so its stamp is not trusted while the column is missing.
+            if (
+                table_type == "compactions"
+                and current_version >= _COMPANY_RENAME_VERSION <= _target_version
+                and await self._compaction_owner_pending()
+            ):
+                current_version = _BEFORE_COMPANY_RENAME
+
+            # The parent can be stamped at creation before the optional credential tables exist.
+            if table_type == "service_accounts":
+                from agno.db.migrations.versions.v3_3_6 import credentials_pending, supports_credentials
+
+                if _target_version < _CREDENTIALS_VERSION or not supports_credentials(self.db):
+                    continue
+                if current_version == _CREDENTIALS_VERSION and await credentials_pending(self.db):
+                    current_version = _BEFORE_CREDENTIALS
+                # Earlier migrations predate support for this table type.
+                current_version = max(current_version, _BEFORE_CREDENTIALS)
 
             # If the target version is less or equal to the current version, no migrations needed
             if _target_version <= current_version and not force:
@@ -133,6 +184,28 @@ class MigrationManager:
                 log_info(f"Successfully stored version {latest_version} in database for table {table_name}")
             log_info("----------------------------------------------------------")
 
+    async def _company_rename_pending(self) -> bool:
+        """Whether a Company table still has its 3.2.0 name or columns."""
+        from agno.db.migrations.versions import v3_3_0
+
+        if isinstance(self.db, AsyncBaseDb):
+            return await v3_3_0.acompany_rename_pending(self.db)
+        return v3_3_0.company_rename_pending(self.db)
+
+    async def _compaction_owner_pending(self) -> bool:
+        """Whether the compactions table exists without its owner column."""
+        from agno.db.migrations.versions import v3_3_0
+
+        if isinstance(self.db, AsyncBaseDb):
+            return await v3_3_0.acompaction_owner_pending(self.db)
+        return v3_3_0.compaction_owner_pending(self.db)
+
+    async def _company_files_pending(self) -> bool:
+        """Whether Company files still wait in their namespaces from before 3.3.0."""
+        from agno.db.migrations.versions import v3_3_0
+
+        return await v3_3_0.acompany_files_pending(self.db)
+
     async def _up_migration(self, version: str, table_type: str, table_name: str) -> bool:
         """Run the database-specific logic to handle an up migration.
 
@@ -160,18 +233,7 @@ class MigrationManager:
         _target_version = packaging_version.parse(target_version)
 
         # Mapping from table_type to db attribute name
-        _table_type_to_attr = {
-            "memories": "memory_table_name",
-            "sessions": "session_table_name",
-            "metrics": "metrics_table_name",
-            "evals": "eval_table_name",
-            "knowledge": "knowledge_table_name",
-            "approvals": "approvals_table_name",
-            "components": "components_table_name",
-            "schedules": "schedules_table_name",
-            "schedule_runs": "schedule_runs_table_name",
-            "learnings": "learnings_table_name",
-        }
+        _table_type_to_attr = TABLE_TYPE_TO_ATTR
 
         # Select tables to migrate
         if table_type:
