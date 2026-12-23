@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from agno.knowledge.filesystem import FileSystemKnowledge
     from agno.knowledge.ingestion import IngestionReport
     from agno.knowledge.knowledge import Knowledge
+    from agno.knowledge.page.search import SearchResultFormat
     from agno.knowledge.protocol import KnowledgeProtocol
 
 __all__ = [
@@ -20,6 +21,7 @@ __all__ = [
     "IngestionReport",
     "Knowledge",
     "KnowledgeProtocol",
+    "SearchResultFormat",
 ]
 
 _LAZY_ATTRS = {
@@ -28,6 +30,7 @@ _LAZY_ATTRS = {
     "IngestionReport": "agno.knowledge.ingestion",
     "Knowledge": "agno.knowledge.knowledge",
     "KnowledgeProtocol": "agno.knowledge.protocol",
+    "SearchResultFormat": "agno.knowledge.page.search",
 }
 
 

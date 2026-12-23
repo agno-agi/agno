@@ -36,7 +36,7 @@ from agno.knowledge.embedder import Embedder
 from agno.knowledge.reranker.base import Reranker
 from agno.utils.log import log_debug, log_error, log_warning
 from agno.utils.string import hash_string_sha256
-from agno.vectordb.base import VectorDb, embed_before_replace
+from agno.vectordb.base import VectorDb, embed_before_replace, raise_search_errors
 from agno.vectordb.distance import Distance
 from agno.vectordb.search import SearchType
 
@@ -735,6 +735,8 @@ class ValkeyDb(VectorDb):
                 )
             return self.vector_search(query, limit, filters=cast(Optional[Dict[str, Any]], filters), user_id=user_id)
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             log_error(f"Error in search: {str(e)}")
             return []
 
@@ -798,6 +800,8 @@ class ValkeyDb(VectorDb):
             # of returning an empty result set that looks like "no matches".
             raise
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             log_error(f"Error in vector search: {str(e)}")
             return []
 
@@ -853,6 +857,8 @@ class ValkeyDb(VectorDb):
 
             return documents
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             log_error(f"Error in keyword search: {str(e)}")
             return []
 

@@ -5131,3 +5131,36 @@ def test_output_schema_accepts_an_unannotated_tool():
         return ToolResult(content="ok", structured_content={"count": 1})
 
     assert FunctionCall(function=read, arguments={}).execute().status == "success"
+
+
+def test_execution_reuses_the_output_contract(monkeypatch):
+    from typing_extensions import TypedDict
+
+    class Count(TypedDict):
+        count: int
+
+    @tool(output_schema=Count)
+    def lookup(payload: dict) -> ToolResult:
+        return ToolResult(content="found", structured_content=payload)
+
+    plain = Function(name="plain", entrypoint=lambda: "found")
+    lookups = []
+    original = function_module._tool_output_schema
+
+    def track(output_type):
+        lookups.append(output_type)
+        return original(output_type)
+
+    monkeypatch.setattr(function_module, "_tool_output_schema", track)
+    assert not FunctionCall(function=plain).execute().output_validated
+    assert not lookups
+    for payload, status, validated in [
+        ({"count": 3}, "success", True),
+        ({"count": 3, "extra": True}, "success", False),
+        ({"count": "bad"}, "failure", False),
+    ]:
+        lookups.clear()
+        result = FunctionCall(function=lookup, arguments={"payload": payload}).execute()
+        assert result.status == status and result.output_validated is validated
+        assert "output_validated" not in result.model_dump()
+        assert lookups == [Count]
