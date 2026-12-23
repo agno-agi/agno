@@ -1,3 +1,4 @@
+import collections.abc
 import sys
 import types
 import weakref
@@ -8,9 +9,11 @@ from datetime import time as datetime_time
 from enum import Enum
 from functools import lru_cache, partial, wraps
 from importlib.metadata import version
+from inspect import Signature
 from math import isfinite
 from threading import RLock
 from typing import (
+    Annotated,
     Any,
     Awaitable,
     Callable,
@@ -41,9 +44,11 @@ from pydantic import (
     ValidationError,
     field_validator,
     model_serializer,
+    model_validator,
     validate_call,
 )
 from pydantic.fields import FieldInfo
+from typing_extensions import is_typeddict
 
 from agno.exceptions import AgentRunException, RunCancelledException
 from agno.media import Audio, File, Image, Video
@@ -62,6 +67,7 @@ from agno.utils.schema import (
     is_framework_typed,
     is_schema_excluded,
     is_union,
+    tool_return_hint,
     unwrap_annotation,
 )
 
@@ -1478,6 +1484,19 @@ class Function(BaseModel):
         if schema is not None:
             _tool_output_schema(schema)
         return schema
+
+    @model_validator(mode="after")
+    def _validate_output_schema_return(self) -> "Function":
+        # Without this, the mismatch only shows once the tool has run, after its side effects.
+        if self.output_schema is not None and self.entrypoint is not None:
+            hint = tool_return_hint(self.entrypoint)
+            if not _may_return_tool_result(hint):
+                raise ValueError(
+                    f"Tool {self.name!r} sets output_schema but is annotated to return "
+                    f"{getattr(hint, '__name__', hint)}. Return a ToolResult with structured_content, "
+                    "and annotate the function with -> ToolResult"
+                )
+        return self
 
     @field_validator("annotations")
     @classmethod
@@ -3250,6 +3269,28 @@ class ToolResult(BaseModel):
         if self.mcp_error is None:
             data.pop("mcp_error", None)
         return data
+
+
+def _may_return_tool_result(hint: Any) -> bool:
+    """False only when a return annotation rules a ToolResult out. Anything unreadable is allowed."""
+    hint = unwrap_annotation(hint)
+    if hint is None or is_typeddict(hint):
+        return False
+    if is_union(hint):
+        return any(_may_return_tool_result(arg) for arg in get_args(hint))
+    origin = get_origin(hint)
+    if origin is Annotated:
+        return _may_return_tool_result(get_args(hint)[0])
+    if origin in (collections.abc.Awaitable, collections.abc.Coroutine):
+        return _may_return_tool_result(get_args(hint)[-1])
+    declared = origin or hint
+    # Any is a class from Python 3.11 on.
+    if not isinstance(declared, type) or declared in (Any, Signature.empty):
+        return True
+    try:
+        return issubclass(declared, ToolResult) or issubclass(ToolResult, declared)
+    except TypeError:
+        return True
 
 
 def _public_json(value: Any) -> Any:

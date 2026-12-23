@@ -223,7 +223,8 @@ and includes default values. To omit unset fields, pass the result of
 `@tool(output_schema=Book)` publishes the successful response schema and
 validates the object without rewriting it. A Pydantic model or a
 `typing_extensions.TypedDict` with `NotRequired` fields works. A missing or
-invalid object fails the call. Pydantic models reject undeclared output fields
+invalid object fails the call and logs the fields at fault. A return annotation
+that rules out `ToolResult` is refused when the tool is defined. Pydantic models reject undeclared output fields
 unless configured to allow extras. A TypedDict can retain extra keys, so only
 include public data. Changing the schema also changes the tool cache key.
 

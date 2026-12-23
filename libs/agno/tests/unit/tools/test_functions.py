@@ -1,6 +1,6 @@
 import sys
 from inspect import isasyncgen, isawaitable
-from typing import Annotated, Any, Callable, Dict, List, Literal, Optional, Union
+from typing import Annotated, Any, Awaitable, Callable, Dict, Iterator, List, Literal, Optional, Union
 
 import pytest
 from pydantic import BaseModel, BeforeValidator, Field, ValidationError
@@ -5051,3 +5051,83 @@ async def test_a_schema_mismatch_logs_the_fields_and_not_the_values(monkeypatch,
     assert "rows" in await logged(read, {"payload": {}})
     assert "internal" in await logged(read, {"payload": {"rows": [], "internal": "secret value"}})
     assert "structured_content is missing" in await logged(text_only, {})
+
+
+def _details_type():
+    class Details(BaseModel):
+        count: int
+
+    return Details
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize(
+    "returns", [dict, str, None, List[ToolResult], Optional[str], Iterator[ToolResult], "Dict[str, int]"]
+)
+def test_output_schema_rejects_a_return_type_that_cannot_be_a_tool_result(use_async, returns):
+    def sync_read():
+        raise AssertionError("The body must never run")
+
+    async def async_read():
+        raise AssertionError("The body must never run")
+
+    read = async_read if use_async else sync_read
+    read.__annotations__["return"] = returns
+    with pytest.raises(ValidationError, match="annotate the function with -> ToolResult"):
+        tool(output_schema=_details_type())(read)
+    with pytest.raises(ValidationError, match="annotate the function with -> ToolResult"):
+        Function(name="read", entrypoint=read, output_schema=_details_type())
+    # Without an output_schema the same annotation stays valid.
+    assert tool(read).output_schema is None
+
+
+def test_output_schema_rejects_returning_the_schema_type_itself():
+    from typing_extensions import TypedDict
+
+    class Row(TypedDict):
+        count: int
+
+    for schema in (_details_type(), Row):
+
+        def read():
+            raise AssertionError("The body must never run")
+
+        read.__annotations__["return"] = schema
+        with pytest.raises(ValidationError, match="annotated to return " + schema.__name__):
+            tool(output_schema=schema)(read)
+
+
+class _CustomResult(ToolResult):
+    pass
+
+
+@pytest.mark.parametrize(
+    "returns",
+    [
+        ToolResult,
+        _CustomResult,
+        Any,
+        object,
+        Optional[ToolResult],
+        Union[ToolResult, str],
+        Annotated[ToolResult, "note"],
+        Awaitable[ToolResult],
+        "ToolResult",
+        "OnlyKnownToATypeChecker",
+    ],
+)
+def test_output_schema_accepts_a_return_type_that_may_be_a_tool_result(returns):
+    def read():
+        return ToolResult(content="ok", structured_content={"count": 1})
+
+    read.__annotations__["return"] = returns
+    function = tool(output_schema=_details_type())(read)
+    assert FunctionCall(function=function, arguments={}).execute().status == "success"
+
+
+def test_output_schema_accepts_an_unannotated_tool():
+    @tool(output_schema=_details_type())
+    def read():
+        return ToolResult(content="ok", structured_content={"count": 1})
+
+    assert FunctionCall(function=read, arguments={}).execute().status == "success"
