@@ -1,4 +1,4 @@
-"""Delete archived Projects and Tasks automatically, for a Goal that opts in.
+"""Delete archived Goals, Projects and Tasks automatically after a number of days.
 
 Prerequisites: Install agno, sqlalchemy, fastapi, httpx, croniter and pytz.
 Run: .venv/bin/python cookbook/05_agent_os/30_company/26_auto_delete_archived.py
@@ -11,63 +11,43 @@ from tempfile import TemporaryDirectory
 from time import sleep
 
 from agno.agent import Agent
-from agno.company import CompanyManager, Goal, Routine
-from agno.company.routines import load_routine_skills
+from agno.company import CompanyManager, Goal
+from agno.company.refresh import delete_archived
 from agno.db.sqlite import SqliteDb
-from agno.os import AgentOS, CompanyConfig
-from agno.tools.company import CompanyTools
+from agno.goals import GoalsConfig
+from agno.os import AgentOS
 from fastapi.testclient import TestClient
 
 if __name__ == "__main__":
     with TemporaryDirectory() as directory:
         db = SqliteDb(db_file=str(Path(directory) / "company.db"))
-        housekeeper = Agent(
-            id="housekeeper",
-            db=db,
-            tools=[CompanyTools(db)],
-            skills=load_routine_skills(),
-            telemetry=False,
+        writer = Agent(id="writer", db=db, telemetry=False)
+        config = GoalsConfig(
+            goals=[Goal(name="Documentation"), Goal(name="Old launch")],
+            # Off unless set. 0 deletes on the next cleanup; a real company would use 30.
+            delete_archived_after_days=0,
         )
-        goal = Goal(
-            name="Documentation",
-            objective="Keep docs current with released SDK behavior",
-            # Off unless set. 0 deletes on the next Refresh; a real Goal would use 30.
-            metadata={"delete_archived_after_days": 0},
-            routines=[
-                # Refresh does the cleanup each time it runs.
-                Routine(
-                    name="refresh",
-                    template="refresh",
-                    executor_type="agent",
-                    executor_id=housekeeper.id,
-                    cron="0 3 * * *",
-                )
-            ],
-        )
-        agent_os = AgentOS(
-            db=db,
-            agents=[housekeeper],
-            company=CompanyConfig(goals=[goal]),
-            telemetry=False,
-        )
+        agent_os = AgentOS(db=db, agents=[writer], goals=config, telemetry=False)
         with TestClient(agent_os.get_app()) as client:
-            goal_id = client.get("/company/goals").json()["data"][0]["id"]
+            goals = {
+                row["name"]: row["id"]
+                for row in client.get("/company/goals").json()["data"]
+            }
             task = client.post(
-                "/company/tasks", json={"goal_id": goal_id, "title": "Old draft"}
+                "/company/tasks",
+                json={"goal_id": goals["Documentation"], "title": "Old draft"},
             ).json()
             client.post("/company/tasks/" + task["id"] + "/archive")
-            archived = client.get(
-                "/company/tasks", params={"goal_id": goal_id, "show": "archived"}
-            ).json()["data"]
-            assert [row["id"] for row in archived] == [task["id"]]
+            client.post("/company/goals/" + goals["Old launch"] + "/archive")
             sleep(1.1)
 
-            # The Routine runs this on its schedule.
-            result = CompanyManager(db).refresh(goal_id)
-            assert result["deleted_tasks"] == [task["id"]]
-            remaining = client.get(
-                "/company/tasks", params={"goal_id": goal_id, "show": "all"}
-            ).json()["data"]
-            assert remaining == []
+            # Company's hourly automation runs this cleanup when the setting is on.
+            deleted = delete_archived(
+                CompanyManager(db), config.delete_archived_after_days
+            )
+            assert deleted["goals"] == [goals["Old launch"]]
+            assert deleted["tasks"] == [task["id"]]
+            remaining = client.get("/company/goals", params={"show": "all"}).json()
+            assert [row["name"] for row in remaining["data"]] == ["Documentation"]
         db.close()
-        print("Refresh deleted the archived Task for good.")
+        print("The archived Goal and Task were deleted for good.")

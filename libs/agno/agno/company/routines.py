@@ -1227,13 +1227,28 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
             _check_automation_deadline()
             outcomes = await self._tick()
             failures = [item["reason"] for item in outcomes if item.get("status") == "failed"]
+            deleted = await self._delete_archived()
             return {
                 "status": "failed" if failures else "success",
-                "output": {"tasks": outcomes},
+                "output": {"tasks": outcomes, **({"deleted": deleted} if deleted is not None else {})},
                 **({"error": "; ".join(failures)} if failures else {}),
             }
         finally:
             _automation_deadline.reset(token)
+
+    async def _delete_archived(self):
+        """Clean up old archived records when GoalsConfig.delete_archived_after_days is set."""
+        days = getattr(self.agent_os.company, "delete_archived_after_days", None)
+        if days is None:
+            return None
+        from agno.company.manager import AsyncCompanyManager, CompanyManager
+        from agno.company.refresh import adelete_archived
+        from agno.db.base import AsyncBaseDb
+
+        db = self.agent_os._company_db
+        cls = AsyncCompanyManager if isinstance(db, AsyncBaseDb) else CompanyManager
+        manager = cls(db, self.agent_os.registry, schedule_db=self.agent_os.db, _agent_os=self.agent_os)
+        return await adelete_archived(manager, days)
 
     async def _tick(self):
         db = self.agent_os._company_db

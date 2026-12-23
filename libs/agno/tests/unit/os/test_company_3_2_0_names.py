@@ -955,7 +955,7 @@ def test_company_config_init_follows_its_fields():
     parameters = inspect.signature(CompanyConfig.__init__).parameters
     # Every field, in the order of the fields. The one 3.2.0 name comes after the fields that take a
     # value by position, and a field added since is given by name, so no value changes its position.
-    by_name = ["max_filesystem_bytes"]
+    by_name = ["max_filesystem_bytes", "delete_archived_after_days"]
     by_position = [field.name for field in fields if field.name not in by_name] + ["products"]
     # cron_expr is the name cron had before 3.3.1. It is given by name and comes last.
     assert [name for name in parameters if name != "self"] == by_position + by_name + ["cron_expr"]
@@ -989,6 +989,7 @@ def test_company_config_init_follows_its_fields():
         "name": "Acme",
         "description": "Makes things.",
         "max_filesystem_bytes": 5_000_000,
+        "delete_archived_after_days": 30,
     }
     assert set(values) == {field.name for field in fields}
     config = CompanyConfig(**values)

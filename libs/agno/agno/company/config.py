@@ -26,6 +26,8 @@ class GoalsConfig:
     description: Optional[str] = None
     # The size limit of the Company file system: every file under wiki/, goals/ and tasks/.
     max_filesystem_bytes: int = COMPANY_FILESYSTEM_BYTES
+    # The hourly automation deletes records archived longer than this, for good. None keeps them.
+    delete_archived_after_days: Optional[int] = None
 
     def __init__(
         self,
@@ -40,6 +42,7 @@ class GoalsConfig:
         products: Optional[List["Goal"]] = None,
         *,
         max_filesystem_bytes: int = COMPANY_FILESYSTEM_BYTES,
+        delete_archived_after_days: Optional[int] = None,
         cron_expr: str = _NOT_GIVEN,
     ) -> None:
         from agno.scheduler.cron import CRON_NAMES_DIFFER
@@ -51,6 +54,7 @@ class GoalsConfig:
         self.goals = products if products is not None else (goals if goals is not None else [])
         self.acceptance_checks = acceptance_checks if acceptance_checks is not None else {}
         self.automation_history_retention_days = automation_history_retention_days
+        self.delete_archived_after_days = delete_archived_after_days
         # cron_expr is the earlier name of cron. A name left out is not a name given as None or as the default.
         if cron is not _NOT_GIVEN and cron_expr is not _NOT_GIVEN and cron != cron_expr:
             raise ValueError(CRON_NAMES_DIFFER)
@@ -88,6 +92,12 @@ class GoalsConfig:
             or self.automation_history_retention_days < 1
         ):
             raise ValueError("automation_history_retention_days must be a positive integer")
+        if self.delete_archived_after_days is not None and (
+            isinstance(self.delete_archived_after_days, bool)
+            or not isinstance(self.delete_archived_after_days, int)
+            or self.delete_archived_after_days < 0
+        ):
+            raise ValueError("delete_archived_after_days must be a nonnegative integer or None")
         if not isinstance(self.cron, str) or not self.cron.strip():
             raise ValueError("cron must be a cron expression; cron_expr is its earlier name")
         if (

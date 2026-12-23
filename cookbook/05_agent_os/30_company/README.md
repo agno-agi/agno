@@ -1825,10 +1825,11 @@ Tasks, and archives remaining children even if their own updates are newer.
 Refresh processes qualifying Projects before standalone Tasks, so a single
 maintenance pass preserves the Project's cascade as one restorable group.
 
-Archived work is kept until a person deletes it. To clean it up automatically,
-set `metadata.delete_archived_after_days` on the Goal: Refresh then deletes
-Projects and Tasks for good once they have been archived longer than that.
-It is unset by default, and a Task in progress is never deleted.
+Archived records are kept until a person deletes them. To clean them up
+automatically, set `GoalsConfig(delete_archived_after_days=30)`. Company's
+hourly automation then deletes Goals, Projects, Tasks, Sources and Routines for
+good once they have been archived longer than that. It is unset by default, and
+a Task in progress is never deleted.
 Restoring the Project restores only children taken by that cascade; Tasks
 independently archived before that pass stay archived. Retention skips terminal
 Projects that still contain visible Backlog work and refuses active Tasks. New
