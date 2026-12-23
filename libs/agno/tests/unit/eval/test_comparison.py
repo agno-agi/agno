@@ -222,6 +222,9 @@ def test_cli_reports_each_verdict_once_and_counts_named_checks(monkeypatch, caps
     text = capsys.readouterr().out
     assert "2/2" in text and "text PASS" in text and "criteria PASS" in text
     assert "Judge:" not in text
+    assert cli(suite, argv=["-v"]) == 0
+    verbose = capsys.readouterr().out
+    assert verbose.count("text PASS") == verbose.count("criteria PASS") == 1
     bad = replace(suite, scorers=[OutputScorer(), OutputScorer()])
     assert cli(bad, argv=["--list"]) == 2
     assert cli([bad], argv=["--list"]) == 2

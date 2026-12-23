@@ -101,3 +101,23 @@ The import requires pgvector. Database and embedding execution requires prepared
 **Result:** Search and diagnostic reports serialized, the filtered listing succeeded and grounding registered without model calls.
 
 ---
+
+### knowledge/history.py and evaluate.py discovery
+
+**Status:** PASS
+
+**Description:** Ran history.py --list, --suite history-answers --list and --name recent-turns. Ran evaluate.py --list and --suite products --tag lighting --list.
+
+**Result:** The overview showed suite types, case counts and defaults. Selected suites showed questions, names and available tags. The history case passed offline.
+
+---
+
+### knowledge/search.py, diagnostic.py and grounded.py
+
+**Status:** PASS
+
+**Description:** Rechecked the offline search, diagnostic and grounding examples after the discovery changes.
+
+**Result:** All three completed without live model calls.
+
+---
