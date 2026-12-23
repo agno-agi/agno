@@ -90,11 +90,6 @@ different backend. Its model is unknown to Agno.
 
 Use `cli(..., setup=prepare)` or `acli` for a zero-argument sync or async
 preparation step after selection. Help, listing and invalid selectors skip it.
-An application can check `agno.db.postgres.is_local_postgres_url(url, allowed_hosts=["dev-db"])`
-before preparing storage. This helper only inspects explicit targets, without
-connecting. Ambiguous or overridden targets return False. Control driver
-overrides separately. Tunnels and proxies can forward a local port elsewhere.
-Agno imposes no database locality policy.
 
 ## Evaluate answers and search together
 
