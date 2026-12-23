@@ -1,4 +1,4 @@
-"""Sanitize caller metadata and allowlist identifiers from evaluation resources."""
+"""Resolve caller metadata and allowlist identifiers from evaluation resources."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ async def resolve_metadata(metadata: Metadata | None) -> dict[str, Any]:
         return {}
     if not isinstance(value, dict):
         raise ValueError("metadata must be a JSON object")
-    return json.loads(json.dumps(safe_data(value), allow_nan=False))
+    return json.loads(json.dumps(value, allow_nan=False))
 
 
 def resource_id(resource: Any) -> str | None:

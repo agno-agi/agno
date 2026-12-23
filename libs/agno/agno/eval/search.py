@@ -133,7 +133,7 @@ class SearchEvalResult:
     corpus_revision: Optional[str]
     metadata: dict[str, Any]
     configuration: dict[str, Any]
-    gate: bool = True
+    error: Optional[str] = None
     run_id: str = field(default_factory=lambda: str(uuid4()))
 
     def compare(self, baseline: SearchEvalResult) -> SuiteComparison:
@@ -166,12 +166,14 @@ class SearchEvalResult:
 
     @property
     def status(self) -> str:
-        if (self.sampled or not self.gate) and self.error_count:
+        if self.error or (self.error_count and all(r.error for r in self.results if not r.expect_empty)):
             return "ERROR"
-        if self.sampled:
-            return "SAMPLE"
-        if not self.gate:
-            return "DIAGNOSTIC"
+        # A sample enforces no thresholds, so no ErrorRate limit can judge its errors.
+        if self.sampled and self.error_count:
+            return "ERROR"
+        # An ErrorRate limit decides how many failed searches are acceptable. Without one, any is an error.
+        if self.error_count and not any(m.name == "ErrorRate" and m.passed is not None for m in self.measurements):
+            return "ERROR"
         if self.failures:
             return "FAIL"
         return "PASS" if self._has_successful_search else "ERROR"
@@ -186,7 +188,6 @@ class SearchEvalResult:
             "total": self.total,
             "error_count": self.error_count,
             "status": self.status,
-            "would_pass": self.would_pass,
             "failures": [asdict(m) for m in self.failures],
             "misses": {
                 str(m.parameters["k"]): [r.query for r in self.misses(m.parameters["k"])]
@@ -329,10 +330,11 @@ class SearchEval:
                 if not case.name.strip() or case.name != case.name.strip() or case.name in names:
                     raise ValueError(f"empty or duplicate search case name: {case.name!r}")
                 names.add(case.name)
-            key = case.query.strip().casefold()
-            if key in seen:
-                raise ValueError(f"duplicate query: {case.query}")
-            seen.add(key)
+            else:
+                key = case.query.strip().casefold()
+                if key in seen:
+                    raise ValueError(f"duplicate query: {case.query}")
+                seen.add(key)
             if self._pages and match_on is None:
                 from agno.knowledge.page import to_page_path, to_site_path
 
@@ -437,15 +439,27 @@ class SearchEval:
             case.expected,
             case.name,
             case.tags,
-            safe_data(case.metadata),
+            case.metadata,
             case.expect_empty,
             ranked,
             first,
             round(elapsed * 1000, 3),
             error,
         )
-        row.scores = [metric.score(row) for metric in self.metrics]
+        failed = []
+        for metric in self.metrics:
+            try:
+                row.scores.append(metric.score(row))
+            except Exception as exc:
+                row.scores.append(None)
+                failed.append(f"metric: {type(metric).__name__} {type(exc).__name__}: {exc}")
+        if failed:
+            self._fail(row, "; ".join(failed))
         return row
+
+    def _fail(self, row: SearchCaseResult, message: str) -> None:
+        row.error = "; ".join(part for part in (row.error, safe_data(message)) if part)
+        row.scores = [m.score(row) if isinstance(m, ErrorRate) else s for m, s in zip(self.metrics, row.scores)]
 
     async def arun(
         self,
@@ -454,11 +468,22 @@ class SearchEval:
         name: Optional[str] = None,
         limit: Optional[int] = None,
         workers: Optional[int] = None,
-        gate: bool = True,
         on_case_end: Optional[Callable[[SearchCase, SearchCaseResult], Any]] = None,
     ) -> SearchEvalResult:
-        if type(gate) is not bool:
-            raise ValueError("gate must be a boolean")
+        return await self._arun(tag=tag, name=name, limit=limit, workers=workers, on_case_end=on_case_end)
+
+    async def _arun(
+        self,
+        *,
+        tag: Optional[str],
+        name: Optional[str],
+        limit: Optional[int],
+        workers: Optional[int],
+        on_case_end: Optional[Callable[[SearchCase, SearchCaseResult], Any]],
+        catalogs: Optional[dict[int, Any]] = None,
+    ) -> SearchEvalResult:
+        from agno.eval.suite import _call_presentation_hook
+
         timestamp = datetime.now(timezone.utc).isoformat()
         start = perf_counter()
         selected = self.select(tag=tag, name=name, limit=limit)
@@ -470,7 +495,7 @@ class SearchEval:
         revision = None
         if self.corpus is not None:
             revision = await asyncio.wait_for(
-                validate_corpus(selected, self.corpus, self.max_corpus_chars), self.corpus_timeout
+                validate_corpus(selected, self.corpus, self.max_corpus_chars, catalogs), self.corpus_timeout
             )
 
         pool = ThreadPoolExecutor(max_workers=count)
@@ -483,14 +508,10 @@ class SearchEval:
             async with slots:
                 row = await self._one(case, pool, capacity)
                 if on_case_end:
-                    # Imported only when a hook is set: eval.suite loads agents and teams.
-                    from agno.eval.suite import _call_presentation_hook
-
                     try:
                         _call_presentation_hook(on_case_end, case, row)
                     except Exception as exc:
-                        message = f"hook: on_case_end {type(exc).__name__}: {exc}"
-                        row.error = "; ".join(part for part in (row.error, message) if part)
+                        self._fail(row, f"hook: on_case_end {type(exc).__name__}: {exc}")
                 return row
 
         tasks = [asyncio.create_task(run_one(case)) for case in selected]
@@ -544,7 +565,6 @@ class SearchEval:
                 if self._knowledge
                 else "id",
             },
-            gate=gate,
         )
 
     def run(self, **kwargs: Any) -> SearchEvalResult:

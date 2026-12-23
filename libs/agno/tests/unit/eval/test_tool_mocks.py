@@ -182,7 +182,48 @@ def test_team_and_delegation(target):
     delegated = Case("member", "pay", team=team, mock_tools={"write": "mock"}, expected_tool_calls=("write",))
     result = run_cases([delegated])
     assert result.results[0].mocked_tools == ("write",), result.to_dict()
+    assert result.results[0].error is None
+    strict = Case(
+        "strict",
+        "pay",
+        team=team,
+        mock_tools={"write": "mock"},
+        allow_unmocked_tools=False,
+        expected_tool_calls=("write",),
+    )
+    assert run_cases([strict]).passed == 1
     assert not real
+
+
+def test_strict_blocks_an_agent_tool_named_like_a_team_tool():
+    real = []
+
+    def create_task(amount: int) -> str:
+        """Create a task."""
+        real.append(amount)
+        return "production"
+
+    agent = Agent(id="tasks", model=LocalModel("create_task"), tools=[create_task], telemetry=False)
+    row = run_cases([Case("task", "add", agent=agent, criteria="ok", allow_unmocked_tools=False)]).results[0]
+    assert "Unexpected unmocked tool: create_task" in row.error
+    assert not real
+
+
+def test_provider_tool_is_a_case_error(target):
+    _, real = target
+    hosted = Agent(id="hosted", model=LocalModel(), tools=[{"type": "web_search"}], telemetry=False)
+    row = run_cases([case(hosted, mock_tools={"write": "mock"})]).results[0]
+    assert "Provider-hosted tools cannot be intercepted" in row.error
+    assert not real
+
+
+def test_search_outage_requires_page_knowledge(target):
+    from agno.knowledge import Knowledge
+    from agno.knowledge.page import SearchUnavailable
+
+    agent, _ = target
+    with pytest.raises(ValueError, match="knowledge with pages"):
+        case(agent, mock_search=(Knowledge(), SearchUnavailable()))
 
 
 def test_cache_hooks_and_repeated_calls(tmp_path):
@@ -258,7 +299,6 @@ def test_agent_os_registered_python_mocks(target):
     from fastapi.testclient import TestClient
 
     from agno.db.in_memory import InMemoryDb
-    from agno.knowledge.page import SearchUnavailable
     from agno.os import AgentOS
     from agno.os.routers.evals.schemas import EvalSuiteCaseInput
 
@@ -275,7 +315,7 @@ def test_agent_os_registered_python_mocks(target):
 
     suite = EvalSuite(
         "payments",
-        [Case("payment", "pay", mock_search=SearchUnavailable())],
+        [Case("payment", "pay")],
         agent=agent,
         scorers=[ToolCallScorer(["write"])],
         mock_tools={"write": private_mock},
@@ -383,6 +423,7 @@ async def test_targeted_outage_isolation_and_cleanup(end):
 
     docs, other = Knowledge(), Knowledge()
     for store in (docs, other):
+        store.page_store = object()
         store._ensure_page_setup = Mock()
         store._aensure_page_setup = AsyncMock()
         store._pages = Mock(return_value=SimpleNamespace(search=Mock(return_value=SearchResult())))

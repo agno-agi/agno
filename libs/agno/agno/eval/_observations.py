@@ -138,15 +138,13 @@ class _Stream:
                 self.data["last_text_ms"] = elapsed
         elif name.endswith("RunCompleted"):
             self.data["completion_ms"] = elapsed
-            self.data["complete"] = self.data["first_text_ms"] is not None
+            self.data["complete"] = True
 
     def finish(
         self, result: CaseResult, observed: Optional[_PageObservation], labels: Optional[RetrievalExpectation]
     ) -> None:
         result.timing = self.data
         metrics = result.metrics
-        if metrics and metrics.time_to_first_token is not None:
-            result.timing["run_ttft_ms"] = metrics.time_to_first_token * 1000
         if observed:
             result.timing["retrieval_ms"] = observed.duration_ms
         if observed or labels:
@@ -157,7 +155,7 @@ class _Stream:
             if message.role != "assistant" or message.from_history:
                 continue
             if message.metrics and message.metrics.total_tokens and message.metrics.cost is None:
-                result.usage.update(answer_cost=None, reader_cost=None, total_cost=None)
+                result.usage.update(reader_cost=None, total_cost=None)
                 break
         result.usage["tool_calls"] = len(result.tools_called) if result.response is not None else None
 
@@ -167,28 +165,20 @@ def _usage(metrics: Optional[RunMetrics]) -> dict[str, Any]:
     usage: dict[str, Any] = {
         "reader_cost": metrics.cost if metrics else None,
         "judge_cost": 0.0,
-        "reader_tokens": metrics.total_tokens if metrics else None,
-        "judge_tokens": 0,
     }
     for role, entries in (metrics.details or {}).items() if metrics else ():
-        key = "followup" if role == "followup_model" else "answer" if role == "model" else role
-        usage[key + "_tokens"] = sum(m.total_tokens for m in entries)
-        if any(m.cost is None for m in entries):
+        unpriced = any(m.cost is None for m in entries)
+        if unpriced:
             usage["reader_cost"] = None
-            usage[key + "_cost"] = None
-        else:
-            usage[key + "_cost"] = sum(m.cost or 0.0 for m in entries)
+        if role == "followup_model":
+            usage["followup_cost"] = None if unpriced else sum(m.cost or 0.0 for m in entries)
     usage["total_cost"] = usage["reader_cost"]
     return usage
 
 
 def _judge_usage(usage: dict[str, Any], metrics: Optional[RunMetrics]) -> None:
-    for key, value in (
-        ("judge_cost", metrics.cost if metrics else None),
-        ("judge_tokens", metrics.total_tokens if metrics else None),
-    ):
-        usage[key] = usage[key] + value if usage.get(key) is not None and value is not None else None
-    reader, judge = usage.get("reader_cost"), usage["judge_cost"]
+    reader, judge, cost = usage.get("reader_cost"), usage.get("judge_cost"), metrics.cost if metrics else None
+    judge = usage["judge_cost"] = judge + cost if judge is not None and cost is not None else None
     usage["total_cost"] = reader + judge if reader is not None and judge is not None else None
 
 

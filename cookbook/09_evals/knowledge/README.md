@@ -75,16 +75,10 @@ or a zero-argument resolver for model and index identifiers. Omit secrets.
 
 ## Search diagnostics and provenance
 
-Run `python diagnostic.py` offline or use `python evaluate.py --suite products --no-gate`.
-With one search selected, `gate=False` works on run, arun, run_evals and
-arun_evals. A full diagnostic reports DIAGNOSTIC and exits 0 even when
-`would_pass` is false. Inspect metrics and failures for those thresholds.
-A tag run such as `--tag lighting --no-gate` reports SAMPLE with
-no verdict, even when every case belongs to that tag. A limit or other
-filter selecting a subset also reports SAMPLE.
-Combine either mode with `--workers 4`. With gates disabled any search error
-reports ERROR and exits 2, including in samples. Invalid datasets still raise
-in Python or exit 2. Existing gated runs keep their metric policies.
+A tag run such as `--tag lighting` or a limit runs the selected cases and
+reports PASS or FAIL for them. Combine it with `--workers 4`. A search error
+in a selected run reports ERROR and exits 2. Invalid datasets still raise in
+Python or exit 2.
 
 Read `report.configuration` for per-evaluation settings and response and judge
 model IDs. The native reports contain timings, thresholds, per-scorer model IDs
@@ -112,7 +106,7 @@ or run both with `--json-output report.json`. In Python call
 The ordered results mapping retains each native report. Set metadata to a JSON
 dictionary or resolver for run provenance. Quality failures return 1 and allow
 the next evaluation to run. Invalid configuration raises or exits 2. Incomplete
-agent execution exits 2. Completed samples exit 0 and report SAMPLE.
+agent execution exits 2. A failed search reports ERROR and exits 2.
 
 Set the agent or team once on `EvalSuite`. Use `suite.run(agent=other)` to change it for one run. Each `Case` can override
 `user_id`, `timeout_seconds`, `criteria`, `judge_model` and `short_circuit`.

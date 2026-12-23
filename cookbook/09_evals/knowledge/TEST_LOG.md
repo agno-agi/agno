@@ -1,13 +1,3 @@
-### diagnostic.py
-
-**Status:** PASS
-
-**Description:** Ran `python cookbook/09_evals/knowledge/diagnostic.py` offline.
-
-**Result:** Both queries ran. HitRate was 0.5 against 0.9. The diagnostic returned 0 with would_pass false.
-
----
-
 ### search.py
 
 **Status:** PASS
@@ -82,13 +72,13 @@ The import requires pgvector. Database and embedding execution requires prepared
 
 ---
 
-### knowledge/search.py, diagnostic.py, evaluate.py and grounded.py
+### knowledge/search.py, evaluate.py and grounded.py
 
 **Status:** PASS
 
 **Description:** Ran the offline examples, including products discovery with the lighting tag and grounded registration without --run.
 
-**Result:** Search and diagnostic reports serialized, the filtered listing succeeded and grounding registered without model calls.
+**Result:** Search reports serialized, the filtered listing succeeded and grounding registered without model calls.
 
 ---
 
@@ -102,13 +92,13 @@ The import requires pgvector. Database and embedding execution requires prepared
 
 ---
 
-### knowledge/search.py, diagnostic.py and grounded.py
+### knowledge/search.py and grounded.py
 
 **Status:** PASS
 
-**Description:** Rechecked the offline search, diagnostic and grounding examples after the discovery changes.
+**Description:** Rechecked the offline search and grounding examples after the discovery changes.
 
-**Result:** All three completed without live model calls.
+**Result:** Both completed without live model calls.
 
 ---
 
@@ -118,7 +108,7 @@ The import requires pgvector. Database and embedding execution requires prepared
 
 **Description:** Ran the full lookup and the lighting tag offline.
 
-**Result:** The scalar and multiple identifiers matched. The tag run reported SAMPLE.
+**Result:** The scalar and multiple identifiers matched. The tag run reported PASS for the selected cases.
 
 ---
 

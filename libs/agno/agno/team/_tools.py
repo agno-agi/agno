@@ -33,6 +33,7 @@ from agno.run.team import (
 )
 from agno.session import TeamSession
 from agno.tools import Toolkit
+from agno.tools._mocks import active_mocks
 from agno.tools.function import Function, entrypoint_accepts_media
 from agno.tools.toolkit import (
     ToolkitKey,
@@ -403,8 +404,6 @@ def _determine_tools_for_model(
         if isinstance(tool, Dict):
             # If a dict is passed, it is a builtin tool
             # that is run by the model provider and not the Agent
-            from agno.tools._mocks import active_mocks
-
             mocks = active_mocks.get()
             if mocks is not None:
                 mocks.reject("Provider-hosted tools cannot be intercepted in mocked evaluations")

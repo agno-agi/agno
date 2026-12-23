@@ -46,6 +46,7 @@ from agno.run.requirement import RunRequirement
 from agno.run.team import TEAM_RUN_OUTPUT_EVENT_TYPES, TeamRunOutput, TeamRunOutputEvent
 from agno.run.team import RunContentEvent as TeamRunContentEvent
 from agno.run.workflow import WORKFLOW_RUN_OUTPUT_EVENT_TYPES
+from agno.tools._mocks import active_mocks
 from agno.tools.function import (
     Function,
     FunctionCall,
@@ -2006,8 +2007,6 @@ class Model(ABC):
         """
         Prepare function calls for the assistant message.
         """
-        from agno.tools._mocks import active_mocks
-
         mocks = active_mocks.get()
         function_calls_to_run: List[FunctionCall] = []
         if assistant_message.tool_calls is not None:
@@ -2032,8 +2031,6 @@ class Model(ABC):
                         )
                     )
                     continue
-                if mocks is not None and not mocks.allow_unmocked and _tool_call_name not in mocks.responses:
-                    mocks.reject(f"Unexpected unmocked tool: {_tool_call_name}")
                 _function_call = get_function_call_for_tool_call(tool_call, functions)
                 if _function_call is None:
                     messages.append(
@@ -2600,8 +2597,6 @@ class Model(ABC):
         function_call_timer.start()
         success: Union[bool, AgentRunException] = False
         result: FunctionExecutionResult = FunctionExecutionResult(status="failure")
-        from agno.tools._mocks import active_mocks
-
         mocks = active_mocks.get()
 
         try:

@@ -2,12 +2,14 @@
 
 from agno.agent import Agent
 from agno.eval import Case, EvalSuite, cli
+from agno.models.openai import OpenAIResponses
 from agno.scorer import JudgeScorer, OutputScorer
 from search import products
 
-model = "openai:gpt-6.1-terra"
 assistant = Agent(
-    id="support", model=model, instructions="The return window is 30 days."
+    id="support",
+    model=OpenAIResponses(id="gpt-5.6-luna"),
+    instructions="The return window is 30 days.",
 )
 answers = EvalSuite(
     id="answers",
@@ -16,7 +18,9 @@ answers = EvalSuite(
     scorers=[
         OutputScorer(required=["30"]),
         JudgeScorer(
-            model=model, reference={"return_window_days": 30}, use_case_criteria=True
+            model=OpenAIResponses(id="gpt-5.6-luna"),
+            reference={"return_window_days": 30},
+            use_case_criteria=True,
         ),
     ],
     cases=(

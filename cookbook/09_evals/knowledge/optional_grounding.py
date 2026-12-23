@@ -2,11 +2,10 @@
 
 from agno.agent import Agent
 from agno.eval import Case, EvalSuite, cli
+from agno.models.openai import OpenAIResponses
 from agno.scorer import GroundednessScorer, OutputScorer, ToolCallScorer
 from agno.tools import ToolResult, tool
 from pydantic import BaseModel
-
-MODEL = "openai:gpt-6.1-terra"
 
 
 class Delivery(BaseModel):
@@ -23,7 +22,7 @@ def search_orders(order_id: str) -> ToolResult:
 
 
 assistant = Agent(
-    model=MODEL,
+    model=OpenAIResponses(id="gpt-5.6-luna"),
     tools=[search_orders],
     instructions="""Help only with deliveries. Ask for the order ID if missing.
     Look up the order before reporting its delivery status.""",
@@ -37,7 +36,9 @@ suite = EvalSuite(
             fail_on_error=["search_orders"], validate_results=["search_orders"]
         ),
         GroundednessScorer(
-            model=MODEL, require_evidence=False, include_tool_results=["search_orders"]
+            model=OpenAIResponses(id="gpt-5.6-luna"),
+            require_evidence=False,
+            include_tool_results=["search_orders"],
         ),
     ],
     cases=(

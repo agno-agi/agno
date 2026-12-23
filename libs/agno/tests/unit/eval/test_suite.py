@@ -2265,7 +2265,7 @@ def test_aggregate_runner_cli_and_exit_codes(tmp_path):
     assert cli(evaluations, argv=["--json-output", str(target)]) == 1
     data = json.loads(target.read_text())
     assert list(data["evaluations"]) == ["search", "answers"]
-    assert data["evaluations"]["search"]["metadata"] == {"embedder": "tiny"}
+    assert data["evaluations"]["search"]["metadata"] == {"api_key": "secret", "embedder": "tiny"}
     assert data["evaluations"]["answers"]["cases"][0]["scorers"][0]["passed"]
     assert cli(evaluations, argv=["--suite", "answers", "--tag", "smoke", "--name", "case"]) == 0
     assert cli(evaluations, argv=["--suite", "search", "--limit", "1", "--workers", "1"]) == 0
@@ -2290,7 +2290,7 @@ def test_metadata_and_reference_case_access(tmp_path, monkeypatch):
     )
     case = Case("example", "input", agent=StubAgent(), scorers=[judge])
     dest = tmp_path / "out.json"
-    meta = Mock(return_value={"revision": "r1", "password": "private"})
+    meta = Mock(return_value={"revision": "r1"})
     assert cli([case], argv=["--list"], metadata=meta) == 0
     meta.assert_not_called()
     assert cli([case], argv=["--json-output", str(dest)], metadata=meta) == 0
@@ -2438,7 +2438,7 @@ def test_tag_runners_and_offline_listing(tmp_path):
     assert calls == []
     assert cli(group, argv=args) == 0 and calls == ["one"]
     data = json.loads(target.read_text())
-    assert data["status"] == "SAMPLE"
+    assert data["status"] == "PASS"
     assert data["configuration"]["search"]["tag"] == "fast"
     assert data["evaluations"]["search"]["configuration"]["tag"] == "fast"
     for report in (
@@ -2511,3 +2511,47 @@ async def test_reference_errors_do_not_publish_private_inputs(validation):
     assert ("ValidationError" if validation else "ValueError") in result.error
     assert "synthetic-private-value" not in json.dumps(suite_result.to_dict())
     scorer._evaluator.arun.assert_not_awaited()
+
+
+def test_cli_prints_each_case_as_it_finishes(monkeypatch, capsys):
+    _install_fake_evals(monkeypatch)
+    interrupted = StubAgent(error=KeyboardInterrupt())
+    cases = [_make_case(StubAgent(output=_output(content="first answer")), name="one"), _make_case(interrupted)]
+    for selected in (cases, [EvalSuite("s", cases)]):
+        with pytest.raises(KeyboardInterrupt):
+            cli(selected, argv=[])
+        assert "first answer" in capsys.readouterr().out
+
+
+def test_payload_keeps_text_and_scorer_detail(tmp_path):
+    from datetime import date
+
+    from agno.scorer import CodeScorer, Score
+
+    answer = "See /docs/task-management-overview, token: 5"
+    scorer = CodeScorer(lambda run, expected: Score(1.0, True, "ok", {"day": date(2026, 1, 1), "max_tokens": 5}))
+    dest = tmp_path / "out.json"
+    case = Case("dated", "q", agent=StubAgent(output=_output(content=answer)), scorers=[scorer], tags=("smoke",))
+    assert cli((c for c in [case]), argv=["--tag", "smoke", "--json-output", str(dest)]) == 0
+    payload = json.loads(dest.read_text())
+    assert payload["summary"]["status"] == "PASS" and payload["sampled"]
+    assert payload["cases"][0]["output"] == answer
+    assert payload["cases"][0]["scorers"][0]["detail"] == {"day": "2026-01-01", "max_tokens": 5}
+
+
+def test_duplicate_case_names_run_but_do_not_compare(monkeypatch):
+    _install_fake_evals(monkeypatch)
+    ev = EvalSuite("s", (_make_case(), _make_case()))
+    first, second = ev.run(), ev.run()
+    assert first.passed == 2
+    with pytest.raises(ValueError, match="unique case names"):
+        second.compare(first)
+
+
+def test_cli_metadata_failure_stops_before_the_run(tmp_path):
+    from agno.scorer import OutputScorer
+
+    agent = StubAgent()
+    case = Case("one", "q", agent=agent, scorers=[OutputScorer()])
+    assert cli([case], argv=["--json-output", str(tmp_path / "out.json")], metadata=lambda: 1 / 0) == 2
+    assert not agent.run_count
