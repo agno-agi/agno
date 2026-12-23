@@ -239,3 +239,44 @@ def test_turn_context_keeps_the_original_readers():
     run_context = context(user="jonah")
     assert turn.read(run_context) == turn(run_context)
     assert asyncio.run(turn.aread(run_context)) == asyncio.run(turn.__acall__(run_context))
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_draft_reminder_only_follows_the_callers_build(mode):
+    turn = TurnContext(Person(), work=None)
+    create = SimpleNamespace(tool_name="create_agent", result='{"ok":true,"data":{"stage":"draft"}}')
+    builder = SimpleNamespace(agent_id="platform-builder", parent_run_id="build", tools=[create])
+    build = SimpleNamespace(
+        team_id="superagent",
+        run_id="build",
+        user_id="alice",
+        tools=[SimpleNamespace(tool_name="delegate_task_to_member")],
+    )
+    session = SimpleNamespace(runs=[builder, build])
+
+    def note(user="alice"):
+        ctx = context(user=user)
+        return turn(ctx, session) if mode == "sync" else asyncio.run(turn.aread(ctx, session))
+
+    assert "still a draft" in note()
+    assert "draft" not in note("bob")
+    builder.tools.append(SimpleNamespace(tool_name="publish_component"))
+    assert "draft" not in note()
+    builder.tools.pop()
+    session.runs.append(SimpleNamespace(team_id="superagent", run_id="later", user_id="alice", tools=[]))
+    assert "draft" not in note()
+
+
+@pytest.mark.parametrize("result", ['{"ok":true,"data":{"stage":"published"}}', '{"ok":false}', "draft", None])
+def test_draft_reminder_requires_a_successful_draft_creation(result):
+    create = SimpleNamespace(tool_name="create_team", result=result)
+    builder = SimpleNamespace(agent_id="platform-builder", parent_run_id="build", tools=[create])
+    build = SimpleNamespace(
+        team_id="superagent",
+        run_id="build",
+        user_id="alice",
+        tools=[SimpleNamespace(tool_name="delegate_task_to_member")],
+    )
+    session = SimpleNamespace(runs=[builder, build])
+    note = TurnContext(Person(), work=None)(context(user="alice"), session)
+    assert note and "draft" not in note
