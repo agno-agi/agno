@@ -924,6 +924,41 @@ def test_single_eval_runs_as_the_platform_caller_in_a_fresh_session(tmp_path, ta
     assert (component.user_id, component.session_id) == ("bob", "bob-chat")
 
 
+@pytest.mark.parametrize("user_isolation", [True, False])
+@pytest.mark.parametrize("owner, runs_as", [("alice", "alice"), (None, "bob")])
+def test_scheduled_single_eval_runs_as_the_owner_or_the_configured_user(tmp_path, user_isolation, owner, runs_as):
+    from agno.db.schemas.scheduler import SCHEDULE_OWNER_HEADER
+    from agno.run import RunContext
+
+    seen = []
+
+    def observe(run_context: RunContext) -> str:
+        seen.append(run_context.user_id)
+        return "ok"
+
+    db = _db(tmp_path)
+    authz = _verified(db=db, roles=list(_roles()))
+    authz.assign("alice", "platform")
+    agent = Agent(id="target", model=_OneToolModel("observe", {}), tools=[observe], db=db, user_id="bob")
+    os = AgentOS(
+        id=OS_ID,
+        db=db,
+        agents=[agent],
+        authorization=authz,
+        user_isolation=user_isolation,
+        internal_service_token="internal-token",
+        telemetry=False,
+    )
+    headers = {"Authorization": "Bearer internal-token"}
+    if owner:
+        headers[SCHEDULE_OWNER_HEADER] = owner
+    body = {"eval_type": "reliability", "agent_id": "target", "input": "test", "expected_tool_calls": ["observe"]}
+    response = TestClient(os.get_app()).post("/eval-runs", headers=headers, json=body)
+    assert response.status_code == 200, response.text
+    assert seen == [runs_as]
+    assert response.json()["user_id"] == owner
+
+
 READ_THE_FILE = ("read_file", {"path": "example.py"})
 MEMBER_USER, PLATFORM_USER = "member@example.com", "platform@example.com"
 
