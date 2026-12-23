@@ -52,7 +52,7 @@ from agno.eval.metrics import (
     ToolCalls,
 )
 from agno.eval.reliability import ReliabilityEval
-from agno.eval.search import _tags
+from agno.eval.search import SearchCase, _tags
 from agno.filters import FilterExpr
 from agno.knowledge import Knowledge
 from agno.knowledge.page import SearchUnavailable
@@ -1308,45 +1308,7 @@ class _CliRenderer:
             self._status = None
 
     def on_case_end(self, case: Case, result: CaseResult) -> None:
-        from rich.markup import escape
-
         self.close()
-        if result.skipped:
-            # Skipped cases never started, so there is no rule header or response
-            # to render - one compact line each keeps the abort visible.
-            self._console.print(f"[dim]skipped:[/dim] {escape(result.name)}")
-            return
-        if self._verbose and result.response is not None:
-            from agno.utils.pprint import pprint_run_response
-
-            pprint_run_response(result.response, markdown=True)
-            self._console.print(f"[dim]session: {escape(result.session_id)} · {result.duration_seconds}s[/dim]")
-        if self._verbose:
-            self._print_verdicts(result)
-
-    def _print_verdicts(self, result: CaseResult) -> None:
-        from rich.markup import escape
-
-        for check in result.scorer_results:
-            style = {"PASS": "green", "FAIL": "red", "ERROR": "red", "SKIPPED": "dim"}[check.status]
-            self._console.print(f"{escape(check.name)} [{style}]{check.status}[/{style}] {escape(check.reason or '')}")
-        if result.error:
-            self._console.print(f"\n[red]error:[/red] {escape(result.error)}")
-
-
-def _print_case_list(console: "Console", cases: Sequence[Case], *, default_timeout: int) -> None:
-    from rich.markup import escape
-    from rich.table import Table
-
-    table = Table(title="Eval Cases", title_style="bold sky_blue1", show_header=True, header_style="bold")
-    table.add_column("Case", overflow="fold")
-    table.add_column("Component")
-    table.add_column("Tags")
-    table.add_column("Timeout")
-    for case in cases:
-        timeout = case.timeout_seconds if case.timeout_seconds is not None else default_timeout
-        table.add_row(escape(case.name), escape(_component_id(case)), escape(", ".join(case.tags)), str(timeout))
-    console.print(table)
 
 
 def _write_json_output(console: "Console", path: Path, payload: Dict[str, Any]) -> bool:
@@ -1392,7 +1354,7 @@ async def acli(
     from rich.console import Console
     from rich.markup import escape
 
-    from agno.eval._terminal import _comparison, _report
+    from agno.eval._terminal import _case_list, _catalog, _comparison, _report
     from agno.eval.runner import Evaluation, _select, arun_evals
     from agno.eval.search import SearchEval
 
@@ -1415,7 +1377,10 @@ async def acli(
     parser.add_argument("--timeout", type=int, default=default_timeout, help="Default per-case timeout in seconds")
     parser.add_argument("--json-output", type=Path, default=None, help="Write machine-readable JSON results")
     parser.add_argument(
-        "--list", action="store_true", dest="list_cases", help="List selected cases without running them"
+        "--list",
+        action="store_true",
+        dest="list_cases",
+        help="List evaluations, or show questions in a selected suite, without running them",
     )
     parser.add_argument(
         "-v",
@@ -1459,8 +1424,6 @@ async def acli(
                     raise ValueError("default_suites must identify available evaluations")
                 if args.suite is None and not args.list_cases:
                     group = [ev for ev in group if ev.id in default_suites]
-                if args.list_cases:
-                    console.print("Default suites", ", ".join(default_suites), markup=False)
             available = list(group)
             group = _select(
                 group,
@@ -1474,27 +1437,35 @@ async def acli(
         except (TypeError, ValueError) as exc:
             console.print(escape(str(exc)))
             return 2
-        for ev in available:
-            if args.suite is None and ev.id not in {s.id for s in group}:
-                console.print(f"Skipped {ev.id} (no matching cases)", style="dim", markup=False)
+        if not args.list_cases and args.suite is None:
+            matched_ids = {ev.id for ev in group}
+            for ev in available:
+                if ev.id not in matched_ids:
+                    console.print(f"Skipped {ev.id} (no matching cases)", style="dim", markup=False)
         if args.list_cases:
-            listing = {}
-            for ev in group:
-                if isinstance(ev, SearchEval):
-                    listing[ev.id] = [
+            selections: Dict[str, Sequence[Union[Case, SearchCase]]] = {
+                ev.id: ev.select(name=args.name, tag=args.tag, limit=args.limit)
+                if isinstance(ev, SearchEval)
+                else ev._resolve(name=args.name, tag=args.tag)
+                for ev in group
+            }
+            if args.suite is None and len(available) > 1:
+                _catalog(console, selections, default_suites or list(selections))
+            else:
+                for suite_id, rows in selections.items():
+                    _case_list(console, suite_id, rows)
+            if args.json_output:
+                listing = {
+                    suite_id: [
                         {"query": row.query, "name": row.name, "tags": list(row.tags)}
-                        for row in ev.select(name=args.name, tag=args.tag, limit=args.limit)
+                        if isinstance(row, SearchCase)
+                        else _case_summary(row, default_timeout=args.timeout)
+                        for row in rows
                     ]
-                else:
-                    try:
-                        resolved = ev._resolve(name=args.name, tag=args.tag)
-                    except (TypeError, ValueError) as exc:
-                        console.print(escape(str(exc)))
-                        return 2
-                    listing[ev.id] = [_case_summary(c, default_timeout=args.timeout) for c in resolved]
-            console.print(listing)
-            if args.json_output and not _write_json_output(console, args.json_output, {"evaluations": listing}):
-                return 2
+                    for suite_id, rows in selections.items()
+                }
+                if not _write_json_output(console, args.json_output, {"evaluations": listing}):
+                    return 2
             return 0
     else:
         if isinstance(cases, EvalSuite):
@@ -1513,7 +1484,7 @@ async def acli(
             return 2
 
         if args.list_cases:
-            _print_case_list(console, selected, default_timeout=args.timeout)
+            _case_list(console, registered.id if registered else "Evaluations", selected)
             if args.json_output is not None:
                 payload = {"cases": [_case_summary(case, default_timeout=args.timeout) for case in selected]}
                 if not _write_json_output(console, args.json_output, payload):
