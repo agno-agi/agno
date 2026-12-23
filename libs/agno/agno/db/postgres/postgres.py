@@ -59,7 +59,7 @@ from agno.db.schemas.authz import (
     AUTHZ_TABLE_NAME_ATTRS,
     AUTHZ_USERS,
 )
-from agno.db.schemas.evals import EvalFilterType, EvalRunRecord, EvalType
+from agno.db.schemas.evals import EvalFilterType, EvalRunRecord, EvalType, _eval_write_conflict
 from agno.db.schemas.goals import _UNSET_OBJECTIVE
 from agno.db.schemas.knowledge import KnowledgeRow
 from agno.db.schemas.mcp_oauth import (
@@ -4766,6 +4766,7 @@ class PostgresDb(BaseDb):
         deserialize: Optional[bool] = True,
         user_id: Optional[str] = None,
         status: Optional[str] = None,
+        suite_id: Optional[str] = None,
     ) -> Union[List[EvalRunRecord], Tuple[List[Dict[str, Any]], int]]:
         """Get all eval runs from the database.
 
@@ -4783,6 +4784,7 @@ class PostgresDb(BaseDb):
             deserialize (Optional[bool]): Whether to deserialize the eval runs. Defaults to True.
             user_id (Optional[str]): If set, only return runs owned by this user.
             status (Optional[str]): The suite status to filter by (PASS, FAIL, RUNNING, ERROR or CANCELLED).
+            suite_id (Optional[str]): Only runs of this registered suite.
 
         Returns:
             Union[List[EvalRunRecord], Tuple[List[Dict[str, Any]], int]]:
@@ -4812,6 +4814,8 @@ class PostgresDb(BaseDb):
                     stmt = stmt.where(table.c.workflow_id == workflow_id)
                 if model_id is not None:
                     stmt = stmt.where(table.c.model_id == model_id)
+                if suite_id is not None:
+                    stmt = stmt.where(table.c.eval_input["suite_id"].as_string() == suite_id)
                 if status is not None:
                     stmt = stmt.where(table.c.eval_data["summary"]["status"].as_string() == status)
                 if eval_type is not None and len(eval_type) > 0:
@@ -4959,17 +4963,9 @@ class PostgresDb(BaseDb):
                 ).fetchone()
                 if row is None:
                     return RunPersistOutcome.MISSING
-                stored_attempt = (row[0] or {}).get("queue_attempt")
-                if stored_attempt is not None and stored_attempt > expected_attempt:
-                    return RunPersistOutcome.STALE_ATTEMPT  # zombie writer fenced out
-                stored_status = ((row[0] or {}).get("summary") or {}).get("status")
-                incoming_status = (eval_data.get("summary") or {}).get("status")
-                if (
-                    stored_status in ("PASS", "FAIL", "CANCELLED")
-                    and incoming_status
-                    and incoming_status != stored_status
-                ):
-                    return RunPersistOutcome.TERMINAL_REFUSED  # terminal row wins
+                conflict = _eval_write_conflict(row[0] or {}, eval_data, expected_attempt)
+                if conflict is not None:
+                    return conflict
                 sanitized_eval_data = sanitize_postgres_strings({**eval_data, "queue_attempt": expected_attempt})
                 sess.execute(
                     table.update()

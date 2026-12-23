@@ -26,6 +26,7 @@ from agno.os.routers.evals.schemas import (
     EvalSuiteInput,
     EvalSuiteRunInput,
     EvalSuiteSchema,
+    SuiteComparison,
     UpdateEvalRunRequest,
 )
 from agno.os.routers.knowledge.schemas import (
@@ -2756,6 +2757,7 @@ class AgentOSClient:
         table: Optional[str] = None,
         headers: Optional[Dict[str, str]] = None,
         status: Optional[EvalRunStatus] = None,
+        suite_id: Optional[str] = None,
     ) -> PaginatedResponse[EvalSchema]:
         """List evaluation runs with filtering and pagination.
 
@@ -2773,7 +2775,8 @@ class AgentOSClient:
             db_id: Optional database ID to use
             table: Optional table name to use
             headers: HTTP headers to include in the request (optional)
-            status: Filter by suite status (PASS, FAIL, RUNNING, ERROR or CANCELLED)
+            suite_id: Filter by registered suite ID
+            status: Filter by suite status (PASS, FAIL, SAMPLE, RUNNING, ERROR or CANCELLED)
 
         Returns:
             PaginatedResponse[EvalSchema]: Paginated list of evaluation runs
@@ -2793,6 +2796,7 @@ class AgentOSClient:
             "type": filter_type.value if filter_type else None,
             "eval_types": ",".join(et.value for et in eval_types) if eval_types else None,
             "status": status.value if status else None,
+            "suite_id": suite_id,
             "db_id": db_id,
             "table": table,
         }
@@ -2830,6 +2834,42 @@ class AgentOSClient:
 
         data = await self._aget(f"/eval-runs/{eval_run_id}", params=params, headers=headers)
         return EvalSchema.model_validate(data)
+
+    def get_eval_run_comparison_sync(
+        self,
+        candidate_run_id: str,
+        *,
+        baseline_run_id: Optional[str] = None,
+        db_id: Optional[str] = None,
+        table: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> SuiteComparison:
+        """Read the live or final comparison. An explicit baseline changes only this read."""
+        params = {"baseline_run_id": baseline_run_id, "db_id": db_id, "table": table}
+        data = self._get(
+            f"/eval-runs/{candidate_run_id}/comparison",
+            params={k: v for k, v in params.items() if v is not None},
+            headers=headers,
+        )
+        return SuiteComparison.model_validate(data)
+
+    async def get_eval_run_comparison(
+        self,
+        candidate_run_id: str,
+        *,
+        baseline_run_id: Optional[str] = None,
+        db_id: Optional[str] = None,
+        table: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> SuiteComparison:
+        """Read the live or final comparison. An explicit baseline changes only this read."""
+        params = {"baseline_run_id": baseline_run_id, "db_id": db_id, "table": table}
+        data = await self._aget(
+            f"/eval-runs/{candidate_run_id}/comparison",
+            params={k: v for k, v in params.items() if v is not None},
+            headers=headers,
+        )
+        return SuiteComparison.model_validate(data)
 
     async def delete_eval_runs(
         self,
@@ -3004,16 +3044,18 @@ class AgentOSClient:
         table: Optional[str] = None,
         background: bool = False,
         headers: Optional[Dict[str, str]] = None,
+        baseline_run_id: Optional[str] = None,
     ) -> EvalSchema:
         """Run a registered eval suite, or the cases selected by tag or name.
 
         By default the call returns when every selected case has finished, so the client timeout
         (``AgentOSClient(timeout=...)``, 60 seconds by default) must cover the whole suite.
         With background=True the server returns 202 with the run while its summary status is
-        RUNNING; poll get_eval_run until it is PASS, FAIL, ERROR or CANCELLED.
+        RUNNING; poll get_eval_run until it is PASS, FAIL, SAMPLE, ERROR or CANCELLED.
 
         Args:
             suite_id: ID of the eval suite to run
+            baseline_run_id: Completed run of the same suite to compare against
             tag: Run only the cases with this tag
             case_name: Run only the case with this name
             default_timeout: Default per-case timeout in seconds
@@ -3037,7 +3079,9 @@ class AgentOSClient:
             params["background"] = True
 
         # Use schema for type-safe payload construction
-        payload = EvalSuiteRunInput(tag=tag, case_name=case_name, default_timeout=default_timeout)
+        payload = EvalSuiteRunInput(
+            baseline_run_id=baseline_run_id, tag=tag, case_name=case_name, default_timeout=default_timeout
+        )
         data = await self._apost(
             f"/eval-suites/{suite_id}/runs",
             payload.model_dump(exclude_none=True, mode="json"),
@@ -3063,7 +3107,7 @@ class AgentOSClient:
         By default the call returns when every selected case has finished, so the client timeout
         (``AgentOSClient(timeout=...)``, 60 seconds by default) must cover the whole suite.
         With background=True the server returns 202 with the run while its summary status is
-        RUNNING; poll get_eval_run until it is PASS, FAIL, ERROR or CANCELLED.
+        RUNNING; poll get_eval_run until it is PASS, FAIL, SAMPLE, ERROR or CANCELLED.
 
         Args:
             name: Name for the suite run

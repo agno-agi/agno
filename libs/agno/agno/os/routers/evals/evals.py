@@ -14,6 +14,7 @@ from agno.agent import Agent, RemoteAgent
 from agno.db.base import AsyncBaseDb, BaseDb, SessionType
 from agno.db.schemas.evals import EvalFilterType, EvalRunRecord, EvalRunStatus, EvalType
 from agno.db.schemas.jobs import QueuedJob
+from agno.eval.comparison import SuiteComparison, compare_runs, suite_manifest
 from agno.eval.suite import Case, CaseResult, EvalSuite, arun_cases
 from agno.eval.utils import async_log_eval
 from agno.exceptions import AgnoError, RunCancelledException
@@ -55,11 +56,12 @@ from agno.os.routers.evals.utils import (
     astore_eval_suite_run_data,
     build_posted_suite,
     build_registered_suite,
-    eval_suite_result_data,
     run_accuracy_eval,
     run_agent_as_judge_eval,
     run_performance_eval,
     run_reliability_eval,
+    suite_snapshot,
+    valid_baseline,
 )
 from agno.os.schema import (
     BadRequestResponse,
@@ -123,6 +125,40 @@ async def _require_eval_target_run_access(request: Request, *, resource_type: st
     raise HTTPException(status_code=403, detail=f"Access denied to run this {singular}")
 
 
+async def _require_eval_read(request: Request) -> None:
+    from dataclasses import replace
+
+    from agno.os.authz.run_context import request_authorization
+
+    authority = request_authorization(request)
+    if authority is not None and not await authority.provider.aauthorize_route(
+        replace(authority.context, action="read"), ["evals:read"]
+    ):
+        raise HTTPException(status_code=403, detail="Reading a baseline requires evals:read")
+
+
+async def _baseline(request: Request, db: Union[BaseDb, AsyncBaseDb], run_id: str, suite_id: str) -> Dict[str, Any]:
+    await _require_eval_read(request)
+    row = await aread_eval_suite_run(db, run_id, user_id=get_scoped_user_id(request))
+    if not row:
+        raise HTTPException(status_code=404, detail="Baseline run not found")
+    if not valid_baseline(row, suite_id):
+        raise HTTPException(status_code=400, detail="Baseline must be a completed run of the same suite")
+    return row
+
+
+async def _visible_run(request: Request, db: Union[BaseDb, AsyncBaseDb], run: EvalSchema) -> EvalSchema:
+    # The cached summary reveals baseline verdicts even without any outputs.
+    inputs = run.eval_input or {}
+    if inputs.get("baseline_run_id"):
+        try:
+            await _baseline(request, db, inputs["baseline_run_id"], inputs["suite_id"])
+        except HTTPException:
+            run.eval_input = {k: v for k, v in inputs.items() if k != "baseline_run_id"}
+            run.eval_data = {k: v for k, v in run.eval_data.items() if k != "comparison"}
+    return run
+
+
 async def _readable_eval_suites(request: Request, eval_suites: Optional[List[EvalSuite]]) -> List[EvalSuite]:
     """The registered suites whose agent or team the caller may read, as GET /agents and /teams filter.
 
@@ -146,8 +182,8 @@ def get_eval_router(
     dbs: dict[str, list[Union[BaseDb, AsyncBaseDb, RemoteDb]]],
     agents: Optional[List[Union[Agent, RemoteAgent]]] = None,
     teams: Optional[List[Union[Team, RemoteTeam]]] = None,
-    eval_suites: Optional[List[EvalSuite]] = None,
     settings: AgnoAPISettings = AgnoAPISettings(),
+    eval_suites: Optional[List[EvalSuite]] = None,
 ) -> APIRouter:
     """Create eval router with comprehensive OpenAPI documentation for agent/team evaluation endpoints."""
     router = APIRouter(
@@ -222,8 +258,9 @@ def attach_routes(
         model_id: Optional[str] = Query(default=None, description="Model ID"),
         filter_type: Optional[EvalFilterType] = Query(default=None, description="Filter type", alias="type"),
         eval_types: Optional[List[EvalType]] = Depends(parse_eval_types_filter),
+        suite_id: Optional[str] = Query(default=None, description="Filter by registered suite ID"),
         status: Optional[EvalRunStatus] = Query(
-            default=None, description="Filter by suite status (PASS, FAIL, RUNNING, ERROR or CANCELLED)"
+            default=None, description="Filter by suite status (PASS, FAIL, SAMPLE, RUNNING, ERROR or CANCELLED)"
         ),
         limit: Optional[int] = Query(default=20, description="Number of eval runs to return", ge=1),
         page: Optional[int] = Query(default=1, description="Page number", ge=1),
@@ -238,6 +275,8 @@ def attach_routes(
         # Passed only when set, as user_id is, so a db written before this filter keeps working.
         if status is not None:
             scope["status"] = status.value
+        if suite_id is not None:
+            scope["suite_id"] = suite_id
 
         if isinstance(db, RemoteDb):
             auth_token = get_auth_token_from_request(request)
@@ -255,6 +294,9 @@ def attach_routes(
                 filter_type=filter_type.value if filter_type else None,
                 headers=headers,
                 status=status,
+                suite_id=suite_id,
+                db_id=db_id,
+                table=table,
             )
 
         if isinstance(db, AsyncBaseDb):
@@ -290,7 +332,7 @@ def attach_routes(
             )
 
         return PaginatedResponse(
-            data=[EvalSchema.from_dict(eval_run) for eval_run in eval_runs],  # type: ignore
+            data=[await _visible_run(request, db, EvalSchema.from_dict(eval_run)) for eval_run in eval_runs],  # type: ignore
             meta=PaginationInfo(
                 page=page,
                 limit=limit,
@@ -357,7 +399,47 @@ def attach_routes(
         if not eval_run:
             raise HTTPException(status_code=404, detail=f"Eval run with id '{eval_run_id}' not found")
 
-        return EvalSchema.from_dict(eval_run)  # type: ignore
+        return await _visible_run(request, db, EvalSchema.from_dict(eval_run))  # type: ignore
+
+    @router.get(
+        "/eval-runs/{candidate_run_id}/comparison",
+        operation_id="get_eval_run_comparison",
+        response_model=SuiteComparison,
+    )
+    async def get_eval_run_comparison(
+        request: Request,
+        candidate_run_id: str,
+        baseline_run_id: Optional[str] = Query(None, min_length=1),
+        db_id: Optional[str] = None,
+        table: Optional[str] = None,
+    ) -> SuiteComparison:
+        """Read a live or finished comparison. A baseline override never modifies the candidate."""
+        db = await get_db(dbs, db_id, table)
+        if isinstance(db, RemoteDb):
+            token = get_auth_token_from_request(request)
+            return await db.client.get_eval_run_comparison(
+                candidate_run_id,
+                baseline_run_id=baseline_run_id,
+                db_id=db_id,
+                table=table,
+                headers={"Authorization": f"Bearer {token}"} if token else None,
+            )
+        candidate = await aread_eval_suite_run(db, candidate_run_id, user_id=get_scoped_user_id(request))
+        if candidate is None:
+            raise HTTPException(status_code=404, detail="Candidate run not found")
+        inputs = candidate.get("eval_input") or {}
+        baseline_id = baseline_run_id or inputs.get("baseline_run_id")
+        if (
+            candidate["eval_type"] != EvalType.SUITE
+            or not inputs.get("suite_id")
+            or not baseline_id
+            or baseline_id == candidate_run_id
+        ):
+            raise HTTPException(status_code=400, detail="Select two distinct registered suite runs")
+        baseline = await _baseline(request, db, baseline_id, inputs["suite_id"])
+        return compare_runs(
+            candidate_run_id, candidate["eval_data"], baseline_id, baseline["eval_data"], suite_id=inputs["suite_id"]
+        )
 
     @router.delete(
         "/eval-runs",
@@ -515,7 +597,7 @@ def attach_routes(
         if not eval_run:
             raise HTTPException(status_code=404, detail=f"Eval run with id '{eval_run_id}' not found")
 
-        return EvalSchema.from_dict(eval_run)  # type: ignore
+        return await _visible_run(http_request, db, EvalSchema.from_dict(eval_run))  # type: ignore
 
     @router.post(
         "/eval-runs/{eval_run_id}/cancel",
@@ -890,6 +972,8 @@ def attach_routes(
         await _require_eval_target_run_access(
             request, resource_type="agents" if agent_id else "teams", resource_id=cast(str, agent_id or team_id)
         )
+        baseline_id = eval_input.get("baseline_run_id")
+        baseline = await _baseline(request, db, baseline_id, eval_suite.id) if baseline_id else None
         selected = eval_suite._resolve(tag=tag, name=name)
         if not selected:
             raise HTTPException(status_code=400, detail="No cases match the given tag or name")
@@ -904,6 +988,9 @@ def attach_routes(
         if creator_user_id is not None:
             overrides["user_id"] = creator_user_id
         selected = apply_case_overrides(selected, overrides)
+        manifest = suite_manifest(eval_suite, selected) if "suite_id" in eval_input else None
+        if tag is not None or name is not None:
+            manifest = {**(manifest or {}), "sampled": True}
         # A case pinned to a session must not write into another user's session, as on the run routes.
         for case in selected:
             if case.session_id:
@@ -916,8 +1003,6 @@ def attach_routes(
                     is_admin=caller_is_admin(request),
                 )
 
-        # A suite runs one agent or one team, so the run is stamped with it like every other eval
-        # and GET /eval-runs?agent_id= or ?team_id= finds its history.
         if background:
             # A db without the update method could never replace the running row, so it is refused up front,
             # as the Company routes refuse a db that does not implement get_tasks.
@@ -935,6 +1020,7 @@ def attach_routes(
                 agent_id=agent_id,
                 team_id=team_id,
             )
+            suite_snapshot(eval_run.id, eval_run.eval_data, manifest, baseline)
             running_record = EvalRunRecord(
                 run_id=eval_run.id,
                 eval_type=EvalType.SUITE,
@@ -954,6 +1040,7 @@ def attach_routes(
                 "default_timeout": timeout,
                 "overrides": overrides,
                 "record": running_record.model_dump(mode="json"),
+                **({"baseline_user_id": get_scoped_user_id(request)} if baseline else {}),
             }
             if queue_worker is not None and payload_is_queueable(queued_payload):
                 job = QueuedJob(
@@ -982,10 +1069,17 @@ def attach_routes(
                     # Answered from the ticket, as a duplicate agent run is: its row is read through the
                     # ticket's own database, and before the original prepare lands the ticket's record stands in.
                     existing_payload = existing.get("payload") or {}
+                    if (
+                        existing.get("user_id") != creator_user_id
+                        or existing_payload["record"].get("eval_input") != eval_input
+                        or any(existing_payload.get(k) != queued_payload.get(k) for k in ("db_id", "table"))
+                    ):
+                        raise HTTPException(status_code=409, detail="Idempotency key belongs to another request")
                     existing_run = None
                     with suppress(Exception):
-                        existing_db = await get_db(dbs, existing_payload.get("db_id"), existing_payload.get("table"))
-                        existing_run = await aread_eval_suite_run(existing_db, existing["id"])  # type: ignore
+                        existing_run = await aread_eval_suite_run(
+                            db, existing["id"], user_id=get_scoped_user_id(request)
+                        )
                     existing_eval_run = EvalSchema.from_dict(existing_run or existing_payload["record"])
                     existing_eval_run.user_id = existing.get("user_id")
                     if existing_run is None and existing["status"] not in ("queued", "running"):
@@ -1007,7 +1101,7 @@ def attach_routes(
                             },
                             **failure,
                         }
-                    return existing_eval_run
+                    return await _visible_run(request, db, existing_eval_run)
                 if enqueue_result["reason"] == "duplicate":
                     # Duplicate but the original row could not be retrieved:
                     # NEVER fall through to a 202 for a run that was not
@@ -1049,7 +1143,7 @@ def attach_routes(
             # Spawned like a background agent run, so shutdown drains it before the databases close.
             from agno.run.background import _spawn_background
 
-            _spawn_background(_finish_eval_suite_run(db, selected, timeout, eval_run))
+            _spawn_background(_finish_eval_suite_run(db, selected, timeout, eval_run, baseline))
             return eval_run
 
         # No db= here: the per-case checks would each persist their own eval run next to the
@@ -1064,7 +1158,7 @@ def attach_routes(
             agent_id=agent_id,
             team_id=team_id,
         )
-        eval_run.eval_data = eval_suite_result_data(suite_result)
+        suite_snapshot(eval_run.id, eval_run.eval_data, manifest, baseline)
         # Persisted like a single eval run: a failed write is logged and the report is still returned,
         # so the model calls behind it are not lost.
         await async_log_eval(
@@ -1078,7 +1172,7 @@ def attach_routes(
             name=eval_run.name,
         )
         await _set_eval_run_owner(db, eval_run, creator_user_id)
-        return eval_run
+        return await _visible_run(request, db, eval_run)
 
     async def _set_eval_run_owner(
         db: Union[BaseDb, AsyncBaseDb], eval_run: EvalSchema, creator_user_id: Optional[str]
@@ -1096,44 +1190,41 @@ def attach_routes(
             log_warning(f"Could not set owner on eval run {eval_run.id}: {e}")
 
     async def _finish_eval_suite_run(
-        db: Union[BaseDb, AsyncBaseDb], selected: Tuple[Case, ...], timeout: int, eval_run: EvalSchema
+        db: Union[BaseDb, AsyncBaseDb],
+        selected: Tuple[Case, ...],
+        timeout: int,
+        eval_run: EvalSchema,
+        baseline: Optional[Dict[str, Any]],
     ) -> None:
         """Run the cases of a background suite run and replace its running row with the result."""
+        manifest = eval_run.eval_data.get("manifest")
         finished: List[CaseResult] = []
         try:
             # A cancel stored before the task started stops it here, as _execute_background checks it.
             await araise_if_cancelled(eval_run.id)
             # Held like a background agent run's slot, so the background concurrency cap bounds suite runs too.
             async with background_run_slot(run_id=eval_run.id):
-                suite_result = await arun_eval_suite_cases(selected, timeout, eval_run.id, finished)
-            eval_data = eval_suite_result_data(suite_result)
-        except RunCancelledException:
-            # Cancelled or deleted, while waiting for a slot or while its cases ran: the row is marked
-            # CANCELLED with the cases that finished, as a cancelled background agent run keeps its output,
-            # and a deleted run stays deleted.
-            eval_data = aborted_eval_suite_data(selected, finished, "CANCELLED")
-        except asyncio.CancelledError:
-            # A shutdown cancels the run: the row is marked CANCELLED, best-effort, and the cancellation goes on,
-            # as a background agent run cancelled by a shutdown is marked cancelled. Shielded, as
-            # _BackgroundStream.complete shields its write: a second cancellation must not lose it.
-            with suppress(Exception, asyncio.CancelledError):
-                await asyncio.shield(
-                    astore_eval_suite_run_data(
-                        db, eval_run.id, aborted_eval_suite_data(selected, finished, "CANCELLED")
-                    )
+                suite_result = await arun_eval_suite_cases(
+                    selected, timeout, eval_run.id, finished, db=db, manifest=manifest, baseline=baseline
                 )
-            raise
+            eval_data = suite_result.to_dict()
+        except (RunCancelledException, asyncio.CancelledError) as exc:
+            eval_data = aborted_eval_suite_data(selected, finished, "CANCELLED")
+            if isinstance(exc, asyncio.CancelledError):
+                raise
         except Exception as e:
             log_error(f"Eval suite run {eval_run.id} failed: {e}", exc_info=True)
             eval_data = aborted_eval_suite_data(selected, finished, "ERROR", error=str(e))
         finally:
-            with suppress(Exception, asyncio.CancelledError):
-                await asyncio.shield(acleanup_run(eval_run.id))
-        try:
-            # Shielded: a shutdown landing now must not leave the row RUNNING.
-            await asyncio.shield(astore_eval_suite_run_data(db, eval_run.id, eval_data))
-        except Exception as e:
-            log_error(f"Could not store the result of eval suite run {eval_run.id}: {e}")
+            # Flush the last snapshot even on shutdown, then release cancellation tracking.
+            try:
+                snapshot = suite_snapshot(eval_run.id, eval_data, manifest, baseline)
+                await asyncio.shield(astore_eval_suite_run_data(db, eval_run.id, snapshot))
+            except Exception as e:
+                log_error(f"Could not store the result of eval suite run {eval_run.id}: {e}")
+            finally:
+                with suppress(Exception, asyncio.CancelledError):
+                    await asyncio.shield(acleanup_run(eval_run.id))
 
     @router.post(
         "/eval-suites/{suite_id}/runs",
@@ -1196,9 +1287,12 @@ def attach_routes(
         if isinstance(db, RemoteDb):
             auth_token = get_auth_token_from_request(request)
             headers = {"Authorization": f"Bearer {auth_token}"} if auth_token else None
+            if suite_run_input.baseline_run_id:
+                await _require_eval_read(request)
             remote_eval_run = await db.run_eval_suite(
                 suite_id,
                 tag=suite_run_input.tag,
+                baseline_run_id=suite_run_input.baseline_run_id,
                 case_name=suite_run_input.case_name,
                 default_timeout=suite_run_input.default_timeout,
                 db_id=db_id,
@@ -1220,7 +1314,12 @@ def attach_routes(
             tag=suite_run_input.tag,
             name=suite_run_input.case_name,
             timeout=suite_run_input.default_timeout,
-            eval_input={"suite_id": suite_id, **suite_run_input.model_dump()},
+            eval_input={
+                "suite_id": suite_id,
+                **suite_run_input.model_dump(
+                    exclude={"baseline_run_id"} if suite_run_input.baseline_run_id is None else set()
+                ),
+            },
             background=background,
             queue_payload={"db_id": db_id, "table": table, "suite_id": suite_id},
         )

@@ -1561,7 +1561,7 @@ class QueueWorker:
 
         dbs, _, _, _ = self._eval_suite_handles()
         row_status = await aread_queued_eval_suite_status(dbs, job)
-        if row_status not in ("PASS", "FAIL", "CANCELLED"):
+        if row_status not in ("PASS", "FAIL", "SAMPLE", "CANCELLED"):
             return False
         ticket_status = "cancelled" if row_status == "CANCELLED" else "completed"
         settled = await self.store.settle_swept_job(job["id"], self.worker_id, ticket_status)
@@ -2958,7 +2958,7 @@ class QueueWorker:
 
         dbs, _, _, _ = self._eval_suite_handles()
         row_status = await aread_queued_eval_suite_status(dbs, job)
-        if row_status not in ("PASS", "FAIL", "CANCELLED"):
+        if row_status not in ("PASS", "FAIL", "SAMPLE", "CANCELLED"):
             return False
         await self._asettle_ticket(
             job["id"], job["attempt"], "cancelled" if row_status == "CANCELLED" else "completed", shielded=True
@@ -2988,7 +2988,14 @@ class QueueWorker:
             await slot_cm.__aenter__()
             slot_acquired = True
             execution = arun_queued_eval_suite(
-                dbs, agents, teams, eval_suites, job, lambda: self._aholds_lease(job_id, attempt), progress=progress
+                dbs,
+                agents,
+                teams,
+                eval_suites,
+                job,
+                lambda: self._aholds_lease(job_id, attempt),
+                progress=progress,
+                authorization_app=self.authorization_app,
             )
             if self.config.timeout_seconds:
                 finished = await self._await_with_timeout(execution, ownership)
