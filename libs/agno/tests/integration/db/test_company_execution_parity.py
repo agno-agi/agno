@@ -2376,11 +2376,25 @@ async def test_automation_filters_candidates_before_paging(system, monkeypatch):
     running = await accepted(client)
     executor, _ = await automation(system)
     await executor._dispatch(await _call(db, "get_task", running["id"]))
-    # Seed from the stored Task. The HTTP response also carries computed fields such as pending_approvals.
-    stored = await _call(db, "get_task", ready["id"])
     # Enough terminal history to dominate an unfiltered page.
     for index in range(101):
-        row = {**stored, "id": "completed-" + str(index), "status": "done"}
+        row = {
+            **{
+                key: value
+                for key, value in ready.items()
+                if key
+                not in {
+                    "sandboxed",
+                    "last_run",
+                    "allowed_transitions",
+                    "waiting_since",
+                    "needs_input",
+                    "pending_approvals",
+                }
+            },
+            "id": "completed-" + str(index),
+            "status": "done",
+        }
         await _call(db, "create_task", row)
     queries = []
     returned = []

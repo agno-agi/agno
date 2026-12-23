@@ -321,3 +321,25 @@ class TestDbTableNameKeys:
             f"In BaseDb but missing from constant: {table_params - set(DB_TABLE_NAME_KEYS)}\n"
             f"In constant but missing from BaseDb: {set(DB_TABLE_NAME_KEYS) - table_params}"
         )
+
+
+def test_sync_and_async_adapters_sharing_an_id(tmp_path):
+    import pytest
+
+    from agno.db.utils import db_reference
+    from agno.exceptions import ComponentRehydrationError
+    from agno.registry import Registry
+
+    url = "postgresql+psycopg://user:secret@localhost/db"
+    catalog = PostgresDb(db_url=url)
+    runtime = AsyncPostgresDb(db_url=url)
+    assert catalog.id == runtime.id
+    reference = db_reference(runtime.to_dict())
+
+    # The synchronous catalog stands in when the host has not registered the async adapter.
+    assert resolve_db_from_config(reference, catalog_db=catalog) is catalog
+    assert resolve_db_from_config(reference, catalog_db=catalog, registry=Registry(dbs=[runtime])) is runtime
+
+    other_backend = SqliteDb(id=catalog.id, db_file=str(tmp_path / "other.db"))
+    with pytest.raises(ComponentRehydrationError, match="does not match the declared type"):
+        resolve_db_from_config(reference, catalog_db=other_backend)

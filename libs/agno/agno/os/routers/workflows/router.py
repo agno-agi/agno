@@ -43,6 +43,7 @@ from agno.os.job_queue import (
     aattach_waiting_on,
     acontinue_via_queue,
     araise_if_ticket_owns_continue,
+    areport_live_ticket,
     aticket_poll_fallback,
     component_is_queueable,
     ensure_duplicate_matches_component,
@@ -2892,9 +2893,9 @@ def get_workflow_router(
         if not run_matches_component(run_output, "workflows", workflow_id):
             raise HTTPException(status_code=404, detail="Run not found")
 
-        return await aattach_waiting_on(
-            getattr(request.app.state, "queue_worker", None), run_id, public_payload(run_output.to_dict())
-        )
+        queue_worker = getattr(request.app.state, "queue_worker", None)
+        body = await areport_live_ticket(queue_worker, run_id, public_payload(run_output.to_dict()))
+        return await aattach_waiting_on(queue_worker, run_id, body)
 
     @router.get(
         "/workflows/{workflow_id}/runs",
