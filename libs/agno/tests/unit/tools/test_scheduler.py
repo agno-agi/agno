@@ -428,6 +428,10 @@ class TestIsRunEndpoint:
     def test_get_method(self):
         assert SchedulerTools._is_run_endpoint("/agents/test/runs", "GET") is False
 
+    def test_eval_suite_run_endpoint(self):
+        """A suite run takes no message, so its endpoint is not an agent, team or workflow run."""
+        assert SchedulerTools._is_run_endpoint("/eval-suites/s1/runs", "POST") is False
+
 
 @pytest.mark.asyncio
 class TestAsyncCreateSchedule:

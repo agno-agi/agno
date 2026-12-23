@@ -2143,3 +2143,21 @@ class TestTeamFollowupConfigRoundtrip:
             assert secret not in serialized
             for forbidden in ("api_key", "base_url", "client", "http://"):
                 assert forbidden not in serialized
+
+
+def test_listing_keeps_a_team_whose_database_is_not_registered(tmp_path):
+    from agno.db.base import ComponentType
+    from agno.db.sqlite import SqliteDb
+    from agno.team.team import get_teams
+
+    db = SqliteDb(id="catalog", db_file=str(tmp_path / "catalog.db"))
+    for db_id in ("catalog", "missing"):
+        db.create_component_with_config(
+            component_id=db_id,
+            component_type=ComponentType.TEAM,
+            name=db_id,
+            config={"name": db_id, "members": [], "db": {"id": db_id}},
+            stage="published",
+        )
+    listed = {team.id: team.db for team in get_teams(db=db)}
+    assert listed == {"catalog": db, "missing": None}

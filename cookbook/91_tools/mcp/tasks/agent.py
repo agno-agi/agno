@@ -9,7 +9,7 @@ for up to task_timeout_seconds, while timeout_seconds still bounds ordinary
 requests. If the wait runs out or the run is cancelled, the task is cancelled
 on the server too.
 
-Tasks exist only on the 2026-07-28 protocol, so protocol_mode must be "auto".
+Tasks exist only on the 2026-07-28 protocol: enable_tasks=True uses protocol_mode="auto" for you.
 
 Requires: pip install 'agno[mcp-tasks]'
 """
@@ -32,7 +32,6 @@ SERVER = Path(__file__).parent / "server.py"
 async def run_agent(message: str) -> None:
     async with MCPTools(
         command=f"{sys.executable} {SERVER}",
-        protocol_mode="auto",
         enable_tasks=True,
         # Only this example's tool: quarterly_report asks for input, which needs an elicitation_handler
         include_tools=["generate_report"],

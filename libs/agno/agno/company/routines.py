@@ -2,12 +2,19 @@
 
 import asyncio
 from contextvars import ContextVar
+from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Tuple, get_args
 
-from agno.company.declarations import Routine
-from agno.company.execution import _call, _ExecutorAuthorization, _registered_component, _validate_executor_tools
-from agno.company.intake import intake_report, legacy_read_skip
+from agno.company.declarations import Routine, RoutineSkill
+from agno.company.execution import (
+    _call,
+    _ExecutorAuthorization,
+    _registered_component,
+    _unserved_executor_reason,
+    _validate_executor_tools,
+)
+from agno.company.intake import _object, _reports_findings, intake_report, legacy_read_skip, scans_sources
 from agno.company.scheduler import CompanyScheduleExecutor
 from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID, RUN_ENDPOINT_RE
 from agno.db.schemas.tasks import OPEN_TASK_STATUSES, CancelledProjectError, OpenTaskLimitError
@@ -16,20 +23,57 @@ from agno.skills import LocalSkills, Skills
 
 
 def load_routine_skills() -> Skills:
-    """Load the editable, packaged Routine templates through the standard loader."""
+    """Load the packaged Routine skills and templates through the standard loader."""
     return Skills(loaders=[LocalSkills(str(Path(__file__).parent / "skills"))])
 
 
+@lru_cache(maxsize=1)
+def routine_skill_choices() -> Tuple[Tuple[RoutineSkill, str], ...]:
+    """The name and description of each skill a Routine can select, in declared order."""
+    library = load_routine_skills()
+    return tuple((name, library.get_skill(name).description) for name in get_args(RoutineSkill))  # type: ignore[union-attr]
+
+
 async def aload_routine_skills() -> Skills:
-    """Load templates without blocking the event loop."""
+    """Load Routine skills without blocking the event loop."""
     return await asyncio.to_thread(load_routine_skills)
 
 
-def _routine_message(goal_id: str, instructions: str) -> str:
+async def _link_created_routine(db: Any, schedule_db: Any, goal_id: str, schedule_id: str) -> Dict[str, Any]:
+    from agno.db.schemas.goals import GoalUnavailable
+
+    try:
+        return await _call(db, "add_goal_routine", goal_id, schedule_id)
+    except GoalUnavailable:
+        # Deletion can finish between the initial Goal read and the schedule insert.
+        await _call(schedule_db, "delete_schedule", schedule_id)
+        raise
+
+
+def _routine_message(
+    goal_id: str, instructions: Optional[str], skills: Sequence[str] = (), template: Optional[str] = None
+) -> str:
     # Run metadata is not automatically visible in the model's messages.
     import json
 
-    return "Operate only on Goal " + json.dumps(goal_id) + ".\n\n" + instructions
+    names = list(skills)
+    if template and instructions is None:
+        names.append(template)
+    sections = ["Operate only on Goal " + json.dumps(goal_id) + "."]
+    if names:
+        library = load_routine_skills()
+        for name in names:
+            skill = library.get_skill(name)
+            if skill is None:
+                raise ValueError(f"Routine skill {name!r} is unavailable")
+            sections.append(skill.instructions)
+    if instructions is not None:
+        if not instructions.strip():
+            raise ValueError("Routine instructions must be nonempty")
+        sections.append(instructions)
+    if len(sections) == 1:
+        raise ValueError("Routine instructions are required")
+    return "\n\n".join(sections)
 
 
 def _recovered_status_conflict(tool: Dict[str, Any], later_tools: List[Dict[str, Any]]) -> bool:
@@ -77,8 +121,26 @@ def _proposal(tool: Any) -> Any:
 
 
 def _recovered_proposal(tool: Any, later_tools: Any) -> bool:
-    """Whether a proposal refused for its evidence hash was made again, unchanged but for the hashes, and saved."""
-    # Only the hash refusal is recovered; any other refusal of a proposal stays a failed run.
+    """A corrected hash or a separate saved Task for every rejected Slack thread settles the refusal."""
+    from agno.company.slack_source import _ONE_THREAD_PER_TASK
+
+    if tool.get("result") == _ONE_THREAD_PER_TASK:
+        args = tool.get("tool_args") or {}
+        remaining = set(args.get("evidence_links") or [])
+        if len(remaining) < 2 or not args.get("source_id"):
+            return False
+        for later in later_tools:
+            if later.get("tool_name") != "intake_goal_source" or later.get("tool_call_error"):
+                continue
+            retry = later.get("tool_args") or {}
+            links = retry.get("evidence_links") or []
+            if retry.get("source_id") != args["source_id"] or len(links) != 1:
+                continue
+            if _object(later.get("result")).get("id"):
+                remaining.discard(links[0])
+        return not remaining
+
+    # A hash retry must leave the rest of the proposal unchanged.
     if tool.get("result") != "Proposal evidence changed; read the Source again before proposing work":
         return False
     return any(
@@ -89,13 +151,31 @@ def _recovered_proposal(tool: Any, later_tools: Any) -> bool:
     )
 
 
-def _operation_failure(output: Any, *, intake: bool = False) -> Optional[str]:
+def _recovered_finding(tool: Any, later_tools: Any) -> bool:
+    from agno.company.findings import _INCOMPLETE_EVIDENCE
+
+    if tool.get("result") != _INCOMPLETE_EVIDENCE:
+        return False
+    key = (tool.get("tool_args") or {}).get("key")
+    if not isinstance(key, str):
+        return False
+    key = key.strip()
+    for later in later_tools:
+        if later.get("tool_name") == "report_finding" and not later.get("tool_call_error"):
+            report = _object(later.get("result"))
+            # A duplicate also confirms the Finding exists. Hitting the run limit does not.
+            if report.get("id") and report.get("key") == key:
+                return True
+    return False
+
+
+def _operation_failure(output: Any, *, intake: bool = False, reporting: bool = False) -> Optional[str]:
     """Read structured execution results, never infer success from model prose."""
     if hasattr(output, "to_dict"):
         output = output.to_dict()
     if isinstance(output, list):
         for child in output:
-            error = _operation_failure(child, intake=intake)
+            error = _operation_failure(child, intake=intake, reporting=reporting)
             if error:
                 return error
     elif isinstance(output, dict):
@@ -103,10 +183,9 @@ def _operation_failure(output: Any, *, intake: bool = False) -> Optional[str]:
         for index, tool in enumerate(tools):
             if intake and legacy_read_skip(tool):
                 continue
-            if (
-                intake
-                and tool.get("tool_call_error")
-                and tool.get("tool_name") in {"list_goal_sources", "propose_company_project"}
+            if tool.get("tool_call_error") and (
+                ((intake or reporting) and tool.get("tool_name") == "list_goal_sources")
+                or (intake and tool.get("tool_name") == "propose_company_project")
             ):
                 return tool["tool_name"] + " failed: " + str(tool.get("result") or "Company operation failed")
             if tool.get("tool_call_error") and tool.get("tool_name") in {
@@ -115,6 +194,9 @@ def _operation_failure(output: Any, *, intake: bool = False) -> Optional[str]:
                 "add_goal_source",
                 "read_goal_source",
                 "intake_goal_source",
+                "report_finding",
+                "list_goal_findings",
+                "acknowledge_goal_findings",
                 "propose_company_task",
                 "update_goal_status",
                 "write_company_file",
@@ -124,6 +206,8 @@ def _operation_failure(output: Any, *, intake: bool = False) -> Optional[str]:
                 if tool["tool_name"] == "update_goal_status" and _recovered_status_conflict(tool, tools[index + 1 :]):
                     continue
                 if tool["tool_name"] == "intake_goal_source" and _recovered_proposal(tool, tools[index + 1 :]):
+                    continue
+                if tool["tool_name"] == "report_finding" and _recovered_finding(tool, tools[index + 1 :]):
                     continue
                 return str(tool["tool_name"]) + " failed: " + str(tool.get("result") or "Company operation failed")
             if tool.get("tool_name") in {"run_agent", "run_team", "run_workflow"}:
@@ -162,7 +246,7 @@ def _operation_failure(output: Any, *, intake: bool = False) -> Optional[str]:
         if output.get("success") is False:
             return str(output.get("error") or "Routine step failed")
         for key in ("member_responses", "step_results", "steps", "step_executor_runs"):
-            error = _operation_failure(output.get(key), intake=intake)
+            error = _operation_failure(output.get(key), intake=intake, reporting=reporting)
             if error:
                 return error
         # Native delegation can return a failed child as a successful tool call.
@@ -178,17 +262,23 @@ def _routine_result(output, *, child_run=False):
         output = output.to_dict()
     # A Team member or Workflow step can list Sources for another component to read.
     # Its guardrail checks refusals. The enclosing run checks coverage.
-    if child_run and isinstance(output, dict) and (output.get("metadata") or {}).get("template") == "intake":
+    metadata = (output.get("metadata") or {}) if isinstance(output, dict) else {}
+    scanning = scans_sources(metadata)
+    if child_run and scanning:
         return _operation_failure(output, intake=True), None
     report = intake_report(output) if isinstance(output, dict) else None
-    error = _operation_failure(output, intake=report is not None)
-    if report is not None:
+    error = _operation_failure(output, intake=scanning, reporting=_reports_findings(metadata))
+    if scanning and report is not None:
         if error:
             report["outcome"] = "failed"
             if error != report["content"]:
                 report["content"] = error + "\n\n" + report["content"]
         if report["outcome"] == "failed":
-            error = report["content"]
+            # Why it failed, in one paragraph; the report with the whole picture stays the run's output.
+            error = error or report["content"].split("\n\n", 1)[0]
+        elif metadata.get("template") != "intake":
+            # Only the Intake template replaces the executor's answer with its formatted report.
+            del report["content"]
     return error, report
 
 
@@ -208,14 +298,37 @@ class _RoutineResultGuardrail(BaseGuardrail):
                 run_output,
                 child_run=bool(getattr(run_context, "workflow_id", None) or getattr(run_output, "parent_run_id", None)),
             )
-            if error:
-                run_output.content = error
-                raise OutputCheckError(error)
-            if report:
+            # The run keeps the whole report as its answer; the schedule run's error is the one-line why.
+            has_report = bool(report) and "content" in report
+            if has_report:
                 run_output.content = report["content"]
+            if error:
+                if not has_report:
+                    run_output.content = error
+                raise OutputCheckError(error)
 
     async def async_check(self, run_input: Any = None, run_output: Any = None, run_context: Any = None) -> None:
         self.check(run_input, run_output, run_context)
+
+
+def _reporting_routine(run_context: Any = None) -> Optional["_RoutineAuthorization"]:
+    from agno.run.authorization import current_authorization
+
+    authority = current_authorization() or getattr(run_context, "authorization", None)
+    return authority if isinstance(authority, _RoutineAuthorization) and authority.finding_run_id else None
+
+
+def _findings_only_config(metadata: Dict[str, Any]) -> bool:
+    """Use the same rule when choosing the default policy and the tools available at run time."""
+    skills = metadata.get("skills") or []
+    # Custom instructions replace the template in the Routine message.
+    uses_template = metadata.get("template") and not metadata.get("instructions")
+    return "report-finding" in skills and "propose-task" not in skills and not uses_template
+
+
+def _findings_only(run_context: Any = None) -> bool:
+    routine = _reporting_routine(run_context)
+    return routine is not None and routine.findings_only
 
 
 def _run_kind(run_context: Any = None) -> Optional[str]:
@@ -303,7 +416,7 @@ def _routine_executor_endpoint(executor_type: str, executor_id: str, registry: A
         component = getattr(agent_os, "_mini_agent", None)
         if component is None:
             reason = getattr(agent_os, "_mini_agent_unavailable_reason", None)
-            raise ValueError(reason or "Mini Agent unavailable: configure CompanyConfig on the owning AgentOS")
+            raise ValueError(reason or "Mini Agent unavailable: configure Goals on the owning AgentOS")
     elif executor_id in RESERVED_MANAGER_IDS:
         # Super Agent and Platform Builder can edit the platform; Routines run unattended on untrusted Sources.
         raise ValueError(
@@ -313,6 +426,9 @@ def _routine_executor_endpoint(executor_type: str, executor_id: str, registry: A
         component = _registered_component(registry, executor_type, executor_id)
         if component is None:
             raise ValueError("Routine executor is missing from the registry")
+        reason = _unserved_executor_reason(agent_os, executor_type, executor_id)
+        if reason:
+            raise ValueError(reason)
     _validate_executor_tools(component)
     endpoint = f"/{executor_type}s/{executor_id}/runs"
     if RUN_ENDPOINT_RE.fullmatch(endpoint) is None:
@@ -324,24 +440,17 @@ def _schedule_fields(
     goal_id: str, routine: Routine, registry: Any, *, agent_os: Any = None, trusted: bool = False
 ) -> Dict[str, Any]:
     endpoint = _routine_executor_endpoint(routine.executor_type, routine.executor_id, registry, agent_os=agent_os)
-    instructions = routine.instructions
-    if instructions is None and routine.template is not None:
-        skill = load_routine_skills().get_skill(routine.template)
-        if skill is None:
-            raise ValueError("Routine template is unavailable")
-        instructions = skill.instructions
-    if not instructions or not instructions.strip():
-        raise ValueError("Routine instructions are required")
     fields: Dict[str, Any] = dict(
         name=goal_id + "." + routine.name,
         cron_expr=routine.cron or "",
         endpoint=endpoint,
         timezone=routine.timezone,
         payload={
-            "message": _routine_message(goal_id, instructions),
+            "message": _routine_message(goal_id, routine.instructions, routine.skills, routine.template),
             "metadata": {
                 "goal_id": goal_id,
                 "template": routine.template,
+                **({"skills": routine.skills, "instructions": routine.instructions or ""} if routine.skills else {}),
                 "auto_accept": False,
                 "routine_origin": "deployment" if trusted else "caller",
             },
@@ -413,12 +522,12 @@ def _may_suggest(registry: Any, policy: Any, suggested: Any) -> bool:
         return False
 
 
-def _policy_executors(registry: Any, policy: Any) -> List[str]:
+def _policy_executors(registry: Any, policy: Any, *, agent_os: Any = None) -> List[str]:
     """The run endpoints of a policy's default and listed executors, after the executor checks."""
     endpoints = []
     for executor_id in dict.fromkeys([policy.default_executor, *(policy.executors or [])]):
         kind = _executor_kind(registry, executor_id)
-        _automatic_executor(registry, kind, executor_id)
+        _automatic_executor(registry, kind, executor_id, agent_os=agent_os)
         endpoints.append(f"/{kind}s/{executor_id}/runs")
     return endpoints
 
@@ -439,7 +548,7 @@ def _declared_schedule_fields(
     if routine.auto_accept:
         policy = routine.auto_accept
         _require_sent_executor_type(registry, policy)
-        _policy_executors(registry, policy)
+        _policy_executors(registry, policy, agent_os=agent_os)
         if agent_os is not None and any(name not in _acceptance_checks(agent_os) for name in policy.required_checks):
             raise ValueError("Unknown automatic acceptance check")
         fields["payload"]["metadata"]["auto_accept"] = policy.model_dump()
@@ -453,12 +562,16 @@ class _RoutineAuthorization(_ExecutorAuthorization):
         super().__init__(original)
         self.routine_id = routine_id
         self.service_account_name: Optional[str] = None
+        self.finding_run_id: Optional[str] = None
+        self.findings_only = False
         self.goal_id = goal_id
 
     def snapshot(self) -> Dict[str, Any]:
         return {
             **super().snapshot(),
             "company_routine": True,
+            **({"company_finding_run_id": self.finding_run_id} if self.finding_run_id else {}),
+            **({"company_findings_only": True} if self.findings_only else {}),
             **({"routine_service_account": self.service_account_name} if self.service_account_name else {}),
             "company_routine_unscoped": self.original is None,
             "company_routine_id": self.routine_id,
@@ -496,7 +609,7 @@ async def _authorize_auto_accept(request, policy, agent_os=None):
             parsed = AutoAccept.model_validate(policy)
             if parsed.limits is not None and parsed.limits.expires_at <= int(time.time()):
                 raise ValueError("Automatic acceptance expiry must be in the future")
-            endpoints = _policy_executors(getattr(agent_os, "registry", None), parsed)
+            endpoints = _policy_executors(getattr(agent_os, "registry", None), parsed, agent_os=agent_os)
             if agent_os is not None:
                 if any(name not in _acceptance_checks(agent_os) for name in parsed.required_checks):
                     raise ValueError("Unknown automatic acceptance check")
@@ -615,6 +728,9 @@ async def _set_auto_accept_as(agent_os: Any, authority: Any, user_id: Any, routi
     saved = replace(authority, enforce_tools=False) if authority is not None else None
     with authorization_scope(lambda: saved):
         return await agent_os._routine_api_update(routine_id, RoutineUpdate(auto_accept=auto_accept), request)
+
+
+_FINDINGS_ONLY_NOTE = "Auto-accept is off. This Routine only reports Findings and cannot propose Tasks."
 
 
 def _auto_accept_note(policy: Any, reason: Optional[str], turn_off: str, turn_on: str) -> str:
@@ -827,10 +943,10 @@ async def _executor_registered(task, manager):
     return True
 
 
-def _automatic_executor(registry, executor_type, executor_id):
+def _automatic_executor(registry, executor_type, executor_id, *, agent_os=None):
     from agno.company.execution import _executor
 
-    component = _executor(registry, executor_type, executor_id)
+    component = _executor(registry, executor_type, executor_id, agent_os=agent_os)
     if getattr(component, "db", None) is None:
         raise ValueError("Automatic Task executor requires a database for durable runs")
     return component
@@ -862,7 +978,7 @@ def _check_automation_deadline():
         raise TimeoutError("Company automation tick exhausted its claim budget")
 
 
-async def _ensure_automation_schedule(db, *, enabled=True, cron_expr=_AUTOMATION_CRON):
+async def _ensure_automation_schedule(db, *, enabled=True, cron_expr=_AUTOMATION_CRON, preserve_cron=False):
     """Reconcile the runtime-owned schedule with the deployment configuration."""
     import time
 
@@ -899,7 +1015,9 @@ async def _ensure_automation_schedule(db, *, enabled=True, cron_expr=_AUTOMATION
         or existing["method"] != "GET"
     ):
         raise ValueError("Company automation schedule identity is already in use")
-    if existing["cron_expr"] != cron_expr:
+    # Keep the configured cadence across implicit startup and temporary removal.
+    # Only a framework pause carries company_off. An operator pause stays in effect.
+    if enabled and not preserve_cron and existing["cron_expr"] != cron_expr:
         next_run_at = next_run_for(cron_expr, existing.get("timezone") or "UTC")
         existing = await _call(
             db, "update_schedule", _AUTOMATION_SCHEDULE_ID, cron_expr=cron_expr, next_run_at=next_run_at
@@ -1075,9 +1193,11 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
             )
         if schedule.id == PROACTIVE_SCHEDULE_ID:
             # Super Agent's proactive check runs in this process.
-            from agno.os.manager.proactive import _run_proactive_check
+            from agno.os.manager.proactive import _acan_share_findings, _run_proactive_check
 
-            return await _run_proactive_check(self.agent_os, schedule)
+            # Existing scheduler roles can keep posting decisions without access to Findings.
+            include_findings = await _acan_share_findings(self.agent_os)
+            return await _run_proactive_check(self.agent_os, schedule, include_findings=include_findings)
         if schedule.id != _AUTOMATION_SCHEDULE_ID:
             from agno.run.authorization import AUTHORIZATION_KEY
 
@@ -1093,6 +1213,10 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
                     payload.get(AUTHORIZATION_KEY) or {}
                 ).get("routine_binding", {}).get("account"):
                     raise PermissionError(f"Routine {schedule.name!r} has no authorized service account binding")
+            if schedule.managed_by == "company":
+                reason = _unserved_executor_reason(self.agent_os, schedule.target_type, schedule.target_id)
+                if reason:
+                    raise ValueError(reason)
             return await super()._call_endpoint(schedule)
         if schedule.managed_by != "company" or schedule.endpoint != "/company/attention" or schedule.method != "GET":
             raise ValueError("Company automation schedule was repointed")
@@ -1330,7 +1454,7 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
             ):
                 raise _AutomationSkip("Proposal is outside the authorized Sources")
         try:
-            _automatic_executor(os.registry, *executor)
+            _automatic_executor(os.registry, *executor, agent_os=os)
         except ValueError as exc:
             if chosen_by != "proposal":
                 raise
@@ -1544,7 +1668,7 @@ class _CompanyScheduleExecutor(CompanyScheduleExecutor):
             raise PermissionError("Task acceptance has no saved caller authority")
         if task.get("executor_type") == "engineering":
             raise _AutomationSkip("Engineering executors cannot be started yet")
-        _executor(os.registry, task.get("executor_type"), task.get("executor_id"))
+        _executor(os.registry, task.get("executor_type"), task.get("executor_id"), agent_os=os)
         scheduler = getattr(os, "_scheduler_account", None)
         if scheduler:
             family = task["executor_type"] + "s"

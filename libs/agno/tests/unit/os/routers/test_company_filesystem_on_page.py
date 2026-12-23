@@ -19,6 +19,17 @@ from tests.unit.os.test_mini_agent_tasks import System, headers
 
 pytestmark = pytest.mark.usefixtures("unavailable_manager_docs")
 
+
+def _memory_engine():
+    """A private in-memory SQLite database whose one connection is used by one thread at a time."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import QueuePool
+
+    return create_engine(
+        "sqlite://", poolclass=QueuePool, pool_size=1, max_overflow=0, connect_args={"check_same_thread": False}
+    )
+
+
 FILES_ONLY = ["filesystem:read"]
 # What the Company routes ask for, beside filesystem:read.
 COMPANY_READ = [*FILES_ONLY, "wiki:read", "tasks:read"]
@@ -797,13 +808,9 @@ def test_an_agent_that_cannot_be_loaded_is_left_out_of_the_list(tmp_path):
 
 @pytest.mark.parametrize("declared", [False, True])
 def test_a_numbered_id_is_marked_unavailable_while_an_agent_cannot_be_loaded(declared):
-    from sqlalchemy import create_engine
-    from sqlalchemy.pool import StaticPool
-
     def store(name: str) -> FileSystem:
         # A database in memory has no place to name, so stores with the same names are numbered.
-        engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
-        filesystem = FileSystem(SqliteDb(id="main", db_engine=engine), namespace="notes")
+        filesystem = FileSystem(SqliteDb(id="main", db_engine=_memory_engine()), namespace="notes")
         filesystem.write(f"{name}.md", name)
         return filesystem
 
@@ -868,9 +875,6 @@ def test_a_numbered_id_is_marked_unavailable_while_an_agent_cannot_be_loaded(dec
 def test_an_id_never_opens_another_store_when_agents_stop_loading(names):
     from itertools import combinations
 
-    from sqlalchemy import create_engine
-    from sqlalchemy.pool import StaticPool
-
     down: set = set()
 
     def factory(name: str, filesystem: FileSystem) -> AgentFactory:
@@ -884,8 +888,7 @@ def test_an_id_never_opens_another_store_when_agents_stop_loading(names):
     def store(name: str, db_id: str = "main", table_name: str = "files") -> FileSystem:
         from agno.fs.db import DbFileSystem
 
-        engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
-        backend = DbFileSystem(db=SqliteDb(id=db_id, db_engine=engine), table_name=table_name)
+        backend = DbFileSystem(db=SqliteDb(id=db_id, db_engine=_memory_engine()), table_name=table_name)
         filesystem = FileSystem(backend, namespace="notes")
         filesystem.write(f"{name}.md", name)
         return filesystem

@@ -19,9 +19,9 @@ import os
 import shutil
 import subprocess
 import tempfile
+from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Lock
-from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import quote
 from weakref import ReferenceType, ref
@@ -1119,6 +1119,9 @@ class BackgroundRunTools(StudioRunnerTools):
             run_output = deserialize_run(row.get("run_type"), row["run_data"])
             payload = json.loads(self._run_payload(f"{kind}_id", component_id, run_output))
             payload["status"] = status
+            if status == "COMPLETED" and entry.get("slack_thread_ts"):
+                # A late stop also records the status, but only a check returns the completed result.
+                entry["result_read_in"] = run_context.run_id
         payload["meaning"] = RUN_STATUS_MEANING.get(status, status.lower())
         if status == "CANCELLED" and entry.get("stopped"):
             # The person asked for this here. It is not a failure.

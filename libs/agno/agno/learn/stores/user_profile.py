@@ -39,6 +39,7 @@ from agno.learn.config import LearningMode, UserProfileConfig
 from agno.learn.schemas import UserProfile
 from agno.learn.stores.protocol import LearningStore
 from agno.learn.utils import build_learning_id, from_dict_safe, to_dict_safe
+from agno.utils.callables import _run_bound
 from agno.utils.log import (
     log_debug,
     log_warning,
@@ -428,6 +429,7 @@ class UserProfileStore(LearningStore):
         # Capture self and IDs in closure
         store = self
 
+        @_run_bound
         def update_profile(**kwargs) -> str:
             try:
                 profile = store.get(user_id=user_id)
@@ -505,6 +507,7 @@ class UserProfileStore(LearningStore):
 
         store = self
 
+        @_run_bound
         async def update_profile(**kwargs) -> str:
             try:
                 profile = await store.aget(user_id=user_id)

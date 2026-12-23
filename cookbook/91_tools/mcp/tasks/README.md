@@ -7,11 +7,15 @@ Wait for a slow MCP tool that the server runs as a task (the `io.modelcontextpro
 - `server.py`: a local MCP server with two task tools: `generate_report` (about 20 seconds) and `quarterly_report`, which first asks the user which quarter to cover.
 - `agent.py`: an agent that calls `generate_report` with `enable_tasks=True`.
 - `task_with_input.py`: an agent that calls `quarterly_report`; the task's question is answered on the console by `elicitation_handler`.
+- `team_agent.py`: a team whose member calls `generate_report` as a task. Cancelling the team's run cancels the member's run, and the task on the server.
+- `team_task_with_input.py`: a team whose member calls `quarterly_report`; the task's question is answered by `elicitation_handler`.
+- `workflow_agent.py`: a workflow step's agent calls `generate_report` as a task. Cancelling the workflow's run cancels the task on the server.
+- `workflow_task_with_input.py`: a workflow step's agent calls `quarterly_report`; the task's question is answered by `elicitation_handler`.
 
 ## How it works
 
 ```python
-MCPTools(..., protocol_mode="auto", enable_tasks=True, task_timeout_seconds=120)
+MCPTools(..., enable_tasks=True, task_timeout_seconds=120)
 ```
 
 - The server answers the call with a task id, and `MCPTools` polls it until the result is ready.
@@ -22,7 +26,7 @@ MCPTools(..., protocol_mode="auto", enable_tasks=True, task_timeout_seconds=120)
 
 Notes:
 
-- Tasks exist only on the 2026-07-28 protocol, so `protocol_mode="auto"` is required.
+- Tasks exist only on the 2026-07-28 protocol, so `enable_tasks=True` uses `protocol_mode="auto"` for you. Passing `protocol_mode="legacy"` with it raises.
 - Not supported with a caller-supplied `session`.
 - Importing `fastmcp-tasks` makes every plain fastmcp `Client` in the process advertise tasks. `MCPTools` without `enable_tasks` is not affected.
 
@@ -32,6 +36,10 @@ Notes:
 pip install 'agno[mcp-tasks]'
 python cookbook/91_tools/mcp/tasks/agent.py
 python cookbook/91_tools/mcp/tasks/task_with_input.py
+python cookbook/91_tools/mcp/tasks/team_agent.py
+python cookbook/91_tools/mcp/tasks/team_task_with_input.py
+python cookbook/91_tools/mcp/tasks/workflow_agent.py
+python cookbook/91_tools/mcp/tasks/workflow_task_with_input.py
 ```
 
 Requires `OPENAI_API_KEY`. The server is started by `agent.py`; do not run it separately.

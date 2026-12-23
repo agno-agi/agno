@@ -1,9 +1,15 @@
 import re
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
 from agno.models.message import Message
+
+if TYPE_CHECKING:
+    from agno.run.agent import RunOutput
+    from agno.run.team import TeamRunOutput
+    from agno.run.workflow import WorkflowRunOutput
+    from agno.workflow.types import StepOutput
 
 # Credential shapes that provider error messages sometimes echo back. Applied to text
 # that gets persisted or served over an API, where it reaches a wider audience than logs.
@@ -116,6 +122,56 @@ class AgnoError(Exception):
         return str(self.message)
 
 
+class RunWaitError(Exception):
+    """Polling an accepted run failed. Use run_id and session_id to resume waiting without resubmitting."""
+
+    def __init__(self, run_id: str, session_id: str, reason: str):
+        self.run_id = run_id
+        self.session_id = session_id
+        super().__init__(f"Stopped waiting for run {run_id} (session {session_id}): {reason}")
+
+
+class RunWaitTimeout(RunWaitError, TimeoutError):
+    """Polling expired. Use run_id and session_id to resume waiting without resubmitting."""
+
+    def __init__(self, run_id: str, session_id: str, timeout: Optional[float]):
+        super().__init__(run_id, session_id, f"timed out after {timeout}s")
+
+
+class RunStatusError(AgnoError):
+    """An explicit run.raise_for_status() check did not find a successful result."""
+
+    def __init__(
+        self,
+        run: Union["RunOutput", "TeamRunOutput", "WorkflowRunOutput"],
+        failed_steps: Optional[List["StepOutput"]] = None,
+        *,
+        detail: Optional[str] = None,
+    ):
+        from agno.run.base import RunStatus
+
+        self.run_id = run.run_id
+        self.session_id = run.session_id
+        self.status = run.status
+        self.failed_steps = failed_steps or []
+        status = getattr(run.status, "value", run.status)
+        message = f"Run {run.run_id} (session {run.session_id}) has status {status}"
+        if run.status in (RunStatus.error, RunStatus.cancelled):
+            cause = run.error_cause or run.cancellation_stage
+            if cause:
+                message += f" ({getattr(cause, 'value', cause)})"
+            if run.content:
+                message += f": {run.content}"
+        if self.failed_steps:
+            step = self.failed_steps[0]
+            message += f". Failed step {step.step_name or step.step_id or '<unnamed>'}"
+            if step.error or step.content:
+                message += f": {step.error or step.content}"
+        if detail:
+            message += f". {detail}"
+        super().__init__(redact_secrets(message))
+
+
 class ModelAuthenticationError(AgnoError):
     """Raised when model authentication fails."""
 
@@ -205,6 +261,34 @@ class ModelProviderError(AgnoError):
             )
 
         return error
+
+    @classmethod
+    def is_retryable(cls, error: "ModelProviderError") -> bool:
+        """Determine if an error is worth retrying.
+
+        Non-retryable errors include:
+        - ContextWindowExceededError (fast path after ModelProviderError.classify)
+        - Client errors (400, 401, 403, 404, 413, 422) that won't change on retry
+        - Context window/token limit patterns in error message (defense-in-depth)
+
+        Retryable errors include:
+        - Rate limit errors (429)
+        - Server errors (500, 502, 503, 504)
+        - Anything else not explicitly non-retryable
+        """
+        # Fast path: already classified by ModelProviderError.classify()
+        if isinstance(error, ContextWindowExceededError):
+            return False
+
+        if error.status_code in cls.NON_RETRYABLE_STATUS_CODES:
+            return False
+
+        # Defense-in-depth: catch context window errors even if not pre-classified
+        error_msg = str(error.message).lower()
+        if any(pattern in error_msg for pattern in cls.CONTEXT_WINDOW_PATTERNS):
+            return False
+
+        return True
 
 
 class ModelRateLimitError(ModelProviderError):
@@ -535,6 +619,39 @@ class MigrationRequiredError(SchemaMismatchError):
         super().__init__(table_name, message)
         self.type = "migration_required_error"
         self.error_id = "migration_required_error"
+
+
+class DecisionRefusedError(AgnoError):
+    """A decision model declined to answer one or more questions.
+
+    `refused` names the questions and `result` holds the full result, including the answers that were given.
+    """
+
+    def __init__(self, refused: List[str], result: Optional[Any] = None, required: bool = False):
+        names = ", ".join(f"'{name}'" for name in refused)
+        hint = (
+            "The schema field is not Optional"
+            if required
+            else "Pass allow_refusals=True to receive a RefusalAnswer instead"
+        )
+        super().__init__(f"The decision model declined to answer {names}. {hint}", status_code=422)
+        self.refused = refused
+        self.result = result
+        self.type = "decision_refused_error"
+        self.error_id = "decision_refused_error"
+
+
+class DecisionOutputError(AgnoError):
+    """The answers of a decision model do not satisfy the schema they were asked for.
+
+    `result` holds the answers and usage, which were already paid for.
+    """
+
+    def __init__(self, message: str, result: Optional[Any] = None):
+        super().__init__(message, status_code=422)
+        self.result = result
+        self.type = "decision_output_error"
+        self.error_id = "decision_output_error"
 
 
 class RunNotFoundError(RuntimeError):
