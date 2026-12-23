@@ -221,6 +221,7 @@ class RampRouter(OpenResponses):
         messages: List[Message],
         compress_tool_results: bool = False,
         tools: Optional[List[Union[Function, Dict[str, Any]]]] = None,
+        response_format: Optional[Union[Dict, Type[BaseModel]]] = None,
     ) -> List[Union[Dict[str, Any], ResponseReasoningItem]]:
         """Format messages for the request, without the ids of earlier function calls.
 
@@ -229,7 +230,9 @@ class RampRouter(OpenResponses):
         reasoning item comes with it, which Agno does not carry across turns. `call_id`, which is
         what pairs the call with its output, is unaffected.
         """
-        formatted_messages = super()._format_messages(messages, compress_tool_results, tools=tools)
+        formatted_messages = super()._format_messages(
+            messages, compress_tool_results, tools=tools, response_format=response_format
+        )
 
         for message in formatted_messages:
             if isinstance(message, dict) and message.get("type") == "function_call":
