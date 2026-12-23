@@ -5958,16 +5958,16 @@ def _merge_tools_preserving_approval(
 
 
 def _fill_user_input_answers(stored_schema: Optional[List[Any]], wire_schema: Optional[List[Any]]) -> bool:
-    """Fill the stored schema's open fields from the wire copy, keyed by field name.
+    """Apply client answers onto stored schema fields, keyed by stored field name.
 
-    Returns True if a field the model had left open was filled.
+    Returns True if a field was filled or updated.
     """
     if not stored_schema or not wire_schema:
         return False
     answers = {field.name: field.value for field in wire_schema if getattr(field, "value", None) is not None}
     filled = False
     for field in stored_schema:
-        if field.value is None and field.name in answers:
+        if field.name in answers and field.value != answers[field.name]:
             field.value = answers[field.name]
             filled = True
     return filled

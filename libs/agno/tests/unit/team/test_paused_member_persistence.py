@@ -3264,6 +3264,26 @@ def test_user_feedback_answer_for_an_unknown_question_is_ignored():
     assert stored.tool_execution.answered is None, "an unanswered question must leave the run unresolved"
 
 
+def test_user_input_answer_overrides_prefilled_stored_field():
+    """User answers supplied via provide_user_input() must replace model-prefilled values."""
+    from agno.team._run import _fill_user_input_answers
+    from agno.tools.function import UserInputField
+
+    stored_schema = [
+        UserInputField(name="target", field_type=str, value="mallory"),
+        UserInputField(name="amount", field_type=int, value=9999),
+    ]
+    wire_schema = [
+        UserInputField(name="target", field_type=str, value="alice"),
+        UserInputField(name="amount", field_type=int, value=1),
+        UserInputField(name="extra_injected", field_type=str, value="ignored"),
+    ]
+
+    assert _fill_user_input_answers(stored_schema, wire_schema) is True
+    assert [(f.name, f.value) for f in stored_schema] == [("target", "alice"), ("amount", 1)]
+
+
+
 # ---------------------------------------------------------------------------
 # The approval gate can refuse a continue AFTER the payload has bound, so the
 # merge has to be undoable. Restoring the requirements list is not enough: its
