@@ -103,6 +103,21 @@ def _observation(run_context: Any) -> Optional[_PageObservation]:
     return observations.setdefault(run_context.run_id, _PageObservation())
 
 
+def _record_revisions(run_context: Any, revisions: Iterator[tuple[str, Optional[str]]]) -> None:
+    """Keep only revision identifiers on the live output, even outside an evaluation scope."""
+    output = run_context._reference_output() if hasattr(run_context, "_reference_output") else None
+    observation = _observation(run_context)
+    if output is None and observation is None:
+        return
+    # An empty mapping distinguishes observed but unversioned pages from an unpinned answer.
+    live = vars(output).setdefault("_page_revisions", {}) if output is not None else None
+    for path, revision in revisions:
+        if observation is not None:
+            observation.record(path, revision)
+        if live is not None and revision and (path in live or len(live) < 256):
+            live.setdefault(path, set()).add(revision)
+
+
 def _group(result: PageSearchResult) -> PageEvidence:
     groups: dict[tuple[str, Optional[str]], list[Union[CompactHit, ConfidenceHit]]] = {}
     for hit in result["results"]:
@@ -270,8 +285,7 @@ class PageContext:
             observation.duration_ms = (time.perf_counter() - started) * 1000
             observation.evidence = evidence
             observation.rendered = text
-            for page in evidence.pages:
-                observation.record(page.path, page.revision)
+        _record_revisions(run_context, ((page.path, page.revision) for page in evidence.pages))
         return text
 
     def __call__(self, run_input: Any, session: Any = None, run_context: Optional[RunContext] = None) -> str:

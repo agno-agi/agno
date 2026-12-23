@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 from typing import Any, Optional, Sequence, Union
 
 from agno.models.base import Model
-from agno.scorer.base import AnyRunOutput, Score
+from agno.scorer.base import AnyRunOutput, Score, _EvidenceProblem
 from agno.scorer.citations import CitationScorer, _RevisionError
 from agno.scorer.judge import JudgeScorer
 
@@ -79,6 +78,9 @@ A failed tool establishes a failed attempt only. Arguments alone cannot prove su
         # Page search tools retain storage paths, whereas initial context uses site paths.
         observation = _observation(run)
         revisions = {k: set(v) for k, v in observation.revisions.items()} if observation else {}
+        live = getattr(run, "_page_revisions", None)
+        for path, seen in (live or {}).items():
+            revisions.setdefault(path, set()).update(seen)
         for group in getattr(run, "references", None) or ():
             for ref in group.references or ():
                 meta = ref.get("meta_data") if isinstance(ref, dict) else None
@@ -87,7 +89,7 @@ A failed tool establishes a failed attempt only. Arguments alone cannot prove su
                 path, revision = meta.get("path"), meta.get("revision")
                 if isinstance(path, str) and path.endswith(".md") and isinstance(revision, str) and revision:
                     revisions.setdefault(to_site_path(path), set()).add(revision)
-        pinned = bool(revisions) or (observation is not None and observation.evidence is not None)
+        pinned = live is not None or bool(revisions) or (observation is not None and observation.evidence is not None)
         try:
             documents = await report._read_documents(
                 self.knowledge, self.max_evidence_chars, revisions if pinned else None
@@ -95,7 +97,7 @@ A failed tool establishes a failed attempt only. Arguments alone cannot prove su
         except (PageChanged, PageMoved, PageNotFound, PageNotMarkdown) as exc:
             if pinned:
                 raise _RevisionError(f"observed page unavailable: {type(exc).__name__}") from exc
-            raise ValueError(f"{type(exc).__name__}: {exc}") from exc
+            raise _EvidenceProblem(type(exc).__name__) from exc
         if not documents:
             return "", {}
         self._check_terms(run, [doc["text"] for doc in documents])
@@ -108,7 +110,7 @@ A failed tool establishes a failed attempt only. Arguments alone cannot prove su
     def _check_terms(self, run: AnyRunOutput, bodies: Sequence[str]) -> None:
         for term in self.required_terms:
             if term not in run.get_content_as_string() or not any(term in body for body in bodies):
-                raise ValueError(f"required term missing from answer or evidence: {term}")
+                raise _EvidenceProblem(f"required term missing from answer or evidence: {term}")
 
     async def _evidence(self, run: AnyRunOutput, case: Any) -> tuple[Optional[str], dict]:
         text, detail = await self._documents(run, case)
@@ -128,7 +130,7 @@ A failed tool establishes a failed attempt only. Arguments alone cannot prove su
             encoded = json.dumps(tools, ensure_ascii=False)
             size = detail.get("evidence_chars", 0) + len(encoded)
             if size > self.max_evidence_chars:
-                raise ValueError("evidence exceeds max_evidence_chars")
+                raise _EvidenceProblem("evidence exceeds max_evidence_chars")
             detail.update(
                 evidence_chars=size,
                 tool_count=len(tools),
@@ -138,7 +140,7 @@ A failed tool establishes a failed attempt only. Arguments alone cannot prove su
         if text:
             return text, detail
         if self.require_evidence:
-            raise ValueError("missing cited evidence" if self.citations else "missing evidence")
+            raise _EvidenceProblem("missing cited evidence" if self.citations else "missing evidence")
         return None, {"evidence_state": "absent", "evidence_chars": 0}
 
     def _prompt_for(self, run: AnyRunOutput, expected: Any, case: Any = None, evidence: Optional[str] = None) -> str:
@@ -158,7 +160,7 @@ A failed tool establishes a failed attempt only. Arguments alone cannot prove su
 
         query = run.input.input_content_string() if run.input else getattr(case, "input", None)
         if not isinstance(query, str) or not query.strip():
-            raise ValueError("missing query for knowledge search")
+            raise _EvidenceProblem("missing query for knowledge search")
         from agno.vectordb.base import strict_search
 
         agent, team = getattr(case, "agent", None), getattr(case, "team", None)
@@ -184,11 +186,11 @@ A failed tool establishes a failed attempt only. Arguments alone cannot prove su
                 continue
             remaining -= len(doc.content)
             if remaining < 0:
-                raise ValueError("evidence exceeds max_evidence_chars")
+                raise _EvidenceProblem("evidence exceeds max_evidence_chars")
             chunks[doc.id if doc.id is not None else len(chunks)] = doc.content
         if not chunks:
             if self.require_evidence and not self.include_tool_results:
-                raise ValueError("no retrievable evidence")
+                raise _EvidenceProblem("no retrievable evidence")
             return "", {}
         self._check_terms(run, list(chunks.values()))
         return json.dumps(chunks, ensure_ascii=False), {
@@ -198,4 +200,4 @@ A failed tool establishes a failed attempt only. Arguments alone cannot prove su
         }
 
     def score(self, run: AnyRunOutput, expected: Any = None) -> Score:
-        return asyncio.run(self.ascore(run, expected))
+        return self._score_with_evidence(run, expected)

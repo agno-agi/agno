@@ -74,13 +74,11 @@ def command_mcp_tools(
 
     def present(result: PageCommandResult, run_context: Any) -> PageCommandResult | ToolResult:
         if shared:
-            from agno.knowledge.page.context import _observation
+            from agno.knowledge.page.context import _record_revisions
             from agno.knowledge.page.search import to_site_path
 
-            observation = _observation(run_context)
-            if observation is not None and not result.is_error:
-                for path, revision in result.read_revisions.items():
-                    observation.record(to_site_path(path), revision)
+            if not result.is_error and result.read_revisions:
+                _record_revisions(run_context, ((to_site_path(p), r) for p, r in result.read_revisions.items()))
             if result.empty_index:
                 return ToolResult(content=empty_index_message or EMPTY_INDEX, is_error=True)
             if "page_unavailable" in result.errors or "command_failed" in result.errors:

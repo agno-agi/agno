@@ -715,7 +715,7 @@ def _converted_result(value: Any, output_type: Optional[type]) -> Any:
     from agno.tools.function import ToolResult, _validated_tool_result
 
     if output_type is not None:
-        value = _validated_tool_result(value, output_type)
+        value, _ = _validated_tool_result(value, output_type)
     if isinstance(value, ToolResult):
         return build_custom_tool_result(value)
     return value

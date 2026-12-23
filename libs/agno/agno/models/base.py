@@ -2353,20 +2353,21 @@ class Model(ABC):
         # Override stop_after_tool_call if set by exception
         if stop_after_tool_call_from_exception:
             function_call_result.stop_after_tool_call = True
+        execution = ToolExecution(
+            tool_call_id=function_call_result.tool_call_id,
+            tool_name=function_call_result.tool_name,
+            tool_args=function_call_result.tool_args,
+            toolkit=function_call.function.owning_toolkit,
+            tool_call_error=function_call_result.tool_call_error,
+            result=str(function_call_result.content),
+            stop_after_tool_call=function_call_result.stop_after_tool_call,
+            metrics=tool_metrics,
+        )
+        if function_execution_result.output_validated:
+            execution._validated_output = (execution.tool_name, execution.result)
         yield ModelResponse(
             content=f"{function_call.get_call_str()} completed in {function_call_timer.elapsed:.4f}s. ",
-            tool_executions=[
-                ToolExecution(
-                    tool_call_id=function_call_result.tool_call_id,
-                    tool_name=function_call_result.tool_name,
-                    tool_args=function_call_result.tool_args,
-                    toolkit=function_call.function.owning_toolkit,
-                    tool_call_error=function_call_result.tool_call_error,
-                    result=str(function_call_result.content),
-                    stop_after_tool_call=function_call_result.stop_after_tool_call,
-                    metrics=tool_metrics,
-                )._record_output(function_call.function, function_execution_result.result)
-            ],
+            tool_executions=[execution],
             event=ModelResponseEvent.tool_call_completed.value,
             updated_session_state=function_execution_result.updated_session_state,
             # Add media artifacts from function execution
@@ -3130,20 +3131,21 @@ class Model(ABC):
             # Override stop_after_tool_call if set by exception
             if stop_after_tool_call_from_exception:
                 function_call_result.stop_after_tool_call = True
+            execution = ToolExecution(
+                tool_call_id=function_call_result.tool_call_id,
+                tool_name=function_call_result.tool_name,
+                tool_args=function_call_result.tool_args,
+                toolkit=function_call.function.owning_toolkit,
+                tool_call_error=function_call_result.tool_call_error,
+                result=str(function_call_result.content),
+                stop_after_tool_call=function_call_result.stop_after_tool_call,
+                metrics=tool_metrics,
+            )
+            if function_execution_result.output_validated:
+                execution._validated_output = (execution.tool_name, execution.result)
             yield ModelResponse(
                 content=f"{function_call.get_call_str()} completed in {function_call_timer.elapsed:.4f}s. ",
-                tool_executions=[
-                    ToolExecution(
-                        tool_call_id=function_call_result.tool_call_id,
-                        tool_name=function_call_result.tool_name,
-                        tool_args=function_call_result.tool_args,
-                        toolkit=function_call.function.owning_toolkit,
-                        tool_call_error=function_call_result.tool_call_error,
-                        result=str(function_call_result.content),
-                        stop_after_tool_call=function_call_result.stop_after_tool_call,
-                        metrics=tool_metrics,
-                    )._record_output(function_call.function, function_execution_result.result)
-                ],
+                tool_executions=[execution],
                 event=ModelResponseEvent.tool_call_completed.value,
                 updated_session_state=updated_session_state,
                 images=function_execution_result.images,

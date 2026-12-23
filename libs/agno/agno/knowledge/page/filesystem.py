@@ -444,6 +444,9 @@ class PageCorpus(Mapping[str, str]):
                         raise PageError()
                     parts.append(result.text)
                     if result.next_offset is None:
+                        # A single direct read can finish before a catalog revision was selected.
+                        if revision is None:
+                            revision = getattr(result, "revision", None)
                         break
                     if result.next_offset <= offset:
                         raise PageError()
