@@ -15,7 +15,7 @@ from agno.knowledge.document import Document
 from agno.knowledge.embedder import Embedder
 from agno.knowledge.reranker.base import Reranker
 from agno.utils.log import log_debug, log_error, log_info, log_warning, logger
-from agno.vectordb.base import VectorDb, embed_before_replace, is_rate_limit_error
+from agno.vectordb.base import VectorDb, embed_before_replace, is_rate_limit_error, raise_search_errors
 from agno.vectordb.distance import Distance
 from agno.vectordb.search import SearchType
 
@@ -615,6 +615,8 @@ class LanceDb(VectorDb):
             List[Document]: List of matching documents
         """
         if self.table is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Table not initialized")
             log_error("Table not initialized")
             return []
 
@@ -711,10 +713,14 @@ class LanceDb(VectorDb):
     ) -> Optional[List[Dict[str, Any]]]:
         query_embedding = self.embedder.get_embedding(query)
         if query_embedding is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Missing query embedding")
             log_error(f"Error getting embedding for Query: {query}")
             return None
 
         if self.table is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Table not initialized")
             log_error("Table not initialized. Please create the table first")
             return None  # type: ignore
 
@@ -743,10 +749,14 @@ class LanceDb(VectorDb):
     ) -> List[Dict[str, Any]]:
         query_embedding = self.embedder.get_embedding(query)
         if query_embedding is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Missing query embedding")
             log_error(f"Error getting embedding for Query: {query}")
             return []
 
         if self.table is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Table not initialized")
             log_error("Table not initialized. Please create the table first")
             return []
 
@@ -782,6 +792,8 @@ class LanceDb(VectorDb):
         user_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         if self.table is None:
+            if raise_search_errors.get():
+                raise RuntimeError("Table not initialized")
             log_error("Table not initialized. Please create the table first")
             return []
 
@@ -819,6 +831,8 @@ class LanceDb(VectorDb):
                 )
 
         except Exception:
+            if raise_search_errors.get():
+                raise
             logger.exception("Error building search results")
 
         return search_results

@@ -30,6 +30,9 @@ if TYPE_CHECKING:
     from agno.metrics import RunMetrics
 
 
+_DEFAULT_JUDGE_MODEL_ID = "gpt-5.6-luna"
+
+
 class NumericJudgeResponse(BaseModel):
     """Response schema for numeric scoring mode."""
 
@@ -238,7 +241,7 @@ class AgentAsJudgeEval(BaseEval):
             try:
                 from agno.models.openai import OpenAIChat
 
-                model = OpenAIChat(id="gpt-5.6-luna")
+                model = OpenAIChat(id=_DEFAULT_JUDGE_MODEL_ID)
             except (ModuleNotFoundError, ImportError) as e:
                 logger.exception(e)
                 raise EvalError(

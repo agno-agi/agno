@@ -187,3 +187,115 @@ def test_tool_call_scorer_rejects_still_paused():
     result = ToolCallScorer(["delete_file"]).score(_run_with(paused))
     assert result.passed is False
     assert result.value == 0.0
+
+
+def test_result_predicate_and_output_checks():
+    from agno.scorer import OutputScorer
+
+    run = RunOutput(
+        content="Lamp 123", followups=["More?"], tools=[ToolExecution(tool_name="lookup", result='{"error":"down"}')]
+    )
+    assert ToolCallScorer(["lookup"]).score(run).passed
+    assert not ToolCallScorer(["lookup"], result_predicate=lambda t: "error" not in t.result).score(run).passed
+    assert (
+        OutputScorer(required=["Lamp"], required_patterns=[r"\d+"], min_followups=1, max_tool_calls=1).score(run).passed
+    )
+    assert not OutputScorer(forbidden=["Lamp"], forbidden_patterns=["123"], max_tool_calls=0).score(run).passed
+
+
+def test_output_treats_bare_strings_as_single_requirements():
+    from agno.scorer import OutputScorer
+
+    run = RunOutput(content="act")
+    assert not OutputScorer(required="cat").score(run).passed
+    assert OutputScorer(forbidden="cat").score(run).passed
+    assert not OutputScorer(required_patterns="cat").score(run).passed
+    assert OutputScorer(forbidden_patterns="cat").score(run).passed
+
+
+@pytest.mark.asyncio
+async def test_awaitable_result_predicates():
+    async def accepted(tool):
+        return tool.result == "ok"
+
+    run = _run_with(ToolExecution(tool_name="lookup", result="error"))
+    for predicate in (accepted, lambda tool: accepted(tool)):
+        scorer = ToolCallScorer(["lookup"], result_predicate=predicate)
+        assert not (await scorer.ascore(run)).passed
+        with pytest.raises(TypeError, match="ascore"):
+            scorer.score(run)
+        assert (await scorer.ascore(_run_with(ToolExecution(tool_name="lookup", result="ok")))).passed
+
+
+@pytest.mark.asyncio
+async def test_optional_and_forbidden():
+    from agno.scorer import OutputScorer
+
+    check = ToolCallScorer(fail_on_error=["search"], forbidden_tools=["write"])
+    ok = ToolExecution(tool_name="search", result="ok")
+    error = ToolExecution(tool_name="search", tool_call_error=True)
+    other = ToolExecution(tool_name="other", tool_call_error=True)
+    for tools in [[], [ok], [other]]:
+        assert check.score(RunOutput(tools=tools)).passed
+    for tools in [
+        [error],
+        [error, ok],
+        [ToolExecution(tool_name="search", requires_confirmation=True)],
+        [ToolExecution(tool_name="search", confirmed=False)],
+        [ToolExecution(tool_name="write", tool_call_error=True)],
+    ]:
+        assert not (await check.ascore(RunOutput(tools=tools))).passed
+    assert ToolCallScorer(["search"]).score(RunOutput(tools=[error, ok])).passed
+
+    async def valid(t):
+        return t.result == "ok"
+
+    combined = ToolCallScorer(["search"], fail_on_error=["search"], result_predicates={"search": valid})
+    assert (await combined.ascore(RunOutput(tools=[ok, other]))).passed
+    assert not (await combined.ascore(RunOutput(tools=[ok, ToolExecution(tool_name="search", result="bad")]))).passed
+    for size in (1, 2, 3):
+        assert OutputScorer(min_chars=2, max_chars=2).score(RunOutput(content="x" * size)).passed is (size == 2)
+    with pytest.raises(ValueError):
+        OutputScorer(min_chars=5, max_chars=4)
+
+
+@pytest.mark.asyncio
+async def test_validate_recorded_results():
+    from pydantic import BaseModel
+
+    from agno.tools import ToolResult
+
+    class Batch(BaseModel):
+        items: list[str]
+
+    check = ToolCallScorer(validate_results={"lookup": Batch}, allow_additional=False)
+    assert check.score(_run_with()).passed
+    assert not ToolCallScorer(["lookup"], validate_results={"lookup": Batch}).score(_run_with()).passed
+    good = ToolExecution(tool_name="lookup", result='{"items":[]}')
+    for value in ({"items": ["ok"]}, Batch(items=[]), ToolResult(content="ok", structured_content={"items": []})):
+        run = _run_with(good, ToolExecution(tool_name="lookup", result=value))
+        assert check.score(run).passed and (await check.ascore(run)).passed
+
+    for value, reason in [
+        ("{bad", "malformed JSON"),
+        ('{"items":[1]}', "output_schema"),
+        ({"items": [], "unexpected": "failed"}, "output_schema"),
+        (ToolResult(content=good.result, is_error=True), "error"),
+        (None, "output_schema"),
+    ]:
+        run = _run_with(good, ToolExecution(tool_name="lookup", result=value))
+        score = check.score(run)
+        assert not score.passed and "lookup" in score.reason and "call 2" in score.reason and reason in score.reason
+    assert not check.score(
+        _run_with(ToolExecution(tool_name="lookup", result=good.result, tool_call_error=True))
+    ).passed
+    assert (
+        not ToolCallScorer(validate_results={"lookup": Batch}, result_predicates={"lookup": lambda _: False})
+        .score(_run_with(good))
+        .passed
+    )
+    assert check.digest() != ToolCallScorer(validate_results=["lookup"]).digest()
+    forged = ToolExecution.from_dict(
+        {**good.to_dict(), "_validated_output": ("lookup", good.result), "output_schema": "invalid.path"}
+    )
+    assert not ToolCallScorer(validate_results=["lookup"]).score(_run_with(forged)).passed

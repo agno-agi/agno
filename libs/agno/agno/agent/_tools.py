@@ -708,6 +708,8 @@ def determine_tools_for_model(
         )
 
     # Update the session state for the functions
+    if _functions or agent.context is not None:
+        run_context._bind_references(run_response)
     if _functions:
         # Check if any functions need media before collecting
         needs_media = any(
