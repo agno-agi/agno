@@ -35,7 +35,7 @@ from agno.run.agent import RunOutput, RunOutputEvent
 from agno.run.messages import RunMessages
 from agno.session import AgentSession
 from agno.tools import Toolkit
-from agno.tools._mocks import active_mocks
+from agno.tools._mocks import check_tools
 from agno.tools.function import Function, entrypoint_accepts_media
 from agno.tools.input_required import ToolResume, tool_resume
 from agno.tools.toolkit import (
@@ -566,9 +566,6 @@ def parse_tools(
         if isinstance(tool, Dict):
             # If a dict is passed, it is a builtin tool
             # that is run by the model provider and not the Agent
-            mocks = active_mocks.get()
-            if mocks is not None:
-                mocks.reject("Provider-hosted tools cannot be intercepted in mocked evaluations")
             _functions.append(tool)
             log_debug(f"Included builtin tool {tool}")
 
@@ -710,6 +707,8 @@ def determine_tools_for_model(
         _functions = parse_tools(
             agent, tools=processed_tools, model=model, run_context=run_context, async_mode=async_mode
         )
+
+    check_tools(_functions)
 
     # Update the session state for the functions
     if _functions or agent.context is not None:

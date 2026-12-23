@@ -7,7 +7,7 @@ import inspect
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, Mapping, NoReturn, get_type_hints
+from typing import TYPE_CHECKING, Any, Callable, Mapping, NoReturn, Sequence, get_type_hints
 
 from pydantic import validate_call
 
@@ -101,6 +101,13 @@ class ToolMocks:
 
 
 active_mocks: ContextVar[ToolMocks | None] = ContextVar("agno_eval_tool_mocks", default=None)
+
+
+def check_tools(tools: Sequence[Function | dict]) -> None:
+    mocks = active_mocks.get()
+    # Provider-hosted tools run on the provider and never reach FunctionCall.
+    if mocks is not None and any(isinstance(tool, dict) for tool in tools):
+        mocks.reject("Provider-hosted tools cannot be intercepted in mocked evaluations")
 
 
 @dataclass
