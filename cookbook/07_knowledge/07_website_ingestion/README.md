@@ -71,7 +71,7 @@ Each script imports the collection from `knowledge.py`. Importing it never start
 
 ## Sources and refreshes
 
-The default fetcher connects directly to public HTTP(S) sites on standard ports. It accepts uncompressed responses up to 2 MiB, rejects embedded credentials and query strings and keeps redirects on the same origin. A redirect to an unrelated page or a password form in the main HTML content fails the refresh and preserves the previous copy. When an index advertises a Markdown version of a rendered page, Agno prefers Markdown and cites the rendered page. A standalone Markdown URL keeps its own identity. Only the starting hostname is allowed by default. To follow links to a documentation subdomain, pass both hosts in `allowed_hosts=["www.example.com", "docs.example.com"]` or start at the docs URL.
+The default fetcher connects directly to public HTTP(S) sites on standard ports. It accepts uncompressed responses up to 2 MiB, rejects embedded credentials and query strings and keeps redirects on the same origin. A redirect to an unrelated page or a password form in the main HTML content fails the refresh and preserves the previous copy. When an index advertises a Markdown version of a rendered page, Agno prefers Markdown and cites the rendered page. Once an index links the two URLs, refreshing either one updates the same page. A standalone Markdown URL keeps its own identity. Only the starting hostname is allowed by default. To follow links to a documentation subdomain, pass both hosts in `allowed_hosts=["www.example.com", "docs.example.com"]` or start at the docs URL.
 
 External extraction is optional. An explicit `page_fetcher=ParallelPageFetcher()` from `agno.knowledge.reader.page_fetcher` can send selected URLs to Parallel through its API or keyless MCP service. A custom fetcher controls its own requests, redirects and fallback behavior.
 
@@ -79,6 +79,6 @@ Repeat the call to refresh the selected pages. A new selection may differ from t
 
 SQLite with LanceDB and PostgreSQL with PgVector support replacing a page's vectors in one commit. A failed download or embedding leaves the prior version available. The catalog is saved separately. Rerun ingestion after an interrupted write. Other stores can add and skip unchanged pages. Agno refuses to replace a changed page unless the store supports safe replacement. LightRAG does not support this API.
 
-You can also use the AgentOS `POST /knowledge/content/{content_id}/refresh` endpoint. It fetches the recorded page directly from its original host and preserves its owner. To use a custom provider, call `ingest()` with that provider again.
+You can also use the AgentOS `POST /knowledge/content/{content_id}/refresh` endpoint. It fetches the recorded page directly from its original host and preserves its owner. Pages loaded with a custom fetcher require that fetcher on refresh. AgentOS leaves them intact and asks you to call `ingest()` again with `page_fetcher`. Refreshing a page preserves its edited name, description and metadata.
 
 Ingestion never prunes other pages. For a complete synchronized Markdown site with managed PostgreSQL storage, see [DocsKnowledge](../06_docs_knowledge/README.md).

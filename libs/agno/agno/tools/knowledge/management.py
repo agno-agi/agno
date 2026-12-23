@@ -104,6 +104,11 @@ class KnowledgeManagementTools(Toolkit):
         self.intelligent = intelligent or model is not None
         self.allowed_hosts = allowed_hosts
         if self.intelligent:
+            from types import MethodType
+
+            # Bind the opt-in signatures once, including for direct calls and toolkit copies.
+            self.ingest_url = MethodType(_WebsiteTools.ingest_url, self)  # type: ignore[method-assign]
+            self.aingest_url = MethodType(_WebsiteTools.aingest_url, self)  # type: ignore[method-assign]
             self.max_pages = min(self.max_pages, 100)
             if instructions is None:
                 instructions = _INGEST_INSTRUCTIONS
@@ -116,7 +121,7 @@ class KnowledgeManagementTools(Toolkit):
         async_tools: List[Any] = []
         if ingest_url:
             tools.append(self.ingest_url)
-            async_tools.append((self.aingest_url if self.intelligent else self._aingest_sitemap, "ingest_url"))
+            async_tools.append((self.aingest_url, "ingest_url"))
         if ingest_path:
             tools.append(self.ingest_path)
             async_tools.append((self.aingest_path, "ingest_path"))
@@ -144,10 +149,6 @@ class KnowledgeManagementTools(Toolkit):
             add_instructions=add_instructions,
             **kwargs,
         )
-        # Preserve the legacy schema and bind both entrypoints to the toolkit
-        # so copies use their own owner, limits and fetcher.
-        if ingest_url and not self.intelligent:
-            self.register(self._ingest_sitemap, name="ingest_url")
 
     # ------------------------------------------------------------------
     # Helpers
@@ -266,27 +267,7 @@ class KnowledgeManagementTools(Toolkit):
     def _ingest_report(result: "IngestionReport") -> str:
         return json.dumps({"ok": bool(result.selected) and not result.failed, **result.model_dump()})
 
-    def ingest_url(
-        self, run_context: RunContext, url: str, max_pages: Optional[int] = None, instructions: Optional[str] = None
-    ) -> str:
-        """Load or refresh website pages and report per-page failures.
-
-        Args:
-            url: Public website or documentation URL.
-            max_pages: Maximum pages to ingest. In intelligent mode, 1 loads just this URL.
-            instructions: Topic or goal for page selection in intelligent mode only.
-        """
-        if not self.intelligent:
-            if instructions:
-                return self._error("Topic selection requires intelligent ingestion")
-            return self._ingest_sitemap(run_context, url, max_pages)
-        try:
-            options = self._ingest_options(self._owner_id(run_context), max_pages, instructions)
-            return self._ingest_report(self.knowledge.ingest(url=url, **options))
-        except Exception as e:
-            return self._error(str(e))
-
-    def _ingest_sitemap(self, run_context: RunContext, url: str, max_pages: Optional[int] = None) -> str:
+    def ingest_url(self, run_context: RunContext, url: str, max_pages: Optional[int] = None) -> str:
         """Ingest a website from its sitemap. Re-running refreshes changed pages and removes departed pages.
 
         Args:
@@ -304,27 +285,7 @@ class KnowledgeManagementTools(Toolkit):
             log_error(f"ingest_url failed ({type(e).__name__})")
             return self._error(str(e))
 
-    async def aingest_url(
-        self, run_context: RunContext, url: str, max_pages: Optional[int] = None, instructions: Optional[str] = None
-    ) -> str:
-        """Load or refresh website pages and report per-page failures.
-
-        Args:
-            url: Public website or documentation URL.
-            max_pages: Maximum pages to ingest. In intelligent mode, 1 loads just this URL.
-            instructions: Topic or goal for page selection in intelligent mode only.
-        """
-        if not self.intelligent:
-            if instructions:
-                return self._error("Topic selection requires intelligent ingestion")
-            return await self._aingest_sitemap(run_context, url, max_pages)
-        try:
-            options = self._ingest_options(self._owner_id(run_context), max_pages, instructions)
-            return self._ingest_report(await self.knowledge.aingest(url=url, **options))
-        except Exception as e:
-            return self._error(str(e))
-
-    async def _aingest_sitemap(self, run_context: RunContext, url: str, max_pages: Optional[int] = None) -> str:
+    async def aingest_url(self, run_context: RunContext, url: str, max_pages: Optional[int] = None) -> str:
         """Ingest a website from its sitemap. Re-running refreshes changed pages and removes departed pages.
 
         Args:
@@ -629,3 +590,49 @@ class KnowledgeManagementTools(Toolkit):
         except Exception as e:
             log_error(f"remove_content failed for {content_id}: {e}")
             return self._error(str(e))
+
+
+class _WebsiteTools:
+    """Opt-in signatures for the website ingestion tools."""
+
+    @staticmethod
+    def ingest_url(
+        tools: KnowledgeManagementTools,
+        run_context: RunContext,
+        url: str,
+        max_pages: Optional[int] = None,
+        instructions: Optional[str] = None,
+    ) -> str:
+        """Load or refresh website pages and report per-page failures.
+
+        Args:
+            url: Public website or documentation URL.
+            max_pages: Maximum pages to ingest. In intelligent mode, 1 loads just this URL.
+            instructions: Topic or goal for page selection in intelligent mode only.
+        """
+        try:
+            options = tools._ingest_options(tools._owner_id(run_context), max_pages, instructions)
+            return tools._ingest_report(tools.knowledge.ingest(url=url, **options))
+        except Exception as e:
+            return tools._error(str(e))
+
+    @staticmethod
+    async def aingest_url(
+        tools: KnowledgeManagementTools,
+        run_context: RunContext,
+        url: str,
+        max_pages: Optional[int] = None,
+        instructions: Optional[str] = None,
+    ) -> str:
+        """Load or refresh website pages and report per-page failures.
+
+        Args:
+            url: Public website or documentation URL.
+            max_pages: Maximum pages to ingest. In intelligent mode, 1 loads just this URL.
+            instructions: Topic or goal for page selection in intelligent mode only.
+        """
+        try:
+            options = tools._ingest_options(tools._owner_id(run_context), max_pages, instructions)
+            return tools._ingest_report(await tools.knowledge.aingest(url=url, **options))
+        except Exception as e:
+            return tools._error(str(e))

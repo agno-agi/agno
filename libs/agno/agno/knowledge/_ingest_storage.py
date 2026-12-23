@@ -21,6 +21,7 @@ from agno.vectordb.base import aembed_before_replace
 
 if TYPE_CHECKING:
     from agno.knowledge.knowledge import Knowledge
+    from agno.knowledge.reader._website_ingest import Candidate
 
 
 class PageStorageError(ValueError):
@@ -98,6 +99,72 @@ def page_id(knowledge: "Knowledge", url: str, user_id: Optional[str]) -> str:
     return generate_id(knowledge._build_document_content_hash(doc, _page_scope(knowledge, user_id)))
 
 
+def _check_direct_refresh(page: Content) -> None:
+    # Older rows recorded only the extractor. A custom provider can also
+    # return the default extractor label, so record the caller's choice.
+    custom = get_agno_metadata(page.metadata, "custom_fetcher")
+    if custom or get_agno_metadata(page.metadata, "extractor") not in (None, "markdown", "httpx"):
+        raise PageStorageError("Refresh this page with knowledge.ingest() and its original page_fetcher")
+
+
+def _alternate_url(page: Content) -> Optional[str]:
+    """Earlier rows only recorded the Markdown URL used to fetch the rendered page."""
+    alternate = get_agno_metadata(page.metadata, "alternate_url") or get_agno_metadata(page.metadata, "fetch_url")
+    if isinstance(alternate, str):
+        url = canonical_page_url(alternate)
+        if url != get_agno_metadata(page.metadata, "source_url"):
+            return url
+    return None
+
+
+def refresh_url(page: Content) -> str:
+    """Only a recorded equivalent of the original page can be refreshed."""
+    from agno.knowledge.reader._website_ingest import _rendered_url
+
+    _check_direct_refresh(page)
+    source = get_agno_metadata(page.metadata, "source_url")
+    target = get_agno_metadata(page.metadata, "fetch_url") or source
+    if isinstance(target, str):
+        url = canonical_page_url(target)
+        if url == source or (
+            url == _alternate_url(page) and (_rendered_url(url) == source or _rendered_url(source) == url)
+        ):
+            return target
+    raise PageStorageError("Refresh URL does not match this page")
+
+
+async def resolve_page(knowledge: "Knowledge", page: "Candidate", user_id: Optional[str]) -> None:
+    """Keep the first page ID when an index links a rendered URL to its Markdown."""
+    from agno.knowledge.reader._website_ingest import _rendered_url
+
+    candidates: Tuple[str, ...]
+    if page.markdown_url:
+        markdown = canonical_page_url(page.markdown_url)
+        rendered = _rendered_url(markdown)
+        if page.url == rendered:
+            # Discovery established the pair. Reuse an earlier standalone Markdown row.
+            existing = await knowledge.aget_content_by_id(page_id(knowledge, markdown, user_id), user_id=user_id)
+            if existing:
+                page.url = markdown
+                # Never divert future refreshes away from an independent HTML row.
+                if not await knowledge.aget_content_by_id(page_id(knowledge, rendered, user_id), user_id=user_id):
+                    page.alternate_url = rendered
+            else:
+                page.alternate_url = markdown
+            return
+        candidates = (rendered,)
+    else:
+        index = page.url + "/index.md"
+        candidates = (page.url + ".md", index) if urlsplit(page.url).path else (index,)
+
+    # A matching filename alone is insufficient evidence of equivalence.
+    for candidate in candidates:
+        row = await knowledge.aget_content_by_id(page_id(knowledge, candidate, user_id), user_id=user_id)
+        if row and page.url == _alternate_url(row):
+            page.alternate_url, page.url = page.url, candidate
+            return
+
+
 async def _page_row(
     knowledge: "Knowledge", document: Document, user_id: Optional[str]
 ) -> Tuple[Content, Optional[Content]]:
@@ -118,6 +185,7 @@ async def _page_row(
             or get_agno_metadata(previous.metadata, "source_url") != url
         ):
             raise PageStorageError("Conflicting website content row")
+        page.name = previous.name or page.name
         page.created_at = previous.created_at
         page.description = previous.description
         page.metadata = merge_user_metadata(strip_agno_metadata(previous.metadata), page.metadata)
@@ -151,6 +219,8 @@ async def store_page(
     extractor: str,
     fetch_url: Optional[str] = None,
     user_id: Optional[str] = None,
+    alternate_url: Optional[str] = None,
+    custom_fetcher: bool = False,
     embedder: Optional[Embedder] = None,
 ) -> Literal["indexed", "updated", "skipped"]:
     """Publish one complete page. Failed writes never earn a new catalog digest."""
@@ -164,6 +234,14 @@ async def store_page(
         meta_data={"url": url, "title": title, "path": parts.path, "host": parts.hostname, "extractor": extractor},
     )
     page, previous = await _page_row(knowledge, doc, user_id)
+    if previous:
+        if not custom_fetcher:
+            _check_direct_refresh(previous)
+        alternate_url = alternate_url or _alternate_url(previous)
+    if alternate_url:
+        page.metadata = set_agno_metadata(page.metadata, "alternate_url", alternate_url)
+    if custom_fetcher:
+        page.metadata = set_agno_metadata(page.metadata, "custom_fetcher", True)
     if not title:
         # A single-page refresh has no index or navigation link to supply a title.
         title = (get_agno_metadata(previous.metadata, "title") if previous else None) or url

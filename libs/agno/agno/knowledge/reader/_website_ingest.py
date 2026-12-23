@@ -38,10 +38,11 @@ class Candidate:
     section: str = ""
     description: str = ""
     fetch_url: Optional[str] = None
+    alternate_url: Optional[str] = None
 
     @property
     def markdown_url(self) -> Optional[str]:
-        return self.fetch_url if self.fetch_url and self.fetch_url.endswith(".md") else None
+        return self.fetch_url if self.fetch_url and urlsplit(self.fetch_url).path.endswith(".md") else None
 
 
 @dataclass
@@ -61,7 +62,9 @@ def _validate(url: str, hosts: Optional[List[str]]) -> str:
 
 
 def _rendered_url(url: str) -> str:
-    return canonical_page_url(url.removesuffix("/index.md") if url.endswith("/index.md") else url.removesuffix(".md"))
+    parts = urlsplit(url)
+    path = parts.path.removesuffix("/index.md") if parts.path.endswith("/index.md") else parts.path.removesuffix(".md")
+    return canonical_page_url(parts._replace(path=path).geturl())
 
 
 def _candidate(url: str, title: str = "", section: str = "", description: str = "") -> Candidate:

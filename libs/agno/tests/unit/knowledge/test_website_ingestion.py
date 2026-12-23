@@ -9,6 +9,7 @@ import pytest
 
 from agno.db.sqlite import SqliteDb
 from agno.knowledge import IngestionReport, Knowledge
+from agno.knowledge._ingest_storage import refresh_url
 from agno.knowledge.ingestion import _rank, _select
 from agno.run import RunContext
 from agno.tools.knowledge import KnowledgeManagementTools
@@ -249,6 +250,9 @@ def test_single_page_keeps_markdown_distinct(kb, site):
     assert kb.ingest(url=url, max_pages=1).indexed == [url]
     assert kb.ingest(url=url + ".md", max_pages=1).indexed == [url + ".md"]
     assert kb.get_content()[1] == 2
+    kb.ingest(url=SITE, instructions="teams", max_pages=2)
+    assert kb.ingest(url=url, max_pages=1).skipped == [url]
+    assert kb.ingest(url=url + ".md", max_pages=1).skipped == [url + ".md"]
 
 
 def test_redirect_preserves_previous_revision(kb, site, vector_db):
@@ -374,3 +378,78 @@ def test_direct_refresh_preserves_title_from_index(kb, site, vector_db):
     assert url in kb.ingest(url=SITE, instructions="teams", max_pages=2).indexed
     assert kb.ingest(url=url + ".md", max_pages=1).skipped == [url]
     assert len(vector_db.writes) == 2
+
+
+@pytest.mark.asyncio
+async def test_legacy_tool_registration_respects_overrides(kb):
+    class RestrictedTools(KnowledgeManagementTools):
+        def ingest_url(self, run_context, url, max_pages=None):
+            return "denied"
+
+        async def aingest_url(self, run_context, url, max_pages=None):
+            return "denied"
+
+    tools = RestrictedTools(knowledge=kb)
+    ctx = RunContext(run_id="r", session_id="s")
+    with patch.object(kb, "insert") as insert, patch.object(kb, "ainsert") as ainsert:
+        assert tools.functions["ingest_url"].entrypoint(ctx, SITE) == "denied"
+        assert await tools.async_functions["ingest_url"].entrypoint(ctx, SITE) == "denied"
+        insert.assert_not_called()
+        ainsert.assert_not_called()
+
+
+@pytest.mark.parametrize("first", ["site", "markdown"])
+def test_paired_urls_keep_one_page_across_refreshes(kb, site, first):
+    url = SITE + "/teams/overview"
+    md = url + ".md"
+    source = md if first == "markdown" else url
+    if first == "markdown":
+        assert kb.ingest(url=md, max_pages=1).indexed == [md]
+    kb.ingest(url=SITE, instructions="teams", max_pages=2)
+    site[url] = "<main>Rendered revision</main>"
+    assert kb.ingest(url=url, max_pages=1).updated == [source]
+    assert kb.ingest(url=url, max_pages=1).skipped == [source]
+    row = next(row for row in kb.get_content()[0] if row.metadata["_agno"]["source_url"] == source)
+    assert refresh_url(row) == url
+    site[md] = "# Guide\n\nNew revision"
+    assert kb.ingest(url=md, max_pages=1).updated == [source]
+    assert source in kb.ingest(url=SITE, instructions="teams", max_pages=2).skipped
+    assert kb.get_content()[1] == 2
+
+
+def test_refresh_preserves_edited_name(kb, site):
+    from agno.knowledge.content import Content
+
+    url = SITE + "/teams/overview.md"
+    assert kb.ingest(url=url, max_pages=1).indexed == [url]
+    row = kb.get_content()[0][0]
+    kb.patch_content(Content(id=row.id, name="Team handbook"))
+    assert kb.ingest(url=url, max_pages=1).skipped == [url]
+    assert kb.get_content_by_id(row.id).name == "Team handbook"
+    site[url] = "# Guide\n\nRevised instructions"
+    assert kb.ingest(url=url, max_pages=1).updated == [url]
+    assert kb.get_content_by_id(row.id).name == "Team handbook"
+
+
+@pytest.mark.parametrize("extractor", ["parallel", "httpx"])
+def test_agentos_cannot_replace_custom_extraction_with_raw_html(kb, site, vector_db, extractor):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from agno.knowledge.reader.page_fetcher import FetchedPage
+    from agno.os.routers.knowledge import get_knowledge_router
+
+    url = SITE + "/app"
+    site[url] = "<main>Enable JavaScript to view this page.</main>"
+    page = FetchedPage(url, "Full rendered instructions", extractor=extractor)
+    fetcher = SimpleNamespace(afetch_many=AsyncMock(return_value=[page]))
+    assert kb.ingest(url=url, max_pages=1, page_fetcher=fetcher).indexed == [url]
+    row = kb.get_content()[0][0]
+    app = FastAPI()
+    app.include_router(get_knowledge_router([kb]))
+    response = TestClient(app).post(f"/knowledge/content/{row.id}/refresh")
+    assert response.status_code == 400
+    assert "page_fetcher" in response.json()["detail"]
+    assert url in kb.ingest(url=url, max_pages=1).failed
+    assert kb.ingest(url=url, max_pages=1, page_fetcher=fetcher).skipped == [url]
+    assert len(vector_db.writes) == 1

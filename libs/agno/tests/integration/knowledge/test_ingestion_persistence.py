@@ -195,5 +195,42 @@ def test_native_upsert_cannot_destroy_an_ingested_page(backend, tmp_path):
         assert "Original instructions" in knowledge.search("agents")[0].content
 
 
+@pytest.mark.parametrize("options", [{}, {"isolation_level": "AUTOCOMMIT"}, {"connect_args": {"autocommit": True}}])
+def test_pgvector_failed_replacement_rolls_back(options):
+    pytest.importorskip("pgvector")
+    pytest.importorskip("bs4")
+    from agno.db.sqlite import SqliteDb
+    from agno.vectordb.pgvector import PgVector
+
+    if not os.getenv("AGNO_PAGE_TEST_DB_URL"):
+        pytest.skip("requires an isolated local AGNO_PAGE_TEST_DB_URL")
+    url = make_url(os.environ["AGNO_PAGE_TEST_DB_URL"])
+    assert url.host in ("127.0.0.1", "localhost", "::1")
+    engine = create_engine(url, pool_size=1, **options)
+    schema = "ingest_" + uuid4().hex
+    try:
+        with engine.begin() as conn:
+            conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+        vector = PgVector(db_engine=engine, schema=schema, table_name="docs", embedder=LocalEmbedder(dimensions=3))
+        knowledge = Knowledge(content_db=SqliteDb(db_url="sqlite:///:memory:"), vector_db=vector)
+        with patch("agno.knowledge.reader._website_ingest.afetch_public_page") as fetch:
+            fetch.return_value = (AGENTS, b"<main>Original instructions</main>")
+            assert knowledge.ingest(url=AGENTS, max_pages=1).indexed == [AGENTS]
+            with engine.begin() as conn:
+                conn.execute(text(f"""ALTER TABLE "{schema}".docs ADD CHECK (content NOT LIKE '%Rejected%')"""))
+            fetch.return_value = (AGENTS, b"<main>Rejected replacement</main>")
+            assert AGENTS in knowledge.ingest(url=AGENTS, max_pages=1).failed
+            assert "Original instructions" in knowledge.search("agents")[0].content
+            fetch.return_value = (AGENTS, b"<main>Corrected instructions</main>")
+            assert knowledge.ingest(url=AGENTS, max_pages=1).updated == [AGENTS]
+            assert "Corrected instructions" in knowledge.search("agents")[0].content
+            with engine.connect() as conn:
+                assert conn.connection.driver_connection.autocommit is bool(options)
+    finally:
+        with engine.begin() as conn:
+            conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        engine.dispose()
+
+
 if __name__ == "__main__":
     _run(*sys.argv[1:])

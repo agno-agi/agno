@@ -221,11 +221,23 @@ class PgVector(VectorDb):
         delete = self.table.delete().where(self.table.c.content_id == content_id)
         if owner_column:
             delete = delete.where(self.table.c.user_id == user_id)
-        with self.db_engine.begin() as conn:
-            # Serialize simultaneous refreshes even when no old chunks exist yet.
-            conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:page, 0))"), {"page": content_id})
-            conn.execute(delete)
-            conn.execute(self.table.insert(), records)
+        with self.db_engine.connect() as conn:
+            # SQLAlchemy begin() alone leaves driver autocommit enabled. Restore
+            # the application's setting before returning this connection to its pool.
+            driver = conn.connection.driver_connection
+            if driver is None:
+                raise RuntimeError("Page replacement requires a live database connection")
+            autocommit = getattr(driver, "autocommit", False)
+            if autocommit:
+                driver.autocommit = False
+            try:
+                with conn.begin():
+                    conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:page, 0))"), {"page": content_id})
+                    conn.execute(delete)
+                    conn.execute(self.table.insert(), records)
+            finally:
+                if autocommit and not conn.invalidated:
+                    driver.autocommit = True
 
     def _replace_page_on(self, conn, content_id: str, records: List[Dict[str, Any]]) -> None:
         """Replace already embedded page records using the caller's transaction."""

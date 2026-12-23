@@ -861,18 +861,14 @@ def attach_routes(router: APIRouter, knowledge_instances: List[Union[Knowledge, 
             raise HTTPException(status_code=400, detail="Content has no source URL to refresh from")
 
         if get_agno_metadata(existing.metadata, "source_type") == "website_ingest":
-            from agno.knowledge._ingest_storage import page_id
-            from agno.knowledge.reader._website_ingest import _rendered_url
-            from agno.knowledge.reader.utils.urls import canonical_page_url
+            from agno.knowledge._ingest_storage import PageStorageError, page_id, refresh_url
 
             if page_id(knowledge, source_url, existing.user_id) != content_id:
                 raise HTTPException(status_code=404, detail="Page not found in this knowledge base")
-            fetch_url = get_agno_metadata(existing.metadata, "fetch_url") or source_url
-            if not isinstance(fetch_url, str) or source_url not in (
-                canonical_page_url(fetch_url),
-                _rendered_url(fetch_url),
-            ):
-                raise HTTPException(status_code=400, detail="Refresh URL does not match this page")
+            try:
+                fetch_url = refresh_url(existing)
+            except PageStorageError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
             background_tasks.add_task(
                 knowledge.aingest,
                 url=fetch_url,

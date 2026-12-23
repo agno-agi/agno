@@ -150,21 +150,6 @@ Developer goal: {instructions or "Help a new user understand and start using thi
     return [ranked[i] for i in ids[:limit]]
 
 
-async def _resolve_markdown_page(knowledge: Knowledge, page: Candidate, user_id: Optional[str]) -> None:
-    """Keep the same identity whether a Markdown page or its index was ingested first."""
-    from agno.knowledge._ingest_storage import page_id
-    from agno.knowledge.reader._website_ingest import _rendered_url
-    from agno.knowledge.reader.utils.urls import canonical_page_url
-    from agno.knowledge.utils import get_agno_metadata
-
-    assert page.markdown_url
-    exact = canonical_page_url(page.markdown_url)
-    alternate = _rendered_url(exact) if page.url == exact else exact
-    previous = await knowledge.aget_content_by_id(page_id(knowledge, alternate, user_id), user_id=user_id)
-    if previous and get_agno_metadata(previous.metadata, "fetch_url") == page.fetch_url:
-        page.url = alternate
-
-
 async def _ingest(
     knowledge: Knowledge,
     *,
@@ -189,7 +174,7 @@ async def _ingest(
         raise ValueError("instructions must be at most 2000 characters")
 
     from agno.exceptions import EmbeddingError
-    from agno.knowledge._ingest_storage import PageStorageError, page_embedder, record_failure, store_page
+    from agno.knowledge._ingest_storage import PageStorageError, page_embedder, record_failure, resolve_page, store_page
     from agno.knowledge.reader._website_ingest import _discover, _extract
 
     start = monotonic()
@@ -216,8 +201,7 @@ async def _ingest(
     elif model is not None and ranked and (len(ranked) > max_pages or instructions):
         selected = await _select(ranked, min(max_pages, len(ranked)), instructions or "", model, report)
     for page in selected:
-        if page.markdown_url:
-            await _resolve_markdown_page(knowledge, page, user_id)
+        await resolve_page(knowledge, page, user_id)
     report.selected = [page.url for page in selected]
     progress(f"Selected {len(selected)} pages ({report.selection})")
     fetched = await _extract(selected, allowed_hosts=allowed_hosts, page_fetcher=page_fetcher)
@@ -233,6 +217,8 @@ async def _ingest(
                         knowledge,
                         url=page.url,
                         fetch_url=page.fetch_url,
+                        alternate_url=page.alternate_url,
+                        custom_fetcher=page_fetcher is not None,
                         title=title,
                         text=result.content,
                         extractor=result.extractor,
