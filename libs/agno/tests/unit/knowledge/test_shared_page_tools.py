@@ -403,7 +403,8 @@ async def test_search_and_filesystem_factory_defaults(docs):
     assert Knowledge().get_tools()[0].name == "search_knowledge_base"
 
 
-async def test_same_tool_across_python_agent_team_mcp_context(docs):
+async def test_same_tool_across_python_agent_team_mcp_context_and_evaluation(docs):
+    from agno.eval import SearchCase, SearchEval
     from agno.run.agent import RunInput
 
     output = SearchResultFormat(score_field="confidence", score_precision=3, max_output_bytes=400)
@@ -465,13 +466,19 @@ async def test_same_tool_across_python_agent_team_mcp_context(docs):
         assert (await client.call_tool("find", ARGS)).structured_content == payload
         assert (await client.call_tool("read", {"command": "ls /"}, raise_on_error=False)).is_error
 
+    docs.asearch_pages.reset_mock()
+    report = await SearchEval(search=search, cases=[SearchCase("rank", ["/omitted"])], match_on="path").arun()
+    docs.asearch_pages.assert_awaited_once_with("rank", alternatives=None, max_output_bytes=32000)
+    row = report.results[0]
+    assert row.error is None and row.first_rank is None and row.ranked == ["/guide"]
     assert [ref.query for ref in a.references] == ["agent"]
     assert [ref.query for ref in b.references] == ["team"]
     assert [ref["content"] for ref in b.references[0].references] == ["First"]
 
 
 @pytest.mark.parametrize("transport", ["chat", "mcp", "shared"])
-async def test_run_bound_page_search_cannot_append_references_from_python(docs, transport):
+async def test_run_bound_page_search_cannot_append_references_from_python_or_eval(docs, transport):
+    from agno.eval import SearchCase, SearchEval
     from agno.exceptions import AgnoError
 
     output = RunOutput()
@@ -480,6 +487,8 @@ async def test_run_bound_page_search_cannot_append_references_from_python(docs, 
         search.invoke(query="new")
     with pytest.raises(AgnoError, match="bound to a run"):
         await search.ainvoke(query="new")
+    result = await SearchEval(search=search, cases=[SearchCase("new", ["guide"])]).arun()
+    assert result.results[0].error == "AgnoError"
     assert output.references is None
     docs.search_pages.assert_not_called()
     docs.asearch_pages.assert_not_called()

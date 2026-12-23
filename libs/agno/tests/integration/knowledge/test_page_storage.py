@@ -3985,7 +3985,8 @@ def test_docs_concurrent_first_refresh_claims_catalog_once(docs_site):
 
 
 @pytest.mark.asyncio
-async def test_shared_page_tools_use_published_revision(docs_site):
+async def test_shared_page_tools_and_registered_eval_use_published_revision(docs_site):
+    from agno.eval import SearchCase, SearchEval
     from agno.knowledge import SearchResultFormat
 
     docs, site = docs_site
@@ -3997,6 +3998,22 @@ async def test_shared_page_tools_use_published_revision(docs_site):
     hit = search.invoke(query="Agent").structured_content["results"][0]
     assert hit["path"] == "/agent" and "confidence" in hit
     assert "Use Agent" in files.invoke(command="cat /agent").content
+    calls = len(docs.vector_db.embedder.calls)
+    report = await SearchEval(
+        search=search, cases=[SearchCase("Agent", ["/agent"])], corpus=docs, match_on="path"
+    ).arun()
+    assert report.corpus_revision and report.results[0].first_rank == 1
+    assert docs.vector_db.embedder.calls[calls:] == ["Agent"]
+    sample = await SearchEval(
+        search=search,
+        corpus=docs,
+        match_on="path",
+        cases=[SearchCase("Agent", "/agent", tags=["guide"]), SearchCase("skip", "/missing", tags=["other"])],
+    ).arun(tag="guide")
+    assert sample.status == "SAMPLE" and sample.results[0].first_rank == 1
+    assert set(sample.by_tag) == {"guide"} and sample.measurements[0].count == 1
+    assert docs.vector_db.embedder.calls[calls:] == ["Agent", "Agent"]
+
     site[docs.url + "/agent.md"] = "# Agent\n\nUpdated Agent guide.\n"
     assert (await docs.arefresh()).updated == 1
     updated = await search.ainvoke(query="Agent")
