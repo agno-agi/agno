@@ -1228,7 +1228,7 @@ async def test_structured_tool_with_constraints_and_typed_dict():
         assert calls == ["test", "offline", "bad", "missing"]
 
 
-async def test_toolkit_model_schema_uses_public_aliases_and_omitted_defaults():
+async def test_toolkit_model_schema_uses_public_aliases_and_defaults():
     from datetime import date
     from enum import Enum
 
@@ -1262,7 +1262,7 @@ async def test_toolkit_model_schema_uses_public_aliases_and_omitted_defaults():
         assert set(fields) == {"publishedOn", "kind"}
         result = await client.call_tool("read", {"path": "/a"})
         assert not result.is_error and result.content[0].text == "How to handle errors and failed requests."
-        assert result.structured_content == {"page": {"publishedOn": "2026-01-02", "kind": "page"}}
+        assert result.structured_content == {"page": {"publishedOn": "2026-01-02", "kind": "page"}, "omitted_count": 0}
 
 
 async def test_empty_object_and_media_override_metadata_without_a_schema():
@@ -1300,6 +1300,23 @@ async def test_tool_result_keeps_unexpected_failures_private():
         assert expected.is_error and "Try again tomorrow." in expected.content[0].text
         closed = await client.call_tool("unannotated", {}, raise_on_error=False)
         assert closed.is_error and closed.content[0].text == "Closed"
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_agent_run_exception_messages_reach_mcp_clients(use_async):
+    from agno.exceptions import RetryAgentRun, StopAgentRun
+
+    def sync_lookup(stop: bool) -> ToolResult:
+        raise (StopAgentRun if stop else RetryAgentRun)("Pass the city as well.")
+
+    async def async_lookup(stop: bool) -> ToolResult:
+        return sync_lookup(stop)
+
+    lookup = async_lookup if use_async else sync_lookup
+    async with Client(build_mcp_server(_os(lookup))) as client:
+        for stop in (False, True):
+            result = await client.call_tool(lookup.__name__, {"stop": stop}, raise_on_error=False)
+            assert result.is_error and "Pass the city as well." in result.content[0].text
 
 
 async def test_ordinary_return_types_still_use_fastmcp_schemas():

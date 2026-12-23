@@ -464,17 +464,24 @@ def check_edited_tool_args(
     edits = (resolution_data or {}).get(EDITED_TOOL_ARGS_KEY)
     if edits is None:
         return None
+    tools = [(requirement or {}).get("tool_execution") or {} for requirement in approval.get("requirements") or []]
+    # A user-input field with the same name takes its flat answer under this key: that is an answer, not an edit.
+    if any(
+        tool.get("requires_user_input")
+        and any(
+            isinstance(field, dict) and field.get("name") == EDITED_TOOL_ARGS_KEY
+            for field in tool.get("user_input_schema") or []
+        )
+        for tool in tools
+    ):
+        return None
     if not isinstance(edits, dict) or not all(isinstance(args, dict) for args in edits.values()):
         return "tool_args must map a tool call id to the arguments to change"
     if not edits:
         return None
     if status != "approved":
         return "Arguments can only be edited when the approval is approved"
-    calls = {}
-    for requirement in approval.get("requirements") or []:
-        tool = (requirement or {}).get("tool_execution") or {}
-        if tool.get("tool_call_id"):
-            calls[tool["tool_call_id"]] = tool
+    calls = {tool["tool_call_id"]: tool for tool in tools if tool.get("tool_call_id")}
     for call_id, args in edits.items():
         if call_id not in calls:
             return f"Tool call '{call_id}' is not part of this approval"
@@ -502,7 +509,12 @@ def _apply_approval_to_tools(tools: List[Any], approval_status: str, resolution_
                 tool.confirmed = True
                 edits = edited_tool_args(tool, resolution_data)
                 if edits:
-                    tool.tool_args = {**(tool.tool_args or {}), **edits}
+                    # A null edit removes the argument: an optional one takes its default, and a required one
+                    # fails the call instead of running it with None.
+                    merged = {**(tool.tool_args or {}), **edits}
+                    tool.tool_args = {
+                        name: value for name, value in merged.items() if value is not None or name not in edits
+                    }
 
             # User input tools: apply resolution_data values to user_input_schema
             if getattr(tool, "requires_user_input", False) and resolution_data:

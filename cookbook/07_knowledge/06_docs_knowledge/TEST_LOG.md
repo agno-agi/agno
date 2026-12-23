@@ -157,3 +157,33 @@ an explicit setup call.
 **Result:** Context inherited the configured format. MCP returned matching JSON and structured results with `confidence`. The filesystem read succeeded and the evaluation ranked the expected page first.
 
 ---
+
+### 11_shared_tools.py (registered search evaluation)
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/07_knowledge/06_docs_knowledge/11_shared_tools.py` with `--refresh` and `--check "How do I create an agent?" /first-agent` using disposable pgvector, a one-page local site and a stub embedding endpoint.
+
+**Result:** Published one page, printed the direct search and page body, then observed a second query embedding for evaluation. The report included a corpus revision, rank 1, HitRate@5 and MRR@10 of 1.0, and zero errors.
+
+---
+
+### 11_shared_tools.py (worker and adapter regression)
+
+**Status:** PASS
+
+**Description:** Repeated `cookbook/07_knowledge/06_docs_knowledge/11_shared_tools.py --refresh` and `--check` with disposable PostgreSQL, a local page and stub embeddings after changing worker admission and tool dispatch.
+
+**Result:** The registered search returned `/first-agent` at rank 1 with a corpus revision and zero errors.
+
+---
+
+### 11_shared_tools.py (evaluation-only scheduling)
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/07_knowledge/06_docs_knowledge/11_shared_tools.py` with `--refresh` and `--check` after removing the vector database scheduling callback. Used a local site, deterministic embeddings and disposable pgvector.
+
+**Result:** The published page was retrieved at rank 1 with zero evaluation errors.
+
+---
