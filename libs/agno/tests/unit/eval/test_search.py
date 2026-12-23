@@ -58,6 +58,36 @@ def test_release_calculations():
     assert Latency(95).aggregate(list(range(1, 21))) == 19
 
 
+def test_search_outage_cannot_pass_without_thresholds():
+    def offline(query):
+        raise ConnectionError()
+
+    ev = SearchEval(search=offline, cases=[SearchCase("question", "page")])
+    report = ev.run().to_dict()
+    assert report["status"] == "ERROR"
+    assert report["would_pass"] is False
+    assert report["error_count"] == 1
+    assert report["failures"] == []
+    assert ev.run(gate=False).would_pass is False
+    assert ev.run(limit=1).would_pass is None
+
+
+@pytest.mark.asyncio
+async def test_empty_control_cannot_mask_outage_and_valid_misses_count_as_success():
+    async def search(query):
+        if query == "offline":
+            raise ConnectionError()
+        return []
+
+    cases = [SearchCase("offline", "a"), SearchCase("control", "b", expect_empty=True)]
+    outage = await SearchEval(search=search, cases=cases, metrics=[HitRate(1)]).arun()
+    assert outage.status == "ERROR" and outage.would_pass is False
+
+    cases.append(SearchCase("miss", "c"))
+    partial = await SearchEval(search=search, cases=cases, metrics=[ErrorRate(0.5)]).arun()
+    assert partial.status == "PASS" and partial.would_pass is True
+
+
 def test_shapes_and_metrics():
     class Count(Metric):
         def score(self, row):
@@ -447,3 +477,83 @@ def test_tag_intersection_before_sampling():
 def test_invalid_tags(tags):
     with pytest.raises((TypeError, ValueError), match="tags"):
         SearchCase("a", 1, tags=tags)
+
+
+@pytest.mark.parametrize("value", ["false", "true", 0, 1, None])
+def test_search_flags_require_booleans(value):
+    with pytest.raises(ValueError, match="expect_empty"):
+        SearchCase("q", 1, expect_empty=value)
+    with pytest.raises(ValueError, match="deduplicate"):
+        SearchEval(search=str, cases=[SearchCase("q", 1)], deduplicate=value)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '{"error":"offline","hits":[{"id":"a"}]}',
+        ToolResult(content="", structured_content={"errors": ["offline"], "hits": [{"id": "a"}]}),
+        ToolResult(content='{"tool_call_error":true,"hits":[{"id":"a"}]}'),
+    ],
+)
+def test_adapter_cannot_discard_encoded_errors(raw):
+    def adapt(value):
+        pytest.fail("failed payload reached the adapter")
+
+    report = SearchEval(search=lambda q: raw, cases=[SearchCase("q", "a")], result_adapter=adapt).run()
+    assert report.error_count == 1 and report.status == "ERROR"
+    assert report.results[0].first_rank is None
+    assert "error payload" in report.results[0].error
+
+
+@pytest.mark.parametrize("raw", ['{"hits":[{"id":1}]}', "plain text"])
+def test_adapter_receives_original_text(raw):
+    def adapt(value):
+        assert value == raw
+        return [{"id": 1}]
+
+    report = SearchEval(search=lambda q: raw, cases=[SearchCase("q", 1)], result_adapter=adapt).run()
+    assert report.results[0].first_rank == 1
+
+
+def test_report_omits_external_value_error_messages():
+    from pydantic import BaseModel
+
+    class Credentials(BaseModel):
+        password: int
+
+    def search(query):
+        if query == "backend":
+            raise ValueError("sensitive-backend-value")
+        Credentials.model_validate({"password": "sensitive-input-value"})
+
+    report = SearchEval(search=search, cases=[SearchCase("backend", 1), SearchCase("validation", 2)]).run()
+    assert [row.error for row in report.results] == ["ValueError", "ValidationError"]
+    assert "sensitive" not in json.dumps(report.to_dict())
+
+
+@pytest.mark.asyncio
+async def test_blocked_sync_worker_bounds_admission_without_starting_queued_calls():
+    from threading import Event
+
+    release = Event()
+    calls = []
+
+    def search(query):
+        calls.append(query)
+        release.wait(3)
+        return []
+
+    ev = SearchEval(
+        search=search,
+        cases=[SearchCase(q, 1) for q in ("blocked", "queued")],
+        workers=1,
+        timeout=0.05,
+        queue_timeout=0.05,
+    )
+    try:
+        report = await asyncio.wait_for(ev.arun(), 1)
+        assert calls == ["blocked"]
+        assert report.error_count == 2
+        assert all("Timeout" in row.error for row in report.results)
+    finally:
+        release.set()
