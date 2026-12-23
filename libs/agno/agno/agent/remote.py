@@ -23,6 +23,10 @@ class RemoteAgent(BaseRemote):
     # Private cache for agent config with TTL: (config, timestamp)
     _cached_agent_config: Optional[Tuple["AgentResponse", float]] = field(default=None, init=False, repr=False)
 
+    # Local role for Team delegation/routing. When set (including ""), it takes
+    # precedence over the role reported by the remote agent -- for A2A agents it
+    # is the only source, since an Agent Card carries no role.
+    role_override: Optional[str] = None
     knowledge_filters: Optional[Dict[str, Any]] = None
     enable_agentic_knowledge_filters: Optional[bool] = False
     output_schema: Optional[Any] = None
@@ -44,6 +48,7 @@ class RemoteAgent(BaseRemote):
         protocol: Literal["agentos", "a2a"] = "agentos",
         a2a_protocol: Literal["json-rpc", "rest"] = "rest",
         config_ttl: float = 300.0,
+        role_override: Optional[str] = None,
     ):
         """Initialize RemoteAgent for remote execution.
 
@@ -58,9 +63,14 @@ class RemoteAgent(BaseRemote):
             protocol: Communication protocol - "agentos" (default) or "a2a"
             a2a_protocol: Deprecated. For A2A protocol, the protocol is negotiated from the Agent Card.
             config_ttl: Time-to-live for cached config in seconds (default: 300)
+            role_override: Local role used for Team delegation/routing instead of
+                the remote agent's role. ``None`` (default) uses the remote role;
+                ``""`` explicitly suppresses it. Required for A2A agents, whose
+                Agent Card carries no role.
         """
         super().__init__(base_url, timeout, protocol, a2a_protocol, config_ttl)
         self.agent_id = agent_id
+        self.role_override = role_override
         self._cached_agent_config = None
 
     @property
@@ -154,6 +164,11 @@ class RemoteAgent(BaseRemote):
 
     @property
     def role(self) -> Optional[str]:
+        # A local override wins over the remote role and must not trigger a
+        # remote config fetch: Team roster rendering should not depend on the
+        # remote being reachable. "" suppresses the remote role entirely.
+        if self.role_override is not None:
+            return self.role_override
         if self._agent_config is not None:
             return self._agent_config.role
         return None

@@ -391,3 +391,55 @@ def test_stored_team_run_keeps_its_remote_teams_members_metrics() -> None:
         7,
         None,
     )
+
+
+def _remote_agent_with_cached_role(role: str, **kwargs) -> RemoteAgent:
+    from agno.os.routers.agents.schema import AgentResponse
+
+    remote_agent = RemoteAgent(base_url="http://fake-host", agent_id="billing", **kwargs)
+    remote_agent._cached_agent_config = (
+        AgentResponse(id="billing", name="Billing", role=role),
+        float("inf"),
+    )
+    return remote_agent
+
+
+def test_remote_agent_role_override_wins_over_remote_role() -> None:
+    remote_agent = _remote_agent_with_cached_role(
+        "Remote role", role_override="Handle billing, subscriptions, invoices, and payment issues."
+    )
+    assert remote_agent.role == "Handle billing, subscriptions, invoices, and payment issues."
+    # The cached remote config is not mutated by the override.
+    assert remote_agent._cached_agent_config[0].role == "Remote role"
+
+
+def test_remote_agent_empty_role_override_suppresses_remote_role() -> None:
+    remote_agent = _remote_agent_with_cached_role("Remote role", role_override="")
+    assert remote_agent.role == ""
+
+
+def test_remote_agent_role_override_does_not_fetch_remote_config() -> None:
+    """Team roster rendering must not depend on the remote being reachable."""
+    remote_agent = RemoteAgent(base_url="http://fake-host", agent_id="billing", role_override="Handle billing issues.")
+    remote_agent.agentos_client = MagicMock()
+    remote_agent.agentos_client.get_agent.side_effect = AssertionError("remote config must not be fetched")
+
+    assert remote_agent.role == "Handle billing issues."
+    remote_agent.agentos_client.get_agent.assert_not_called()
+
+
+def test_remote_agent_role_override_for_a2a_agent() -> None:
+    """An A2A Agent Card carries no role, so the override is the only source."""
+    remote_agent = RemoteAgent(
+        base_url="https://vendor.example.com/a2a/agents/billing",
+        agent_id="billing",
+        protocol="a2a",
+        role_override="Handle billing, subscriptions, invoices, and payment issues.",
+    )
+    assert remote_agent.role == "Handle billing, subscriptions, invoices, and payment issues."
+
+
+def test_remote_agent_role_without_override_is_unchanged() -> None:
+    remote_agent = _remote_agent_with_cached_role("Greets users warmly")
+    assert remote_agent.role_override is None
+    assert remote_agent.role == "Greets users warmly"
