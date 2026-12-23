@@ -19,6 +19,7 @@ from agno.knowledge.page.search import (
     to_page_path,
 )
 from agno.knowledge.page.types import SearchUnavailable
+from agno.utils.log import log_debug
 
 if TYPE_CHECKING:
     from agno.knowledge.knowledge import Knowledge
@@ -240,8 +241,11 @@ class PageContext:
                         page.unavailable = True
                         continue
                 text = self.knowledge.read_full_page(path, revision=page.revision, max_chars=remaining, timeout=timeout)
-            except Exception:
+            except Exception as exc:
                 # A failed optional read must not discard other pages or expose storage errors.
+                from agno.knowledge.page._coordinator import _failure
+
+                log_debug(f"Page expansion failed for {page.path}: {_failure(exc)}")
                 page.unavailable = True
             else:
                 page._complete(text, remaining)
@@ -257,7 +261,10 @@ class PageContext:
                 )
                 # The worker deadline starts after setup. Bound cold setup too when a deadline was requested.
                 text = await read if self.expansion_timeout is None else await asyncio.wait_for(read, timeout)
-            except Exception:
+            except Exception as exc:
+                from agno.knowledge.page._coordinator import _failure
+
+                log_debug(f"Page expansion failed for {page.path}: {_failure(exc)}")
                 page.unavailable = True
             else:
                 page._complete(text, remaining)

@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from typing_extensions import TypedDict
 
 from agno.knowledge.page.types import SearchHit, SearchResult, SearchUnavailable
+from agno.utils.log import log_warning
 
 if TYPE_CHECKING:
     from agno.knowledge.knowledge import Knowledge
@@ -76,9 +77,13 @@ def _search_pages(knowledge: Knowledge, query: str, alternatives: Optional[list[
     query, alternatives = prepare_page_query(query, alternatives)
     try:
         return knowledge.search_pages(query, alternatives=alternatives, max_output_bytes=32_000)
-    except SearchUnavailable:
-        raise
     except Exception as exc:
+        # Storage is loaded by the failed search, not at import time.
+        from agno.knowledge.page._coordinator import _failure
+
+        log_warning(f"Page search failed: {_failure(exc)}")
+        if isinstance(exc, SearchUnavailable):
+            raise
         raise SearchUnavailable() from exc
 
 
@@ -86,9 +91,13 @@ async def _asearch_pages(knowledge: Knowledge, query: str, alternatives: Optiona
     query, alternatives = prepare_page_query(query, alternatives)
     try:
         return await knowledge.asearch_pages(query, alternatives=alternatives, max_output_bytes=32_000)
-    except SearchUnavailable:
-        raise
     except Exception as exc:
+        # Storage is loaded by the failed search, not at import time.
+        from agno.knowledge.page._coordinator import _failure
+
+        log_warning(f"Page search failed: {_failure(exc)}")
+        if isinstance(exc, SearchUnavailable):
+            raise
         raise SearchUnavailable() from exc
 
 

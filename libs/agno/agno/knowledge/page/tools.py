@@ -17,6 +17,7 @@ from agno.knowledge.page.search import (
 from agno.knowledge.page.types import PageCommandResult, PageError, SearchResult, tool_error
 from agno.tools.function import ToolResult
 from agno.utils.callables import _run_bound
+from agno.utils.log import log_warning
 
 if TYPE_CHECKING:
     from agno.knowledge.knowledge import Knowledge
@@ -84,6 +85,7 @@ def command_mcp_tools(
             if result.empty_index:
                 return ToolResult(content=empty_index_message or EMPTY_INDEX, is_error=True)
             if "page_unavailable" in result.errors or "command_failed" in result.errors:
+                log_warning(f"Page command failed: {', '.join(result.errors)}")
                 return unavailable()
             text = result.text
             if result.truncated and not result.continuation:
@@ -103,18 +105,24 @@ def command_mcp_tools(
     def query_pages(command: str, *, run_context: Any = None) -> Any:
         try:
             result = files.run_command_result(command, max_output_bytes=max_output_bytes)
-        except Exception:
+        except Exception as exc:
             if not shared:
                 raise
+            from agno.knowledge.page._coordinator import _failure
+
+            log_warning(f"Page command failed: {_failure(exc)}")
             return unavailable()
         return present(result, run_context)
 
     async def aquery_pages(command: str, *, run_context: Any = None) -> Any:
         try:
             result = await files.arun_command_result(command, max_output_bytes=max_output_bytes)
-        except Exception:
+        except Exception as exc:
             if not shared:
                 raise
+            from agno.knowledge.page._coordinator import _failure
+
+            log_warning(f"Page command failed: {_failure(exc)}")
             return unavailable()
         return present(result, run_context)
 

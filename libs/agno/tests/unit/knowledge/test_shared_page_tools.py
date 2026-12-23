@@ -96,6 +96,13 @@ def tools_for(docs, files, field="score", response=None, budget=32_000):
     ]
 
 
+def captured_warnings(monkeypatch, module):
+    """Agno's logger sets propagate=False, so caplog never sees these."""
+    messages = []
+    monkeypatch.setattr(module, "log_warning", lambda message, *a, **k: messages.append(str(message)))
+    return messages
+
+
 def check_bounds(properties):
     query = properties["query"]
     assert query["minLength"] == 1 and query["maxLength"] == 500
@@ -221,6 +228,32 @@ async def test_shared_search_failures(docs, async_mode):
     assert backend.call_count == 3
 
 
+@pytest.mark.parametrize("async_mode", [False, True])
+async def test_shared_search_logs_hidden_failures(docs, async_mode, monkeypatch):
+    import agno.knowledge.page.search as search_module
+
+    warnings = captured_warnings(monkeypatch, search_module)
+    (kit,) = docs.get_tools(page_results=True, transport="shared")
+    function = (kit.async_functions if async_mode else kit.functions)["search_pages"]
+    backend = docs.asearch_pages if async_mode else docs.search_pages
+
+    async def error(arguments):
+        call = FunctionCall(function=function, arguments=arguments)
+        execution = await call.aexecute() if async_mode else call.execute()
+        return execution.result.mcp_error
+
+    assert "query" in await error({"query": ""})
+    assert warnings == []
+    wrapped = SearchUnavailable()
+    wrapped.__cause__ = RuntimeError("private")
+    for failure in (RuntimeError("private"), wrapped):
+        backend.side_effect = failure
+        assert await error(ARGS) == "search_unavailable"
+        (message,) = warnings
+        assert message.startswith("Page search failed:") and "RuntimeError" in message
+        warnings.clear()
+
+
 @pytest.mark.parametrize("as_team", [False, True])
 @pytest.mark.parametrize("async_mode", [False, True])
 async def test_shared_calls_in_a_real_run(docs, as_team, async_mode):
@@ -328,6 +361,32 @@ async def test_command_reads_record_the_first_chunk_revision(docs, async_mode):
     )
     assert (await run("cat /guide")).read_revisions == {"/guide.md": "r1"}
     assert docs.read_page.call_args.kwargs["revision"] == "r1"
+
+
+@pytest.mark.parametrize("async_mode", [False, True])
+async def test_shared_command_logs_hidden_failures(docs, async_mode, monkeypatch):
+    import agno.knowledge.page.tools as tools_module
+
+    warnings = captured_warnings(monkeypatch, tools_module)
+    files = PageFileSystem(knowledge=docs)
+    _, kit = tools_for(docs, files)
+    function = (kit.async_functions if async_mode else kit.functions)["browse"]
+
+    async def invoke(cmd):
+        call = FunctionCall(function=function, arguments={"command": cmd})
+        execution = await call.aexecute() if async_mode else call.execute()
+        return execution.result.content
+
+    docs.list_pages.side_effect = RuntimeError("private")
+    assert await invoke("ls /") == "Files offline"
+    (message,) = warnings
+    assert message.startswith("Page command failed:") and "RuntimeError" in message
+    warnings.clear()
+    docs.list_pages.side_effect = None
+    docs.read_page = Mock(side_effect=PageError())
+    assert await invoke("cat /guide") == "Files offline"
+    (message,) = warnings
+    assert message.startswith("Page command failed:")
 
 
 async def test_empty_index_keeps_existing_chat_and_mcp_contracts(docs):
