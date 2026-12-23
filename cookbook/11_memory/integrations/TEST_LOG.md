@@ -7,3 +7,13 @@
 **Result:** Validation passed with zero violations. Runtime execution of individual cookbook scripts was not performed in this pass.
 
 ---
+
+### mnemoverse_integration.py
+
+**Status:** PASS
+
+**Description:** Ran the cookbook live with Mnemoverse SDK 0.6.0 and OpenAI. Importing it with the real SDK made no service calls.
+
+**Result:** The cookbook listed three recalled memories, sent feedback only for the selected entries, and sent no feedback for blank or invalid input.
+
+---

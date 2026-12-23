@@ -11,7 +11,13 @@ from sqlalchemy import create_engine
 
 from agno.os._public_context import _public_request, _PublicRequest
 from agno.os.authz.run_context import RunAuthorizationMiddleware
-from agno.os.public import Admission, aconsume_public_limit, consume_public_limit, get_public_client_id
+from agno.os.public import (
+    Admission,
+    NotPublicRequestError,
+    aconsume_public_limit,
+    consume_public_limit,
+    get_public_client_id,
+)
 from agno.os.public._limits import PublicLimiter
 
 from .test_public_stream_bounds import invoke, middleware
@@ -22,10 +28,23 @@ async def test_public_helpers_require_admission_and_reject_overrides():
         for name in ("client_id", "user_id", "namespace", "limiter", "headers"):
             with pytest.raises(TypeError):
                 helper("feedback", **{name: "override"})
-    with pytest.raises(RuntimeError, match="active PublicSurface request"):
+    with pytest.raises(NotPublicRequestError, match="active PublicSurface request"):
         consume_public_limit("feedback")
-    with pytest.raises(RuntimeError, match="active PublicSurface request"):
+    with pytest.raises(NotPublicRequestError, match="active PublicSurface request"):
         await aconsume_public_limit("feedback")
+
+
+async def test_deadline_ends_the_request_without_looking_private():
+    token = _public_request.set(_PublicRequest(Mock(), monotonic() - 1))
+    try:
+        with pytest.raises(RuntimeError, match="has ended") as sync_error:
+            consume_public_limit("feedback")
+        with pytest.raises(RuntimeError, match="has ended") as async_error:
+            await aconsume_public_limit("feedback")
+    finally:
+        _public_request.reset(token)
+    # A tool may let NotPublicRequestError through for signed-in callers.
+    assert sync_error.type is async_error.type is RuntimeError
 
 
 async def test_unknown_identity_and_cost_are_forwarded_once():
@@ -126,10 +145,11 @@ async def test_copied_context_expires_with_request(outcome):
     else:
         assert (await task)[0]["status"] == (200 if outcome == "success" else 503)
     resume.set()
-    with pytest.raises(RuntimeError, match="active PublicSurface request"):
+    with pytest.raises(RuntimeError, match="active PublicSurface request") as task_error:
         await tasks[0]
-    with pytest.raises(RuntimeError, match="active PublicSurface request"):
+    with pytest.raises(RuntimeError, match="active PublicSurface request") as copy_error:
         copied[0].run(consume_public_limit, "feedback")
+    assert task_error.type is copy_error.type is RuntimeError
 
 
 async def test_nested_and_concurrent_requests_restore_their_own_limits():
@@ -149,7 +169,7 @@ async def test_nested_and_concurrent_requests_restore_their_own_limits():
     nested.surface.limiter = Mock(aconsume=AsyncMock(return_value=Admission(True)))
 
     async def private(scope, receive, send):
-        with pytest.raises(RuntimeError, match="active PublicSurface request"):
+        with pytest.raises(NotPublicRequestError, match="active PublicSurface request"):
             await aconsume_public_limit("feedback")
 
     async def outer(scope, receive, send):
@@ -207,8 +227,9 @@ async def test_stream_cleanup_cannot_spend_public_quota(stop):
     def worker():
         loop.call_soon_threadsafe(worker_started.set)
         assert release.wait(5)
-        with pytest.raises(RuntimeError, match="active PublicSurface request"):
+        with pytest.raises(RuntimeError, match="active PublicSurface request") as error:
             consume_public_limit("feedback")
+        assert error.type is RuntimeError
 
     async def stream():
         yield b"event: RunContent\ndata: {}\n\n"

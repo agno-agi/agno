@@ -91,10 +91,30 @@ your trusted `PublicSurface.client_id` callback. Unresolved clients share the
 
 The helpers work during admitted HTTP runs, including streaming, supported
 worker threads, service-account runs subject to public admission, and public
-MCP tool calls even with a verified JWT. They raise `RuntimeError` outside an
-active admitted request. This includes JWT REST requests that bypass admission,
-internal scheduler calls, WebSockets, standalone SDK calls and work that
-outlives the response. Consume quota before queuing background work.
+MCP tool calls even with a verified JWT.
+
+They raise `NotPublicRequestError` when the caller was never admitted as public.
+This includes JWT REST requests, interfaces such as Slack, internal scheduler
+calls, WebSockets and standalone SDK calls. Work that outlives its public request
+raises a plain `RuntimeError`. Consume quota before queuing background work.
+
+To let signed-in users write without a public quota, catch only
+`NotPublicRequestError` and check for a user. Catching `RuntimeError` would let
+an anonymous client skip its quota by disconnecting.
+
+```python
+@tool
+def submit_feedback(run_context: RunContext, message: str) -> ToolResult:
+    """Save a reader's feedback for review."""
+    try:
+        decision = consume_public_limit("feedback")
+    except NotPublicRequestError:
+        if not run_context.user_id:
+            raise
+        decision = Admission(allowed=True)
+    ...
+```
+
 An unprepared limiter, invalid arguments, timeouts and database failures raise
 exceptions. Stop the write on any error. Keep any development opt-out explicit
 in your application.

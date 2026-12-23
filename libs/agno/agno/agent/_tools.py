@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+from inspect import Parameter, signature
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -22,6 +23,8 @@ if TYPE_CHECKING:
     from agno.agent.agent import Agent
     from agno.fs.toolkit import FileSystemTools
     from agno.offload.store import ResultStore
+
+from pydantic.fields import FieldInfo
 
 from agno.metrics import MessageMetrics
 from agno.models.base import Model
@@ -817,16 +820,36 @@ def handle_user_input_update(agent: Agent, tool: ToolExecution):
 def refuse_blank_answer(
     agent: Agent, run_messages: RunMessages, tool: ToolExecution, functions: Optional[Dict[str, Function]] = None
 ) -> bool:
-    """Refuse a user-input tool call whose required field a person answered with a blank, instead of running it.
+    """Refuse a user-input tool call whose required field a person left blank or None, instead of running it.
 
-    tool_args holds what the model supplied, so every other field was left to the person. A blank value
-    the model supplied is its own argument and is kept.
+    A parameter with a default in the tool's signature is optional: every user-input field is marked required,
+    so the signature decides. tool_args holds what the model supplied. A blank value the model supplied is its
+    own argument and is kept; a person clearing a value the model prefilled is refused like any other blank answer.
     """
-    supplied = {name for name, value in (tool.tool_args or {}).items() if value is not None}
+
+    def is_blank(value: Any) -> bool:
+        return isinstance(value, str) and not value.strip()
+
+    function = (functions or {}).get(tool.tool_name or "")
+    try:
+        parameters = signature(function.entrypoint).parameters if function and function.entrypoint else {}
+    except (TypeError, ValueError):
+        parameters = {}
+    # A pydantic Field default without a value (Field(...), Field(description=...)) keeps the parameter required.
+    optional = {
+        name
+        for name, parameter in parameters.items()
+        if parameter.default is not Parameter.empty
+        and not (isinstance(parameter.default, FieldInfo) and parameter.default.is_required())
+    }
+    model_args = tool.tool_args or {}
     blank = [
         field.name
         for field in tool.user_input_schema or []
-        if field.name not in supplied and field.required and isinstance(field.value, str) and not field.value.strip()
+        if field.required
+        and field.name not in optional
+        and (field.value is None or is_blank(field.value))
+        and not is_blank(model_args.get(field.name))
     ]
     if not blank:
         return False

@@ -7,7 +7,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from agno.os._public_context import _request_limiter
+from agno.os._public_context import NotPublicRequestError, _request_limiter
 from agno.os.public._limits import Admission, PublicLimiter, RateLimit
 
 _client_id: ContextVar[str] = ContextVar("agno_public_client_id", default="unknown")
@@ -22,7 +22,8 @@ def consume_public_limit(bucket: str, *, cost: int = 1) -> Admission:
     """Charge the active public client's quota before a tool performs work.
 
     Returns a denial with retry information when the quota is exhausted.
-    Raises RuntimeError outside an admitted request. Admission errors propagate.
+    Raises NotPublicRequestError if the caller was never admitted as public, and
+    RuntimeError if its request has ended. Admission errors propagate.
     """
     decision = _request_limiter().consume(bucket, client_id=get_public_client_id(), cost=cost)
     # A worker may have outlived the request while waiting for PostgreSQL.
@@ -152,6 +153,7 @@ __all__ = [
     "FileUploadLimits",
     "get_public_client_id",
     "Admission",
+    "NotPublicRequestError",
     "consume_public_limit",
     "aconsume_public_limit",
 ]

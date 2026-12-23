@@ -609,7 +609,13 @@ def feedback_app(engine, namespace, writes, client_id):
     from agno.models.response import ModelResponse
     from agno.os import MCPConfig
     from agno.os.authz import Authorization
-    from agno.os.public import aconsume_public_limit, consume_public_limit, get_public_client_id
+    from agno.os.public import (
+        NotPublicRequestError,
+        aconsume_public_limit,
+        consume_public_limit,
+        get_public_client_id,
+    )
+    from agno.run import RunContext
     from agno.team import Team
 
     from .test_public_authorization import KEY, AnswerModel
@@ -644,11 +650,24 @@ def feedback_app(engine, namespace, writes, client_id):
         """Record feedback asynchronously."""
         return record(await aconsume_public_limit("feedback"))
 
+    @tool(name="submit_feedback")
+    def member_feedback(run_context: RunContext) -> ToolResult:
+        """Record feedback. Signed-in users have no public quota."""
+        try:
+            decision = consume_public_limit("feedback")
+        except NotPublicRequestError:
+            if not run_context.user_id:
+                raise
+            writes.append(run_context.user_id)
+            return ToolResult(content="Recorded for member")
+        return record(decision)
+
     agent = Agent(id="chat", model=FeedbackModel(), tools=[submit_feedback], telemetry=False)
+    members = Agent(id="members", model=FeedbackModel(), tools=[member_feedback], telemetry=False)
     async_agent = Agent(id="async", model=FeedbackModel(), tools=[async_feedback], telemetry=False)
     team = Team(id="team", members=[agent], model=FeedbackModel(), tools=[submit_feedback], telemetry=False)
     surface = PublicSurface(
-        agents=[agent, async_agent],
+        agents=[agent, async_agent, members],
         teams=[team],
         mcp=True,
         namespace=namespace,
@@ -657,7 +676,7 @@ def feedback_app(engine, namespace, writes, client_id):
     )
     server = AgentOS(
         id="mixed-os",
-        agents=[agent, async_agent],
+        agents=[agent, async_agent, members],
         teams=[team],
         db=PostgresDb(db_engine=engine),
         public=surface,
@@ -756,3 +775,15 @@ def test_only_admitted_rest_calls_grant_public_tool_quota(engine):
         assert submit_chat(client, headers=auth(service_token)) == "Recorded"
         assert submit_chat(client) == "Recorded"
         assert writes == ["reader", "reader"]
+
+
+def test_signed_in_users_can_skip_the_public_quota(engine):
+    from .test_public_authorization import auth
+
+    writes = []
+    client, _ = feedback_app(engine, "feedback-" + uuid4().hex, writes, lambda request: "reader")
+    with client:
+        assert [submit_chat(client, "agents/members") for _ in range(2)] == ["Recorded"] * 2
+        assert submit_chat(client, "agents/members").startswith("Retry in ")
+        assert submit_chat(client, "agents/members", headers=auth()) == "Recorded for member"
+        assert writes == ["reader", "reader", "operator"]

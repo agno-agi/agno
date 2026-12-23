@@ -36,7 +36,7 @@ def submit_feedback(message: str) -> ToolResult:
 
 agent = Agent(
     id="support",
-    model="openai:gpt-6.1-terra",
+    model="openai:gpt-5.6-luna",
     instructions="""Call submit_feedback when a reader asks to leave feedback.
     Tell the reader whether it was recorded and include any retry time.""",
     tools=[submit_feedback],
