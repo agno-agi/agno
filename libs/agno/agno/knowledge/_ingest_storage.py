@@ -1,0 +1,237 @@
+"""Store selected website pages independently. Discovery never authorizes deletion."""
+
+import asyncio
+import hashlib
+import math
+import time
+from contextlib import asynccontextmanager
+from copy import copy
+from dataclasses import replace
+from typing import TYPE_CHECKING, AsyncIterator, List, Literal, Optional, Tuple
+from urllib.parse import urlsplit
+
+from agno.db.base import AsyncBaseDb
+from agno.knowledge.chunking.page import PageMarkdownChunking
+from agno.knowledge.content import Content, ContentStatus
+from agno.knowledge.document import Document
+from agno.knowledge.embedder import Embedder
+from agno.knowledge.reader.utils.urls import canonical_page_name, canonical_page_url
+from agno.knowledge.utils import get_agno_metadata, merge_user_metadata, set_agno_metadata, strip_agno_metadata
+from agno.utils.knowledge import strict_user_id_kwarg
+from agno.vectordb.base import aembed_before_replace
+
+if TYPE_CHECKING:
+    from agno.knowledge.knowledge import Knowledge
+
+
+class PageStorageError(ValueError):
+    """A storage failure that is safe to include in an ingestion report."""
+
+
+@asynccontextmanager
+async def page_embedder(knowledge: "Knowledge") -> AsyncIterator[Optional[Embedder]]:
+    """Keep the default OpenAI client on this run's event loop, even across sync calls."""
+    embedder = getattr(knowledge.vector_db, "embedder", None)
+    if embedder is None:
+        yield None
+        return
+    try:
+        from agno.knowledge.embedder.openai import OpenAIEmbedder
+    except ImportError:
+        yield embedder
+        return
+    if (
+        type(embedder) is not OpenAIEmbedder
+        or embedder.async_client
+        or (embedder.client_params or {}).get("http_client")
+    ):
+        yield embedder
+        return
+    local = copy(embedder)
+    local.enable_batch = True
+    local.client_params = {"timeout": 30, "max_retries": 0, **(local.client_params or {})}
+    try:
+        yield local
+    finally:
+        if local.async_client:
+            await local.async_client.close()
+
+
+def _chunks(document: Document, url: str) -> List[Document]:
+    # Preserve headings and fenced code. On long pages with many small headings,
+    # pack sections together before rejecting the page for its embedding cost.
+    # PageMarkdownChunking repeats the page title in each section. Disable
+    # heading splits before an untrusted page can amplify a long title.
+    headings = [line for line in document.content.splitlines() if line.startswith(("# ", "## ", "#\t", "##\t"))]
+    split_level = 0 if len(headings) > 32 or any(len(line) > 512 for line in headings) else 2
+    chunks = PageMarkdownChunking(split_level=split_level).chunk(document)
+    if len(chunks) > 32:
+        chunks = PageMarkdownChunking(chunk_size=3000, split_level=0).chunk(document)
+    if not chunks:
+        raise PageStorageError("Page contains no indexable text")
+    header = f"Source: {url}\n\n"
+    limit = 4000 - len(header)
+    if limit < 1:
+        raise PageStorageError("Page URL is too long")
+    result: List[Document] = []
+    for chunk in chunks:
+        # PageMarkdownChunking keeps long lines intact. Split those exceptional
+        # chunks here so minified examples also fit the embedding budget.
+        for start in range(0, len(chunk.content), limit):
+            if len(result) >= 32:
+                raise PageStorageError("Page exceeds the 32 chunk limit")
+            content = header + chunk.content[start : start + limit]
+            index = len(result) + 1
+            meta = dict(chunk.meta_data, chunk=index, chunk_size=len(content))
+            result.append(replace(chunk, id=f"{document.id}_{index}", content=content, meta_data=meta))
+    return result
+
+
+async def _page_row(
+    knowledge: "Knowledge", document: Document, user_id: Optional[str]
+) -> Tuple[Content, Optional[Content]]:
+    # Include the knowledge name in the per-URL hash, independently of the seed,
+    # selection instructions and mutable page title. No site row owns these pages.
+    scope = Content(user_id=user_id, metadata={"_agno": {"website_ingest": knowledge.name or ""}})
+    url = document.meta_data["url"]
+    document.meta_data["source"] = "website_ingest"
+    page, *_ = knowledge._prepare_page_child(scope, url, [document])
+    assert page.id and page.metadata
+    page.metadata["_agno"].pop("parent_id")
+    page.metadata = set_agno_metadata(page.metadata, "knowledge_name", knowledge.name or "")
+    if isinstance(knowledge.content_db, AsyncBaseDb):
+        previous = await knowledge.aget_content_by_id(page.id, user_id=user_id)
+    else:
+        previous = await asyncio.to_thread(knowledge.get_content_by_id, page.id, user_id=user_id)
+    if previous:
+        if (
+            previous.user_id != user_id
+            or get_agno_metadata(previous.metadata, "source_type") != "website_ingest"
+            or get_agno_metadata(previous.metadata, "source_url") != url
+        ):
+            raise PageStorageError("Conflicting website content row")
+        page.created_at = previous.created_at
+        page.description = previous.description
+        page.metadata = merge_user_metadata(strip_agno_metadata(previous.metadata), page.metadata)
+    return page, previous
+
+
+async def _save(knowledge: "Knowledge", page: Content, indexed: Optional[bool] = None) -> None:
+    if isinstance(knowledge.content_db, AsyncBaseDb):
+        await knowledge._ainsert_contents_db(page, vectors_indexed=indexed)
+    else:
+        await asyncio.to_thread(knowledge._insert_contents_db, page, vectors_indexed=indexed)
+
+
+async def record_failure(
+    knowledge: "Knowledge", *, url: str, error: str, fetch_url: Optional[str] = None, user_id: Optional[str] = None
+) -> None:
+    """Keep the last searchable revision and its digest after an unsuccessful refresh."""
+    page, previous = await _page_row(
+        knowledge, Document(content="", meta_data={"url": canonical_page_url(url)}), user_id
+    )
+    if previous and previous.status == ContentStatus.COMPLETED:
+        page = previous
+        page.updated_at = int(time.time())
+    else:
+        page.status = ContentStatus.FAILED
+        page.status_message = error
+        page.metadata = set_agno_metadata(page.metadata, "fetch_url", fetch_url or url)
+    page.metadata = set_agno_metadata(page.metadata, "last_error", error)
+    await _save(knowledge, page)
+
+
+async def store_page(
+    knowledge: "Knowledge",
+    *,
+    url: str,
+    title: str,
+    text: str,
+    extractor: str,
+    fetch_url: Optional[str] = None,
+    user_id: Optional[str] = None,
+    embedder: Optional[Embedder] = None,
+) -> Literal["indexed", "updated", "skipped"]:
+    """Publish one complete page. Failed writes never earn a new catalog digest."""
+    vectors = knowledge.vector_db
+    assert vectors is not None
+    url = canonical_page_url(url)
+    parts = urlsplit(url)
+    doc = Document(
+        name=canonical_page_name(url),
+        content=text,
+        meta_data={"url": url, "title": title, "path": parts.path, "host": parts.hostname, "extractor": extractor},
+    )
+    page, previous = await _page_row(knowledge, doc, user_id)
+    page.metadata = set_agno_metadata(page.metadata, "fetch_url", fetch_url or url)
+    assert page.id and page.content_hash
+    digest = get_agno_metadata(page.metadata, "content_digest")
+    published = previous is not None and previous.status == ContentStatus.COMPLETED
+    publish = getattr(vectors, "_replace_ingested_page", None)
+    # Atomic adapters replace by page ID and stamp vectors with the revision.
+    # If the process dies before the catalog commit, a stale digest cannot skip
+    # the next refresh. Generic adapters upsert by stable content hash.
+    content_hash = page.content_hash
+    if publish is not None:
+        content_hash = hashlib.sha256(f"{page.id}:{digest}:{title}".encode()).hexdigest()
+    if (
+        previous
+        and published
+        and get_agno_metadata(previous.metadata, "content_digest") == digest
+        and get_agno_metadata(previous.metadata, "title") == title
+    ):
+        if await asyncio.to_thread(knowledge._should_skip, content_hash, True, user_id):
+            page.status = ContentStatus.COMPLETED
+            await _save(knowledge, page, indexed=True)
+            return "skipped"
+
+    doc.id = page.id
+    chunks = await asyncio.to_thread(_chunks, doc, url)
+    knowledge._prepare_documents_for_insert(chunks, page.id, calculate_sizes=True)
+    filters = {k: v for k, v in (strip_agno_metadata(page.metadata) or {}).items() if k not in chunks[0].meta_data}
+
+    if publish is not None:
+
+        async def embed() -> None:
+            active = embedder or vectors.embedder
+            batch = len(chunks) if getattr(active, "enable_batch", False) else 4
+            for start in range(0, len(chunks), batch):
+                await aembed_before_replace(chunks[start : start + batch], active)
+
+        error, _ = await knowledge._aretry_vector_write(embed, page, idempotent=True)
+        if error:
+            raise error
+        for chunk in chunks:
+            if (
+                not chunk.embedding
+                or len(chunk.embedding) != vectors.dimensions
+                or not all(math.isfinite(x) for x in chunk.embedding)
+            ):
+                raise PageStorageError("Missing or invalid page embedding")
+
+        # A running thread cannot be cancelled. Finish this page's catalog write
+        # before propagating cancellation, without starting another page.
+        async def commit() -> None:
+            await asyncio.to_thread(publish, content_hash, chunks, filters, user_id=user_id)
+            page.status = ContentStatus.COMPLETED
+            await _save(knowledge, page, indexed=True)
+
+        task = asyncio.create_task(commit())
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await asyncio.gather(task, return_exceptions=True)
+            raise
+    else:
+        if published and vectors.__class__.__name__ == "PineconeDb":
+            raise PageStorageError("Pinecone cannot safely replace an existing page")
+        if vectors.upsert_available():
+            write = vectors.async_upsert
+        elif published or await asyncio.to_thread(knowledge._should_skip, content_hash, True, user_id):
+            raise PageStorageError("This vector database cannot safely replace an existing page")
+        else:
+            write = vectors.async_insert
+        await write(content_hash, chunks, filters, **strict_user_id_kwarg(write, user_id))
+        page.status = ContentStatus.COMPLETED
+        await _save(knowledge, page, indexed=True)
+    return "updated" if published else "indexed"

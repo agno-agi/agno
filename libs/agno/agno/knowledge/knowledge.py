@@ -11,6 +11,7 @@ from io import BytesIO
 from os.path import basename
 from pathlib import Path
 from typing import (
+    TYPE_CHECKING,
     Any,
     AsyncIterator,
     Callable,
@@ -34,6 +35,7 @@ from agno.exceptions import EmbeddingError
 from agno.filters import EQ, FilterExpr
 from agno.knowledge.content import Content, ContentAuth, ContentStatus, FileData
 from agno.knowledge.document import Document
+from agno.knowledge.ingestion import IngestionReport
 from agno.knowledge.page import (
     GrepResult,
     PageList,
@@ -66,6 +68,10 @@ from agno.utils.http import async_fetch_with_retry
 from agno.utils.knowledge import strict_user_id_kwarg
 from agno.utils.log import log_debug, log_error, log_info, log_warning
 from agno.utils.string import generate_id
+
+if TYPE_CHECKING:
+    from agno.knowledge.reader.page_fetcher import PageFetcher
+    from agno.models.base import Model
 
 ContentDict = Dict[str, Union[str, Dict[str, str]]]
 # PageCoordinator.search rejects a limit outside 1..20.
@@ -703,6 +709,78 @@ class Knowledge(RemoteKnowledge):
     # ==========================================
     # PUBLIC API - INSERT METHODS
     # ==========================================
+
+    def ingest(
+        self,
+        *,
+        url: str,
+        max_pages: int = 25,
+        instructions: Optional[str] = None,
+        model: Optional[Union["Model", str]] = None,
+        user_id: Optional[str] = None,
+        allowed_hosts: Optional[List[str]] = None,
+        page_fetcher: Optional["PageFetcher"] = None,
+        on_progress: Optional[Callable[[str], None]] = None,
+    ) -> IngestionReport:
+        """Add or refresh selected website pages without removing other content.
+
+        Requires content_db, vector_db and the website extra. Managed page collections
+        use sync_pages instead. Returns per-page outcomes and discovery warnings.
+
+        Args:
+            url: Public HTTP(S) page or documentation index.
+            max_pages: Page budget (1–100). Use 1 to fetch only the supplied page.
+            instructions: Guide ranking by topic. Without a model this uses keyword matches.
+            model: Optional Agno model or provider:id for selecting from ranked metadata.
+                The model receives candidate metadata and instructions, never full pages.
+            user_id: Owner of the indexed content. Omit for shared content.
+            allowed_hosts: Exact hostnames to allow, including the seed. Defaults to its host.
+            page_fetcher: Optional trusted extractor such as ParallelPageFetcher. The default
+                uses direct HTTP. An external fetcher receives URLs and controls redirects.
+                The configured embedder always receives selected, changed content.
+            on_progress: Optional synchronous observer of progress messages, e.g. print.
+        """
+        from agno.agents.base import run_coroutine_sync
+
+        return run_coroutine_sync(
+            self.aingest(
+                url=url,
+                max_pages=max_pages,
+                instructions=instructions,
+                model=model,
+                user_id=user_id,
+                allowed_hosts=allowed_hosts,
+                page_fetcher=page_fetcher,
+                on_progress=on_progress,
+            )
+        )
+
+    async def aingest(
+        self,
+        *,
+        url: str,
+        max_pages: int = 25,
+        instructions: Optional[str] = None,
+        model: Optional[Union["Model", str]] = None,
+        user_id: Optional[str] = None,
+        allowed_hosts: Optional[List[str]] = None,
+        page_fetcher: Optional["PageFetcher"] = None,
+        on_progress: Optional[Callable[[str], None]] = None,
+    ) -> IngestionReport:
+        """Async version of ingest, with the same selection, ownership and reporting rules."""
+        from agno.knowledge.ingestion import _ingest
+
+        return await _ingest(
+            self,
+            url=url,
+            max_pages=max_pages,
+            instructions=instructions,
+            model=model,
+            user_id=user_id,
+            allowed_hosts=allowed_hosts,
+            page_fetcher=page_fetcher,
+            on_progress=on_progress,
+        )
 
     # --- Insert (Single Content) ---
     @overload

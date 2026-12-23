@@ -10,12 +10,14 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from agno.knowledge.docs import DocsKnowledge
     from agno.knowledge.filesystem import FileSystemKnowledge
+    from agno.knowledge.ingestion import IngestionReport
     from agno.knowledge.knowledge import Knowledge
     from agno.knowledge.protocol import KnowledgeProtocol
 
 __all__ = [
     "DocsKnowledge",
     "FileSystemKnowledge",
+    "IngestionReport",
     "Knowledge",
     "KnowledgeProtocol",
 ]
@@ -23,6 +25,7 @@ __all__ = [
 _LAZY_ATTRS = {
     "DocsKnowledge": "agno.knowledge.docs",
     "FileSystemKnowledge": "agno.knowledge.filesystem",
+    "IngestionReport": "agno.knowledge.ingestion",
     "Knowledge": "agno.knowledge.knowledge",
     "KnowledgeProtocol": "agno.knowledge.protocol",
 }

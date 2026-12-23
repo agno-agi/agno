@@ -1,0 +1,30 @@
+# Website ingestion test log
+
+Ran from `cookbook/07_knowledge/07_website_ingestion/` with Python 3.12 and the local package installed with the `os,openai,mcp,lancedb,website` extras. Live runs used OpenAI selection where configured and OpenAI embeddings. Counts reflect one snapshot of the sites. The numbered scripts shared the User Guide database.
+
+| Script | Status | Observed result |
+| --- | --- | --- |
+| `knowledge.py` | PASS | Found 4,163 candidates. Indexed 25 pages in a clean SQLite and LanceDB collection with no failed pages. |
+| `knowledge_agent.py` | PASS | A fresh Python process streamed a getting-started answer with links to SDK setup and the first-agent guide. |
+| `server.py` | PASS | Uvicorn served health, agents and teams. A live Knowledge Agent run searched the existing collection and cited a tool example. Super Agent used ingest_url to add the tool call limit page. A repeat after restart skipped that page. |
+| `01_documentation.py` | PASS | Read llms.txt and sitemap.xml. Indexed 19 and skipped 6 unchanged pages. |
+| `02_product.py` | PASS | Indexed five pages from www.agno.com including setup, running agents and the SDK. |
+| `03_representative.py` | PASS | Selected ten representative pages. All ten were already indexed. |
+| `04_by_topic.py` | PASS | Added four team and workflow pages and skipped one unchanged page. |
+| `05_single_page.py` | PASS | Fetched one Markdown page and retained its rendered URL for citations. |
+| `06_refresh.py` | PASS | The second async run skipped all three unchanged pages. |
+
+## Selection quality
+
+Compared two separate 25-page collections using the same extraction, embedding and retrieval pipeline. One used model selection with no topic. The other used the first 25 sitemap URLs. Both indexed all 25. Checked the four highest search results per question and asked an agent to answer the six questions with citations from each collection.
+
+| Question | Evidence in the model-selected collection | First 25 sitemap entries |
+| --- | --- | --- |
+| What is Agno? | [SDK overview](https://docs.agno.com/features/sdk/overview) | Platform overview and AgentOS introduction |
+| How do I build my first agent? | [SDK setup](https://docs.agno.com/sdk/setup) | First-agent guide and local server example |
+| How do I add tools? | [Tools](https://docs.agno.com/tools/overview) covered functions and toolkits | One MCP example |
+| How do I give an agent knowledge? | [Knowledge](https://docs.agno.com/knowledge/overview) covered attaching the collection | The agent found the Control Plane page but could not explain how to attach knowledge |
+| How do I run it with AgentOS? | [AgentOS](https://docs.agno.com/agent-os/introduction) and [guide](https://docs.agno.com/guide) appeared in retrieval | Local setup guide |
+| How do agents and teams differ? | [Agents](https://docs.agno.com/agents/overview) and [teams](https://docs.agno.com/teams/overview) covered delegation | Components overview |
+
+Two further 15-page selections for multi-agent teams and workflows versus embeddings and retrieval had no URLs in common. These are qualitative checks from one run. Selection and answers can vary.
