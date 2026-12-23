@@ -247,7 +247,12 @@ async def test_shared_calls_in_a_real_run(docs, as_team, async_mode):
     options = dict(model=model, tools=tools_for(docs, files, response=standalone), telemetry=False)
     runner = Team(members=[Agent(name="member", model=ScriptedModel([]))], **options) if as_team else Agent(**options)
     response = await runner.arun("Find it") if async_mode else runner.run("Find it")
+    from agno.scorer import ToolCallScorer
+
     missing, unexpected, search, command, retry = response.tools
+    contract = ToolCallScorer(validate_results=["find_docs"])
+    assert not contract.score(response).passed
+    assert contract.score(RunOutput(tools=[retry])).passed
     assert missing.tool_call_error and "query" in json.loads(missing.result)["error"]
     assert unexpected.tool_call_error and "unexpected" in json.loads(unexpected.result)["error"]
     assert search.tool_call_error and json.loads(search.result) == {"error": "Search offline", "results": []}
