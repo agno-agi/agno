@@ -2268,7 +2268,7 @@ def test_aggregate_runner_cli_and_exit_codes(tmp_path):
     assert data["evaluations"]["search"]["metadata"] == {"api_key": "secret", "embedder": "tiny"}
     assert data["evaluations"]["answers"]["cases"][0]["scorers"][0]["passed"]
     assert cli(evaluations, argv=["--suite", "answers", "--tag", "smoke", "--name", "case"]) == 0
-    assert cli(evaluations, argv=["--suite", "search", "--limit", "1", "--workers", "1"]) == 0
+    assert cli(evaluations, argv=["--suite", "search", "--limit", "1", "--workers", "1"]) == 1
     assert cli(evaluations, argv=["--workers", "2"]) == 2
     assert cli([group, group], argv=[]) == 2
     assert cli([search, group.cases[0]], argv=[]) == 2
@@ -2534,7 +2534,7 @@ def test_payload_keeps_text_and_scorer_detail(tmp_path):
     case = Case("dated", "q", agent=StubAgent(output=_output(content=answer)), scorers=[scorer], tags=("smoke",))
     assert cli((c for c in [case]), argv=["--tag", "smoke", "--json-output", str(dest)]) == 0
     payload = json.loads(dest.read_text())
-    assert payload["summary"]["status"] == "PASS" and payload["sampled"]
+    assert payload["summary"]["status"] == "PASS" and not payload["sampled"]
     assert payload["cases"][0]["output"] == answer
     assert payload["cases"][0]["scorers"][0]["detail"] == {"day": "2026-01-01", "max_tokens": 5}
 
@@ -2552,6 +2552,18 @@ def test_duplicate_case_names_are_rejected_when_the_suite_is_created(monkeypatch
     assert first.passed == 2
     with pytest.raises(ValueError, match="unique case names"):
         second.compare(first)
+
+
+def test_selection_of_every_case_keeps_thresholds():
+    from agno.eval.metrics import Cost
+    from agno.scorer import OutputScorer
+
+    cases = [Case("one", "q", tags=("smoke",)), Case("two", "r", tags=("smoke",))]
+    ev = EvalSuite("cost", cases, agent=StubAgent(), scorers=[OutputScorer()], metrics=[Cost(max_cost=0.03)])
+    for report in (ev.run(), ev.run(tag="smoke"), run_cases(ev, tag="smoke")):
+        assert not report.sampled and report.failed == 0 and report.status == "FAIL"
+    subset = ev.run(name="one")
+    assert subset.sampled and subset.status == "PASS"
 
 
 def test_cli_metadata_failure_stops_before_the_run(tmp_path):

@@ -491,7 +491,8 @@ class SearchEval:
         if not selected or all(case.expect_empty for case in selected):
             raise ValueError("no retrievable cases selected")
         count = self.workers if workers is None else _positive(workers, "workers")
-        sampled = tag is not None or name is not None or limit is not None
+        # Thresholds still apply when a selection covers the whole dataset.
+        sampled = len(selected) < len(self.cases)
         metadata = await resolve_metadata(self.metadata)
         revision = None
         if self.corpus is not None:

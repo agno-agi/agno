@@ -262,6 +262,7 @@ Use `result.measurements`, `result.by_tag` and each case's `retrieval`,
 Use `cli([search, release, probes], default_suites=[search.id, release.id])`.
 Discover everything with `python -m evals --list`. Select probes explicitly with
 `--suite`. Use `--tag` to select matching questions across the selected suites.
-Overlapping tags count once overall and once in each group. Filtered runs
-record `sampled=true` even when every question matches. Only a full run can pass.
+Overlapping tags count once overall and once in each group. A filter that leaves
+out questions records `sampled=true` and skips thresholds; a filter that matches
+every question checks them as a full run does.
 Use `-v` for detailed case reports.
