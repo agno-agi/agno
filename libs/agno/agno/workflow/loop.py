@@ -407,7 +407,11 @@ class Loop:
         if step_input.previous_step_outputs:
             updated_previous_step_outputs.update(step_input.previous_step_outputs)
         if loop_step_outputs:
-            updated_previous_step_outputs.update(loop_step_outputs)
+            # Re-insert keys from the current iteration so the most recent step
+            # moves to the end and get_last_step_content() sees its output.
+            for k, v in loop_step_outputs.items():
+                updated_previous_step_outputs.pop(k, None)
+                updated_previous_step_outputs[k] = v
 
         return StepInput(
             input=step_input.input,
