@@ -80,7 +80,7 @@ def command_mcp_tools(
 
             observation = _observation(run_context)
             if observation is not None and not result.is_error:
-                for path, revision in result.read_revisions.items():
+                for path, revision in result._read_revisions.items():
                     observation.record(to_site_path(path), revision)
             if result.empty_index:
                 return ToolResult(content=empty_index_message or EMPTY_INDEX, is_error=True)
@@ -92,8 +92,8 @@ def command_mcp_tools(
                 # A byte cut can discard the error on a later operand. Put the
                 # notice and diagnostic first, then bound the combined text.
                 notice = "[Output truncated. Narrow the path or request fewer lines.]"
-                if result.first_file_error:
-                    notice += "\n" + result.first_file_error
+                if result._first_file_error:
+                    notice += "\n" + result._first_file_error
                 text = PageCommandResult(text=notice + "\n" + text).bounded(max_output_bytes).text
             return ToolResult(content=text, is_error=result.is_error)
         if result.is_error:

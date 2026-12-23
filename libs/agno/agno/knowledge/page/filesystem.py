@@ -101,7 +101,8 @@ class PageFileSystem:
 
         corpus = PageCorpus(self, budget=budget)
         result = run_command_result(command, corpus)
-        return result.model_copy(update={"read_revisions": corpus.read_revisions})
+        result._read_revisions = dict(corpus.read_revisions)
+        return result
 
     def run_command_result(self, command: str, *, max_output_bytes: int = 32000) -> PageCommandResult:
         """Run a command with typed errors/completeness and a final UTF-8 JSON bound."""

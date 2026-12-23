@@ -352,14 +352,14 @@ async def test_command_reads_record_the_first_chunk_revision(docs, async_mode):
 
     for command in ("cat /guide", "head -1 /guide", "wc /guide"):
         docs.read_page = Mock(return_value=SimpleNamespace(text="# Guide\n", revision="r1", next_offset=None))
-        assert (await run(command)).read_revisions == {"/guide.md": "r1"}
+        assert (await run(command))._read_revisions == {"/guide.md": "r1"}
     docs.read_page = Mock(
         side_effect=[
             SimpleNamespace(text="# Guide\n", revision="r1", next_offset=24000),
             SimpleNamespace(text="end\n", revision="r1", next_offset=None),
         ]
     )
-    assert (await run("cat /guide")).read_revisions == {"/guide.md": "r1"}
+    assert (await run("cat /guide"))._read_revisions == {"/guide.md": "r1"}
     assert docs.read_page.call_args.kwargs["revision"] == "r1"
 
 
