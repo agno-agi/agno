@@ -2,7 +2,7 @@ import asyncio
 import logging
 from contextlib import suppress
 from copy import deepcopy
-from typing import Any, Dict, List, Optional, Tuple, Union, cast
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union, cast
 from uuid import uuid4
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
@@ -15,6 +15,7 @@ from agno.db.base import AsyncBaseDb, BaseDb, SessionType
 from agno.db.schemas.evals import EvalFilterType, EvalRunRecord, EvalRunStatus, EvalType
 from agno.db.schemas.jobs import QueuedJob
 from agno.eval.comparison import SuiteComparison, compare_runs, suite_manifest
+from agno.eval.metrics import Metric
 from agno.eval.suite import Case, CaseResult, EvalSuite, arun_cases
 from agno.eval.utils import async_log_eval
 from agno.exceptions import AgnoError, RunCancelledException
@@ -147,18 +148,6 @@ async def _baseline(request: Request, db: Union[BaseDb, AsyncBaseDb], run_id: st
     return row
 
 
-async def _visible_run(request: Request, db: Union[BaseDb, AsyncBaseDb], run: EvalSchema) -> EvalSchema:
-    # The cached summary reveals baseline verdicts even without any outputs.
-    inputs = run.eval_input or {}
-    if inputs.get("baseline_run_id"):
-        try:
-            await _baseline(request, db, inputs["baseline_run_id"], inputs["suite_id"])
-        except HTTPException:
-            run.eval_input = {k: v for k, v in inputs.items() if k != "baseline_run_id"}
-            run.eval_data = {k: v for k, v in run.eval_data.items() if k != "comparison"}
-    return run
-
-
 async def _readable_eval_suites(request: Request, eval_suites: Optional[List[EvalSuite]]) -> List[EvalSuite]:
     """The registered suites whose agent or team the caller may read, as GET /agents and /teams filter.
 
@@ -260,7 +249,7 @@ def attach_routes(
         eval_types: Optional[List[EvalType]] = Depends(parse_eval_types_filter),
         suite_id: Optional[str] = Query(default=None, description="Filter by registered suite ID"),
         status: Optional[EvalRunStatus] = Query(
-            default=None, description="Filter by suite status (PASS, FAIL, SAMPLE, RUNNING, ERROR or CANCELLED)"
+            default=None, description="Filter by suite status (PASS, FAIL, RUNNING, ERROR or CANCELLED)"
         ),
         limit: Optional[int] = Query(default=20, description="Number of eval runs to return", ge=1),
         page: Optional[int] = Query(default=1, description="Page number", ge=1),
@@ -332,7 +321,7 @@ def attach_routes(
             )
 
         return PaginatedResponse(
-            data=[await _visible_run(request, db, EvalSchema.from_dict(eval_run)) for eval_run in eval_runs],  # type: ignore
+            data=[EvalSchema.from_dict(eval_run) for eval_run in eval_runs],  # type: ignore
             meta=PaginationInfo(
                 page=page,
                 limit=limit,
@@ -399,7 +388,7 @@ def attach_routes(
         if not eval_run:
             raise HTTPException(status_code=404, detail=f"Eval run with id '{eval_run_id}' not found")
 
-        return await _visible_run(request, db, EvalSchema.from_dict(eval_run))  # type: ignore
+        return EvalSchema.from_dict(eval_run)  # type: ignore
 
     @router.get(
         "/eval-runs/{candidate_run_id}/comparison",
@@ -437,9 +426,16 @@ def attach_routes(
         ):
             raise HTTPException(status_code=400, detail="Select two distinct registered suite runs")
         baseline = await _baseline(request, db, baseline_id, inputs["suite_id"])
-        return compare_runs(
-            candidate_run_id, candidate["eval_data"], baseline_id, baseline["eval_data"], suite_id=inputs["suite_id"]
-        )
+        try:
+            return compare_runs(
+                candidate_run_id,
+                candidate["eval_data"],
+                baseline_id,
+                baseline["eval_data"],
+                suite_id=inputs["suite_id"],
+            )
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
 
     @router.delete(
         "/eval-runs",
@@ -597,7 +593,7 @@ def attach_routes(
         if not eval_run:
             raise HTTPException(status_code=404, detail=f"Eval run with id '{eval_run_id}' not found")
 
-        return await _visible_run(http_request, db, EvalSchema.from_dict(eval_run))  # type: ignore
+        return EvalSchema.from_dict(eval_run)  # type: ignore
 
     @router.post(
         "/eval-runs/{eval_run_id}/cancel",
@@ -984,7 +980,8 @@ def attach_routes(
             request, resource_type="agents" if agent_id else "teams", resource_id=cast(str, agent_id or team_id)
         )
         baseline_id = eval_input.get("baseline_run_id")
-        baseline = await _baseline(request, db, baseline_id, eval_suite.id) if baseline_id else None
+        if baseline_id:
+            await _baseline(request, db, baseline_id, eval_suite.id)
         selected = eval_suite._resolve(tag=tag, name=name)
         if not selected:
             raise HTTPException(status_code=400, detail="No cases match the given tag or name")
@@ -999,6 +996,8 @@ def attach_routes(
         if creator_user_id is not None:
             overrides["user_id"] = creator_user_id
         selected = apply_case_overrides(selected, overrides)
+        if baseline_id and len({case.name for case in selected}) != len(selected):
+            raise HTTPException(status_code=400, detail="Comparison requires unique case names")
         manifest = suite_manifest(eval_suite, selected) if "suite_id" in eval_input else None
         if tag is not None or name is not None:
             manifest = {**(manifest or {}), "sampled": True}
@@ -1031,7 +1030,7 @@ def attach_routes(
                 agent_id=agent_id,
                 team_id=team_id,
             )
-            suite_snapshot(eval_run.id, eval_run.eval_data, manifest, baseline)
+            suite_snapshot(eval_run.id, eval_run.eval_data, manifest, eval_suite.metrics)
             running_record = EvalRunRecord(
                 run_id=eval_run.id,
                 eval_type=EvalType.SUITE,
@@ -1051,7 +1050,6 @@ def attach_routes(
                 "default_timeout": timeout,
                 "overrides": overrides,
                 "record": running_record.model_dump(mode="json"),
-                **({"baseline_user_id": get_scoped_user_id(request)} if baseline else {}),
             }
             if queue_worker is not None and payload_is_queueable(queued_payload):
                 job = QueuedJob(
@@ -1112,7 +1110,7 @@ def attach_routes(
                             },
                             **failure,
                         }
-                    return await _visible_run(request, db, existing_eval_run)
+                    return existing_eval_run
                 if enqueue_result["reason"] == "duplicate":
                     # Duplicate but the original row could not be retrieved:
                     # NEVER fall through to a 202 for a run that was not
@@ -1154,7 +1152,7 @@ def attach_routes(
             # Spawned like a background agent run, so shutdown drains it before the databases close.
             from agno.run.background import _spawn_background
 
-            _spawn_background(_finish_eval_suite_run(db, selected, timeout, eval_run, baseline))
+            _spawn_background(_finish_eval_suite_run(db, selected, timeout, eval_run, eval_suite.metrics))
             return eval_run
 
         # No db= here: the per-case checks would each persist their own eval run next to the
@@ -1169,7 +1167,7 @@ def attach_routes(
             agent_id=agent_id,
             team_id=team_id,
         )
-        suite_snapshot(eval_run.id, eval_run.eval_data, manifest, baseline)
+        suite_snapshot(eval_run.id, eval_run.eval_data, manifest, eval_suite.metrics)
         # Persisted like a single eval run: a failed write is logged and the report is still returned,
         # so the model calls behind it are not lost.
         await async_log_eval(
@@ -1183,7 +1181,7 @@ def attach_routes(
             name=eval_run.name,
         )
         await _set_eval_run_owner(db, eval_run, creator_user_id)
-        return await _visible_run(request, db, eval_run)
+        return eval_run
 
     async def _set_eval_run_owner(
         db: Union[BaseDb, AsyncBaseDb], eval_run: EvalSchema, creator_user_id: Optional[str]
@@ -1205,7 +1203,7 @@ def attach_routes(
         selected: Tuple[Case, ...],
         timeout: int,
         eval_run: EvalSchema,
-        baseline: Optional[Dict[str, Any]],
+        metrics: Sequence[Metric],
     ) -> None:
         """Run the cases of a background suite run and replace its running row with the result."""
         manifest = eval_run.eval_data.get("manifest")
@@ -1216,7 +1214,7 @@ def attach_routes(
             # Held like a background agent run's slot, so the background concurrency cap bounds suite runs too.
             async with background_run_slot(run_id=eval_run.id):
                 suite_result = await arun_eval_suite_cases(
-                    selected, timeout, eval_run.id, finished, db=db, manifest=manifest, baseline=baseline
+                    selected, timeout, eval_run.id, finished, db=db, manifest=manifest, metrics=metrics
                 )
             eval_data = suite_result.to_dict()
         except (RunCancelledException, asyncio.CancelledError) as exc:
@@ -1229,7 +1227,14 @@ def attach_routes(
         finally:
             # Flush the last snapshot even on shutdown, then release cancellation tracking.
             try:
-                snapshot = suite_snapshot(eval_run.id, eval_data, manifest, baseline)
+                try:
+                    snapshot = suite_snapshot(eval_run.id, eval_data, manifest, metrics)
+                except Exception as e:
+                    # A custom metric can raise: the row ends ERROR with its cases, never a stuck RUNNING.
+                    log_error(f"Could not measure eval suite run {eval_run.id}: {e}")
+                    if eval_data["summary"]["status"] in ("PASS", "FAIL"):
+                        eval_data = aborted_eval_suite_data(selected, finished, "ERROR", error=str(e))
+                    snapshot = suite_snapshot(eval_run.id, eval_data, manifest)
                 await asyncio.shield(astore_eval_suite_run_data(db, eval_run.id, snapshot))
             except Exception as e:
                 log_error(f"Could not store the result of eval suite run {eval_run.id}: {e}")

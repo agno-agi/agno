@@ -16,6 +16,10 @@ from agno.run.team import TeamRunOutput
 AnyRunOutput = Union[RunOutput, TeamRunOutput]
 
 
+class _EvidenceProblem(ValueError):
+    """An expected evidence check failure whose explanation is safe for reports."""
+
+
 class FingerprintError(Exception):
     """A fingerprint component cannot be computed (unserializable value, sourceless callable)."""
 

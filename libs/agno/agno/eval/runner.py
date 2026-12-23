@@ -8,12 +8,10 @@ from datetime import datetime, timezone
 from time import perf_counter
 from typing import Any, Callable, Optional, Sequence, Union
 
-from agno.eval._corpus import _catalogs
-from agno.eval._report import Metadata, knowledge_info, resolve_metadata, resource_id
-from agno.eval.agent_as_judge import _DEFAULT_JUDGE_MODEL_ID
+from agno.eval._report import Metadata, resolve_metadata, safe_data
+from agno.eval.comparison import suite_manifest
 from agno.eval.search import SearchEval, SearchEvalResult
-from agno.eval.suite import Case, CaseResult, EvalSuite, SuiteResult, _arun_selected
-from agno.scorer.judge import JudgeScorer
+from agno.eval.suite import CaseResult, EvalSuite, SuiteResult, _arun_selected
 
 Evaluation = Union[EvalSuite, SearchEval]
 
@@ -35,17 +33,13 @@ class EvaluationResults:
             return "ERROR"
         if any(result.status == "ERROR" for result in self.results.values()):
             return "ERROR"
-        if any(result.status == "DIAGNOSTIC" for result in self.results.values()):
-            return "DIAGNOSTIC"
         if any(result.status == "FAIL" for result in self.results.values()):
             return "FAIL"
-        if any(result.status == "SAMPLE" for result in self.results.values()):
-            return "SAMPLE"
         return "PASS"
 
     @property
     def exit_code(self) -> int:
-        return {"PASS": 0, "DIAGNOSTIC": 0, "SAMPLE": 0, "FAIL": 1, "ERROR": 2}[self.status]
+        return {"PASS": 0, "FAIL": 1, "ERROR": 2}[self.status]
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -65,7 +59,8 @@ def _select(
     tag: Optional[str],
     limit: Optional[int],
     workers: Optional[int],
-    gate: bool = True,
+    *,
+    listing: bool = False,
 ) -> list[Evaluation]:
     if not evaluations or not all(isinstance(e, (EvalSuite, SearchEval)) for e in evaluations):
         raise ValueError("expected evaluations, not mixed cases and evaluations")
@@ -74,11 +69,9 @@ def _select(
     selected = [e for e in evaluations if suite is None or e.id == suite]
     if not selected:
         raise ValueError(f"unknown evaluation {suite}")
-    if type(gate) is not bool:
-        raise ValueError("gate must be a boolean")
-    if not gate or limit is not None or workers is not None:
+    if limit is not None or workers is not None:
         if len(selected) != 1 or not isinstance(selected[0], SearchEval):
-            raise ValueError("limit, workers and no-gate require selecting one search evaluation")
+            raise ValueError("limit and workers require selecting one search evaluation")
         if any(n is not None and (type(n) is not int or n < 1) for n in (limit, workers)):
             raise ValueError("limit and workers must be positive")
     matched = [ev for ev in selected if ev.select(tag=tag, name=name)]
@@ -88,18 +81,16 @@ def _select(
         if isinstance(ev, EvalSuite):
             for case in ev._resolve(name=name, tag=tag):
                 case._validate_ready()
+        elif not listing and all(case.expect_empty for case in ev.select(tag=tag, name=name, limit=limit)):
+            raise ValueError("no retrievable cases selected")
     return matched
 
 
-def _judge_id(case: Case, row: CaseResult, default: Any) -> Optional[str]:
-    # A scorer owning the criteria supersedes both the suite and runner defaults.
-    for check in case._checks:
-        if isinstance(check, JudgeScorer) and (check.use_case_criteria or not case.criteria):
-            return resource_id(check.model)
-    configured = case.judge_model or default
-    if configured is None and row.judge_passed is not None:
-        return _DEFAULT_JUDGE_MODEL_ID
-    return resource_id(configured)
+def _search_error(ev: SearchEval, timestamp: str, error: str, *, sampled: bool) -> SearchEvalResult:
+    """The report of a search evaluation that has no results"""
+    return SearchEvalResult(
+        ev.id, ev.name, timestamp, [], [], {}, 0.0, sampled, None, {}, {"type": "SearchEval"}, error=error
+    )
 
 
 async def arun_evals(
@@ -110,61 +101,60 @@ async def arun_evals(
     tag: Optional[str] = None,
     limit: Optional[int] = None,
     workers: Optional[int] = None,
-    gate: bool = True,
     db: Any = None,
     judge_model: Any = None,
     default_timeout: int = 120,
     metadata: Optional[Metadata] = None,
     on_case_end: Optional[Callable[[Any, Any], None]] = None,
 ) -> EvaluationResults:
-    selected = _select(evaluations, suite, name, tag, limit, workers, gate)
+    selected = _select(evaluations, suite, name, tag, limit, workers)
     start = perf_counter()
     timestamp = datetime.now(timezone.utc).isoformat()
     extra = await resolve_metadata(metadata)
     reports: dict[str, Union[SearchEvalResult, SuiteResult]] = {}
     config: dict[str, Any] = {}
     catalogs: dict[int, Any] = {}
+    cancelled = False
     for ev in selected:
         config[ev.id] = {"name": ev.name, "type": type(ev).__name__, "tag": tag, "case": name}
         if isinstance(ev, SearchEval):
-            token = _catalogs.set(catalogs)
-            try:
-                search_report = await ev.arun(
-                    name=name,
-                    tag=tag,
-                    limit=limit,
-                    workers=workers,
-                    on_case_end=on_case_end,
-                    **({"gate": False} if not gate else {}),
-                )
-            finally:
-                _catalogs.reset(token)
+            sampled = tag is not None or name is not None or limit is not None
+            if cancelled:
+                error = "skipped: suite aborted after cancelled run"
+                search_report = _search_error(ev, timestamp, error, sampled=sampled)
+            else:
+                try:
+                    search_report = await ev._arun(
+                        tag=tag, name=name, limit=limit, workers=workers, on_case_end=on_case_end, catalogs=catalogs
+                    )
+                except Exception as exc:
+                    # Kept in the report, so the evaluations that already finished are not lost.
+                    error = safe_data(f"{type(exc).__name__}: {exc}")
+                    search_report = _search_error(ev, timestamp, error, sampled=sampled)
             reports[ev.id] = search_report
             config[ev.id]["corpus_revision"] = search_report.corpus_revision
         else:
             cases = ev._resolve(name=name, tag=tag)
+            sampled = name is not None or tag is not None
+            if cancelled:
+                reports[ev.id] = SuiteResult(
+                    results=[CaseResult._skipped(case, "CANCELLED") for case in cases],
+                    manifest=suite_manifest(ev, cases),
+                    sampled=sampled,
+                    _metrics=ev.metrics,
+                )
+                continue
             report = await _arun_selected(
                 cases,
                 suite=ev,
-                sampled=name is not None or tag is not None,
+                sampled=sampled,
                 db=db,
                 judge_model=judge_model,
                 default_timeout=default_timeout,
                 on_case_end=on_case_end,
             )
             reports[ev.id] = report
-            config[ev.id]["cases"] = [
-                {
-                    "name": case.name,
-                    "model": resource_id(getattr(row.response, "model", None)),
-                    "judge_model": _judge_id(case, row, judge_model),
-                    **knowledge_info(getattr(case.agent or case.team, "knowledge", None)),
-                    "timeout_seconds": case.timeout_seconds or default_timeout,
-                }
-                for case, row in zip(cases, report.results)
-            ]
-            if any(row.skipped or getattr(row.response, "is_cancelled", False) for row in report.results):
-                break
+            cancelled = report.status == "CANCELLED"
     return EvaluationResults(reports, timestamp, perf_counter() - start, extra, config)
 
 

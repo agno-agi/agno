@@ -36,10 +36,8 @@ name. Only `improved`, `regressed` and `unchanged` pairs contribute to
 `summary.comparable`. Deltas are candidate minus baseline. The pass-rate delta
 is the difference in passes divided by comparable pairs. Missing deltas are null.
 
-A prompt or model change on the target stays comparable. Changing the question,
-reference, rubric or grading rules yields `changed`. Missing fingerprints yield
-`insufficient_evidence`. Custom scorers can provide a stable `digest()`.
-Code scorers hash source and threshold, so rename a check if its closure changes.
+Cases are compared by name only. If you change a case's question or checks,
+rename the case so the comparison does not pair the old and new versions.
 
 ## AgentOS
 
@@ -50,10 +48,10 @@ ID across deployments and use the same `db_id` and `table` on each request.
    `POST /eval-suites/returns/runs?background=true` and `{}`. Poll
    `GET /eval-runs/{id}` while `eval_data.summary.status` is `RUNNING`.
 2. List baselines with `GET /eval-runs?suite_id=returns&eval_types=suite`.
-   Choose a `PASS`, `FAIL` or `SAMPLE` run. Comparisons involving a sample stay marked as samples.
+   Choose a `PASS` or `FAIL` run. Comparisons involving a tag or name run are marked `sampled`.
 3. Repeat the POST with `{"baseline_run_id":"base"}`. Poll
    `GET /eval-runs/{id}/comparison` for `summary.completed` and `summary.total`.
-   Stop when `summary.status` is `PASS`, `FAIL`, `SAMPLE`, `ERROR` or `CANCELLED`.
+   Stop when `summary.status` is `PASS`, `FAIL`, `ERROR` or `CANCELLED`.
    Append `?baseline_run_id=other` to compare existing runs without changing them.
 
 ```python
@@ -66,14 +64,12 @@ report = await client.get_eval_run_comparison(candidate.id)
 After each completed case, read eval_data.measurements, by_tag, coverage and
 spend from the saved run. The same case records include retrieval, timing and
 usage. A live or aborted run gives observations without threshold verdicts.
-Registered suites use built-in metrics so checkpoints can be restored without
-loading application code. A retry keeps the original run ID and finished cases.
+A retry keeps the original run ID and finished cases.
 
 Starting a run requires `evals:write` and target run permission. Comparing
 requires `evals:read` and access to both records. The candidate stores
-`eval_input.baseline_run_id` and `eval_data.comparison` (the summary).
-Both are hidden if the baseline becomes inaccessible. Detailed rows come
-from the original records without running agents, tools or judges.
+`eval_input.baseline_run_id`, and each comparison request reads both records
+without running agents, tools or judges.
 
 ### Running response
 
@@ -148,11 +144,8 @@ In Python use `candidate.compare(baseline)` or pass the two loaded JSON
 objects to `agno.eval.comparison.compare_saved(candidate, baseline)`.
 Neither path invokes search, agents or judges.
 
-Review changed settings and excluded cases first. A change to the rubric or
-retrieval labels excludes the case. Changed page revisions, coverage and tool
-recovery stay visible alongside the outcome. A filtered run is marked as a
-sample. Compare pass counts only over comparable questions. Timing pairs
-require two passes and two complete streams. Each measurement reports its
-own pair count. The delta column summarizes candidate minus baseline per
-question, so the p95 delta may differ from the difference between two p95s.
+A filtered run is marked as a sample. Compare pass counts only over comparable
+questions. Timing pairs require two passes and two complete streams. Each
+measurement reports its own pair count. The delta column is candidate minus
+baseline per question.
 Inspect `comparison.cases` or add `-v` to investigate individual changes.

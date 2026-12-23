@@ -232,3 +232,28 @@ def test_evidence_requires_actual_payload():
     scorer = JudgeScorer(_JUDGE_MODEL, reference=lambda run: run.references)
     scorer._evaluator = _StubEvaluator(BinaryJudgeResponse(passed=True, reason="ok"))
     assert scorer.score(run).passed
+
+
+@pytest.mark.parametrize("grounded", [False, True])
+def test_repeated_sync_judging_uses_the_sync_client(grounded):
+    from unittest.mock import AsyncMock, Mock
+
+    from agno.run.base import RunStatus
+    from agno.scorer import GroundednessScorer
+
+    scorer = (GroundednessScorer if grounded else JudgeScorer)(_JUDGE_MODEL, reference="30 days")
+    scorer._evaluator = SimpleNamespace(
+        run=Mock(
+            side_effect=[
+                SimpleNamespace(content=BinaryJudgeResponse(passed=True, reason="yes")),
+                SimpleNamespace(content=BinaryJudgeResponse(passed=False, reason="no")),
+                RunOutput(status=RunStatus.error, content="sensitive provider response"),
+            ]
+        ),
+        arun=AsyncMock(),
+    )
+    assert scorer.score(RunOutput(content="30 days")).passed
+    assert not scorer.score(RunOutput(content="60 days")).passed
+    with pytest.raises(RuntimeError, match="^judge model execution failed$"):
+        scorer.score(RunOutput(content="unknown"))
+    scorer._evaluator.arun.assert_not_called()

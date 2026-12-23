@@ -14,9 +14,10 @@ from agno.agent import Agent
 from agno.metrics import RunMetrics
 from agno.models.base import Model
 from agno.models.utils import get_model
+from agno.run.base import RunStatus
 from agno.scorer._fence import fence_untrusted
 from agno.scorer._model import model_identity_payload, model_prompt_payload
-from agno.scorer.base import AnyRunOutput, FingerprintError, Score
+from agno.scorer.base import AnyRunOutput, FingerprintError, Score, _EvidenceProblem
 
 
 # Local schema: agno.scorer must not import agno.eval.
@@ -232,9 +233,9 @@ class JudgeScorer:
 
         text = value if isinstance(value, str) else json.dumps(value, default=encode, ensure_ascii=False)
         if not has_evidence(value if isinstance(value, str) else json.loads(text)):
-            raise ValueError("missing evidence")
+            raise _EvidenceProblem("missing evidence")
         if len(text) > self.max_evidence_chars:
-            raise ValueError("evidence exceeds max_evidence_chars")
+            raise _EvidenceProblem("evidence exceeds max_evidence_chars")
         return text, {"evidence_chars": len(text)}
 
     async def _ascore_case(self, run: AnyRunOutput, expected: Any, case: Any) -> Tuple[Score, Optional[RunMetrics]]:
@@ -246,24 +247,36 @@ class JudgeScorer:
         finally:
             _call.reset(token)
 
-    async def ascore(self, run: AnyRunOutput, expected: Any = None) -> Score:
-        call = _call.get()
-        case = call.case if call is not None and call.scorer is self else None
+    async def _prepare(self, run: AnyRunOutput, expected: Any, case: Any) -> Union[Score, Tuple[str, dict]]:
         try:
             evidence, detail = await self._evidence(run, case)
-        except ValueError as exc:
-            return Score(
-                0, False, f"evidence: {type(exc).__name__}: {exc}", {"stage": "evidence", "error": type(exc).__name__}
-            )
+        except _EvidenceProblem as exc:
+            return Score(0, False, f"evidence: {exc}", {"stage": "evidence", "error": "ValueError"})
         except Exception as exc:
             from agno.scorer.citations import _RevisionError
 
+            # Resolver exceptions (including Pydantic ValidationError) may contain private inputs.
             reason = str(exc) if isinstance(exc, _RevisionError) else type(exc).__name__
-            raise _EvidenceError(f"evidence: {reason}") from exc
-        response = await self._evaluator.arun(self._prompt_for(run, expected, case, evidence), stream=False)
+            raise _EvidenceError(f"evidence: {reason}") from None
+        return self._prompt_for(run, expected, case, evidence), detail
+
+    def _verdict(self, response: Any, detail: dict) -> Score:
+        if getattr(response, "status", None) == RunStatus.error:
+            raise RuntimeError("judge model execution failed")
         score = self._to_score(response.content)
         if detail:
             score.detail = {**(score.detail or {}), **detail}
+        return score
+
+    async def ascore(self, run: AnyRunOutput, expected: Any = None) -> Score:
+        call = _call.get()
+        case = call.case if call is not None and call.scorer is self else None
+        prepared = await self._prepare(run, expected, case)
+        if isinstance(prepared, Score):
+            return prepared
+        prompt, detail = prepared
+        response = await self._evaluator.arun(prompt, stream=False)
+        score = self._verdict(response, detail)
         if call is not None and call.scorer is self:
             call.metrics = getattr(response, "metrics", None)
         if (
@@ -278,7 +291,7 @@ class JudgeScorer:
     def _to_score(self, content: Any) -> Score:
         if self.mode == "numeric":
             if not isinstance(content, NumericJudgeResponse):
-                raise ValueError(f"judge returned an invalid response: {content!r}")
+                raise ValueError("judge returned an invalid response")
             return Score(
                 value=(content.score - 1) / 9,
                 passed=content.score >= self.threshold,
@@ -286,14 +299,22 @@ class JudgeScorer:
                 detail={"raw_score": content.score},
             )
         if not isinstance(content, BinaryJudgeResponse):
-            raise ValueError(f"judge returned an invalid response: {content!r}")
+            raise ValueError("judge returned an invalid response")
         return Score(value=1.0 if content.passed else 0.0, passed=content.passed, reason=content.reason)
+
+    def _score_with_evidence(self, run: AnyRunOutput, expected: Any) -> Score:
+        # Only resolve evidence on the temporary loop. The reusable judge must use
+        # its synchronous client, which is independent of that loop's lifetime.
+        prepared = asyncio.run(self._prepare(run, expected, None))
+        if isinstance(prepared, Score):
+            return prepared
+        prompt, detail = prepared
+        return self._verdict(self._evaluator.run(prompt, stream=False), detail)
 
     def score(self, run: AnyRunOutput, expected: Any = None) -> Score:
         if self.reference is not None:
-            return asyncio.run(self.ascore(run, expected))
-        response = self._evaluator.run(self._prompt_for(run, expected), stream=False)
-        return self._to_score(response.content)
+            return self._score_with_evidence(run, expected)
+        return self._verdict(self._evaluator.run(self._prompt_for(run, expected), stream=False), {})
 
     def digest(self) -> str:
         """sha256 hex over criteria, mode, threshold and the judge model's identity.

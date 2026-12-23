@@ -7,6 +7,7 @@ from agno.db.postgres import PostgresDb
 from agno.eval import Case, EvalSuite, cli
 from agno.knowledge import DocsKnowledge
 from agno.knowledge.page import SearchUnavailable
+from agno.models.openai import OpenAIResponses
 from agno.scorer import ToolCallScorer
 
 docs = DocsKnowledge(
@@ -16,7 +17,7 @@ docs = DocsKnowledge(
     ),
 )
 assistant = Agent(
-    model="openai:gpt-6.1-terra",
+    model=OpenAIResponses(id="gpt-6.1-terra"),
     context=docs.context(),
     tools=[docs.search_tool(), docs.filesystem.tool()],
     instructions="""Answer from the published guides. If search is unavailable,

@@ -1342,3 +1342,73 @@ def test_search_eval_preserves_content_ids_and_reports_store_errors(mode, mock_e
     assert result.status == "PASS" and result.results[0].ranked == ["returns"]
     session.execute.side_effect = ConnectionError("offline")
     assert ev.run().results[0].error == "ConnectionError"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["knowledge", "bound_knowledge", "direct"])
+async def test_search_eval_timeout_keeps_pgvector_worker_until_search_finishes(mock_engine, source):
+    import time
+    from types import SimpleNamespace
+
+    from agno.eval import SearchCase, SearchEval
+    from agno.knowledge.knowledge import Knowledge
+    from agno.vectordb.base import raise_search_errors
+
+    db = PgVector(table_name="guides", db_engine=mock_engine, embedder=SimpleNamespace(dimensions=2))
+    db.exists = MagicMock(return_value=True)
+    events = []
+
+    def search(query, *args):
+        events.append(("start", query, raise_search_errors.get()))
+        if query == "slow":
+            time.sleep(0.25)
+        events.append(("end", query))
+        return [Document(id=query, content="text")]
+
+    db.search = MagicMock(side_effect=search)
+    knowledge = Knowledge(vector_db=db)
+    options = {
+        "knowledge": {"knowledge": knowledge},
+        "bound_knowledge": {"search": knowledge.asearch},
+        "direct": {"search": db.async_search},
+    }
+    ev = SearchEval(
+        **options[source],
+        cases=[SearchCase(q, q) for q in ("slow", "fast")],
+        timeout=0.08,
+        workers=1,
+        queue_timeout=1,
+    )
+    report = await ev.arun()
+    assert "Timeout" in report.results[0].error
+    assert report.results[1].first_rank == 1
+    assert events == [("start", "slow", True), ("end", "slow"), ("start", "fast", True), ("end", "fast")]
+    await db.async_search("ordinary")
+    assert events[-2] == ("start", "ordinary", False)
+
+
+@pytest.mark.asyncio
+async def test_search_eval_child_task_can_use_pgvector_after_run(mock_engine):
+    import asyncio
+    from types import SimpleNamespace
+
+    from agno.eval import SearchCase, SearchEval
+
+    db = PgVector(table_name="guides", db_engine=mock_engine, embedder=SimpleNamespace(dimensions=2))
+    db.search = MagicMock(return_value=[])
+    finished = asyncio.Event()
+    children = []
+
+    async def later():
+        await finished.wait()
+        return await db.async_search("later")
+
+    async def search(query):
+        children.append(asyncio.create_task(later()))
+        return [{"id": query}]
+
+    report = await SearchEval(search=search, cases=[SearchCase("q", "q")]).arun()
+    finished.set()
+    assert await children[0] == []
+    assert report.results[0].first_rank == 1
+    db.search.assert_called_once()

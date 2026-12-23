@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass
 from typing import Any, Literal, Optional, Sequence
 from urllib.parse import unquote, urlsplit
 
-from agno.scorer.base import AnyRunOutput, Score
+from agno.scorer.base import AnyRunOutput, Score, _EvidenceProblem
 
 SOURCES_LINE = re.compile(r"^Sources:[ \t]*(?P<content>.*?)[ \t]*$", re.MULTILINE)
 SOURCE_LIKE_LINE = re.compile(r"^[ \t]*sources[ \t]*:", re.MULTILINE | re.IGNORECASE)
@@ -46,19 +46,19 @@ class CitationInspection:
         from agno.knowledge.page import to_page_path
 
         if self.problems:
-            raise ValueError(", ".join(self.problems))
+            raise _EvidenceProblem(", ".join(self.problems))
         if type(max_evidence_chars) is not int or max_evidence_chars <= 0:
-            raise ValueError("max_evidence_chars must be positive")
+            raise _EvidenceProblem("max_evidence_chars must be positive")
         remaining = max_evidence_chars
         documents = []
         for path in self.paths:
             key = to_page_path(path)
             if remaining <= 0:
-                raise ValueError("evidence exceeds max_evidence_chars")
+                raise _EvidenceProblem("evidence exceeds max_evidence_chars")
             if revisions is None:
                 first = await knowledge.aread_page(key, max_chars=1)
                 if not first or not first.revision:
-                    raise ValueError(f"missing revision for {path}")
+                    raise _EvidenceProblem(f"missing revision for {path}")
                 revision = first.revision
             else:
                 observed = revisions.get(path, set())
@@ -68,9 +68,9 @@ class CitationInspection:
                 revision = next(iter(observed))
             body = await knowledge.aread_full_page(key, revision=revision, max_chars=remaining)
             if body is None or len(body) > remaining:
-                raise ValueError(f"evidence exceeds max_evidence_chars at {path}")
+                raise _EvidenceProblem(f"evidence exceeds max_evidence_chars at {path}")
             if not body.strip():
-                raise ValueError(f"empty evidence at {path}")
+                raise _EvidenceProblem(f"empty evidence at {path}")
             remaining -= len(body)
             documents.append({"path": path, "revision": revision, "text": body})
         return documents

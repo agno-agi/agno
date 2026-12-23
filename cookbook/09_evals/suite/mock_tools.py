@@ -2,6 +2,7 @@
 
 from agno.agent import Agent
 from agno.eval import Case, EvalSuite, cli
+from agno.models.openai import OpenAIResponses
 from agno.scorer import CodeScorer, OutputScorer, ToolCallScorer
 from agno.tools import ToolResult
 
@@ -17,7 +18,7 @@ def create_ticket(order_id: str, problem: str) -> str:
 
 
 support = Agent(
-    model="openai:gpt-6.1-terra",
+    model=OpenAIResponses(id="gpt-6.1-terra"),
     tools=[search_orders, create_ticket],
     instructions="""Check the order, then create a ticket.
     Give the customer the ticket ID or say 'unavailable' if filing failed.""",

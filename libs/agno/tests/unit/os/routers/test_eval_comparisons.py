@@ -77,7 +77,6 @@ async def exercise_comparison(db, durable=False, cancel=False):
             assert base.eval_data["spend"]["total_cost"]["subtotal"] == 0.04
             routing = {"db_id": db.id, "table": db.eval_table_name}
             accepted = await client.run_eval_suite("docs", baseline_run_id=base.id, background=True, **routing)
-            assert accepted.eval_data["comparison"]["counts"] == {"pending": 2}
             if durable:
                 job = await worker.store.claim_job(worker.worker_id, worker.config.lock_grace_seconds)
                 task = asyncio.create_task(worker._execute_claimed(job))
@@ -94,7 +93,6 @@ async def exercise_comparison(db, durable=False, cancel=False):
                 assert "protected original" not in json.dumps(data)
                 live = await reader.get_eval_run_comparison(accepted.id, **routing)
                 assert live.summary.counts == {"regressed": 1, "pending": 1}
-                assert live.summary.model_dump() == data["comparison"]
                 assert live.cases[0].baseline.output == "ok protected original"
                 assert live.cases[1].candidate.status == "PENDING"
                 if cancel:
@@ -123,7 +121,6 @@ async def exercise_comparison(db, durable=False, cancel=False):
         get.assert_called_once_with(
             f"/eval-runs/{accepted.id}/comparison", params={"baseline_run_id": base.id, **routing}, headers=None
         )
-    assert final.summary.model_dump() == saved.eval_data["comparison"]
     assert final.summary.counts == {"regressed": 1, ("skipped" if cancel else "unchanged"): 1}
     assert saved.eval_data["measurements"][0]["count"] == (1 if cancel else 2)
     assert final.summary.paired["reader_cost"]["count"] == (1 if cancel else 2)

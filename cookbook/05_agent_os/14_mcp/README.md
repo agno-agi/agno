@@ -217,13 +217,14 @@ Use `from agno.tools import ToolResult, tool` and annotate the function with
 `-> ToolResult`. Agents and teams read `content`. MCP clients get that text
 plus any media. Pass a dictionary or a Pydantic model as `structured_content`
 to publish a separate JSON object, including `{}`. Agno uses public aliases
-and omits unset model fields. To include defaults, pass the result of
-`model_dump(mode="json", by_alias=True)` explicitly.
+and includes default values. To omit unset fields, pass the result of
+`model_dump(mode="json", by_alias=True, exclude_unset=True)` explicitly.
 
 `@tool(output_schema=Book)` publishes the successful response schema and
 validates the object without rewriting it. A Pydantic model or a
 `typing_extensions.TypedDict` with `NotRequired` fields works. A missing or
-invalid object fails the call. Pydantic models reject undeclared output fields
+invalid object fails the call and logs the fields at fault. A return annotation
+that rules out `ToolResult` is refused when the tool is defined. Pydantic models reject undeclared output fields
 unless configured to allow extras. A TypedDict can retain extra keys, so only
 include public data. Changing the schema also changes the tool cache key.
 
@@ -234,7 +235,9 @@ For an expected failure, return `ToolResult(content="No match", is_error=True)`.
 The failed call stays out of the cache. The model can recover and MCP receives
 `isError=true` without validating the success schema. Use `mcp_error` when
 MCP needs different text, for example if the model expects JSON. Let unexpected
-exceptions propagate so the server can log them. Keep authorization, quotas
+exceptions propagate so the server can log them. For a tool annotated
+`-> ToolResult`, MCP clients then see a generic message instead of the exception
+text. A `RetryAgentRun` or `StopAgentRun` message still reaches them. Keep authorization, quotas
 and writes in the shared implementation because direct MCP calls bypass agent
 hooks.
 

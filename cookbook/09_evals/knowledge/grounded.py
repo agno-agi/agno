@@ -5,11 +5,11 @@ import sys
 from agno.agent import Agent
 from agno.db.in_memory import InMemoryDb
 from agno.eval import Case, EvalSuite, run_cases
+from agno.models.openai import OpenAIResponses
 from agno.os import AgentOS
 from agno.run.agent import RunOutput
 from agno.scorer import CitationScorer, GroundednessScorer
 
-model = "openai:gpt-6.1-terra"
 policy = "Unopened lamps can be returned within 30 days."
 url = "https://example.org/returns"
 example = (
@@ -19,7 +19,7 @@ example = (
 citations = CitationScorer(base_url="https://example.org")
 assistant = Agent(
     id="support",
-    model=model,
+    model=OpenAIResponses(id="gpt-6.1-terra"),
     instructions=f"""{policy}
 Cite the policy using [1]({url}) after the claim.
 End with Sources: [Returns]({url})""",
@@ -34,7 +34,12 @@ suite = EvalSuite(
             criteria="Include the deadline and condition.",
         ),
     ),
-    scorers=[citations, GroundednessScorer(model=model, reference={url: policy})],
+    scorers=[
+        citations,
+        GroundednessScorer(
+            model=OpenAIResponses(id="gpt-6.1-terra"), reference={url: policy}
+        ),
+    ],
     short_circuit=True,
 )
 agent_os = AgentOS(db=InMemoryDb(), agents=[assistant], evals=[suite])

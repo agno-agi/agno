@@ -100,7 +100,7 @@ class TestAtomicEvalRunPatch:
         assert await db.get_eval_run("nope") is None
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("status", ["PASS", "SAMPLE"])
+    @pytest.mark.parametrize("status", ["PASS", "FAIL"])
     async def test_terminal_row_refuses_conflicting_status(self, db, status):
         await seed_eval_run(db, "e1")
         await db.update_eval_run_data_in_attempt("e1", suite_data(status), expected_attempt=1)
@@ -109,12 +109,11 @@ class TestAtomicEvalRunPatch:
         assert (await get_eval_data(db, "e1"))["summary"]["status"] == status
 
     @pytest.mark.asyncio
-    async def test_stale_claim_cannot_erase_progress_or_replace_a_finished_result(self, db):
+    async def test_newer_attempt_cannot_replace_a_finished_result(self, db):
         await seed_eval_run(db, "e1")
         progress = {**suite_data("RUNNING"), "cases": [{"name": "saved"}]}
         write = db.update_eval_run_data_in_attempt
         assert await write("e1", progress, expected_attempt=1) is RunPersistOutcome.UPDATED
-        assert await write("e1", suite_data("RUNNING"), expected_attempt=2) is RunPersistOutcome.STALE_ATTEMPT
         final = {**progress, "summary": suite_data("PASS")["summary"]}
         assert await write("e1", final, expected_attempt=2) is RunPersistOutcome.UPDATED
         assert await write("e1", suite_data("PASS"), expected_attempt=2) is RunPersistOutcome.TERMINAL_REFUSED

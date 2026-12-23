@@ -94,6 +94,7 @@ from agno.db.utils import (
     build_metrics_from_aggregate_metrics,
     build_single_run_row,
     calculate_date_component_metrics,
+    component_config_without_credentials,
     component_metrics_rows_to_write,
     database_error_message,
     deserialize_run,
@@ -5690,6 +5691,7 @@ class SqliteDb(BaseDb):
         Raises:
             ValueError: If creating and component_type is not provided.
         """
+        metadata = component_config_without_credentials(metadata)
         try:
             table = self._get_table(table_type="components", create_table_if_not_found=True)
             if table is None:
@@ -6261,6 +6263,8 @@ class SqliteDb(BaseDb):
                 if link.get("child_version") is None:
                     raise ValueError(f"child_version is required for link to {link['child_component_id']}")
 
+        metadata = component_config_without_credentials(metadata)
+        config = component_config_without_credentials(config)
         try:
             components_table = self._get_table(table_type="components", create_table_if_not_found=True)
             configs_table = self._get_table(table_type="component_configs", create_table_if_not_found=True)
@@ -6582,6 +6586,7 @@ class SqliteDb(BaseDb):
         if stage is not None and stage not in {"draft", "published"}:
             raise ValueError(f"Invalid stage: {stage}")
 
+        config = component_config_without_credentials(config)
         try:
             configs_table = self._get_table(table_type="component_configs", create_table_if_not_found=True)
             components_table = self._get_table(table_type="components")
@@ -6863,7 +6868,9 @@ class SqliteDb(BaseDb):
                         ).scalar()
                         published_config = stored if isinstance(stored, dict) else None
                     if isinstance(published_config, dict):
-                        projection.update(project_config_identity(published_config))
+                        projection.update(
+                            component_config_without_credentials(project_config_identity(published_config))
+                        )
                     projection_update = (
                         components_table.update()
                         .where(

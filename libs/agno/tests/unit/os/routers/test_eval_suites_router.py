@@ -202,7 +202,7 @@ def test_run_eval_suite_selects_by_tag_or_name(client, db):
         )
         none = client.post("/eval-suites/assistant-quality/runs", json={"tag": "nightly"}, headers=auth_header("alice"))
     assert [case["name"] for case in by_tag.json()["eval_data"]["cases"]] == ["multiplies"]
-    assert by_tag.json()["eval_data"]["summary"]["status"] == "SAMPLE"
+    assert by_tag.json()["eval_data"]["summary"]["status"] == "PASS"
     assert by_tag.json()["eval_data"]["sampled"]
     assert [case["name"] for case in by_name.json()["eval_data"]["cases"]] == ["adds"]
     assert none.status_code == 400
@@ -363,7 +363,7 @@ def test_posted_selection_is_always_a_sample(client):
     with patch.object(Agent, "arun", side_effect=_tool_run):
         body = _posted_suite(case_name="multiplies")
         result = client.post("/eval-suites", json=body, headers=auth_header("alice")).json()["eval_data"]
-        assert result["sampled"] and result["summary"]["status"] == "SAMPLE"
+        assert result["sampled"] and result["summary"]["status"] == "PASS"
 
 
 def test_run_eval_suite_from_body_persists_one_suite_run(client, db):
@@ -668,6 +668,23 @@ def test_run_eval_suite_in_background_stores_an_error_when_the_run_fails(client)
     finished = client.get(f"/eval-runs/{resp.json()['id']}", headers=auth_header("alice")).json()
     assert finished["eval_data"]["summary"]["status"] == "ERROR"
     assert finished["eval_data"]["error"] == "judge unavailable"
+
+
+def test_run_eval_suite_in_background_with_a_failing_metric_stores_an_error(client):
+    """A metric that raises leaves the row as ERROR with its finished cases, never RUNNING."""
+    from agno.eval.metrics import ToolCalls
+
+    def aggregate(self, values):
+        if values:
+            raise ValueError("metric broke")
+        return None
+
+    with patch.object(Agent, "arun", side_effect=_tool_run), patch.object(ToolCalls, "aggregate", aggregate):
+        resp = client.post("/eval-suites/assistant-quality/runs?background=true", json={}, headers=auth_header("alice"))
+    assert resp.status_code == 202
+    finished = client.get(f"/eval-runs/{resp.json()['id']}", headers=auth_header("alice")).json()
+    assert finished["eval_data"]["summary"]["status"] == "ERROR"
+    assert [case["name"] for case in finished["eval_data"]["cases"]] == ["multiplies", "adds"]
 
 
 def test_run_eval_suite_in_background_cancelled_by_a_shutdown_is_cancelled(client):
@@ -1072,7 +1089,7 @@ def test_run_eval_suite_in_background_claim_rereads_a_row_the_accepting_request_
         patch.object(Agent, "arun", side_effect=_tool_run),
     ):
         assert asyncio.run(arun_queued_eval_suite(queued.dbs, queued.agents, None, [suite], job, _holds_lease)) is True
-    assert queued.client.get(f"/eval-runs/{run_id}").json()["eval_data"]["summary"]["status"] == "SAMPLE"
+    assert queued.client.get(f"/eval-runs/{run_id}").json()["eval_data"]["summary"]["status"] == "PASS"
 
 
 def test_run_eval_suite_in_background_replay_after_a_delete_answers_the_ticket_status(queued, db):
@@ -1368,9 +1385,9 @@ def test_comparison_access_revocation_and_read_only_override(client, db):
         path = f"/eval-runs/{saved['id']}"
         assert client.get(path + "/comparison", headers=write_only).status_code == 403
         assert client.get(path + "/comparison", headers=bob).status_code == 404
-        assert client.get(path + "/comparison", headers=read_only).json()["summary"] == saved["eval_data"]["comparison"]
+        assert client.get(path + "/comparison", headers=read_only).json()["summary"]["counts"] == {"unchanged": 2}
         override = client.get(path + "/comparison", params={"baseline_run_id": other["id"]}, headers=alice).json()
-        assert override["summary"]["counts"] == {"unchanged": 1, "filtered": 1}
+        assert override["summary"]["counts"] == {"unchanged": 1}
         assert override["summary"]["sampled"] is True
         assert client.get(path, headers=alice).json()["eval_input"]["baseline_run_id"] == base["id"]
         assert client.get(f"/eval-runs/{other['id']}/comparison", headers=alice).status_code == 400
@@ -1391,8 +1408,7 @@ def test_comparison_access_revocation_and_read_only_override(client, db):
             client.patch(path, headers=alice, json={"name": "renamed"}),
         ]:
             assert response.status_code == 200
-            assert base["id"] not in response.text and '"comparison"' not in response.text
-        assert "comparison" in db.get_eval_run(saved["id"]).eval_data
+            assert "comparison" not in response.text
 
 
 @pytest.mark.parametrize(
@@ -1446,8 +1462,6 @@ def test_reclaimed_attempt_resumes_from_checkpoint_and_rejects_late_writes(queue
             assert retry["measurements"][0]["count"] == 1
             assert retry["id"] == run_id
             assert "error" not in retry
-            assert retry["comparison"]["status"] == "RUNNING"
-            assert retry["comparison"]["counts"] == {"unchanged": 1, "pending": 1}
         async for event in _tool_run():
             yield event
 
@@ -1459,12 +1473,9 @@ def test_reclaimed_attempt_resumes_from_checkpoint_and_rejects_late_writes(queue
         with pytest.raises(asyncio.CancelledError):
             attempt(1)
         partial_data = db.get_eval_run(run_id).eval_data
-        assert partial_data["comparison"]["counts"] == {"unchanged": 1, "pending": 1}
         if requeue:
             assert asyncio.run(afail_queued_eval_suite(queued.dbs, {**ticket, "attempt": 1}, "interrupted"))
-            failed = db.get_eval_run(run_id).eval_data
-            assert failed["comparison"]["status"] == "ERROR"
-            assert failed["comparison"]["counts"] == {"unchanged": 1, "error": 1}
+            assert db.get_eval_run(run_id).eval_data["summary"]["status"] == "ERROR"
         # A rolling deployment may reorder questions without changing their definitions.
         from dataclasses import replace
 
@@ -1475,22 +1486,21 @@ def test_reclaimed_attempt_resumes_from_checkpoint_and_rejects_late_writes(queue
     for generation in (1, 2):
         assert not asyncio.run(astore_eval_suite_run_data(db, run_id, partial_data, generation))
     result = db.get_eval_run(run_id).eval_data
-    assert result["comparison"]["counts"] == {"unchanged": 2}
     assert result["cases"][0] == partial_data["cases"][0]
     assert result["measurements"][0]["count"] == 2
-    assert result["comparison"]["paired"]["tool_calls"]["count"] == 2
 
 
-def test_queued_run_refuses_changed_instructions_for_same_agent(queued, suite):
-    from agno.exceptions import EvalError
+def test_repeated_case_names_cannot_be_compared(db, suite):
+    from dataclasses import replace
 
-    suite.agent.instructions = "Before deployment"
-    accepted = queued.client.post("/eval-suites/assistant-quality/runs?background=true", json={}).json()
-    ticket = asyncio.run(queued.store.get_job(accepted["id"]))
-    suite.agent.instructions = "After deployment"
-    with patch.object(Agent, "arun") as run, pytest.raises(EvalError, match="changed after submission"):
-        asyncio.run(arun_queued_eval_suite(queued.dbs, queued.agents, None, [suite], ticket, _holds_lease))
-    run.assert_not_called()
+    twice = replace(suite, cases=[suite.cases[0], suite.cases[0]])
+    client = TestClient(AgentOS(agents=[suite.agent], evals=[twice], db=db, telemetry=False).get_app())
+    url = "/eval-suites/assistant-quality/runs"
+    with patch.object(Agent, "arun", side_effect=_tool_run) as run:
+        first, second = (client.post(url, json={}).json()["id"] for _ in range(2))
+        assert client.post(url, json={"baseline_run_id": first}).status_code == 400
+        assert run.call_count == 4
+    assert client.get(f"/eval-runs/{second}/comparison", params={"baseline_run_id": first}).status_code == 400
 
 
 def test_retry_with_a_different_baseline_or_selection_is_not_the_original_run(queued):
@@ -1521,6 +1531,32 @@ def test_eval_router_honors_positional_security_settings(db):
     client = TestClient(app)
     assert client.get("/eval-suites").status_code == 401
     assert client.get("/eval-suites", headers={"Authorization": "Bearer test-eval-key"}).status_code == 200
+
+
+def test_failed_queued_run_with_a_failing_metric_stores_an_error(queued, suite, db):
+    """A metric that raises leaves the queued row as ERROR with its finished cases, never RUNNING."""
+    from agno.eval.metrics import ToolCalls
+    from agno.os.routers.evals.utils import EvalSuiteProgress, afail_queued_eval_suite
+
+    def aggregate(self, values):
+        if values:
+            raise ValueError("metric broke")
+        return None
+
+    run_id = queued.client.post("/eval-suites/assistant-quality/runs?background=true", json={}).json()["id"]
+    ticket = {**asyncio.run(queued.store.get_job(run_id)), "attempt": 1}
+    progress = EvalSuiteProgress()
+    with patch.object(Agent, "arun", side_effect=_tool_run), patch.object(ToolCalls, "aggregate", aggregate):
+        with pytest.raises(ValueError):
+            asyncio.run(
+                arun_queued_eval_suite(
+                    queued.dbs, queued.agents, None, [suite], ticket, _holds_lease, progress=progress
+                )
+            )
+        assert asyncio.run(afail_queued_eval_suite(queued.dbs, ticket, "metric broke", progress=progress))
+    failed = db.get_eval_run(run_id).eval_data
+    assert failed["summary"]["status"] == "ERROR"
+    assert [case["name"] for case in failed["cases"]] == ["multiplies", "adds"]
 
 
 def test_requeue_after_timeout_checkpoints_each_previously_skipped_case(queued, suite, db):

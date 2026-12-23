@@ -7,12 +7,23 @@ import inspect
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, Mapping, get_type_hints
+from typing import TYPE_CHECKING, Any, Callable, Mapping, NoReturn, get_type_hints
 
 from pydantic import validate_call
 
 if TYPE_CHECKING:
     from agno.tools.function import Function, FunctionCall
+
+
+def _is_team_tool(function: Function) -> bool:
+    # The framework's own delegation and task tools route to members; mocks apply to the members' tools.
+    if function.entrypoint is None:
+        return False
+    module = getattr(inspect.unwrap(function.entrypoint), "__module__", "")
+    return module == "agno.team._task_tools" or (
+        module == "agno.team._default_tools"
+        and function.name in ("delegate_task_to_member", "delegate_task_to_members")
+    )
 
 
 @dataclass
@@ -22,12 +33,12 @@ class ToolMocks:
     calls: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
-    def reject(self, message: str) -> None:
+    def reject(self, message: str) -> NoReturn:
         self.errors.append(message)
         raise ValueError(message)
 
     def check(self, function: Function) -> None:
-        if not self.allow_unmocked and function.name not in self.responses:
+        if not self.allow_unmocked and function.name not in self.responses and not _is_team_tool(function):
             self.reject(f"Unexpected unmocked tool: {function.name}")
         if function.requires_confirmation or function.requires_user_input or function.external_execution:
             self.reject(f"Cannot defer or resume {function.name} in a mocked evaluation")
@@ -39,13 +50,16 @@ class ToolMocks:
             return function
         original = function.entrypoint
         if original is None or getattr(original, "_agno_authorization_sensitive", False):
-            self.reject(f"Cannot safely mock protected tool: {function.name}")
-        assert original is not None
+            return self.reject(f"Cannot safely mock protected tool: {function.name}")
         response = self.responses[function.name]
         # Validate a no-op against the original signature. Never call the original,
         # even when a mock is invalid or middleware invokes next_func repeatedly.
         signature = inspect.signature(original)
-        hints = get_type_hints(inspect.unwrap(original), include_extras=True)
+        try:
+            hints = get_type_hints(inspect.unwrap(original), include_extras=True)
+        except (NameError, TypeError):
+            # Hints imported only for type checking cannot be resolved at runtime.
+            hints = {name: Any for name in signature.parameters}
 
         def capture(**kwargs: Any) -> dict[str, Any]:
             return kwargs

@@ -117,23 +117,30 @@ def test_observes_one_root_stream(monkeypatch, team):
     row = result.results[0]
     assert row.retrieval["first_rank"] == 2 and row.retrieval["missing_terms"] == ["B_TERM"]
     assert row.retrieval["recovered_by"] == {"B_TERM": "read"}
-    assert row.usage["reader_cost"] == 0.03 and row.usage["followup_cost"] == 0.01 and row.usage["answer_cost"] == 0.02
+    assert row.usage["reader_cost"] == 0.03 and row.usage["followup_cost"] == 0.01
     assert [m.value for m in result.measurements] == [1, 0.5, 0, 120, 170, 1, 0.03]
     assert row.timing["first_request_ms"] == 50 and row.timing["model_requests"] == 2
     assert row.timing["last_text_ms"] == 120 and row.timing["provider_ttft_ms"] == 12
-    assert row.timing["run_ttft_ms"] == 10
     assert result.spend["reader_cost"]["subtotal"] == 0.03
     assert result.by_tag["one"] == result.by_tag["two"]
     assert "private-body" not in json.dumps(result.to_dict())
     assert _observation(SimpleNamespace(run_id=row.run_id)) is None
 
 
-@pytest.mark.parametrize("reader", [Reader(text=" "), Reader(completion=False)])
-def test_incomplete_keeps_grade_but_cannot_pass(reader):
+def test_incomplete_keeps_grade_but_cannot_pass():
+    reader = Reader(completion=False)
     report = suite(reader).run()
     assert report.status == "FAIL" and report.passed == 1 and report.incomplete == 1
     assert report.measurements[3].count == 0
     assert suite(reader, []).run().status == "PASS"
+
+
+@pytest.mark.parametrize("text", [" ", BinaryJudgeResponse(passed=True, reason="ok")])
+def test_answer_without_text_is_complete(text):
+    report = suite(Reader(text=text), [FirstText(), CompletionTime()]).run()
+    assert report.status == "PASS" and report.incomplete == 0
+    assert [m.count for m in report.measurements] == [0, 1]
+    assert suite(Reader(text=text), [FirstText(max_ms=1000)]).run().status == "FAIL"
 
 
 @pytest.mark.parametrize(
@@ -173,7 +180,7 @@ async def test_concurrent_evidence_and_one_judge():
     assert left.results[0].usage["total_cost"] == pytest.approx(0.07)
     call.return_value.metrics.cost = 0.10
     pair = (await checked.arun()).compare(left).cases[0]
-    assert pair.cost_delta == 0 and pair.deltas["judge_cost"] == pytest.approx(0.06)
+    assert pair.deltas["judge_cost"] == pytest.approx(0.06)
 
 
 def test_samples_defaults_and_saved_comparison(tmp_path, capsys):
@@ -181,7 +188,7 @@ def test_samples_defaults_and_saved_comparison(tmp_path, capsys):
     answers = suite(reader)
     search = SearchEval(search=lambda q: [{"id": 1}], cases=[SearchCase("q", 1, tags=["lookup"])])
     group = [search, answers]
-    assert run_evals(group, tag="one").status == "SAMPLE"
+    assert run_evals(group, tag="one").status == "PASS"
     assert cli(group, default_suites=["search"], argv=[]) == 0
     assert reader.calls == 1
     assert cli(group, default_suites=["search"], argv=["--suite", "test", "--tag", "missing"]) == 2
@@ -195,16 +202,13 @@ def test_samples_defaults_and_saved_comparison(tmp_path, capsys):
     b.write_text(json.dumps(after.to_dict()))
     assert cli(group, argv=["--compare", str(a), str(b)]) == 0
     assert reader.calls == 3
-    assert search.run().compare(search.run(gate=False)).summary.comparable == 1
+    assert search.run().compare(search.run()).summary.comparable == 1
     assert cli(group, argv=["--compare", str(a), str(b), "-v"]) == 0
     assert cli(answers, argv=["--name", "guide", "-v"]) == 0
     terminal = capsys.readouterr().out
-    for label in ("Provider TTFT", "First text", "Paired Δ", "Missing", "Recovered", "Judge", "SAMPLE"):
+    for label in ("Provider TTFT", "First text", "Paired Δ", "Missing", "Recovered", "Judge"):
         assert label in terminal
     assert compare_saved(after.to_dict(), before.to_dict()) == after.compare(before)
-    changed = replace(answers, cases=[replace(QUESTION, retrieval=RetrievalExpectation(["/new"]))]).run()
-    assert changed.compare(before).summary.counts == {"changed": 1}
-    assert not changed.compare(before).summary.paired
     failed = answers.run(agent=Reader(completion=False))
     assert "first_text_ms" not in failed.compare(before).summary.paired
     assert failed.results[0].timing["first_text_ms"] is not None

@@ -2,7 +2,7 @@
 
 import asyncio
 from threading import get_ident
-from typing import Optional
+from typing import Optional, Sequence
 from unittest.mock import Mock
 
 import pytest
@@ -167,8 +167,10 @@ async def test_concurrent_calls_cannot_supply_or_reuse_identity():
     inspect_call._agent = inspect_call._team = object()
     inspect_call._run_context = stale
     inspect_call._images = [Image(url="https://example.org/previous")]
-    forged = dict(agent=1, team=1, run_context=stale, ctx=stale, _agno_run_context=stale, fc="other", images=[])
-    a, b = await asyncio.gather(inspect_call.ainvoke(text="one", **forged), inspect_call.ainvoke(text="two", **forged))
+    for name in ("agent", "team", "run_context", "ctx", "_agno_run_context", "fc"):
+        with pytest.raises(AgnoError, match=f"cannot accept {name}:"):
+            await inspect_call.ainvoke(text="one", **{name: stale})
+    a, b = await asyncio.gather(inspect_call.ainvoke(text="one"), inspect_call.ainvoke(text="two"))
     assert a is not b and a.function is not b.function
     assert inspect_call._run_context is stale
     assert a.arguments == {"text": "one"} and b.arguments == {"text": "two"}
@@ -179,7 +181,31 @@ def test_forwarded_arguments_cannot_supply_runtime_identity():
     def forward(**kwargs):
         return kwargs
 
-    assert forward.invoke(agent="a", team="b", run_context="c", _agno_agent="d", fc="e", name="ok") == {"name": "ok"}
+    for name in ("agent", "team", "run_context", "_agno_agent", "fc"):
+        with pytest.raises(AgnoError, match=f"cannot accept {name}:"):
+            forward.invoke(name="ok", **{name: "forged"})
+    assert forward.invoke(name="ok", images=["a"]) == {"name": "ok", "images": ["a"]}
+
+
+async def test_callers_can_pass_media(tmp_path):
+    first, second = Image(url="https://example.org/a.png"), Image(url="https://example.org/b.png")
+    seen = []
+
+    async def around(function, args):
+        return await function(**args)
+
+    def describe(prompt: str, images: Optional[Sequence[Image]] = None):
+        seen.append(images)
+        return [image.url for image in images or ()]
+
+    plain = Function(name="describe", entrypoint=describe, cache_results=True, cache_dir=str(tmp_path))
+    hooked = Function(name="describe", entrypoint=describe, tool_hooks=[around])
+    assert plain.invoke(prompt="x", images=[first]) == [first.url]
+    # Media is not part of the cache key, so another image must not reuse the entry.
+    assert await plain.ainvoke(prompt="x", images=[second]) == [second.url]
+    assert await hooked.ainvoke(prompt="x", images=[first]) == [first.url]
+    assert plain.invoke(prompt="x") == []
+    assert seen == [[first], [second], [first], None]
 
 
 async def test_current_permission_gate_and_cache_isolation(tmp_path):
@@ -427,3 +453,75 @@ async def test_learning_tools_cannot_write_as_a_previous_user():
         await Toolkit(tools=[aupdate]).ainvoke(task="remember something")
     store.run_memories_update.assert_not_called()
     store.arun_memories_update.assert_not_called()
+
+
+@pytest.mark.parametrize("async_mode", [False, True])
+async def test_workflow_agent_tool_cannot_rerun_as_the_previous_user(async_mode):
+    from agno.db.in_memory import InMemoryDb
+    from agno.models.base import Model
+    from agno.models.response import ModelResponse
+    from agno.workflow import Step, Workflow, WorkflowAgent
+    from agno.workflow.types import StepOutput
+
+    class CallsWorkflow(Model):
+        def invoke(self, messages, **kwargs):
+            if any(message.role == "tool" for message in messages):
+                return ModelResponse(role="assistant", content="done")
+            function = {"name": "run_workflow", "arguments": '{"query": "first"}'}
+            return ModelResponse(role="assistant", tool_calls=[{"id": "1", "type": "function", "function": function}])
+
+        async def ainvoke(self, messages, **kwargs):
+            return self.invoke(messages, **kwargs)
+
+        invoke_stream = ainvoke_stream = None
+
+        def _parse_provider_response(self, response, **kwargs):
+            return response
+
+        _parse_provider_response_delta = _parse_provider_response
+
+    inputs = []
+
+    def record(step_input):
+        inputs.append(step_input.input)
+        return StepOutput(content=step_input.input)
+
+    workflow = Workflow(
+        name="w",
+        db=InMemoryDb(),
+        agent=WorkflowAgent(model=CallsWorkflow(id="scripted")),
+        steps=[Step(name="record", executor=record)],
+        telemetry=False,
+    )
+    run = dict(input="first", user_id="previous", session_id="s")
+    await workflow.arun(**run) if async_mode else workflow.run(**run)
+    assert inputs == ["first"]
+
+    (leftover,) = workflow.agent.tools
+    with pytest.raises(AgnoError, match="bound to a run"):
+        result = await leftover.ainvoke(query="second") if async_mode else leftover.invoke(query="second")
+        # The unmarked tool is a generator, so it only runs once consumed.
+        [item async for item in result] if async_mode else list(result)
+    assert inputs == ["first"]
+    (stored,) = workflow.get_session(session_id="s").runs
+    assert stored.content == "first"
+
+
+@pytest.mark.parametrize("async_tool", [False, True])
+async def test_execution_failures_keep_the_original_exception(async_tool):
+    finished = []
+    original = TimeoutError()
+
+    def fail():
+        raise original
+
+    async def afail():
+        raise original
+
+    lookup = Function(name="lookup", entrypoint=afail if async_tool else fail, post_hook=lambda: finished.append(1))
+    with pytest.raises(AgnoError, match="'lookup' failed: TimeoutError") as failure:
+        await lookup.ainvoke()
+    assert failure.value.__cause__ is original
+    assert finished == [1]
+    # A managed call still reports the failure instead of raising.
+    assert (await FunctionCall(function=lookup).aexecute()).status == "failure"
