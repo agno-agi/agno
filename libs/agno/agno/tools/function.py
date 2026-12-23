@@ -1697,11 +1697,19 @@ class Function(BaseModel):
                 / "standalone"
                 / self._standalone_cache_namespace
             )
-        # A catch-all **kwargs can forward identity arguments even when the
-        # entrypoint does not declare them. FunctionCall handles typed aliases.
-        for key in (*IDENTITY_INJECTED_PARAMS, "fc"):
-            arguments.pop(key, None)
+        if function.entrypoint is not None:
+            from inspect import signature
+
+            parameters = signature(function.entrypoint).parameters
+            for name in MEDIA_INJECTED_PARAMS:
+                if name in parameters and name in arguments:
+                    setattr(function, f"_{name}", arguments.pop(name))
         call = FunctionCall(function=function, arguments=arguments)
+        reserved = sorted((call._identity_owned_params() | {"fc"}) & set(arguments))
+        if reserved:
+            raise AgnoError(
+                f"Tool '{self.name}' cannot accept {', '.join(reserved)}: reserved for the Agent or Team running it."
+            )
         call._standalone = True
         return call
 

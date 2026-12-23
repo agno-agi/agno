@@ -2,7 +2,7 @@
 
 import asyncio
 from threading import get_ident
-from typing import Optional
+from typing import Optional, Sequence
 from unittest.mock import Mock
 
 import pytest
@@ -167,8 +167,10 @@ async def test_concurrent_calls_cannot_supply_or_reuse_identity():
     inspect_call._agent = inspect_call._team = object()
     inspect_call._run_context = stale
     inspect_call._images = [Image(url="https://example.org/previous")]
-    forged = dict(agent=1, team=1, run_context=stale, ctx=stale, _agno_run_context=stale, fc="other", images=[])
-    a, b = await asyncio.gather(inspect_call.ainvoke(text="one", **forged), inspect_call.ainvoke(text="two", **forged))
+    for name in ("agent", "team", "run_context", "ctx", "_agno_run_context", "fc"):
+        with pytest.raises(AgnoError, match=f"cannot accept {name}:"):
+            await inspect_call.ainvoke(text="one", **{name: stale})
+    a, b = await asyncio.gather(inspect_call.ainvoke(text="one"), inspect_call.ainvoke(text="two"))
     assert a is not b and a.function is not b.function
     assert inspect_call._run_context is stale
     assert a.arguments == {"text": "one"} and b.arguments == {"text": "two"}
@@ -179,7 +181,31 @@ def test_forwarded_arguments_cannot_supply_runtime_identity():
     def forward(**kwargs):
         return kwargs
 
-    assert forward.invoke(agent="a", team="b", run_context="c", _agno_agent="d", fc="e", name="ok") == {"name": "ok"}
+    for name in ("agent", "team", "run_context", "_agno_agent", "fc"):
+        with pytest.raises(AgnoError, match=f"cannot accept {name}:"):
+            forward.invoke(name="ok", **{name: "forged"})
+    assert forward.invoke(name="ok", images=["a"]) == {"name": "ok", "images": ["a"]}
+
+
+async def test_callers_can_pass_media(tmp_path):
+    first, second = Image(url="https://example.org/a.png"), Image(url="https://example.org/b.png")
+    seen = []
+
+    async def around(function, args):
+        return await function(**args)
+
+    def describe(prompt: str, images: Optional[Sequence[Image]] = None):
+        seen.append(images)
+        return [image.url for image in images or ()]
+
+    plain = Function(name="describe", entrypoint=describe, cache_results=True, cache_dir=str(tmp_path))
+    hooked = Function(name="describe", entrypoint=describe, tool_hooks=[around])
+    assert plain.invoke(prompt="x", images=[first]) == [first.url]
+    # Media is not part of the cache key, so another image must not reuse the entry.
+    assert await plain.ainvoke(prompt="x", images=[second]) == [second.url]
+    assert await hooked.ainvoke(prompt="x", images=[first]) == [first.url]
+    assert plain.invoke(prompt="x") == []
+    assert seen == [[first], [second], [first], None]
 
 
 async def test_current_permission_gate_and_cache_isolation(tmp_path):

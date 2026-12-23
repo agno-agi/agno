@@ -35,15 +35,17 @@ under the same name count as one tool. Unknown or ambiguous names raise `ValueEr
 
 - The return value keeps its Python type. For `ToolResult`, check `result.is_error`
   before using `result.content` or `result.structured_content`. Media and metadata
-  stay on the result. A failed execution without a result raises `agno.exceptions.AgnoError`.
+  stay on the result. A failed execution without a result raises `agno.exceptions.AgnoError`,
+  with the original exception as its `__cause__`.
 - `ainvoke()` prefers async code and runs synchronous tools in a worker. Cancelling
   the await cannot stop work already running in a thread. Use `ainvoke()` for
   async tools or hooks. Generators stay lazy. Iterate the returned generator
   with `for` or `async for`. Iteration errors surface during consumption.
-- Standalone calls run the tool's validation and hooks with no Agent, Team, run
-  context or attached media. Active caller permissions still apply. A failed
-  pre-hook stops the call. Use an Agent or Team for managed connections,
-  approvals, user input and external execution.
+- Standalone calls run the tool's validation and hooks with no Agent, Team or run
+  context. Passing `agent`, `team`, `run_context` or `fc` raises `AgnoError`. Tools
+  that declare `images`, `videos`, `audios` or `files` receive the values you pass.
+  Active caller permissions still apply. A failed pre-hook stops the call. Use an
+  Agent or Team for managed connections, approvals, user input and external execution.
 - Reuse the original tool for direct calls. Tools built for a specific run,
   such as knowledge search with a bound response, raise `AgnoError`.
   Standalone caches are separate from run caches. Bound methods and closures
