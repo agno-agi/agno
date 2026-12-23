@@ -724,7 +724,11 @@ def attach_routes(
             )
 
         # Resolved before the run: get_scoped_user_id raises 403 and the eval below makes real model calls.
-        creator_user_id = get_scoped_user_id(request) or getattr(request.state, "user_id", None)
+        # A scheduled run belongs to the forwarded schedule owner, never the scheduler sentinel.
+        state_user_id = getattr(request.state, "user_id", None)
+        creator_user_id = get_scoped_user_id(request) or (
+            _schedule_owner_from_header(request) if state_user_id == INTERNAL_SCHEDULER_USER_ID else state_user_id
+        )
 
         if eval_run_input.agent_id and eval_run_input.team_id:
             raise HTTPException(status_code=400, detail="Only one of agent_id or team_id must be provided")
@@ -800,6 +804,13 @@ def attach_routes(
 
         else:
             raise HTTPException(status_code=400, detail="One of agent_id or team_id must be provided")
+
+        # Single evals call arun without a user or session. Bind the request-local copy
+        # to the caller and keep the evaluation out of the target's configured chat.
+        target = agent if agent is not None else team
+        if creator_user_id is not None and isinstance(target, (Agent, Team)):
+            target.user_id = creator_user_id
+            target.session_id = None
 
         # Run the evaluation
         eval_run: Optional[EvalSchema] = None
