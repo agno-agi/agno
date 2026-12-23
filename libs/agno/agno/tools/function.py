@@ -3254,7 +3254,7 @@ class ToolResult(BaseModel):
 def _public_json(value: Any) -> Any:
     """Normalize typed leaves once, without silently stringifying keys or non-finite numbers."""
     if isinstance(value, BaseModel):
-        value = value.model_dump(mode="json", by_alias=True, exclude_unset=True)
+        value = value.model_dump(mode="json", by_alias=True)
     if isinstance(value, dict):
         if not all(isinstance(key, str) for key in value):
             raise ValueError("structured_content requires string keys")

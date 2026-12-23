@@ -1228,7 +1228,7 @@ async def test_structured_tool_with_constraints_and_typed_dict():
         assert calls == ["test", "offline", "bad", "missing"]
 
 
-async def test_toolkit_model_schema_uses_public_aliases_and_omitted_defaults():
+async def test_toolkit_model_schema_uses_public_aliases_and_defaults():
     from datetime import date
     from enum import Enum
 
@@ -1262,7 +1262,7 @@ async def test_toolkit_model_schema_uses_public_aliases_and_omitted_defaults():
         assert set(fields) == {"publishedOn", "kind"}
         result = await client.call_tool("read", {"path": "/a"})
         assert not result.is_error and result.content[0].text == "How to handle errors and failed requests."
-        assert result.structured_content == {"page": {"publishedOn": "2026-01-02", "kind": "page"}}
+        assert result.structured_content == {"page": {"publishedOn": "2026-01-02", "kind": "page"}, "omitted_count": 0}
 
 
 async def test_empty_object_and_media_override_metadata_without_a_schema():

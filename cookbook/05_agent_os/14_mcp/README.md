@@ -217,8 +217,8 @@ Use `from agno.tools import ToolResult, tool` and annotate the function with
 `-> ToolResult`. Agents and teams read `content`. MCP clients get that text
 plus any media. Pass a dictionary or a Pydantic model as `structured_content`
 to publish a separate JSON object, including `{}`. Agno uses public aliases
-and omits unset model fields. To include defaults, pass the result of
-`model_dump(mode="json", by_alias=True)` explicitly.
+and includes default values. To omit unset fields, pass the result of
+`model_dump(mode="json", by_alias=True, exclude_unset=True)` explicitly.
 
 `@tool(output_schema=Book)` publishes the successful response schema and
 validates the object without rewriting it. A Pydantic model or a

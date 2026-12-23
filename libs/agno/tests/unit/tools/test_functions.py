@@ -1,6 +1,6 @@
 import sys
 from inspect import isasyncgen, isawaitable
-from typing import Annotated, Any, Callable, Dict, List, Optional, Union
+from typing import Annotated, Any, Callable, Dict, List, Literal, Optional, Union
 
 import pytest
 from pydantic import BaseModel, BeforeValidator, Field, ValidationError
@@ -4968,3 +4968,48 @@ async def test_nested_output_schema_rejects_undeclared_fields(monkeypatch, bare_
             else:
                 assert result.status == "failure" and result.result.structured_content is None
                 assert "private" not in result.error
+
+
+@pytest.mark.parametrize("bare_sdk", [True, False])
+@pytest.mark.parametrize("use_async", [True, False])
+async def test_structured_model_keeps_a_default_list_filled_in_place(monkeypatch, bare_sdk, use_async):
+    if bare_sdk:
+        monkeypatch.setitem(sys.modules, "jsonschema", None)
+
+    class Results(BaseModel):
+        hits: List[str] = []
+        note: Optional[str] = None
+
+    @tool(output_schema=Results)
+    def search() -> ToolResult:
+        results = Results()
+        results.hits.append("a")
+        return ToolResult(content="1 hit", structured_content=results)
+
+    call = FunctionCall(function=search)
+    result = await call.aexecute() if use_async else call.execute()
+    assert result.status == "success"
+    assert result.result.structured_content == {"hits": ["a"], "note": None}
+
+
+def test_structured_model_keeps_a_defaulted_union_tag():
+    pytest.importorskip("jsonschema")
+
+    class Film(BaseModel):
+        kind: Literal["film"] = "film"
+        title: str
+
+    class Book(BaseModel):
+        kind: Literal["book"] = "book"
+        title: str
+
+    class Results(BaseModel):
+        item: Union[Film, Book] = Field(discriminator="kind")
+
+    @tool(output_schema=Results)
+    def find() -> ToolResult:
+        return ToolResult(content="found", structured_content=Results(item=Book(title="Atlas")))
+
+    result = FunctionCall(function=find).execute()
+    assert result.status == "success"
+    assert result.result.structured_content == {"item": {"kind": "book", "title": "Atlas"}}
