@@ -4191,7 +4191,8 @@ class AsyncSqliteDb(AsyncBaseDb):
 
                 # Apply sorting
                 if sort_by is not None:
-                    stmt = stmt.order_by(getattr(table.c, sort_by) * (1 if sort_order == "asc" else -1))
+                    column = getattr(table.c, sort_by)
+                    stmt = stmt.order_by(column.asc() if sort_order == "asc" else column.desc())
 
                 # Get total count before applying limit and pagination
                 count_stmt = select(func.count()).select_from(stmt.alias())
