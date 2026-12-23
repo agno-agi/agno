@@ -20,7 +20,7 @@ from agno.knowledge.reader.llms_txt_reader import LLMsTxtReader
 from agno.knowledge.reader.page_fetcher import FetchedPage, PageFetcher
 from agno.knowledge.reader.sitemap_reader import SitemapReader
 from agno.knowledge.reader.utils.mdx import DocumentationMarkdown
-from agno.knowledge.reader.utils.public_fetch import afetch_public_page, public_url
+from agno.knowledge.reader.utils.public_fetch import PublicFetchError, afetch_public_page, public_url
 from agno.knowledge.reader.utils.url_validation import is_host_allowed, validate_allowed_hosts
 from agno.knowledge.reader.utils.urls import canonical_page_url, is_sitemap_url
 
@@ -87,8 +87,12 @@ def _error(exc: Exception) -> str:
         return f"HTTP {exc.response.status_code}"
     if isinstance(exc, (asyncio.TimeoutError, httpx.TimeoutException)):
         return "timeout"
+    if isinstance(exc, UnicodeDecodeError):
+        return "Page text must be UTF-8"
+    if isinstance(exc, PublicFetchError):
+        return str(exc)
     if isinstance(exc, ValueError):
-        return "invalid URL, response or download size"
+        return "Invalid URL or response"
     return type(exc).__name__
 
 
@@ -113,6 +117,8 @@ async def _discover(url: str, allowed_hosts: Optional[List[str]] = None, *, sing
     scheduled: set[str] = set()
     reader = LLMsTxtReader()
     explicit_index = is_sitemap_url(url) or _is_markdown_index(url)
+    seed = _candidate(url)
+    section_url = seed.url if not explicit_index and urlsplit(seed.url).path else None
     limited = False
 
     def schedule(target: str, depth: int) -> None:
@@ -140,14 +146,21 @@ async def _discover(url: str, allowed_hosts: Optional[List[str]] = None, *, sing
                 limited = True
                 return
             page = _candidate(target, title, section, description)
-            if _is_markdown_index(requested):
-                # Fumadocs publishes the Markdown for /guide as /llms.mdx/guide.
-                if "/llms.mdx/" in page.url:
-                    path = page.url.replace("/llms.mdx/", "/").removesuffix(".md")
-                    page = _candidate(path + ".md", title, section, description)
-                    page.url = _rendered_url(page.url)
-                elif page.markdown_url:
-                    markdown_pages.setdefault(page.url, page)
+            markdown_index = _is_markdown_index(requested)
+            # Fumadocs publishes the Markdown for /guide as /llms.mdx/guide.
+            if markdown_index and "/llms.mdx/" in page.url:
+                path = page.url.replace("/llms.mdx/", "/").removesuffix(".md")
+                page = _candidate(path + ".md", title, section, description)
+                page.url = _rendered_url(page.url)
+            # Filter before applying the discovery budget and the navigation fallback.
+            if (
+                section_url
+                and page.url not in (section_url, section_url + ".md")
+                and not page.url.startswith(section_url + "/")
+            ):
+                return
+            if markdown_index and page.markdown_url and page.url == canonical_page_url(page.markdown_url):
+                markdown_pages.setdefault(page.url, page)
             pages.setdefault(page.url, page)
 
     if explicit_index:
@@ -211,15 +224,16 @@ async def _discover(url: str, allowed_hosts: Optional[List[str]] = None, *, sing
 
     if queue or limited or len(pages) >= _MAX_CANDIDATES:
         report.warnings.append("Discovery limit reached")
-    if not explicit_index and len(pages) < _MAX_CANDIDATES:
-        seed = _candidate(url)
-        pages.setdefault(seed.url, seed)
+    # A directory can have indexed children without a landing page of its own.
+    if not explicit_index and (not section_url or not pages or url in report.sources):
+        if len(pages) < _MAX_CANDIDATES:
+            pages.setdefault(seed.url, seed)
     # Only associate a Markdown index entry with a rendered page when both
     # are advertised. An arbitrary standalone .md file keeps its own identity.
-    for url, page in markdown_pages.items():
-        rendered = _rendered_url(url)
+    for markdown, page in markdown_pages.items():
+        rendered = _rendered_url(markdown)
         if rendered in pages:
-            pages.pop(url, None)
+            pages.pop(markdown, None)
             page.url = rendered
             pages[rendered] = page
     if not pages:
@@ -232,7 +246,7 @@ def _html(page: Candidate, text: str) -> FetchedPage:
     from bs4 import BeautifulSoup
 
     soup = BeautifulSoup(text, "html.parser")
-    title = page.title or (soup.title.get_text(strip=True) if soup.title else "")
+    title = (soup.title.get_text(strip=True) if soup.title else "") or page.title
     for element in soup(["script", "style", "nav", "header", "footer", "aside", "head"]):
         element.decompose()
     main = soup.find("main") or soup.find("article") or soup.find(role="main") or soup.body or soup
@@ -250,7 +264,16 @@ def _html(page: Candidate, text: str) -> FetchedPage:
 async def _fetch(page: Candidate) -> FetchedPage:
     target = page.fetch_url or page.url
     try:
-        final, raw = await afetch_public_page(target, max_bytes=_MAX_BYTES, deadline=15)
+        try:
+            final, raw = await afetch_public_page(target, max_bytes=_MAX_BYTES, deadline=15)
+        except httpx.HTTPStatusError as exc:
+            # A missing Markdown export can still have a working rendered page.
+            # Only discovery establishes a fallback. Direct requests stay exact.
+            if exc.response.status_code not in (404, 410) or not page.markdown_url or not page.alternate_url:
+                raise
+            target = _rendered_url(target)
+            final, raw = await afetch_public_page(target, max_bytes=_MAX_BYTES, deadline=15)
+            page.fetch_url = target
         if canonical_page_url(_validate(final, None)) not in (canonical_page_url(target), page.url):
             return FetchedPage(page.url, error="Redirected to a different page")
         text = raw.decode()

@@ -49,7 +49,9 @@ async def page_embedder(knowledge: "Knowledge") -> AsyncIterator[Optional[Embedd
         return
     local = copy(embedder)
     local.enable_batch = True
-    local.client_params = {"timeout": 30, "max_retries": 0, **(local.client_params or {})}
+    # Let the SDK handle one transient failure unless Knowledge already owns retries.
+    retries = 0 if knowledge.max_embedding_retries else 1
+    local.client_params = {"timeout": 30, "max_retries": retries, **(local.client_params or {})}
     try:
         yield local
     finally:
@@ -161,7 +163,7 @@ async def resolve_page(knowledge: "Knowledge", page: "Candidate", user_id: Optio
     for candidate in candidates:
         row = await knowledge.aget_content_by_id(page_id(knowledge, candidate, user_id), user_id=user_id)
         if row and page.url == _alternate_url(row):
-            page.alternate_url, page.url = page.url, candidate
+            page.url = candidate
             return
 
 
@@ -193,7 +195,13 @@ async def _page_row(
 
 
 async def record_failure(
-    knowledge: "Knowledge", *, url: str, error: str, fetch_url: Optional[str] = None, user_id: Optional[str] = None
+    knowledge: "Knowledge",
+    *,
+    url: str,
+    error: str,
+    fetch_url: Optional[str] = None,
+    user_id: Optional[str] = None,
+    custom_fetcher: bool = False,
 ) -> None:
     """Keep the last searchable revision and its digest after an unsuccessful refresh."""
     page, previous = await _page_row(
@@ -203,6 +211,8 @@ async def record_failure(
         page = previous
         page.updated_at = int(time.time())
     else:
+        if custom_fetcher or (previous and get_agno_metadata(previous.metadata, "custom_fetcher")):
+            page.metadata = set_agno_metadata(page.metadata, "custom_fetcher", True)
         page.status = ContentStatus.FAILED
         page.status_message = error
         page.metadata = set_agno_metadata(page.metadata, "fetch_url", fetch_url or url)
@@ -304,6 +314,9 @@ async def store_page(
         if publish is None:
             write = vectors.insert
             await asyncio.to_thread(write, content_hash, chunks, filters, **strict_user_id_kwarg(write, user_id))
+            # Some insert-only adapters log write failures without raising.
+            if not await asyncio.to_thread(knowledge._should_skip, content_hash, True, user_id):
+                raise PageStorageError("The vector database did not confirm the write")
         else:
             await asyncio.to_thread(publish, content_hash, chunks, filters, user_id=user_id)
         page.status = ContentStatus.COMPLETED

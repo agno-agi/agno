@@ -185,3 +185,35 @@ async def test_same_page_redirect_keeps_the_source(monkeypatch):
     monkeypatch.setattr(site, "afetch_public_page", AsyncMock(return_value=(url + "/", b"<main>Welcome</main>")))
     page = await site._fetch(site.Candidate(url))
     assert page.ok and page.url == url
+
+
+async def test_section_falls_back_to_navigation_when_indexes_only_have_siblings(serve):
+    serve(
+        {
+            ROOT + "/llms.txt": "- [Other](/elsewhere.md)",
+            ROOT + "/docs": '<a href="/docs/guide">Guide</a><a href="/docs-old">Old</a>',
+        }
+    )
+    result = await site._discover(ROOT + "/docs")
+    assert {page.url for page in result.pages} == {ROOT + "/docs", ROOT + "/docs/guide"}
+
+
+async def test_transport_errors_are_actionable_without_exposing_private_values(monkeypatch):
+    from agno.knowledge.reader.utils import public_fetch
+
+    target = ROOT + "/guide"
+    monkeypatch.setattr(public_fetch, "_resolve", AsyncMock(return_value=[(None, None, None, None, ("1.1.1.1", 443))]))
+    redirect = httpx.Response(301, headers={"Location": "https://www.product.example/guide?token=private"})
+    client = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: redirect))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client)
+    page = await site._fetch(site.Candidate(target))
+    assert "final public URL" in page.error and "private" not in page.error
+    monkeypatch.setattr(site, "afetch_public_page", AsyncMock(return_value=(target, b"caf\xe9")))
+    assert "UTF-8" in (await site._fetch(site.Candidate(target))).error
+    assert "private" not in site._error(ValueError("private"))
+
+
+async def test_indexed_section_does_not_invent_a_landing_page(serve):
+    serve({ROOT + "/llms.txt": "- [Overview](/teams/overview.md)\n- [Other](/other.md)"})
+    result = await site._discover(ROOT + "/teams")
+    assert [page.url for page in result.pages] == [ROOT + "/teams/overview.md"]

@@ -50,7 +50,7 @@ def _words(text: str) -> set[str]:
     return {w.removesuffix("s") for w in re.findall(r"\w+", text.lower()) if len(w) > 2}
 
 
-def _rank(pages: list[Candidate], instructions: str) -> list[Candidate]:
+def _rank(pages: list[Candidate], instructions: str, seed: str = "") -> list[Candidate]:
     """Score useful entry points, then discount repeated pages from one section."""
     topics = _words(instructions) - _words(
         "focus on the and for with using how build building about pages documentation"
@@ -61,7 +61,7 @@ def _rank(pages: list[Candidate], instructions: str) -> list[Candidate]:
         path = urlsplit(page.url).path.strip("/").lower()
         leaf = path.split("/")[-1].replace("-", " ")
         title = f"{leaf} {page.title.lower()}"
-        points = 14 if not path and not topics else 0
+        points = 14 if not topics and (not path or page.url == seed) else 0
         points += 9 if _START.search(title) else 7 if _OVERVIEW.search(title) else 0
         points += 3 if page.section.lower() in ("get started", "getting started", "welcome") else 0
         if page.title.lower().startswith(("what is ", "what are ", "build ", "run ")):
@@ -139,7 +139,7 @@ Developer goal: {instructions or "Help a new user understand and start using thi
     if invalid:
         report.warnings.append("Ignored duplicate or invalid model selections.")
     report.selection = "model"
-    if instructions and not invalid:
+    if instructions and (ids or not invalid):
         if not ids:
             report.warnings.append("No pages matched the selection instructions.")
         return [ranked[i] for i in ids[:limit]]
@@ -176,6 +176,7 @@ async def _ingest(
     from agno.exceptions import EmbeddingError
     from agno.knowledge._ingest_storage import PageStorageError, page_embedder, record_failure, resolve_page, store_page
     from agno.knowledge.reader._website_ingest import _discover, _extract
+    from agno.knowledge.reader.utils.urls import canonical_page_url
 
     start = monotonic()
     report = IngestionReport()
@@ -194,24 +195,30 @@ async def _ingest(
     report.warnings.extend(discovery.warnings)
     report.discovered = len(discovery.pages)
     progress(f"Found {report.discovered:,} pages")
-    ranked = await asyncio.to_thread(_rank, discovery.pages, instructions or "")
+    ranked = await asyncio.to_thread(_rank, discovery.pages, instructions or "", canonical_page_url(url))
     selected = ranked[:max_pages]
     if max_pages == 1:
         report.selection = "single"
     elif model is not None and ranked and (len(ranked) > max_pages or instructions):
         selected = await _select(ranked, min(max_pages, len(ranked)), instructions or "", model, report)
+    # Two index entries may resolve to the same previously paired page.
+    unique: dict[str, Candidate] = {}
     for page in selected:
         await resolve_page(knowledge, page, user_id)
-    report.selected = [page.url for page in selected]
+        if page.url not in unique or page.markdown_url:
+            unique[page.url] = page
+    selected = list(unique.values())
+    report.selected = list(unique)
     progress(f"Selected {len(selected)} pages ({report.selection})")
     fetched = await _extract(selected, allowed_hosts=allowed_hosts, page_fetcher=page_fetcher)
     async with page_embedder(knowledge) as embedder:
         provider_error = None
         for position, (page, result) in enumerate(zip(selected, fetched), 1):
             title = result.title or page.title
-            if provider_error:
-                error = result.error or provider_error
-            elif result.ok and result.content:
+            if provider_error and not result.error:
+                report.failed[page.url] = provider_error
+                continue
+            if result.ok and result.content:
                 try:
                     status = await store_page(
                         knowledge,
@@ -242,7 +249,14 @@ async def _ingest(
             report.failed[page.url] = error
             progress(f"[{position}/{len(selected)}] Failed {page.url} ({error})")
             try:
-                await record_failure(knowledge, url=page.url, fetch_url=page.fetch_url, error=error, user_id=user_id)
+                await record_failure(
+                    knowledge,
+                    url=page.url,
+                    fetch_url=page.fetch_url,
+                    error=error,
+                    user_id=user_id,
+                    custom_fetcher=page_fetcher is not None,
+                )
             except Exception:
                 report.warnings.append(f"Could not save failure status for {page.url}")
     report.seconds = round(monotonic() - start, 3)

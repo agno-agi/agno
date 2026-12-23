@@ -71,8 +71,8 @@ async def test_model_sees_only_bounded_metadata_once():
         agent.return_value.arun = AsyncMock(return_value=SimpleNamespace(content={"ids": [3, -1, 3, 170, 2]}))
         report = IngestionReport()
         result = await _select(pages, 3, "teams", model, report)
-        assert result == [pages[3], pages[2], pages[0]]
-        assert report.selection == "fallback" and len(report.warnings) == 2
+        assert result == [pages[3], pages[2]]
+        assert report.selection == "model" and len(report.warnings) == 1
         params = agent.call_args.kwargs
         assert "teams" in params["instructions"] and injection not in params["instructions"]
         assert params["output_schema"] and not params.get("tools")
@@ -298,6 +298,7 @@ def test_provider_failure_stops_the_run_without_per_chunk_calls(kb, site, vector
     with patch("agno.knowledge.embedder.openai.AsyncOpenAI", return_value=client):
         report = kb.ingest(url=SITE, max_pages=3, instructions="teams")
     assert len(report.failed) == 3 and report.warnings
+    assert kb.get_content()[1] == 1  # Don't create rows for unattempted pages.
     assert not vector_db.writes
     create.assert_awaited_once()
     assert len(create.await_args.kwargs["input"]) > 1
@@ -381,7 +382,8 @@ def test_direct_refresh_preserves_title_from_index(kb, site, vector_db):
 
 
 @pytest.mark.asyncio
-async def test_legacy_tool_registration_respects_overrides(kb):
+@pytest.mark.parametrize("intelligent", [False, True])
+async def test_tool_registration_respects_overrides(kb, intelligent):
     class RestrictedTools(KnowledgeManagementTools):
         def ingest_url(self, run_context, url, max_pages=None):
             return "denied"
@@ -389,7 +391,7 @@ async def test_legacy_tool_registration_respects_overrides(kb):
         async def aingest_url(self, run_context, url, max_pages=None):
             return "denied"
 
-    tools = RestrictedTools(knowledge=kb)
+    tools = RestrictedTools(knowledge=kb, intelligent=intelligent)
     ctx = RunContext(run_id="r", session_id="s")
     with patch.object(kb, "insert") as insert, patch.object(kb, "ainsert") as ainsert:
         assert tools.functions["ingest_url"].entrypoint(ctx, SITE) == "denied"
@@ -453,3 +455,144 @@ def test_agentos_cannot_replace_custom_extraction_with_raw_html(kb, site, vector
     assert url in kb.ingest(url=url, max_pages=1).failed
     assert kb.ingest(url=url, max_pages=1, page_fetcher=fetcher).skipped == [url]
     assert len(vector_db.writes) == 1
+
+
+def test_seed_path_anchors_selection(kb, site):
+    paths = ["docs", "docs/agents", "docs/teams", "docs-old", "features/cloud", "products/enterprise", "tutorials"]
+    site[SITE + "/llms.txt"] = "- [Outside](/outside.md)"
+    site[SITE + "/sitemap.xml"] = "<urlset>" + "".join(f"<url><loc>{SITE}/{p}</loc></url>" for p in paths) + "</urlset>"
+    site.update({f"{SITE}/{p}": "<main>Details</main>" for p in paths})
+    report = kb.ingest(url=SITE + "/docs", max_pages=3)
+    assert report.indexed == [f"{SITE}/{path}" for path in paths[:3]]
+
+
+@pytest.mark.parametrize("atomic", [True, False])
+def test_html_title_is_stable_across_selection_and_direct_refresh(kb, site, vector_db, atomic):
+    if not atomic:
+        del vector_db._replace_ingested_page
+    url = SITE + "/guide"
+    site[SITE + "/llms.txt"] = "- [Overview](/guide)"
+    site.pop(SITE + "/sitemap.xml")
+    site[url] = "<html><title>Overview | Product</title><main>Instructions</main></html>"
+    site[SITE] = "<main>Welcome</main>"
+    assert url in kb.ingest(url=SITE).indexed
+    assert kb.ingest(url=url, max_pages=1).skipped == [url]
+    assert url in kb.ingest(url=SITE).skipped
+    assert len(vector_db.writes) == 2
+
+
+def test_duplicate_ids_do_not_expand_a_focused_request(kb, site):
+    pytest.importorskip("openai")
+    with patch("agno.agent.Agent.arun", new=AsyncMock(return_value=SimpleNamespace(content={"ids": [1, 1]}))):
+        report = kb.ingest(url=SITE, instructions="Only one team guide", model="openai:gpt-6.1-terra")
+    assert len(report.selected) == 1 and report.warnings
+
+
+def test_index_with_both_urls_refreshes_a_paired_page_once(kb, site, vector_db):
+    url = SITE + "/teams/overview"
+    kb.ingest(url=SITE, instructions="teams", max_pages=2)
+    site[url] = "<main>Other version</main>"
+    index = SITE + "/sitemap.xml"
+    site[index] = f"<urlset><url><loc>{url}</loc></url><url><loc>{url}.md</loc></url></urlset>"
+    report = kb.ingest(url=index)
+    assert report.selected == report.skipped == [url]
+    assert len(vector_db.writes) == 2
+
+
+def test_first_insert_must_be_confirmed_before_marking_complete(kb, site, vector_db):
+    del vector_db._replace_ingested_page
+    url = SITE + "/teams/overview.md"
+    with patch.object(vector_db, "insert", return_value=None):
+        report = kb.ingest(url=url, max_pages=1)
+    assert "did not confirm" in report.failed[url]
+    assert kb.ingest(url=url, max_pages=1).indexed == [url]
+
+
+def test_failed_custom_fetch_keeps_provider_requirement(kb, site):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from agno.os.routers.knowledge import get_knowledge_router
+
+    url = SITE + "/teams/overview.md"
+    fetcher = SimpleNamespace(afetch_many=AsyncMock(side_effect=TimeoutError))
+    assert url in kb.ingest(url=url, max_pages=1, page_fetcher=fetcher).failed
+    row = kb.get_content()[0][0]
+    app = FastAPI()
+    app.include_router(get_knowledge_router([kb]))
+    response = TestClient(app).post(f"/knowledge/content/{row.id}/refresh")
+    assert response.status_code == 400 and "page_fetcher" in response.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_website_rows_cannot_be_changed_through_another_collection(kb, site, vector_db):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from agno.knowledge.content import Content
+    from agno.os.routers.knowledge import get_knowledge_router
+
+    other = Knowledge(name="Other", content_db=kb.content_db, vector_db=vector_db)
+    url = SITE + "/teams/overview.md"
+    assert (await kb.aingest(url=url, max_pages=1)).indexed == [url]
+    row = kb.get_content()[0][0]
+    app = FastAPI()
+    app.include_router(get_knowledge_router([other]))
+    client = TestClient(app)
+    endpoint = f"/knowledge/content/{row.id}"
+    assert client.get(endpoint).status_code == 404
+    assert client.get(endpoint + "/status").status_code == 404
+    assert client.delete(endpoint).status_code == 404
+    assert other.get_content_by_id(row.id) is None
+    assert other.patch_content(Content(id=row.id, name="Wrong collection")) is None
+    assert not other.remove_content_by_id(row.id)
+    assert not await other.aremove_content_by_id(row.id)
+    assert kb.get_content_by_id(row.id).name == row.name
+
+
+@pytest.mark.parametrize("retries", [0, 1])
+def test_transient_rate_limit_recovers_with_one_retry(kb, site, vector_db, retries):
+    import httpx
+
+    openai = pytest.importorskip("openai")
+    from agno.knowledge.embedder.openai import OpenAIEmbedder
+
+    calls = []
+
+    def respond(request):
+        calls.append(request.url.path)
+        if len(calls) == 1:
+            return httpx.Response(429, headers={"retry-after-ms": "1"}, json={"error": {"message": "Busy"}})
+        return httpx.Response(200, json={"data": [{"index": 0, "embedding": [1.0, 0.0]}], "model": "test"})
+
+    def client(**kwargs):
+        return openai.AsyncOpenAI(http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)), **kwargs)
+
+    vector_db.embedder = OpenAIEmbedder(api_key="unused", dimensions=2)
+    kb.max_embedding_retries = retries
+    kb.embedding_retry_backoff = 0
+    url = SITE + "/teams/overview.md"
+    with patch("agno.knowledge.embedder.openai.AsyncOpenAI", side_effect=client):
+        assert kb.ingest(url=url, max_pages=1).indexed == [url]
+    assert len(calls) == 2
+
+
+def test_missing_markdown_uses_rendered_page_only_during_discovery(kb, site, vector_db):
+    import httpx
+
+    url = SITE + "/teams/overview"
+    md = url + ".md"
+    site[md] = "# Guide\n\nUseful content"
+    site[url] = "<main>Rendered instructions</main>"
+    assert url in kb.ingest(url=SITE, instructions="teams", max_pages=2).indexed
+
+    async def fetch(target, **kwargs):
+        if target == md:
+            httpx.Response(404, request=httpx.Request("GET", target)).raise_for_status()
+        return target, site[target].encode()
+
+    with patch("agno.knowledge.reader._website_ingest.afetch_public_page", fetch):
+        assert kb.ingest(url=md, max_pages=1).failed[url] == "HTTP 404"
+        assert url in kb.ingest(url=SITE, instructions="teams", max_pages=2).updated
+        assert "Rendered instructions" in vector_db.upserted_documents[-1].content
+        assert kb.ingest(url=url, max_pages=1).skipped == [url]
