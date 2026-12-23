@@ -376,6 +376,22 @@ async def aattach_waiting_on(queue_worker: Any, run_id: str, body: Dict[str, Any
     return body
 
 
+async def areport_live_ticket(queue_worker: Any, run_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    """Report a failed run as PENDING or RUNNING while its ticket still has work to do, such as a retry."""
+    if queue_worker is None or body.get("status") != "ERROR":
+        return body
+    try:
+        job = await queue_worker.store.get_job(run_id)
+    except Exception as e:
+        log_debug(f"Could not read the ticket of failed run {run_id}: {e}")
+        return body
+    if job is None or job.get("job_type", "run") != "run" or job.get("status") not in ("queued", "running"):
+        return body
+    live = {**body, "status": ticket_status_to_api(job["status"])}
+    live.pop("error_cause", None)
+    return live
+
+
 def _is_component_factory(candidate: "RegisteredComponent") -> bool:
     from agno.agent.factory import AgentFactory
     from agno.team.factory import TeamFactory
@@ -806,16 +822,23 @@ class QueueWorker:
         store cannot be cloned (no db_url - e.g. injected engine, or the
         in-memory store)."""
         db_url = getattr(self.store, "db_url", None)
-        if not isinstance(db_url, str) or not db_url:
+        if not db_url:
             return None
         try:
+            if not isinstance(db_url, str):
+                from sqlalchemy.engine import URL
+
+                if not isinstance(db_url, URL):
+                    return None
             clone = type(self.store)(
                 db_url=db_url,
                 db_schema=getattr(self.store, "db_schema", None),
                 job_table=getattr(self.store, "job_table_name", None),
             )
         except Exception as e:
-            log_warning(f"Could not build a heartbeat-thread instance of {type(self.store).__name__}: {e}")
+            log_warning(
+                f"Could not build a heartbeat-thread instance of {type(self.store).__name__}: {type(e).__name__}"
+            )
             return None
         # The clone must verifiably address the SAME rows: a store type whose
         # table/schema did not round-trip through this constructor call would
