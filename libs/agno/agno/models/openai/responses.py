@@ -106,6 +106,7 @@ class OpenAIResponses(Model):
     role_map: Dict[str, str] = field(
         default_factory=lambda: {
             "system": "developer",
+            "developer": "developer",
             "user": "user",
             "assistant": "assistant",
             "tool": "tool",
@@ -795,9 +796,10 @@ class OpenAIResponses(Model):
                 )
                 replayed_reasoning = True
 
-            if message.role in ["user", "system"]:
+            if message.role in ["user", "system", "developer"]:
                 message_dict: Dict[str, Any] = {
-                    "role": self.role_map[message.role],
+                    # A role_map set by the caller may not name every role
+                    "role": self.role_map.get(message.role, message.role),
                     "content": message.get_content(use_compressed_content=compress_tool_results),
                 }
                 message_dict = {k: v for k, v in message_dict.items() if v is not None}
@@ -863,7 +865,11 @@ class OpenAIResponses(Model):
                 # Resend the commentary that came with the calls, ahead of them as the model wrote it
                 if phase is not None and message.content:
                     formatted_messages.append(
-                        {"role": self.role_map[message.role], "content": message.content, "phase": phase}
+                        {
+                            "role": self.role_map.get(message.role, message.role),
+                            "content": message.content,
+                            "phase": phase,
+                        }
                     )
                 for tool_call in message.tool_calls:
                     function_call: Dict[str, Any] = {
@@ -879,7 +885,10 @@ class OpenAIResponses(Model):
             elif message.role == "assistant":
                 # Handle null content by converting to empty string
                 content = message.content if message.content is not None else ""
-                assistant_input: Dict[str, Any] = {"role": self.role_map[message.role], "content": content}
+                assistant_input: Dict[str, Any] = {
+                    "role": self.role_map.get(message.role, message.role),
+                    "content": content,
+                }
                 # Resend the phase the model assigned to this message
                 if phase is not None:
                     assistant_input["phase"] = phase
