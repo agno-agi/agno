@@ -367,6 +367,18 @@ async def test_registered_async_timeout_and_concurrency():
     assert "Timeout" in report.results[0].error
 
 
+@pytest.mark.parametrize("args", [["--tag", "empty"], ["--limit", "1"]])
+def test_empty_only_search_selection_rejected_before_setup(args):
+    from agno.eval import cli
+
+    cases = [SearchCase("stub", 1, tags=["empty"], expect_empty=True), SearchCase("hit", 2)]
+    search = SearchEval(search=lambda q: [], cases=cases)
+    setup = AsyncMock()
+    assert cli([search], argv=[*args, "--list"], setup=setup) == 0
+    assert cli([search], argv=args, setup=setup) == 2
+    setup.assert_not_awaited()
+
+
 def test_diagnostic_and_cli(tmp_path):
     from agno.eval import cli, run_evals
 

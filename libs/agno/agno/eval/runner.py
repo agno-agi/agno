@@ -66,6 +66,8 @@ def _select(
     limit: Optional[int],
     workers: Optional[int],
     gate: bool = True,
+    *,
+    listing: bool = False,
 ) -> list[Evaluation]:
     if not evaluations or not all(isinstance(e, (EvalSuite, SearchEval)) for e in evaluations):
         raise ValueError("expected evaluations, not mixed cases and evaluations")
@@ -88,6 +90,8 @@ def _select(
         if isinstance(ev, EvalSuite):
             for case in ev._resolve(name=name, tag=tag):
                 case._validate_ready()
+        elif not listing and all(case.expect_empty for case in ev.select(tag=tag, name=name, limit=limit)):
+            raise ValueError("no retrievable cases selected")
     return matched
 
 
