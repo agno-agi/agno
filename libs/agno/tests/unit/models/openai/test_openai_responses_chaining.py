@@ -53,16 +53,18 @@ def response_client():
     return requests, httpx.MockTransport(handle)
 
 
-async def _invoke(model, mode, messages):
+async def _invoke(model, mode, messages, response_format=None):
     assistant = Message(role="assistant")
     if mode == "sync":
-        results = [model.invoke(messages, assistant)]
+        results = [model.invoke(messages, assistant, response_format=response_format)]
     elif mode == "async":
-        results = [await model.ainvoke(messages, assistant)]
+        results = [await model.ainvoke(messages, assistant, response_format=response_format)]
     elif mode == "sync_stream":
-        results = list(model.invoke_stream(messages, assistant))
+        results = list(model.invoke_stream(messages, assistant, response_format=response_format))
     else:
-        results = [result async for result in model.ainvoke_stream(messages, assistant)]
+        results = [
+            result async for result in model.ainvoke_stream(messages, assistant, response_format=response_format)
+        ]
 
     # Collect the provider state and tool calls that the next model iteration receives.
     provider_data = {}
@@ -489,3 +491,62 @@ async def test_every_text_part_of_the_system_message_is_sent(response_client, mo
 
     assert requests[0]["instructions"] == "Rule one\n\nRule two"
     assert requests[0]["input"] == [{"role": "user", "content": "Hi"}]
+
+
+JSON_ITEM = {"role": "developer", "content": "Respond in JSON."}
+
+
+@pytest.mark.parametrize("mode", ["sync", "async", "sync_stream", "async_stream"])
+@pytest.mark.parametrize(
+    "response_format, store, user_content, adds_item",
+    [
+        ({"type": "json_object"}, None, "Hi", True),
+        ({"type": "json_object"}, None, [{"type": "input_text", "text": "Hi"}], True),
+        ({"type": "json_object"}, None, "Reply in JSON", False),
+        ({"type": "json_object"}, None, [{"type": "input_text", "text": "Reply in JSON"}], False),
+        ({"type": "json_object"}, False, "Hi", False),
+        (None, None, "Hi", False),
+    ],
+)
+async def test_json_mode_names_json_in_the_input(
+    response_client, mode, response_format, store, user_content, adds_item
+):
+    """The API rejects json_object unless the input says json, and the system message is sent as instructions."""
+    requests, transport = response_client
+    messages = [Message(role="system", content="Reply with JSON fields"), Message(role="user", content=user_content)]
+    with OpenAI(api_key="test", http_client=httpx.Client(transport=transport)) as client:
+        async with AsyncOpenAI(api_key="test", http_client=httpx.AsyncClient(transport=transport)) as async_client:
+            model = OpenAIResponses(id="gpt-5.6-luna", store=store, client=client, async_client=async_client)
+            await _invoke(model, mode, messages, response_format=response_format)
+
+    assert (JSON_ITEM in requests[0]["input"]) is adds_item
+    assert requests[0]["input"][-1] == {"role": "user", "content": user_content}
+
+
+@pytest.mark.parametrize("mode", ["sync", "async", "sync_stream", "async_stream"])
+async def test_json_mode_names_json_after_a_tool_call(response_client, mode):
+    """A chained tool result request carries no message of its own to say json."""
+    requests, transport = response_client
+    messages = [Message(role="system", content="Reply with JSON fields"), Message(role="user", content="Hi")]
+    with OpenAI(api_key="test", http_client=httpx.Client(transport=transport)) as client:
+        async with AsyncOpenAI(api_key="test", http_client=httpx.AsyncClient(transport=transport)) as async_client:
+            model = OpenAIResponses(id="gpt-5.6-luna", client=client, async_client=async_client)
+            assistant = await _invoke(model, mode, messages, response_format={"type": "json_object"})
+            messages += [assistant, Message(role="tool", tool_call_id="call_current", content="a json result")]
+            await _invoke(model, mode, messages, response_format={"type": "json_object"})
+
+    assert requests[1]["previous_response_id"] == "resp_current"
+    assert [item.get("type") for item in requests[1]["input"]] == [None, "function_call_output"]
+    assert requests[1]["input"][0] == JSON_ITEM
+
+
+@pytest.mark.parametrize("mode", ["sync", "async", "sync_stream", "async_stream"])
+async def test_json_mode_survives_the_stale_chain_retry(stale_chain_client, mode):
+    requests, transport = stale_chain_client
+    with OpenAI(api_key="test", http_client=httpx.Client(transport=transport)) as client:
+        async with AsyncOpenAI(api_key="test", http_client=httpx.AsyncClient(transport=transport)) as async_client:
+            model = OpenAIResponses(id="gpt-5.6-luna", client=client, async_client=async_client)
+            await _invoke(model, mode, _stale_chain_messages(), response_format={"type": "json_object"})
+
+    assert len(requests) == 2
+    assert all(payload["input"].count(JSON_ITEM) == 1 for payload in requests)

@@ -198,6 +198,30 @@ class OpenAIResponses(Model):
             stripped.append(message)
         return stripped
 
+    def _request_input(
+        self,
+        messages: List[Message],
+        request_params: Dict[str, Any],
+        compress_tool_results: bool,
+        tools: Optional[List[Dict[str, Any]]],
+    ) -> List[Union[Dict[str, Any], ResponseReasoningItem]]:
+        """The request input, naming JSON when JSON mode needs it and the system message left as instructions."""
+        formatted_input = self._format_messages(messages, compress_tool_results, tools=tools)  # type: ignore[arg-type]
+        text_format = (request_params.get("text") or {}).get("format")
+        if not isinstance(text_format, dict) or text_format.get("type") != "json_object":
+            return formatted_input
+        if self._instructions_message(messages) is None:
+            return formatted_input
+
+        # The API rejects json_object unless an input message says "json"; instructions do not count.
+        for item in formatted_input:
+            content = item.get("content") if isinstance(item, dict) else None
+            for part in content if isinstance(content, list) else [content]:
+                text = part.get("text") if isinstance(part, dict) else part
+                if isinstance(text, str) and "json" in text.lower():
+                    return formatted_input
+        return [{"role": self.role_map["system"], "content": "Respond in JSON."}, *formatted_input]
+
     def _replay_request(
         self,
         messages: List[Message],
@@ -220,7 +244,7 @@ class OpenAIResponses(Model):
         )
         if stream:
             request_params.pop("background", None)
-        return request_params, self._format_messages(retry_messages, compress_tool_results, tools=tools)  # type: ignore[arg-type]
+        return request_params, self._request_input(retry_messages, request_params, compress_tool_results, tools)
 
     def _set_reasoning_request_param(self, base_params: Dict[str, Any]) -> Dict[str, Any]:
         """Set the reasoning request parameter."""
@@ -960,7 +984,7 @@ class OpenAIResponses(Model):
             try:
                 provider_response = self.get_client().responses.create(
                     **self._get_model_request_kwargs(),
-                    input=self._format_messages(messages, compress_tool_results, tools=tools),  # type: ignore
+                    input=self._request_input(messages, request_params, compress_tool_results, tools),  # type: ignore
                     **request_params,
                 )
             except APIStatusError as exc:
@@ -1081,7 +1105,7 @@ class OpenAIResponses(Model):
             try:
                 provider_response = await self.get_async_client().responses.create(
                     **self._get_model_request_kwargs(),
-                    input=self._format_messages(messages, compress_tool_results, tools=tools),  # type: ignore
+                    input=self._request_input(messages, request_params, compress_tool_results, tools),  # type: ignore
                     **request_params,
                 )
             except APIStatusError as exc:
@@ -1207,7 +1231,7 @@ class OpenAIResponses(Model):
             try:
                 stream = self.get_client().responses.create(
                     **self._get_model_request_kwargs(),
-                    input=self._format_messages(messages, compress_tool_results, tools=tools),  # type: ignore
+                    input=self._request_input(messages, request_params, compress_tool_results, tools),  # type: ignore
                     stream=True,
                     **request_params,
                 )
@@ -1316,7 +1340,7 @@ class OpenAIResponses(Model):
             try:
                 async_stream = await self.get_async_client().responses.create(
                     **self._get_model_request_kwargs(),
-                    input=self._format_messages(messages, compress_tool_results, tools=tools),  # type: ignore
+                    input=self._request_input(messages, request_params, compress_tool_results, tools),  # type: ignore
                     stream=True,
                     **request_params,
                 )
