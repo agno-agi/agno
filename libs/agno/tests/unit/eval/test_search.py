@@ -506,6 +506,16 @@ def test_selection_of_every_case_keeps_thresholds():
     assert run_evals([ev], limit=10).exit_code == 1
 
 
+def test_would_pass_follows_status():
+    def search(query):
+        if query == "offline":
+            raise ConnectionError()
+        return [{"id": 1}]
+
+    report = SearchEval(search=search, cases=[SearchCase("q", 1), SearchCase("offline", 2)], metrics=[HitRate(1)]).run()
+    assert report.status == "ERROR" and report.would_pass is False
+
+
 def test_shared_validation_snapshot_and_metadata():
     from agno.eval import run_evals
 

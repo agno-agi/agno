@@ -146,7 +146,7 @@ class SearchEvalResult:
     def would_pass(self) -> Optional[bool]:
         if self.sampled:
             return None
-        return not self.failures and self._has_successful_search
+        return self.status == "PASS"
 
     @property
     def _has_successful_search(self) -> bool:
