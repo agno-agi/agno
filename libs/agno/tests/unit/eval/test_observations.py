@@ -237,3 +237,71 @@ def test_partial_reader_cost_is_unknown():
     ).run()
     assert report.failed == 0 and report.status == "FAIL"
     assert report.measurements[0].count == 0
+
+
+def test_discovery_lists_suites_then_selected_questions_without_execution(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "96")
+    monkeypatch.setenv("NO_COLOR", "1")
+    reader = Reader()
+    answers = replace(
+        suite(reader), cases=[replace(QUESTION, input="How do I [bold]search[/bold]?"), Case("extra", "More?")]
+    )
+    search = SearchEval(
+        id="lookup", search=lambda q: pytest.fail("unexpected search"), cases=SearchCase.from_cases(answers.cases)
+    )
+    team = replace(suite(Reader(team=True)), id="review")
+    group = [search, answers, team]
+    dest = tmp_path / "listing.json"
+
+    def listing(*flags, defaults=("lookup", "test")):
+        assert (
+            cli(
+                group,
+                default_suites=defaults,
+                setup=lambda: pytest.fail("unexpected setup"),
+                argv=["--list", "--json-output", str(dest), *flags],
+            )
+            == 0
+        )
+        return capsys.readouterr().out, json.loads(dest.read_text())["evaluations"]
+
+    text, data = listing()
+    assert "Evaluations" in text and "Default" in text and text.count("✓") == 2
+    assert "guide" not in text and "agent_id" not in text
+    assert [line.split() for line in text.splitlines() if line.strip().startswith(("lookup", "test ", "review"))] == [
+        ["lookup", "Search", "1", "✓"],
+        ["test", "Agent", "2", "✓"],
+        ["review", "Team", "1"],
+    ]
+    assert list(data) == ["lookup", "test", "review"]
+    assert data["test"][0] == {
+        "name": "guide",
+        "agent_id": "reader",
+        "team_id": None,
+        "tags": ["one", "two"],
+        "timeout_seconds": 120,
+    }
+    assert data["lookup"][0] == {"query": "How do I [bold]search[/bold]?", "name": "guide", "tags": ["one", "two"]}
+    for suite_id in ("test", "lookup"):
+        text, filtered = listing("--suite", suite_id, "--tag", "one")
+        assert list(filtered) == [suite_id] and filtered[suite_id] == data[suite_id][:1]
+        assert "Question" in text and "Name" in text and "Tags" in text
+        assert "guide" in text and "[bold]search[/bold]" in text and "one, two" in text
+        assert "More?" not in text and "Default" not in text
+    assert listing(defaults=None)[0].count("✓") == 3
+    assert reader.calls == team.team.calls == 0
+
+
+def test_discovery_unnamed_search_and_untagged_cases(capsys):
+    search = SearchEval(search=lambda q: [], cases=[SearchCase("Find the guide", 1)])
+    assert cli(search, argv=["--list"]) == 0
+    text = capsys.readouterr().out
+    assert "Find the guide" in text and "Name" not in text and "Tags" not in text
+    assert cli([Case("single", "What is Agno?")], argv=["--list"]) == 0
+    assert "What is Agno?" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("metric", [FirstText(), CompletionTime(), TermCoverage(), Cost(), ToolCalls()])
+def test_search_rejects_answer_metrics_before_execution(metric):
+    with pytest.raises(ValueError, match="requires an EvalSuite"):
+        SearchEval(search=lambda q: [], cases=[SearchCase("q", 1)], metrics=[metric])

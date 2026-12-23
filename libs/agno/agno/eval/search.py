@@ -17,7 +17,19 @@ from uuid import uuid4
 
 from agno.eval._corpus import validate_corpus
 from agno.eval._report import Metadata, knowledge_info, resolve_metadata, safe_data
-from agno.eval.metrics import MRR, ErrorRate, HitRate, Latency, Metric, MetricResult
+from agno.eval.metrics import (
+    MRR,
+    CompletionTime,
+    Cost,
+    ErrorRate,
+    FirstText,
+    HitRate,
+    Latency,
+    Metric,
+    MetricResult,
+    TermCoverage,
+    ToolCalls,
+)
 from agno.tools import Function, Toolkit
 from agno.tools.function import _async_callable
 
@@ -259,6 +271,9 @@ class SearchEval:
         self.metrics = tuple(metrics) if metrics is not None else (HitRate(5), MRR(10), Latency(), ErrorRate())
         if not self.metrics or not cases or not id:
             raise ValueError("search requires an id, cases and metrics")
+        for metric in self.metrics:
+            if isinstance(metric, (FirstText, CompletionTime, Cost, ToolCalls, TermCoverage)):
+                raise ValueError(f"{type(metric).__name__} requires an EvalSuite")
         names = set()
         seen = set()
         dataset = []

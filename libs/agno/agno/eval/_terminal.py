@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Mapping, Sequence, Union
 
 from rich import box
 from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
+from rich.text import Text
 
 if TYPE_CHECKING:
     from agno.eval.comparison import SuiteComparison
+    from agno.eval.search import SearchCase
+    from agno.eval.suite import Case
 
 
 def _number(value: Any, unit: str = "") -> str:
@@ -28,6 +31,49 @@ def _table(*columns: str) -> Table:
     for i, label in enumerate(columns):
         table.add_column(label, justify="right" if i else "left")
     return table
+
+
+def _catalog(
+    console: Console, suites: Mapping[str, Sequence[Union[Case, SearchCase]]], defaults: Sequence[str]
+) -> None:
+    from agno.eval.search import SearchCase
+
+    table = _table("Suite", "Type", "Cases", "Default")
+    table.columns[1].justify = "left"
+    table.columns[3].justify = "center"
+    for name, cases in suites.items():
+        kinds = {"Search" if isinstance(c, SearchCase) else "Team" if c.team is not None else "Agent" for c in cases}
+        table.add_row(
+            Text(name, style="bold"),
+            " / ".join(sorted(kinds)),
+            str(len(cases)),
+            Text("✓", style="green") if name in defaults else "",
+        )
+    console.print("Evaluations", style="bold")
+    console.print(table)
+
+
+def _case_list(console: Console, title: str, cases: Sequence[Union[Case, SearchCase]]) -> None:
+    from agno.eval.search import SearchCase
+    from agno.eval.suite import _input_text
+
+    table = Table(box=box.SIMPLE_HEAD, header_style="bold cyan", padding=(0, 1))
+    named = any(c.name for c in cases)
+    tagged = any(c.tags for c in cases)
+    if named:
+        table.add_column("Name", style="bold", max_width=max(12, console.width // 4))
+    table.add_column("Question", overflow="fold")
+    if tagged:
+        table.add_column("Tags", style="cyan", max_width=max(10, console.width // 5))
+    for case in cases:
+        question = case.query if isinstance(case, SearchCase) else _input_text(case)
+        row = [Text(case.name or "—")] if named else []
+        row.append(Text(" ".join(question.split()) or "—"))
+        if tagged:
+            row.append(Text(", ".join(case.tags)))
+        table.add_row(*row)
+    console.print(Text(f"{title}  ·  {len(cases)} {'case' if len(cases) == 1 else 'cases'}", style="bold"))
+    console.print(table)
 
 
 def _measurements(console: Console, report: Any) -> None:
@@ -56,11 +102,9 @@ def _measurements(console: Console, report: Any) -> None:
     console.print(table)
 
 
-def _detail(console: Console, row: Any) -> None:
+def _detail(console: Console, row: Any, *, verbose: bool) -> None:
     def line(label: str, text: str) -> None:
         # Preserve indentation on multiline answers, including Markdown snippets.
-        from rich.text import Text
-
         for index, part in enumerate(Text(text).wrap(console, max(1, console.width - 18))):
             heading = "" if index else label
             console.print(f"  [cyan]{heading:15}[/cyan] {escape(part.plain)}", highlight=False)
@@ -101,7 +145,13 @@ def _detail(console: Console, row: Any) -> None:
                         line("Missing", ", ".join(missing))
                 for term, tool in r.get("recovered_by", {}).items():
                     line("Recovered", f"{term} via {tool}")
-    line("Answer", row.output or "—")
+    if verbose and row.response is not None:
+        from agno.utils.pprint import pprint_run_response
+
+        pprint_run_response(row.response, markdown=True)
+        line("Session", row.session_id)
+    else:
+        line("Answer", row.output or "—")
     checks = row.scorer_results
     line("Checks", f"{sum(c.status == 'PASS' for c in checks)}/{len(checks)} passed")
     for check in checks:
@@ -159,7 +209,7 @@ def _report(console: Console, report: Any, *, verbose: bool = False) -> None:
         console.rule(escape(f"{label}   {report.status}   {report.passed}/{report.total} passed"), align="left")
         if verbose or report.total == 1:
             for row in report.results:
-                _detail(console, row)
+                _detail(console, row, verbose=verbose)
         else:
             table = _table("Case", "Answer", "Rank", "Missing", "Tools", "First text", "Complete", "Reader")
             for row in report.results:

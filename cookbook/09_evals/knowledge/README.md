@@ -1,4 +1,20 @@
-# Evaluate retrieval
+# Evaluate search and answers
+
+Start with [history.py](history.py). It runs offline and shows how a correct
+answer can still require an extra tool call when a search excerpt is incomplete.
+
+```bash
+python history.py --list
+python history.py --suite history-answers --list
+python history.py --name recent-turns
+```
+
+The first command shows the available suites, case counts and default selections.
+Select a suite to read its questions and tags. Add `--json-output cases.json`
+to save the full structured listing. Discovery runs no models, searches or judges.
+See [the complete comparison](#follow-one-question-from-search-to-answer) below.
+
+## Evaluate retrieval
 
 Run `python search.py` here for an offline example. For `indexes.py` use existing
 indexes, matching embedders and credentials. Set `DB_URL`, `DOCS_URL` and
