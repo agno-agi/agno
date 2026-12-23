@@ -50,6 +50,16 @@
 
 ---
 
+### agentos.py
+
+**Status:** PASS
+
+**Description:** The Report Agent (`gpt-5.6-luna`) served by AgentOS on port 7777, its `generate_report` tool on `server.py` running as a task (`enable_tasks=True`). `server.py`'s `generate_report` now reports each step's progress. One streamed run over REST (`POST /agents/report-agent/runs`, `stream=true`), then the stored run read back. Run on 2026-12-18.
+
+**Result:** Between `ToolCallStarted` (3s) and `ToolCallCompleted` (23s) the stream sent `ToolCallUpdated` events as the task changed: `working`, then "Collecting data", "Analyzing demand", "Writing the report" and "Checking figures" about 5 seconds apart, then `completed`, each carrying the task id, `poll_interval_ms` 5000 and the task's timestamps. `ToolCallCompleted` and the stored run kept `mcp_task` with status `completed`. Before this change the stream had nothing between `ToolCallStarted` and `ToolCallCompleted`. No server errors.
+
+---
+
 ### workflow_agent.py
 
 **Status:** PASS
