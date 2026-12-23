@@ -11,7 +11,9 @@ Used by:
 """
 
 import types
-from typing import Any, List, Optional, Tuple, TypeVar, Union, get_args, get_origin, get_type_hints
+from functools import partial
+from inspect import Signature, isroutine, unwrap
+from typing import Any, Callable, List, Optional, Tuple, TypeVar, Union, get_args, get_origin, get_type_hints
 
 from agno.media import Audio, File, Image, Video
 from agno.run import RunContext
@@ -48,6 +50,30 @@ def identity_injected_types() -> tuple:
     from agno.team.team import Team
 
     return (Agent, Team, RunContext)
+
+
+def tool_callable(fn: Callable) -> Callable:
+    """Resolve annotations and coroutine status where the callable was defined.
+
+    Keep inspecting the original signature for the arguments still unbound.
+    """
+    while isinstance(fn, partial):
+        fn = fn.func
+    return fn if isroutine(fn) else getattr(fn, "__call__", fn)
+
+
+def tool_return_hint(fn: Callable) -> Any:
+    # Resolve the return on its own. A hidden parameter's type may only
+    # exist under TYPE_CHECKING and must not break the public result schema.
+    target = tool_callable(fn)
+    hint = getattr(target, "__annotations__", {}).get("return", Signature.empty)
+    if isinstance(hint, str):
+        only_return = types.SimpleNamespace(__annotations__={"return": hint})
+        try:
+            return get_type_hints(only_return, globalns=getattr(unwrap(target), "__globals__", {}))["return"]
+        except Exception:
+            pass
+    return hint
 
 
 ANNOTATION_DEPTH_CAP = 16

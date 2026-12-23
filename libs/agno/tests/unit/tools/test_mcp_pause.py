@@ -1401,6 +1401,7 @@ async def test_a_round_that_cannot_be_asked_returns_why(server_command, tmp_path
         run = await agent.aget_last_run_output(session_id="s1")
         assert run.status == RunStatus.completed
         assert run.tools[0].result == f"MCP tool '{tool_name}' {reason}."
+        assert run.tools[0].tool_call_error
     finally:
         await tools.close()
 

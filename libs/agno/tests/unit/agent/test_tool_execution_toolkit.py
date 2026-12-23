@@ -220,3 +220,86 @@ async def test_agent_continued_tool_keeps_the_stored_toolkit(tmp_path, use_async
 
     assert resumed.status == RunStatus.completed
     assert agent.get_last_run_output(session_id="s").tools[0].toolkit == "files"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("as_team", [False, True])
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_expected_tool_failure_allows_recovery(tmp_path, as_team, use_async, stream):
+    from agno.team import Team
+    from agno.tools import ToolResult, tool
+
+    writes = []
+
+    def write() -> ToolResult:
+        writes.append("attempt")
+        return ToolResult(content="No space left.", is_error=True, mcp_error="Write failed.")
+
+    class Storage(Toolkit):
+        def __init__(self):
+            super().__init__(name="storage", tools=[self.save])
+
+        @tool
+        async def save(self) -> ToolResult:
+            return write()
+
+    def fallback() -> ToolResult:
+        return ToolResult(content="Guide to failed requests", structured_content={"items": [1]})
+
+    def request(name):
+        return ModelResponse(
+            role="assistant",
+            tool_calls=[{"id": "call-" + name, "type": "function", "function": {"name": name, "arguments": "{}"}}],
+        )
+
+    name = "save" if use_async else "write"
+    options = dict(
+        model=ScriptedModel([request(name), request("fallback"), ModelResponse(role="assistant", content="Recovered")]),
+        tools=[Storage() if use_async else write, fallback],
+        db=SqliteDb(db_file=str(tmp_path / "run.db")),
+        telemetry=False,
+    )
+    runner = Team(members=[Agent(name="member", model=ScriptedModel([]))], **options) if as_team else Agent(**options)
+    kwargs = dict(session_id="s", stream=stream, stream_events=stream)
+    if use_async:
+        result = runner.arun("save", **kwargs)
+        output = [event async for event in result] if stream else await result
+    else:
+        result = runner.run("save", **kwargs)
+        output = list(result) if stream else result
+
+    assert writes == ["attempt"]
+    stored = runner.get_last_run_output(session_id="s")
+    assert stored.content == "Recovered"
+    messages = [msg for msg in stored.messages if msg.role == "tool"]
+    assert [(msg.content, msg.tool_call_error) for msg in messages] == [
+        ("No space left.", True),
+        ("Guide to failed requests", False),
+    ]
+    if stream:
+        (error,) = [e for e in output if e.event.endswith("ToolCallError")]
+        assert error.error == "No space left."
+        assert error.tool.tool_call_error and error.tool.tool_call_id == "call-" + name
+    for run in [stored] if stream else [stored, output]:
+        failed, recovered = run.tools
+        assert failed.tool_call_error and failed.result == "No space left."
+        assert failed.tool_name == name and failed.tool_call_id == "call-" + name
+        assert failed.metrics.duration is not None
+        assert not recovered.tool_call_error
+
+
+def test_expected_failure_respects_stop_after_tool_call():
+    from agno.tools import ToolResult, tool
+
+    @tool(stop_after_tool_call=True)
+    def save() -> ToolResult:
+        return ToolResult(content="Out of space", is_error=True)
+
+    request = ModelResponse(
+        role="assistant",
+        tool_calls=[{"id": "stop", "type": "function", "function": {"name": "save", "arguments": "{}"}}],
+    )
+    run = Agent(model=ScriptedModel([request]), tools=[save], telemetry=False).run("save")
+    assert run.content == "Out of space"
+    assert run.tools[0].tool_call_error and run.tools[0].stop_after_tool_call

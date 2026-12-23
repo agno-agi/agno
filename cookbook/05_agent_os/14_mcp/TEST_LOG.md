@@ -517,3 +517,18 @@ the budget governs every published tool, not just the built-in ones.
 **Result:** The first run, before the fix, failed: a declined form (`scale_service`'s replica count) was asked again, and the second decline raised "This requirement does not require confirmation", so the legacy call ended PAUSED. A team's continue kept the declined form open, and the server's form decline could not reject a form that already held a decision. After both fixes, every run asked each question once: "The restart ... was rejected" and "Scaling ... was not completed because a replica count was required but not provided", both COMPLETED. In a manual run the team's model then delegated the declined scale request again, which asked a new form (a new tool call, not the declined one); the team's instructions now say not to retry a declined request. With them, six runs (three `legacy team`, three `auto team`) each asked each question once and completed, and answering `y` and `3` still restarted and scaled on both protocols. No server errors.
 
 ---
+
+### shared_tool_result.py
+
+**Status:** PASS
+
+**Description:** Ran `cookbook/05_agent_os/14_mcp/shared_tool_result.py` with the
+local Agno checkout. Registered the same tool with an Agent, a Team and MCPConfig.
+An in-memory FastMCP client requested one known and one missing book.
+
+**Result:** The client received readable text and the title and shelf object
+for the known book. The missing book returned the expected message with
+`is_error=True`. Repeated after the registration and schema validation fixes
+with the same outcome. No model calls were made.
+
+---
