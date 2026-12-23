@@ -34,16 +34,6 @@ The import requires pgvector. Database and embedding execution requires prepared
 
 ---
 
-### search.py
-
-**Status:** PASS
-
-**Description:** Ran the full lookup and the lighting tag offline.
-
-**Result:** The scalar and multiple identifiers matched. The tag run reported SAMPLE.
-
----
-
 ### grounded.py
 
 **Status:** PASS
@@ -119,5 +109,15 @@ The import requires pgvector. Database and embedding execution requires prepared
 **Description:** Rechecked the offline search, diagnostic and grounding examples after the discovery changes.
 
 **Result:** All three completed without live model calls.
+
+---
+
+### search.py
+
+**Status:** PASS
+
+**Description:** Ran the full lookup and the lighting tag offline.
+
+**Result:** The scalar and multiple identifiers matched. The tag run reported SAMPLE.
 
 ---
