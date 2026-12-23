@@ -7,6 +7,7 @@ if TYPE_CHECKING:
     from agno.eval.agent_as_judge import AgentAsJudgeEval, AgentAsJudgeEvaluation, AgentAsJudgeResult
     from agno.eval.performance import PerformanceEval, PerformanceResult
     from agno.eval.reliability import ReliabilityEval, ReliabilityResult
+    from agno.eval.search import SearchCase, SearchCaseResult, SearchEval, SearchEvalResult
     from agno.eval.suite import (
         Case,
         CaseResult,
@@ -36,6 +37,10 @@ __all__ = [
     "PerformanceResult",
     "ReliabilityEval",
     "ReliabilityResult",
+    "SearchCase",
+    "SearchCaseResult",
+    "SearchEval",
+    "SearchEvalResult",
     "SuiteResult",
     "acli",
     "arun_cases",
@@ -62,6 +67,10 @@ def __getattr__(name: str):
         from agno.eval import reliability
 
         return getattr(reliability, name)
+    elif name in ("SearchCase", "SearchCaseResult", "SearchEval", "SearchEvalResult"):
+        from agno.eval import search
+
+        return getattr(search, name)
     elif name in (
         "Case",
         "CaseResult",
