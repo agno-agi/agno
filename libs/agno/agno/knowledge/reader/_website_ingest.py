@@ -233,6 +233,9 @@ def _html(page: Candidate, text: str) -> FetchedPage:
     for element in soup(["script", "style", "nav", "header", "footer", "aside", "head"]):
         element.decompose()
     main = soup.find("main") or soup.find("article") or soup.find(role="main") or soup.body or soup
+    # Some sites return the sign-in form with HTTP 200 at the requested URL.
+    if main.select_one('form input[type="password" i]'):
+        return FetchedPage(page.url, error="Page requires sign-in")
     # Syntax highlighters split tokens across spans. Preserve whitespace inside code.
     for block in main.find_all("pre"):
         block.replace_with("```\n" + block.get_text().rstrip() + "\n```")
@@ -250,7 +253,7 @@ async def _fetch(page: Candidate) -> FetchedPage:
         text = raw.decode()
         if "\x00" in text:
             return FetchedPage(page.url, error="binary content")
-        if page.markdown_url and not text.lstrip().lower().startswith(("<!doctype", "<html")):
+        if page.markdown_url and not text.lstrip().lower().startswith(("<!doctype", "<html", "<main", "<form")):
             if len(text) > _MAX_CHARS:
                 return FetchedPage(page.url, error="page exceeds character limit")
             content = await asyncio.to_thread(_MARKDOWN, text, path=urlsplit(target).path)

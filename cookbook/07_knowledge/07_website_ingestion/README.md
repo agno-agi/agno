@@ -71,7 +71,7 @@ Each script imports the collection from `knowledge.py`. Importing it never start
 
 ## Sources and refreshes
 
-The default fetcher connects directly to public HTTP(S) sites on standard ports. It accepts uncompressed responses up to 2 MiB, rejects embedded credentials and query strings and keeps redirects on the same origin. A redirect to an unrelated page fails the refresh and preserves the previous copy. When an index advertises a Markdown version of a rendered page, Agno prefers Markdown and cites the rendered page. A standalone Markdown URL keeps its own identity. Only the starting hostname is allowed by default. To follow links to a documentation subdomain, pass both hosts in `allowed_hosts=["www.example.com", "docs.example.com"]` or start at the docs URL.
+The default fetcher connects directly to public HTTP(S) sites on standard ports. It accepts uncompressed responses up to 2 MiB, rejects embedded credentials and query strings and keeps redirects on the same origin. A redirect to an unrelated page or a password form in the main HTML content fails the refresh and preserves the previous copy. When an index advertises a Markdown version of a rendered page, Agno prefers Markdown and cites the rendered page. A standalone Markdown URL keeps its own identity. Only the starting hostname is allowed by default. To follow links to a documentation subdomain, pass both hosts in `allowed_hosts=["www.example.com", "docs.example.com"]` or start at the docs URL.
 
 External extraction is optional. An explicit `page_fetcher=ParallelPageFetcher()` from `agno.knowledge.reader.page_fetcher` can send selected URLs to Parallel through its API or keyless MCP service. A custom fetcher controls its own requests, redirects and fallback behavior.
 

@@ -355,3 +355,22 @@ def test_no_matching_pages_does_not_spend_the_embedding_budget(kb, site, vector_
     assert report.selection == "model" and not report.selected
     assert report.warnings and not vector_db.writes
     assert kb.get_content()[1] == 0
+
+
+def test_sign_in_form_at_original_url_preserves_the_page(kb, site, vector_db):
+    url = SITE + "/teams/overview.md"
+    assert kb.ingest(url=url, max_pages=1).indexed == [url]
+    original = site[url]
+    site[url] = '<html><main><form>Sign in<input type="password"></form></main></html>'
+    assert "sign-in" in kb.ingest(url=url, max_pages=1).failed[url]
+    site[url] = original
+    assert kb.ingest(url=url, max_pages=1).skipped == [url]
+    assert len(vector_db.writes) == 1
+
+
+def test_direct_refresh_preserves_title_from_index(kb, site, vector_db):
+    url = SITE + "/teams/overview"
+    site[url + ".md"] = "A page without a heading."
+    assert url in kb.ingest(url=SITE, instructions="teams", max_pages=2).indexed
+    assert kb.ingest(url=url + ".md", max_pages=1).skipped == [url]
+    assert len(vector_db.writes) == 2

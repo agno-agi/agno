@@ -224,7 +224,7 @@ async def _ingest(
     async with page_embedder(knowledge) as embedder:
         provider_error = None
         for position, (page, result) in enumerate(zip(selected, fetched), 1):
-            title = result.title or page.title or page.url
+            title = result.title or page.title
             if provider_error:
                 error = result.error or provider_error
             elif result.ok and result.content:
@@ -240,7 +240,7 @@ async def _ingest(
                         embedder=embedder,
                     )
                     getattr(report, status).append(page.url)
-                    progress(f"[{position}/{len(selected)}] {status.capitalize()} {title}")
+                    progress(f"[{position}/{len(selected)}] {status.capitalize()} {title or page.url}")
                     continue
                 except PageStorageError as exc:
                     error = str(exc)

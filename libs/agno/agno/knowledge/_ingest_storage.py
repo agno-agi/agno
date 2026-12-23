@@ -164,6 +164,11 @@ async def store_page(
         meta_data={"url": url, "title": title, "path": parts.path, "host": parts.hostname, "extractor": extractor},
     )
     page, previous = await _page_row(knowledge, doc, user_id)
+    if not title:
+        # A single-page refresh has no index or navigation link to supply a title.
+        title = (get_agno_metadata(previous.metadata, "title") if previous else None) or url
+        doc.meta_data["title"] = title
+        page.metadata = set_agno_metadata(page.metadata, "title", title)
     page.metadata = set_agno_metadata(page.metadata, "fetch_url", fetch_url or url)
     assert page.id and page.content_hash
     digest = get_agno_metadata(page.metadata, "content_digest")
