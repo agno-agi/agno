@@ -18,7 +18,7 @@ from agno.db.sqlite import SqliteDb
 from agno.metrics import MessageMetrics
 from agno.models.base import Model
 from agno.models.response import ModelResponse, ModelResponseEvent
-from agno.run.approval import _apply_approval_to_tools
+from agno.run.approval import _apply_approval_to_tools, _sync_requirements_after_approval
 from agno.team import Team
 from agno.tools import tool
 
@@ -308,3 +308,30 @@ def test_a_rejection_refuses_every_copy_of_the_call():
         assert call.requires_confirmation is True
         assert not call.requires_user_input
         assert call.answered is True
+
+
+def test_a_rejected_mid_call_pause_is_left_for_its_own_tool_to_decline():
+    from types import SimpleNamespace
+
+    from agno.models.response import ToolExecution
+    from agno.run.requirement import RunRequirement
+
+    # The run's tools and its requirement share one object when the run was not reloaded
+    call = ToolExecution(
+        tool_call_id="call_1",
+        tool_name="ask_city",
+        tool_args={},
+        requires_user_input=True,
+        approval_type="required",
+        pause_source="elicitation",
+        resume_state={"asked": "city"},
+    )
+    run = SimpleNamespace(tools=[call], requirements=[RunRequirement(tool_execution=call)])
+
+    _apply_approval_to_tools([call], "rejected", None)
+    _sync_requirements_after_approval(run, "rejected", only_tool=call)
+
+    assert call.confirmed is False
+    # Still on the lane that resumes the tool, which tells its server about the decline
+    assert call.requires_user_input is True
+    assert not call.requires_confirmation

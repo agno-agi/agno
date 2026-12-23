@@ -424,12 +424,15 @@ def create_audit_approval(
 
 
 def _refuse_rejected_call(tool: Any) -> None:
-    """Route a rejected user-input or external-execution call through the confirmation lane, which refuses it."""
+    """Refuse a rejected user-input or external-execution call."""
+    tool.confirmed = False
+    # A call paused mid-call is declined by its own tool, which resumes to tell its server
+    if getattr(tool, "pause_source", None):
+        return
     tool.answered = True
     tool.requires_user_input = False
     tool.external_execution_required = False
     tool.requires_confirmation = True
-    tool.confirmed = False
 
 
 # Where an approver's edited arguments sit in resolution_data: {tool_call_id: {argument: value}}.
@@ -529,11 +532,7 @@ def _apply_approval_to_tools(tools: List[Any], approval_status: str, resolution_
             if getattr(tool, "requires_confirmation", False):
                 tool.confirmed = False
             if getattr(tool, "requires_user_input", False) or getattr(tool, "external_execution_required", False):
-                # A call paused mid-call is declined by its own tool, which resumes to tell its server
-                if getattr(tool, "pause_source", None):
-                    tool.confirmed = False
-                else:
-                    _refuse_rejected_call(tool)
+                _refuse_rejected_call(tool)
 
 
 def _get_approval_for_run(db: Any, run_id: str) -> Optional[Dict[str, Any]]:
