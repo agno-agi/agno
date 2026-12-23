@@ -88,10 +88,10 @@ def test_cases_align_by_name_and_missing_evidence_is_not_scored():
     after = changed.run(agent=agent("no"))
     comp = after.compare(before)
     assert comp.cases[0].outcome == "regressed"
-    assert comp.summary.counts == {"regressed": 2, "unchanged": 1, "removed": 1, "added": 1}
-    assert comp.summary.comparable == 3
+    assert comp.summary.counts == {"regressed": 1, "changed": 1, "unchanged": 1, "removed": 1, "added": 1}
+    assert comp.summary.comparable == 2
     for row in comp.cases:
-        if row.outcome in ("added", "removed"):
+        if row.outcome in ("added", "removed", "changed"):
             assert not row.deltas and all(s.delta is None for s in row.scorers)
     assert suite.run(name="same").compare(before).summary.counts == {"unchanged": 1}
     legacy = before.to_dict()

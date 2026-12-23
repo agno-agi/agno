@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 if TYPE_CHECKING:
     from agno.eval.suite import Case, EvalSuite
 
-Outcome = Literal["improved", "regressed", "unchanged", "pending", "skipped", "error", "added", "removed"]
+Outcome = Literal["improved", "regressed", "unchanged", "changed", "pending", "skipped", "error", "added", "removed"]
 
 
 class CheckEvidence(BaseModel):
@@ -210,6 +210,15 @@ def compare_runs(
         )
         right = _evidence(b or {}, summary["status"]) if b is not None or name in current.get("cases", []) else None
         outcome = _outcome(left, right)
+        # A case that recorded a different question in each run: its verdicts do not measure the same thing.
+        if (
+            outcome in ("improved", "regressed", "unchanged")
+            and left
+            and right
+            and None not in (left.question, right.question)
+            and left.question != right.question
+        ):
+            outcome = "changed"
         pair = CaseComparison(name=name, baseline=left, candidate=right, outcome=outcome, scorers=[])
         matched = outcome in ("improved", "regressed", "unchanged")
         if matched and left and right:

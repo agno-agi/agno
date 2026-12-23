@@ -37,8 +37,10 @@ name. Only `improved`, `regressed` and `unchanged` pairs contribute to
 `summary.comparable`. Deltas are candidate minus baseline. The pass-rate delta
 is the difference in passes divided by comparable pairs. Missing deltas are null.
 
-Cases are compared by name only. If you change a case's question or checks,
-rename the case so the comparison does not pair the old and new versions.
+Cases are compared by name. A case whose question differs between the two runs
+is reported as `changed` and left out of `summary.comparable`. If you change a
+case's checks, rename the case so the comparison does not pair the old and new
+versions.
 
 ## Compare saved files offline
 
