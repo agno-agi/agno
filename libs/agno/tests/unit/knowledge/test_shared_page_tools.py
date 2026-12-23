@@ -310,6 +310,26 @@ async def test_shared_command_limits_and_errors(docs, async_mode):
         assert await invoke("ls /", True) == "Files offline"
 
 
+@pytest.mark.parametrize("async_mode", [False, True])
+async def test_command_reads_record_the_first_chunk_revision(docs, async_mode):
+    files = PageFileSystem(knowledge=docs)
+
+    async def run(command):
+        return await files.arun_command_result(command) if async_mode else files.run_command_result(command)
+
+    for command in ("cat /guide", "head -1 /guide", "wc /guide"):
+        docs.read_page = Mock(return_value=SimpleNamespace(text="# Guide\n", revision="r1", next_offset=None))
+        assert (await run(command)).read_revisions == {"/guide.md": "r1"}
+    docs.read_page = Mock(
+        side_effect=[
+            SimpleNamespace(text="# Guide\n", revision="r1", next_offset=24000),
+            SimpleNamespace(text="end\n", revision="r1", next_offset=None),
+        ]
+    )
+    assert (await run("cat /guide")).read_revisions == {"/guide.md": "r1"}
+    assert docs.read_page.call_args.kwargs["revision"] == "r1"
+
+
 async def test_empty_index_keeps_existing_chat_and_mcp_contracts(docs):
     files = PageFileSystem(knowledge=docs)
     chat = files.tools().functions["query_pages"]

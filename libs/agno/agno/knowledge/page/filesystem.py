@@ -443,13 +443,13 @@ class PageCorpus(Mapping[str, str]):
                     if self._read_chars > fs.max_read_chars:
                         raise PageError()
                     parts.append(result.text)
+                    if revision is None:
+                        revision = result.revision
                     if result.next_offset is None:
                         break
                     if result.next_offset <= offset:
                         raise PageError()
                     offset = result.next_offset
-                    if revision is None:
-                        revision = result.revision
                 body = "".join(parts)
         except PageNotFound:
             if page is not None or revision is not None:
