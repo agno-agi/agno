@@ -51,7 +51,7 @@ ID across deployments and use the same `db_id` and `table` on each request.
    `POST /eval-suites/returns/runs?background=true` and `{}`. Poll
    `GET /eval-runs/{id}` while `eval_data.summary.status` is `RUNNING`.
 2. List baselines with `GET /eval-runs?suite_id=returns&eval_types=suite`.
-   Choose a `PASS` or `FAIL` run. Comparisons involving a tag or name run are marked `sampled`.
+   Choose a `PASS` or `FAIL` run. Comparisons involving a run that left cases out are marked `sampled`.
 3. Repeat the POST with `{"baseline_run_id":"base"}`. Poll
    `GET /eval-runs/{id}/comparison` for `summary.completed` and `summary.total`.
    Stop when `summary.status` is `PASS`, `FAIL`, `ERROR` or `CANCELLED`.
