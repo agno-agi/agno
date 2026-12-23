@@ -370,6 +370,36 @@ async def ahandle_agent_run_paused_stream(
     log_debug(f"Agent Run Paused: {run_response.run_id}", center=True, symbol="*")
 
 
+def _fail_run_on_unmet_output_schema(
+    agent: Agent,
+    run_response: RunOutput,
+    run_messages: Optional[RunMessages],
+    agent_session: Optional[Any],
+    run_context: RunContext,
+    user_id: Optional[str],
+) -> None:
+    """Mark the run as errored when its content does not satisfy ``output_schema``.
+
+    ``convert_response_to_structured_format`` returns ``False`` when the model
+    replied with content that could not be parsed into the run's ``output_schema``.
+    In that case the run must not be reported as ``COMPLETED``, otherwise callers
+    receive a raw string where a validated model was expected.
+    """
+    output_schema = run_context.output_schema
+    schema_name = output_schema.__name__ if isinstance(output_schema, type) else "the requested output_schema"
+    run_response.status = RunStatus.error
+    flush_in_flight_messages_on_error(run_response, run_messages)
+    log_error(f"Agent run did not produce content matching {schema_name}; marking run as ERROR")
+    if agent_session is not None:
+        cleanup_and_store(
+            agent,
+            run_response=run_response,
+            session=agent_session,
+            run_context=run_context,
+            user_id=user_id,
+        )
+
+
 def _run(
     agent: Agent,
     run_response: RunOutput,
@@ -626,7 +656,14 @@ def _run(
                 store_media_util(run_response, model_response)
 
                 # 12. Convert the response to the structured format if needed
-                convert_response_to_structured_format(agent, run_response, run_context=run_context)
+                output_matches_schema = convert_response_to_structured_format(
+                    agent, run_response, run_context=run_context
+                )
+                if not output_matches_schema:
+                    _fail_run_on_unmet_output_schema(
+                        agent, run_response, run_messages, agent_session, run_context, user_id
+                    )
+                    return run_response
 
                 # 12b. Generate follow-up suggestions if enabled
                 generate_followups(agent, run_response=run_response)
@@ -1832,7 +1869,14 @@ async def _arun(
                     )
 
                 # 11. Convert the response to the structured format if needed
-                convert_response_to_structured_format(agent, run_response, run_context=run_context)
+                output_matches_schema = convert_response_to_structured_format(
+                    agent, run_response, run_context=run_context
+                )
+                if not output_matches_schema:
+                    _fail_run_on_unmet_output_schema(
+                        agent, run_response, run_messages, agent_session, run_context, user_id
+                    )
+                    return run_response
 
                 # 11b. Generate follow-up suggestions if enabled
                 await agenerate_followups(agent, run_response=run_response)
@@ -4019,7 +4063,12 @@ def _continue_run(
                     )
 
                 # 4. Convert the response to the structured format if needed
-                convert_response_to_structured_format(agent, run_response, run_context=run_context)
+                output_matches_schema = convert_response_to_structured_format(
+                    agent, run_response, run_context=run_context
+                )
+                if not output_matches_schema:
+                    _fail_run_on_unmet_output_schema(agent, run_response, run_messages, session, run_context, user_id)
+                    return run_response
 
                 # 4b. Generate follow-up suggestions if enabled
                 generate_followups(agent, run_response=run_response)
@@ -5355,7 +5404,14 @@ async def _acontinue_run(
                     )
 
                 # 10. Convert the response to the structured format if needed
-                convert_response_to_structured_format(agent, run_response, run_context=run_context)
+                output_matches_schema = convert_response_to_structured_format(
+                    agent, run_response, run_context=run_context
+                )
+                if not output_matches_schema:
+                    _fail_run_on_unmet_output_schema(
+                        agent, run_response, run_messages, agent_session, run_context, user_id
+                    )
+                    return run_response
 
                 # 10b. Generate follow-up suggestions if enabled
                 await agenerate_followups(agent, run_response=run_response)
