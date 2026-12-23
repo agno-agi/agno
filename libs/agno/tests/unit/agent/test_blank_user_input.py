@@ -4,6 +4,7 @@ import json
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import Field
 
 from agno.agent import Agent
 from agno.approval import approval
@@ -236,6 +237,29 @@ def test_a_blank_answer_to_a_field_with_a_default_runs_the_tool(tmp_path, send_w
     paused.requirements[0].provide_user_input({"to_address": "a@b.c", "cc": ""})
     agent.continue_run(run_id=paused.run_id, requirements=paused.requirements, session_id="s")
     assert sent == [("Hi", "Text", "a@b.c", "")]
+
+
+@pytest.mark.parametrize(
+    "declared, runs",
+    [(Field(description="Recipient"), False), (Field(...), False), (Field(default=""), True)],
+)
+def test_a_field_default_is_optional_only_when_it_has_a_value(tmp_path, sent, declared, runs):
+    # Field(...) or a Field without a default sits in the signature but keeps the parameter required.
+    @tool(requires_user_input=True, user_input_fields=["to_address"])
+    def send_email(subject: str, body: str, to_address: str = declared) -> str:
+        """Send an email."""
+        sent.append((subject, body, to_address))
+        return "sent"
+
+    agent = mailer(tmp_path, send_email)
+    paused = agent.run("go", session_id="s")
+    paused.requirements[0].provide_user_input({"to_address": ""})
+    done = agent.continue_run(run_id=paused.run_id, requirements=paused.requirements, session_id="s")
+    if runs:
+        assert sent == [("Hi", "Text", "")]
+    else:
+        assert sent == []
+        assert "Required input was left blank: to_address" in str(done.content)
 
 
 def test_setting_a_prefilled_value_to_none_does_not_run_the_tool(tmp_path, sent):

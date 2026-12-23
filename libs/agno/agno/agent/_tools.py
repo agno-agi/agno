@@ -24,6 +24,8 @@ if TYPE_CHECKING:
     from agno.fs.toolkit import FileSystemTools
     from agno.offload.store import ResultStore
 
+from pydantic.fields import FieldInfo
+
 from agno.metrics import MessageMetrics
 from agno.models.base import Model
 from agno.models.message import Message
@@ -827,7 +829,13 @@ def refuse_blank_answer(
         parameters = signature(function.entrypoint).parameters if function and function.entrypoint else {}
     except (TypeError, ValueError):
         parameters = {}
-    optional = {name for name, parameter in parameters.items() if parameter.default is not Parameter.empty}
+    # A pydantic Field default without a value (Field(...), Field(description=...)) keeps the parameter required.
+    optional = {
+        name
+        for name, parameter in parameters.items()
+        if parameter.default is not Parameter.empty
+        and not (isinstance(parameter.default, FieldInfo) and parameter.default.is_required())
+    }
     model_args = tool.tool_args or {}
     blank = [
         field.name
