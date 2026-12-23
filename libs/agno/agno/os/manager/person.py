@@ -6,12 +6,10 @@ caller AgentOS verified when authorization is on, otherwise the user id the requ
 user directory's name and email and the caller's roles where those exist.
 """
 
-import json
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from agno.db.schemas.scheduler import SCHEDULED_RUN_METADATA_KEY
-from agno.registry._reserved import BUILDER_ID, MANAGER_TEAM_ID
 from agno.run.authorization import _caller_authorization, in_finished_work_report
 from agno.utils.log import log_debug, log_warning
 
@@ -151,48 +149,10 @@ def _now(timezone_identifier: Optional[str] = None, datetime_format: Optional[st
     return f"Now: {now:%A} {now.day} {now:%B %Y}, {now:%H:%M} {place} (UTC{offset[:3]}:{offset[3:]})."
 
 
-def _draft_reminder(run_context: Any, session: Any) -> Optional[str]:
-    """Use the builder's last write on the preceding turn, never the text of a reply."""
-    runs = getattr(session, "runs", None) or []
-    current = getattr(run_context, "run_id", None)
-    previous = next(
-        (r for r in reversed(runs) if not getattr(r, "parent_run_id", None) and getattr(r, "run_id", None) != current),
-        None,
-    )
-    if previous is None or getattr(previous, "team_id", None) != MANAGER_TEAM_ID:
-        return None
-    if previous.user_id != getattr(run_context, "user_id", None):
-        return None
-    if not any(tool.tool_name == "delegate_task_to_member" for tool in previous.tools or []):
-        return None
-
-    for run in reversed(runs):
-        if getattr(run, "parent_run_id", None) != previous.run_id or getattr(run, "agent_id", None) != BUILDER_ID:
-            continue
-        for tool in reversed(run.tools or []):
-            if tool.tool_name in ("publish_component", "edit_agent", "edit_team", "edit_workflow"):
-                return None
-            if tool.tool_name not in ("create_agent", "create_team", "create_workflow"):
-                continue
-            try:
-                result = json.loads(tool.result or "")
-            except (ValueError, TypeError):
-                return None
-            data = result.get("data") if isinstance(result, dict) and result.get("ok") else None
-            if isinstance(data, dict) and data.get("stage") == "draft":
-                return (
-                    "Platform Builder saved the component on the previous turn as a draft. "
-                    "If the person sends input for it, even just pasted data, reply only that it is still a draft "
-                    "and that they can ask you to publish it. Do not run it, simulate its output or process the input yourself."
-                )
-            return None
-    return None
-
-
 class TurnContext:
     """What Super Agent is told right before each message: the time, who the person is, what needs
     their attention, a message of theirs that a restart cut before it was answered, then the work this
-    conversation started and any draft created last turn. One unstored user message holds all of it.
+    conversation started. One unstored user message holds all of it.
 
     clock returns the Team's timezone identifier and datetime format, or is None to leave the time out.
     attention reads the line on what needs the person's attention, or is None without Company.
@@ -222,13 +182,12 @@ class TurnContext:
         work: Optional[str],
         cut: Optional[str] = None,
         attention: Optional[str] = None,
-        draft: Optional[str] = None,
     ) -> str:
         # The time is read when the message is built, so each turn and each report carries its own.
         head = f"{_now(*self.clock())}\n{note}" if self.clock is not None else note
         if attention:
             head = f"{head}\n{attention}"
-        return "\n\n".join(part for part in (head, cut, work, draft) if part)
+        return "\n\n".join(part for part in (head, cut, work) if part)
 
     def __call__(self, run_context: Any, session: Any = None) -> Optional[str]:
         if self.delivers is not None and not self.delivers():
@@ -236,7 +195,7 @@ class TurnContext:
         cut = self.interrupted.read(run_context, session) if self.interrupted is not None else None
         work = self.work.read(run_context, session) if self.work is not None else None
         attention = self.attention.read(run_context) if self.attention is not None else None
-        return self._join(self.person.read(run_context), work, cut, attention, _draft_reminder(run_context, session))
+        return self._join(self.person.read(run_context), work, cut, attention)
 
     async def __acall__(self, run_context: Any, session: Any = None) -> Optional[str]:
         if self.delivers is not None and not self.delivers():
@@ -244,9 +203,7 @@ class TurnContext:
         cut = await self.interrupted.aread(run_context, session) if self.interrupted is not None else None
         work = await self.work.aread(run_context, session) if self.work is not None else None
         attention = await self.attention.aread(run_context) if self.attention is not None else None
-        return self._join(
-            await self.person.aread(run_context), work, cut, attention, _draft_reminder(run_context, session)
-        )
+        return self._join(await self.person.aread(run_context), work, cut, attention)
 
     # Keep the original readers available to callers that hold the manager's context.
     read = __call__
