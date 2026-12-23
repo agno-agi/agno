@@ -2006,6 +2006,9 @@ class Model(ABC):
         """
         Prepare function calls for the assistant message.
         """
+        from agno.tools._mocks import active_mocks
+
+        mocks = active_mocks.get()
         function_calls_to_run: List[FunctionCall] = []
         if assistant_message.tool_calls is not None:
             # Decide before dispatch: asynchronous calls in one batch may run concurrently.
@@ -2029,6 +2032,8 @@ class Model(ABC):
                         )
                     )
                     continue
+                if mocks is not None and not mocks.allow_unmocked and _tool_call_name not in mocks.responses:
+                    mocks.reject(f"Unexpected unmocked tool: {_tool_call_name}")
                 _function_call = get_function_call_for_tool_call(tool_call, functions)
                 if _function_call is None:
                     messages.append(
@@ -2050,6 +2055,8 @@ class Model(ABC):
                         )
                     )
                     continue
+                if mocks is not None:
+                    mocks.check(_function_call.function)
                 function_calls_to_run.append(_function_call)
         return function_calls_to_run
 
@@ -2592,10 +2599,14 @@ class Model(ABC):
         function_call_timer.start()
         success: Union[bool, AgentRunException] = False
         result: FunctionExecutionResult = FunctionExecutionResult(status="failure")
+        from agno.tools._mocks import active_mocks
+
+        mocks = active_mocks.get()
 
         try:
             if (
-                iscoroutinefunction(function_call.function.entrypoint)
+                (mocks is not None and iscoroutinefunction(mocks.responses.get(function_call.function.name)))
+                or iscoroutinefunction(function_call.function.entrypoint)
                 or isasyncgenfunction(function_call.function.entrypoint)
                 or iscoroutine(function_call.function.entrypoint)
             ):

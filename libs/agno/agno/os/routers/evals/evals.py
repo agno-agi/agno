@@ -133,13 +133,13 @@ async def _readable_eval_suites(request: Request, eval_suites: Optional[List[Eva
         return list(eval_suites or [])
     from agno.os.auth import afilter_resources_by_access
 
-    agent_targets = [s.cases[0].agent for s in eval_suites or [] if s.cases[0].agent is not None]
-    team_targets = [s.cases[0].team for s in eval_suites or [] if s.cases[0].team is not None]
+    agent_targets = [s._target.agent for s in eval_suites or [] if s._target.agent is not None]
+    team_targets = [s._target.team for s in eval_suites or [] if s._target.team is not None]
     readable = [
         *await afilter_resources_by_access(request, agent_targets, "agents"),
         *await afilter_resources_by_access(request, team_targets, "teams"),
     ]
-    return [s for s in eval_suites or [] if any((s.cases[0].agent or s.cases[0].team) is target for target in readable)]
+    return [s for s in eval_suites or [] if any((s._target.agent or s._target.team) is target for target in readable)]
 
 
 def get_eval_router(
@@ -884,12 +884,13 @@ def attach_routes(
             _schedule_owner_from_header(request) if state_user_id == INTERNAL_SCHEDULER_USER_ID else state_user_id
         )
         # The target is gated like the run endpoints, before case selection, so a refused caller gets 403 for any tag.
-        agent_ids = {cast(str, case.agent.id) for case in eval_suite.cases if case.agent is not None}
-        team_ids = {cast(str, case.team.id) for case in eval_suite.cases if case.team is not None}
-        for resource_type, resource_ids in (("agents", agent_ids), ("teams", team_ids)):
-            for resource_id in sorted(resource_ids):
-                await _require_eval_target_run_access(request, resource_type=resource_type, resource_id=resource_id)
-        selected = eval_suite.select(tag=tag, name=name)
+        target_config = eval_suite._target
+        agent_id = target_config.agent.id if target_config.agent is not None else None
+        team_id = target_config.team.id if target_config.team is not None else None
+        await _require_eval_target_run_access(
+            request, resource_type="agents" if agent_id else "teams", resource_id=cast(str, agent_id or team_id)
+        )
+        selected = eval_suite._resolve(tag=tag, name=name)
         if not selected:
             raise HTTPException(status_code=400, detail="No cases match the given tag or name")
         # The caller's identity wins over a user_id set on the case, as on the run routes, so a case runs
@@ -917,8 +918,6 @@ def attach_routes(
 
         # A suite runs one agent or one team, so the run is stamped with it like every other eval
         # and GET /eval-runs?agent_id= or ?team_id= finds its history.
-        agent_id = next(iter(agent_ids), None)
-        team_id = next(iter(team_ids), None)
         if background:
             # A db without the update method could never replace the running row, so it is refused up front,
             # as the Company routes refuse a db that does not implement get_tasks.

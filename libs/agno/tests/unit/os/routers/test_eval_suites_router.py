@@ -1208,3 +1208,32 @@ def test_claimed_eval_suite_run_whose_row_is_cancelled_is_not_run(queued, db, su
         asyncio.run(worker._execute_claimed(claimed))
     arun.assert_not_called()
     assert asyncio.run(queued.store.get_job(run_id))["status"] == "cancelled"
+
+
+def test_composed_registered_suite_persists_checks(db):
+    from agno.scorer import OutputScorer, ToolCallScorer
+
+    agent = Agent(id="assistant", db=db)
+    registered = EvalSuite(
+        "graded",
+        (Case("multiply", "question", tags=("math",)),),
+        agent=agent,
+        scorers=[OutputScorer(required=["50"]), ToolCallScorer(["multiply"])],
+    )
+    os = AgentOS(
+        id=TEST_OS_ID,
+        db=db,
+        agents=[agent],
+        evals=[registered],
+        authorization=True,
+        authorization_config=AuthorizationConfig(
+            verification_keys=[JWT_SECRET], algorithm="HS256", user_isolation=True
+        ),
+    )
+    with TestClient(os.get_app()) as session, patch.object(Agent, "arun", side_effect=_tool_run):
+        url = "/eval-suites/graded/runs"
+        assert session.post(url, json={}).status_code in (401, 403)
+        run = session.post(url, json={"tag": "math"}, headers=auth_header("alice")).json()
+        fetched = session.get("/eval-runs/" + run["id"], headers=auth_header("alice")).json()
+        assert [s["status"] for s in fetched["eval_data"]["cases"][0]["scorers"]] == ["PASS", "PASS"]
+        assert session.get("/eval-runs", headers=auth_header("bob")).json()["data"] == []

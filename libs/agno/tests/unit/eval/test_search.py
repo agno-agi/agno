@@ -367,6 +367,106 @@ async def test_registered_async_timeout_and_concurrency():
     assert "Timeout" in report.results[0].error
 
 
+def test_diagnostic_and_cli(tmp_path):
+    from agno.eval import cli, run_evals
+
+    cases = [SearchCase("q", 1, tags=["help"]), SearchCase("next", 2)]
+    ev = SearchEval(search=lambda q: [], cases=cases, metrics=[HitRate(1, min_score=1)])
+    assert run_evals([ev]).exit_code == 1
+    report = ev.run(gate=False)
+    assert report.status == "DIAGNOSTIC" and report.would_pass is False and not report.sampled
+    assert report.measurements[0].value == 0 and report.measurements[0].threshold == 1 and report.failures
+    setup = AsyncMock()
+    metadata = AsyncMock(return_value={"test": "exp"})
+    path = tmp_path / "report.json"
+
+    def run(*args):
+        return cli([ev], argv=[*args, "--json-output", str(path)], setup=setup, metadata=metadata)
+
+    assert run("--list") == run("--help") == 0
+    assert run("--workers", "0") == run("--suite", "other") == 2
+    setup.assert_not_awaited()
+    metadata.assert_not_awaited()
+    assert run("--no-gate", "--workers", "2") == 0
+    setup.assert_awaited_once()
+    data = json.loads(path.read_text())
+    assert data["status"] == "DIAGNOSTIC" and not data["evaluations"]["search"]["would_pass"]
+    assert run("--no-gate", "--limit", "1", "--workers", "2") == 0
+    data = json.loads(path.read_text())
+    assert data["status"] == "SAMPLE" and data["evaluations"]["search"]["would_pass"] is None
+    assert run("--no-gate", "--tag", "help") == 0
+    report = json.loads(path.read_text())["evaluations"]["search"]
+    assert report["configuration"]["tag"] == "help" and report["total"] == 1
+    assert report["status"] == "SAMPLE" and report["would_pass"] is None
+    ev.search = AsyncMock(side_effect=ConnectionError("private"))
+    assert run("--no-gate", "--tag", "help") == 2
+    assert json.loads(path.read_text())["status"] == "ERROR"
+    assert run("--no-gate") == run("--no-gate", "--limit", "1") == 2
+    assert json.loads(path.read_text())["status"] == "ERROR"
+    ev.corpus = lambda key: None
+    assert run("--no-gate") == 2
+    with pytest.raises(ValueError, match="invalid corpus"):
+        ev.run(gate=False)
+
+
+def test_shared_validation_snapshot_and_metadata():
+    from agno.eval import run_evals
+
+    catalog = SimpleNamespace(stamp="v1", pages={"/a.md": SimpleNamespace(revision="r1")})
+    load = AsyncMock(side_effect=[catalog, SimpleNamespace(stamp="v2", pages=catalog.pages)])
+    docs = SimpleNamespace(
+        id="docs",
+        page_store=object(),
+        asetup=AsyncMock(),
+        filesystem=SimpleNamespace(aget_corpus=load),
+        aread_full_page=AsyncMock(return_value="# Title\n\nUseful text"),
+        asearch=AsyncMock(return_value=[]),
+        vector_db=SimpleNamespace(embedder=SimpleNamespace(id="embed", api_key="private")),
+    )
+    cases = [SearchCase("where", ["/a"])]
+    local = SearchEval(knowledge=docs, corpus=docs, cases=cases)
+    external = SearchEval(id="external", search=lambda q: [], match_on="path", cases=cases, corpus=docs)
+    report = run_evals(
+        [local, external],
+        metadata={
+            "corpus_revision": "label",
+            "extra": ["postgresql://private/db", "Bearer private"],
+            "nested": {"api_key": "private"},
+        },
+    )
+    docs.asetup.assert_awaited_once()
+    load.assert_awaited_once()
+    data = report.to_dict()
+    assert "private" not in json.dumps(data) and report.metadata["corpus_revision"] == "label"
+    assert all(cfg["corpus_revision"] == "v1" for cfg in report.configuration.values())
+    assert report.results["search"].configuration["embedding_model"] == "embed"
+    cfg = report.results["external"].configuration
+    assert cfg["search_backend"] == "callable" and "embedding_model" not in cfg
+    assert cfg["validation_corpus"] == {"knowledge_id": "docs", "embedding_model": "embed"}
+    assert external.run().corpus_revision == "v2"
+
+
+def test_response_and_criteria_judge_metadata():
+    from agno.eval import Case, EvalSuite, cli, run_evals
+    from agno.run.agent import RunOutput
+    from agno.run.base import RunStatus
+    from agno.scorer import JudgeScorer
+    from agno.scorer.judge import BinaryJudgeResponse
+
+    async def answer(**kwargs):
+        yield RunOutput(content="ok", model="actual", status=RunStatus.completed)
+
+    judge = JudgeScorer("openai:gpt-6.1-terra", criteria="check", use_case_criteria=True)
+    judge._evaluator = SimpleNamespace(
+        arun=AsyncMock(return_value=SimpleNamespace(content=BinaryJudgeResponse(passed=True, reason="yes")))
+    )
+    agent = SimpleNamespace(id="a", arun=answer, model="configured")
+    suite = EvalSuite("a", (Case("first", "q", agent=agent, criteria="ok", scorers=[judge]),))
+    config = run_evals([suite]).configuration["a"]["cases"][0]
+    assert config["model"] == "actual" and config["judge_model"] == judge.model.id
+    assert cli([suite], argv=["--no-gate"]) == 2
+
+
 def test_callable_function_subclass_keeps_positional_dispatch():
     from agno.tools import Function
 

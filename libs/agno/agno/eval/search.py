@@ -12,13 +12,30 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from functools import partial
 from time import perf_counter
-from typing import Any, Callable, Mapping, Optional, Sequence, Union
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Sequence, Union
+from uuid import uuid4
 
 from agno.eval._corpus import validate_corpus
 from agno.eval._report import Metadata, knowledge_info, resolve_metadata, safe_data
-from agno.eval.metrics import MRR, ErrorRate, HitRate, Latency, Metric, MetricResult
+from agno.eval.metrics import (
+    MRR,
+    CompletionTime,
+    Cost,
+    ErrorRate,
+    FirstText,
+    HitRate,
+    Latency,
+    Metric,
+    MetricResult,
+    TermCoverage,
+    ToolCalls,
+)
 from agno.tools import Function, Toolkit
 from agno.tools.function import _async_callable
+
+if TYPE_CHECKING:
+    from agno.eval.comparison import SuiteComparison
+    from agno.eval.suite import Case
 
 Identifier = Union[str, int]
 
@@ -49,6 +66,20 @@ class SearchCase:
     tags: Sequence[str] = ()
     metadata: Optional[dict[str, Any]] = None
     expect_empty: bool = False
+
+    @classmethod
+    def from_cases(cls, cases: Sequence[Case]) -> tuple[SearchCase, ...]:
+        """Project only labeled text cases without resolving or running any target."""
+        rows = []
+        for case in cases:
+            if not case.retrieval or not case.retrieval.sources:
+                continue
+            if not isinstance(case.input, str):
+                raise TypeError(f"case {case.name!r}: search requires text input")
+            rows.append(cls(case.input, case.retrieval.sources, name=case.name, tags=case.tags))
+        if not rows:
+            raise ValueError("no cases with retrieval sources")
+        return tuple(rows)
 
     def __init__(
         self,
@@ -101,6 +132,13 @@ class SearchEvalResult:
     metadata: dict[str, Any]
     configuration: dict[str, Any]
     gate: bool = True
+    run_id: str = field(default_factory=lambda: str(uuid4()))
+
+    def compare(self, baseline: SearchEvalResult) -> SuiteComparison:
+        """Compare recorded search results without calling search again."""
+        from agno.eval.comparison import compare_saved
+
+        return compare_saved(self.to_dict(), baseline.to_dict())
 
     @property
     def would_pass(self) -> Optional[bool]:
@@ -233,6 +271,9 @@ class SearchEval:
         self.metrics = tuple(metrics) if metrics is not None else (HitRate(5), MRR(10), Latency(), ErrorRate())
         if not self.metrics or not cases or not id:
             raise ValueError("search requires an id, cases and metrics")
+        for metric in self.metrics:
+            if isinstance(metric, (FirstText, CompletionTime, Cost, ToolCalls, TermCoverage)):
+                raise ValueError(f"{type(metric).__name__} requires an EvalSuite")
         names = set()
         seen = set()
         dataset = []
@@ -425,6 +466,7 @@ class SearchEval:
             metadata,
             {
                 "type": "SearchEval",
+                "filtered": [c.name or c.query for c in self.cases if c not in selected],
                 "search_backend": "knowledge" if self._knowledge else "callable",
                 **knowledge_info(self._source),
                 **({"validation_corpus": knowledge_info(self.corpus)} if self.corpus is not None else {}),

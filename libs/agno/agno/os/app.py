@@ -1532,15 +1532,27 @@ class AgentOS:
         registered: List[EvalSuite] = []
         seen_ids: set[str] = set()
         for eval_suite in self.evals or []:
+            if not isinstance(eval_suite, EvalSuite):
+                log_warning(
+                    f"{type(eval_suite).__name__} is not served: AgentOS requires an EvalSuite targeting a registered agent or team."
+                )
+                continue
             if not eval_suite.id or not eval_suite.cases:
                 log_warning(f"Eval suite '{eval_suite.id}' is not served: it needs an id and at least one case.")
                 continue
             if eval_suite.id in seen_ids:
                 log_warning(f"Eval suite '{eval_suite.id}' is not served: another eval suite already uses this id.")
                 continue
+            try:
+                cases = eval_suite._resolve()
+                for case in cases:
+                    case._validate_ready()
+            except (TypeError, ValueError) as exc:
+                log_warning(f"Eval suite '{eval_suite.id}' is not served: {exc}")
+                continue
             unregistered = [
                 case
-                for case in eval_suite.cases
+                for case in cases
                 if (case.agent is not None and not any(case.agent is agent for agent in agents))
                 or (case.team is not None and not any(case.team is team for team in teams))
             ]
@@ -1551,7 +1563,7 @@ class AgentOS:
                 )
                 continue
             # One target per suite, as every eval stamps exactly one agent or team.
-            if len({id(case.agent if case.agent is not None else case.team) for case in eval_suite.cases}) > 1:
+            if len({id(case.agent if case.agent is not None else case.team) for case in cases}) > 1:
                 log_warning(
                     f"Eval suite '{eval_suite.id}' is not served: its cases run more than one agent or team. "
                     "Split it into one suite per agent or team."
