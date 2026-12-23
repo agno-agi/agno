@@ -1433,6 +1433,7 @@ async def acli(
                 args.limit,
                 args.workers,
                 not args.no_gate,
+                listing=args.list_cases,
             )
         except (TypeError, ValueError) as exc:
             console.print(escape(str(exc)))
