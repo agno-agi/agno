@@ -15,6 +15,7 @@ an Agno agent consumes another MCP server belong in `cookbook/91_tools/mcp`.
 | `mcp_client.py` | Discover, pause, continue, cancel, and inspect runs with a protocol-level client. |
 | `inspect_tools.py` | List and run published tools over plain HTTP, the way MCP Inspector does. |
 | `custom_tools.py` | Expose one purpose-built tool. |
+| `shared_tool_result.py` | Share a typed tool across an Agent, a Team and MCP without a model call. |
 | `server_identity.py` | Set the name, version and instructions the server reports to connecting clients. |
 | `toolkit_tools.py` | Serve a whole toolkit, flattened into one MCP tool per method. |
 | `secure_mcp.py` | Mint a PAT, authorize its principal, restrict hosts and tool tags, and return full results. |
@@ -206,6 +207,45 @@ only acts on runs of the published components: on a custom server, runs of roste
 components you left off `tools=` cannot be resumed or cancelled over MCP.
 Without this opt-in, clients see exactly the configured tools, and paused runs
 include guidance to resume over the REST API or enable lifecycle tools.
+
+## Sharing tool results
+
+Run `python cookbook/05_agent_os/14_mcp/shared_tool_result.py` with the MCP
+dependencies installed. It uses a local catalog and an in-memory client.
+
+Use `from agno.tools import ToolResult, tool` and annotate the function with
+`-> ToolResult`. Agents and teams read `content`. MCP clients get that text
+plus any media. Pass a dictionary or a Pydantic model as `structured_content`
+to publish a separate JSON object, including `{}`. Agno uses public aliases
+and includes default values. To omit unset fields, pass the result of
+`model_dump(mode="json", by_alias=True, exclude_unset=True)` explicitly.
+
+`@tool(output_schema=Book)` publishes the successful response schema and
+validates the object without rewriting it. A Pydantic model or a
+`typing_extensions.TypedDict` with `NotRequired` fields works. A missing or
+invalid object fails the call and logs the fields at fault. A return annotation
+that rules out `ToolResult` is refused when the tool is defined. Pydantic models reject undeclared output fields
+unless configured to allow extras. A TypedDict can retain extra keys, so only
+include public data. Changing the schema also changes the tool cache key.
+
+Agno keeps metadata separate when an object is supplied. Without one, a successful
+untyped result still publishes `content` and any nonempty `metadata` together.
+
+For an expected failure, return `ToolResult(content="No match", is_error=True)`.
+The failed call stays out of the cache. The model can recover and MCP receives
+`isError=true` without validating the success schema. Use `mcp_error` when
+MCP needs different text, for example if the model expects JSON. Let unexpected
+exceptions propagate so the server can log them. For a tool annotated
+`-> ToolResult`, MCP clients then see a generic message instead of the exception
+text. A `RetryAgentRun` or `StopAgentRun` message still reaches them. Keep authorization, quotas
+and writes in the shared implementation because direct MCP calls bypass agent
+hooks.
+
+Keep a plain Python function if existing callers expect a string. For example,
+let `lookup(name)` return a `ToolResult`, register `tool(output_schema=Book)(lookup)`
+once, and keep `find_book(name)` as a thin function returning `lookup(name).content`.
+For async functions use `(await lookup(name)).content`. The decorator returns
+an Agno `Function`. Direct Python calls go to the original callable.
 
 ## Custom and scoped surfaces
 
