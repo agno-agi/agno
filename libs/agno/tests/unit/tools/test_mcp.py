@@ -1626,6 +1626,35 @@ async def test_mcp_tool_mcperror_returns_actionable_tool_result():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["protocol", "connection"])
+async def test_mcp_call_that_never_completed_is_a_failure_and_is_not_cached(tmp_path, kind):
+    from mcp.shared.exceptions import MCPError
+
+    mock_tool = MagicMock()
+    mock_tool.name = "get_data"
+    error = MCPError(-32000, "connection closed") if kind == "protocol" else ConnectionError("refused")
+
+    session = AsyncMock()
+    session.send_ping = AsyncMock()
+    session.call_tool = AsyncMock(
+        side_effect=[error, CallToolResult(content=[TextContent(type="text", text="data")], is_error=False)]
+    )
+    function = Function(
+        name="get_data",
+        entrypoint=get_entrypoint_for_tool(mock_tool, session),
+        skip_entrypoint_processing=True,
+        cache_results=True,
+        cache_dir=str(tmp_path),
+    )
+
+    failed = await FunctionCall(function=function, arguments={}).aexecute()
+    assert failed.status == "failure"
+    recovered = await FunctionCall(function=function, arguments={}).aexecute()
+    assert recovered.status == "success"
+    assert recovered.result.content == "data"
+
+
+@pytest.mark.asyncio
 async def test_mcp_tool_cancelled_error_propagates():
     """CancelledError must propagate so cooperative cancellation still works."""
     mock_tool = MagicMock()

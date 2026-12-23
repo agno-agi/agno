@@ -46,6 +46,7 @@ from agno.run.requirement import RunRequirement
 from agno.run.team import TEAM_RUN_OUTPUT_EVENT_TYPES, TeamRunOutput, TeamRunOutputEvent
 from agno.run.team import RunContentEvent as TeamRunContentEvent
 from agno.run.workflow import WORKFLOW_RUN_OUTPUT_EVENT_TYPES
+from agno.tools._mocks import active_mocks
 from agno.tools.function import (
     Function,
     FunctionCall,
@@ -2006,8 +2007,6 @@ class Model(ABC):
         """
         Prepare function calls for the assistant message.
         """
-        from agno.tools._mocks import active_mocks
-
         mocks = active_mocks.get()
         function_calls_to_run: List[FunctionCall] = []
         if assistant_message.tool_calls is not None:
@@ -2032,8 +2031,6 @@ class Model(ABC):
                         )
                     )
                     continue
-                if mocks is not None and not mocks.allow_unmocked and _tool_call_name not in mocks.responses:
-                    mocks.reject(f"Unexpected unmocked tool: {_tool_call_name}")
                 _function_call = get_function_call_for_tool_call(tool_call, functions)
                 if _function_call is None:
                     messages.append(
@@ -2360,20 +2357,21 @@ class Model(ABC):
         # Override stop_after_tool_call if set by exception
         if stop_after_tool_call_from_exception:
             function_call_result.stop_after_tool_call = True
+        execution = ToolExecution(
+            tool_call_id=function_call_result.tool_call_id,
+            tool_name=function_call_result.tool_name,
+            tool_args=function_call_result.tool_args,
+            toolkit=function_call.function.owning_toolkit,
+            tool_call_error=function_call_result.tool_call_error,
+            result=str(function_call_result.content),
+            stop_after_tool_call=function_call_result.stop_after_tool_call,
+            metrics=tool_metrics,
+        )
+        if function_execution_result.output_validated:
+            execution._validated_output = (execution.tool_name, execution.result)
         yield ModelResponse(
             content=f"{function_call.get_call_str()} completed in {function_call_timer.elapsed:.4f}s. ",
-            tool_executions=[
-                ToolExecution(
-                    tool_call_id=function_call_result.tool_call_id,
-                    tool_name=function_call_result.tool_name,
-                    tool_args=function_call_result.tool_args,
-                    toolkit=function_call.function.owning_toolkit,
-                    tool_call_error=function_call_result.tool_call_error,
-                    result=str(function_call_result.content),
-                    stop_after_tool_call=function_call_result.stop_after_tool_call,
-                    metrics=tool_metrics,
-                )._record_output(function_call.function, function_execution_result.result)
-            ],
+            tool_executions=[execution],
             event=ModelResponseEvent.tool_call_completed.value,
             updated_session_state=function_execution_result.updated_session_state,
             # Add media artifacts from function execution
@@ -2599,8 +2597,6 @@ class Model(ABC):
         function_call_timer.start()
         success: Union[bool, AgentRunException] = False
         result: FunctionExecutionResult = FunctionExecutionResult(status="failure")
-        from agno.tools._mocks import active_mocks
-
         mocks = active_mocks.get()
 
         try:
@@ -3141,20 +3137,21 @@ class Model(ABC):
             # Override stop_after_tool_call if set by exception
             if stop_after_tool_call_from_exception:
                 function_call_result.stop_after_tool_call = True
+            execution = ToolExecution(
+                tool_call_id=function_call_result.tool_call_id,
+                tool_name=function_call_result.tool_name,
+                tool_args=function_call_result.tool_args,
+                toolkit=function_call.function.owning_toolkit,
+                tool_call_error=function_call_result.tool_call_error,
+                result=str(function_call_result.content),
+                stop_after_tool_call=function_call_result.stop_after_tool_call,
+                metrics=tool_metrics,
+            )
+            if function_execution_result.output_validated:
+                execution._validated_output = (execution.tool_name, execution.result)
             yield ModelResponse(
                 content=f"{function_call.get_call_str()} completed in {function_call_timer.elapsed:.4f}s. ",
-                tool_executions=[
-                    ToolExecution(
-                        tool_call_id=function_call_result.tool_call_id,
-                        tool_name=function_call_result.tool_name,
-                        tool_args=function_call_result.tool_args,
-                        toolkit=function_call.function.owning_toolkit,
-                        tool_call_error=function_call_result.tool_call_error,
-                        result=str(function_call_result.content),
-                        stop_after_tool_call=function_call_result.stop_after_tool_call,
-                        metrics=tool_metrics,
-                    )._record_output(function_call.function, function_execution_result.result)
-                ],
+                tool_executions=[execution],
                 event=ModelResponseEvent.tool_call_completed.value,
                 updated_session_state=updated_session_state,
                 images=function_execution_result.images,

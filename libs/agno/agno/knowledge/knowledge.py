@@ -1312,7 +1312,6 @@ class Knowledge(RemoteKnowledge):
         Args:
             user_id: Owner scope forwarded to ``vector_db.search()``. ``None`` searches everything.
         """
-        check_search(self)
         if self.page_store is not None:
             if filters:
                 raise ValueError("Page knowledge does not support filters")
@@ -1391,7 +1390,6 @@ class Knowledge(RemoteKnowledge):
         run_response: Optional[Any] = None,
     ) -> List[Document]:
         """Returns relevant documents matching a query. See ``search``."""
-        check_search(self)
         if self.page_store is not None:
             if filters:
                 raise ValueError("Page knowledge does not support filters")

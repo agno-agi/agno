@@ -1,3 +1,4 @@
+import collections.abc
 import sys
 import types
 import weakref
@@ -8,9 +9,11 @@ from datetime import time as datetime_time
 from enum import Enum
 from functools import cached_property, lru_cache, partial, wraps
 from importlib.metadata import version
+from inspect import Signature
 from math import isfinite
 from threading import RLock
 from typing import (
+    Annotated,
     Any,
     Awaitable,
     Callable,
@@ -38,11 +41,14 @@ from pydantic import (
     ConfigDict,
     Field,
     SerializerFunctionWrapHandler,
+    ValidationError,
     field_validator,
     model_serializer,
+    model_validator,
     validate_call,
 )
 from pydantic.fields import FieldInfo
+from typing_extensions import is_typeddict
 
 from agno.exceptions import AgentRunException, AgnoError, RunCancelledException
 from agno.media import Audio, File, Image, Video
@@ -62,6 +68,7 @@ from agno.utils.schema import (
     is_framework_typed,
     is_schema_excluded,
     is_union,
+    tool_return_hint,
     unwrap_annotation,
 )
 
@@ -1491,6 +1498,19 @@ class Function(BaseModel):
             _tool_output_schema(schema)
         return schema
 
+    @model_validator(mode="after")
+    def _validate_output_schema_return(self) -> "Function":
+        # Without this, the mismatch only shows once the tool has run, after its side effects.
+        if self.output_schema is not None and self.entrypoint is not None:
+            hint = tool_return_hint(self.entrypoint)
+            if not _may_return_tool_result(hint):
+                raise ValueError(
+                    f"Tool {self.name!r} sets output_schema but is annotated to return "
+                    f"{getattr(hint, '__name__', hint)}. Return a ToolResult with structured_content, "
+                    "and annotate the function with -> ToolResult"
+                )
+        return self
+
     @field_validator("annotations")
     @classmethod
     def _validate_annotations(cls, annotations: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -1678,11 +1698,19 @@ class Function(BaseModel):
                 / "standalone"
                 / self._standalone_cache_namespace
             )
-        # A catch-all **kwargs can forward identity arguments even when the
-        # entrypoint does not declare them. FunctionCall handles typed aliases.
-        for key in (*IDENTITY_INJECTED_PARAMS, "fc"):
-            arguments.pop(key, None)
+        if function.entrypoint is not None:
+            from inspect import signature
+
+            parameters = signature(function.entrypoint).parameters
+            for name in MEDIA_INJECTED_PARAMS:
+                if name in parameters and name in arguments:
+                    setattr(function, f"_{name}", arguments.pop(name))
         call = FunctionCall(function=function, arguments=arguments)
+        reserved = sorted((call._identity_owned_params() | {"fc"}) & set(arguments))
+        if reserved:
+            raise AgnoError(
+                f"Tool '{self.name}' cannot accept {', '.join(reserved)}: reserved for the Agent or Team running it."
+            )
         call._standalone = True
         return call
 
@@ -2412,6 +2440,8 @@ class Function(BaseModel):
 
 
 class FunctionExecutionResult(BaseModel):
+    # Live only. A successful call can still have no declared output contract.
+    output_validated: bool = Field(default=False, exclude=True, repr=False)
     status: Literal["success", "failure"]
     result: Optional[Any] = None
     error: Optional[str] = None
@@ -2501,6 +2531,12 @@ class FunctionCall(BaseModel):
                 rc.messages = live_ref
         else:
             return await hook(**hook_args)
+
+    def _standalone_failure(self, error: Exception) -> AgnoError:
+        """Direct callers get the original exception as the cause."""
+        failure = AgnoError(f"Tool '{self.function.name}' failed: {str(error) or type(error).__name__}")
+        failure.__cause__ = error
+        return failure
 
     def _handle_pre_hook(self):
         """Handles the pre-hook for the function call."""
@@ -2859,15 +2895,19 @@ class FunctionCall(BaseModel):
 
     def _execution_result(self, updated_session_state: Optional[Dict[str, Any]]) -> FunctionExecutionResult:
         """Record an expected failure before post hooks and the model see the call."""
+        output_validated = False
         if self.function.output_schema is not None:
-            self.result = _validated_tool_result(self.result, self.function.output_schema)
+            self.result, output_validated = _validated_tool_result(self.result, self.function.output_schema)
         self.error = self.result.content if isinstance(self.result, ToolResult) and self.result.is_error else None
         if self.error is not None:
             return FunctionExecutionResult(
                 status="failure", result=self.result, error=self.error, updated_session_state=updated_session_state
             )
         return FunctionExecutionResult(
-            status="success", result=self.result, updated_session_state=updated_session_state
+            status="success",
+            result=self.result,
+            updated_session_state=updated_session_state,
+            output_validated=output_validated,
         )
 
     def _save_entrypoint_result(
@@ -2985,7 +3025,7 @@ class FunctionCall(BaseModel):
 
         # Execute function
         execution_result: FunctionExecutionResult
-        exception_to_raise = None
+        exception_to_raise: Optional[Exception] = None
 
         raw_results: List[Any] = []
         try:
@@ -3039,6 +3079,8 @@ class FunctionCall(BaseModel):
             log_exception(e)
             self.error = str(e)
             execution_result = FunctionExecutionResult(status="failure", error=str(e))
+            if self._standalone:
+                exception_to_raise = self._standalone_failure(e)
 
         finally:
             self._handle_post_hook()
@@ -3272,7 +3314,7 @@ class FunctionCall(BaseModel):
 
         # Execute function
         execution_result: FunctionExecutionResult
-        exception_to_raise = None
+        exception_to_raise: Optional[Exception] = None
 
         raw_results: List[Any] = []
         try:
@@ -3332,6 +3374,8 @@ class FunctionCall(BaseModel):
             log_exception(e)
             self.error = str(e)
             execution_result = FunctionExecutionResult(status="failure", error=str(e))
+            if self._standalone:
+                exception_to_raise = self._standalone_failure(e)
 
         finally:
             if iscoroutinefunction(self.function.post_hook):
@@ -3400,10 +3444,32 @@ class ToolResult(BaseModel):
         return data
 
 
+def _may_return_tool_result(hint: Any) -> bool:
+    """False only when a return annotation rules a ToolResult out. Anything unreadable is allowed."""
+    hint = unwrap_annotation(hint)
+    if hint is None or is_typeddict(hint):
+        return False
+    if is_union(hint):
+        return any(_may_return_tool_result(arg) for arg in get_args(hint))
+    origin = get_origin(hint)
+    if origin is Annotated:
+        return _may_return_tool_result(get_args(hint)[0])
+    if origin in (collections.abc.Awaitable, collections.abc.Coroutine):
+        return _may_return_tool_result(get_args(hint)[-1])
+    declared = origin or hint
+    # Any is a class from Python 3.11 on.
+    if not isinstance(declared, type) or declared in (Any, Signature.empty):
+        return True
+    try:
+        return issubclass(declared, ToolResult) or issubclass(ToolResult, declared)
+    except TypeError:
+        return True
+
+
 def _public_json(value: Any) -> Any:
     """Normalize typed leaves once, without silently stringifying keys or non-finite numbers."""
     if isinstance(value, BaseModel):
-        value = value.model_dump(mode="json", by_alias=True, exclude_unset=True)
+        value = value.model_dump(mode="json", by_alias=True)
     if isinstance(value, dict):
         if not all(isinstance(key, str) for key in value):
             raise ValueError("structured_content requires string keys")
@@ -3419,7 +3485,7 @@ def _public_json(value: Any) -> Any:
     raise ValueError("structured_content must contain JSON-compatible values")
 
 
-def _tool_output_schema(output_type: Any) -> Tuple[Dict[str, Any], Callable[[Any], bool]]:
+def _tool_output_schema(output_type: Any) -> Tuple[Dict[str, Any], Callable[[Any], List[str]]]:
     adapter = _return_type_adapter(output_type)
     if adapter is None:
         raise ValueError("output_schema must be a Pydantic model or TypedDict supported by Pydantic")
@@ -3427,8 +3493,11 @@ def _tool_output_schema(output_type: Any) -> Tuple[Dict[str, Any], Callable[[Any
 
 
 @lru_cache(maxsize=128)
-def _compile_tool_output(adapter: Any) -> Tuple[Dict[str, Any], Callable[[Any], bool]]:
-    """Compile the public contract once. Check the serialized object without rebuilding it."""
+def _compile_tool_output(adapter: Any) -> Tuple[Dict[str, Any], Callable[[Any], List[str]]]:
+    """Compile the public contract once, with a check that lists where an object breaks it.
+
+    The check does not rebuild the object. It names fields and rules, never values.
+    """
     from pydantic.json_schema import GenerateJsonSchema
 
     class PublicOutputSchema(GenerateJsonSchema):
@@ -3464,18 +3533,40 @@ def _compile_tool_output(adapter: Any) -> Tuple[Dict[str, Any], Callable[[Any], 
 
             validators.append(TypeAdapter(json_schema_to_model(schema)))
 
-        def is_valid(payload: Any) -> bool:
-            if schema.get("additionalProperties") is False and payload.keys() - schema.get("properties", {}).keys():
-                return False
+        def model_problems(payload: Any) -> List[str]:
+            if schema.get("additionalProperties") is False:
+                undeclared = sorted(payload.keys() - schema.get("properties", {}).keys())
+                if undeclared:
+                    return [f"undeclared fields {undeclared}"]
             data = json.dumps(payload)
             for validator in validators:
-                validator.validate_json(data, strict=True)
-            return True
+                try:
+                    validator.validate_json(data, strict=True)
+                except ValidationError as e:
+                    # The type, not the message: a custom validator can put the input in its message.
+                    return [
+                        f"{'.'.join(map(str, error['loc'])) or '<root>'}: {error['type']}"
+                        for error in e.errors(include_url=False, include_context=False, include_input=False)
+                    ]
+            return []
 
-        return schema, is_valid
+        return schema, model_problems
 
-    validator = Draft202012Validator(schema, format_checker=Draft202012Validator.FORMAT_CHECKER)
-    return schema, validator.is_valid
+    schema_validator = Draft202012Validator(schema, format_checker=Draft202012Validator.FORMAT_CHECKER)
+
+    def schema_problems(payload: Any) -> List[str]:
+        problems = []
+        for error in schema_validator.iter_errors(payload):
+            if error.validator in ("required", "additionalProperties"):
+                rule = error.message  # These two name fields only. Other messages quote the value.
+            elif isinstance(error.validator_value, (str, int, float)):
+                rule = f"does not satisfy {error.validator} {error.validator_value!r}"
+            else:
+                rule = f"does not satisfy {error.validator}"
+            problems.append(f"{'.'.join(map(str, error.absolute_path)) or '<root>'}: {rule}")
+        return problems
+
+    return schema, schema_problems
 
 
 def _declared_output_keys(payload: Mapping[str, Any], schema: Dict[str, Any]) -> bool:
@@ -3488,16 +3579,25 @@ def _declared_output_keys(payload: Mapping[str, Any], schema: Dict[str, Any]) ->
     )
 
 
-def _validated_tool_result(result: Any, output_type: Type[Any]) -> ToolResult:
-    """An invalid success must never publish the rejected data or validator diagnostics."""
-    if isinstance(result, ToolResult):
-        if result.is_error:
-            return result
-        if result.structured_content is not None:
-            _, is_valid = _tool_output_schema(output_type)
-            try:
-                if is_valid(result.structured_content):
-                    return result
-            except Exception:
-                pass
-    return ToolResult(content="Tool structured_content does not match its output_schema.", is_error=True)
+def _validated_tool_result(result: Any, output_type: Type[Any]) -> Tuple[ToolResult, bool]:
+    """Return the safe result and whether its structured output meets the scoring contract."""
+    if not isinstance(result, ToolResult):
+        problems = [f"the tool returned {type(result).__name__}, not a ToolResult"]
+    elif result.is_error:
+        return result, False
+    elif result.structured_content is None:
+        problems = ["structured_content is missing"]
+    else:
+        schema, find_problems = _tool_output_schema(output_type)
+        try:
+            problems = find_problems(result.structured_content)
+        except Exception as e:
+            problems = [f"the check raised {type(e).__name__}"]
+        if not problems:
+            # TypedDict can accept extra keys at runtime. Keep that behavior while
+            # withholding the stricter verdict for undeclared result fields.
+            payload = result.structured_content
+            return result, isinstance(payload, dict) and _declared_output_keys(payload, schema)
+    shown = "; ".join(problems[:5]) + (f"; and {len(problems) - 5} more" if len(problems) > 5 else "")
+    log_warning(f"Tool result does not match output_schema {getattr(output_type, '__name__', output_type)}: {shown}")
+    return ToolResult(content="Tool structured_content does not match its output_schema.", is_error=True), False

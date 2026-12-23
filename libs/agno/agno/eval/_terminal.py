@@ -53,9 +53,9 @@ def _catalog(
     console.print(table)
 
 
-def _case_list(console: Console, title: str, cases: Sequence[Union[Case, SearchCase]]) -> None:
+def _case_list(console: Console, title: str, cases: Sequence[Union[Case, SearchCase]], *, default_timeout: int) -> None:
     from agno.eval.search import SearchCase
-    from agno.eval.suite import _input_text
+    from agno.eval.suite import _component_id, _input_text
 
     table = Table(box=box.SIMPLE_HEAD, header_style="bold cyan", padding=(0, 1))
     named = any(c.name for c in cases)
@@ -65,12 +65,19 @@ def _case_list(console: Console, title: str, cases: Sequence[Union[Case, SearchC
     table.add_column("Question", overflow="fold")
     if tagged:
         table.add_column("Tags", style="cyan", max_width=max(10, console.width // 5))
+    runs_component = not any(isinstance(c, SearchCase) for c in cases)
+    if runs_component:
+        table.add_column("Component")
+        table.add_column("Timeout")
     for case in cases:
         question = case.query if isinstance(case, SearchCase) else _input_text(case)
         row = [Text(case.name or "—")] if named else []
         row.append(Text(" ".join(question.split()) or "—"))
         if tagged:
             row.append(Text(", ".join(case.tags)))
+        if not isinstance(case, SearchCase):
+            timeout = case.timeout_seconds if case.timeout_seconds is not None else default_timeout
+            row += [Text(_component_id(case)), Text(str(timeout))]
         table.add_row(*row)
     console.print(Text(f"{title}  ·  {len(cases)} {'case' if len(cases) == 1 else 'cases'}", style="bold"))
     console.print(table)
@@ -158,8 +165,9 @@ def _detail(console: Console, row: Any, *, verbose: bool) -> None:
         console.print(
             f"                  {escape(check.name)} {check.status}  {escape(check.reason or '')}", highlight=False
         )
-        if check.detail and check.detail.get("revisions"):
-            line("Citations", ", ".join(f"{p} ({v})" for p, v in check.detail["revisions"].items()))
+        revisions = (check.detail or {}).get("revisions")
+        if revisions and isinstance(revisions, dict):
+            line("Citations", ", ".join(f"{p} ({v})" for p, v in revisions.items()))
     t, u = row.timing, row.usage
     if t:
         for label, key in (
@@ -199,6 +207,8 @@ def _report(console: Console, report: Any, *, verbose: bool = False) -> None:
             escape(f"{report.id}   {report.status}   {report.total} searches   {report.error_count} errors"),
             align="left",
         )
+        if report.error:
+            console.print(f"  {report.error}", style="red", markup=False)
         for result in report.results:
             if verbose or report.total == 1 or result.error:
                 rank = result.first_rank
@@ -211,7 +221,12 @@ def _report(console: Console, report: Any, *, verbose: bool = False) -> None:
             for row in report.results:
                 _detail(console, row, verbose=verbose)
         else:
-            table = _table("Case", "Answer", "Rank", "Missing", "Tools", "First text", "Complete", "Reader")
+            ranked = any(row.retrieval.get("sources") for row in report.results)
+            terms = any(row.retrieval.get("missing_terms") is not None for row in report.results)
+            priced = any(row.usage.get("reader_cost") is not None for row in report.results)
+            columns = {"Rank": ranked, "Missing": terms, "Reader": priced}
+            labels = ("Case", "Answer", "Rank", "Missing", "Tools", "First text", "Complete", "Reader")
+            table = _table(*(label for label in labels if columns.get(label, True)))
             for row in report.results:
                 t, r = row.timing, row.retrieval
                 state = "SKIPPED" if row.skipped else "ERROR" if row.error else "PASS" if row.passed else "FAIL"
@@ -222,7 +237,7 @@ def _report(console: Console, report: Any, *, verbose: bool = False) -> None:
                     if r.get("state") == "observed" and r.get("sources")
                     else "—"
                 )
-                table.add_row(
+                cells = (
                     escape(row.name),
                     "[green]PASS" if state == "PASS" else f"[red]{state}",
                     rank_label,
@@ -232,6 +247,7 @@ def _report(console: Console, report: Any, *, verbose: bool = False) -> None:
                     _number(t.get("completion_ms"), "ms"),
                     _number(row.usage.get("reader_cost"), "USD"),
                 )
+                table.add_row(*(cell for label, cell in zip(labels, cells) if columns.get(label, True)))
             console.print(table)
         if report.total > 1:
             costs = []
@@ -255,26 +271,13 @@ def _report(console: Console, report: Any, *, verbose: bool = False) -> None:
 
 def _comparison(console: Console, report: SuiteComparison, verbose: bool = False) -> None:
     s = report.summary
-    console.rule(escape(f"{report.suite_id}   Comparison" + ("   SAMPLE" if s.sampled else "")), align="left")
+    console.rule(escape(f"{report.suite_id}   Comparison" + ("   sampled" if s.sampled else "")), align="left")
     console.print(
         f"  {s.comparable} comparable   ·   {s.passed_both} passed both   ·   {s.baseline_passed} → {s.candidate_passed} passes"
     )
     console.print("  " + "   ·   ".join(f"{v} {k}" for k, v in s.counts.items()))
     if s.comparable < sum(s.counts.values()):
         console.print(f"  Excluded {sum(s.counts.values()) - s.comparable} from paired measurements", style="yellow")
-    if s.changed_settings:
-        for setting in s.changed_settings:
-            label = setting.removesuffix("_fingerprint").replace("_", " ")
-            setting_values = {
-                (str((c.baseline.target or {}).get(setting)), str((c.candidate.target or {}).get(setting)))
-                for c in report.cases
-                if c.baseline and c.candidate and setting in c.changes
-            }
-            detail = ""
-            if len(setting_values) == 1 and not setting.endswith("_fingerprint"):
-                old_value, new_value = setting_values.pop()
-                detail = f"  {old_value} → {new_value}"
-            console.print(f"  Changed  {label}{detail}", markup=False)
     timed = int(s.paired.get("first_text_ms", {}).get("count", 0))
     if timed < s.passed_both and any(
         c.candidate and c.candidate.timing.get("model_requests") is not None for c in report.cases
@@ -282,46 +285,25 @@ def _comparison(console: Console, report: SuiteComparison, verbose: bool = False
         console.print(f"  Complete stream pairs {timed}/{s.passed_both} passing pairs", style="yellow")
     table = _table("Paired measurements", "Baseline", "Candidate", "Paired Δ", "Pairs")
     for k, m in s.paired.items():
-        if not verbose and k in ("first_request_ms", "last_text_ms"):
-            continue
         unit = "ms" if k.endswith("_ms") else "USD" if k.endswith("_cost") else ""
         name = k.removesuffix("_ms").replace("_", " ").capitalize()
-        for suffix in ("", "_p95") if unit == "ms" else ("",):
-            label = name + (" p95" if suffix else " p50" if unit == "ms" else "")
-            table.add_row(
-                label,
-                *[_number(m[key + suffix], unit) for key in ("baseline", "candidate", "delta")],
-                str(int(m["count"])),
-            )
+        table.add_row(
+            name + (" p50" if unit == "ms" else ""),
+            *[_number(m[key], unit) for key in ("baseline", "candidate", "delta")],
+            str(int(m["count"])),
+        )
     if s.paired:
         console.print(table)
         if any(key.endswith("_ms") for key in s.paired):
             console.print("  Timing deltas summarize paired changes for cases that passed both runs.", style="dim")
     for row in report.cases:
-        changes = [k for k in row.changes if k not in s.changed_settings]
-        if verbose or row.outcome != "unchanged" or changes:
-            descriptions = []
-            for key in changes:
-                if row.baseline and row.candidate and key == "missing_terms":
-                    before = row.baseline.retrieval.get(key)
-                    after = row.candidate.retrieval.get(key)
-                    if before is not None and after is not None:
-                        descriptions.append(f"missing {', '.join(before) or 'none'} → {', '.join(after) or 'none'}")
-                        continue
-                if row.baseline and row.candidate and key == "recovered_by":
-                    old_tools = sorted(set(row.baseline.retrieval.get(key, {}).values()))
-                    new_tools = sorted(set(row.candidate.retrieval.get(key, {}).values()))
-                    descriptions.append(f"recovery {', '.join(old_tools) or 'none'} → {', '.join(new_tools) or 'none'}")
-                    continue
-                descriptions.append("page evidence changed" if key == "pages" else key.replace("_", " "))
-            outcome = "same verdict" if row.outcome == "unchanged" else row.outcome.replace("_", " ")
+        if verbose or row.outcome != "unchanged":
+            outcome = "same verdict" if row.outcome == "unchanged" else row.outcome
             console.print(
                 f"  {outcome.upper():12} {row.name}",
                 markup=False,
                 style="red" if row.outcome == "regressed" else "cyan",
             )
-            if descriptions:
-                console.print("    " + "  ·  ".join(descriptions), markup=False)
             if verbose or row.outcome == "regressed":
                 for side, item in (("Before", row.baseline), ("After", row.candidate)):
                     if item:

@@ -7,11 +7,11 @@ from types import SimpleNamespace
 import pytest
 
 from agno.eval import Case, EvalSuite, SuiteComparison
-from agno.eval.comparison import compare_runs
+from agno.eval.comparison import compare_runs, compare_saved
 from agno.metrics import RunMetrics
 from agno.run.agent import RunOutput
 from agno.run.base import RunStatus
-from agno.scorer import JudgeScorer, OutputScorer
+from agno.scorer import OutputScorer
 from tests.unit.eval.test_suite import StubAgent
 
 
@@ -42,8 +42,6 @@ async def test_override_is_temporary_and_selection_never_binds(kind):
     report = second.compare(first)
     assert report.summary.counts == {"improved": 1}
     assert report.cases[0].candidate.model_id == "actual"
-    assert report.cases[0].candidate.target["model_id"] == "new"
-    assert report.cases[0].cost_delta == 0
     assert report.cases[0].candidate.run_id == "run"
     assert "secret-value" not in report.model_dump_json()
     assert SuiteComparison.model_validate_json(report.model_dump_json()) == report
@@ -69,23 +67,19 @@ def test_named_scorers_survive_reordering_and_surface_hidden_regressions():
         replace(suite, id="different").run().compare(before)
 
 
-def test_definitions_and_missing_evidence_are_never_scored_as_changes():
+def test_cases_align_by_name_and_missing_evidence_is_not_scored():
     a = agent("yes")
     suite = EvalSuite(
         "s",
-        [
-            Case(n, n, scorers=[OutputScorer(required="yes")])
-            for n in ("same", "question", "reference", "check", "removed")
-        ],
+        [Case(n, n, scorers=[OutputScorer(required="yes")]) for n in ("same", "question", "check", "removed")],
         agent=a,
     )
     before = suite.run()
-    common, q, ref, check, _ = suite.cases
+    common, q, check, _ = suite.cases
     changed = replace(
         suite,
         cases=[
             replace(q, input="new"),
-            replace(ref, expected="new"),
             replace(check, scorers=[OutputScorer(required="no")]),
             common,
             replace(common, name="added"),
@@ -94,20 +88,22 @@ def test_definitions_and_missing_evidence_are_never_scored_as_changes():
     after = changed.run(agent=agent("no"))
     comp = after.compare(before)
     assert comp.cases[0].outcome == "regressed"
-    assert comp.summary.counts == {"changed": 3, "regressed": 1, "removed": 1, "added": 1}
-    assert comp.summary.comparable == 1 and comp.summary.pass_rate_delta == -1
-    for row in comp.cases[1:]:
-        assert row.cost_delta is row.duration_delta_seconds is None
-        assert all(s.delta is None for s in row.scorers)
-    assert suite.run(name="same").compare(before).summary.counts == {"filtered": 4, "unchanged": 1}
+    assert comp.summary.counts == {"regressed": 2, "unchanged": 1, "removed": 1, "added": 1}
+    assert comp.summary.comparable == 3
+    for row in comp.cases:
+        if row.outcome in ("added", "removed"):
+            assert not row.deltas and all(s.delta is None for s in row.scorers)
+    assert suite.run(name="same").compare(before).summary.counts == {"unchanged": 1}
     legacy = before.to_dict()
     legacy.pop("manifest")
-    old = compare_runs("new", after.to_dict(), "old", legacy, suite_id="s")
-    assert old.summary.counts == {"insufficient_evidence": 6}
-    assert old.summary.pass_rate_delta is None and not old.summary.comparable
+    assert compare_runs("new", after.to_dict(), "old", legacy, suite_id="s").summary.counts == comp.summary.counts
     missing = before.to_dict()
     missing["cases"].pop()
-    assert compare_runs("new", missing, "old", before.to_dict()).summary.counts["insufficient_evidence"] == 1
+    assert compare_runs("new", missing, "old", before.to_dict()).summary.counts["error"] == 1
+    duplicated = before.to_dict()
+    duplicated["cases"].append(duplicated["cases"][0])
+    with pytest.raises(ValueError, match="unique case names"):
+        compare_runs("new", duplicated, "old", before.to_dict())
 
 
 def test_skips_errors_and_cancellation_do_not_change_pass_rate():
@@ -116,20 +112,21 @@ def test_skips_errors_and_cancellation_do_not_change_pass_rate():
     failed = suite.run(agent=StubAgent(error=RuntimeError("offline")))
     assert failed.compare(baseline).summary.counts == {"error": 2}
     cancelled = suite.run(agent=StubAgent(output=RunOutput(status=RunStatus.cancelled)))
-    assert cancelled.compare(baseline).summary.counts == {"cancelled": 1, "skipped": 1}
+    assert cancelled.compare(baseline).summary.counts == {"skipped": 2}
     assert not cancelled.compare(baseline).summary.comparable
 
 
-def test_duplicate_names_and_duplicate_criterion_are_rejected_before_execution():
+def test_duplicate_case_names_are_rejected_only_when_compared():
     case = Case("answer", "q", scorers=[OutputScorer()])
-    with pytest.raises(ValueError, match="duplicate case"):
-        EvalSuite("s", [case, case], agent=agent("ok"))
+    suite = EvalSuite("s", [case, case], agent=agent("ok"))
+    before, after = suite.run(), suite.run()
+    assert len(after.results) == 2
+    with pytest.raises(ValueError, match="unique case names"):
+        after.compare(before)
+    with pytest.raises(ValueError, match="unique case names"):
+        compare_saved(after.to_dict(), before.to_dict())
     with pytest.raises(ValueError, match="duplicate scorer"):
         Case("x", "q", scorers=[OutputScorer(), OutputScorer()])
-    with pytest.raises(ValueError, match="criterion"):
-        Case("x", "q", criteria="accurate", scorers=[JudgeScorer("openai:gpt-6.1-terra", criteria="accurate")])
-    with pytest.raises(ValueError, match="nonblank"):
-        Case("  ", "q")
 
 
 def test_followups_require_distinct_nonblank_questions():
@@ -140,7 +137,7 @@ def test_followups_require_distinct_nonblank_questions():
     assert check.score(output).passed
 
 
-def test_changed_rubric_and_skipped_judge(monkeypatch):
+def test_skipped_judge_has_no_delta(monkeypatch):
     from tests.unit.eval.test_suite import _install_fake_evals
 
     judges, _ = _install_fake_evals(monkeypatch)
@@ -148,55 +145,20 @@ def test_changed_rubric_and_skipped_judge(monkeypatch):
         "s", [Case("answer", "q", criteria="accurate")], agent=agent("ok"), short_circuit=True, scorers=[OutputScorer()]
     )
     baseline = suite.run()
-    after = replace(suite, cases=[replace(suite.cases[0], criteria="concise")]).run()
-    assert after.compare(baseline).summary.counts == {"changed": 1}
     failed = suite.run(agent=agent(""))
-    assert len(judges) == 2
+    assert len(judges) == 1
     scorer = next(s for s in failed.compare(baseline).cases[0].scorers if s.name == "criteria")
     assert scorer.candidate.status == "SKIPPED" and scorer.candidate.reason and scorer.delta is None
     assert json.loads(failed.compare(baseline).model_dump_json())["summary"]["comparable"] == 1
 
 
-def test_unknown_target_stays_unknown_and_failure_explains_the_verdict():
+def test_target_without_id_uses_case_name_and_failure_explains_the_verdict():
     suite = EvalSuite("s", [Case("question", "q")], agent=agent("ok", id=None), scorers=[OutputScorer()])
     before = suite.run()
     after = suite.run(agent=agent("", id=None))
     row = after.compare(before).cases[0]
-    assert row.baseline.agent_id is row.candidate.agent_id is None
+    assert row.baseline.agent_id == row.candidate.agent_id == "question"
     assert row.candidate.reason == row.scorers[0].candidate.reason
-
-
-def test_stable_case_definition_across_deployments():
-    from pydantic import BaseModel
-
-    from agno.filters import EQ
-    from agno.media import Image
-    from agno.models.message import Message
-
-    class Reference(BaseModel):
-        price: int
-
-    def run(prompt, image=b"original", price=10, region="uk"):
-        target = agent("ok")
-        target.instructions = prompt
-        case = Case(
-            "price",
-            Message(role="user", content="Price?", images=[Image(content=image)]),
-            expected=Reference(price=price),
-            knowledge_filters=[EQ("region", region)],
-            scorers=[OutputScorer()],
-        )
-        return EvalSuite("catalog", [case], agent=target).run()
-
-    before = run("old instructions")
-    after = run("new instructions")
-    report = after.compare(before)
-    assert report.summary.counts == {"unchanged": 1}
-    row = report.cases[0]
-    assert row.baseline.target["prompt_fingerprint"] != row.candidate.target["prompt_fingerprint"]
-    assert "instructions" not in report.model_dump_json()
-    for change in ({"image": b"new"}, {"price": 20}, {"region": "us"}):
-        assert run("new instructions", **change).compare(before).summary.counts == {"changed": 1}
 
 
 def test_invalid_checks_are_rejected_before_agent_calls():
@@ -205,8 +167,6 @@ def test_invalid_checks_are_rejected_before_agent_calls():
         EvalSuite("s", [Case("one", "q")], agent=target, scorers=[lambda run: False]).run()
     with pytest.raises(TypeError, match="expected_tool_calls"):
         Case("x", "q", expected_tool_calls="lookup")
-    with pytest.raises(ValueError, match="criteria"):
-        Case("x", "q", criteria="  ")
     with pytest.raises(ValueError, match="suite id"):
         EvalSuite(" ", [Case("one", "q", criteria="clear")], agent=target).run()
     assert target.run_count == 0

@@ -754,9 +754,12 @@ def run_command_result(command: str, files: Mapping[str, str]):
             files.status["continuation"] = f"tail -n +{next_source_line} {shlex.quote(page_read.path)}"
             advice += f", or continue with {files.status['continuation']}"
         output = f"{kept}\n... [output truncated: {shown} of {total} lines shown — {advice}]"
-    return PageCommandResult(
+    first_file_error = files.status.pop("first_file_error", None)
+    result = PageCommandResult(
         text=str(output) if output else "(no output)", is_error=bool(files.status["errors"]), **files.status
     )
+    result._first_file_error = first_file_error  # type: ignore[assignment]
+    return result
 
 
 def run_command(command: str, files: Mapping[str, str]) -> str:

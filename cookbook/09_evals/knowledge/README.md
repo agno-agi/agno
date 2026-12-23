@@ -33,9 +33,18 @@ Only DocsKnowledge normalizes paths. Knowledge and PgVector propagate search
 exceptions during evaluation. A third-party backend that swallows errors and returns
 an empty list cannot be distinguished from a valid empty result.
 
-Call `run()` or `await arun()`. Use workers and timeout (seconds) to bound
-search. Cancellation cannot interrupt running synchronous Python calls. The
-thread pool bounds them until they return. Queue time is excluded from each deadline. Use backend deadlines as well.
+Call `run()` or `await arun()`. Use `workers` and `timeout` (seconds) to bound
+search. Synchronous calls and vector searches passed through `knowledge=`,
+`search=knowledge.asearch` or `search=db.async_search` keep their slot until
+they finish, even when the case has already timed out. This prevents a slow
+PgVector query from overlapping its replacement when `workers=1`. Custom async
+wrappers must manage any threads they start themselves.
+
+Each case can wait up to `queue_timeout` (default 30 seconds) for capacity held
+by timed-out calls. The search deadline starts after admission. Set backend
+deadlines too. Python cannot interrupt a running thread, and `run()` can wait
+for the event loop's default executor during shutdown.
+
 `on_case_end(case, row)` receives progress. The report preserves dataset order.
 Use name, tag or an evenly spaced limit to sample. Partial runs suppress gates.
 Use `result.misses(5)` and inspect first_rank for near misses. The scores array
@@ -47,7 +56,10 @@ positions by k even for short lists. MRR uses the first reciprocal rank within k
 All four average over queries including zeroes for failures. Latency measures
 search in milliseconds after admission, before ranking and adaptation. It uses
 the median at p50 and otherwise nearest rank (ceil of percentile times successful count divided by 100).
-ErrorRate includes every query. Thresholds are inclusive and optional. Tag
+ErrorRate includes every query. Thresholds are inclusive and optional.
+A full run reports FAIL if a threshold fails. Otherwise it reports ERROR if every
+retrievable case errored, even without thresholds. A successful search with no
+hits counts as a miss. Cases marked expect_empty cannot mask a search outage. Tag
 breakdowns in `result.by_tag` are informational. Subclass Metric and implement score(row) for a
 mean, or override aggregate(values) too. Default metrics are HitRate(5), MRR(10),
 Latency(95) and ErrorRate without gates.
@@ -63,16 +75,10 @@ or a zero-argument resolver for model and index identifiers. Omit secrets.
 
 ## Search diagnostics and provenance
 
-Run `python diagnostic.py` offline or use `python evaluate.py --suite products --no-gate`.
-With one search selected, `gate=False` works on run, arun, run_evals and
-arun_evals. A full diagnostic reports DIAGNOSTIC and exits 0 even when
-`would_pass` is false. Inspect metrics and failures for those thresholds.
-A tag run such as `--tag lighting --no-gate` reports SAMPLE with
-no verdict, even when every case belongs to that tag. A limit or other
-filter selecting a subset also reports SAMPLE.
-Combine either mode with `--workers 4`. With gates disabled any search error
-reports ERROR and exits 2, including in samples. Invalid datasets still raise
-in Python or exit 2. Existing gated runs keep their metric policies.
+A tag run such as `--tag lighting` or a limit runs the selected cases and
+reports PASS or FAIL for them. Combine it with `--workers 4`. A search error
+in a selected run reports ERROR and exits 2. Invalid datasets still raise in
+Python or exit 2.
 
 Read `report.configuration` for per-evaluation settings and response and judge
 model IDs. The native reports contain timings, thresholds, per-scorer model IDs
@@ -100,7 +106,7 @@ or run both with `--json-output report.json`. In Python call
 The ordered results mapping retains each native report. Set metadata to a JSON
 dictionary or resolver for run provenance. Quality failures return 1 and allow
 the next evaluation to run. Invalid configuration raises or exits 2. Incomplete
-agent execution exits 2. Completed samples exit 0 and report SAMPLE.
+agent execution exits 2. A failed search reports ERROR and exits 2.
 
 Set the agent or team once on `EvalSuite`. Use `suite.run(agent=other)` to change it for one run. Each `Case` can override
 `user_id`, `timeout_seconds`, `criteria`, `judge_model` and `short_circuit`.

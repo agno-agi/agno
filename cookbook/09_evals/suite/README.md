@@ -19,7 +19,7 @@ comparison = candidate.compare(baseline)
 Try [compare_agents.py](compare_agents.py) to see which answers changed after a prompt edit.
 Run it with `--list` to preview the cases offline. A full run uses four model calls
 and checks the answers locally. See [Comparing suite runs](comparisons.md) for
-the Python API and live AgentOS responses.
+the Python API and saved reports.
 
 ## Files
 
@@ -51,8 +51,9 @@ The agent searches a real local order table and receives a simulated ticket or
 a failed ToolResult. A case overrides suite responses by name. Empty mappings
 retain all inherited mocks. Even None is a response. To enable the real tool,
 declare a separate suite without that mock. With `allow_unmocked_tools=False`
-unexpected calls fail the case, including delegation tools. A case can override
-that flag explicitly. It never removes a named mock.
+any unmocked tool call fails the case before the tool runs, so a misspelled mock
+name cannot reach the real tool. Team delegation and task tools stay allowed.
+A case can override that flag explicitly. It never removes a named mock.
 
 Mocks apply by exact registered name across the local agent, team and delegated
 members during the streamed run. Async tasks and framework tool workers inherit

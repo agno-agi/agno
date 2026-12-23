@@ -27,7 +27,7 @@ from agno.db.base import (
     project_config_identity,
 )
 from agno.db.migrations.manager import MigrationManager
-from agno.db.postgres.engine import _engine_options
+from agno.db.postgres.engine import _serialized_url, create_postgres_engine
 from agno.db.postgres.schemas import default_sandbox_table_name, get_table_schema_definition
 from agno.db.postgres.utils import (
     METRICS_IN_LIST_LIMIT,
@@ -97,6 +97,7 @@ from agno.db.utils import (
     build_metrics_from_aggregate_metrics,
     build_single_run_row,
     calculate_date_component_metrics,
+    component_config_without_credentials,
     component_metrics_rows_to_write,
     database_error_message,
     deserialize_run,
@@ -156,7 +157,7 @@ try:
     from sqlalchemy import cast as sa_cast
     from sqlalchemy.dialects import postgresql
     from sqlalchemy.dialects.postgresql import TIMESTAMP
-    from sqlalchemy.engine import Connection, Engine, create_engine
+    from sqlalchemy.engine import URL, Connection, Engine
     from sqlalchemy.exc import DBAPIError, IntegrityError, ProgrammingError
     from sqlalchemy.orm import scoped_session, sessionmaker
     from sqlalchemy.schema import Column, MetaData, Table
@@ -196,7 +197,7 @@ class PostgresDb(BaseDb):
 
     def __init__(
         self,
-        db_url: Optional[str] = None,
+        db_url: Optional[Union[str, URL]] = None,
         db_engine: Optional[Engine] = None,
         db_schema: Optional[str] = None,
         session_table: Optional[str] = None,
@@ -244,7 +245,7 @@ class PostgresDb(BaseDb):
             3. Raise an error if neither is provided
 
         Args:
-            db_url (Optional[str]): The database URL to connect to.
+            db_url (str or URL): The database URL to connect to.
             db_engine (Optional[Engine]): The SQLAlchemy database engine to use.
             db_schema (Optional[str]): The database schema to use.
             session_table (Optional[str]): Name of the table to store Agent, Team and Workflow sessions.
@@ -288,14 +289,11 @@ class PostgresDb(BaseDb):
         """
         _engine: Optional[Engine] = db_engine
         if _engine is None and db_url is not None:
-            _engine = create_engine(
-                db_url,
-                **_engine_options(),
-            )
+            _engine = create_postgres_engine(db_url)
         if _engine is None:
             raise ValueError("One of db_url or db_engine must be provided")
 
-        self.db_url: Optional[str] = db_url
+        self.db_url: Optional[Union[str, URL]] = db_url
         self.db_engine: Engine = _engine
 
         if id is None:
@@ -365,11 +363,13 @@ class PostgresDb(BaseDb):
 
     # -- Serialization methods --
     def to_dict(self):
+        """Trusted round trip only. The connection URL may contain credentials."""
         base = super().to_dict()
         base.update(
             {
                 "db_url": self.db_url,
                 "db_schema": self.db_schema,
+                "create_schema": self.create_schema,
                 "sandbox_table": self.sandbox_table_name,
                 "type": "postgres",
             }
@@ -379,7 +379,8 @@ class PostgresDb(BaseDb):
     @classmethod
     def from_dict(cls, data):
         return cls(
-            db_url=data.get("db_url"),
+            db_url=_serialized_url(data.get("db_url")),
+            create_schema=data.get("create_schema", True),
             db_schema=data.get("db_schema"),
             session_table=data.get("session_table"),
             runs_table=data.get("runs_table"),
@@ -403,6 +404,13 @@ class PostgresDb(BaseDb):
             projects_table=data.get("projects_table"),
             tasks_table=data.get("tasks_table"),
             schedule_runs_table=data.get("schedule_runs_table"),
+            job_table=data.get("job_table"),
+            auth_tokens_table=data.get("auth_tokens_table"),
+            mcp_oauth_clients_table=data.get("mcp_oauth_clients_table"),
+            mcp_oauth_transactions_table=data.get("mcp_oauth_transactions_table"),
+            mcp_oauth_codes_table=data.get("mcp_oauth_codes_table"),
+            mcp_oauth_refresh_tokens_table=data.get("mcp_oauth_refresh_tokens_table"),
+            mcp_oauth_keys_table=data.get("mcp_oauth_keys_table"),
             sandbox_table=data.get("sandbox_table"),
             approvals_table=data.get("approvals_table"),
             service_accounts_table=data.get("service_accounts_table"),
@@ -5883,6 +5891,7 @@ class PostgresDb(BaseDb):
         Raises:
             ValueError: If creating and component_type is not provided.
         """
+        metadata = component_config_without_credentials(metadata)
         try:
             table = self._get_table(table_type="components", create_table_if_not_found=True)
             if table is None:
@@ -6455,6 +6464,8 @@ class PostgresDb(BaseDb):
                 if link.get("child_version") is None:
                     raise ValueError(f"child_version is required for link to {link['child_component_id']}")
 
+        metadata = component_config_without_credentials(metadata)
+        config = component_config_without_credentials(config)
         try:
             components_table = self._get_table(table_type="components", create_table_if_not_found=True)
             configs_table = self._get_table(table_type="component_configs", create_table_if_not_found=True)
@@ -6819,6 +6830,7 @@ class PostgresDb(BaseDb):
         if stage is not None and stage not in {"draft", "published"}:
             raise ValueError(f"Invalid stage: {stage}")
 
+        config = component_config_without_credentials(config)
         try:
             components_table = self._get_table(table_type="components")
             configs_table = self._get_table(table_type="component_configs", create_table_if_not_found=True)
@@ -7106,7 +7118,9 @@ class PostgresDb(BaseDb):
                         ).scalar()
                         published_config = stored if isinstance(stored, dict) else None
                     if isinstance(published_config, dict):
-                        projection.update(project_config_identity(published_config))
+                        projection.update(
+                            component_config_without_credentials(project_config_identity(published_config))
+                        )
                     projection_update = (
                         components_table.update()
                         .where(

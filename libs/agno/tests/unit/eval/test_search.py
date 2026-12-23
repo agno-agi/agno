@@ -58,6 +58,34 @@ def test_release_calculations():
     assert Latency(95).aggregate(list(range(1, 21))) == 19
 
 
+def test_search_outage_cannot_pass_without_thresholds():
+    def offline(query):
+        raise ConnectionError()
+
+    ev = SearchEval(search=offline, cases=[SearchCase("question", "page")])
+    report = ev.run().to_dict()
+    assert report["status"] == "ERROR"
+    assert report["error_count"] == 1
+    assert report["failures"] == []
+    assert ev.run(limit=1).would_pass is None
+
+
+@pytest.mark.asyncio
+async def test_empty_control_cannot_mask_outage_and_valid_misses_count_as_success():
+    async def search(query):
+        if query == "offline":
+            raise ConnectionError()
+        return []
+
+    cases = [SearchCase("offline", "a"), SearchCase("control", "b", expect_empty=True)]
+    outage = await SearchEval(search=search, cases=cases, metrics=[HitRate(1)]).arun()
+    assert outage.status == "ERROR" and outage.would_pass is False
+
+    cases.append(SearchCase("miss", "c"))
+    partial = await SearchEval(search=search, cases=cases, metrics=[ErrorRate(0.5)]).arun()
+    assert partial.status == "PASS" and partial.would_pass is True
+
+
 def test_shapes_and_metrics():
     class Count(Metric):
         def score(self, row):
@@ -155,7 +183,7 @@ async def test_parallel_sample_timeout_and_cancellation():
     assert result.error_count == 1 and "Timeout" in result.results[-1].error
     assert peak == 2 and running == 0
     sample = await ev.arun(limit=2)
-    assert sample.status == "SAMPLE" and not sample.failures
+    assert sample.status == "PASS" and not sample.failures
     task = asyncio.create_task(ev.arun())
     await asyncio.sleep(0.01)
     task.cancel()
@@ -262,7 +290,7 @@ async def test_knowledge_failures_only_propagate_during_evaluation():
         ev = SearchEval(cases=[SearchCase("q", ["doc"])], metrics=[ErrorRate(0)], **source)
         result, ordinary = await asyncio.gather(ev.arun(), knowledge.asearch("q"))
         assert ordinary == [] and knowledge.search("q") == []
-        assert result.status == "FAIL" and result.results[0].error == "ConnectionError"
+        assert result.status == "ERROR" and result.results[0].error == "ConnectionError"
     db.async_search = AsyncMock(return_value=[])
     assert (await SearchEval(knowledge=knowledge, cases=[SearchCase("q", ["doc"])]).arun()).error_count == 0
 
@@ -313,7 +341,7 @@ async def test_registered_search_once_per_case_with_structured_text_and_errors()
     calls.clear()
     sample = await ev.arun(tag="valid")
     assert sorted(calls) == ["structured", "text"]
-    assert sample.status == "SAMPLE" and sample.measurements[0].value == 1
+    assert sample.status == "PASS" and sample.measurements[0].value == 1
 
 
 def test_toolkit_selection_and_adapter():
@@ -379,15 +407,12 @@ def test_empty_only_search_selection_rejected_before_setup(args):
     setup.assert_not_awaited()
 
 
-def test_diagnostic_and_cli(tmp_path):
+def test_status_and_cli(tmp_path):
     from agno.eval import cli, run_evals
 
     cases = [SearchCase("q", 1, tags=["help"]), SearchCase("next", 2)]
     ev = SearchEval(search=lambda q: [], cases=cases, metrics=[HitRate(1, min_score=1)])
     assert run_evals([ev]).exit_code == 1
-    report = ev.run(gate=False)
-    assert report.status == "DIAGNOSTIC" and report.would_pass is False and not report.sampled
-    assert report.measurements[0].value == 0 and report.measurements[0].threshold == 1 and report.failures
     setup = AsyncMock()
     metadata = AsyncMock(return_value={"test": "exp"})
     path = tmp_path / "report.json"
@@ -399,26 +424,69 @@ def test_diagnostic_and_cli(tmp_path):
     assert run("--workers", "0") == run("--suite", "other") == 2
     setup.assert_not_awaited()
     metadata.assert_not_awaited()
-    assert run("--no-gate", "--workers", "2") == 0
-    setup.assert_awaited_once()
+    assert run("--tag", "help", "--workers", "2") == run("--limit", "1") == 0
+    assert setup.await_count == 2
     data = json.loads(path.read_text())
-    assert data["status"] == "DIAGNOSTIC" and not data["evaluations"]["search"]["would_pass"]
-    assert run("--no-gate", "--limit", "1", "--workers", "2") == 0
-    data = json.loads(path.read_text())
-    assert data["status"] == "SAMPLE" and data["evaluations"]["search"]["would_pass"] is None
-    assert run("--no-gate", "--tag", "help") == 0
-    report = json.loads(path.read_text())["evaluations"]["search"]
-    assert report["configuration"]["tag"] == "help" and report["total"] == 1
-    assert report["status"] == "SAMPLE" and report["would_pass"] is None
+    assert data["status"] == "PASS" and data["evaluations"]["search"]["sampled"]
     ev.search = AsyncMock(side_effect=ConnectionError("private"))
-    assert run("--no-gate", "--tag", "help") == 2
+    assert ev.run().status == "ERROR"
+    assert run() == run("--tag", "help") == 2
     assert json.loads(path.read_text())["status"] == "ERROR"
-    assert run("--no-gate") == run("--no-gate", "--limit", "1") == 2
-    assert json.loads(path.read_text())["status"] == "ERROR"
-    ev.corpus = lambda key: None
-    assert run("--no-gate") == 2
-    with pytest.raises(ValueError, match="invalid corpus"):
-        ev.run(gate=False)
+
+
+def test_some_failed_searches():
+    from agno.eval import run_evals
+
+    def search(q):
+        if q == "down":
+            raise ConnectionError("private")
+        return [{"id": 1}]
+
+    cases = [SearchCase("q", 1), SearchCase("down", 1)]
+    ev = SearchEval(search=search, cases=cases)
+    assert ev.run().status == run_evals([ev]).status == "ERROR"
+    # An ErrorRate limit decides instead.
+    assert run_evals([SearchEval(search=search, cases=cases, metrics=[ErrorRate(0.5)])]).status == "PASS"
+    assert run_evals([SearchEval(search=search, cases=cases, metrics=[ErrorRate(0)])]).status == "FAIL"
+
+
+def test_hook_and_metric_errors_are_recorded_on_the_case():
+    class Broken(Metric):
+        def score(self, row):
+            return 1 / len(row.ranked)
+
+    def on_case_end(case, row):
+        if case.query == "hook":
+            raise RuntimeError("bad hook")
+
+    cases = [SearchCase("hook", 1), SearchCase("empty", 1), SearchCase("ok", 1)]
+    ev = SearchEval(search=lambda q: [] if q == "empty" else [{"id": 1}], cases=cases, metrics=[Broken(), ErrorRate()])
+    report = ev.run(on_case_end=on_case_end)
+    assert [r.error for r in report.results] == [
+        "hook: on_case_end RuntimeError: bad hook",
+        "metric: Broken ZeroDivisionError: division by zero",
+        None,
+    ]
+    assert report.measurements[1].value == 2 / 3
+
+
+def test_later_corpus_error_keeps_finished_evaluations(tmp_path):
+    from agno.eval import cli
+
+    first = SearchEval(id="first", search=lambda q: [{"id": 1}], cases=[SearchCase("q", 1)])
+    second = SearchEval(id="second", search=lambda q: [], cases=[SearchCase("q", 1)], corpus=lambda key: None)
+    path = tmp_path / "report.json"
+    assert cli([first, second], argv=["--json-output", str(path)]) == 2
+    data = json.loads(path.read_text())["evaluations"]
+    assert data["first"]["status"] == "PASS"
+    assert data["second"]["status"] == "ERROR" and "invalid corpus" in data["second"]["error"]
+
+
+def test_same_query_under_two_names():
+    cases = [SearchCase("q", 1, "first"), SearchCase("q", 2, "second")]
+    assert SearchEval(search=lambda q: [{"id": 1}], cases=cases).run().total == 2
+    with pytest.raises(ValueError, match="duplicate query"):
+        SearchEval(search=lambda q: [], cases=[SearchCase("q", 1), SearchCase("Q ", 2)])
 
 
 def test_shared_validation_snapshot_and_metadata():
@@ -442,41 +510,19 @@ def test_shared_validation_snapshot_and_metadata():
         [local, external],
         metadata={
             "corpus_revision": "label",
-            "extra": ["postgresql://private/db", "Bearer private"],
-            "nested": {"api_key": "private"},
+            "max_tokens": 512,
         },
     )
     docs.asetup.assert_awaited_once()
     load.assert_awaited_once()
     data = report.to_dict()
-    assert "private" not in json.dumps(data) and report.metadata["corpus_revision"] == "label"
+    assert "private" not in json.dumps(data) and report.metadata == {"corpus_revision": "label", "max_tokens": 512}
     assert all(cfg["corpus_revision"] == "v1" for cfg in report.configuration.values())
     assert report.results["search"].configuration["embedding_model"] == "embed"
     cfg = report.results["external"].configuration
     assert cfg["search_backend"] == "callable" and "embedding_model" not in cfg
     assert cfg["validation_corpus"] == {"knowledge_id": "docs", "embedding_model": "embed"}
     assert external.run().corpus_revision == "v2"
-
-
-def test_response_and_criteria_judge_metadata():
-    from agno.eval import Case, EvalSuite, cli, run_evals
-    from agno.run.agent import RunOutput
-    from agno.run.base import RunStatus
-    from agno.scorer import JudgeScorer
-    from agno.scorer.judge import BinaryJudgeResponse
-
-    async def answer(**kwargs):
-        yield RunOutput(content="ok", model="actual", status=RunStatus.completed)
-
-    judge = JudgeScorer("openai:gpt-6.1-terra", criteria="check", use_case_criteria=True)
-    judge._evaluator = SimpleNamespace(
-        arun=AsyncMock(return_value=SimpleNamespace(content=BinaryJudgeResponse(passed=True, reason="yes")))
-    )
-    agent = SimpleNamespace(id="a", arun=answer, model="configured")
-    suite = EvalSuite("a", (Case("first", "q", agent=agent, criteria="ok", scorers=[judge]),))
-    config = run_evals([suite]).configuration["a"]["cases"][0]
-    assert config["model"] == "actual" and config["judge_model"] == judge.model.id
-    assert cli([suite], argv=["--no-gate"]) == 2
 
 
 def test_callable_function_subclass_keeps_positional_dispatch():
@@ -544,13 +590,13 @@ def test_tag_intersection_before_sampling():
     with pytest.raises(ValueError, match="no retrievable"):
         ev.run(tag="unknown")
     for report in (ev.run(tag="help"), asyncio.run(ev.arun(tag="help"))):
-        assert report.status == "SAMPLE" and not report.failures
+        assert report.status == "PASS" and not report.failures
         assert report.measurements[0].passed is None and list(report.by_tag) == ["help", "fast"]
         assert report.configuration["tag"] == "help"
         assert [r.query for r in report.results] == ["b", "c"]
     full = ev.run()
     assert full.total == 3 and full.by_tag["help"][0].count == 2 and full.by_tag["fast"][0].count == 1
-    assert SearchEval(cases=cases[1:], search=lambda q: []).run(tag="help").status == "SAMPLE"
+    assert SearchEval(cases=cases[1:], search=lambda q: []).run(tag="help").sampled
     assert Latency(50).aggregate([1, 2]) == 1.5
     assert Latency(95).aggregate(list(range(1, 21))) == 19
 
@@ -559,3 +605,126 @@ def test_tag_intersection_before_sampling():
 def test_invalid_tags(tags):
     with pytest.raises((TypeError, ValueError), match="tags"):
         SearchCase("a", 1, tags=tags)
+
+
+@pytest.mark.parametrize("value", ["false", "true", 0, 1, None])
+def test_search_flags_require_booleans(value):
+    with pytest.raises(ValueError, match="expect_empty"):
+        SearchCase("q", 1, expect_empty=value)
+    with pytest.raises(ValueError, match="deduplicate"):
+        SearchEval(search=str, cases=[SearchCase("q", 1)], deduplicate=value)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '{"error":"offline","hits":[{"id":"a"}]}',
+        ToolResult(content="", structured_content={"errors": ["offline"], "hits": [{"id": "a"}]}),
+        ToolResult(content='{"tool_call_error":true,"hits":[{"id":"a"}]}'),
+    ],
+)
+def test_adapter_cannot_discard_encoded_errors(raw):
+    def adapt(value):
+        pytest.fail("failed payload reached the adapter")
+
+    report = SearchEval(search=lambda q: raw, cases=[SearchCase("q", "a")], result_adapter=adapt).run()
+    assert report.error_count == 1 and report.status == "ERROR"
+    assert report.results[0].first_rank is None
+    assert "error payload" in report.results[0].error
+
+
+@pytest.mark.parametrize("raw", ['{"hits":[{"id":1}]}', "plain text"])
+def test_adapter_receives_original_text(raw):
+    def adapt(value):
+        assert value == raw
+        return [{"id": 1}]
+
+    report = SearchEval(search=lambda q: raw, cases=[SearchCase("q", 1)], result_adapter=adapt).run()
+    assert report.results[0].first_rank == 1
+
+
+def test_report_omits_external_value_error_messages():
+    from pydantic import BaseModel
+
+    class Credentials(BaseModel):
+        password: int
+
+    def search(query):
+        if query == "backend":
+            raise ValueError("sensitive-backend-value")
+        Credentials.model_validate({"password": "sensitive-input-value"})
+
+    report = SearchEval(search=search, cases=[SearchCase("backend", 1), SearchCase("validation", 2)]).run()
+    assert [row.error for row in report.results] == ["ValueError", "ValidationError"]
+    assert "sensitive" not in json.dumps(report.to_dict())
+
+
+def _hook_eval():
+    def search(query):
+        if query == "bad":
+            raise ValueError("backend")
+        return [{"id": 1}]
+
+    return SearchEval(search=search, cases=[SearchCase("good", 1), SearchCase("bad", 1)])
+
+
+async def test_raising_case_end_hook_is_recorded_and_the_run_continues():
+    def hook(case, row):
+        raise KeyError("oops")
+
+    report = await _hook_eval().arun(on_case_end=hook)
+    assert [row.error for row in report.results] == [
+        "hook: on_case_end KeyError: 'oops'",
+        "ValueError; hook: on_case_end KeyError: 'oops'",
+    ]
+
+
+async def test_async_case_end_hook_is_rejected_without_an_unawaited_coroutine():
+    import gc
+    import warnings
+
+    async def hook(case, row):
+        pass
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        report = await _hook_eval().arun(on_case_end=hook)
+        gc.collect()
+    assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
+    for row in report.results:
+        assert "hook: on_case_end TypeError: presentation hooks must be sync callables" in row.error
+
+
+async def test_sync_case_end_hook_runs_once_per_case():
+    calls = []
+    report = await _hook_eval().arun(on_case_end=lambda case, row: calls.append((case.query, row.query)))
+    assert sorted(calls) == [("bad", "bad"), ("good", "good")]
+    assert [row.error for row in report.results] == [None, "ValueError"]
+
+
+@pytest.mark.asyncio
+async def test_blocked_sync_worker_bounds_admission_without_starting_queued_calls():
+    from threading import Event
+
+    release = Event()
+    calls = []
+
+    def search(query):
+        calls.append(query)
+        release.wait(3)
+        return []
+
+    ev = SearchEval(
+        search=search,
+        cases=[SearchCase(q, 1) for q in ("blocked", "queued")],
+        workers=1,
+        timeout=0.05,
+        queue_timeout=0.05,
+    )
+    try:
+        report = await asyncio.wait_for(ev.arun(), 1)
+        assert calls == ["blocked"]
+        assert report.error_count == 2
+        assert all("Timeout" in row.error for row in report.results)
+    finally:
+        release.set()

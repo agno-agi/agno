@@ -155,8 +155,8 @@ class ToolCallScorer:
             return "missing or invalid output_schema result, supply the output type for recorded JSON"
         try:
             payload = _public_json(json.loads(value) if isinstance(value, str) else value)
-            contract, valid = _tool_output_schema(schema)
-            if isinstance(payload, dict) and _declared_output_keys(payload, contract) and valid(payload):
+            contract, find_problems = _tool_output_schema(schema)
+            if isinstance(payload, dict) and _declared_output_keys(payload, contract) and not find_problems(payload):
                 return None
         except json.JSONDecodeError:
             return "malformed JSON"
