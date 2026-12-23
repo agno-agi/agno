@@ -232,3 +232,10 @@ def test_the_time_is_in_the_system_message_only_for_a_model_that_is_not_sent_the
         assert (note is not None and note.startswith("Now: ")) is sent
         assert manager.add_datetime_to_context is (not sent)
     db.close()
+
+
+def test_turn_context_keeps_the_original_readers():
+    turn = TurnContext(Person(), Work("Linked task"))
+    run_context = context(user="jonah")
+    assert turn.read(run_context) == turn(run_context)
+    assert asyncio.run(turn.aread(run_context)) == asyncio.run(turn.__acall__(run_context))
