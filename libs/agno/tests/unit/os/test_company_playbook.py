@@ -522,6 +522,67 @@ def test_refresh_archives_every_members_finished_work(tmp_path):
     assert sorted(archived) == sorted(task["id"] for task in tasks.values())
 
 
+def _archived_work(tmp_path, metadata):
+    manager = CompanyManager(SqliteDb(db_file=str(tmp_path / "refresh.db")))
+    goal = manager.create(name="SDK", user_id="alice", metadata=metadata)
+    project = manager.create_project(goal_id=goal["id"], name="Release", user_id="alice")
+    in_project = manager.create_task(goal_id=goal["id"], title="In project", project_id=project["id"])
+    standalone = manager.create_task(goal_id=goal["id"], title="Standalone")
+    manager.archive_project(project["id"])
+    manager.archive_task(standalone["id"])
+    return manager, goal, project, in_project, standalone
+
+
+def test_refresh_keeps_archived_work_unless_the_goal_opts_in(tmp_path):
+    import time
+
+    from agno.company.refresh import refresh_goal
+
+    manager, goal, project, _, standalone = _archived_work(tmp_path, None)
+    time.sleep(1.1)
+
+    result = refresh_goal(manager, goal["id"])
+    assert result["delete_archived_after_days"] is None
+    assert result["deleted_projects"] == [] and result["deleted_tasks"] == []
+    assert manager.db.get_project(project["id"], include_deleted=True) is not None
+    assert manager.db.get_task(standalone["id"], include_deleted=True) is not None
+
+
+def test_refresh_deletes_old_archived_work_when_the_goal_opts_in(tmp_path):
+    import time
+
+    from agno.company.refresh import refresh_goal
+
+    manager, goal, project, in_project, standalone = _archived_work(tmp_path, {"delete_archived_after_days": 0})
+    time.sleep(1.1)
+
+    result = refresh_goal(manager, goal["id"])
+    # The Project's delete removes its Task, so only the standalone Task is deleted on its own.
+    assert result["deleted_projects"] == [project["id"]]
+    assert result["deleted_tasks"] == [standalone["id"]]
+    assert manager.db.get_project(project["id"], include_deleted=True) is None
+    assert manager.db.get_task(in_project["id"], include_deleted=True) is None
+    assert manager.db.get_task(standalone["id"], include_deleted=True) is None
+
+
+def test_refresh_keeps_recently_archived_work(tmp_path):
+    from agno.company.refresh import refresh_goal
+
+    manager, goal, project, _, standalone = _archived_work(tmp_path, {"delete_archived_after_days": 30})
+
+    result = refresh_goal(manager, goal["id"])
+    assert result["deleted_projects"] == [] and result["deleted_tasks"] == []
+    assert manager.db.get_project(project["id"], include_deleted=True) is not None
+    assert manager.db.get_task(standalone["id"], include_deleted=True) is not None
+
+
+@pytest.mark.parametrize("invalid", [-1, True, "30", 1.5])
+def test_delete_archived_after_days_is_validated(tmp_path, invalid):
+    manager = CompanyManager(SqliteDb(db_file=str(tmp_path / "refresh.db")))
+    with pytest.raises(ValueError, match="delete_archived_after_days"):
+        manager.create(name="Invalid", metadata={"delete_archived_after_days": invalid})
+
+
 @pytest.mark.asyncio
 async def test_declared_routines_belong_to_their_declarer(tmp_path):
     from agno.agent import Agent

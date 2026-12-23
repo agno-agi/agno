@@ -50,18 +50,23 @@ def _completion_proposal(project: Dict[str, Any], tasks: List[Dict[str, Any]]) -
 
 
 async def arefresh_goal(manager: Any, goal_id: str, user_id: Optional[str] = None) -> Dict[str, Any]:
-    """Propose completion and archive old terminal work without accepting it."""
+    """Propose completion, archive old terminal work and, when the Goal opts in, delete old archived work."""
     goal = await _call(manager, "get", goal_id)
     if goal is None:
         raise LookupError("Goal not found")
     _require_goal_scope(goal)
-    days = goal_metadata(goal.get("metadata"))["archive_window_days"]
+    metadata = goal_metadata(goal.get("metadata"))
+    days = metadata["archive_window_days"]
+    delete_days = metadata.get("delete_archived_after_days")
     cutoff = int(time.time()) - days * 86400
     result: Dict[str, Any] = {
         "archive_window_days": days,
+        "delete_archived_after_days": delete_days,
         "completion_proposals": [],
         "archived_projects": [],
         "archived_tasks": [],
+        "deleted_projects": [],
+        "deleted_tasks": [],
         "deleted_pages": [],
     }
     # Snapshot paging before deleting prevents offset pagination from skipping work.
@@ -77,6 +82,16 @@ async def arefresh_goal(manager: Any, goal_id: str, user_id: Optional[str] = Non
             # Recheck terminal state and age in the existing soft-delete statement.
             if await _call(manager, "archive_" + kind, record["id"], user_id=None, updated_before=cutoff):
                 result["archived_" + kind + "s"].append(record["id"])
+
+    if delete_days is not None:
+        delete_cutoff = int(time.time()) - delete_days * 86400
+        # Projects go first: deleting one removes its Tasks too.
+        for kind in ("project", "task"):
+            for record in await _records(manager, "list_" + kind + "s", goal_id=goal_id, deleted_only=True):
+                if record["deleted_at"] >= delete_cutoff or record["status"] == "in_progress":
+                    continue
+                if await _call(manager, "delete_" + kind, record["id"]):
+                    result["deleted_" + kind + "s"].append(record["id"])
 
     from agno.db.schemas.scheduler import COMPANY_AUTOMATION_SCHEDULE_ID
 
