@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agno.eval import Case, EvalSuite, SuiteComparison, run_cases
+from agno.eval import Case, EvalSuite, SearchCase, SearchEval, SuiteComparison, run_cases, run_evals
 from agno.eval.comparison import compare_runs, compare_saved
 from agno.metrics import RunMetrics
 from agno.run.agent import RunOutput
@@ -126,6 +126,18 @@ def test_duplicate_case_names_are_rejected_only_when_compared():
         compare_saved(after.to_dict(), before.to_dict(), suite_id="cases")
     with pytest.raises(ValueError, match="duplicate scorer"):
         Case("x", "q", scorers=[OutputScorer(), OutputScorer()])
+
+
+def test_saved_reports_of_different_evaluation_types_do_not_compare():
+    search = SearchEval(id="s", search=lambda q: [{"id": 1}], cases=[SearchCase("q", 1, "answer")])
+    suite = EvalSuite("s", [Case("answer", "q", scorers=[OutputScorer()])], agent=agent("ok"))
+    for candidate, baseline in (
+        (search.run().to_dict(), suite.run().to_dict()),
+        (run_evals([suite]).to_dict(), run_evals([search]).to_dict()),
+    ):
+        with pytest.raises(ValueError, match="same evaluation type"):
+            compare_saved(candidate, baseline)
+    assert compare_saved(search.run().to_dict(), run_evals([search]).to_dict()).summary.counts == {"unchanged": 1}
 
 
 def test_followups_require_distinct_nonblank_questions():
