@@ -8,6 +8,7 @@ so the pass rate shows up in ``GET /eval-runs`` like any other eval.
 import asyncio
 from datetime import datetime, timedelta, timezone
 from functools import partial
+from statistics import stdev
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -608,6 +609,78 @@ def test_run_eval_suite_in_background_with_a_failing_metric_stores_an_error(clie
     finished = client.get(f"/eval-runs/{resp.json()['id']}", headers=auth_header("alice")).json()
     assert finished["eval_data"]["summary"]["status"] == "ERROR"
     assert [case["name"] for case in finished["eval_data"]["cases"]] == ["multiplies", "adds"]
+
+
+@pytest.mark.parametrize("background", [False, True])
+def test_a_metric_that_cannot_reduce_no_values_still_runs(client, background):
+    """No case has finished when a background run is accepted, so its metrics have nothing to reduce yet."""
+    from agno.eval.metrics import ToolCalls
+
+    url = f"/eval-suites/assistant-quality/runs?background={str(background).lower()}"
+    with (
+        patch.object(Agent, "arun", side_effect=_tool_run),
+        patch.object(ToolCalls, "aggregate", lambda self, values: max(values)),
+    ):
+        resp = client.post(url, json={}, headers=auth_header("alice"))
+    assert resp.status_code == (202 if background else 200)
+    finished = client.get(f"/eval-runs/{resp.json()['id']}", headers=auth_header("alice")).json()
+    assert finished["eval_data"]["summary"]["status"] == "FAIL"
+    assert finished["eval_data"]["measurements"][0]["count"] == 2
+
+
+def test_run_eval_suite_with_a_failing_metric_stores_an_error(client):
+    """The model calls are already paid for, so a metric that raises keeps their cases on an ERROR row."""
+    from agno.eval.metrics import ToolCalls
+
+    with (
+        patch.object(Agent, "arun", side_effect=_tool_run),
+        patch.object(ToolCalls, "aggregate", side_effect=ValueError("metric broke")),
+    ):
+        resp = client.post("/eval-suites/assistant-quality/runs", json={}, headers=auth_header("alice"))
+    assert resp.status_code == 200
+    stored = client.get(f"/eval-runs/{resp.json()['id']}", headers=auth_header("alice")).json()
+    for eval_data in (resp.json()["eval_data"], stored["eval_data"]):
+        assert eval_data["summary"]["status"] == "ERROR"
+        assert eval_data["error"] == "metric broke"
+        assert [case["name"] for case in eval_data["cases"]] == ["multiplies", "adds"]
+
+
+def test_checkpoint_keeps_the_finished_case_when_a_metric_raises(queued, suite, db):
+    """A metric that needs more values than have finished must not cost the retry a paid case."""
+    from dataclasses import replace
+
+    from agno.eval.metrics import ToolCalls
+
+    # Untagged: a tag that covers one case never has the two values stdev needs.
+    suite = replace(suite, cases=[replace(case, tags=()) for case in suite.cases])
+    run_id = queued.client.post("/eval-suites/assistant-quality/runs?background=true", json={}).json()["id"]
+    ticket = asyncio.run(queued.store.get_job(run_id))
+    calls = []
+
+    async def answer(*args, **kwargs):
+        calls.append(kwargs["input"])
+        if len(calls) == 2:
+            asyncio.current_task().cancel()
+            await asyncio.sleep(0)
+        async for event in _tool_run():
+            yield event
+
+    def attempt(number):
+        job = {**ticket, "attempt": number}
+        return asyncio.run(arun_queued_eval_suite(queued.dbs, queued.agents, None, [suite], job, _holds_lease))
+
+    with (
+        patch.object(Agent, "arun", side_effect=answer),
+        patch.object(ToolCalls, "aggregate", lambda self, values: stdev(values)),
+    ):
+        with pytest.raises(asyncio.CancelledError):
+            attempt(1)
+        saved = db.get_eval_run(run_id).eval_data
+        assert saved["summary"]["status"] == "RUNNING"
+        assert [case["name"] for case in saved["cases"]] == ["multiplies"]
+        assert attempt(2)
+    assert calls == ["10 times 5", "10 plus 5", "10 plus 5"]
+    assert db.get_eval_run(run_id).eval_data["measurements"][0]["count"] == 2
 
 
 def test_run_eval_suite_in_background_cancelled_by_a_shutdown_is_cancelled(client):
