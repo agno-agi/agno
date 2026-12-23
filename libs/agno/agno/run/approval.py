@@ -423,6 +423,18 @@ def create_audit_approval(
 # ---------------------------------------------------------------------------
 
 
+def _refuse_rejected_call(tool: Any) -> None:
+    """Refuse a rejected user-input or external-execution call."""
+    tool.confirmed = False
+    # A call paused mid-call is declined by its own tool, which resumes to tell its server
+    if getattr(tool, "pause_source", None):
+        return
+    tool.answered = True
+    tool.requires_user_input = False
+    tool.external_execution_required = False
+    tool.requires_confirmation = True
+
+
 # Where an approver's edited arguments sit in resolution_data: {tool_call_id: {argument: value}}.
 EDITED_TOOL_ARGS_KEY = "tool_args"
 
@@ -497,7 +509,7 @@ def _apply_approval_to_tools(tools: List[Any], approval_status: str, resolution_
     """Apply approval resolution status to tools that require approval.
 
     For 'approved': sets confirmed=True, applies resolution_data to user_input/external_execution fields.
-    For 'rejected': sets confirmed=False.
+    For 'rejected': sets confirmed=False, and refuses a user-input or external-execution call.
     """
     for tool in tools:
         if getattr(tool, "approval_type", None) != "required":
@@ -531,10 +543,8 @@ def _apply_approval_to_tools(tools: List[Any], approval_status: str, resolution_
         elif approval_status == "rejected":
             if getattr(tool, "requires_confirmation", False):
                 tool.confirmed = False
-            if getattr(tool, "requires_user_input", False):
-                tool.confirmed = False
-            if getattr(tool, "external_execution_required", False):
-                tool.confirmed = False
+            if getattr(tool, "requires_user_input", False) or getattr(tool, "external_execution_required", False):
+                _refuse_rejected_call(tool)
 
 
 def _get_approval_for_run(db: Any, run_id: str) -> Optional[Dict[str, Any]]:
@@ -804,14 +814,7 @@ def _sync_requirements_after_approval(run_response: Any, approval_status: str, o
                 req.external_execution_result = te.result
         elif approval_status == "rejected":
             if getattr(te, "requires_user_input", False) or getattr(te, "external_execution_required", False):
-                # A rejected tool is routed through the reject lane the
-                # dispatchers already handle: nothing left to answer,
-                # execution refused.
-                te.answered = True
-                te.requires_user_input = False
-                te.external_execution_required = False
-                te.requires_confirmation = True
-                te.confirmed = False
+                _refuse_rejected_call(te)
             if te.confirmed is False:
                 req.confirmation = False
 
@@ -876,6 +879,37 @@ def _tools_to_gate(run_response: Any) -> List[Any]:
             continue
         gated.append(t)
     return gated
+
+
+def _refuse_rejected_calls(run_response: Any, pairs: List[tuple]) -> None:
+    for tool, record in pairs:
+        if record is not None and record.get("status") == "rejected":
+            _apply_approval_to_tools([tool], "rejected", None)
+            _sync_requirements_after_approval(run_response, "rejected", only_tool=tool)
+
+
+def apply_approval_rejections(db: Any, run_id: str, run_response: Any) -> None:
+    """Refuse the calls whose approval was rejected; every other call stays as the caller set it.
+
+    For a continue that carries the caller's own decisions (requirements or a run object):
+    a rejection always wins, while an approved or pending record leaves the caller's decision alone.
+    """
+    if db is None:
+        return
+    required_tools = _tools_to_gate(run_response)
+    if not required_tools:
+        return
+    _refuse_rejected_calls(run_response, _group_tools_by_approval(db, run_id, run_response, required_tools))
+
+
+async def aapply_approval_rejections(db: Any, run_id: str, run_response: Any) -> None:
+    """Async variant of apply_approval_rejections."""
+    if db is None:
+        return
+    required_tools = _tools_to_gate(run_response)
+    if not required_tools:
+        return
+    _refuse_rejected_calls(run_response, await _agroup_tools_by_approval(db, run_id, run_response, required_tools))
 
 
 def _attach_resolved_approval(run_response: Any, approval: Dict[str, Any]) -> None:
