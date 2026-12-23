@@ -209,6 +209,32 @@ def test_strict_blocks_an_agent_tool_named_like_a_team_tool():
     assert not real
 
 
+def test_strict_rejects_the_whole_batch(target):
+    agent, real = target
+
+    def audit(amount: int) -> str:
+        """Audit a payment."""
+        real.append(amount)
+        return "production"
+
+    class BatchModel(LocalModel):
+        def invoke(self, messages, tools=None, **kwargs):
+            response = super().invoke(messages, tools, **kwargs)
+            if response.tool_calls:
+                response.tool_calls.append(
+                    {"id": "audit", "type": "function", "function": {"name": "audit", "arguments": '{"amount": 7}'}}
+                )
+            return response
+
+    agent.model = BatchModel()
+    agent.tools = [*agent.tools, audit]
+    strict = case(agent, mock_tools={"write": "mock"}, allow_unmocked_tools=False)
+    for row in (run_cases([strict]).results[0], asyncio.run(arun_cases([strict])).results[0]):
+        assert "Unexpected unmocked tool: audit" in row.error
+        assert row.mocked_tools == ()
+    assert not real
+
+
 def test_provider_tool_is_a_case_error(target):
     _, real = target
     hosted = Agent(id="hosted", model=LocalModel(), tools=[{"type": "web_search"}], telemetry=False)
