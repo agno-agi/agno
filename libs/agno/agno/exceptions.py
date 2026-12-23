@@ -25,6 +25,8 @@ _SECRET_PATTERNS = [
     re.compile(r"\b(?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA)[A-Z0-9]{12,}\b"),
     re.compile(r"\bBearer\s+[A-Za-z0-9\-._~+/]{8,}=*", re.IGNORECASE),
     re.compile(r"\b(\w*(?:api[-_]?key|secret|password)|access[-_]?token)\s*[=:]\s*\S+", re.IGNORECASE),
+    # Only with "=": parsers report "Unexpected token: ...", which is a useful diagnostic.
+    re.compile(r"\b(\w*token)=\S+", re.IGNORECASE),
     # Long hex runs only when labelled as a credential: bare 32-char hex is also the
     # shape of md5 content hashes and chunk ids, which are useful diagnostics.
     re.compile(
