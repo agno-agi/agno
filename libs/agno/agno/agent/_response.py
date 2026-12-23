@@ -11,6 +11,7 @@ from typing import (
     Iterator,
     List,
     Optional,
+    Set,
     Type,
     Union,
     cast,
@@ -35,6 +36,7 @@ from agno.run import RunContext
 from agno.run.agent import RUN_OUTPUT_EVENT_TYPES, Followups, RunEvent, RunOutput, RunOutputEvent
 from agno.run.messages import RunMessages
 from agno.run.requirement import RunRequirement
+from agno.run.steering_management.base import RunSteer
 from agno.run.team import TEAM_RUN_OUTPUT_EVENT_TYPES, TeamRunOutput, TeamRunOutputEvent
 from agno.session import AgentSession
 from agno.tools.function import Function
@@ -57,6 +59,7 @@ from agno.utils.events import (
     create_tool_call_error_event,
     create_tool_call_started_event,
     handle_event,
+    run_steered_events,
 )
 from agno.utils.log import log_debug, log_warning
 from agno.utils.merge_dict import merge_dictionaries
@@ -1052,6 +1055,9 @@ def handle_model_response_stream(
 
     from agno.agent._run import build_after_tool_results_callback
 
+    steered: List[RunSteer] = []
+    # A steer a failed fallback model had taken in is taken in again by the next one: it is reported once.
+    reported: Set[str] = set()
     for model_response_event in call_model_stream_with_fallback(
         agent.model,
         agent.fallback_config,
@@ -1072,8 +1078,17 @@ def handle_model_response_stream(
             session=session,
             run_messages=run_messages,
             run_context=run_context,
+            steered=steered,
         ),
     ):
+        yield from run_steered_events(
+            run_response,
+            steered,
+            reported,
+            stream_events=stream_events,
+            events_to_skip=agent.events_to_skip,  # type: ignore
+            store_events=agent.store_events,
+        )
         # Handle LLM request events and compression events from ModelResponse
         if isinstance(model_response_event, ModelResponse):
             if model_response_event.event == ModelResponseEvent.model_request_started.value:
@@ -1221,6 +1236,9 @@ async def ahandle_model_response_stream(
 
     from agno.agent._run import abuild_after_tool_results_callback
 
+    steered: List[RunSteer] = []
+    # A steer a failed fallback model had taken in is taken in again by the next one: it is reported once.
+    reported: Set[str] = set()
     model_response_stream = acall_model_stream_with_fallback(
         agent.model,
         agent.fallback_config,
@@ -1241,10 +1259,20 @@ async def ahandle_model_response_stream(
             session=session,
             run_messages=run_messages,
             run_context=run_context,
+            steered=steered,
         ),
     )  # type: ignore
 
     async for model_response_event in model_response_stream:  # type: ignore
+        for steered_event in run_steered_events(
+            run_response,
+            steered,
+            reported,
+            stream_events=stream_events,
+            events_to_skip=agent.events_to_skip,  # type: ignore
+            store_events=agent.store_events,
+        ):
+            yield steered_event  # type: ignore
         # Handle LLM request events and compression events from ModelResponse
         if isinstance(model_response_event, ModelResponse):
             if model_response_event.event == ModelResponseEvent.model_request_started.value:
@@ -1389,8 +1417,12 @@ def handle_model_response_chunk(
         )
     else:
         model_response_event = cast(ModelResponse, model_response_event)
-        # If a fallback model was activated, reset accumulated content
-        if model_response_event.event == ModelResponseEvent.fallback_model_activated.value:
+        # If a fallback model was activated, reset accumulated content. So does a steer taken in
+        # after the model's answer: the answer is superseded by the one the model gives next.
+        if model_response_event.event in (
+            ModelResponseEvent.fallback_model_activated.value,
+            ModelResponseEvent.steered_after_answer.value,
+        ):
             model_response.content = None
             model_response.reasoning_content = None
             run_response.content = None

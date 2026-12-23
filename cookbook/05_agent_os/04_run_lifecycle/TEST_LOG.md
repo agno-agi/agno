@@ -42,6 +42,24 @@ integration tests.
 
 ---
 
+### steer_run.py
+
+**Status:** PASS
+
+**Test mode:** LIVE
+
+**Description:** Started the checked-in steerable AgentOS server and used the
+checked-in `--demo` client to start a streaming OpenAI Responses
+`gpt-5.6-luna` run and steer it while its first tool call was running. Tested
+2026-12-16.
+
+**Result:** The steer route returned HTTP 202 with a `steer_id` during the
+first `research_topic` call. The run emitted `RunSteered` after its tool
+batch and answered with the two-line summary the steer asked for, not the
+report. A steer sent after the run completed returned HTTP 409.
+
+---
+
 ### sse_reconnect.py
 
 **Status:** PASS

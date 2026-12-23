@@ -110,15 +110,22 @@ def _wrap_db_for_counting(db: InMemoryDb) -> List[int]:
 class TestBuildCallback:
     """Coverage for build_after_tool_results_callback / abuild_after_tool_results_callback."""
 
-    def test_returns_none_when_checkpoint_runs(self):
-        agent = _make_agent(checkpoint="runs")
+    def test_callback_writes_no_checkpoint_when_checkpoint_runs(self):
+        # The callback is always built, to take in steers. It only checkpoints with "tool-batch".
+        db = InMemoryDb()
+        writes = _wrap_db_for_counting(db)
+        agent = _make_agent(checkpoint="runs", db=db)
+        run_response = _make_run_response()
         cb = build_after_tool_results_callback(
             agent,
-            run_response=_make_run_response(),
+            run_response=run_response,
             session=_make_session(),
             run_messages=_make_run_messages(),
+            run_context=_make_run_context(),
         )
-        assert cb is None
+        cb(ModelResponse())
+        assert writes[0] == 0
+        assert run_response.last_checkpoint_at_message_index is None
 
     def test_returns_callable_when_checkpoint_steps(self):
         agent = _make_agent(checkpoint="tool-batch")
@@ -131,15 +138,21 @@ class TestBuildCallback:
         assert callable(cb)
 
     @pytest.mark.asyncio
-    async def test_async_variant_returns_none_when_checkpoint_runs(self):
-        agent = _make_agent(checkpoint="runs")
+    async def test_async_callback_writes_no_checkpoint_when_checkpoint_runs(self):
+        db = InMemoryDb()
+        writes = _wrap_db_for_counting(db)
+        agent = _make_agent(checkpoint="runs", db=db)
+        run_response = _make_run_response()
         cb = abuild_after_tool_results_callback(
             agent,
-            run_response=_make_run_response(),
+            run_response=run_response,
             session=_make_session(),
             run_messages=_make_run_messages(),
+            run_context=_make_run_context(),
         )
-        assert cb is None
+        await cb(ModelResponse())
+        assert writes[0] == 0
+        assert run_response.last_checkpoint_at_message_index is None
 
     @pytest.mark.asyncio
     async def test_async_variant_returns_callable_when_checkpoint_steps(self):
