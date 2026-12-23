@@ -58,7 +58,7 @@ def db_from_url(db_url: str) -> Any:
         return PostgresDb(db_url=db_url)
 
     raise ValueError(
-        f"Unsupported db_url for authorization storage: {db_url!r}. Authorization tables are "
+        "Unsupported db_url for authorization storage. Authorization tables are "
         "implemented for SQLite and PostgreSQL; pass db= built from another agno backend if it "
         "implements the authz methods."
     )
