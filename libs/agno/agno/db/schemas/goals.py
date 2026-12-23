@@ -95,6 +95,12 @@ def goal_metadata(metadata: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     days = result["archive_window_days"]
     if not isinstance(days, int) or isinstance(days, bool) or days < 0:
         raise ValueError("metadata.archive_window_days must be a nonnegative integer")
+    # Opt-in: archived Projects and Tasks are kept until a person deletes them unless this is set.
+    delete_days = result.get("delete_archived_after_days")
+    if delete_days is not None and (
+        not isinstance(delete_days, int) or isinstance(delete_days, bool) or delete_days < 0
+    ):
+        raise ValueError("metadata.delete_archived_after_days must be a nonnegative integer or None")
     return result
 
 

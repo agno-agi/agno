@@ -141,6 +141,57 @@ async def arefresh_goal(manager: Any, goal_id: str, user_id: Optional[str] = Non
     return result
 
 
+async def adelete_archived(manager: Any, days: int) -> Dict[str, List[str]]:
+    """Delete for good everything that has been archived longer than days.
+
+    Goals go first: deleting one removes its Projects, Tasks, Sources and Routines.
+    """
+    from agno.db.base import AsyncBaseDb
+    from agno.scheduler import ScheduleManager
+    from agno.utils.log import log_warning
+
+    cutoff = int(time.time()) - days * 86400
+    deleted: Dict[str, List[str]] = {"goals": [], "projects": [], "tasks": [], "sources": [], "routines": []}
+    for kind, list_method, delete_method in (
+        ("goals", "list", "delete"),
+        ("projects", "list_projects", "delete_project"),
+        ("tasks", "list_tasks", "delete_task"),
+        ("sources", "list_sources", "delete_source"),
+    ):
+        for record in await _records(manager, list_method, deleted_only=True):
+            if record["deleted_at"] >= cutoff or record.get("status") == "in_progress":
+                continue
+            try:
+                if await _call(manager, delete_method, record["id"]):
+                    deleted[kind].append(record["id"])
+            except (ValueError, PermissionError) as exc:
+                log_warning(f"Archived {kind[:-1]} {record['id']!r} was not deleted: {exc}")
+
+    schedules = ScheduleManager(manager.schedule_db)
+    is_async = isinstance(manager.schedule_db, AsyncBaseDb)
+    try:
+        rows = await schedules.alist_all() if is_async else await asyncio.to_thread(schedules.list_all)
+    except RuntimeError:
+        # No schedules table yet: this company has never had a Routine.
+        rows = []
+    for schedule in rows:
+        archived_at = ((schedule.payload or {}).get("metadata") or {}).get("deleted_at")
+        if schedule.managed_by != "company" or archived_at is None or archived_at >= cutoff:
+            continue
+        # Deleting the schedule also deletes its run history.
+        if is_async:
+            await schedules.adelete(schedule.id)
+        else:
+            await asyncio.to_thread(schedules.delete, schedule.id)
+        deleted["routines"].append(schedule.id)
+    return deleted
+
+
 def refresh_goal(manager: Any, goal_id: str, user_id: Optional[str] = None) -> Dict[str, Any]:
     """Run the same retention and proposal operations through a synchronous manager."""
     return asyncio.run(arefresh_goal(manager, goal_id, user_id))
+
+
+def delete_archived(manager: Any, days: int) -> Dict[str, List[str]]:
+    """Run the same cleanup through a synchronous manager."""
+    return asyncio.run(adelete_archived(manager, days))
