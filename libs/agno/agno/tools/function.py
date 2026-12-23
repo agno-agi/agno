@@ -2521,6 +2521,12 @@ class FunctionCall(BaseModel):
         else:
             return await hook(**hook_args)
 
+    def _standalone_failure(self, error: Exception) -> AgnoError:
+        """Direct callers get the original exception as the cause."""
+        failure = AgnoError(f"Tool '{self.function.name}' failed: {str(error) or type(error).__name__}")
+        failure.__cause__ = error
+        return failure
+
     def _handle_pre_hook(self):
         """Handles the pre-hook for the function call."""
         if self.function.pre_hook is not None:
@@ -2996,7 +3002,7 @@ class FunctionCall(BaseModel):
 
         # Execute function
         execution_result: FunctionExecutionResult
-        exception_to_raise = None
+        exception_to_raise: Optional[Exception] = None
 
         raw_results: List[Any] = []
         try:
@@ -3050,6 +3056,8 @@ class FunctionCall(BaseModel):
             log_exception(e)
             self.error = str(e)
             execution_result = FunctionExecutionResult(status="failure", error=str(e))
+            if self._standalone:
+                exception_to_raise = self._standalone_failure(e)
 
         finally:
             self._handle_post_hook()
@@ -3275,7 +3283,7 @@ class FunctionCall(BaseModel):
 
         # Execute function
         execution_result: FunctionExecutionResult
-        exception_to_raise = None
+        exception_to_raise: Optional[Exception] = None
 
         raw_results: List[Any] = []
         try:
@@ -3335,6 +3343,8 @@ class FunctionCall(BaseModel):
             log_exception(e)
             self.error = str(e)
             execution_result = FunctionExecutionResult(status="failure", error=str(e))
+            if self._standalone:
+                exception_to_raise = self._standalone_failure(e)
 
         finally:
             if iscoroutinefunction(self.function.post_hook):

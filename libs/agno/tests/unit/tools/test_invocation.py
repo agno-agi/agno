@@ -476,3 +476,23 @@ async def test_workflow_agent_tool_cannot_rerun_as_the_previous_user(async_mode)
     assert inputs == ["first"]
     (stored,) = workflow.get_session(session_id="s").runs
     assert stored.content == "first"
+
+
+@pytest.mark.parametrize("async_tool", [False, True])
+async def test_execution_failures_keep_the_original_exception(async_tool):
+    finished = []
+    original = TimeoutError()
+
+    def fail():
+        raise original
+
+    async def afail():
+        raise original
+
+    lookup = Function(name="lookup", entrypoint=afail if async_tool else fail, post_hook=lambda: finished.append(1))
+    with pytest.raises(AgnoError, match="'lookup' failed: TimeoutError") as failure:
+        await lookup.ainvoke()
+    assert failure.value.__cause__ is original
+    assert finished == [1]
+    # A managed call still reports the failure instead of raising.
+    assert (await FunctionCall(function=lookup).aexecute()).status == "failure"
