@@ -489,6 +489,14 @@ def test_same_query_under_two_names():
         SearchEval(search=lambda q: [], cases=[SearchCase("q", 1), SearchCase("Q ", 2)])
 
 
+def test_case_name_cannot_match_an_unnamed_query():
+    named, unnamed = SearchCase("foo", "a", name="bar"), SearchCase("bar", "b")
+    with pytest.raises(ValueError, match="duplicate query: bar"):
+        SearchEval(search=lambda q: [], cases=[named, unnamed])
+    with pytest.raises(ValueError, match="duplicate search case name: 'bar'"):
+        SearchEval(search=lambda q: [], cases=[unnamed, named])
+
+
 def test_shared_validation_snapshot_and_metadata():
     from agno.eval import run_evals
 

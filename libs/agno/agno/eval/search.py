@@ -321,20 +321,21 @@ class SearchEval:
         for metric in self.metrics:
             if isinstance(metric, (FirstText, CompletionTime, Cost, ToolCalls, TermCoverage)):
                 raise ValueError(f"{type(metric).__name__} requires an EvalSuite")
-        names = set()
+        # Comparisons pair cases by name, or by query when a case has no name.
+        keys = set()
         seen = set()
         dataset = []
         for item in cases:
             case = SearchCase(**item) if isinstance(item, dict) else item
             if case.name is not None:
-                if not case.name.strip() or case.name != case.name.strip() or case.name in names:
+                if not case.name.strip() or case.name != case.name.strip() or case.name in keys:
                     raise ValueError(f"empty or duplicate search case name: {case.name!r}")
-                names.add(case.name)
             else:
                 key = case.query.strip().casefold()
-                if key in seen:
+                if key in seen or case.query in keys:
                     raise ValueError(f"duplicate query: {case.query}")
                 seen.add(key)
+            keys.add(case.name or case.query)
             if self._pages and match_on is None:
                 from agno.knowledge.page import to_page_path, to_site_path
 
