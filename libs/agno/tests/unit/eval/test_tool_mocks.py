@@ -279,6 +279,25 @@ def test_provider_tool_is_a_case_error(target):
     assert not real
 
 
+@pytest.mark.parametrize("model", ["gemini", "gemini_interactions", "gemini_agent", "openai_deep_research", "claude"])
+def test_model_hosted_tool_is_a_case_error(target, model):
+    from agno.models.anthropic import Claude
+    from agno.models.google import Gemini, GeminiInteractions
+    from agno.models.openai import OpenAIResponses
+
+    _, real = target
+    hosted = {
+        "gemini": Gemini(id="gemini-2.5-flash", api_key="dummy", search=True),
+        "gemini_interactions": GeminiInteractions(id="gemini-2.5-flash", api_key="dummy", url_context=True),
+        "gemini_agent": GeminiInteractions(agent="deep-research-preview-04-2026", api_key="dummy"),
+        "openai_deep_research": OpenAIResponses(id="o4-mini-deep-research", api_key="dummy"),
+        "claude": Claude(id="claude-sonnet-4-5", api_key="dummy", skills=[{"type": "anthropic", "skill_id": "pptx"}]),
+    }[model]
+    row = run_cases([case(Agent(id="hosted", model=hosted, telemetry=False), mock_tools={"write": "mock"})]).results[0]
+    assert "Provider-hosted tools cannot be intercepted" in row.error
+    assert not real
+
+
 def test_search_outage_requires_page_knowledge(target):
     from agno.knowledge import Knowledge
     from agno.knowledge.page import SearchUnavailable
