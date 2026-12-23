@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Optional
 
 from pydantic import Field, TypeAdapter
@@ -76,7 +76,7 @@ def command_mcp_tools(
     def present(result: PageCommandResult, run_context: Any) -> PageCommandResult | ToolResult:
         if shared:
             from agno.fs.errors import InvalidPathError
-            from agno.knowledge.page.context import _observation
+            from agno.knowledge.page.context import _record_revisions
             from agno.knowledge.page.search import to_site_path
 
             if result.empty_index:
@@ -84,15 +84,18 @@ def command_mcp_tools(
             if "page_unavailable" in result.errors or "command_failed" in result.errors:
                 log_warning(f"Page command failed: {', '.join(result.errors)}")
                 return unavailable()
+
             # The model receives this text, including pages read before a later operand failed.
-            observation = _observation(run_context)
-            if observation is not None:
+            def site_revisions() -> Iterator[tuple[str, str]]:
                 for path, revision in result._read_revisions.items():
                     try:
                         site_path = to_site_path(path)
                     except (ValueError, InvalidPathError):
                         continue  # A stored name with no site path cannot be cited.
-                    observation.record(site_path, revision)
+                    yield site_path, revision
+
+            if result._read_revisions:
+                _record_revisions(run_context, site_revisions())
             text = result.text
             if result.truncated and not result.continuation:
                 # A byte cut can discard the error on a later operand. Put the

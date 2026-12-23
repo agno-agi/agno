@@ -2439,6 +2439,8 @@ class Function(BaseModel):
 
 
 class FunctionExecutionResult(BaseModel):
+    # Live only. A successful call can still have no declared output contract.
+    output_validated: bool = Field(default=False, exclude=True, repr=False)
     status: Literal["success", "failure"]
     result: Optional[Any] = None
     error: Optional[str] = None
@@ -2892,15 +2894,19 @@ class FunctionCall(BaseModel):
 
     def _execution_result(self, updated_session_state: Optional[Dict[str, Any]]) -> FunctionExecutionResult:
         """Record an expected failure before post hooks and the model see the call."""
+        output_validated = False
         if self.function.output_schema is not None:
-            self.result = _validated_tool_result(self.result, self.function.output_schema)
+            self.result, output_validated = _validated_tool_result(self.result, self.function.output_schema)
         self.error = self.result.content if isinstance(self.result, ToolResult) and self.result.is_error else None
         if self.error is not None:
             return FunctionExecutionResult(
                 status="failure", result=self.result, error=self.error, updated_session_state=updated_session_state
             )
         return FunctionExecutionResult(
-            status="success", result=self.result, updated_session_state=updated_session_state
+            status="success",
+            result=self.result,
+            updated_session_state=updated_session_state,
+            output_validated=output_validated,
         )
 
     def _save_entrypoint_result(
@@ -3546,22 +3552,35 @@ def _compile_tool_output(adapter: Any) -> Tuple[Dict[str, Any], Callable[[Any], 
     return schema, schema_problems
 
 
-def _validated_tool_result(result: Any, output_type: Type[Any]) -> ToolResult:
-    """An invalid success must never publish the rejected data or validator diagnostics."""
+def _declared_output_keys(payload: Mapping[str, Any], schema: Dict[str, Any]) -> bool:
+    # TypedDict allows unknown keys. When scoring a success, reject extra
+    # fields unless the tool explicitly declares an open result object.
+    return (
+        "properties" not in schema
+        or bool(schema.get("additionalProperties"))
+        or payload.keys() <= schema["properties"].keys()
+    )
+
+
+def _validated_tool_result(result: Any, output_type: Type[Any]) -> Tuple[ToolResult, bool]:
+    """Return the safe result and whether its structured output meets the scoring contract."""
     if not isinstance(result, ToolResult):
         problems = [f"the tool returned {type(result).__name__}, not a ToolResult"]
     elif result.is_error:
-        return result
+        return result, False
     elif result.structured_content is None:
         problems = ["structured_content is missing"]
     else:
-        _, find_problems = _tool_output_schema(output_type)
+        schema, find_problems = _tool_output_schema(output_type)
         try:
             problems = find_problems(result.structured_content)
         except Exception as e:
             problems = [f"the check raised {type(e).__name__}"]
         if not problems:
-            return result
+            # TypedDict can accept extra keys at runtime. Keep that behavior while
+            # withholding the stricter verdict for undeclared result fields.
+            payload = result.structured_content
+            return result, isinstance(payload, dict) and _declared_output_keys(payload, schema)
     shown = "; ".join(problems[:5]) + (f"; and {len(problems) - 5} more" if len(problems) > 5 else "")
     log_warning(f"Tool result does not match output_schema {getattr(output_type, '__name__', output_type)}: {shown}")
-    return ToolResult(content="Tool structured_content does not match its output_schema.", is_error=True)
+    return ToolResult(content="Tool structured_content does not match its output_schema.", is_error=True), False

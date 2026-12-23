@@ -280,7 +280,12 @@ async def test_shared_calls_in_a_real_run(docs, as_team, async_mode):
     options = dict(model=model, tools=tools_for(docs, files, response=standalone), telemetry=False)
     runner = Team(members=[Agent(name="member", model=ScriptedModel([]))], **options) if as_team else Agent(**options)
     response = await runner.arun("Find it") if async_mode else runner.run("Find it")
+    from agno.scorer import ToolCallScorer
+
     missing, unexpected, search, command, retry = response.tools
+    contract = ToolCallScorer(validate_results=["find_docs"])
+    assert not contract.score(response).passed
+    assert contract.score(RunOutput(tools=[retry])).passed
     assert missing.tool_call_error and "query" in json.loads(missing.result)["error"]
     assert unexpected.tool_call_error and "unexpected" in json.loads(unexpected.result)["error"]
     assert search.tool_call_error and json.loads(search.result) == {"error": "Search offline", "results": []}
@@ -613,3 +618,53 @@ async def test_run_bound_page_search_cannot_append_references_from_python_or_eva
     assert output.references is None
     docs.search_pages.assert_not_called()
     docs.asearch_pages.assert_not_called()
+
+
+@pytest.mark.parametrize("source", ["context", "filesystem"])
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("as_team", [False, True])
+async def test_grounding_pins_live_page_reads(docs, source, use_async, as_team):
+    from agno.knowledge.page import PageChanged
+    from agno.scorer import CitationScorer, GroundednessScorer
+
+    answer = "First. [1](https://example.org/guide)\n\nSources: [Guide](https://example.org/guide)"
+    responses = [ModelResponse(role="assistant", content=answer)]
+    if source == "context":
+        options = {"context": docs.context(expand_pages=False)}
+    else:
+        docs.list_pages.return_value = PageList.model_construct(pages=(SimpleNamespace(path="/guide.md"),))
+        docs.read_page = Mock(return_value=SimpleNamespace(text="First", revision="r1", next_offset=None))
+        options = {"tools": [PageFileSystem(knowledge=docs).tool(name="browse")]}
+        responses.insert(
+            0,
+            ModelResponse(
+                role="assistant",
+                tool_calls=[
+                    {
+                        "id": "read",
+                        "type": "function",
+                        "function": {"name": "browse", "arguments": '{"command":"cat /guide"}'},
+                    }
+                ],
+            ),
+        )
+    model = ScriptedModel(responses)
+    runner = (
+        Team(members=[Agent(name="member", model=ScriptedModel([]))], model=model, telemetry=False, **options)
+        if as_team
+        else Agent(model=model, telemetry=False, **options)
+    )
+    run = await runner.arun("guide") if use_async else runner.run("guide")
+    assert run.content == answer
+    if source == "filesystem":
+        assert "First" in run.tools[0].result and not run.tools[0].tool_call_error
+    assert "_page_revisions" not in run.to_dict()
+    docs.aread_page = AsyncMock(return_value=SimpleNamespace(revision="r2"))
+    docs.aread_full_page = AsyncMock(side_effect=PageChanged())
+    scorer = GroundednessScorer("openai:test", knowledge=docs, citations=CitationScorer("https://example.org"))
+    scorer._evaluator = SimpleNamespace(arun=AsyncMock())
+    with pytest.raises(RuntimeError, match="PageChanged"):
+        await scorer.ascore(run)
+    docs.aread_page.assert_not_called()
+    docs.aread_full_page.assert_awaited_once_with("/guide.md", revision="r1", max_chars=72000)
+    scorer._evaluator.arun.assert_not_awaited()

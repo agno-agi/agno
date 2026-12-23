@@ -303,3 +303,42 @@ def test_expected_failure_respects_stop_after_tool_call():
     run = Agent(model=ScriptedModel([request]), tools=[save], telemetry=False).run("save")
     assert run.content == "Out of space"
     assert run.tools[0].tool_call_error and run.tools[0].stop_after_tool_call
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.asyncio
+async def test_tool_output_validation_is_live_only(use_async):
+    from pydantic import BaseModel
+
+    from agno.scorer import ToolCallScorer
+    from agno.tools import ToolResult, tool
+
+    class Count(BaseModel):
+        count: int
+
+    @tool(output_schema=Count)
+    def lookup() -> ToolResult:
+        return ToolResult(content="3 files", structured_content={"count": 3})
+
+    request = ModelResponse(
+        role="assistant",
+        tool_calls=[
+            {"id": name, "type": "function", "function": {"name": name, "arguments": "{}"}}
+            for name in ("lookup", "count_files")
+        ],
+    )
+    agent = Agent(
+        model=ScriptedModel([request, ModelResponse(role="assistant", content="done")]),
+        tools=[lookup, count_files],
+        telemetry=False,
+    )
+    run = await agent.arun("count") if use_async else agent.run("count")
+    typed, plain = run.tools
+    assert typed.result == plain.result == "3 files"
+    assert not hasattr(plain, "_validated_output")
+    assert "_validated_output" not in typed.to_dict()
+    check = ToolCallScorer(expected_tools=["lookup"], validate_results=["lookup"])
+    assert check.score(run).passed
+    assert not check.score(RunOutput.from_dict(run.to_dict())).passed
+    typed.result = "4 files"
+    assert not check.score(run).passed
