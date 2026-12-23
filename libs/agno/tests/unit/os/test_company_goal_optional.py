@@ -105,7 +105,7 @@ async def test_the_async_manager_stores_and_uses_the_default_project(tmp_path):
         with pytest.raises(ValueError, match=TRANSITION):
             await manager.transition_project(project_id=DEFAULT_PROJECT_ID, target="done", reason="All done")
         with pytest.raises(ValueError, match=ARCHIVE):
-            await manager.delete_project(DEFAULT_PROJECT_ID)
+            await manager.archive_project(DEFAULT_PROJECT_ID)
         assert (await manager.list_tasks(has_goal=False))[1] == 1 and (await manager.list_tasks(has_goal=True))[1] == 0
         assert (await manager.list_projects(has_goal=False))[1] == 2
         rows, total = await manager.list_projects()
@@ -127,7 +127,7 @@ def test_the_manager_refuses_every_change_to_the_default_project(system):
         with pytest.raises(ValueError, match=TRANSITION):
             manager.transition_project(project_id=DEFAULT_PROJECT_ID, target=target, reason="Asked")
     with pytest.raises(ValueError, match=ARCHIVE):
-        manager.delete_project(DEFAULT_PROJECT_ID)
+        manager.archive_project(DEFAULT_PROJECT_ID)
     # The store refuses too, for a caller that does not go through the manager.
     with pytest.raises(ValueError, match=TRANSITION):
         system.db.transition_project(DEFAULT_PROJECT_ID, "done", "Asked")
@@ -140,7 +140,7 @@ def test_the_manager_refuses_every_change_to_the_default_project(system):
     other = manager.create_project(name="Launch")
     assert manager.update_project(other["id"], name="Launch week")["name"] == "Launch week"
     assert manager.transition_project(project_id=other["id"], target="active", reason="Approved")["status"] == "active"
-    assert manager.delete_project(other["id"]) is True
+    assert manager.archive_project(other["id"]) is True
 
 
 def test_the_api_refuses_every_change_to_the_default_project(system):
@@ -153,8 +153,10 @@ def test_the_api_refuses_every_change_to_the_default_project(system):
         moved = system.client.post(path + "/transitions", json={"target": target, "reason": "Asked"}, headers=headers())
         assert moved.status_code == 409 and TRANSITION in moved.json()["detail"]
     may_delete = headers([*SCOPES, "projects:delete"])
-    deleted = system.client.delete(path, headers=may_delete)
-    assert deleted.status_code == 409 and ARCHIVE in deleted.json()["detail"]
+    archived = system.client.post(path + "/archive", headers=may_delete)
+    assert archived.status_code == 409 and ARCHIVE in archived.json()["detail"]
+    # Deleting for good is an administrator's action.
+    assert system.client.delete(path, headers=may_delete).status_code == 403
     restored = system.client.post(path + "/restore", headers=may_delete)
     assert restored.status_code == 409 and restored.json()["detail"] == "Project is not archived"
 
@@ -186,7 +188,7 @@ def test_a_routine_cannot_change_the_default_project(open_system):
         with pytest.raises(ValueError, match=TRANSITION):
             open_system.manager.transition_project(project_id=DEFAULT_PROJECT_ID, target="done", reason="Refresh")
         with pytest.raises(ValueError, match=ARCHIVE):
-            open_system.manager.delete_project(DEFAULT_PROJECT_ID)
+            open_system.manager.archive_project(DEFAULT_PROJECT_ID)
 
 
 # --------------------------------------------------------------------- a Project and a Task with no Goal
@@ -280,8 +282,8 @@ def test_work_with_no_goal_runs_the_whole_lifecycle(system):
     assert done["status"] == "in_review" and done["goal_id"] is None
     manager.transition_task(task_id=planned["id"], target="cancelled", reason="Not needed")
     assert manager.transition_project(project_id=project["id"], target="done", reason="Finished")["status"] == "done"
-    assert manager.delete_task(loose["id"]) is True and manager.restore_task(loose["id"])["deleted_at"] is None
-    assert manager.delete_project(project["id"]) is True
+    assert manager.archive_task(loose["id"]) is True and manager.restore_task(loose["id"])["deleted_at"] is None
+    assert manager.archive_project(project["id"]) is True
     assert manager.restore_project(project["id"])["deleted_at"] is None
 
 
@@ -376,8 +378,8 @@ def test_the_tools_take_a_project_and_a_task_with_no_goal(system, use_async):
     with pytest.raises(ValueError, match="Task and Project must belong to the same Goal"):
         call("propose_company_task", goal_id=goal["id"], title="Mismatched", project_id=project["id"])
     for task in (filled, agreed, *tagged):
-        system.manager.delete_task(task["id"])
-    system.manager.delete_project(under_goal["id"])
+        system.manager.archive_task(task["id"])
+    system.manager.archive_project(under_goal["id"])
 
     projects = call("list_company_projects")["data"]
     assert {p["id"]: p["is_default"] for p in projects} == {DEFAULT_PROJECT_ID: True, project["id"]: False}
@@ -412,7 +414,7 @@ def test_archiving_a_goal_takes_its_tasks_out_of_the_default_project_and_leaves_
     tagged = manager.create_task(title="A stray finding", goal_id=goal["id"])
     loose = manager.create_task(title="Fix the typo on the pricing page")
 
-    assert manager.delete(goal["id"]) is True
+    assert manager.archive(goal["id"]) is True
 
     assert manager.get_task(tagged["id"]) is None and manager.get_task(loose["id"]) is not None
     default = manager.get_project(DEFAULT_PROJECT_ID)
@@ -454,7 +456,7 @@ def test_a_routine_is_refused_outside_its_goal(open_system, tmp_path):
             manager.create_task(title="A loose Task")
         for project in (loose_project, other_project):
             with pytest.raises(PermissionError, match="restricted to its configured Goal"):
-                manager.delete_project(project["id"])
+                manager.archive_project(project["id"])
             with pytest.raises(ValueError, match="Task and Project must belong to the same Goal"):
                 manager.intake(source_id=source["id"], run_id="run", proposal=proposal("a"), project_id=project["id"])
         with pytest.raises(PermissionError, match="restricted to its configured Goal"):

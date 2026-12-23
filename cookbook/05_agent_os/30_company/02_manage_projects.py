@@ -40,7 +40,7 @@ if __name__ == "__main__":
         )
         assert done["status"] == "done"
         assert manager.list_projects(status="done")[1] == 1
-        assert manager.delete_project(first["id"], user_id="alice")
+        assert manager.archive_project(first["id"], user_id="alice")
         assert manager.get_project(first["id"]) is None
         assert manager.restore_project(first["id"], user_id="alice")["status"] == "done"
         db.close()

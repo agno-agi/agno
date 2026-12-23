@@ -69,7 +69,6 @@ from agno.os.service_accounts import TOKEN_PREFIX as SERVICE_ACCOUNT_TOKEN_PREFI
 from agno.os.service_accounts import VerificationStatus
 from agno.os.settings import AgnoAPISettings
 from agno.os.utils import resolve_ws_jwt_config
-from agno.registry._reserved import _listed
 from agno.team.factory import TeamFactory
 from agno.utils.log import logger
 
@@ -193,7 +192,7 @@ def get_base_router(
         # The component lists and the authorization detail both depend on who is asking.
         response.headers["Vary"] = "Authorization"
         is_admin = await _caller_is_admin(os, request)
-        agents_in_scope = _listed(os.agents)
+        agents_in_scope = list(os.agents or [])
         teams_in_scope = list(os.teams or [])
         workflows_in_scope = list(os.workflows or [])
         if getattr(request.state, "authorization_enabled", False):

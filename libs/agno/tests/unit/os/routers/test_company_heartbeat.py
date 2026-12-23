@@ -411,7 +411,7 @@ def test_patch_source_options_on_a_shared_reference(
     peer = client.post("/company/sources", json={**source, "config": peer_config})
     assert first.status_code == peer.status_code == 201
     if archive_peer:
-        assert client.delete("/company/sources/" + peer.json()["id"]).status_code == 204
+        assert client.post("/company/sources/" + peer.json()["id"] + "/archive").status_code == 200
 
     edited = client.patch("/company/sources/" + first.json()["id"], json={"config": edited_config})
     assert edited.status_code == 200, edited.text
@@ -466,7 +466,7 @@ def test_sources_setup_restart_and_diagnostics(system, tmp_path, monkeypatch):
     assert next(c for c in run_diagnostics(os).checks if c.name == "env:HEARTBEAT_TOKEN").status == "PASS"
     monkeypatch.delenv("HEARTBEAT_TOKEN")
     assert next(c for c in run_diagnostics(os).checks if c.name == "env:HEARTBEAT_TOKEN").status == "FAIL"
-    assert client.delete("/company/sources/" + sources[0]["id"]).status_code == 204
+    assert client.post("/company/sources/" + sources[0]["id"] + "/archive").status_code == 200
     assert client.get("/company/sources").json()["data"] == []
     assert client.post("/company/sources/" + sources[0]["id"] + "/restore").status_code == 200
 
@@ -967,7 +967,7 @@ def test_members_manage_goals_and_routines_they_did_not_create_under_isolation(t
             renamed = client.patch("/company/goals/" + goal_id, headers=headers("bob"), json={"name": "x"})
             assert renamed.status_code == 200, renamed.text
         assert db.get_goal(owned["id"])["user_id"] == "alice"
-        client.delete("/company/goals/" + owned["id"], headers=headers("bob")).raise_for_status()
+        client.post("/company/goals/" + owned["id"] + "/archive", headers=headers("bob")).raise_for_status()
         archived = client.post("/company/routines", headers=headers("bob"), json={**body, "goal_id": owned["id"]})
         assert archived.status_code == 404
     db.close()
@@ -995,7 +995,7 @@ def test_setup_retry_repairs_partial_records_and_retains_edits(system, tmp_path,
     manager = CompanyManager(db)
     manager.update("company-setup", name="Human edit")
     source = manager.list_sources()[0][0]
-    manager.delete_source(source["id"])
+    manager.archive_source(source["id"])
     schedules = db.get_schedules()[0]
     if schedules:
         db.update_schedule(
@@ -1013,7 +1013,7 @@ def test_setup_retry_repairs_partial_records_and_retains_edits(system, tmp_path,
         assert schedules[0]["payload"]["message"] == "Human instructions"
     client.post("/company/setup", json=body).raise_for_status()
     assert len(db.get_schedules()[0]) == 1
-    manager.delete("company-setup")
+    manager.archive("company-setup")
     assert client.post("/company/setup", json=body).json()["deleted_at"] is not None
 
 
@@ -1802,7 +1802,7 @@ def test_managed_schedule_mutations_use_company_routes(system):
     identifier = created.json()["id"]
     assert client.patch("/schedules/" + identifier, json={"payload": {"message": "Break metadata"}}).status_code == 409
     assert client.post("/schedules/" + identifier + "/trigger").status_code == 409
-    assert client.delete("/company/goals/" + goal["id"]).status_code == 204
+    assert client.post("/company/goals/" + goal["id"] + "/archive").status_code == 200
     assert client.post("/company/routines/" + identifier + "/pause").status_code == 404
     assert client.post("/company/routines/" + identifier + "/resume").status_code == 404
 
@@ -1819,7 +1819,7 @@ async def test_archived_goal_prevents_executor_dispatch(tmp_path, monkeypatch, a
     db = SqliteDb(db_file=str(tmp_path / "archive-dispatch.db"))
     manager = CompanyManager(db)
     goal = manager.create(name="SDK")
-    manager.delete(goal["id"])
+    manager.archive(goal["id"])
     # A scheduler can still encounter a Routine left behind by an older deployment.
     schedule = ScheduleManager(db).create(
         name="check",
@@ -1952,7 +1952,7 @@ def test_deleting_a_goal_archives_its_routines_and_restoring_brings_them_back(sy
         )
 
     before = {identifier: db.get_schedule(identifier) for identifier in (active, paused, archived, on_demand)}
-    assert client.delete("/company/goals/" + goal).status_code == 204
+    assert client.post("/company/goals/" + goal + "/archive").status_code == 200
     for identifier in (active, paused, archived, on_demand):
         assert client.get("/company/routines/" + identifier).status_code == 404
         shown = client.get(f"/company/routines/{identifier}?include_deleted=true").json()
@@ -2097,7 +2097,7 @@ def test_synced_goal_without_routines_can_use_read_only_scheduler(tmp_path, exis
     with TestClient(app) as client:
         assert client.get("/company/goals/triage").json()["name"] == "Triage"
         assert scheduler.table_exists(scheduler.goal_declarations_table_name) == existing_table
-        assert client.delete("/company/goals/triage").status_code == 204
+        assert client.post("/company/goals/triage/archive").status_code == 200
     scheduler.close()
     company.close()
 

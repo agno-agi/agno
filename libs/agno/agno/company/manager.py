@@ -389,7 +389,7 @@ class CompanyManager:
             schedules.delete(schedule_id, user_id=user_id)
         for source_id in source_ids:
             self.db.delete_source(source_id)
-        self.delete(goal_id)
+        self.archive(goal_id)
 
     def get(
         self, goal_id: str, user_id: Optional[str] = None, include_deleted: bool = False
@@ -408,8 +408,9 @@ class CompanyManager:
         include_deleted: bool = False,
         sort_by: Optional[str] = None,
         sort_order: Optional[str] = None,
+        deleted_only: bool = False,
     ) -> Tuple[List[Dict[str, Any]], int]:
-        """Return a page of visible Goals and the total before pagination."""
+        """Return a page of visible Goals and the total before pagination. deleted_only lists only archived Goals."""
         if limit < 1 or page < 1:
             raise ValueError("limit and page must be positive")
         rows, total = self.db.get_goals(
@@ -419,6 +420,7 @@ class CompanyManager:
             include_deleted=include_deleted,
             sort_by=sort_by,
             sort_order=sort_order,
+            deleted_only=deleted_only,
         )
         counts = self.db.get_goal_counts([row["id"] for row in rows])
         return [{**row, "counts": _with_routine_count(row, counts[row["id"]])} for row in rows], total
@@ -441,10 +443,37 @@ class CompanyManager:
         expected = {} if expected_objective is _UNSET_OBJECTIVE else {"expected_objective": expected_objective}
         return self.db.update_goal(goal_id, user_id=user_id, **expected, **_without_routine_links(fields))
 
-    def delete(self, goal_id: str, user_id: Optional[str] = None) -> bool:
+    def archive(self, goal_id: str, user_id: Optional[str] = None) -> bool:
         """Archive a Goal with its Projects, Tasks and Routines; active Tasks or a running Routine raise ValueError."""
         scheduler = {"schedule_db": self.schedule_db} if self.schedule_db is not self.db else {}
         return self.db.delete_goal(goal_id, user_id=user_id, **scheduler)
+
+    def delete(self, goal_id: str) -> bool:
+        """Remove a Goal for good, with its Projects, Tasks, Sources, Findings and Routines.
+
+        An active Goal is archived first, so active Tasks or a running Routine raise ValueError.
+        """
+        from agno.scheduler import ScheduleManager
+
+        goal = self.get(goal_id, include_deleted=True)
+        if goal is None:
+            return False
+        if goal.get("deleted_at") is None:
+            self.archive(goal_id)
+        schedules = ScheduleManager(self.schedule_db)
+        # Routines can live in another database, so they go first: a failure here or below leaves
+        # the Goal archived, and deleting it again finishes the job. A failed read stops the delete.
+        try:
+            rows = schedules.list_all()
+        except RuntimeError:
+            # No schedules table yet: this company has never had a Routine.
+            rows = []
+        for schedule in rows:
+            metadata = (schedule.payload or {}).get("metadata") or {}
+            if schedule.managed_by == "company" and metadata.get("goal_id") == goal_id:
+                # Deleting the schedule also deletes its run history.
+                schedules.delete(schedule.id)
+        return self.db.permanently_delete_company_record("goal", goal_id)
 
     def restore(self, goal_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Restore a Goal and only children archived by it; return None if already active.
@@ -585,10 +614,12 @@ class CompanyManager:
         sort_by: Optional[str] = None,
         sort_order: Optional[str] = None,
         has_goal: Optional[bool] = None,
+        deleted_only: bool = False,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List across Goals, filtering status and owner before pagination.
 
         has_goal=False lists only records with no Goal, and True only records with one.
+        deleted_only lists only archived Projects.
         """
         if limit < 1 or page < 1:
             raise ValueError("limit and page must be positive")
@@ -602,6 +633,7 @@ class CompanyManager:
             sort_by=sort_by,
             sort_order=sort_order,
             has_goal=has_goal,
+            deleted_only=deleted_only,
         )
         counts = self.db.get_project_counts([row["id"] for row in rows])
         return [{**_marked(row), "counts": counts[row["id"]]} for row in rows], total
@@ -618,7 +650,7 @@ class CompanyManager:
             fields["expected_status"] = expected_status
         return self.db.update_project(project_id, user_id=user_id, **fields)
 
-    def delete_project(
+    def archive_project(
         self, project_id: str, user_id: Optional[str] = None, updated_before: Optional[int] = None
     ) -> bool:
         """Archive a Project and its Tasks atomically; active Tasks and the Default Project raise ValueError."""
@@ -629,6 +661,19 @@ class CompanyManager:
         if record is not None:
             _require_routine_goal(record["goal_id"])
         return self.db.delete_project(project_id, user_id=user_id, updated_before=updated_before)
+
+    def delete_project(self, project_id: str) -> bool:
+        """Remove a Project and its Tasks for good. An active Project is archived first, with the same refusals."""
+        from agno.company.routines import _require_routine_goal
+
+        refuse_default_project(project_id, "archive")
+        record = self.db.get_project(project_id, include_deleted=True)
+        if record is None:
+            return False
+        _require_routine_goal(record["goal_id"])
+        if record.get("deleted_at") is None:
+            self.archive_project(project_id)
+        return self.db.permanently_delete_company_record("project", project_id)
 
     def restore_project(self, project_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Restore a Project and only Tasks archived by it."""
@@ -784,12 +829,14 @@ class CompanyManager:
         has_goal: Optional[bool] = None,
         needs_input: Optional[bool] = None,
         routine_id: Optional[str] = None,
+        deleted_only: bool = False,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List across Goals, filtering status and owner before pagination.
 
         routine_id selects Tasks proposed by the Routine across all its runs.
         has_goal=False lists only records with no Goal, and True only records with one.
         needs_input=True lists only Tasks in review whose run ended with a question for a person.
+        deleted_only lists only archived Tasks.
         """
         if limit < 1 or page < 1:
             raise ValueError("limit and page must be positive")
@@ -808,6 +855,7 @@ class CompanyManager:
             has_goal=has_goal,
             needs_input=needs_input,
             routine_id=routine_id,
+            deleted_only=deleted_only,
         )
 
     def update_task(
@@ -900,9 +948,20 @@ class CompanyManager:
             raise ValueError("Task changed while its context was changing")
         return changed
 
-    def delete_task(self, task_id: str, user_id: Optional[str] = None, updated_before: Optional[int] = None) -> bool:
+    def archive_task(self, task_id: str, user_id: Optional[str] = None, updated_before: Optional[int] = None) -> bool:
         """Soft-delete a visible task."""
         return self.db.delete_task(task_id, user_id=user_id, updated_before=updated_before)
+
+    def delete_task(self, task_id: str) -> bool:
+        """Remove a Task for good. A Task in progress raises ValueError: its run is cancelled first."""
+        task = self.db.get_task(task_id, include_deleted=True)
+        if task is None:
+            return False
+        if task["status"] == "in_progress":
+            raise ValueError("Task is in progress. Cancel its run, then delete the Task")
+        if task.get("deleted_at") is None:
+            self.archive_task(task_id)
+        return self.db.permanently_delete_company_record("task", task_id)
 
     def restore_task(self, task_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Restore a deleted task."""
@@ -1290,13 +1349,23 @@ class CompanyManager:
         limit: int = 20,
         page: int = 1,
         include_deleted: bool = False,
+        sort_by: Optional[str] = None,
+        sort_order: Optional[str] = None,
+        deleted_only: bool = False,
     ):
-        """List Sources using the database's paging and owner filters."""
+        """List Sources using the database's paging and owner filters. deleted_only lists only archived Sources."""
         return self.db.get_sources(
-            goal_id=goal_id, user_id=user_id, limit=limit, page=page, include_deleted=include_deleted
+            goal_id=goal_id,
+            user_id=user_id,
+            limit=limit,
+            page=page,
+            include_deleted=include_deleted,
+            sort_by=sort_by,
+            sort_order=sort_order,
+            deleted_only=deleted_only,
         )
 
-    def delete_source(self, source_id: str, user_id: Optional[str] = None) -> bool:
+    def archive_source(self, source_id: str, user_id: Optional[str] = None) -> bool:
         """Soft delete a Source."""
         from agno.company.playbook import _require_goal_scope
 
@@ -1312,6 +1381,15 @@ class CompanyManager:
             raise LookupError("Goal not found")
         _require_goal_scope(goal)
         return self.db.delete_source(source_id)
+
+    def delete_source(self, source_id: str) -> bool:
+        """Remove a Source for good. An active Source is archived first, with the same checks."""
+        source = self.get_source(source_id, include_deleted=True)
+        if source is None:
+            return False
+        if source.get("deleted_at") is None:
+            self.archive_source(source_id)
+        return self.db.permanently_delete_company_record("source", source_id)
 
     def restore_source(self, source_id: str, user_id: Optional[str] = None):
         """Restore a Source."""
@@ -1641,7 +1719,7 @@ class AsyncCompanyManager:
             await schedules.adelete(schedule_id, user_id=user_id)
         for source_id in source_ids:
             await self.db.delete_source(source_id)
-        await self.delete(goal_id)
+        await self.archive(goal_id)
 
     async def get(
         self, goal_id: str, user_id: Optional[str] = None, include_deleted: bool = False
@@ -1660,8 +1738,9 @@ class AsyncCompanyManager:
         include_deleted: bool = False,
         sort_by: Optional[str] = None,
         sort_order: Optional[str] = None,
+        deleted_only: bool = False,
     ) -> Tuple[List[Dict[str, Any]], int]:
-        """Return a page of visible Goals and the total before pagination."""
+        """Return a page of visible Goals and the total before pagination. deleted_only lists only archived Goals."""
         if limit < 1 or page < 1:
             raise ValueError("limit and page must be positive")
         rows, total = await self.db.get_goals(
@@ -1671,6 +1750,7 @@ class AsyncCompanyManager:
             include_deleted=include_deleted,
             sort_by=sort_by,
             sort_order=sort_order,
+            deleted_only=deleted_only,
         )
         counts = await self.db.get_goal_counts([row["id"] for row in rows])
         return [{**row, "counts": _with_routine_count(row, counts[row["id"]])} for row in rows], total
@@ -1693,10 +1773,37 @@ class AsyncCompanyManager:
         expected = {} if expected_objective is _UNSET_OBJECTIVE else {"expected_objective": expected_objective}
         return await self.db.update_goal(goal_id, user_id=user_id, **expected, **_without_routine_links(fields))
 
-    async def delete(self, goal_id: str, user_id: Optional[str] = None) -> bool:
+    async def archive(self, goal_id: str, user_id: Optional[str] = None) -> bool:
         """Archive a Goal with its Projects, Tasks and Routines; active Tasks or a running Routine raise ValueError."""
         scheduler = {"schedule_db": self.schedule_db} if self.schedule_db is not self.db else {}
         return await self.db.delete_goal(goal_id, user_id=user_id, **scheduler)
+
+    async def delete(self, goal_id: str) -> bool:
+        """Remove a Goal for good, with its Projects, Tasks, Sources, Findings and Routines.
+
+        An active Goal is archived first, so active Tasks or a running Routine raise ValueError.
+        """
+        from agno.scheduler import ScheduleManager
+
+        goal = await self.get(goal_id, include_deleted=True)
+        if goal is None:
+            return False
+        if goal.get("deleted_at") is None:
+            await self.archive(goal_id)
+        schedules = ScheduleManager(self.schedule_db)
+        # Routines can live in another database, so they go first: a failure here or below leaves
+        # the Goal archived, and deleting it again finishes the job. A failed read stops the delete.
+        try:
+            rows = await schedules.alist_all()
+        except RuntimeError:
+            # No schedules table yet: this company has never had a Routine.
+            rows = []
+        for schedule in rows:
+            metadata = (schedule.payload or {}).get("metadata") or {}
+            if schedule.managed_by == "company" and metadata.get("goal_id") == goal_id:
+                # Deleting the schedule also deletes its run history.
+                await schedules.adelete(schedule.id)
+        return await self.db.permanently_delete_company_record("goal", goal_id)
 
     async def restore(self, goal_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Restore a Goal and only children archived by it; return None if already active.
@@ -1839,10 +1946,12 @@ class AsyncCompanyManager:
         sort_by: Optional[str] = None,
         sort_order: Optional[str] = None,
         has_goal: Optional[bool] = None,
+        deleted_only: bool = False,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List across Goals, filtering status and owner before pagination.
 
         has_goal=False lists only records with no Goal, and True only records with one.
+        deleted_only lists only archived Projects.
         """
         if limit < 1 or page < 1:
             raise ValueError("limit and page must be positive")
@@ -1856,6 +1965,7 @@ class AsyncCompanyManager:
             sort_by=sort_by,
             sort_order=sort_order,
             has_goal=has_goal,
+            deleted_only=deleted_only,
         )
         counts = await self.db.get_project_counts([row["id"] for row in rows])
         return [{**_marked(row), "counts": counts[row["id"]]} for row in rows], total
@@ -1872,7 +1982,7 @@ class AsyncCompanyManager:
             fields["expected_status"] = expected_status
         return await self.db.update_project(project_id, user_id=user_id, **fields)
 
-    async def delete_project(
+    async def archive_project(
         self, project_id: str, user_id: Optional[str] = None, updated_before: Optional[int] = None
     ) -> bool:
         """Archive a Project and its Tasks atomically; active Tasks and the Default Project raise ValueError."""
@@ -1883,6 +1993,19 @@ class AsyncCompanyManager:
         if record is not None:
             _require_routine_goal(record["goal_id"])
         return await self.db.delete_project(project_id, user_id=user_id, updated_before=updated_before)
+
+    async def delete_project(self, project_id: str) -> bool:
+        """Remove a Project and its Tasks for good. An active Project is archived first, with the same refusals."""
+        from agno.company.routines import _require_routine_goal
+
+        refuse_default_project(project_id, "archive")
+        record = await self.db.get_project(project_id, include_deleted=True)
+        if record is None:
+            return False
+        _require_routine_goal(record["goal_id"])
+        if record.get("deleted_at") is None:
+            await self.archive_project(project_id)
+        return await self.db.permanently_delete_company_record("project", project_id)
 
     async def restore_project(self, project_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Restore a Project and only Tasks archived by it."""
@@ -2038,12 +2161,14 @@ class AsyncCompanyManager:
         has_goal: Optional[bool] = None,
         needs_input: Optional[bool] = None,
         routine_id: Optional[str] = None,
+        deleted_only: bool = False,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """List across Goals, filtering status and owner before pagination.
 
         routine_id selects Tasks proposed by the Routine across all its runs.
         has_goal=False lists only records with no Goal, and True only records with one.
         needs_input=True lists only Tasks in review whose run ended with a question for a person.
+        deleted_only lists only archived Tasks.
         """
         if limit < 1 or page < 1:
             raise ValueError("limit and page must be positive")
@@ -2062,6 +2187,7 @@ class AsyncCompanyManager:
             has_goal=has_goal,
             needs_input=needs_input,
             routine_id=routine_id,
+            deleted_only=deleted_only,
         )
 
     async def update_task(
@@ -2154,11 +2280,22 @@ class AsyncCompanyManager:
             raise ValueError("Task changed while its context was changing")
         return changed
 
-    async def delete_task(
+    async def archive_task(
         self, task_id: str, user_id: Optional[str] = None, updated_before: Optional[int] = None
     ) -> bool:
         """Soft-delete a visible task."""
         return await self.db.delete_task(task_id, user_id=user_id, updated_before=updated_before)
+
+    async def delete_task(self, task_id: str) -> bool:
+        """Remove a Task for good. A Task in progress raises ValueError: its run is cancelled first."""
+        task = await self.db.get_task(task_id, include_deleted=True)
+        if task is None:
+            return False
+        if task["status"] == "in_progress":
+            raise ValueError("Task is in progress. Cancel its run, then delete the Task")
+        if task.get("deleted_at") is None:
+            await self.archive_task(task_id)
+        return await self.db.permanently_delete_company_record("task", task_id)
 
     async def restore_task(self, task_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Restore a deleted task."""
@@ -2558,13 +2695,23 @@ class AsyncCompanyManager:
         limit: int = 20,
         page: int = 1,
         include_deleted: bool = False,
+        sort_by: Optional[str] = None,
+        sort_order: Optional[str] = None,
+        deleted_only: bool = False,
     ):
-        """List Sources using the database's paging and owner filters."""
+        """List Sources using the database's paging and owner filters. deleted_only lists only archived Sources."""
         return await self.db.get_sources(
-            goal_id=goal_id, user_id=user_id, limit=limit, page=page, include_deleted=include_deleted
+            goal_id=goal_id,
+            user_id=user_id,
+            limit=limit,
+            page=page,
+            include_deleted=include_deleted,
+            sort_by=sort_by,
+            sort_order=sort_order,
+            deleted_only=deleted_only,
         )
 
-    async def delete_source(self, source_id: str, user_id: Optional[str] = None) -> bool:
+    async def archive_source(self, source_id: str, user_id: Optional[str] = None) -> bool:
         """Soft delete a Source."""
         from agno.company.playbook import _require_goal_scope
 
@@ -2580,6 +2727,15 @@ class AsyncCompanyManager:
             raise LookupError("Goal not found")
         _require_goal_scope(goal)
         return await self.db.delete_source(source_id)
+
+    async def delete_source(self, source_id: str) -> bool:
+        """Remove a Source for good. An active Source is archived first, with the same checks."""
+        source = await self.get_source(source_id, include_deleted=True)
+        if source is None:
+            return False
+        if source.get("deleted_at") is None:
+            await self.archive_source(source_id)
+        return await self.db.permanently_delete_company_record("source", source_id)
 
     async def restore_source(self, source_id: str, user_id: Optional[str] = None):
         """Restore a Source."""

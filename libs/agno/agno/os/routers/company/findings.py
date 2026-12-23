@@ -1,6 +1,6 @@
 """Company-wide discovery history and shared acknowledgement."""
 
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
@@ -40,6 +40,7 @@ def get_findings_router(agent_os: Any) -> APIRouter:
         goal_id: Optional[str] = None,
         routine_id: Optional[str] = Query(None, description="Findings reported by this Routine across its runs."),
         acknowledged: Optional[bool] = None,
+        sort_order: Literal["asc", "desc"] = Query("desc", description="Order by when the Finding was reported."),
         page: int = Query(1, ge=1),
         limit: int = Query(20, ge=1, le=100),
     ):
@@ -53,6 +54,7 @@ def get_findings_router(agent_os: Any) -> APIRouter:
             routine_id=routine_id,
             company_only=goal_id is None and routine_id is None,
             acknowledged=acknowledged,
+            sort_order=sort_order,
             page=page,
             limit=limit,
         )

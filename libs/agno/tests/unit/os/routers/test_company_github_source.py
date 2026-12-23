@@ -551,7 +551,7 @@ async def test_an_issue_cited_twice_in_one_proposal_is_still_one_task(chat, gith
 async def test_a_deleted_task_keeps_its_issue_from_being_proposed_again_and_says_so(chat):
     added = await chat.add()
     task = await chat.propose(added["id"])
-    CompanyManager(chat.db).delete_task(task["id"])
+    CompanyManager(chat.db).archive_task(task["id"])
     again = await chat.propose(added["id"], title="The crash, again")
     assert again["id"] == task["id"]
     assert again["note"].startswith("This proposal already has a Task, and it is deleted. No new Task was proposed")
@@ -933,7 +933,7 @@ def test_a_github_source_added_to_a_goal_holds_what_a_policy_for_another_source_
 def test_a_deleted_github_source_still_holds_its_own_proposals_and_frees_the_others(tmp_path, github):
     system, goal, routine_id, source_id, _ = _monitor(tmp_path, "with the Goal")
     task, plain = _proposals(system, goal, routine_id, source_id)
-    assert system.manager.delete_source(source_id)
+    assert system.manager.archive_source(source_id)
     outcomes = system.tick()
     held = system.outcome(outcomes, task["id"])
     assert held["status"] == "skipped" and held["reason"].startswith("A proposal from a GitHub repository waits"), held

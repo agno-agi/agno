@@ -7861,6 +7861,7 @@ class AsyncPostgresDb(AsyncBaseDb):
         pending_only: bool = False,
         limit: Optional[int] = 20,
         page: int = 1,
+        sort_order: Optional[str] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         from agno.db.sql.findings import list_findings
 
@@ -7870,7 +7871,17 @@ class AsyncPostgresDb(AsyncBaseDb):
             return [], 0
         async with self.async_session_factory() as sess:
             return await sess.run_sync(
-                list_findings, goals, table, goal_id, acknowledged, pending_only, limit, page, company_only, routine_id
+                list_findings,
+                goals,
+                table,
+                goal_id,
+                acknowledged,
+                pending_only,
+                limit,
+                page,
+                company_only,
+                routine_id,
+                sort_order,
             )
 
     async def get_finding(self, finding_id: str) -> Optional[Dict[str, Any]]:
@@ -7949,13 +7960,19 @@ class AsyncPostgresDb(AsyncBaseDb):
         page: int = 1,
         include_deleted: bool = False,
         goal_id: Optional[str] = None,
+        sort_by: Optional[str] = None,
+        sort_order: Optional[str] = None,
+        deleted_only: bool = False,
     ) -> Tuple[List[Dict[str, Any]], int]:
+        from agno.db.schemas.goals import company_sort
+
+        sort_by, sort_order = company_sort(sort_by, sort_order)
         if limit < 1 or page < 1:
             raise ValueError("limit and page must be positive")
         table = await self._get_table(table_type="sources")
         if table is None:
             return [], 0
-        from agno.db.sql.company import active_parents
+        from agno.db.sql.company import active_parents, deleted_filter
 
         goals = await self._get_table(table_type="goals", create_table_if_not_found=True)
         stmt = active_parents(select(table), table, goals)
@@ -7963,11 +7980,15 @@ class AsyncPostgresDb(AsyncBaseDb):
             stmt = stmt.where(table.c.goal_id == goal_id)
         if user_id is not None:
             stmt = stmt.where(table.c.user_id == user_id)
-        if not include_deleted:
-            stmt = stmt.where(table.c.deleted_at.is_(None))
+        stmt = deleted_filter(stmt, table, include_deleted, deleted_only)
         async with self.async_session_factory() as sess:
             total = (await sess.execute(select(func.count()).select_from(stmt.subquery()))).scalar() or 0
-            stmt = stmt.order_by(table.c.created_at.desc(), table.c.id.desc()).limit(limit).offset((page - 1) * limit)
+            column = (
+                func.coalesce(table.c.updated_at, table.c.created_at) if sort_by == "updated_at" else table.c.created_at
+            )
+            order = column.asc() if sort_order == "asc" else column.desc()
+            tie = table.c.id.asc() if sort_order == "asc" else table.c.id.desc()
+            stmt = stmt.order_by(order, tie).limit(limit).offset((page - 1) * limit)
             rows = (await sess.execute(stmt)).fetchall()
             return [source_record(row._mapping) for row in rows], total
 
@@ -8041,6 +8062,16 @@ class AsyncPostgresDb(AsyncBaseDb):
                 await sess.execute(stmt.values(deleted_at=None, updated_at=int(time.time())).returning(table))
             ).fetchone()
             return source_record(result._mapping) if result else None
+
+    async def permanently_delete_company_record(self, kind: str, record_id: str) -> bool:
+        from agno.db.sql.company import permanently_delete_record
+
+        names = ("goals", "projects", "tasks", "sources", "findings")
+        tables = {name: await self._get_table(table_type=name) for name in names}
+        if tables[kind + "s"] is None:
+            return False
+        async with self.async_session_factory() as sess, sess.begin():
+            return await sess.run_sync(permanently_delete_record, tables, kind, record_id)
 
     # --- Company details ---
 
@@ -8143,8 +8174,10 @@ class AsyncPostgresDb(AsyncBaseDb):
         include_deleted: bool = False,
         sort_by: Optional[str] = None,
         sort_order: Optional[str] = None,
+        deleted_only: bool = False,
     ) -> Tuple[List[Dict[str, Any]], int]:
         from agno.db.schemas.goals import company_sort
+        from agno.db.sql.company import deleted_filter
 
         sort_by, sort_order = company_sort(sort_by, sort_order)
         if limit < 1 or page < 1:
@@ -8155,8 +8188,7 @@ class AsyncPostgresDb(AsyncBaseDb):
         stmt = select(table)
         if user_id is not None:
             stmt = stmt.where(table.c.user_id == user_id)
-        if not include_deleted:
-            stmt = stmt.where(table.c.deleted_at.is_(None))
+        stmt = deleted_filter(stmt, table, include_deleted, deleted_only)
         async with self.async_session_factory() as sess:
             total = (await sess.execute(select(func.count()).select_from(stmt.subquery()))).scalar() or 0
             column = (
@@ -8291,9 +8323,10 @@ class AsyncPostgresDb(AsyncBaseDb):
         sort_by: Optional[str] = None,
         sort_order: Optional[str] = None,
         has_goal: Optional[bool] = None,
+        deleted_only: bool = False,
     ) -> Tuple[List[Dict[str, Any]], int]:
         from agno.db.schemas.goals import company_sort
-        from agno.db.sql.company import active_parents
+        from agno.db.sql.company import active_parents, deleted_filter
 
         sort_by, sort_order = company_sort(sort_by, sort_order)
         if limit < 1 or page < 1:
@@ -8311,8 +8344,7 @@ class AsyncPostgresDb(AsyncBaseDb):
             stmt = stmt.where(table.c.status == status)
         if user_id is not None:
             stmt = stmt.where(table.c.user_id == user_id)
-        if not include_deleted:
-            stmt = stmt.where(table.c.deleted_at.is_(None))
+        stmt = deleted_filter(stmt, table, include_deleted, deleted_only)
         async with self.async_session_factory() as sess:
             total = (await sess.execute(select(func.count()).select_from(stmt.subquery()))).scalar() or 0
             column = (
@@ -8561,10 +8593,11 @@ class AsyncPostgresDb(AsyncBaseDb):
         has_goal: Optional[bool] = None,
         needs_input: Optional[bool] = None,
         routine_id: Optional[str] = None,
+        deleted_only: bool = False,
     ) -> Tuple[List[Dict[str, Any]], int]:
         from agno.db.schemas.goals import company_sort
         from agno.db.schemas.tasks import FAILED_RUN_TASK_STATUSES
-        from agno.db.sql.company import active_parents, needs_input_filter
+        from agno.db.sql.company import active_parents, deleted_filter, needs_input_filter
 
         sort_by, sort_order = company_sort(sort_by, sort_order)
         if limit < 1 or page < 1:
@@ -8602,8 +8635,7 @@ class AsyncPostgresDb(AsyncBaseDb):
             stmt = stmt.where(table.c.project_id == project_id)
         if user_id is not None:
             stmt = stmt.where(table.c.user_id == user_id)
-        if not include_deleted:
-            stmt = stmt.where(table.c.deleted_at.is_(None))
+        stmt = deleted_filter(stmt, table, include_deleted, deleted_only)
         async with self.async_session_factory() as sess:
             total = (await sess.execute(select(func.count()).select_from(stmt.subquery()))).scalar() or 0
             column = (

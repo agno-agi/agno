@@ -1368,7 +1368,7 @@ async def test_worker_recovers_task_projection_after_committed_enqueue(system, m
             await client.post(path + "/transitions", json={"target": "backlog", "reason": "Withdraw"})
         ).status_code == 200
     elif recovery == "archive_restore":
-        assert (await client.delete(path)).status_code == 204
+        assert (await client.post(path + "/archive")).status_code == 200
         restored = await client.post(path + "/restore")
         assert restored.status_code == 200, restored.text
         assert restored.json()["transitions"] == value["transitions"]
@@ -1591,7 +1591,7 @@ async def test_task_archive_restore_preserves_queued_acceptance(system, monkeypa
     try:
         if running is not None:
             await asyncio.wait_for(entered.wait(), timeout=10)
-        assert (await client.delete(path)).status_code == 204
+        assert (await client.post(path + "/archive")).status_code == 200
         restored = await client.post(path + "/restore")
         assert restored.status_code == 200, restored.text
         for key in ["transitions", "session_id", "job_id", "evidence", "result", "accepted_at", "accepted_by"]:
@@ -3116,7 +3116,7 @@ async def test_search_routine_adds_website_and_deduplicates_three_runs(system, m
     assert authorized.status_code == 200, authorized.text
     automatic, _ = await automation(system)
     assert (await automatic._accept(tasks[0]))["status"] == "ready"
-    assert (await client.delete("/company/sources/" + sources[0]["id"])).status_code == 204
+    assert (await client.post("/company/sources/" + sources[0]["id"] + "/archive")).status_code == 200
     assert (await client.get("/company/sources", params={"goal_id": goal["id"]})).json()["data"] == []
 
 
