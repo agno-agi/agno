@@ -746,6 +746,10 @@ class RunOutput:
             return []
         return [requirement for requirement in self.requirements if not requirement.is_resolved()]
 
+    async def araise_for_status(self) -> None:
+        """Apply the same status checks as raise_for_status."""
+        self.raise_for_status()
+
     def raise_for_status(self) -> None:
         """Raise RunStatusError unless this run completed successfully. Inspect the exception's status for pauses or cancellation."""
         if self.status != RunStatus.completed:

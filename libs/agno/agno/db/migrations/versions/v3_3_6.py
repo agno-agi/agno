@@ -1,5 +1,6 @@
 """Add nullable service account bindings and named credentials on SQLite and PostgreSQL."""
 
+import time
 from typing import Any
 
 from agno.db.base import AsyncBaseDb, BaseDb
@@ -11,7 +12,7 @@ def supports_credentials(db: Any) -> bool:
 
 
 def _upgrade(conn: Any, db: Any, table_name: str) -> bool:
-    from sqlalchemy import Column, MetaData, String, Table, inspect
+    from sqlalchemy import BigInteger, Column, MetaData, String, Table, func, inspect, select
     from sqlalchemy.schema import CreateColumn
 
     from agno.db.schemas.service_account_tokens import (
@@ -36,6 +37,20 @@ def _upgrade(conn: Any, db: Any, table_name: str) -> bool:
         if key not in columns:
             column = CreateColumn(Column(key, spec["type"], nullable=True)).compile(dialect=conn.dialect)
             conn.exec_driver_sql(f"ALTER TABLE {name} ADD COLUMN {column}")
+    if "managed_by" in columns:
+        # Early builds stored retirement as ownership. Prefer the audited retirement time.
+        accounts.append_column(Column("managed_by", String))
+        accounts.append_column(Column("retired_at", BigInteger))
+        retired = (
+            select(func.max(audit.c.created_at))
+            .where(audit.c.action == "service_account.retired", audit.c.target == accounts.c.id)
+            .scalar_subquery()
+        )
+        conn.execute(
+            accounts.update()
+            .where(accounts.c.managed_by == "retired")
+            .values(managed_by="deployment", retired_at=func.coalesce(accounts.c.retired_at, retired, int(time.time())))
+        )
     return True
 
 

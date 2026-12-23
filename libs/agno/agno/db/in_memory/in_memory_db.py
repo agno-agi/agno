@@ -2071,8 +2071,8 @@ class InMemoryDb(BaseDb):
             eval_type (Optional[List[EvalType]]): The type(s) of eval to filter by.
             deserialize (Optional[bool]): Whether to deserialize the eval runs. Defaults to True.
             user_id (Optional[str]): If set, only return runs owned by this user.
+            status (Optional[str]): The suite status to filter by (PASS, FAIL, RUNNING, ERROR or CANCELLED).
             suite_id (Optional[str]): Only runs of this registered suite.
-            status (Optional[str]): The suite status to filter by (PASS, FAIL, RUNNING or ERROR).
 
         Returns:
             Union[List[EvalRunRecord], Tuple[List[Dict[str, Any]], int]]:

@@ -85,10 +85,13 @@ def db():
 
 @pytest.fixture
 def suite(db):
+    from agno.eval.metrics import ToolCalls
+
     agent = Agent(id="assistant", name="Assistant", db=db)
     return EvalSuite(
         id="assistant-quality",
         name="Assistant quality",
+        metrics=[ToolCalls()],
         agent=agent,
         cases=(
             Case(name="multiplies", input="10 times 5", expected_tool_calls=("multiply",), tags=("smoke",)),
@@ -199,7 +202,8 @@ def test_run_eval_suite_selects_by_tag_or_name(client, db):
         )
         none = client.post("/eval-suites/assistant-quality/runs", json={"tag": "nightly"}, headers=auth_header("alice"))
     assert [case["name"] for case in by_tag.json()["eval_data"]["cases"]] == ["multiplies"]
-    assert by_tag.json()["eval_data"]["summary"]["status"] == "PASS"
+    assert by_tag.json()["eval_data"]["summary"]["status"] == "SAMPLE"
+    assert by_tag.json()["eval_data"]["sampled"]
     assert [case["name"] for case in by_name.json()["eval_data"]["cases"]] == ["adds"]
     assert none.status_code == 400
     _, total = db.get_eval_runs(deserialize=False)
@@ -353,6 +357,13 @@ def _posted_suite(**overrides):
     }
     body.update(overrides)
     return body
+
+
+def test_posted_selection_is_always_a_sample(client):
+    with patch.object(Agent, "arun", side_effect=_tool_run):
+        body = _posted_suite(case_name="multiplies")
+        result = client.post("/eval-suites", json=body, headers=auth_header("alice")).json()["eval_data"]
+        assert result["sampled"] and result["summary"]["status"] == "SAMPLE"
 
 
 def test_run_eval_suite_from_body_persists_one_suite_run(client, db):
@@ -1061,7 +1072,7 @@ def test_run_eval_suite_in_background_claim_rereads_a_row_the_accepting_request_
         patch.object(Agent, "arun", side_effect=_tool_run),
     ):
         assert asyncio.run(arun_queued_eval_suite(queued.dbs, queued.agents, None, [suite], job, _holds_lease)) is True
-    assert queued.client.get(f"/eval-runs/{run_id}").json()["eval_data"]["summary"]["status"] == "PASS"
+    assert queued.client.get(f"/eval-runs/{run_id}").json()["eval_data"]["summary"]["status"] == "SAMPLE"
 
 
 def test_run_eval_suite_in_background_replay_after_a_delete_answers_the_ticket_status(queued, db):
@@ -1230,6 +1241,21 @@ def test_cancelling_a_queued_eval_suite_run_tombstones_its_ticket(queued):
         asyncio.run(acleanup_run(run_id))
 
 
+@pytest.mark.parametrize("action", ["cancel", "delete"])
+def test_stopping_a_requeued_eval_suite_run_tombstones_its_ticket(queued, db, action):
+    """A requeued run waits under its ERROR row: cancelling or deleting it still stops its next attempt."""
+    run_id = queued.client.post("/eval-suites/assistant-quality/runs?background=true", json={}).json()["id"]
+    eval_data = db.get_eval_run(run_id, deserialize=False)["eval_data"]
+    db.update_eval_run_data(
+        eval_run_id=run_id, eval_data={**eval_data, "summary": {**eval_data["summary"], "status": "ERROR"}}
+    )
+    if action == "cancel":
+        assert queued.client.post(f"/eval-runs/{run_id}/cancel").status_code == 200
+    else:
+        assert queued.client.request("DELETE", "/eval-runs", json={"eval_run_ids": [run_id]}).status_code == 204
+    assert asyncio.run(queued.store.get_job(run_id))["status"] == "cancelled"
+
+
 def test_queued_eval_suite_run_cancelled_while_its_cases_run_keeps_the_cases_that_finished(queued, suite):
     run_id = queued.client.post("/eval-suites/assistant-quality/runs?background=true", json={}).json()["id"]
     worker = _live_worker(queued, suite)
@@ -1255,6 +1281,28 @@ def test_queued_eval_suite_run_cancelled_while_its_cases_run_keeps_the_cases_tha
     assert eval_data["summary"]["status"] == "CANCELLED"
     assert [(case["name"], case["skipped"]) for case in eval_data["cases"]] == [("multiplies", False), ("adds", True)]
     assert asyncio.run(queued.store.get_job(run_id))["status"] == "cancelled"
+
+
+def test_queued_eval_suite_run_that_times_out_keeps_the_cases_that_finished(queued, suite):
+    run_id = queued.client.post("/eval-suites/assistant-quality/runs?background=true", json={}).json()["id"]
+    worker = _live_worker(queued, suite)
+    # Sub-second timeout is not configurable; patch after construction
+    worker.config.timeout_seconds = 0.3  # type: ignore[assignment]
+
+    async def run(*args, **kwargs):
+        if kwargs.get("input") == "10 plus 5":
+            await asyncio.sleep(5)
+        async for output in _tool_run():
+            yield output
+
+    claimed = asyncio.run(queued.store.claim_job(worker.worker_id))
+    with patch.object(Agent, "arun", side_effect=run):
+        asyncio.run(worker._execute_claimed(claimed))
+    eval_data = queued.client.get(f"/eval-runs/{run_id}").json()["eval_data"]
+    assert eval_data["summary"]["status"] == "ERROR"
+    assert eval_data["error"] == "Run exceeded timeout_seconds=0.3"
+    assert [(case["name"], case["skipped"]) for case in eval_data["cases"]] == [("multiplies", False), ("adds", True)]
+    assert asyncio.run(queued.store.get_job(run_id))["status"] == "failed"
 
 
 def test_claimed_eval_suite_run_whose_row_is_cancelled_is_not_run(queued, db, suite):
@@ -1323,6 +1371,7 @@ def test_comparison_access_revocation_and_read_only_override(client, db):
         assert client.get(path + "/comparison", headers=read_only).json()["summary"] == saved["eval_data"]["comparison"]
         override = client.get(path + "/comparison", params={"baseline_run_id": other["id"]}, headers=alice).json()
         assert override["summary"]["counts"] == {"unchanged": 1, "filtered": 1}
+        assert override["summary"]["sampled"] is True
         assert client.get(path, headers=alice).json()["eval_input"]["baseline_run_id"] == base["id"]
         assert client.get(f"/eval-runs/{other['id']}/comparison", headers=alice).status_code == 400
         assert client.get(f"/eval-runs/{other['id']}/comparison", params=body, headers=alice).status_code == 200
@@ -1394,6 +1443,8 @@ def test_reclaimed_attempt_resumes_from_checkpoint_and_rejects_late_writes(queue
             await asyncio.sleep(0)
         if len(calls) == 3:
             retry = db.get_eval_run(run_id).eval_data
+            assert retry["measurements"][0]["count"] == 1
+            assert retry["id"] == run_id
             assert "error" not in retry
             assert retry["comparison"]["status"] == "RUNNING"
             assert retry["comparison"]["counts"] == {"unchanged": 1, "pending": 1}
@@ -1426,6 +1477,8 @@ def test_reclaimed_attempt_resumes_from_checkpoint_and_rejects_late_writes(queue
     result = db.get_eval_run(run_id).eval_data
     assert result["comparison"]["counts"] == {"unchanged": 2}
     assert result["cases"][0] == partial_data["cases"][0]
+    assert result["measurements"][0]["count"] == 2
+    assert result["comparison"]["paired"]["tool_calls"]["count"] == 2
 
 
 def test_queued_run_refuses_changed_instructions_for_same_agent(queued, suite):
@@ -1453,3 +1506,35 @@ def test_retry_with_a_different_baseline_or_selection_is_not_the_original_run(qu
     for body in ({}, {"baseline_run_id": second}, {**request, "tag": "smoke"}):
         assert queued.client.post(url, json=body, headers=headers).status_code == 409
     assert len(queued.store._jobs) == 1
+
+
+def test_eval_router_honors_positional_security_settings(db):
+    from fastapi import FastAPI
+
+    from agno.os.routers.evals import get_eval_router
+    from agno.os.settings import AgnoAPISettings
+
+    settings = AgnoAPISettings()
+    settings.os_security_key = "test-eval-key"
+    app = FastAPI()
+    app.include_router(get_eval_router({"test": [db]}, None, None, settings))
+    client = TestClient(app)
+    assert client.get("/eval-suites").status_code == 401
+    assert client.get("/eval-suites", headers={"Authorization": "Bearer test-eval-key"}).status_code == 200
+
+
+def test_requeue_after_timeout_checkpoints_each_previously_skipped_case(queued, suite, db):
+    from agno.os.routers.evals.utils import EvalSuiteProgress, afail_queued_eval_suite
+
+    run_id = queued.client.post("/eval-suites/assistant-quality/runs?background=true", json={}).json()["id"]
+    ticket = asyncio.run(queued.store.get_job(run_id))
+    first = {**ticket, "attempt": 1}
+    progress = EvalSuiteProgress(selected=suite._resolve())
+    assert asyncio.run(afail_queued_eval_suite(queued.dbs, first, "timeout", progress=progress))
+    assert [case["skipped"] for case in db.get_eval_run(run_id).eval_data["cases"]] == [True, True]
+
+    retry = {**ticket, "attempt": 2}
+    with patch.object(Agent, "arun", side_effect=_tool_run) as run:
+        assert asyncio.run(arun_queued_eval_suite(queued.dbs, queued.agents, None, [suite], retry, _holds_lease))
+    assert run.call_count == 2
+    assert db.get_eval_run(run_id).eval_data["summary"]["completed"] == 2

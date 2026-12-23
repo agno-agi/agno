@@ -28,6 +28,7 @@ the documented construction smoke.
 | `user_isolation.py` | Restrict sessions and other user-owned data to the JWT subject |
 | `user_isolation_knowledge.py` | Read shared and owned knowledge content, but modify only owned rows |
 | [`declared_service_accounts.py`](declared_service_accounts.py) | Issue an expiring credential for a code-declared account and run a private workflow |
+| [`declared_service_accounts_server.py`](declared_service_accounts_server.py) | Manage named credentials from the AgentOS UI on a persistent local server |
 | `service_accounts.py` | Mint, use, list, and revoke opaque `agno_pat_` machine credentials |
 | `workos_byot.py` | Verify WorkOS JWKS tokens and read scopes from `permissions` |
 | `test_scopes.py` | Executable and pytest enforcement matrix |
@@ -229,6 +230,11 @@ or set `PAGE_DEMO_DB_URL` to a dedicated PostgreSQL database to include public c
 .venv/bin/python cookbook/05_agent_os/07_security/declared_service_accounts.py
 ```
 
+Admins can use `GET /authz/scopes` to discover the `read` and `run` scopes for
+registered agents, teams and workflows. For example, a workflow with ID
+`sync-docs` exposes `workflows:sync-docs:read` and `workflows:sync-docs:run`.
+Assign the scopes to a role to grant access.
+
 Define the identity and its permissions once in Python.
 
 ```python
@@ -245,6 +251,40 @@ of `PublicSurface`. Name the private workflow in the role's grants as shown
 above. A broad grant like `workflows:run` does not give the account access to
 private workflows. The account starts with no credentials. A Routine can use
 the identity without a token.
+
+### Test with the AgentOS UI
+
+Connect a local AgentOS at `http://127.0.0.1:7777` with JWT enabled.
+Set `JWT_VERIFICATION_KEY` in the repository root `.env` to the public PEM
+key from the connection settings. The [server example](declared_service_accounts_server.py)
+verifies RS256 signatures and allows the local UI on port 3000. It uses a
+fixed deployment ID and skips JWT audience matching for local testing.
+For production, enable `verify_audience=True` and set `audience` to the
+connected AgentOS ID.
+
+From the repository root, with the SDK environment activated, run
+
+```sh
+python cookbook/05_agent_os/07_security/declared_service_accounts_server.py
+```
+
+SQLite stores credentials in `tmp/docs-sync-demo.db`. For the public chat
+configuration, set `PAGE_DEMO_DB_URL` to a dedicated PostgreSQL database
+before starting. Only the Docs agent is public. The workflow echoes a
+revision and needs no model credentials.
+
+As an administrator, open **User Management → Service Accounts →
+docs-sync-worker → Tokens**. Add a token named `github-actions`. Save the
+one-time secret as `SYNC_DOCS_TOKEN` in a second terminal and try
+
+```sh
+curl -sS http://127.0.0.1:7777/workflows/sync-docs/runs \
+  -H "Authorization: Bearer $SYNC_DOCS_TOKEN" \
+  -F 'message={"revision":"release-v1"}' -F 'stream=false'
+```
+
+Check for `sa:docs-sync-worker` and `release-v1` in the response. Revoke
+the token in the UI and repeat the request. Expect HTTP 401.
 
 ### Issue and manage credentials
 
@@ -276,12 +316,19 @@ for integrations that must be isolated from one another.
 
 | Method and path | Effect |
 |---|---|
+| `GET /service-accounts?include_revoked=false` | Exclude revoked and retired accounts from results and pagination totals. Suspended accounts remain visible. |
 | `GET /service-accounts/{id}` | Inspect the identity, role and account status. |
 | `GET /service-accounts/{id}/tokens?page=1&limit=20` | Read paginated metadata, including prefix, expiration, last use and revocation. |
-| `POST /service-accounts/{id}/tokens/{token_id}/rotate` | Replace a live token atomically. Send an optional `expires_in_days`. The previous secret stops working immediately. |
+| `POST /service-accounts/{id}/tokens/{token_id}/rotate` | Replace a live token atomically. The replacement keeps the original lifetime starting at rotation unless you supply `expires_in_days`. The previous secret stops working immediately. |
 | `DELETE /service-accounts/{id}/tokens/{token_id}` | Revoke only this credential. Other tokens and internal work continue. |
 | `PATCH /service-accounts/{id}` | Send `{"disabled":true}` to suspend internal and external use. Set it to false to resume unexpired, unrevoked credentials. |
 | `DELETE /service-accounts/{id}` | Permanently revoke the identity and its credentials. Restarting does not restore them. |
+
+For declared accounts, `GET /service-accounts` and `GET /service-accounts/{id}`
+return the latest recorded `last_used_at` across all tokens, including revoked
+and expired ones. `active_token_count` counts unexpired, unrevoked tokens.
+Suspending the account blocks use without changing that count. Account
+`expires_at` stays null because each token expires independently.
 
 A worker checks the original credential when it has capacity to start a job.
 If you rotate or revoke that token, or it expires while the job is queued,
@@ -315,8 +362,7 @@ Give each deployment a stable AgentOS `id`. Its replicas should share the
 same ID and account table. Use separate schemas or service account tables
 for independent deployments, even if they declare different accounts.
 Two schedulers can both register `scheduler-worker`, and an ownership
-conflict stops startup. Two unnamed apps sharing a table can revoke each
-other's credentials when they start.
+conflict stops startup. Unnamed apps sharing a table are treated as one deployment.
 
 If you started without an ID or name, you can set your first explicit
 `id` while keeping the same active accounts and roles, provided no named
@@ -325,11 +371,19 @@ Revoked accounts and retired credentials stay revoked. If you rely on a
 name-derived ID, set `id` to its current value before renaming the app.
 
 New PostgreSQL and SQLite account tables include the declaration columns.
-With `auto_provision_dbs=True`, AgentOS can create missing token and audit
-tables for declared accounts. Startup never adds columns to an existing
-account table. Legacy API tokens and tokenless identities continue to work
-before migration. Named credential management returns 503 until the schema
-is ready and workers restart.
+If you ran a development build that stored `managed_by="retired"`, rerun
+the service account migration below before restarting. It sets ownership
+back to `deployment` and fills `retired_at` from the latest retirement audit
+event, falling back to the migration time if no event exists.
+
+When `auto_provision_dbs=True` and declared accounts are configured, AgentOS
+can create credential storage on a fresh installation. If the account table
+already exists, startup leaves its schema unchanged and does not create
+missing credential tables. Existing API tokens and tokenless identities
+continue working. Named credential operations return HTTP 500 with
+`error_id="migration_required_error"` until you migrate and restart.
+The migration preserves legacy tokens in place. It does not convert legacy
+accounts into declared identities or require token rotation.
 
 For an existing installation, run the normal database migration against the
 service account database. To upgrade only the service account tables, use
@@ -341,40 +395,53 @@ from agno.db.migrations.manager import MigrationManager
 await MigrationManager(db).up(table_type="service_accounts")
 ```
 
-For workers without schema permissions, set `auto_provision_dbs=False`.
-The schema owner can run the same targeted migration by setting `AGNO_DB_URL`
-to a synchronous SQLAlchemy URL and running the following command.
+For restricted workers, run the migration as the schema owner using the
+same adapter configuration, including any custom schema or account table.
+Grant workers read and write access to the account, token and audit tables.
+Restart the workers with `auto_provision_dbs=False`. The migration can be
+run again safely.
 
-```sh
-python -m agno.db.migrations.service_account_tokens
+Startup creates missing accounts. Restarting a replica with an older list of
+accounts leaves existing bindings and tokens intact. A replica rejects tokens
+when its declaration is missing or its role differs from the stored role.
+Use the roles API to edit grants. Restarts preserve stored permissions.
+
+For role reassignments, scheduler conversions, removals or renames, run this
+once in a deployment job using the new release's **complete** configuration.
+Keep this step out of replica startup. Serialize release jobs so an older job
+cannot run after a newer one.
+
+In a synchronous release script, use a fresh FastAPI app. The helper starts
+and stops its lifespan, so startup and shutdown hooks also run.
+
+```python
+from agno.os.service_accounts import reconcile_service_accounts
+from my_server import app
+
+if __name__ == "__main__":
+    reconcile_service_accounts(app)
 ```
 
-For a custom PostgreSQL schema add `--schema my_schema`. For a custom account
-table add `--table my_service_accounts`. Grant workers access to read and write
-the tables, including `agno_service_account_tokens` and `agno_authz_audit`
-by default. Restart the workers. Running the migration again is safe.
+If your deployment job already manages the app lifespan, use the async variant
+inside that lifespan.
 
-AgentOS applies declarations automatically at startup. Each request checks
-the current credential and live role.
+```python
+from agno.os.service_accounts import areconcile_service_accounts
 
-- Edit grants through the roles API. Python seeds a new role, and later
-  restarts preserve stored permissions, including an empty machine role.
-- Assign a different role to the same account to keep its credentials under
-  the new role. Running replicas with a different binding reject those tokens.
-- Removing a declaration permanently revokes its credentials when the updated
-  deployment starts with managed roles, even if it removes the last account.
-  Reusing the name cannot restore old credentials. A renamed account needs
-  fresh credentials.
+await areconcile_service_accounts(app)
+```
 
-If the account database is unreachable when you remove the last declaration,
-a JWT-only deployment can still start with managed credentials unavailable.
-Restart it after recovery to record the removal before reusing that name.
+Reassignment keeps existing credentials under the new role. Reconciliation
+permanently revokes credentials for omitted accounts, even when the list is
+empty, and for accounts converted to scheduler use. A renamed account needs
+fresh credentials. Until reconciliation, replicas with the previous declaration
+can still accept those tokens. For immediate revocation, use the account DELETE
+endpoint. If the database is unavailable, retry the job when it recovers.
 
-The last successful startup for a deployment ID determines its bindings.
-When adding an account, wait until older replicas have drained and can no
-longer restart before issuing its first token. An older version that starts
-without the new declaration will permanently revoke that token. It can also
-restore old role assignments.
+Retired accounts keep `managed_by="deployment"` and expose a `retired_at`
+timestamp. Adding the account back and explicitly reconciling clears
+`retired_at`. It preserves any administrator suspension (`disabled_at`) and
+cannot restore revoked accounts or their previous tokens.
 
 Revoke credentials before switching away from managed roles to a custom
 authorization provider or reverting to a version without credential support.

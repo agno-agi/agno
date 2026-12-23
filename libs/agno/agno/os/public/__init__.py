@@ -104,7 +104,7 @@ class PublicSurface:
 
         if not isinstance(agent_os.db, PostgresDb):
             raise ValueError("PublicSurface requires a synchronous PostgreSQL AgentOS db")
-        namespace = self.namespace if self.namespace is not None else agent_os._public_explicit_id
+        namespace = self.namespace if self.namespace is not None else agent_os._explicit_id
         if not isinstance(namespace, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}", namespace):
             raise ValueError("PublicSurface requires a stable explicit namespace or AgentOS.id")
         if min(self.max_body_bytes, self.max_run_seconds, self.max_output_bytes, self.max_active_runs) <= 0:

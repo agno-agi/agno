@@ -1,5 +1,8 @@
 """GET /eval-runs?status= filters suite runs by their summary status on SQLite, in-memory and JSON dbs."""
 
+import inspect
+from unittest.mock import Mock
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -64,18 +67,49 @@ def test_db_filters_suite_runs_by_status(db):
     assert total == 3
 
 
-@pytest.mark.parametrize("status", ["FAIL", "CANCELLED"])
-def test_route_passes_status_through(status):
+def test_route_passes_status_through():
     db = InMemoryDb()
     _suite(db, "s-pass", "PASS")
-    _suite(db, "s-filtered", status)
+    _suite(db, "s-fail", "FAIL")
     client = TestClient(AgentOS(agents=[Agent(id="assistant", db=db)], db=db).get_app())
 
-    body = client.get("/eval-runs", params={"status": status, "eval_types": "suite"}).json()
-    assert [run["id"] for run in body["data"]] == ["s-filtered"]
+    body = client.get("/eval-runs", params={"status": "FAIL", "eval_types": "suite"}).json()
+    assert [run["id"] for run in body["data"]] == ["s-fail"]
     assert body["meta"]["total_count"] == 1
 
     assert client.get("/eval-runs", params={"status": "nope"}).status_code == 422
+
+
+def test_route_filters_cancelled_suite_runs():
+    db = InMemoryDb()
+    _suite(db, "s-pass", "PASS")
+    _suite(db, "s-cancelled", "CANCELLED")
+    client = TestClient(AgentOS(agents=[Agent(id="assistant", db=db)], db=db).get_app())
+
+    resp = client.get("/eval-runs", params={"status": "CANCELLED"})
+    assert resp.status_code == 200
+    assert [run["id"] for run in resp.json()["data"]] == ["s-cancelled"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "module, name",
+    [
+        ("agno.db.postgres.postgres", "PostgresDb"),
+        ("agno.db.postgres.async_postgres", "AsyncPostgresDb"),
+        ("agno.db.mysql.mysql", "MySQLDb"),
+        ("agno.db.mysql.async_mysql", "AsyncMySQLDb"),
+    ],
+)
+async def test_failed_eval_run_read_raises(module, name):
+    """A caller takes None as a deleted run."""
+    db_class = getattr(pytest.importorskip(module), name)
+    db = db_class.__new__(db_class)
+    db._get_table = Mock(side_effect=ConnectionError("database is away"))
+    with pytest.raises(ConnectionError):
+        result = db.get_eval_run("r1")
+        if inspect.isawaitable(result):
+            await result
 
 
 def test_suite_filter_applies_before_pagination_and_combines_with_scope(db):

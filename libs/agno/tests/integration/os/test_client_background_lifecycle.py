@@ -145,6 +145,42 @@ async def test_background_lifecycle(storage, kind, component, monkeypatch):
             assert replay.run_id == ticket.run_id and replay.content == "done"
 
 
+class FailsOnce(OfflineModel):
+    calls = 0
+
+    async def ainvoke(self, *args, **kwargs):
+        type(self).calls += 1
+        if type(self).calls == 1:
+            raise RuntimeError("temporary failure")
+        return self.invoke()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("storage", ["postgres"], indirect=True)
+@pytest.mark.parametrize("kind", ["agent", "team"])
+async def test_wait_outlasts_a_queue_retry(storage, kind, monkeypatch):
+    db, _ = storage
+    monkeypatch.setattr(FailsOnce, "calls", 0)
+    model = FailsOnce(id="offline", provider="test")
+    agent = Agent(id="flaky", model=model if kind == "agent" else OfflineModel(id="offline"), db=db, telemetry=False)
+    team = Team(id="flaky", members=[agent], model=model, db=db, telemetry=False)
+    queue = QueueConfig(durable=True, db=db, poll_interval=0.05, max_attempts=2)
+    app = AgentOS(
+        **({"agents": [agent]} if kind == "agent" else {"teams": [team]}), db=db, queue=queue, telemetry=False
+    ).get_app()
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as http,
+    ):
+        monkeypatch.setattr("agno.client.os.get_default_async_client", lambda: http)
+        monkeypatch.setattr(app.state.queue_worker, "_retry_delay", lambda attempt: 1)
+        run = await getattr(AgentOSClient("http://test"), f"run_{kind}")(
+            "flaky", "go", background=Wait(timeout=15, poll_interval=0.03)
+        )
+        assert run.status is RunStatus.completed and run.content == "done"
+        assert (await app.state.queue_worker.store.get_job(run.run_id))["attempt"] == 2
+
+
 @pytest.mark.asyncio
 async def test_custom_workflow_receives_legacy_wait_options(tmp_path, monkeypatch):
     def custom(wait, timeout, poll_interval, wait_for_completion, wait_timeout, wait_poll_interval):

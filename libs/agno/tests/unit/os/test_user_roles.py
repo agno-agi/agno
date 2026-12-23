@@ -1088,3 +1088,23 @@ async def test_a_plane_that_shows_everything_ends_the_listing_early(use_async):
     assert second.asked == 1
     nothing = AuthorizationContext(scopes=[], resource_type="agents", action="read")
     assert await _filter(use_async, provider, nothing, resources) == [resources[1]]
+
+
+def test_upgrading_platform_preserves_stored_denies(tmp_path):
+    previous = [scope for scope in PLATFORM if not scope.startswith("evals:")]
+    db = _db(tmp_path)
+    role = Role("platform", scopes=READ + RUN + previous)
+    path = "/authz/roles/platform"
+    with TestClient(_os(db, _verified(roles=[role])).get_app()) as client:
+        deny = {"upsert": [{"scope": "evals:write", "effect": "deny"}]}
+        assert client.patch(path + "/scopes", headers=_admin(), json=deny).status_code == 200
+
+    with TestClient(_os(_db(tmp_path), _verified(roles=list(_roles()))).get_app()) as client:
+        stored = client.get(path, headers=_admin()).json()
+        before = {scope["raw"]: scope["value"] for scope in stored["scopes"]}
+        assert "evals:read" not in before
+        assert before["evals:write"] == "deny"
+
+        updated = client.patch(path + "/scopes", headers=_admin(), json={"upsert": ["evals:read"]})
+        assert updated.status_code == 200
+        assert {scope["raw"]: scope["value"] for scope in updated.json()["scopes"]} == {**before, "evals:read": "allow"}

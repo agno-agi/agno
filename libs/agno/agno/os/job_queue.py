@@ -376,6 +376,22 @@ async def aattach_waiting_on(queue_worker: Any, run_id: str, body: Dict[str, Any
     return body
 
 
+async def areport_live_ticket(queue_worker: Any, run_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    """Report a failed run as PENDING or RUNNING while its ticket still has work to do, such as a retry."""
+    if queue_worker is None or body.get("status") != "ERROR":
+        return body
+    try:
+        job = await queue_worker.store.get_job(run_id)
+    except Exception as e:
+        log_debug(f"Could not read the ticket of failed run {run_id}: {e}")
+        return body
+    if job is None or job.get("job_type", "run") != "run" or job.get("status") not in ("queued", "running"):
+        return body
+    live = {**body, "status": ticket_status_to_api(job["status"])}
+    live.pop("error_cause", None)
+    return live
+
+
 def _is_component_factory(candidate: "RegisteredComponent") -> bool:
     from agno.agent.factory import AgentFactory
     from agno.team.factory import TeamFactory
@@ -1545,7 +1561,7 @@ class QueueWorker:
 
         dbs, _, _, _ = self._eval_suite_handles()
         row_status = await aread_queued_eval_suite_status(dbs, job)
-        if row_status not in ("PASS", "FAIL", "CANCELLED"):
+        if row_status not in ("PASS", "FAIL", "SAMPLE", "CANCELLED"):
             return False
         ticket_status = "cancelled" if row_status == "CANCELLED" else "completed"
         settled = await self.store.settle_swept_job(job["id"], self.worker_id, ticket_status)
@@ -2942,7 +2958,7 @@ class QueueWorker:
 
         dbs, _, _, _ = self._eval_suite_handles()
         row_status = await aread_queued_eval_suite_status(dbs, job)
-        if row_status not in ("PASS", "FAIL", "CANCELLED"):
+        if row_status not in ("PASS", "FAIL", "SAMPLE", "CANCELLED"):
             return False
         await self._asettle_ticket(
             job["id"], job["attempt"], "cancelled" if row_status == "CANCELLED" else "completed", shielded=True
@@ -2958,10 +2974,12 @@ class QueueWorker:
         rebuilds the suite and writes its eval run row, and the ticket settles,
         retries, times out and drains as a run ticket does."""
         from agno.exceptions import RunCancelledException
-        from agno.os.routers.evals.utils import afail_queued_eval_suite, arun_queued_eval_suite
+        from agno.os.routers.evals.utils import EvalSuiteProgress, afail_queued_eval_suite, arun_queued_eval_suite
 
         job_id, attempt = job["id"], job["attempt"]
         dbs, agents, teams, eval_suites = self._eval_suite_handles()
+        # A run that stops early keeps the cases that finished on its row
+        progress = EvalSuiteProgress()
         slot_acquired = False
         try:
             from agno.run.concurrency import background_run_slot
@@ -2976,6 +2994,7 @@ class QueueWorker:
                 eval_suites,
                 job,
                 lambda: self._aholds_lease(job_id, attempt),
+                progress=progress,
                 authorization_app=self.authorization_app,
             )
             if self.config.timeout_seconds:
@@ -3019,7 +3038,7 @@ class QueueWorker:
                 persisted = False
                 with contextlib.suppress(Exception, asyncio.CancelledError):
                     persisted = await asyncio.shield(
-                        afail_queued_eval_suite(dbs, job, "interrupted by worker shutdown")
+                        afail_queued_eval_suite(dbs, job, "interrupted by worker shutdown", progress=progress)
                     )
                 if not persisted:
                     log_error(
@@ -3055,7 +3074,7 @@ class QueueWorker:
             if attempt >= job.get("max_attempts", 1):
                 if not await self._aholds_lease(job_id, attempt):
                     return
-                if not await afail_queued_eval_suite(dbs, job, error):
+                if not await afail_queued_eval_suite(dbs, job, error, progress=progress):
                     log_error(
                         f"Job queue: could not persist run-row error for timed-out job {job_id}; "
                         "leaving it stale for the sweep"
@@ -3067,7 +3086,7 @@ class QueueWorker:
             if permanent or attempt >= job.get("max_attempts", 1):
                 if not await self._aholds_lease(job_id, attempt):
                     return
-                if not await afail_queued_eval_suite(dbs, job, str(e)):
+                if not await afail_queued_eval_suite(dbs, job, str(e), progress=progress):
                     log_error(
                         f"Job queue: could not persist run-row error for failed job {job_id}; "
                         "leaving it stale instead of terminalizing the ticket"

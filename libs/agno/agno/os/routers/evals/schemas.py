@@ -8,6 +8,7 @@ from agno.db.schemas.evals import EvalType
 from agno.eval import AccuracyResult, AgentAsJudgeResult, PerformanceResult, ReliabilityResult
 from agno.eval.accuracy import AccuracyEval
 from agno.eval.agent_as_judge import AgentAsJudgeEval
+from agno.eval.comparison import SuiteComparison as SuiteComparison
 from agno.eval.performance import PerformanceEval
 from agno.eval.reliability import ReliabilityEval
 from agno.eval.suite import EvalSuite, SuiteResult

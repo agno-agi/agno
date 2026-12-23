@@ -12,8 +12,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from agno.db.utils import json_serializer
 
-_CONNECT_TIMEOUT = 3
 _PoolerMode = Literal["direct", "session", "transaction", "statement"]
+_CONNECT_TIMEOUT = 3
 
 
 def _engine_options(url: URL, *, pooler_mode: Optional[_PoolerMode] = None, **kwargs: Any) -> Dict[str, Any]:

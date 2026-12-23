@@ -66,7 +66,6 @@ def _select(
     limit: Optional[int],
     workers: Optional[int],
     gate: bool = True,
-    category: Optional[str] = None,
 ) -> list[Evaluation]:
     if not evaluations or not all(isinstance(e, (EvalSuite, SearchEval)) for e in evaluations):
         raise ValueError("expected evaluations, not mixed cases and evaluations")
@@ -82,20 +81,19 @@ def _select(
             raise ValueError("limit, workers and no-gate require selecting one search evaluation")
         if any(n is not None and (type(n) is not int or n < 1) for n in (limit, workers)):
             raise ValueError("limit and workers must be positive")
-    for ev in selected:
-        if isinstance(ev, SearchEval):
-            if not ev.select(tag=tag, name=name, category=category):
-                raise ValueError(f"no cases matched in search evaluation {ev.id!r}, check name, tag and category")
-        elif category is not None:
-            raise ValueError("category requires a search evaluation, select one with --suite")
-        elif not ev.select(tag=tag, name=name):
-            raise ValueError("no cases matched in at least one evaluation, select a suite or change the filter")
-    return selected
+    matched = [ev for ev in selected if ev.select(tag=tag, name=name)]
+    if not matched:
+        raise ValueError("no cases matched the selected name and tag")
+    for ev in matched:
+        if isinstance(ev, EvalSuite):
+            for case in ev._resolve(name=name, tag=tag):
+                case._validate_ready()
+    return matched
 
 
 def _judge_id(case: Case, row: CaseResult, default: Any) -> Optional[str]:
     # A scorer owning the criteria supersedes both the suite and runner defaults.
-    for check in case.scorers:
+    for check in case._checks:
         if isinstance(check, JudgeScorer) and (check.use_case_criteria or not case.criteria):
             return resource_id(check.model)
     configured = case.judge_model or default
@@ -110,7 +108,6 @@ async def arun_evals(
     suite: Optional[str] = None,
     name: Optional[str] = None,
     tag: Optional[str] = None,
-    category: Optional[str] = None,
     limit: Optional[int] = None,
     workers: Optional[int] = None,
     gate: bool = True,
@@ -120,7 +117,7 @@ async def arun_evals(
     metadata: Optional[Metadata] = None,
     on_case_end: Optional[Callable[[Any, Any], None]] = None,
 ) -> EvaluationResults:
-    selected = _select(evaluations, suite, name, tag, limit, workers, gate, category=category)
+    selected = _select(evaluations, suite, name, tag, limit, workers, gate)
     start = perf_counter()
     timestamp = datetime.now(timezone.utc).isoformat()
     extra = await resolve_metadata(metadata)
@@ -130,14 +127,11 @@ async def arun_evals(
     for ev in selected:
         config[ev.id] = {"name": ev.name, "type": type(ev).__name__, "tag": tag, "case": name}
         if isinstance(ev, SearchEval):
-            if category is not None:
-                config[ev.id]["category"] = category
             token = _catalogs.set(catalogs)
             try:
                 search_report = await ev.arun(
                     name=name,
                     tag=tag,
-                    category=category,
                     limit=limit,
                     workers=workers,
                     on_case_end=on_case_end,
@@ -152,6 +146,7 @@ async def arun_evals(
             report = await _arun_selected(
                 cases,
                 suite=ev,
+                sampled=name is not None or tag is not None,
                 db=db,
                 judge_model=judge_model,
                 default_timeout=default_timeout,

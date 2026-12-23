@@ -1,9 +1,10 @@
-"""Small, composable search measurements. Thresholds apply to the whole dataset."""
+"""Small, composable measurements. Thresholds apply to the whole dataset."""
 
 from __future__ import annotations
 
 import math
 from dataclasses import asdict, dataclass, is_dataclass
+from statistics import median
 from typing import TYPE_CHECKING, Any, Literal, Optional, Sequence
 
 if TYPE_CHECKING:
@@ -24,6 +25,8 @@ class MetricResult:
     direction: Literal["min", "max"]
     passed: Optional[bool]
     unit: str
+    count: int
+    total: int
 
 
 class Metric:
@@ -42,14 +45,30 @@ class Metric:
 
     def measure(self, rows: Sequence[SearchCaseResult], index: int, *, gate: bool = True) -> MetricResult:
         values = [row.scores[index] for row in rows if self.include_empty or not row.expect_empty]
-        value = self.aggregate([v for v in values if v is not None])
+        return self._summarize(values, gate=gate)
+
+    def _summarize(self, values: Sequence[Optional[float]], *, gate: bool, require_all: bool = False) -> MetricResult:
+        observed = [v for v in values if v is not None]
+        value = self.aggregate(observed)
         passed = None
         if gate and self.threshold is not None:
-            passed = value is not None and (
-                value >= self.threshold if self.direction == "min" else value <= self.threshold
+            passed = (
+                value is not None
+                and (not require_all or len(observed) == len(values))
+                and (value >= self.threshold if self.direction == "min" else value <= self.threshold)
             )
         params: dict[str, Any] = asdict(self) if is_dataclass(self) else {}
-        return MetricResult(type(self).__name__, params, value, self.threshold, self.direction, passed, self.unit)
+        return MetricResult(
+            type(self).__name__,
+            params,
+            value,
+            self.threshold,
+            self.direction,
+            passed,
+            self.unit,
+            len(observed),
+            len(values),
+        )
 
 
 @dataclass(frozen=True)
@@ -93,7 +112,7 @@ class MRR(RankingMetric):
 
 @dataclass(frozen=True)
 class Latency(Metric):
-    """Nearest rank among successful searches, excluding queue time."""
+    """Median at p50, otherwise nearest rank among successful searches, excluding queue time."""
 
     percentile: float = 95
     max_ms: Optional[float] = None
@@ -115,6 +134,8 @@ class Latency(Metric):
         return None if row.error else row.latency_ms
 
     def aggregate(self, values: Sequence[float]) -> Optional[float]:
+        if values and self.percentile == 50:
+            return median(values)
         return sorted(values)[math.ceil(self.percentile * len(values) / 100) - 1] if values else None
 
 
@@ -134,3 +155,51 @@ class ErrorRate(Metric):
 
     def score(self, row: SearchCaseResult) -> float:
         return float(row.error is not None)
+
+
+class FirstText(Latency):
+    """Milliseconds from target invocation to the first visible answer text."""
+
+
+class CompletionTime(Latency):
+    """Milliseconds through completion, including follow-ups and excluding grading."""
+
+
+class ToolCalls(Metric):
+    """Mean tool executions per run."""
+
+    unit = "calls"
+    direction: Literal["min", "max"] = "max"
+
+
+@dataclass(frozen=True)
+class Cost(Metric):
+    """Mean model cost of serving the user, including follow-ups, excluding judges."""
+
+    max_cost: Optional[float] = None
+
+    def __post_init__(self) -> None:
+        if self.max_cost is not None:
+            _check(self.max_cost, "max_cost")
+
+    @property
+    def threshold(self) -> Optional[float]:
+        return self.max_cost
+
+    unit = "USD"
+    direction: Literal["min", "max"] = "max"
+
+
+@dataclass(frozen=True)
+class TermCoverage(Metric):
+    """Fraction of labeled questions with all expected terms in initial context."""
+
+    min_score: Optional[float] = None
+
+    def __post_init__(self) -> None:
+        if self.min_score is not None:
+            _check(self.min_score, "min_score", 1)
+
+    @property
+    def threshold(self) -> Optional[float]:
+        return self.min_score

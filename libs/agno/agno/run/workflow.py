@@ -844,6 +844,12 @@ class WorkflowRunOutput:
                 visit(result)
         return failures
 
+    async def araise_for_status(
+        self, *, check_steps: bool = True, expected_steps: Optional[Sequence[str]] = None
+    ) -> None:
+        """Apply the same status checks as raise_for_status."""
+        self.raise_for_status(check_steps=check_steps, expected_steps=expected_steps)
+
     def raise_for_status(self, *, check_steps: bool = True, expected_steps: Optional[Sequence[str]] = None) -> None:
         """Raise RunStatusError unless the workflow completed successfully.
 
@@ -851,7 +857,8 @@ class WorkflowRunOutput:
         the check. Set check_steps=False to skip only that recursive scan.
 
         If supplied, expected_steps must match the top-level names in order, with
-        explicit success for each step. Nested groups are never flattened. An
+        explicit success for each step. A Condition that skips its steps still
+        reports success. Nested groups are never flattened. An
         empty sequence requires no returned steps, including when results are omitted.
         Passing a bare string or a sequence containing non-strings raises TypeError.
         """

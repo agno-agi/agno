@@ -273,6 +273,8 @@ async def interface_lifespan(_, agent_os: "AgentOS"):
 @asynccontextmanager
 async def db_lifespan(app: FastAPI, agent_os: "AgentOS"):
     """Initializes databases in the event loop and closes them on shutdown."""
+    # Database initialization creates the parent table, so detect a fresh install first.
+    create_credentials = await agent_os._should_provision_credentials()
     if agent_os.auto_provision_dbs:
         agent_os._initialize_sync_databases()
         await agent_os._initialize_async_databases()
@@ -283,13 +285,7 @@ async def db_lifespan(app: FastAPI, agent_os: "AgentOS"):
         if agent_os._authz_role_store is not None:
             # Roles an async database deferred are stored first, so the policy check sees them too
             await agent_os._authz_role_store._aapply_pending_setup()
-            await agent_os._authz_role_store._aprovision_service_accounts(agent_os._service_account_db)
-            await agent_os._authz_role_store._araise_if_former_manager_policies()
-            from agno.os.service_accounts import _prepare_credentials
-
-            await _prepare_credentials(
-                app, auto_provision=agent_os.auto_provision_dbs, explicit_id=bool(agent_os._public_explicit_id)
-            )
+            await agent_os._ainitialize_service_accounts(app, create_credentials=create_credentials)
 
         yield
     finally:
@@ -691,7 +687,7 @@ class AgentOS:
             filesystem: A FileSystem, or a list of them, to include in the OS. Each one is listed in
                 /config and browsable through the /filesystem routes whether or not an agent holds
                 it. An agent gets file tools on one only by holding it.
-            evals: Eval suites to register for local agents and teams.
+            evals: List of eval suites to include in the OS
         """
         from agno.os.manager import OSManager
 
@@ -746,6 +742,7 @@ class AgentOS:
 
         self.name = name
 
+        self._explicit_id = id
         self.id = id
         if not self.id:
             self.id = generate_id(self.name) if self.name else str(uuid4())
@@ -758,7 +755,6 @@ class AgentOS:
         self.telemetry = telemetry
         self.tracing = tracing
 
-        self._public_explicit_id = id
         self.public = public
         self.mcp_config: Optional[MCPConfig] = None
         # ``mcp_server`` is the deprecated alias for ``mcp``.
@@ -2769,6 +2765,8 @@ class AgentOS:
             if not getattr(interface, "authenticates_own_requests", False):
                 scope_mappings.update(interface.get_scope_mappings())
         fastapi_app.state.scope_mappings = scope_mappings
+        # Discovery follows live registrations without adding grants to route requirements.
+        fastapi_app.state.component_scopes = self._component_scopes
 
         # Update CORS middleware
         origin_policy = update_cors_middleware(
@@ -2783,8 +2781,6 @@ class AgentOS:
         # Set agent_os_id and cors_allowed_origins on app state
         # This allows middleware (like JWT) to access these values
         fastapi_app.state.agent_os_id = self.id
-        # An unnamed AgentOS has a random runtime ID. Its account database is the stable namespace.
-        fastapi_app.state.service_account_deployment_id = self.id if self._public_explicit_id or self.name else ""
         fastapi_app.state.cors_allowed_origins = self.cors_allowed_origins
         # The schedule permission check resolves a suite run endpoint to the suite's agent or team
         fastapi_app.state.eval_suites = self._eval_suites
@@ -2926,6 +2922,33 @@ class AgentOS:
         if self._manager is not None:
             self._schedule_app = fastapi_app
         return fastapi_app
+
+    async def _should_provision_credentials(self) -> bool:
+        store = self._authz_role_store
+        if not self.auto_provision_dbs or store is None or not store._has_declared_accounts:
+            return False
+        db = self._service_account_db
+        engine = getattr(db, "db_engine", None)
+        if engine is None or engine.dialect.name not in ("sqlite", "postgresql"):
+            return False
+        from agno.db.sql.service_account_tokens import _is_new_account_table
+
+        return await _is_new_account_table(db)
+
+    async def _ainitialize_service_accounts(self, app: FastAPI, *, create_credentials: bool) -> None:
+        from agno.os.service_accounts import _prepare_credentials
+
+        if self._authz_role_store is None:
+            return
+        await self._authz_role_store._aprovision_service_accounts(self._service_account_db)
+        await self._authz_role_store._araise_if_former_manager_policies()
+        # An unnamed app has a random runtime ID. Its database is the stable namespace.
+        await _prepare_credentials(
+            app,
+            deployment_id=(self.id or "") if self._explicit_id or self.name else "",
+            explicit_id=bool(self._explicit_id),
+            create=create_credentials,
+        )
 
     def _get_service_account_verifier(self) -> Optional[Any]:
         """Get (lazily creating) the verifier for service account tokens.
@@ -3164,6 +3187,23 @@ class AgentOS:
                 self.scope_mappings = self.service_account_scope_mappings = self._route_scope_mappings(scope_mappings)
 
         fastapi_app.add_middleware(_AppAuthMiddleware, **middleware_kwargs)
+
+    def _component_scopes(self) -> Iterator[str]:
+        """Named grants for registered components, including remote and factory-backed routes."""
+        for kind in ("agents", "teams", "workflows"):
+            for source in (self, self.registry):
+                for component in getattr(source, kind, None) or ():
+                    component_id = getattr(component, "id", None)
+                    # A wildcard grants the entire resource type. Colons delimit scope segments.
+                    if (
+                        not isinstance(component_id, str)
+                        or not component_id
+                        or "*" in component_id
+                        or ":" in component_id
+                    ):
+                        continue
+                    yield f"{kind}:{component_id}:read"
+                    yield f"{kind}:{component_id}:run"
 
     def _admin_api_routers(self) -> List[Any]:
         """The admin-API routers to mount, so there is never a manual ``include_router``.

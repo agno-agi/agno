@@ -129,6 +129,7 @@ def stub_eval_suite(
         job: dict,
         holds_lease: Any,
         cancellation_poll_interval: float = 0.5,
+        progress: Any = None,
         *,
         authorization_app: Any = None,
     ) -> Optional[bool]:
@@ -143,13 +144,25 @@ def stub_eval_suite(
         return row_status
 
     async def error_writer(
-        dbs: Any, job: dict, error: str, create_missing: bool = False, missing_ok: bool = False, status: str = "ERROR"
+        dbs: Any,
+        job: dict,
+        error: str,
+        create_missing: bool = False,
+        missing_ok: bool = False,
+        status: str = "ERROR",
+        progress: Any = None,
     ) -> bool:
         marked.append((job["id"], error))
         return persisted
 
     async def error_outcome_writer(
-        dbs: Any, job: dict, error: str, create_missing: bool = False, missing_ok: bool = False, status: str = "ERROR"
+        dbs: Any,
+        job: dict,
+        error: str,
+        create_missing: bool = False,
+        missing_ok: bool = False,
+        status: str = "ERROR",
+        progress: Any = None,
     ) -> Optional[RunPersistOutcome]:
         marked.append((job["id"], error))
         return persist_outcome if persisted else None

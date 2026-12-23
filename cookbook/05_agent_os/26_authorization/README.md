@@ -55,8 +55,11 @@ no evaluation access.
 After upgrading Agno and restarting, newly created roles using `PLATFORM`
 include both scopes. AgentOS preserves existing stored scopes, even for roles
 originally defined in code. An administrator can add the missing permissions
-with `PATCH /authz/roles/{slug}/scopes`. Review any explicit denies first.
-The following request body grants both scopes and leaves other entries intact.
+with `PATCH /authz/roles/{slug}/scopes`. Inspect `GET /authz/roles/{slug}` first.
+Omit any denied scopes from the upsert. Adding an allow for the same scope
+overwrites its deny. For example, if `evals:write` is denied, send only
+`{"upsert": ["evals:read"]}`. If both permissions are missing and approved,
+the following request grants both while leaving other entries intact.
 
 ```json
 {"upsert": ["evals:read", "evals:write"]}

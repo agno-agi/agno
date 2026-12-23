@@ -72,3 +72,11 @@ cannot be mocked. Provider-hosted tools, remote runs and calls requiring
 confirmation, user input or external execution are unsupported under mocks.
 The runner does not approve or resume them. A timeout cannot stop synchronous
 work already running in a worker.
+
+### Existing cases
+
+Existing positional calls and `Case(..., scorer=check, expected=value)` still work.
+Use `scorers=[...]` for multiple checks. Shared checks run first, followed by
+case checks and then the single `scorer` when supplied. Use distinct names for
+checks on the same case. `select()` returns the original case definitions.
+Use `suite.run(tag="smoke")` for a sample that keeps the target and defaults.

@@ -7,7 +7,7 @@ from agno.run.agent import RunOutput
 from agno.run.base import RunStatus
 from agno.run.team import TeamRunOutput
 from agno.run.workflow import WorkflowRunOutput
-from agno.workflow import Step, StepOutput, Workflow
+from agno.workflow import Condition, Step, StepOutput, Workflow
 
 
 @pytest.mark.parametrize("cls", [RunOutput, TeamRunOutput, WorkflowRunOutput])
@@ -159,6 +159,14 @@ def test_expected_steps_handle_missing_results_on_direct_output():
     assert run.step_results is None
 
 
+def test_expected_steps_accept_a_condition_that_skipped_its_steps():
+    ran = []
+    gate = Condition(name="publish", evaluator=lambda _: False, steps=[Step(name="send", executor=ran.append)])
+    run = Workflow(name="release", steps=[gate], telemetry=False).run("go")
+    run.raise_for_status(expected_steps=["publish"])
+    assert not ran and "skipped" in run.step_results[0].content
+
+
 def test_expected_steps_reject_duplicate_and_grouped_results():
     step = {"step_name": "publish", "success": True}
     for run in (completed(step, step), completed([step])):
@@ -209,3 +217,22 @@ def test_expected_steps_still_require_completed_run(status):
 def test_invalid_expected_steps(invalid):
     with pytest.raises(TypeError, match="expected_steps"):
         completed().raise_for_status(expected_steps=invalid)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cls", [RunOutput, TeamRunOutput, WorkflowRunOutput])
+async def test_async_status_checks(cls):
+    run = cls(run_id="r", session_id="s", status=RunStatus.completed)
+    await run.araise_for_status()
+    run.status = RunStatus.cancelled
+    with pytest.raises(RunStatusError) as exc:
+        await run.araise_for_status()
+    assert exc.value.status is RunStatus.cancelled
+
+
+@pytest.mark.asyncio
+async def test_async_workflow_checks_forward_options():
+    run = WorkflowRunOutput(status=RunStatus.completed, step_results=[StepOutput(step_name="first", success=False)])
+    await run.araise_for_status(check_steps=False)
+    with pytest.raises(RunStatusError):
+        await run.araise_for_status(check_steps=False, expected_steps=["second"])

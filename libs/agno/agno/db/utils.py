@@ -2988,14 +2988,17 @@ def db_reference(data: Dict[str, Any], *, public: bool = False) -> Dict[str, Any
     }
 
 
-def component_config_without_credentials(value: Any, *, public: bool = False) -> Any:
+def component_config_without_credentials(value: Any, *, public: bool = False, application_state: bool = False) -> Any:
     """Copy component data, including legacy member, step and metadata references.
 
     A field named db is also legal in JSON Schema and application state. Recognize
     database descriptors by their routing or connection fields, not the name alone.
     """
     if isinstance(value, (list, tuple)):
-        return [component_config_without_credentials(item, public=public) for item in value]
+        return [
+            component_config_without_credentials(item, public=public, application_state=application_state)
+            for item in value
+        ]
     if not isinstance(value, dict):
         return value
     result = {}
@@ -3006,11 +3009,12 @@ def component_config_without_credentials(value: Any, *, public: bool = False) ->
             and (
                 item.get("type") in ("postgres", "async_postgres", "sqlite", "async_sqlite", "clickhouse")
                 or item.keys() & {"db_url", "db_file", "db_schema", "password", "connection_string", "dsn"}
-                or "id" in item
+                # In session state and dependencies an id alone is the application's own data.
+                or ("id" in item and not application_state)
             )
         ):
             result[key] = db_reference(item, public=public)
-        elif key == "db_url" and not isinstance(item, dict):
+        elif key == "db_url" and not isinstance(item, dict) and not (application_state and isinstance(item, str)):
             # A SQLAlchemy URL is a tuple. Walking it would expose the password as a list element.
             continue
         elif key == "db" and (
@@ -3018,7 +3022,11 @@ def component_config_without_credentials(value: Any, *, public: bool = False) ->
         ):
             result[key] = {}
         else:
-            result[key] = component_config_without_credentials(item, public=public)
+            result[key] = component_config_without_credentials(
+                item,
+                public=public,
+                application_state=application_state or key in ("session_state", "dependencies"),
+            )
     return result
 
 
@@ -3166,6 +3174,10 @@ def _clone_db_with_table_overrides(
     return None
 
 
+def _adapter_family(db_type: Any) -> Any:
+    return db_type[len("async_") :] if isinstance(db_type, str) and db_type.startswith("async_") else db_type
+
+
 def resolve_db_from_config(
     db_data: Dict[str, Any],
     registry: Optional["Registry"] = None,
@@ -3179,16 +3191,21 @@ def resolve_db_from_config(
     db_type = db_data.get("type")
     if db_id is not None and (not isinstance(db_id, str) or "://" in db_id):
         raise ComponentRehydrationError("Expected a database id.")
-    registered: Optional[Union["BaseDb", "AsyncBaseDb"]] = None
+    candidates: List[Union["BaseDb", "AsyncBaseDb"]] = []
     if db_id:
         if catalog_db is not None and catalog_db.id == db_id:
-            registered = catalog_db
-        elif registry is not None:
-            registered = registry.get_db(db_id)
+            candidates.append(catalog_db)
+        listed = registry.get_db(db_id) if registry is not None else None
+        if listed is not None:
+            candidates.append(listed)
+    registered: Optional[Union["BaseDb", "AsyncBaseDb"]] = candidates[0] if candidates else None
+    if db_type:
+        # Sync and async adapters on one URL share an id. Prefer the declared adapter, else accept its sibling.
+        registered = next((c for c in candidates if c.to_dict().get("type") == db_type), registered)
 
     if registered is not None:
         original = registered.to_dict()
-        if (db_type and db_type != original.get("type")) or (
+        if (db_type and _adapter_family(db_type) != _adapter_family(original.get("type"))) or (
             db_data.get("db_schema") and db_data["db_schema"] != original.get("db_schema")
         ):
             raise ComponentRehydrationError("The registered database does not match the declared type or schema.")

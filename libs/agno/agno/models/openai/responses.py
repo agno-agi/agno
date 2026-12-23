@@ -130,12 +130,37 @@ class OpenAIResponses(Model):
         """
         return self.use_previous_response_id and self._effective_store() is not False
 
-    def _chained_instructions(self, messages: List[Message]) -> Optional[str]:
-        """Use the same system text for generation and the token count that triggers compaction."""
+    def _instructions_message(self, messages: List[Message]) -> Optional[Message]:
+        """The system message that leaves the input to be sent as instructions, if any.
+
+        Only the leading one is rebuilt and sent again on every run. A later one may be given just
+        once, so it stays an input item, which a chained response keeps. A system message with
+        nothing after it stays too, as the API rejects an empty input.
+        """
         if not (self._using_reasoning_model() and self._chains_responses()):
             return None
-        system_content = [message.get_content_string() for message in messages if message.role == "system"]
-        return "\n\n".join(system_content) if system_content else None
+        return messages[0] if len(messages) > 1 and messages[0].role == "system" else None
+
+    def _chained_instructions(self, messages: Optional[List[Message]]) -> Optional[str]:
+        """The system message as instructions when chaining, followed by any set in request_params.
+
+        A chained response keeps the earlier input items but not the earlier instructions, so
+        sending it this way reaches the model as rebuilt for this run.
+        """
+        system_message = self._instructions_message(messages) if messages else None
+        if system_message is None:
+            return None
+        if isinstance(system_message.content, list):
+            texts = [part.get("text") if isinstance(part, dict) else part for part in system_message.content]
+        else:
+            texts = [system_message.content]
+        parts = [text for text in texts if isinstance(text, str) and text]
+        if not parts:
+            return None
+        custom = (self.request_params or {}).get("instructions")
+        if isinstance(custom, str) and custom:
+            parts.append(custom)
+        return "\n\n".join(parts)
 
     def _chain_rejected(self, request_params: Dict[str, Any], exc: "APIStatusError") -> bool:
         """Whether the request failed only because the response Agno chained from no longer exists.
@@ -464,12 +489,6 @@ class OpenAIResponses(Model):
                 request_params["include"] = include_list
 
             else:
-                # A chained response keeps the earlier input items but not the earlier instructions,
-                # so the system message goes as instructions to reach the model as rebuilt for this run.
-                instructions = self._chained_instructions(messages)
-                if instructions is not None:
-                    request_params["instructions"] = instructions
-
                 # Check if the last assistant message has a previous_response_id to continue from
                 previous_response_id = None
                 for msg in reversed(messages):
@@ -489,6 +508,11 @@ class OpenAIResponses(Model):
         # Add additional request params if provided
         if self.request_params:
             request_params.update(self.request_params)
+
+        # Set after request_params, whose own instructions are already merged in.
+        instructions = self._chained_instructions(messages)
+        if instructions is not None:
+            request_params["instructions"] = instructions
 
         if request_params:
             log_debug(f"Calling {self.provider} with request parameters: {request_params}", log_level=2)
@@ -718,8 +742,7 @@ class OpenAIResponses(Model):
         messages_to_format = messages
         previous_response_id: Optional[str] = None
 
-        chains_responses = self._using_reasoning_model() and self._chains_responses()
-        if chains_responses:
+        if self._using_reasoning_model() and self._chains_responses():
             # Detect whether we're chaining via previous_response_id. If so, we should NOT
             # re-send prior function_call items; the Responses API already has the state and
             # expects only the corresponding function_call_output items.
@@ -741,10 +764,13 @@ class OpenAIResponses(Model):
 
         fc_id_to_call_id = self._build_fc_id_to_call_id_map(messages)
 
+        instructions_message = self._instructions_message(messages)
         for message in messages_to_format:
-            # The system message is sent as instructions instead (see get_request_params).
-            if chains_responses and message.role == "system":
+            # Sent as instructions instead (see _chained_instructions).
+            if message is instructions_message:
                 continue
+
+            phase = message.provider_data.get("phase") if message.provider_data is not None else None
 
             # Without a response to chain from, replay reasoning before the assistant's text or
             # function calls. The chain is absent when the model is configured without it, and
@@ -829,6 +855,11 @@ class OpenAIResponses(Model):
                 include_item_ids = (
                     replayed_reasoning or not self._using_reasoning_model() or self._effective_store() is False
                 )
+                # Resend the commentary that came with the calls, ahead of them as the model wrote it
+                if phase is not None and message.content:
+                    formatted_messages.append(
+                        {"role": self.role_map[message.role], "content": message.content, "phase": phase}
+                    )
                 for tool_call in message.tool_calls:
                     function_call: Dict[str, Any] = {
                         "type": "function_call",
@@ -845,8 +876,8 @@ class OpenAIResponses(Model):
                 content = message.content if message.content is not None else ""
                 assistant_input: Dict[str, Any] = {"role": self.role_map[message.role], "content": content}
                 # Resend the phase the model assigned to this message
-                if message.provider_data is not None and message.provider_data.get("phase") is not None:
-                    assistant_input["phase"] = message.provider_data["phase"]
+                if phase is not None:
+                    assistant_input["phase"] = phase
                 formatted_messages.append(assistant_input)
 
         return formatted_messages
@@ -868,9 +899,7 @@ class OpenAIResponses(Model):
             response = self.get_client().responses.input_tokens.count(
                 model=self.id,
                 input=formatted_input,  # type: ignore
-                instructions=(self.request_params or {}).get(
-                    "instructions", self._chained_instructions(messages) or self.instructions
-                ),
+                instructions=self._chained_instructions(messages) or self.instructions,  # type: ignore
                 tools=formatted_tools,  # type: ignore
             )
             return response.input_tokens + count_schema_tokens(output_schema, self.id)
@@ -896,9 +925,7 @@ class OpenAIResponses(Model):
             response = await self.get_async_client().responses.input_tokens.count(
                 model=self.id,
                 input=formatted_input,  # type: ignore
-                instructions=(self.request_params or {}).get(
-                    "instructions", self._chained_instructions(messages) or self.instructions
-                ),
+                instructions=self._chained_instructions(messages) or self.instructions,  # type: ignore
                 tools=formatted_tools,  # type: ignore
             )
             return response.input_tokens + count_schema_tokens(output_schema, self.id)
@@ -1417,10 +1444,11 @@ class OpenAIResponses(Model):
                 # Newer models label each message as "commentary" (a draft or preamble) or "final_answer"
                 phase = getattr(output, "phase", None)
                 if phase is not None:
-                    message_phase = phase
-                    if phase == "final_answer":
-                        text = "".join(content.text for content in output.content if content.type == "output_text")
-                        if text:
+                    text = "".join(content.text for content in output.content if content.type == "output_text")
+                    # A message without text, such as a refusal, adds nothing to the content the phase describes
+                    if text:
+                        message_phase = phase
+                        if phase == "final_answer":
                             final_answer = text
 
                 # Add citations

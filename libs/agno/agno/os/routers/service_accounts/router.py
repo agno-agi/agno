@@ -8,7 +8,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 
-from agno.db.schemas.service_accounts import ServiceAccount
+from agno.db.schemas.service_accounts import ServiceAccount, ServiceAccountType
 from agno.os.middleware.user_scope import get_scoped_user_id
 from agno.os.routers.service_accounts.schema import (
     ServiceAccountCreate,
@@ -267,6 +267,9 @@ def get_service_accounts_router(os_db: Any, settings: Any) -> APIRouter:
         metadata = ServiceAccountResponse.from_dict(account.to_dict())
         return ServiceAccountCreateResponse(**metadata.model_dump(), token=plaintext_token)
 
+    def _credentials(request: Request) -> Any:
+        return getattr(getattr(request.app.state, "service_account_verifier", None), "_credentials", None)
+
     def _metadata(request: Request, row: dict) -> ServiceAccountResponse:
         item = ServiceAccountResponse.from_dict(row)
         store = getattr(request.app.state, "role_store", None)
@@ -274,14 +277,19 @@ def get_service_accounts_router(os_db: Any, settings: Any) -> APIRouter:
             return item
         account = store.service_accounts.get(item.name)
         if account and account._id == item.id:
-            item.managed_by = "scheduler" if account == store.scheduler_service_account else "deployment"
+            account_type = (
+                ServiceAccountType.SCHEDULER
+                if account == store.scheduler_service_account
+                else ServiceAccountType.DECLARED
+            )
+            item.managed_by = account_type.managed_by
             item.role = account.role.id
         return item
 
     @router.get("/service-accounts", response_model=PaginatedResponse[ServiceAccountResponse])
     async def list_service_accounts(
         request: Request,
-        include_revoked: bool = Query(True),
+        include_revoked: bool = Query(True, description="Include revoked and retired accounts."),
         limit: int = Query(20, ge=1, le=100),
         page: int = Query(1, ge=1),
         sort_by: str = Query("created_at"),
@@ -289,8 +297,7 @@ def get_service_accounts_router(os_db: Any, settings: Any) -> APIRouter:
         _: bool = Depends(auth_dependency),
     ) -> PaginatedResponse[ServiceAccountResponse]:
         """List service accounts. Returns metadata and display prefixes only - never hashes or plaintext."""
-        accounts, total_count = await _db_call(
-            "get_service_accounts",
+        params = dict(
             include_revoked=include_revoked,
             limit=limit,
             page=page,
@@ -298,6 +305,11 @@ def get_service_accounts_router(os_db: Any, settings: Any) -> APIRouter:
             sort_order=sort_order,
             user_id=get_scoped_user_id(request),
         )
+        credentials = _credentials(request)
+        if credentials is None:
+            accounts, total_count = await _db_call("get_service_accounts", **params)
+        else:
+            accounts, total_count = await credentials._account_metadata(**params)
         items = [_metadata(request, row) for row in accounts]
         total_pages = (total_count + limit - 1) // limit if total_count > 0 else 0
         return PaginatedResponse(
@@ -364,7 +376,13 @@ def get_service_accounts_router(os_db: Any, settings: Any) -> APIRouter:
         service_account_id: str, request: Request, _: bool = Depends(auth_dependency)
     ) -> ServiceAccountResponse:
         """Return account metadata, including its current role."""
-        row = await _db_call("get_service_account", service_account_id, user_id=get_scoped_user_id(request))
+        credentials = _credentials(request)
+        user_id = get_scoped_user_id(request)
+        if credentials is None:
+            row = await _db_call("get_service_account", service_account_id, user_id=user_id)
+        else:
+            rows, _ = await credentials._account_metadata(account_id=service_account_id, user_id=user_id)
+            row = rows[0] if rows else None
         if not row:
             raise HTTPException(404, "Service account not found")
         return _metadata(request, row)

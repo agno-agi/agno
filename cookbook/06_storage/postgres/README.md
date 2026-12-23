@@ -119,7 +119,7 @@ of pool checkout, statement and lock timeouts. Keepalive tuning is optional.
 
 DocsKnowledge refresh holds a session advisory lock across transactions.
 Use a direct endpoint or declare a session pool with
-`create_postgres_engine(url, pool_mode="session")`. Transaction and statement
+`create_postgres_engine(url, pooler_mode="session")`. Transaction and statement
 pools cannot hold that lock. Page storage and public rate limits keep their
 own bounded pools.
 

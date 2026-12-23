@@ -3,8 +3,8 @@
 from typing import Any
 
 from agno.db.schemas.authz import AUTHZ_TABLE_SCHEMAS
-from agno.db.schemas.mcp_oauth import MCP_OAUTH_TABLE_SCHEMAS
 from agno.db.schemas.service_account_tokens import DECLARED_ACCOUNT_COLUMNS
+from agno.db.schemas.mcp_oauth import MCP_OAUTH_TABLE_SCHEMAS
 
 try:
     from sqlalchemy.types import JSON, BigInteger, Boolean, Date, Integer, String, Text

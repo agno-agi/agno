@@ -104,7 +104,13 @@ async def _require_eval_target_run_access(request: Request, *, resource_type: st
     from agno.os.authz.audit import arecord_decision
 
     if await acheck_resource_access(request, resource_id, resource_type, "run"):
-        return
+        # A schedule fires as the scheduler, so its owner is asked again, as when it fires the target's run route.
+        deny_schedule_owner = getattr(request.state, "_agno_deny_schedule_owner", None)
+        if deny_schedule_owner is None:
+            return
+        if await deny_schedule_owner(method="POST", path=f"/{resource_type}/{resource_id}/runs") is None:
+            return
+        raise HTTPException(status_code=403, detail="Schedule owner is not authorized to run this target")
     await arecord_decision(
         request,
         allowed=False,
@@ -254,7 +260,7 @@ def attach_routes(
         eval_types: Optional[List[EvalType]] = Depends(parse_eval_types_filter),
         suite_id: Optional[str] = Query(default=None, description="Filter by registered suite ID"),
         status: Optional[EvalRunStatus] = Query(
-            default=None, description="Filter by suite status (PASS, FAIL, RUNNING, ERROR or CANCELLED)"
+            default=None, description="Filter by suite status (PASS, FAIL, SAMPLE, RUNNING, ERROR or CANCELLED)"
         ),
         limit: Optional[int] = Query(default=20, description="Number of eval runs to return", ge=1),
         page: Optional[int] = Query(default=1, description="Page number", ge=1),
@@ -470,11 +476,13 @@ def attach_routes(
             # see the cancellation: cross-store atomicity between the job store and the cancellation manager
             # does not exist (same constraint as the requeue route).
             queue_worker = getattr(http_request.app.state, "queue_worker", None)
+            suite_run_ids: List[str] = []
             cancelled_run_ids: List[str] = []
             for eval_run_id in request.eval_run_ids:
                 eval_run = await aread_eval_suite_run(db, eval_run_id, **scope)  # type: ignore
                 if eval_run is None or eval_run.get("eval_type") != EvalType.SUITE.value:
                     continue
+                suite_run_ids.append(eval_run_id)
                 if ((eval_run.get("eval_data") or {}).get("summary") or {}).get("status") != "RUNNING":
                     continue
                 # A run already cancelled through /cancel keeps its cancellation: only this delete's own are
@@ -495,12 +503,14 @@ def attach_routes(
                         await acleanup_run(eval_run_id)
                 raise
             # Every id is handled before a failure is raised, so no deleted run is left with a queued ticket.
+            # A requeued run waits under its ERROR row, so the ticket of a run that is not RUNNING is cancelled too.
             failure: Optional[Exception] = None
-            for eval_run_id in cancelled_run_ids:
+            for eval_run_id in suite_run_ids:
                 try:
                     # Some databases log and swallow a failed delete: a row that is still there keeps its run.
                     if await aread_eval_suite_run(db, eval_run_id, **scope) is not None:  # type: ignore
-                        await acleanup_run(eval_run_id)
+                        if eval_run_id in cancelled_run_ids:
+                            await acleanup_run(eval_run_id)
                         continue
                     if queue_worker is not None:
                         await queue_worker.acancel_queued_eval_suite(eval_run_id)
@@ -630,18 +640,16 @@ def attach_routes(
                     resource_type="agents" if eval_run.get("agent_id") else "teams",
                     resource_id=eval_run.get("agent_id") or eval_run["team_id"],
                 )
-            # Only a RUNNING suite run has cases to stop. As on the run routes, the cancellation is stored even
-            # before the run starts, and a finished run is answered with success.
-            if (
-                eval_run.get("eval_type") == EvalType.SUITE.value
-                and ((eval_run.get("eval_data") or {}).get("summary") or {}).get("status") == "RUNNING"
-            ):
+            if eval_run.get("eval_type") == EvalType.SUITE.value:
                 # Tombstone a still-queued durable ticket first: intent alone does not stop a job no task is
-                # executing yet
+                # executing yet. A requeued run waits under its ERROR row, so this is not only for a RUNNING one.
                 queue_worker = getattr(request.app.state, "queue_worker", None)
                 if queue_worker is not None:
                     await queue_worker.acancel_queued_eval_suite(eval_run_id)
-                await acancel_run(eval_run_id)
+                # Only a RUNNING suite run has cases to stop. As on the run routes, the cancellation is stored even
+                # before the run starts, and a finished run is answered with success.
+                if ((eval_run.get("eval_data") or {}).get("summary") or {}).get("status") == "RUNNING":
+                    await acancel_run(eval_run_id)
         except HTTPException:
             raise
         except HTTPStatusError:
@@ -988,6 +996,8 @@ def attach_routes(
             overrides["user_id"] = creator_user_id
         selected = apply_case_overrides(selected, overrides)
         manifest = suite_manifest(eval_suite, selected) if "suite_id" in eval_input else None
+        if tag is not None or name is not None:
+            manifest = {**(manifest or {}), "sampled": True}
         # A case pinned to a session must not write into another user's session, as on the run routes.
         for case in selected:
             if case.session_id:

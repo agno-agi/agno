@@ -1,11 +1,27 @@
-# Evaluate retrieval
+# Evaluate search and answers
+
+Start with [history.py](history.py). It runs offline and shows how a correct
+answer can still require an extra tool call when a search excerpt is incomplete.
+
+```bash
+python history.py --list
+python history.py --suite history-answers --list
+python history.py --name recent-turns
+```
+
+The first command shows the available suites, case counts and default selections.
+Select a suite to read its questions and tags. Add `--json-output cases.json`
+to save the full structured listing. Discovery runs no models, searches or judges.
+See [the complete comparison](#follow-one-question-from-search-to-answer) below.
+
+## Evaluate retrieval
 
 Run `python search.py` here for an offline example. For `indexes.py` use existing
 indexes, matching embedders and credentials. Set `DB_URL`, `DOCS_URL` and
 `RETURNS_CONTENT_ID`. These searches can incur embedding costs.
 
 Pass a list of `SearchCase(query, expected)` objects or dictionaries with those
-keys. Optional fields include name, tags, category, metadata and expect_empty.
+keys. Optional fields include name, tags, metadata and expect_empty.
 Use exactly one of `knowledge=` or `search=`. Knowledge uses content_id, falling
 back to id. DocsKnowledge converts stored page paths into site paths. A search
 function takes one query and returns a sequence, a results envelope, a JSON
@@ -30,9 +46,9 @@ matches by the number of distinct expected results. Precision divides relevant
 positions by k even for short lists. MRR uses the first reciprocal rank within k.
 All four average over queries including zeroes for failures. Latency measures
 search in milliseconds after admission, before ranking and adaptation. It uses
-nearest rank (ceil of percentile times successful count divided by 100).
-ErrorRate includes every query. Thresholds are inclusive and optional. Category
-breakdowns are informational. Subclass Metric and implement score(row) for a
+the median at p50 and otherwise nearest rank (ceil of percentile times successful count divided by 100).
+ErrorRate includes every query. Thresholds are inclusive and optional. Tag
+breakdowns in `result.by_tag` are informational. Subclass Metric and implement score(row) for a
 mean, or override aggregate(values) too. Default metrics are HitRate(5), MRR(10),
 Latency(95) and ErrorRate without gates.
 
@@ -51,8 +67,8 @@ Run `python diagnostic.py` offline or use `python evaluate.py --suite products -
 With one search selected, `gate=False` works on run, arun, run_evals and
 arun_evals. A full diagnostic reports DIAGNOSTIC and exits 0 even when
 `would_pass` is false. Inspect metrics and failures for those thresholds.
-A category run such as `--category lighting --no-gate` reports SAMPLE with
-no verdict, even when every case belongs to that category. A limit or other
+A tag run such as `--tag lighting --no-gate` reports SAMPLE with
+no verdict, even when every case belongs to that tag. A limit or other
 filter selecting a subset also reports SAMPLE.
 Combine either mode with `--workers 4`. With gates disabled any search error
 reports ERROR and exits 2, including in samples. Invalid datasets still raise
@@ -116,11 +132,10 @@ AgentOS uses the same cases and stores the individual scores. Only register
 trusted suites for one registered target. SearchEval stays local until search
 targets have their own permission and queued execution model.
 
-Use `SearchCase("oak desk", "C1", category="furniture")` for one expected
+Use `SearchCase("oak desk", "C1", tags=["furniture"])` for one expected
 identifier or pass a list of acceptable identifiers. Try
-`python evaluate.py --suite products --category lighting --list` to preview
-a category offline. Omit `--list` to measure it as a sample. Category, name
-and tag filters apply together before `--limit`.
+`python evaluate.py --suite products --tag lighting --list` to preview
+a tag offline. Omit `--list` to measure it as a sample. Name and tag filters apply together before `--limit`.
 
 ## Inspect citations and grade claims
 
@@ -188,3 +203,64 @@ Run `python search_outage.py --list` offline. With a published index, set
 retrieval and the search tool see the outage. Page reads, listing and grep
 stay available. Use `mock_search=(docs, SearchUnavailable())` to affect only
 one Knowledge instance. Other tools still run normally.
+
+## Follow one question from search to answer
+
+Run these commands from this directory. The guide, model, tool and judge in
+`_history_fixture.py` run offline. Prices are fixtures. Timings come from the
+actual stream and vary between runs.
+
+```bash
+python history.py --list
+python history.py --suite history-search
+python history.py --name recent-turns
+python history.py --json-output before.json
+FULL_PAGE=1 python history.py --json-output after.json
+python history.py --compare before.json after.json
+```
+
+The first search hits the right page at rank one. The excerpt contains
+`add_history_to_context` but omits `num_history_runs`. The agent calls
+`read_history` and the answer passes. Expanding the same revision gives the
+model both terms up front. Look at tool calls and reader cost to see what changed.
+
+Define `Case(name, input, criteria=...)` once. Add
+`retrieval=RetrievalExpectation(sources=[...], expected_terms=[...])` when
+you know which pages and terms would help. `SearchCase.from_cases(questions)`
+projects only text questions with sources. Keep independent search benchmarks
+as ordinary SearchCase lists. `EvalSuite` uses the distinct page paths in the
+agent's own PageContext. HitRate and MRR accept any listed source.
+TermCoverage measures the fraction of labeled questions with every expected
+term visible in the initial evidence, ignoring case. Tool recovery is recorded
+separately. A missing observation is unknown. A completed empty search is a miss.
+GroundednessScorer checks citations against observed revisions and can enforce
+answer terms separately with `required_terms`.
+
+Set `metrics=[HitRate(k=5), TermCoverage(), FirstText(95), Cost()]` to summarize
+observations. Set `min_score`, `max_ms` or `max_cost` on the appropriate metric
+to gate a full suite. Missing required measurements fail the gate.
+FirstText starts before prefetch and stops on the first nonblank answer chunk.
+CompletionTime includes follow-ups and excludes grading. Configuring either
+requires both visible text and a completion event. Provider TTFT, when emitted,
+belongs to the first model request. ToolCalls and Cost are per-case means.
+Reader costs include follow-ups. Inspect `result.spend` for separate reader,
+judge and combined subtotals with coverage. Missing prices stay unknown.
+Use `result.measurements`, `result.by_tag` and each case's `retrieval`,
+`timing` and `usage` in Python or saved JSON.
+
+### Organize an application
+
+| File | Responsibility |
+|---|---|
+| `questions.py` | Questions our users ask and what makes a good answer |
+| `search.py` | Search dataset, metrics and thresholds |
+| `agent.py` | Answer quality, grounding and performance configuration |
+| `behavior.py` | Edge cases, failure handling and behavioral requirements |
+| `__main__.py` | Run the evaluations |
+
+Use `cli([search, release, probes], default_suites=[search.id, release.id])`.
+Discover everything with `python -m evals --list`. Select probes explicitly with
+`--suite`. Use `--tag` to select matching questions across the selected suites.
+Overlapping tags count once overall and once in each group. Filtered runs
+record `sampled=true` even when every question matches. Only a full run can pass.
+Use `-v` for detailed case reports.

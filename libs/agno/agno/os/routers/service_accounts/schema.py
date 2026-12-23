@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
+from agno.db.schemas.service_accounts import ServiceAccountType
 from agno.os.schema import ScopeItem, ScopeSchema
 from agno.os.service_accounts import (
     DEFAULT_EXPIRY_DAYS,
@@ -80,6 +81,7 @@ class ServiceAccountResponse(BaseModel):
     role: Optional[str] = Field(default=None, description="Current managed role of a deployment-declared account.")
     managed_by: Optional[str] = None
     disabled_at: Optional[int] = None
+    retired_at: Optional[int] = Field(None, description="When the deployment removed this account.")
     principal: str = Field(..., description="The user_id attached to runs made with this token, e.g. 'sa:claude-code'")
     user_id: Optional[str] = Field(
         default=None,
@@ -92,6 +94,9 @@ class ServiceAccountResponse(BaseModel):
     )
     created_at: int
     expires_at: Optional[int] = None
+    active_token_count: Optional[int] = Field(
+        None, description="Unexpired, unrevoked named tokens for a declared account"
+    )
     last_used_at: Optional[int] = None
     revoked_at: Optional[int] = None
     created_by: Optional[str] = None
@@ -100,15 +105,17 @@ class ServiceAccountResponse(BaseModel):
     def from_dict(cls, data: Dict[str, Any]) -> "ServiceAccountResponse":
         return cls(
             id=data["id"],
-            managed_by=data.get("managed_by") or "api",
+            managed_by=data.get("managed_by") or ServiceAccountType.API.managed_by,
             role=data.get("role_id"),
             disabled_at=data.get("disabled_at"),
+            retired_at=data.get("retired_at"),
             name=data["name"],
             principal=get_principal(data["name"]),
             token_prefix=data["token_prefix"],
             scopes=[ScopeSchema.from_raw(scope) for scope in data.get("scopes") or []],
             created_at=data["created_at"],
             expires_at=data.get("expires_at"),
+            active_token_count=data.get("active_token_count"),
             last_used_at=data.get("last_used_at"),
             revoked_at=data.get("revoked_at"),
             created_by=data.get("created_by"),
@@ -122,11 +129,18 @@ class ServiceAccountCreateResponse(ServiceAccountResponse):
     token: str = Field(..., description="The plaintext token. Shown exactly once - store it securely now.")
 
 
-class TokenLifetime(BaseModel, extra="forbid"):
+class TokenRotation(BaseModel, extra="forbid"):
+    expires_in_days: Optional[int] = Field(
+        None,
+        ge=1,
+        le=3650,
+        strict=True,
+        description="Defaults to the original token lifetime from the time of rotation.",
+    )
+
+
+class TokenCreate(BaseModel, extra="forbid"):
     expires_in_days: int = Field(DEFAULT_EXPIRY_DAYS, ge=1, le=3650, strict=True)
-
-
-class TokenCreate(TokenLifetime):
     name: str = Field(..., pattern=r"^[a-z0-9][a-z0-9_-]{0,62}$")
 
 

@@ -32,8 +32,8 @@ products = SearchEval(
     search=search_products,
     match_on="sku",
     cases=[
-        SearchCase("oak desk", "C1", category="furniture"),
-        SearchCase("desk lamp", ["B2", "B3"], category="lighting"),
+        SearchCase("oak desk", "C1", tags=["furniture"]),
+        SearchCase("desk lamp", ["B2", "B3"], tags=["lighting"]),
     ],
     metrics=[
         HitRate(2, min_score=1),
@@ -48,4 +48,4 @@ products = SearchEval(
 
 if __name__ == "__main__":
     print(products.run().to_dict())
-    print(products.run(category="lighting").to_dict())
+    print(products.run(tag="lighting").to_dict())

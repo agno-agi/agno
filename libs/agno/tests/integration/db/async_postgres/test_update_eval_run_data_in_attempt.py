@@ -4,7 +4,9 @@ Proves the queue fence on a background eval suite run: a stale attempt's write i
 and a finished row refuses a conflicting status.
 """
 
+import os
 import uuid
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -12,20 +14,21 @@ from agno.db.postgres import AsyncPostgresDb
 from agno.db.schemas.evals import EvalRunRecord, EvalType
 from agno.run.status_persist import RunPersistOutcome
 
-DB_URL = "postgresql+psycopg://ai:ai@localhost:5532/ai"
+DB_URL = os.getenv("AGNO_TEST_POSTGRES_URL", "postgresql+psycopg://ai:ai@localhost:5532/ai")
 
 
 def _pg_available() -> bool:
     import socket
 
     try:
-        with socket.create_connection(("localhost", 5532), timeout=2):
+        url = urlsplit(DB_URL)
+        with socket.create_connection((url.hostname or "localhost", url.port or 5432), timeout=2):
             return True
     except OSError:
         return False
 
 
-pytestmark = pytest.mark.skipif(not _pg_available(), reason="Postgres not available on localhost:5532")
+pytestmark = pytest.mark.skipif(not _pg_available(), reason="Postgres not available")
 
 
 @pytest.fixture()
@@ -97,12 +100,13 @@ class TestAtomicEvalRunPatch:
         assert await db.get_eval_run("nope") is None
 
     @pytest.mark.asyncio
-    async def test_terminal_row_refuses_conflicting_status(self, db):
+    @pytest.mark.parametrize("status", ["PASS", "SAMPLE"])
+    async def test_terminal_row_refuses_conflicting_status(self, db, status):
         await seed_eval_run(db, "e1")
-        await db.update_eval_run_data_in_attempt("e1", suite_data("PASS"), expected_attempt=1)
+        await db.update_eval_run_data_in_attempt("e1", suite_data(status), expected_attempt=1)
         result = await db.update_eval_run_data_in_attempt("e1", suite_data("RUNNING"), expected_attempt=1)
         assert result is RunPersistOutcome.TERMINAL_REFUSED
-        assert (await get_eval_data(db, "e1"))["summary"]["status"] == "PASS"
+        assert (await get_eval_data(db, "e1"))["summary"]["status"] == status
 
     @pytest.mark.asyncio
     async def test_stale_claim_cannot_erase_progress_or_replace_a_finished_result(self, db):

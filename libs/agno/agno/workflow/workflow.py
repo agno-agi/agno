@@ -12214,6 +12214,7 @@ def get_workflows_from_components(
         registry: Optional registry for rehydrating tools
         user_id: Owner scope the workflows were listed under.
     """
+    from agno.exceptions import ComponentRehydrationError
     from agno.utils.component_scope import component_owner_scope
 
     workflows: List[Workflow] = []
@@ -12229,7 +12230,15 @@ def get_workflows_from_components(
                     # Resolve DB-backed step executors under the workflow's owner scope.
                     with component_owner_scope(user_id):
                         # Lenient on purpose: listings must show degraded components so they stay fixable.
-                        workflow = Workflow.from_dict(workflow_config, db=db, registry=registry, strict=False)
+                        try:
+                            workflow = Workflow.from_dict(workflow_config, db=db, registry=registry, strict=False)
+                        except ComponentRehydrationError as e:
+                            if "db" not in workflow_config:
+                                raise
+                            # Listing does not bind a fallback: show the workflow without its unavailable database.
+                            log_warning(f"Workflow {component_id} is listed without its database: {e}")
+                            listed_config = {k: v for k, v in workflow_config.items() if k != "db"}
+                            workflow = Workflow.from_dict(listed_config, db=db, registry=registry, strict=False)
                     workflow.id = component_id
                     workflow._version = component.get("current_version")
                     workflow._stage = config.get("stage")

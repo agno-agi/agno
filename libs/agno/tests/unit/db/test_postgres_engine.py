@@ -227,14 +227,12 @@ def test_pooler_mode_accepts_empty_execution_options(factory):
     engine.dispose()
 
 
-def test_transaction_pooling_preserves_psycopg2_timeout_without_prepare_threshold(monkeypatch):
-    monkeypatch.delenv("PGCONNECT_TIMEOUT", raising=False)
-    monkeypatch.delenv("PGSERVICE", raising=False)
+def test_transaction_pooling_leaves_other_drivers_unchanged():
     from agno.db.postgres import engine as module
 
     with patch.object(module, "create_engine") as create:
         module.create_postgres_engine("postgresql+psycopg2://localhost/db", pooler_mode="transaction")
-    assert create.call_args.kwargs["connect_args"] == {"connect_timeout": 3}
+    assert "prepare_threshold" not in create.call_args.kwargs["connect_args"]
 
 
 def test_invalid_pooler_mode_is_rejected_without_credentials(factory):

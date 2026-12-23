@@ -12,10 +12,12 @@ from agno.client import AgentOSClient
 from agno.db.base import AsyncBaseDb
 from agno.db.sqlite import AsyncSqliteDb, SqliteDb
 from agno.eval import Case, CaseResult, EvalSuite, SuiteResult
+from agno.eval.metrics import CompletionTime, Cost, FirstText
 from agno.job_queue import QueueConfig
+from agno.metrics import RunMetrics
 from agno.os import AgentOS
 from agno.os.job_queue import QueueWorker, resolve_queue_store
-from agno.run.agent import RunOutput
+from agno.run.agent import RunCompletedEvent, RunContentEvent, RunOutput
 from agno.run.base import RunStatus
 from agno.scorer import OutputScorer
 
@@ -25,7 +27,8 @@ async def exercise_comparison(db, durable=False, cancel=False):
     suite = EvalSuite(
         "docs",
         agent=target,
-        cases=[Case("first", "a"), Case("second", "b")],
+        cases=[Case("first", "a", tags=["lookup"]), Case("second", "b")],
+        metrics=[FirstText(50), CompletionTime(), Cost(max_cost=0.03)],
         scorers=[OutputScorer(name="answer", required="ok")],
     )
     server = AgentOS(db=db, agents=[target], evals=[suite], telemetry=False)
@@ -44,7 +47,15 @@ async def exercise_comparison(db, durable=False, cancel=False):
             blocked.set()
             await release.wait()
         text = "ok protected original" if len(calls) < 3 else ("wrong" if len(calls) == 3 else "ok")
-        yield RunOutput(content=text, status=RunStatus.completed, model="actual-model", run_id=str(len(calls)))
+        yield RunContentEvent(content=text, run_id=str(len(calls)))
+        yield RunCompletedEvent(content=text, run_id=str(len(calls)))
+        yield RunOutput(
+            content=text,
+            metrics=RunMetrics(cost=0.02),
+            status=RunStatus.completed,
+            model="actual-model",
+            run_id=str(len(calls)),
+        )
 
     client = AgentOSClient("http://test")
     reader = AgentOSClient("http://test")
@@ -60,6 +71,10 @@ async def exercise_comparison(db, durable=False, cancel=False):
             assert len((await client.list_eval_suites())[0].cases) == 2
             base = await client.run_eval_suite("docs")
             assert not base.eval_input.get("baseline_run_id") and "comparison" not in base.eval_data
+            assert base.eval_data["id"] == base.id
+            assert base.eval_data["by_tag"]["lookup"][0]["count"] == 1
+            assert base.eval_data["measurements"][2]["passed"] is True
+            assert base.eval_data["spend"]["total_cost"]["subtotal"] == 0.04
             routing = {"db_id": db.id, "table": db.eval_table_name}
             accepted = await client.run_eval_suite("docs", baseline_run_id=base.id, background=True, **routing)
             assert accepted.eval_data["comparison"]["counts"] == {"pending": 2}
@@ -73,6 +88,9 @@ async def exercise_comparison(db, durable=False, cancel=False):
                 data = snapshot.eval_data
                 assert data["summary"]["status"] == "RUNNING" and data["summary"]["total"] == 2
                 assert len(data["cases"]) == 1 and data["summary"]["completed"] == 1
+                assert data["id"] == accepted.id
+                assert data["measurements"][0]["count"] == 1
+                assert data["measurements"][2]["passed"] is None
                 assert "protected original" not in json.dumps(data)
                 live = await reader.get_eval_run_comparison(accepted.id, **routing)
                 assert live.summary.counts == {"regressed": 1, "pending": 1}
@@ -100,8 +118,19 @@ async def exercise_comparison(db, durable=False, cancel=False):
     async with AsyncClient(transport=ASGITransport(app=reopened)) as fresh:
         with patch("agno.client.os.get_default_async_client", return_value=fresh):
             final = await reader.get_eval_run_comparison(accepted.id, **routing)
+    with patch.object(reader, "_get", return_value=final.model_dump()) as get:
+        assert reader.get_eval_run_comparison_sync(accepted.id, baseline_run_id=base.id, **routing) == final
+        get.assert_called_once_with(
+            f"/eval-runs/{accepted.id}/comparison", params={"baseline_run_id": base.id, **routing}, headers=None
+        )
     assert final.summary.model_dump() == saved.eval_data["comparison"]
     assert final.summary.counts == {"regressed": 1, ("skipped" if cancel else "unchanged"): 1}
+    assert saved.eval_data["measurements"][0]["count"] == (1 if cancel else 2)
+    assert final.summary.paired["reader_cost"]["count"] == (1 if cancel else 2)
+    if cancel:
+        assert "first_text_ms" not in final.summary.paired
+    else:
+        assert final.summary.paired["first_text_ms"]["count"] == 1
     assert calls == ["a", "b", "a", "b"]
     if not cancel:
 

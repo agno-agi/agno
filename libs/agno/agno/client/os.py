@@ -1,4 +1,5 @@
 import json
+import math
 from datetime import date
 from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Sequence, TypeVar, Union, overload
 from urllib.parse import quote
@@ -11,8 +12,7 @@ from agno.client._http import follow_redirects, request_sync
 from agno.client._polling import Wait, poll, poll_sync
 from agno.db.base import SessionType
 from agno.db.schemas.evals import EvalFilterType, EvalRunStatus, EvalType
-from agno.eval.comparison import SuiteComparison
-from agno.exceptions import RemoteServerUnavailableError, RunWaitTimeout
+from agno.exceptions import RemoteServerUnavailableError, RunWaitError, RunWaitTimeout
 from agno.filters import FilterExpr
 from agno.media import Audio, File, Image, Video
 from agno.media import File as MediaFile
@@ -26,6 +26,7 @@ from agno.os.routers.evals.schemas import (
     EvalSuiteInput,
     EvalSuiteRunInput,
     EvalSuiteSchema,
+    SuiteComparison,
     UpdateEvalRunRequest,
 )
 from agno.os.routers.knowledge.schemas import (
@@ -138,19 +139,42 @@ def _reject_nonfinite(value: str) -> None:
     raise ValueError(f"Cannot serialize message with non-finite number {value}")
 
 
+def _lost_number(value: Any, sent: Any) -> bool:
+    """True if a NaN or infinity in value was sent as null."""
+    if isinstance(value, float):
+        return sent is None and not math.isfinite(value)
+    if isinstance(value, dict) and isinstance(sent, dict):
+        return any(map(_lost_number, value.values(), sent.values()))
+    if isinstance(value, (list, tuple, set, frozenset)) and isinstance(sent, list):
+        return any(map(_lost_number, value, sent))
+    return False
+
+
 def _encode_message(message: _RunMessage) -> str:
     if isinstance(message, str):
         return message
     if not isinstance(message, (dict, BaseModel)):
         raise TypeError("message must be a string, dictionary or Pydantic model")
     try:
+        # Send the keys the input schema accepts: aliases, without computed fields.
         encoded = (
-            message.model_dump_json() if isinstance(message, BaseModel) else _message_dict.dump_json(message).decode()
+            message.model_dump_json(by_alias=True, round_trip=True)
+            if isinstance(message, BaseModel)
+            else _message_dict.dump_json(message, by_alias=True, round_trip=True).decode()
         )
     except (TypeError, ValueError) as exc:
         raise ValueError("Could not serialize message as JSON") from exc
     # Check the serialized keys, including those produced by nested models and custom serializers.
     json.loads(encoded, object_pairs_hook=_check_message_keys, parse_constant=_reject_nonfinite)
+    # A model's own JSON settings can turn a non-finite number into null.
+    if "null" in encoded:
+        value = (
+            message.model_dump(by_alias=True, round_trip=True)
+            if isinstance(message, BaseModel)
+            else _message_dict.dump_python(message, by_alias=True, round_trip=True)
+        )
+        if _lost_number(value, json.loads(encoded)):
+            raise ValueError("Cannot serialize message with non-finite number")
     return encoded
 
 
@@ -633,7 +657,6 @@ class AgentOSClient:
             bool,
             Wait(timeout, poll_interval),
             TimeoutError(f"Timed out waiting for {path} after {timeout}s"),
-            max_retries=None,
         )
 
     def wait_until_ready_sync(
@@ -663,7 +686,6 @@ class AgentOSClient:
             bool,
             Wait(timeout, poll_interval),
             TimeoutError(f"Timed out waiting for {path} after {timeout}s"),
-            max_retries=None,
         )
 
     async def _submit_run(
@@ -689,7 +711,12 @@ class AgentOSClient:
             return ticket
         # Even a terminal idempotency replay may only contain an acceptance ticket.
         assert ticket.run_id and ticket.session_id
-        return await self._wait_for_run(endpoint, ticket.run_id, ticket.session_id, headers, parse, background)
+        try:
+            return await self._wait_for_run(endpoint, ticket.run_id, ticket.session_id, headers, parse, background)
+        except RunWaitTimeout:
+            raise
+        except Exception as exc:
+            raise RunWaitError(ticket.run_id, ticket.session_id, str(exc)) from exc
 
     async def _get_run(
         self,
@@ -732,6 +759,7 @@ class AgentOSClient:
             _stopped,
             wait,
             RunWaitTimeout(run_id, session_id, wait.timeout),
+            max_retries=3 if wait.timeout is None else None,
         )
 
     def _wait_for_run_sync(
@@ -748,6 +776,7 @@ class AgentOSClient:
             _stopped,
             wait,
             RunWaitTimeout(run_id, session_id, wait.timeout),
+            max_retries=3 if wait.timeout is None else None,
         )
 
     # Discovery & Configuration Operations
@@ -905,7 +934,8 @@ class AgentOSClient:
 
         Raises:
             HTTPStatusError: On HTTP errors
-            RunWaitTimeout: Polling expired. Resume with the run_id and session_id on the error.
+            RunWaitError: Polling failed or expired (RunWaitTimeout) after the run was accepted.
+                Resume with the run_id and session_id on the error.
             ValueError: Unserializable message, invalid polling options or malformed background response.
         """
         endpoint = f"/agents/{_segment(agent_id, 'agent_id')}/runs"
@@ -1205,7 +1235,8 @@ class AgentOSClient:
 
         Raises:
             HTTPStatusError: On HTTP errors
-            RunWaitTimeout: Polling expired. Resume with the run_id and session_id on the error.
+            RunWaitError: Polling failed or expired (RunWaitTimeout) after the run was accepted.
+                Resume with the run_id and session_id on the error.
             ValueError: Unserializable message, invalid polling options or malformed background response.
         """
         endpoint = f"/teams/{_segment(team_id, 'team_id')}/runs"
@@ -1537,7 +1568,8 @@ class AgentOSClient:
 
         Raises:
             HTTPStatusError: On HTTP errors
-            RunWaitTimeout: Polling expired. Resume with the run_id and session_id on the error.
+            RunWaitError: Polling failed or expired (RunWaitTimeout) after the run was accepted.
+                Resume with the run_id and session_id on the error.
             ValueError: Unserializable message, invalid polling options or malformed background response.
         """
         endpoint = f"/workflows/{_segment(workflow_id, 'workflow_id')}/runs"
@@ -2744,7 +2776,7 @@ class AgentOSClient:
             table: Optional table name to use
             headers: HTTP headers to include in the request (optional)
             suite_id: Filter by registered suite ID
-            status: Filter by suite status (PASS, FAIL, RUNNING, ERROR or CANCELLED)
+            status: Filter by suite status (PASS, FAIL, SAMPLE, RUNNING, ERROR or CANCELLED)
 
         Returns:
             PaginatedResponse[EvalSchema]: Paginated list of evaluation runs
@@ -2802,6 +2834,24 @@ class AgentOSClient:
 
         data = await self._aget(f"/eval-runs/{eval_run_id}", params=params, headers=headers)
         return EvalSchema.model_validate(data)
+
+    def get_eval_run_comparison_sync(
+        self,
+        candidate_run_id: str,
+        *,
+        baseline_run_id: Optional[str] = None,
+        db_id: Optional[str] = None,
+        table: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> SuiteComparison:
+        """Read the live or final comparison. An explicit baseline changes only this read."""
+        params = {"baseline_run_id": baseline_run_id, "db_id": db_id, "table": table}
+        data = self._get(
+            f"/eval-runs/{candidate_run_id}/comparison",
+            params={k: v for k, v in params.items() if v is not None},
+            headers=headers,
+        )
+        return SuiteComparison.model_validate(data)
 
     async def get_eval_run_comparison(
         self,
@@ -3001,7 +3051,7 @@ class AgentOSClient:
         By default the call returns when every selected case has finished, so the client timeout
         (``AgentOSClient(timeout=...)``, 60 seconds by default) must cover the whole suite.
         With background=True the server returns 202 with the run while its summary status is
-        RUNNING; poll get_eval_run until it is PASS, FAIL, ERROR or CANCELLED.
+        RUNNING; poll get_eval_run until it is PASS, FAIL, SAMPLE, ERROR or CANCELLED.
 
         Args:
             suite_id: ID of the eval suite to run
@@ -3057,7 +3107,7 @@ class AgentOSClient:
         By default the call returns when every selected case has finished, so the client timeout
         (``AgentOSClient(timeout=...)``, 60 seconds by default) must cover the whole suite.
         With background=True the server returns 202 with the run while its summary status is
-        RUNNING; poll get_eval_run until it is PASS, FAIL, ERROR or CANCELLED.
+        RUNNING; poll get_eval_run until it is PASS, FAIL, SAMPLE, ERROR or CANCELLED.
 
         Args:
             name: Name for the suite run

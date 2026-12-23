@@ -365,7 +365,13 @@ class PublicMiddleware:
                         clean.append(stream_buffer)
                         stream_buffer = b""
                     message = {**message, "body": b"".join(clean)}
-            await send(message)
+            try:
+                await send(message)
+            except OSError:
+                # ASGI 2.4 servers can report disconnects on a streaming send.
+                if admitted is not None:
+                    admitted.limiter = None
+                raise
 
         try:
             if method == "POST" and RUN_ROUTE.fullmatch(path):
@@ -533,22 +539,36 @@ class PublicMiddleware:
             else:
                 await self._validate_form(scope, body, workflow=workflow, cancel=bool(cancellation))
             delivered = False
+            timeout = 60 if mcp else self.surface.max_run_seconds
+            admitted = _PublicRequest(limiter, monotonic() + timeout)
 
             async def replay():
                 nonlocal delivered
                 if not delivered:
                     delivered = True
                     return {"type": "http.request", "body": body, "more_body": False}
-                return await receive()
+                message = await receive()
+                if message["type"] == "http.disconnect":
+                    admitted.limiter = None
+                return message
 
-            timeout = 60 if mcp else self.surface.max_run_seconds
-            admitted = _PublicRequest(limiter, monotonic() + timeout)
-            token = _public_request.set(admitted)
+            async def dispatch():
+                token = _public_request.set(admitted)
+                try:
+                    await asyncio.wait_for(self.app(scope, replay, bounded_send), timeout=timeout)
+                finally:
+                    admitted.limiter = None
+                    _public_request.reset(token)
+
+            # Revoke copied contexts before cancellation reaches tool cleanup.
+            task = asyncio.create_task(dispatch())
             try:
-                await asyncio.wait_for(self.app(scope, replay, bounded_send), timeout=timeout)
-            finally:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
                 admitted.limiter = None
-                _public_request.reset(token)
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                raise
         except HTTPException as exc:
             await error(
                 exc.status_code,

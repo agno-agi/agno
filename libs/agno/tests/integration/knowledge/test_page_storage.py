@@ -3839,66 +3839,6 @@ def test_lost_lock_reply_discards_locked_session(docs_site):
     assert docs.refresh().updated == 2
 
 
-def test_docs_shared_url_database_and_studio_restart(engine, docs_site):
-    import json
-    from unittest.mock import patch
-
-    from sqlalchemy import event
-
-    from agno.agent import Agent
-    from agno.knowledge import DocsKnowledge
-    from agno.models.openai import OpenAIResponses
-    from agno.os import AgentOS
-    from agno.registry import Registry
-    from agno.tools.studio import StudioTools
-
-    original, _ = docs_site
-    schema = "app_" + uuid4().hex[:10]
-    url = engine.url.set(drivername="postgres").update_query_dict(
-        {"connect_timeout": "9", "application_name": "manuals"}
-    )
-    db = PostgresDb(id="app", db_url=url.render_as_string(hide_password=False), db_schema=schema)
-    seen = []
-
-    @event.listens_for(db.db_engine, "do_connect")
-    def credentials(dialect, record, args, params):
-        seen.append(params["connect_timeout"])
-        params["password"] = engine.url.password
-
-    docs = DocsKnowledge(db=db, url=original.url, embedder=RecordingEmbedder())
-    registry = Registry(models=[OpenAIResponses(id="gpt-5.6-luna")])
-    studio = StudioTools(registry=registry)
-    # Check the database passed to tracing without instrumenting workflows in later tests.
-    with patch("agno.os.app.setup_tracing_for_os") as setup_tracing:
-        agent_os = AgentOS(db=db, registry=registry, knowledge=[docs], tracing=True, telemetry=False)
-    setup_tracing.assert_called_once_with(db=db)
-    assert agent_os.db is docs.content_db is registry.get_db("app") is db
-    assert docs.page_store.backend.db_engine is docs.vector_db.db_engine is db.db_engine
-    try:
-        assert docs.refresh().updated == 2
-        assert docs.refresh().status == "unchanged"
-        pages = docs._pages()
-        assert pages.engine.pool is not db.db_engine.pool
-        assert _advisory_locks(pages) == 0
-        with pages.engine.connect() as conn:
-            assert conn.scalar(text("SHOW application_name")) == "manuals"
-        result = json.loads(
-            studio.create_agent(name="Manual", component_id="manual", instructions="Help.", publish=True)
-        )
-        assert result["ok"], result
-        stored = db.get_config("manual")["config"]
-        assert stored["db"]["id"] == "app" and "db_url" not in stored["db"]
-        assert len(seen) >= 2 and set(seen) == {"9"}
-        restarted = PostgresDb(id="app", db_url=engine.url, db_schema=schema)
-        try:
-            assert Agent.load("manual", db=restarted, strict=True).db is restarted
-        finally:
-            restarted.db_engine.dispose()
-    finally:
-        docs._pages().engine.dispose()
-        db.db_engine.dispose()
-
-
 @pytest.mark.asyncio
 async def test_compact_context_retains_sections_across_republication(docs_site, monkeypatch):
     from agno.knowledge import SearchResultFormat
@@ -3939,49 +3879,6 @@ async def test_compact_context_retains_sections_across_republication(docs_site, 
         with pytest.raises(ValueError):
             await docs.asearch_pages(**args)
     assert len(docs.vector_db.embedder.calls) == before
-
-
-@pytest.mark.parametrize("session_pool", [False, True])
-@pytest.mark.parametrize("options", [{"isolation_level": "AUTOCOMMIT"}, {"connect_args": {"autocommit": True}}])
-async def test_autocommit_application_keeps_page_publication_atomic(
-    engine, docs_site, monkeypatch, session_pool, options
-):
-    from agno.db.postgres import create_postgres_engine
-    from agno.knowledge import DocsKnowledge
-
-    reader, site = docs_site
-    assert reader.refresh().updated == 2
-    before = reader.read_page("/agent")
-    endpoint = (
-        _pooler_engine(engine, "session", **options) if session_pool else create_postgres_engine(engine.url, **options)
-    )
-    writer = DocsKnowledge(
-        db=PostgresDb(db_engine=endpoint, db_schema=reader.content_db.db_schema),
-        url=reader.url,
-        public_url=reader.public_url,
-        embedder=RecordingEmbedder(),
-    )
-    site[reader.url + "/agent.md"] += "\nChanged content.\n"
-    replace = writer.vector_db._replace_page_on
-
-    def fail_after_vectors(conn, content_id, records):
-        replace(conn, content_id, records)
-        raise RuntimeError("injected failure after writing vectors")
-
-    try:
-        with monkeypatch.context() as patch:
-            patch.setattr(writer.vector_db, "_replace_page_on", fail_after_vectors)
-            report = await writer.arefresh()
-        assert report.failed_paths == ("/agent.md",)
-        assert reader.read_page("/agent") == before
-        assert writer.refresh().updated == 1
-        assert "Changed content." in reader.read_page("/agent").text
-        with endpoint.connect() as conn:
-            assert conn.connection.driver_connection.autocommit is True
-    finally:
-        if hasattr(writer, "_page_engine"):
-            writer._page_engine.dispose()
-        endpoint.dispose()
 
 
 def test_docs_named_storage_reopens_explicit_index(docs_site):
@@ -4111,9 +4008,10 @@ async def test_shared_page_tools_and_registered_eval_use_published_revision(docs
         search=search,
         corpus=docs,
         match_on="path",
-        cases=[SearchCase("Agent", "/agent", category="guide"), SearchCase("skip", "/missing", category="other")],
-    ).arun(category="guide")
+        cases=[SearchCase("Agent", "/agent", tags=["guide"]), SearchCase("skip", "/missing", tags=["other"])],
+    ).arun(tag="guide")
     assert sample.status == "SAMPLE" and sample.results[0].first_rank == 1
+    assert set(sample.by_tag) == {"guide"} and sample.measurements[0].count == 1
     assert docs.vector_db.embedder.calls[calls:] == ["Agent", "Agent"]
 
     site[docs.url + "/agent.md"] = "# Agent\n\nUpdated Agent guide.\n"
@@ -4121,3 +4019,106 @@ async def test_shared_page_tools_and_registered_eval_use_published_revision(docs
     updated = await search.ainvoke(query="Agent")
     assert updated.structured_content["results"][0]["revision"] != hit["revision"]
     assert "Updated Agent" in (await files.ainvoke(command="cat /agent")).content
+
+
+@pytest.mark.parametrize("session_pool", [False, True])
+@pytest.mark.parametrize("options", [{"isolation_level": "AUTOCOMMIT"}, {"connect_args": {"autocommit": True}}])
+async def test_autocommit_application_keeps_page_publication_atomic(
+    engine, docs_site, monkeypatch, session_pool, options
+):
+    from agno.db.postgres import create_postgres_engine
+    from agno.knowledge import DocsKnowledge
+
+    reader, site = docs_site
+    assert reader.refresh().updated == 2
+    before = reader.read_page("/agent")
+    endpoint = (
+        _pooler_engine(engine, "session", **options) if session_pool else create_postgres_engine(engine.url, **options)
+    )
+    writer = DocsKnowledge(
+        db=PostgresDb(db_engine=endpoint, db_schema=reader.content_db.db_schema),
+        url=reader.url,
+        public_url=reader.public_url,
+        embedder=RecordingEmbedder(),
+    )
+    site[reader.url + "/agent.md"] += "\nChanged content.\n"
+    replace = writer.vector_db._replace_page_on
+
+    def fail_after_vectors(conn, content_id, records):
+        replace(conn, content_id, records)
+        raise RuntimeError("injected failure after writing vectors")
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(writer.vector_db, "_replace_page_on", fail_after_vectors)
+            report = await writer.arefresh()
+        assert report.failed_paths == ("/agent.md",)
+        assert reader.read_page("/agent") == before
+        assert writer.refresh().updated == 1
+        assert "Changed content." in reader.read_page("/agent").text
+        with endpoint.connect() as conn:
+            assert conn.connection.driver_connection.autocommit is True
+    finally:
+        if hasattr(writer, "_page_engine"):
+            writer._page_engine.dispose()
+        endpoint.dispose()
+
+
+def test_docs_shared_url_database_and_studio_restart(engine, docs_site):
+    import json
+    from unittest.mock import patch
+
+    from sqlalchemy import event
+
+    from agno.agent import Agent
+    from agno.knowledge import DocsKnowledge
+    from agno.models.openai import OpenAIResponses
+    from agno.os import AgentOS
+    from agno.registry import Registry
+    from agno.tools.studio import StudioTools
+
+    original, _ = docs_site
+    schema = "app_" + uuid4().hex[:10]
+    url = engine.url.set(drivername="postgres").update_query_dict(
+        {"connect_timeout": "9", "application_name": "manuals"}
+    )
+    db = PostgresDb(id="app", db_url=url.render_as_string(hide_password=False), db_schema=schema)
+    seen = []
+
+    @event.listens_for(db.db_engine, "do_connect")
+    def credentials(dialect, record, args, params):
+        seen.append(params["connect_timeout"])
+        params["password"] = engine.url.password
+
+    docs = DocsKnowledge(db=db, url=original.url, embedder=RecordingEmbedder())
+    registry = Registry(models=[OpenAIResponses(id="gpt-5.6-luna")])
+    studio = StudioTools(registry=registry)
+    # Check the database passed to tracing without instrumenting workflows in later tests.
+    with patch("agno.os.app.setup_tracing_for_os") as setup_tracing:
+        agent_os = AgentOS(db=db, registry=registry, knowledge=[docs], tracing=True, telemetry=False)
+    setup_tracing.assert_called_once_with(db=db)
+    assert agent_os.db is docs.content_db is registry.get_db("app") is db
+    assert docs.page_store.backend.db_engine is docs.vector_db.db_engine is db.db_engine
+    try:
+        assert docs.refresh().updated == 2
+        assert docs.refresh().status == "unchanged"
+        pages = docs._pages()
+        assert pages.engine.pool is not db.db_engine.pool
+        assert _advisory_locks(pages) == 0
+        with pages.engine.connect() as conn:
+            assert conn.scalar(text("SHOW application_name")) == "manuals"
+        result = json.loads(
+            studio.create_agent(name="Manual", component_id="manual", instructions="Help.", publish=True)
+        )
+        assert result["ok"], result
+        stored = db.get_config("manual")["config"]
+        assert stored["db"]["id"] == "app" and "db_url" not in stored["db"]
+        assert len(seen) >= 2 and set(seen) == {"9"}
+        restarted = PostgresDb(id="app", db_url=engine.url, db_schema=schema)
+        try:
+            assert Agent.load("manual", db=restarted, strict=True).db is restarted
+        finally:
+            restarted.db_engine.dispose()
+    finally:
+        docs._pages().engine.dispose()
+        db.db_engine.dispose()
