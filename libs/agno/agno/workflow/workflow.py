@@ -5041,6 +5041,7 @@ class Workflow:
         workflow_run_response = WorkflowRunOutput(
             run_id=run_id,
             input=input,
+            additional_data=additional_data,
             session_id=session_id,
             user_id=user_id,
             workflow_id=self.id,
@@ -5252,6 +5253,7 @@ class Workflow:
         workflow_run_response = WorkflowRunOutput(
             run_id=run_id,
             input=input,
+            additional_data=additional_data,
             session_id=session_id,
             user_id=user_id,
             workflow_id=self.id,
@@ -5521,6 +5523,7 @@ class Workflow:
         workflow_run_response = WfRunOutput(
             run_id=run_id,
             input=input,
+            additional_data=additional_data,
             session_id=session_id,
             user_id=user_id,
             workflow_id=self.id,
@@ -6985,6 +6988,7 @@ class Workflow:
         # Media comes off the paused run; WorkflowRunOutput.input carries none of its own.
         execution_input = WorkflowExecutionInput(
             input=run_response.input,
+            additional_data=run_response.additional_data,
             images=run_response.images,
             videos=run_response.videos,
             audio=run_response.audio,
@@ -7132,6 +7136,9 @@ class Workflow:
                     shared_audio=shared_audio,
                     shared_files=shared_files,
                 )
+
+                if i == start_step_index and (user_input or rejection_feedback or kwargs.get("previous_output")):
+                    step_input.additional_data = dict(step_input.additional_data or {})
 
                 # Inject user input into step_input for the first step (the one that was paused)
                 if i == start_step_index and user_input:
@@ -7996,6 +8003,9 @@ class Workflow:
                     shared_audio=shared_audio,
                     shared_files=shared_files,
                 )
+
+                if i == start_step_index and (user_input or rejection_feedback or kwargs.get("previous_output")):
+                    step_input.additional_data = dict(step_input.additional_data or {})
 
                 # Inject user input into step_input for the first step (the one that was paused)
                 if i == start_step_index and user_input:
@@ -9048,6 +9058,7 @@ class Workflow:
         # Media comes off the paused run; WorkflowRunOutput.input carries none of its own.
         execution_input = WorkflowExecutionInput(
             input=run_response.input,
+            additional_data=run_response.additional_data,
             images=run_response.images,
             videos=run_response.videos,
             audio=run_response.audio,
@@ -9223,6 +9234,9 @@ class Workflow:
                     shared_audio=shared_audio,
                     shared_files=shared_files,
                 )
+
+                if i == start_step_index and (user_input or rejection_feedback or kwargs.get("previous_output")):
+                    step_input.additional_data = dict(step_input.additional_data or {})
 
                 # Inject user input into step_input for the first step (the one that was paused)
                 if i == start_step_index and user_input:
@@ -9768,6 +9782,9 @@ class Workflow:
                     shared_audio=shared_audio,
                     shared_files=shared_files,
                 )
+
+                if i == start_step_index and (user_input or rejection_feedback or kwargs.get("previous_output")):
+                    step_input.additional_data = dict(step_input.additional_data or {})
 
                 # Inject user input into step_input for the first step (the one that was paused)
                 if i == start_step_index and user_input:
@@ -10849,6 +10866,7 @@ class Workflow:
         workflow_run_response = WorkflowRunOutput(
             run_id=run_id,
             input=input,
+            additional_data=additional_data,
             session_id=session_id,
             user_id=user_id,
             workflow_id=self.id,
@@ -11128,6 +11146,7 @@ class Workflow:
         workflow_run_response = WorkflowRunOutput(
             run_id=run_id,
             input=input,
+            additional_data=additional_data,
             session_id=session_id,
             user_id=user_id,
             workflow_id=self.id,
