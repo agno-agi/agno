@@ -516,6 +516,14 @@ def test_would_pass_follows_status():
     assert report.status == "ERROR" and report.would_pass is False
 
 
+def test_case_metadata_hides_secrets():
+    metadata = {"api_key": "secret", "owner": "docs", "cache": "redis://:pw-1@host", "note": "db_password=pw-2"}
+    report = SearchEval(search=lambda q: [{"id": 1}], cases=[SearchCase("q", 1, metadata=metadata)]).run()
+    assert report.results[0].metadata["owner"] == "docs"
+    saved = json.dumps(report.to_dict())
+    assert "secret" not in saved and "pw-1" not in saved and "pw-2" not in saved
+
+
 def test_shared_validation_snapshot_and_metadata():
     from agno.eval import run_evals
 

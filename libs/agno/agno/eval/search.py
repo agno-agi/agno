@@ -440,7 +440,7 @@ class SearchEval:
             case.expected,
             case.name,
             case.tags,
-            case.metadata,
+            safe_data(case.metadata),
             case.expect_empty,
             ranked,
             first,

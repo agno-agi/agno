@@ -2265,7 +2265,7 @@ def test_aggregate_runner_cli_and_exit_codes(tmp_path):
     assert cli(evaluations, argv=["--json-output", str(target)]) == 1
     data = json.loads(target.read_text())
     assert list(data["evaluations"]) == ["search", "answers"]
-    assert data["evaluations"]["search"]["metadata"] == {"api_key": "secret", "embedder": "tiny"}
+    assert data["evaluations"]["search"]["metadata"] == {"embedder": "tiny"}
     assert data["evaluations"]["answers"]["cases"][0]["scorers"][0]["passed"]
     assert cli(evaluations, argv=["--suite", "answers", "--tag", "smoke", "--name", "case"]) == 0
     assert cli(evaluations, argv=["--suite", "search", "--limit", "1", "--workers", "1"]) == 1
@@ -2552,6 +2552,22 @@ def test_duplicate_case_names_are_rejected_when_the_suite_is_created(monkeypatch
     assert first.passed == 2
     with pytest.raises(ValueError, match="unique case names"):
         second.compare(first)
+
+
+def test_saved_metadata_drops_credentials_and_keeps_settings(tmp_path):
+    from agno.scorer import OutputScorer
+
+    case = Case("one", "q", agent=StubAgent(), scorers=[OutputScorer()])
+    dest = tmp_path / "out.json"
+    metadata = {
+        "api_key": "dummy-123",
+        "dbpassword": "dummy-000",
+        "max_tokens": 256,
+        "model": {"id": "m", "access_token": "dummy-456", "chunk_size_tokens": 64, "client_secret": "dummy-789"},
+    }
+    assert cli([case], argv=["--json-output", str(dest)], metadata=metadata) == 0
+    payload = json.loads(dest.read_text())
+    assert payload["metadata"] == {"max_tokens": 256, "model": {"id": "m", "chunk_size_tokens": 64}}
 
 
 def test_selection_of_every_case_keeps_thresholds():

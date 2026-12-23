@@ -620,6 +620,9 @@ class TestRedactionKeepsDiagnostics:
             ("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9abcdef", "eyJhbGciOiJIUzI1NiJ9abcdef"),
             ("invalid api_key=supersecretvalue123", "supersecretvalue123"),
             ("token 0123456789abcdef0123456789abcdef", "0123456789abcdef0123456789abcdef"),
+            ("PGPASSWORD=hunter2 psql", "hunter2"),
+            ("redis://:hunter2@cache:6379/0", "hunter2"),
+            ("postgresql://bob:hun@ter2@db/prod", "ter2"),
         ],
     )
     def test_credentials_are_still_redacted(self, text, leak):

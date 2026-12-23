@@ -17,14 +17,14 @@ _SECRET_PATTERNS = [
     # Key-shaped tokens. Asterisks and bullets are included because some providers
     # echo a partially masked key, which should still be normalised to [redacted].
     # Prefixes that are followed by a separator (sk-..., xoxb-...).
-    re.compile(r"\b(?:sk|pk|rk|ghp|gho|xoxb|xoxp|pa)[-_][A-Za-z0-9\-_*•]{8,}", re.IGNORECASE),
+    re.compile(r"\b(?:sk|pk|rk|ghp|gho|github_pat|xoxb|xoxp|pa)[-_][A-Za-z0-9\-_*•]{8,}", re.IGNORECASE),
     # Prefixes that run straight into the key body: Google (AIzaSy...), HuggingFace (hf_...),
     # Jina (jina_...) and AWS access key ids (AKIA/ASIA + 16 uppercase alphanumerics).
     re.compile(r"\bAIza[A-Za-z0-9\-_*•]{10,}"),
     re.compile(r"\b(?:hf|jina)_[A-Za-z0-9\-_*•]{8,}", re.IGNORECASE),
     re.compile(r"\b(?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA)[A-Z0-9]{12,}\b"),
     re.compile(r"\bBearer\s+[A-Za-z0-9\-._~+/]{8,}=*", re.IGNORECASE),
-    re.compile(r"\b(api[-_]?key|access[-_]?token|secret)\s*[=:]\s*\S+", re.IGNORECASE),
+    re.compile(r"\b(\w*(?:api[-_]?key|secret|password)|access[-_]?token)\s*[=:]\s*\S+", re.IGNORECASE),
     # Long hex runs only when labelled as a credential: bare 32-char hex is also the
     # shape of md5 content hashes and chunk ids, which are useful diagnostics.
     re.compile(
@@ -35,7 +35,7 @@ _SECRET_PATTERNS = [
 
 # Credentials embedded in a URL (scheme://user:secret@host). Kept apart from
 # ``_SECRET_PATTERNS`` because only the password is replaced, not the whole match.
-_URL_CREDENTIAL_PATTERN = re.compile(r"([A-Za-z][A-Za-z0-9+.\-]*://[^\s:/@]+):[^\s@]+@")
+_URL_CREDENTIAL_PATTERN = re.compile(r"([A-Za-z][A-Za-z0-9+.\-]*://[^\s:/@]*):[^\s@]+@(?:[^\s/@]*@)?")
 
 
 def redact_secrets(text: str) -> str:
