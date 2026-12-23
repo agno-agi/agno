@@ -620,6 +620,26 @@ def test_an_empty_scan_says_the_channel_was_read_and_a_refused_read_fails(slack)
         browse_source(source(), "run-1", slack=ACCESS)
 
 
+def test_only_later_tasks_for_the_rejected_threads_recover_a_grouped_proposal(slack):
+    first, second = link(slack.old), link(slack.report)
+
+    def proposal(*links, source_id="bugs"):
+        return dict(tool_name="intake_goal_source", tool_args=dict(source_id=source_id, evidence_links=list(links)))
+
+    refused = dict(proposal(first, second), tool_call_error=True, result="Cite one Slack thread per Task proposal")
+    saved = dict(proposal(first), result={"id": "task-1"})
+    matched = dict(proposal(second), result={"id": "task-2"})
+    assert _routine_failure({"tools": [refused, saved, matched]}) is None
+    assert _routine_failure({"tools": [matched, refused, saved]})
+    for unrelated in (
+        saved,
+        dict(proposal(second, source_id="other"), result={"id": "task-2"}),
+        dict(proposal(second), result={}),
+        dict(matched, tool_call_error=True),
+    ):
+        assert _routine_failure({"tools": [refused, saved, unrelated]})
+
+
 def test_what_a_person_is_told_when_slack_cannot_be_read():
     with pytest.raises(ValueError, match="needs a Slack interface on AgentOS"):
         browse_source(source(), "run-1", slack=SlackAccess(interfaces=[]))
@@ -780,6 +800,18 @@ def test_one_thread_is_one_backlog_task_however_often_it_is_scanned(tmp_path, sl
         saved = await call("create_source", goal_id=goal["id"], type="slack", reference="#bugs")
         # The Source is bound to the workspace and channel the name stands for when it is added.
         assert saved["config"] == {"channel_id": "C0BUGS", "team_id": "T0ACME"}
+        # Grouping two threads would let the second one become a new Task on the next scan.
+        links = [link(slack.old), link(slack.report)]
+        grouped = dict(
+            title="Fix exports",
+            brief="Two reports of broken exports",
+            proposal_key="exports",
+            evidence_links=links,
+            evidence_hashes={url: "0" * 64 for url in links},
+        )
+        with pytest.raises(ValueError, match="one Slack thread per Task"):
+            await call("intake", source_id=saved["id"], run_id="grouped", proposal=grouped)
+        assert (await call("list_tasks", goal_id=goal["id"]))[1] == 0
         task = await scan("run-1", "export-500")
         assert task["status"] == "backlog"
         assert [item["link"] for item in task["evidence"]] == [link(slack.report)]
@@ -1057,7 +1089,9 @@ def slack_conversation(channel="C0BUGS", name="bugs", team="T0ACME"):
         channel_name=name,
         event={"user": "U0ALICE"},
     )
-    started = _run_kwargs(event, SimpleNamespace(entity=object()), ((), (), (), ()))
+    started = _run_kwargs(
+        event, SimpleNamespace(entity=object(), company=None, generated_views=False), ((), (), (), ())
+    )
     context = chat()
     context.metadata, context.dependencies = started["metadata"], started["dependencies"]
     assert context.dependencies["Slack channel_id"] == channel and context.metadata["slack_team_id"] == team
@@ -2033,3 +2067,58 @@ async def test_blocked_move_waits_to_create_explicit_slack_replacement(tmp_path,
     for _ in range(2):
         await arehydrate_goal(db, goal, trusted=True)
         assert destinations() == {"feed": "#support", "replacement": "#issues", operator["id"]: "#random"}
+
+
+def test_two_slack_sources_one_proactive_finding(tmp_path, monkeypatch):
+    """Read two Slack threads through a Routine and deliver once, even if it reports the same key again."""
+    from agno.company.bootstrap import _start_company
+    from tests.unit.os.routers.test_company_findings import PILOT
+    from tests.unit.os.routers.test_company_manager_routines import ScriptedModel as RoutineModel
+    from tests.unit.os.test_company_declared_routine_auth import fire
+    from tests.unit.os.test_super_agent_proactive import CHANNEL, CHANNEL_ID, TOKEN, System
+
+    monkeypatch.setenv(proactive.CHANNEL_ENV, CHANNEL)
+    system = System(tmp_path)
+    try:
+        system.slack.token = TOKEN
+        FakeSlack.channels = [{"id": CHANNEL_ID, "name": CHANNEL.lstrip("#")}]
+        sources, calls, links = [], [], []
+        for name, channel_id, stamp, update in (
+            ("sales", "C0SALES", ts(90), "Acme is waiting for production credentials."),
+            ("engineering", "C0ENGINEERING", ts(60), "Pilot integrations can run in the sandbox."),
+        ):
+            FakeSlack.channels.append({"name": name, "id": channel_id})
+            message = {"user": "U0ALICE", "type": "message", "ts": stamp, "text": update}
+            FakeSlack.history[channel_id] = FakeSlack.threads[stamp] = [message]
+            sources.append(Source(id=name, type="slack", reference="#" + name))
+            calls.append(("read_goal_source", {"source_id": name, "path": stamp}))
+            links.append(f"https://acme.slack.com/archives/{channel_id}/p{stamp.replace('.', '')}")
+
+        system.os.company.goals = [
+            Goal(
+                id="pilots",
+                name="Customer pilots",
+                sources=sources,
+                routines=[Routine(name="watch", skills=["scan-sources", "report-finding"])],
+            )
+        ]
+        assert asyncio.run(_start_company(system.os))
+        system.os._mini_agent.model = RoutineModel([*calls, ("report_finding", dict(PILOT, evidence_links=links))])
+        schedule = system.db.get_schedule_by_name("pilots.watch")
+        first = asyncio.run(fire(system, schedule))
+        assert first["status"] == "success", first["error"]
+        assert system.db.get_findings(pending_only=True)[1] == 1
+        assert system.check(item=1, message="Pilot update")["output"]["posted"] == 1
+        again = asyncio.run(fire(system, schedule))
+        assert again["status"] == "success", again["error"]
+        assert again["output"]["findings"] == [dict(first["output"]["findings"][0], created=False)]
+        quiet = system.check()["output"]
+        assert quiet["posted"] == quiet["model_runs"] == 0
+        (post,) = system.slack.posts
+        assert post["channel"] == CHANNEL_ID and all(link in post["text"] for link in links)
+        (saved,) = system.db.get_findings()[0]
+        assert saved["delivery"]["message_ts"] == system.slack.messages[0]["ts"]
+        assert saved["acknowledged_at"] is None and system.db.get_findings(pending_only=True)[1] == 0
+        assert not system.db.get_tasks()[0]
+    finally:
+        system.close()

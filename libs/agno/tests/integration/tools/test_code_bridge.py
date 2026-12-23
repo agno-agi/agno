@@ -979,3 +979,15 @@ def test_max_kernels_does_not_let_a_dead_session_evict_a_live_one(make_code_mode
     live = [sid for sid, s in cm._sessions.items() if s.running]
     assert "live-2" in cm._sessions and "live-3" in cm._sessions
     assert len(live) == 2
+
+
+def test_explicit_error_crosses_the_bridge_as_a_failure(make_code_mode):
+    from agno.tools import ToolResult
+
+    def lookup() -> ToolResult:
+        return ToolResult(content="No matching record", is_error=True)
+
+    cm = make_code_mode(tools=[lookup])
+    result = cm.run(_sid("tool-error"), "try:\n    await lookup()\nexcept Exception as exc:\n    print(exc)")
+    assert result.status == "ok"
+    assert "No matching record" in result.stdout

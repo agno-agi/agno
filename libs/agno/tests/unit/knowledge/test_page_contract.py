@@ -32,13 +32,18 @@ def test_page_public_imports_preserve_types_without_loading_storage():
                     def find_spec(self, fullname, path=None, target=None):
                         blocked = (
                             "sqlalchemy", "psycopg", "pgvector", "agno.vectordb", "regex",
-                            "agno.knowledge.page._coordinator", "agno.knowledge.page._source",
+                            "agno.knowledge.page._coordinator", *blocked_modules,
                         )
                         if any(fullname == name or fullname.startswith(name + ".") for name in blocked):
                             raise AssertionError("Page types eagerly imported " + fullname)
 
+                blocked_modules = ("agno.knowledge.page._source",)
                 sys.meta_path.insert(0, BlockStorageImports())
-                from agno.knowledge import page
+                import agno.knowledge as knowledge
+                assert "SearchResultFormat" in knowledge.__all__
+                assert "agno.knowledge.page.search" not in sys.modules
+                from agno.knowledge import SearchResultFormat, page
+                assert SearchResultFormat is page.SearchResultFormat
                 from agno.knowledge.page import types
 
                 expected = {
@@ -74,6 +79,12 @@ def test_page_public_imports_preserve_types_without_loading_storage():
                 # The transform is a pure source callable; it loads no storage either.
                 assert page.DocumentationMarkdown(profile="markdown")("x", path="/x.md") == "x"
                 assert page.normalize_mdx("<Note>hi</Note>\\n") == "**Note:** hi\\n"
+                # Conversion of an existing result does not need the discovery reader.
+                blocked_modules = ("agno.knowledge.reader.llms_txt_reader", "bs4")
+                hit = page.SearchHit(path="/foo.md.md", url="https://example.org/foo.md",
+                    title="Foo", content="text", revision="r", rank=1, chunk_id="c", score=1.0)
+                result = page.SearchResultFormat().format(page.SearchResult(results=(hit,)))
+                assert page.to_page_path(result["results"][0]["path"]) == hit.path
                 assert "agno.knowledge.knowledge" not in sys.modules
             """),
         ],

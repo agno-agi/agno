@@ -9,12 +9,21 @@ class EvalType(str, Enum):
     AGENT_AS_JUDGE = "agent_as_judge"
     PERFORMANCE = "performance"
     RELIABILITY = "reliability"
+    SUITE = "suite"
 
 
 class EvalFilterType(str, Enum):
     AGENT = "agent"
     TEAM = "team"
     WORKFLOW = "workflow"
+
+
+class EvalRunStatus(str, Enum):
+    PASS = "PASS"
+    FAIL = "FAIL"
+    RUNNING = "RUNNING"
+    ERROR = "ERROR"
+    CANCELLED = "CANCELLED"
 
 
 class EvalRunRecord(BaseModel):

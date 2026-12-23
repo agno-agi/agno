@@ -14,11 +14,13 @@ from agno.db.base import AsyncBaseDb
 from agno.db.postgres import AsyncPostgresDb, PostgresDb
 from agno.db.sqlite import AsyncSqliteDb, SqliteDb
 from agno.db.utils import db_from_dict
+from agno.registry import Registry
 
 EMPTY_COUNTS = {
     "projects": 0,
     "routines": 0,
     "sources": 0,
+    "findings": 0,
     "tasks": dict.fromkeys(["backlog", "ready", "in_progress", "in_review", "done", "cancelled"], 0),
 }
 
@@ -224,7 +226,8 @@ async def test_configuration_roundtrip(db, loader):
     elif loader == "resolver":
         reopened = db_from_dict(data)
     else:
-        reopened = Agent.from_dict(Agent(db=db, telemetry=False).to_dict()).db
+        # Saved configs omit the PostgreSQL URL, so the database is resolved by id.
+        reopened = Agent.from_dict(Agent(db=db, telemetry=False).to_dict(), registry=Registry(dbs=[db])).db
     assert type(reopened) is type(db)
     try:
         assert reopened.goals_table_name == db.goals_table_name

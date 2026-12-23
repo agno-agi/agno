@@ -20,6 +20,12 @@ def db_fallback_divergence(config: Dict[str, Any], fallback_db: Any) -> Optional
     if not isinstance(db_config, dict):
         return None
     fallback = fallback_db.to_dict() if fallback_db is not None else {}
+    # A registered PostgreSQL endpoint can rotate credentials. Compare its
+    # stable identity, schema and tables, not an obsolete DSN on a legacy row.
+    if db_config.get("type") in ("postgres", "async_postgres") and db_config.get("id"):
+        from agno.db.utils import db_reference
+
+        db_config = db_reference(db_config)
     return sorted(
         key
         for key, value in db_config.items()

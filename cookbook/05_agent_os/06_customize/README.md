@@ -34,7 +34,39 @@ Every example listens on port 7777. Start one at a time.
 | `response_middleware.py` | Observe JSON and SSE body frames with a public ASGI wrapper and no private response imports. |
 | `custom_events.py` | Carry a typed custom tool event through the AgentOS SSE stream. |
 | `dependencies.py` | Resolve an instruction template from request-scoped JSON dependencies. |
-| `cors_and_security_key.py` | Replace the allowed browser origins and enforce Bearer authentication with `AgnoAPISettings`. |
+| `cors_and_security_key.py` | Set browser origins, require a Bearer token with `AgentOSSettings`, and serve docs only in development. |
+
+## API documentation
+
+By default, AgentOS serves Swagger UI at `/docs`, ReDoc at `/redoc`, and the
+OpenAPI schema at `/openapi.json`. Pass `docs_enabled` directly to `AgentOS`
+to serve them only in development.
+
+```python
+import os
+
+from agno.os import AgentOS, AgentOSSettings
+
+agent_os = AgentOS(
+    agents=agents,
+    db=db,
+    docs_enabled=os.getenv("RUNTIME_ENV", "dev") == "dev",
+    settings=AgentOSSettings(os_security_key=os.environ["OS_SECURITY_KEY"]),
+)
+```
+
+If you omit `docs_enabled`, AgentOS uses `settings.docs_enabled`, which
+defaults to the `DOCS_ENABLED` environment variable or `True` when unset.
+Passing `True` or `False` directly overrides that value for this instance
+and leaves the supplied settings unchanged. Existing imports of
+`AgnoAPISettings` from `agno.os.settings` still work.
+
+If you supply a FastAPI `base_app`, it keeps its own docs routes unless you
+pass `docs_enabled=False` directly to `AgentOS`. Passing it also puts
+`/docs`, `/redoc`, `/openapi.json` and `/docs/oauth2-redirect` behind the
+same authentication as other routes, so your own handlers at those paths
+need a token. Explicit authentication exclusions still apply. Without
+`docs_enabled=False`, those four paths stay public.
 
 ## Run the servers
 

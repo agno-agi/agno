@@ -55,6 +55,7 @@ from agno.media.storage.base import AsyncMediaStorage, MediaStorage
 from agno.memory import MemoryManager
 from agno.metrics import SessionMetrics
 from agno.models.base import Model
+from agno.models.decision.base import DecisionModel
 from agno.models.fallback import FallbackConfig
 from agno.models.message import Message
 
@@ -83,7 +84,7 @@ from agno.utils.safe_formatter import SafeFormatter
 class Agent:
     # --- Agent settings ---
     # Model for this Agent
-    model: Optional[Model] = None
+    model: Optional[Union[Model, DecisionModel]] = None
     # Fallback models tried when the primary model fails
     fallback_models: Optional[List[Union[Model, str]]] = None
     # Fallback configuration for model failures (advanced: error-specific routing)
@@ -297,6 +298,9 @@ class Agent:
     add_learnings_to_context: bool = True
 
     # --- Extra Messages ---
+    # Application data sent before the current user message, excluded from conversation history.
+    # A callable may request run_input, run_context, session, session_state and the agent or team.
+    context: Optional[Union[str, Callable]] = None
     # A list of extra messages added after the system message and before the user message.
     # Use these for few-shot learning or to provide additional context to the Model.
     # Note: these are not retained in memory, they are added directly to the messages sent to the model.
@@ -416,7 +420,7 @@ class Agent:
     def __init__(
         self,
         *,
-        model: Optional[Union[Model, str]] = None,
+        model: Optional[Union[Model, DecisionModel, str]] = None,
         fallback_config: Optional[FallbackConfig] = None,
         fallback_models: Optional[List[Union[Model, str]]] = None,
         name: Optional[str] = None,
@@ -496,6 +500,7 @@ class Agent:
         resolve_in_context: bool = True,
         learning: Optional[Union[bool, LearningMachine]] = None,
         add_learnings_to_context: bool = True,
+        context: Optional[Union[str, Callable]] = None,
         additional_input: Optional[List[Union[str, Dict, BaseModel, Message]]] = None,
         user_message_role: str = "user",
         build_user_context: bool = True,
@@ -678,6 +683,7 @@ class Agent:
         self.resolve_in_context = resolve_in_context
         self.learning = learning
         self.add_learnings_to_context = add_learnings_to_context
+        self.context = context
         self.additional_input = additional_input
         self.user_message_role = user_message_role
         self.build_user_context = build_user_context
@@ -1052,8 +1058,15 @@ class Agent:
         return _storage.to_dict(self)
 
     @classmethod
-    def from_dict(cls, data: Dict[str, Any], registry: Optional[Registry] = None, strict: bool = False) -> "Agent":
-        return _storage.from_dict(cls, data=data, registry=registry, strict=strict)
+    def from_dict(
+        cls,
+        data: Dict[str, Any],
+        registry: Optional[Registry] = None,
+        strict: bool = False,
+        *,
+        db: Optional["BaseDb"] = None,
+    ) -> "Agent":
+        return _storage.from_dict(cls, data=data, registry=registry, strict=strict, db=db)
 
     def save(
         self,
@@ -1945,7 +1958,7 @@ def get_agent_by_id(
             external_agent._stage = row.get("stage")
             return external_agent
 
-        agent = Agent.from_dict(cfg, registry=registry, strict=strict)
+        agent = Agent.from_dict(cfg, registry=registry, strict=strict, db=db)
         agent.id = id
         agent._version = row.get("version")
         agent._stage = row.get("stage")
@@ -2080,7 +2093,11 @@ def get_agents_from_components(
                             log_error(f"Agent {component_id} cannot be rebuilt from its config: {e}")
                             agent = unavailable_external_agent(agent_config, component_id, db, str(e))
                     else:
-                        agent = Agent.from_dict(agent_config, registry=registry, strict=False)
+                        # Listing does not bind a fallback. Resolve the catalog only for its own id
+                        # so an unavailable runtime store can still be listed with db=None.
+                        reference = agent_config.get("db")
+                        catalog = db if isinstance(reference, dict) and reference.get("id") == db.id else None
+                        agent = Agent.from_dict(agent_config, registry=registry, strict=False, db=catalog)
                         agent.id = component_id
                     agent._version = component.get("current_version")
                     agent._stage = config.get("stage")

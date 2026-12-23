@@ -8,10 +8,15 @@ from types import SimpleNamespace
 import pytest
 
 from agno.eval import suite
-from agno.eval.suite import Case, CaseResult, JudgeMode, SuiteResult, acli, arun_cases, cli, run_cases
+from agno.eval.suite import Case, CaseResult, EvalSuite, JudgeMode, SuiteResult, acli, arun_cases, cli, run_cases
 from agno.models.response import ToolExecution
 from agno.run.agent import RunErrorEvent, RunOutput, ToolCallCompletedEvent, ToolCallStartedEvent
 from agno.run.base import RunStatus
+
+
+def _counts(summary: dict) -> dict:
+    """The summary's counts and status, without its duration and metrics."""
+    return {key: summary[key] for key in ("total", "passed", "failed", "status")}
 
 
 def _output(**kwargs):
@@ -120,9 +125,10 @@ def _install_fake_evals(
             self.kwargs = kwargs
             judge_instances.append(self)
 
-        async def arun(self, *, input, output):
+        async def arun(self, *, input, output, run_metrics=None):
             self.input = input
             self.output = output
+            self.run_metrics = run_metrics
             if judge_delay:
                 await asyncio.sleep(judge_delay)
             if judge_error is not None:
@@ -174,6 +180,57 @@ def test_case_with_falsy_checks_raises():
         Case(name="x", agent=StubAgent(), input="q", criteria="")
     with pytest.raises(ValueError, match="has no checks"):
         Case(name="x", agent=StubAgent(), input="q", expected_tool_calls=())
+
+
+def test_run_cases_accepts_an_eval_suite(monkeypatch):
+    # The wrapper stands in for its cases, so one file can serve a suite and run it in CI.
+    _install_fake_evals(monkeypatch)
+    eval_suite = EvalSuite(id="s", cases=(_make_case(name="a", tags=("smoke",)), _make_case(name="b")))
+
+    result = run_cases(eval_suite, tag="smoke")
+
+    assert [r.name for r in result.results] == ["a"]
+    assert cli(eval_suite, argv=["--list"]) == 0
+
+
+def test_judge_metrics_are_added_to_the_case_run_metrics(monkeypatch):
+    # The judge gets a copy of the case's run metrics, and the payload carries the copy.
+    from agno.metrics import RunMetrics
+
+    judge_instances, _ = _install_fake_evals(monkeypatch)
+    run_metrics = RunMetrics(input_tokens=10, output_tokens=5, total_tokens=15)
+    case = _make_case(agent=StubAgent(output=_output(content="stub response", metrics=run_metrics)))
+
+    result = run_cases([case])
+    # The judge adds its own tokens to the copy it was given, as accumulate_eval_metrics does.
+    judge_instances[0].run_metrics.total_tokens += 7
+
+    assert judge_instances[0].run_metrics is not run_metrics
+    assert result.to_dict()["cases"][0]["metrics"]["total_tokens"] == 22
+    # The run itself, which a cached session holds, keeps only the agent's tokens.
+    assert run_metrics.total_tokens == 15
+
+
+def test_suite_summary_sums_the_case_metrics_and_each_case_links_its_run(monkeypatch):
+    # The summary carries the suite's totals, as a workflow run sums its steps', and each case its run id.
+    from agno.metrics import RunMetrics
+
+    _install_fake_evals(monkeypatch)
+    cases = [
+        _make_case(
+            name=name,
+            agent=StubAgent(
+                output=_output(content="ok", run_id=f"run-{name}", metrics=RunMetrics(total_tokens=tokens))
+            ),
+        )
+        for name, tokens in (("a", 10), ("b", 5))
+    ]
+
+    payload = run_cases(cases).to_dict()
+
+    assert payload["summary"]["metrics"]["total_tokens"] == 15
+    assert payload["summary"]["duration_seconds"] == round(sum(c["duration_seconds"] for c in payload["cases"]), 3)
+    assert [c["run_id"] for c in payload["cases"]] == ["run-a", "run-b"]
 
 
 def test_empty_expected_tool_calls_with_criteria_skips_reliability(monkeypatch):
@@ -302,7 +359,14 @@ def test_unknown_tag_returns_empty_suite(monkeypatch):
     assert agent.run_count == 0
     # An empty selection must not green-light a CI gate comparing == "PASS"
     assert result.status == "FAIL"
-    assert result.to_dict()["summary"] == {"total": 0, "passed": 0, "failed": 0, "status": "FAIL"}
+    assert result.to_dict()["summary"] == {
+        "total": 0,
+        "passed": 0,
+        "failed": 0,
+        "status": "FAIL",
+        "duration_seconds": 0.0,
+        "metrics": None,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -383,6 +447,22 @@ def test_cancelled_run_is_not_judged(monkeypatch):
     assert reliability_instances == []
 
 
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="Task.cancelling() needed to tell a real cancel apart")
+def test_cancelled_error_raised_inside_a_case_fails_only_that_case(monkeypatch):
+    # A tool can raise CancelledError while the task itself is not cancelled; the suite goes on.
+    _install_fake_evals(monkeypatch)
+    cases = [
+        _make_case(name="raises", agent=StubAgent(error=asyncio.CancelledError())),
+        _make_case(name="answers", agent=StubAgent(output=_output(content="ok"))),
+    ]
+
+    results = run_cases(cases).results
+
+    assert results[0].error == "agent: CancelledError"
+    assert results[0].passed is False
+    assert results[1].error is None
+
+
 def test_team_labels_errors_as_team(monkeypatch):
     # A team reports failures as 'team:', not 'agent:' - the label follows team=.
     _install_fake_evals(monkeypatch)
@@ -443,7 +523,7 @@ def test_cancelled_run_aborts_the_suite_and_records_skipped_cases(monkeypatch):
     # disagree with to_dict() about how many cases the suite accounted for.
     assert ended == [("interrupted", False), ("never_run", True)]
     payload = result.to_dict()
-    assert payload["summary"] == {"total": 2, "passed": 0, "failed": 2, "status": "FAIL"}
+    assert _counts(payload["summary"]) == {"total": 2, "passed": 0, "failed": 2, "status": "FAIL"}
     assert [case["skipped"] for case in payload["cases"]] == [False, True]
 
 
@@ -886,7 +966,9 @@ def test_to_dict_matches_contract(monkeypatch):
 
     payload = run_cases([case]).to_dict()
 
-    assert payload["summary"] == {"total": 1, "passed": 1, "failed": 0, "status": "PASS"}
+    assert _counts(payload["summary"]) == {"total": 1, "passed": 1, "failed": 0, "status": "PASS"}
+    assert list(payload["summary"]) == ["total", "passed", "failed", "status", "duration_seconds", "metrics"]
+    assert payload["summary"]["duration_seconds"] == payload["cases"][0]["duration_seconds"]
     case_payload = payload["cases"][0]
     assert list(case_payload.keys()) == [
         "name",
@@ -908,6 +990,8 @@ def test_to_dict_matches_contract(monkeypatch):
         "score_value",
         "score_passed",
         "score_reason",
+        "metrics",
+        "run_id",
     ]
     assert case_payload["name"] == "capital_of_france"
     assert case_payload["agent_id"] == "geo-agent"
@@ -935,7 +1019,7 @@ def test_failed_suite_summary(monkeypatch):
     _install_fake_evals(monkeypatch, judge_passed=False)
     payload = run_cases([_make_case(name="a"), _make_case(name="b")]).to_dict()
 
-    assert payload["summary"] == {"total": 2, "passed": 0, "failed": 2, "status": "FAIL"}
+    assert _counts(payload["summary"]) == {"total": 2, "passed": 0, "failed": 2, "status": "FAIL"}
 
 
 # ---------------------------------------------------------------------------
@@ -1201,7 +1285,7 @@ def test_cli_json_output_writes_payload(monkeypatch, tmp_path):
 
     assert exit_code == 0
     payload = json.loads(json_path.read_text(encoding="utf-8"))
-    assert payload["summary"] == {"total": 1, "passed": 1, "failed": 0, "status": "PASS"}
+    assert _counts(payload["summary"]) == {"total": 1, "passed": 1, "failed": 0, "status": "PASS"}
     assert payload["cases"][0]["name"] == "json_case"
 
 
@@ -1680,16 +1764,16 @@ def test_case_scorer_inside_timeout_and_gradeable_only(monkeypatch):
 
 
 def test_suite_to_dict_is_additive(monkeypatch):
-    # With no scorer configured the payload is byte-identical except for the three new
-    # null keys at the end of the case payload. This is the frozen CI contract.
+    # With no scorer configured the payload is byte-identical except for the new keys
+    # appended at the end of the case payload. This is the frozen CI contract.
     _install_fake_evals(monkeypatch)
 
     payload = run_cases([_make_case()]).to_dict()
 
     case_payload = payload["cases"][0]
     keys = list(case_payload.keys())
-    assert keys[-3:] == ["score_value", "score_passed", "score_reason"]
-    assert keys[:-3] == [
+    assert keys[-5:] == ["score_value", "score_passed", "score_reason", "metrics", "run_id"]
+    assert keys[:-5] == [
         "name",
         "agent_id",
         "team_id",
@@ -1998,3 +2082,66 @@ def test_message_input_with_content_parts_gives_the_judge_the_text_parts_only(mo
     run_cases([_make_case(input=message)])
 
     assert judge_instances[0].input == "What colour is this image?\nOne word."
+
+
+@pytest.mark.parametrize("target", ["agent", "team"])
+@pytest.mark.parametrize("override", [False, True])
+async def test_grounding_uses_case_and_target_scope(target, override):
+    from unittest.mock import AsyncMock
+
+    from agno.knowledge.document import Document
+    from agno.scorer import GroundednessScorer
+    from agno.scorer.judge import BinaryJudgeResponse
+
+    runner = StubAgent()
+    runner.knowledge_filters = {"org": "one", "department": "default"}
+    runner.user_id = "owner"
+    search = AsyncMock(return_value=[Document(id="a", content="evidence")])
+    scorer = GroundednessScorer("openai:test", knowledge=SimpleNamespace(asearch=search))
+    scorer._evaluator = SimpleNamespace(
+        arun=AsyncMock(return_value=SimpleNamespace(content=BinaryJudgeResponse(passed=True, reason="ok")))
+    )
+    case = Case(
+        name="filtered",
+        input="q",
+        scorer=scorer,
+        knowledge_filters={"department": "allowed"} if override else None,
+        user_id="caller" if override else None,
+        **{target: runner},
+    )
+    result = (await arun_cases([case])).results[0]
+    assert result.error is None and result.score.passed
+    search.assert_awaited_once_with(
+        "q",
+        user_id="caller" if override else "owner",
+        filters={"org": "one", "department": "allowed" if override else "default"},
+    )
+    assert runner.knowledge_filters["department"] == "default"
+
+
+@pytest.mark.parametrize("validation", [False, True])
+async def test_reference_errors_do_not_publish_private_inputs(validation):
+    from unittest.mock import AsyncMock
+
+    from pydantic import BaseModel
+
+    from agno.scorer import JudgeScorer
+
+    class Credentials(BaseModel):
+        password: int
+
+    def resolve(run, case):
+        assert case.name == "private"
+        if validation:
+            Credentials.model_validate({"password": "synthetic-private-value"})
+        raise ValueError("synthetic-private-value")
+
+    scorer = JudgeScorer("openai:test", reference=resolve)
+    scorer._evaluator = SimpleNamespace(arun=AsyncMock())
+    case = Case(name="private", input="q", agent=StubAgent(), scorer=scorer)
+    suite_result = await arun_cases([case])
+    result = suite_result.results[0]
+    assert result.score is None
+    assert ("ValidationError" if validation else "ValueError") in result.error
+    assert "synthetic-private-value" not in json.dumps(suite_result.to_dict())
+    scorer._evaluator.arun.assert_not_awaited()

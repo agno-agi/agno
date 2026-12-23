@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+from inspect import Parameter, signature
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -22,6 +23,8 @@ if TYPE_CHECKING:
     from agno.agent.agent import Agent
     from agno.fs.toolkit import FileSystemTools
     from agno.offload.store import ResultStore
+
+from pydantic.fields import FieldInfo
 
 from agno.metrics import MessageMetrics
 from agno.models.base import Model
@@ -705,6 +708,8 @@ def determine_tools_for_model(
         )
 
     # Update the session state for the functions
+    if _functions or agent.context is not None:
+        run_context._bind_references(run_response)
     if _functions:
         # Check if any functions need media before collecting
         needs_media = any(
@@ -806,6 +811,51 @@ def handle_user_input_update(agent: Agent, tool: ToolExecution):
         if not tool.tool_args:
             tool.tool_args = {}
         tool.tool_args[field.name] = field.value
+
+
+def refuse_blank_answer(
+    agent: Agent, run_messages: RunMessages, tool: ToolExecution, functions: Optional[Dict[str, Function]] = None
+) -> bool:
+    """Refuse a user-input tool call whose required field a person left blank or None, instead of running it.
+
+    A parameter with a default in the tool's signature is optional: every user-input field is marked required,
+    so the signature decides. tool_args holds what the model supplied. A blank value the model supplied is its
+    own argument and is kept; a person clearing a value the model prefilled is refused like any other blank answer.
+    """
+
+    def is_blank(value: Any) -> bool:
+        return isinstance(value, str) and not value.strip()
+
+    function = (functions or {}).get(tool.tool_name or "")
+    try:
+        parameters = signature(function.entrypoint).parameters if function and function.entrypoint else {}
+    except (TypeError, ValueError):
+        parameters = {}
+    # A pydantic Field default without a value (Field(...), Field(description=...)) keeps the parameter required.
+    optional = {
+        name
+        for name, parameter in parameters.items()
+        if parameter.default is not Parameter.empty
+        and not (isinstance(parameter.default, FieldInfo) and parameter.default.is_required())
+    }
+    model_args = tool.tool_args or {}
+    blank = [
+        field.name
+        for field in tool.user_input_schema or []
+        if field.required
+        and field.name not in optional
+        and (field.value is None or is_blank(field.value))
+        and not is_blank(model_args.get(field.name))
+    ]
+    if not blank:
+        return False
+    tool.confirmation_note = f"Required input was left blank: {', '.join(blank)}"
+    reject_tool_call(agent, run_messages, tool, functions=functions)
+    tool.requires_user_input = False
+    tool.answered = True
+    tool.confirmed = False
+    tool.tool_call_error = True
+    return True
 
 
 def handle_get_user_input_tool_update(
@@ -1060,12 +1110,14 @@ async def arun_tool(
             if call_result.event == ModelResponseEvent.tool_call_paused.value and call_result.tool_executions:
                 # A resumed tool asked again: the call stays paused with the new questions
                 paused_tool = call_result.tool_executions[0]
-                tool.requires_user_input = True
+                tool.requires_user_input = paused_tool.requires_user_input
                 tool.answered = None
                 # A new question: a decline of the last one does not carry over
                 tool.confirmed = None
                 tool.confirmation_note = None
                 tool.user_input_schema = paused_tool.user_input_schema
+                tool.requires_url_action = paused_tool.requires_url_action
+                tool.url_requests = paused_tool.url_requests
                 tool.resume_state = paused_tool.resume_state
                 tool.pause_source = paused_tool.pause_source
                 tool.pause_id = paused_tool.pause_id
@@ -1131,13 +1183,20 @@ async def aresume_paused_tool(
     tool: ToolExecution,
     functions: Optional[Dict[str, Function]] = None,
     stream_events: bool = False,
+    team_mode: bool = False,
 ) -> AsyncIterator[RunOutputEvent]:
-    """Resume a tool that paused mid-call, handing it its stored record and the user's answers."""
+    """Resume a tool that paused mid-call, handing it its stored record and the user's answers.
+
+    team_mode=True when a team resumes its own tool: ``agent`` and ``run_response`` are then the team's.
+    """
     from copy import deepcopy
 
     from agno.run.requirement import RunRequirement
 
-    answers = {field.name: field.value for field in tool.user_input_schema or []}
+    if tool.requires_url_action:
+        answers: Dict[str, Any] = {"action": "accept" if tool.confirmed is True else None}
+    else:
+        answers = {field.name: field.value for field in tool.user_input_schema or []}
     asked = tool.resume_state
     # The question as asked and answered: the tool's own fields are replaced if it asks again
     answered_requirement = next((req for req in run_response.requirements or [] if req.tool_execution is tool), None)
@@ -1147,7 +1206,13 @@ async def aresume_paused_tool(
     token = tool_resume.set(ToolResume(state=asked or {}, answers=answers, declined=tool.confirmed is False))
     try:
         async for event in arun_tool(
-            agent, run_response, run_messages, tool, functions=functions, stream_events=stream_events
+            agent,
+            run_response,
+            run_messages,
+            tool,
+            functions=functions,
+            stream_events=stream_events,
+            team_mode=team_mode,
         ):
             yield event
     finally:
@@ -1186,6 +1251,7 @@ async def aresume_paused_tool(
         run_response.requirements = kept + [answered_record, RunRequirement(tool_execution=tool)]
         return
     tool.requires_user_input = False
+    tool.requires_url_action = False
     tool.answered = True
     tool.resume_state = None
 
@@ -1193,7 +1259,7 @@ async def aresume_paused_tool(
 def _refuse_mid_call_pause(run_response: RunOutput) -> None:
     """Refuse a sync continue of a call paused mid-call, before any tool runs: only acontinue_run can resume it."""
     for _t in run_response.tools or []:
-        if _t.requires_user_input is True and _t.resume_state is not None:
+        if (_t.requires_user_input is True or _t.requires_url_action is True) and _t.resume_state is not None:
             raise ValueError(f"Tool {_t.tool_name} paused mid-call; continue the run with acontinue_run")
 
 
@@ -1235,6 +1301,10 @@ def handle_tool_call_updates(
             handle_ask_user_tool_update(agent, run_messages=run_messages, tool=_t, run_response=run_response)
             _t.requires_user_input = False
             _t.answered = True
+
+        # A required field answered with a blank: the call is refused, not run
+        elif _t.requires_user_input is True and refuse_blank_answer(agent, run_messages, _t, functions=_functions):
+            _maybe_create_audit_approval(agent, _t, run_response, "rejected")
 
         # Case 4: Handle user input required tools
         elif _t.requires_user_input is not None and _t.requires_user_input is True:
@@ -1290,6 +1360,10 @@ def handle_tool_call_updates_stream(
             _t.requires_user_input = False
             _t.answered = True
 
+        # A required field answered with a blank: the call is refused, not run
+        elif _t.requires_user_input is True and refuse_blank_answer(agent, run_messages, _t, functions=_functions):
+            _maybe_create_audit_approval(agent, _t, run_response, "rejected")
+
         # Case 4: Handle user input required tools
         elif _t.requires_user_input is not None and _t.requires_user_input is True:
             handle_user_input_update(agent, tool=_t)
@@ -1332,7 +1406,7 @@ async def ahandle_tool_call_updates(
             )
             await _amaybe_create_audit_approval(agent, _t, run_response, "approved")
         # A tool that paused mid-call resumes with the answers, and may ask again
-        elif _t.requires_user_input is True and _t.resume_state is not None:
+        elif (_t.requires_user_input is True or _t.requires_url_action is True) and _t.resume_state is not None:
             async for _ in aresume_paused_tool(agent, run_response, run_messages, _t, functions=_functions):
                 pass
         # Case 3a: Agentic user input required
@@ -1351,6 +1425,10 @@ async def ahandle_tool_call_updates(
             )
             _t.requires_user_input = False
             _t.answered = True
+        # A required field answered with a blank: the call is refused, not run
+        elif _t.requires_user_input is True and refuse_blank_answer(agent, run_messages, _t, functions=_functions):
+            await _amaybe_create_audit_approval(agent, _t, run_response, "rejected")
+
         # Case 4: Handle user input required tools
         elif _t.requires_user_input is not None and _t.requires_user_input is True:
             handle_user_input_update(agent, tool=_t)
@@ -1398,7 +1476,7 @@ async def ahandle_tool_call_updates_stream(
             )
             await _amaybe_create_audit_approval(agent, _t, run_response, "approved")
         # A tool that paused mid-call resumes with the answers, and may ask again
-        elif _t.requires_user_input is True and _t.resume_state is not None:
+        elif (_t.requires_user_input is True or _t.requires_url_action is True) and _t.resume_state is not None:
             async for event in aresume_paused_tool(
                 agent, run_response, run_messages, _t, functions=_functions, stream_events=stream_events
             ):
@@ -1419,6 +1497,10 @@ async def ahandle_tool_call_updates_stream(
             )
             _t.requires_user_input = False
             _t.answered = True
+        # A required field answered with a blank: the call is refused, not run
+        elif _t.requires_user_input is True and refuse_blank_answer(agent, run_messages, _t, functions=_functions):
+            await _amaybe_create_audit_approval(agent, _t, run_response, "rejected")
+
         # Case 4: Handle user input required tools
         elif _t.requires_user_input is not None and _t.requires_user_input is True:
             handle_user_input_update(agent, tool=_t)

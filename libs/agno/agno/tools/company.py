@@ -16,10 +16,18 @@ from pydantic import BeforeValidator
 
 from agno.company.context import ContextRef, read_permissions
 from agno.company.declarations import Goal, Routine, RoutineSkill, Source
+from agno.company.findings import _afilter_finding_counts, _filter_finding_counts
 from agno.company.intake import corrected_proposal_source, retry_source, scans_sources
 from agno.company.manager import AsyncCompanyManager, CompanyManager
 from agno.company.playbook import PageNotFound
-from agno.company.routines import _require_routine_goal, _RoutineAuthorization, _run_kind
+from agno.company.routines import (
+    _FINDINGS_ONLY_NOTE,
+    _findings_only,
+    _findings_only_config,
+    _require_routine_goal,
+    _RoutineAuthorization,
+    _run_kind,
+)
 from agno.company.sources import SourceNotFound, SourceUnavailable, is_remote_git
 from agno.db.base import AsyncBaseDb
 from agno.db.schemas.goals import ObjectiveChanged
@@ -96,6 +104,7 @@ def _added_source(row: Dict[str, Any]) -> str:
 _OptionalString = Annotated[Optional[str], BeforeValidator(_empty_to_none)]
 _OptionalInt = Annotated[Optional[int], BeforeValidator(_empty_to_none)]
 _OptionalBool = Annotated[Optional[bool], BeforeValidator(_empty_to_none)]
+_OptionalEvidenceLinks = Annotated[Optional[List[str]], BeforeValidator(_empty_to_none)]
 _OptionalSourceConfig = Annotated[Optional[Dict[str, Union[str, int, List[str]]]], BeforeValidator(_empty_to_none)]
 _OptionalContext = Annotated[Optional[List[ContextRef]], BeforeValidator(_empty_to_none)]
 _OptionalRoutineSkills = Annotated[Optional[List[RoutineSkill]], BeforeValidator(_empty_to_none)]
@@ -165,6 +174,11 @@ async def _apermission(resource, action, run_context):
     authority = _authority(run_context)
     if authority is not None:
         await authority.arequire(resource, action)
+
+
+def _require_proposals(run_context):
+    if _findings_only(run_context):
+        raise PermissionError("This Routine reports Findings only. Add propose-task to allow proposals.")
 
 
 def _require_plain_proposal(run_context):
@@ -242,9 +256,13 @@ def _conversation_workspace(run_context):
     return (getattr(run_context, "metadata", None) or {}).get("slack_team_id")
 
 
-def _reads_slack(sources):
-    """Whether any of a Goal's Sources is a Slack channel, so its new Routines only propose."""
-    return any((source["type"] if isinstance(source, dict) else source.type) == "slack" for source in sources)
+def _skip_auto_accept(schedule, sources):
+    """Explain why a new Routine in chat should have no personal auto-accept grant."""
+    if _findings_only_config(schedule["payload"]["metadata"]):
+        return _FINDINGS_ONLY_NOTE
+    if any((source["type"] if isinstance(source, dict) else source.type) == "slack" for source in sources):
+        return _SLACK_PROPOSAL_ONLY
+    return None
 
 
 def _chat_sources(sources, agent, team, run_context):
@@ -406,9 +424,12 @@ def _with_setup(goal, sources, plans):
 
 def _page(result, limit, page, **notes):
     rows, total = result
-    from agno.db.schemas.tasks import public_task
+    from agno.db.schemas.tasks import public_task, task_revision
 
     rows = [public_task(row) if isinstance(row, dict) and "transitions" in row else row for row in rows]
+    for row in rows:
+        if isinstance(row, dict) and row.get("status") == "backlog" and "brief" in row:
+            row["revision"] = task_revision(row)
     return _public_json(
         {
             "data": rows,
@@ -417,6 +438,14 @@ def _page(result, limit, page, **notes):
         },
         default=str,
     )
+
+
+def _findings_page(result, limit, page):
+    from agno.company.findings import Finding
+
+    rows, total = result
+    public_rows = [Finding.model_validate(row).model_dump(mode="json") for row in rows]
+    return _page((public_rows, total), limit, page)
 
 
 class CompanyTools(Toolkit):
@@ -474,6 +503,9 @@ class CompanyTools(Toolkit):
             "add_goal_source",
             "read_goal_source",
             "intake_goal_source",
+            "report_finding",
+            "list_goal_findings",
+            "acknowledge_goal_findings",
             "create_company_goal",
             "create_goal_routine",
             "update_goal_objective",
@@ -513,6 +545,10 @@ class CompanyTools(Toolkit):
         agent_os = self._agent_os_ref() if self._agent_os_ref else None
         return bool(getattr(agent_os, "authorization", None))
 
+    def _company_config(self):
+        owner = self._agent_os_ref() if self._agent_os_ref else None
+        return owner.company if owner is not None and owner._company_db is self.db else None
+
     def _sync(self):
         if isinstance(self.db, AsyncBaseDb):
             raise TypeError("Use async Company tools with an asynchronous database")
@@ -522,6 +558,7 @@ class CompanyTools(Toolkit):
             schedule_db=self._schedule_db,
             automation_history_retention_days=self._automation_history_retention_days,
             slack=self._slack(),
+            config=self._company_config(),
         )
 
     def _slack(self):
@@ -537,6 +574,7 @@ class CompanyTools(Toolkit):
                 schedule_db=self._schedule_db,
                 automation_history_retention_days=self._automation_history_retention_days,
                 slack=self._slack(),
+                config=self._company_config(),
             )
         return _AsyncSyncManager(
             CompanyManager(
@@ -545,6 +583,7 @@ class CompanyTools(Toolkit):
                 schedule_db=self._schedule_db,
                 automation_history_retention_days=self._automation_history_retention_days,
                 slack=self._slack(),
+                config=self._company_config(),
             )
         )
 
@@ -560,6 +599,7 @@ class CompanyTools(Toolkit):
 
     def _routine_check(self, routine, run_context):
         """Chat-side checks on the composed schedule; the manager runs them before any write."""
+        from agno.company.findings import _require_reporting
         from agno.tools.scheduler import _manager_member_refusal, archived_endpoint_refusal
 
         def check(fields):
@@ -569,12 +609,15 @@ class CompanyTools(Toolkit):
             authority = _authority(run_context)
             if authority is not None:
                 authority.require(routine.executor_type + "s", "run", routine.executor_id)
+                if "report-finding" in routine.skills:
+                    _require_reporting(authority)
             if archived_endpoint_refusal(self._schedule_db, fields["endpoint"], user_id=self._scoped_user(run_context)):
                 raise ValueError("Routine executor is archived; restore the component first")
 
         return check
 
     def _aroutine_check(self, routine, run_context):
+        from agno.company.findings import _arequire_reporting
         from agno.tools.scheduler import _manager_member_refusal, aarchived_endpoint_refusal
 
         async def check(fields):
@@ -584,6 +627,8 @@ class CompanyTools(Toolkit):
             authority = _authority(run_context)
             if authority is not None:
                 await authority.arequire(routine.executor_type + "s", "run", routine.executor_id)
+                if "report-finding" in routine.skills:
+                    await _arequire_reporting(authority)
             if await aarchived_endpoint_refusal(
                 self._schedule_db, fields["endpoint"], user_id=self._scoped_user(run_context)
             ):
@@ -729,7 +774,7 @@ class CompanyTools(Toolkit):
                 By default, each Routine can accept and run Tasks under the caller's permissions,
                 with at most five open at once. Proposals without a Project wait for a person, and
                 so does every proposal in a Goal that has a GitHub Source. With a Slack channel
-                Source, each Routine only proposes.
+                Source, each Routine only proposes. Findings-only Routines leave auto-accept off.
                 Finished work goes to In review. Report when each Routine runs from routines_run, and
                 its setting and which proposals wait for a person from routines_auto_accept.
             leave_auto_accept_off: True only when the person asks for auto-accept off: the Routines'
@@ -779,15 +824,14 @@ class CompanyTools(Toolkit):
         except Exception:
             manager.discard_goal(goal_id, source_ids=source_ids, schedule_ids=schedule_ids, user_id=identity)
             raise
-        # A Goal that reads a Slack channel gets Routines that only propose.
-        slack = _reads_slack(goal.sources)
         notes = {
-            routine.name: _SLACK_PROPOSAL_ONLY
-            if slack
-            else _github_wait(_auto_accept_left_off(leave_auto_accept_off), goal.sources)
-            for routine, _ in plans
+            routine.name: _skip_auto_accept(fields, goal.sources)
+            or _github_wait(_auto_accept_left_off(leave_auto_accept_off), goal.sources)
+            for routine, fields in plans
         }
-        return _public_json(_with_auto_accept_notes(_with_setup(manager.get(goal_id), added, plans), notes))
+        created = manager.get(goal_id)
+        _filter_finding_counts([created], _authority(_agno_run_context))
+        return _public_json(_with_auto_accept_notes(_with_setup(created, added, plans), notes))
 
     @_hidden_from_model("cron_expr")
     @requires_permission()
@@ -812,7 +856,7 @@ class CompanyTools(Toolkit):
         By default, the Routine can accept and run Tasks under the caller's permissions, with at most
         five open at once. Proposals without a Project wait for a person, and so does every proposal
         in a Goal that has a GitHub Source. Report the setting, limits and how to turn it off using auto_accept from
-        the result.
+        the result. Findings-only Routines leave auto-accept off.
 
         Args:
             executor_type: agent, team or workflow. Null with a null executor_id runs it on Mini Agent.
@@ -844,10 +888,7 @@ class CompanyTools(Toolkit):
             agent_os=self._agent_os_ref() if self._agent_os_ref else None,
         )
         rows, sources = manager.list_sources(goal_id=goal_id, limit=100)
-        if _reads_slack(rows):
-            note = _SLACK_PROPOSAL_ONLY
-        else:
-            note = _github_wait(_auto_accept_left_off(leave_auto_accept_off), rows)
+        note = _skip_auto_accept(row, rows) or _github_wait(_auto_accept_left_off(leave_auto_accept_off), rows)
         return _public_json(
             {**_with_source_note(row, routine, sources), "runs": _routine_runs(routine), "auto_accept": note}
         )
@@ -882,7 +923,7 @@ class CompanyTools(Toolkit):
                 By default, each Routine can accept and run Tasks under the caller's permissions,
                 with at most five open at once. Proposals without a Project wait for a person, and
                 so does every proposal in a Goal that has a GitHub Source. With a Slack channel
-                Source, each Routine only proposes.
+                Source, each Routine only proposes. Findings-only Routines leave auto-accept off.
                 Finished work goes to In review. Report when each Routine runs from routines_run, and
                 its setting and which proposals wait for a person from routines_auto_accept.
             leave_auto_accept_off: True only when the person asks for auto-accept off: the Routines'
@@ -935,17 +976,16 @@ class CompanyTools(Toolkit):
             await manager.discard_goal(goal_id, source_ids=source_ids, schedule_ids=schedule_ids, user_id=identity)
             raise
         agent_os = self._agent_os_ref() if self._agent_os_ref else None
-        # A Goal that reads a Slack channel gets Routines that only propose.
-        slack = _reads_slack(goal.sources)
         notes = {
-            routine.name: _SLACK_PROPOSAL_ONLY
-            if slack
-            else _github_wait(
+            routine.name: _skip_auto_accept(row, goal.sources)
+            or _github_wait(
                 await _adefault_auto_accept(agent_os, row, leave_auto_accept_off, _agno_run_context), goal.sources
             )
             for routine, row in written
         }
-        return _public_json(_with_auto_accept_notes(_with_setup(await manager.get(goal_id), added, plans), notes))
+        created = await manager.get(goal_id)
+        await _afilter_finding_counts([created], _authority(_agno_run_context))
+        return _public_json(_with_auto_accept_notes(_with_setup(created, added, plans), notes))
 
     @_hidden_from_model("cron_expr")
     @requires_permission()
@@ -970,7 +1010,7 @@ class CompanyTools(Toolkit):
         By default, the Routine can accept and run Tasks under the caller's permissions, with at most
         five open at once. Proposals without a Project wait for a person, and so does every proposal
         in a Goal that has a GitHub Source. Report the setting, limits and how to turn it off using auto_accept from
-        the result.
+        the result. Findings-only Routines leave auto-accept off.
 
         Args:
             executor_type: agent, team or workflow. Null with a null executor_id runs it on Mini Agent.
@@ -1009,13 +1049,9 @@ class CompanyTools(Toolkit):
         )
         rows, sources = await manager.list_sources(goal_id=goal_id, limit=100)
         agent_os = self._agent_os_ref() if self._agent_os_ref else None
-        # A Goal that reads a Slack channel gets Routines that only propose.
-        if _reads_slack(rows):
-            note = _SLACK_PROPOSAL_ONLY
-        else:
-            note = _github_wait(
-                await _adefault_auto_accept(agent_os, row, leave_auto_accept_off, _agno_run_context), rows
-            )
+        note = _skip_auto_accept(row, rows) or _github_wait(
+            await _adefault_auto_accept(agent_os, row, leave_auto_accept_off, _agno_run_context), rows
+        )
         return _public_json(
             {**_with_source_note(row, routine, sources), "runs": _routine_runs(routine), "auto_accept": note}
         )
@@ -1075,7 +1111,9 @@ class CompanyTools(Toolkit):
         page = _empty_to_none(page)
         page = 1 if page is None else page
         _permission("goals", "read", _agno_run_context)
-        return _page(self._sync().list(limit=limit, page=page), limit, page)
+        result = self._sync().list(limit=limit, page=page)
+        _filter_finding_counts(result[0], _authority(_agno_run_context))
+        return _page(result, limit, page)
 
     @requires_permission()
     def get_company_goal(self, goal_id: str, _agno_run_context: Optional[Any] = None) -> str:
@@ -1090,6 +1128,7 @@ class CompanyTools(Toolkit):
         goal = manager.get(goal_id)
         if goal is None:
             raise LookupError("Goal not found")
+        _filter_finding_counts([goal], _authority(_agno_run_context))
         try:
             # The decisions name Projects and Tasks, so they need the caller's read permission on both.
             _permission("projects", "read", _agno_run_context)
@@ -1182,6 +1221,7 @@ class CompanyTools(Toolkit):
                 null means the Routine's Goal.
             outcome: Expected or observed outcome; null leaves it unspecified.
         """
+        _require_proposals(_agno_run_context)
         goal_id = _empty_to_none(goal_id)
         outcome = _empty_to_none(outcome)
         _permission("projects", "write", _agno_run_context)
@@ -1494,7 +1534,9 @@ class CompanyTools(Toolkit):
         page = _empty_to_none(page)
         page = 1 if page is None else page
         await _apermission("goals", "read", _agno_run_context)
-        return _page(await self._async().list(limit=limit, page=page), limit, page)
+        result = await self._async().list(limit=limit, page=page)
+        await _afilter_finding_counts(result[0], _authority(_agno_run_context))
+        return _page(result, limit, page)
 
     @requires_permission()
     async def aget_company_goal(self, goal_id: str, _agno_run_context: Optional[Any] = None) -> str:
@@ -1509,6 +1551,7 @@ class CompanyTools(Toolkit):
         goal = await manager.get(goal_id)
         if goal is None:
             raise LookupError("Goal not found")
+        await _afilter_finding_counts([goal], _authority(_agno_run_context))
         try:
             # The decisions name Projects and Tasks, so they need the caller's read permission on both.
             await _apermission("projects", "read", _agno_run_context)
@@ -1602,6 +1645,7 @@ class CompanyTools(Toolkit):
                 null means the Routine's Goal.
             outcome: Expected or observed outcome; null leaves it unspecified.
         """
+        _require_proposals(_agno_run_context)
         goal_id = _empty_to_none(goal_id)
         outcome = _empty_to_none(outcome)
         await _apermission("projects", "write", _agno_run_context)
@@ -1916,6 +1960,109 @@ class CompanyTools(Toolkit):
         return _added_source(row)
 
     @requires_permission()
+    def list_goal_findings(
+        self,
+        goal_id: _OptionalString = None,
+        acknowledged: _OptionalBool = None,
+        limit: _OptionalInt = 20,
+        page: _OptionalInt = 1,
+        _agno_run_context: Optional[Any] = None,
+    ) -> str:
+        """Read Findings in one scope, newest first.
+
+        Args:
+            goal_id: Goal to read. Null selects only company-wide Findings, or the configured Goal in a Routine.
+            acknowledged: True for acknowledged Findings, false for unacknowledged ones, including deliveries, null for all history.
+            limit: Findings per page from 1 to 100. Null uses 20.
+            page: One-based page number. Null uses 1.
+        """
+        from agno.company.findings import _finding_goal
+
+        _permission("findings", "read", _agno_run_context)
+        goal_id = _finding_goal(_empty_to_none(goal_id), _authority(_agno_run_context))
+        limit = 20 if limit is None else limit
+        page = 1 if page is None else page
+        if not 1 <= limit <= 100 or page < 1:
+            raise ValueError("Use limit 1 to 100 and a positive page")
+        result = self.db.get_findings(
+            goal_id=goal_id, company_only=goal_id is None, acknowledged=acknowledged, limit=limit, page=page
+        )
+        return _findings_page(result, limit, page)
+
+    @requires_permission()
+    def acknowledge_goal_findings(
+        self,
+        goal_id: _OptionalString = None,
+        finding_id: _OptionalString = None,
+        all_findings: _OptionalBool = False,
+        _agno_run_context: Optional[Any] = None,
+    ) -> str:
+        """Clear Findings from shared Attention for everyone. History is preserved.
+        Only use when the user or Routine explicitly asks for acknowledgement.
+
+        Args:
+            goal_id: Goal to update. Null selects only company-wide Findings, or the configured Goal in a Routine.
+            finding_id: ID of one Finding in this scope. Null when acknowledging all.
+            all_findings: True only when asked to acknowledge every Finding in this scope. Otherwise false.
+        """
+        from agno.company.findings import _check_acknowledgement, _finding_goal
+
+        _permission("findings", "write", _agno_run_context)
+        _permission("findings", "read", _agno_run_context)
+        finding_id = _empty_to_none(finding_id)
+        authority = _authority(_agno_run_context)
+        _check_acknowledgement(authority, finding_id, all_findings)
+        goal_id = _finding_goal(_empty_to_none(goal_id), authority)
+        count = self.db.acknowledge_goal_findings(goal_id, _identity(_agno_run_context), finding_id=finding_id)
+        return _public_json({"acknowledged": count})
+
+    @requires_permission()
+    def report_finding(
+        self,
+        key: str,
+        title: str,
+        finding: str,
+        why_it_matters: str,
+        evidence_links: _OptionalEvidenceLinks = None,
+        uncertainty: _OptionalString = None,
+        recommendation: _OptionalString = None,
+        _agno_run_context: Optional[Any] = None,
+        goal_id: _OptionalString = None,
+        _agno_agent: Optional[Any] = None,
+        _agno_team: Optional[Any] = None,
+    ) -> str:
+        """Share a discovery with the company. Reuse a stable key for the same discovery in the same scope.
+        Report at most three new Findings per run.
+
+        Args:
+            goal_id: Goal for this discovery. Null for a company-wide Finding. Routines always use their configured Goal.
+            evidence_links: Cite complete documents read with read_goal_source in this run. Required on a Goal.
+                For a company-wide observation without a Source, pass null and explain the basis in the finding.
+            uncertainty: What the evidence leaves open. Null if nothing is uncertain.
+            recommendation: A suggested next step without creating a Task. Null if none.
+        """
+        from agno.company.findings import _build_finding, _report_result
+
+        _permission("findings", "write", _agno_run_context)
+        if evidence_links or goal_id or isinstance(_authority(_agno_run_context), _RoutineAuthorization):
+            _permission("sources", "read", _agno_run_context)
+        data = _build_finding(
+            _agno_run_context,
+            _authority(_agno_run_context),
+            evidence_links,
+            goal_id=_empty_to_none(goal_id),
+            agent=_agno_agent,
+            team=_agno_team,
+            key=key,
+            title=title,
+            finding=finding,
+            why_it_matters=why_it_matters,
+            uncertainty=uncertainty,
+            recommendation=recommendation,
+        )
+        return _public_json(_report_result(self.db.create_finding(data)))
+
+    @requires_permission()
     def list_goal_sources(
         self, goal_id: str, limit: _OptionalInt = 20, page: _OptionalInt = 1, _agno_run_context: Optional[Any] = None
     ) -> str:
@@ -1966,8 +2113,8 @@ class CompanyTools(Toolkit):
         labels, most recently updated first; pattern is a word the title contains, or a glob.
         A Slack channel's index lists the threads started within its window, newest first, each
         with the start of its first message and its reply count; each path is one thread. Read
-        the threads that may hold work. Propose one Task per thread, with that thread as its
-        only evidence link.
+        the threads that may matter to this Goal. A Finding may cite several threads across
+        Sources. For Task proposals, cite one Slack thread per Task.
         Page with offset/limit (1..100) and next_offset. Pass a returned path to
         read one document: max_chars (1..16000) caps content, next_content_offset
         continues it. content_hash identifies the full reader document; compare
@@ -2063,6 +2210,7 @@ class CompanyTools(Toolkit):
         executor_type = _empty_to_none(executor_type)
         executor_id = _empty_to_none(executor_id)
         project_id = _empty_to_none(project_id)
+        _require_proposals(_agno_run_context)
         _permission("sources", "read", _agno_run_context)
         _permission("tasks", "write", _agno_run_context)
         for resource, action in read_permissions(context):
@@ -2187,6 +2335,120 @@ class CompanyTools(Toolkit):
         return _added_source(row)
 
     @requires_permission()
+    async def alist_goal_findings(
+        self,
+        goal_id: _OptionalString = None,
+        acknowledged: _OptionalBool = None,
+        limit: _OptionalInt = 20,
+        page: _OptionalInt = 1,
+        _agno_run_context: Optional[Any] = None,
+    ) -> str:
+        """Read Findings in one scope, newest first.
+
+        Args:
+            goal_id: Goal to read. Null selects only company-wide Findings, or the configured Goal in a Routine.
+            acknowledged: True for acknowledged Findings, false for unacknowledged ones, including deliveries, null for all history.
+            limit: Findings per page from 1 to 100. Null uses 20.
+            page: One-based page number. Null uses 1.
+        """
+        from agno.company.execution import _call
+        from agno.company.findings import _finding_goal
+
+        await _apermission("findings", "read", _agno_run_context)
+        goal_id = _finding_goal(_empty_to_none(goal_id), _authority(_agno_run_context))
+        limit = 20 if limit is None else limit
+        page = 1 if page is None else page
+        if not 1 <= limit <= 100 or page < 1:
+            raise ValueError("Use limit 1 to 100 and a positive page")
+        result = await _call(
+            self.db,
+            "get_findings",
+            goal_id=goal_id,
+            company_only=goal_id is None,
+            acknowledged=acknowledged,
+            limit=limit,
+            page=page,
+        )
+        return _findings_page(result, limit, page)
+
+    @requires_permission()
+    async def aacknowledge_goal_findings(
+        self,
+        goal_id: _OptionalString = None,
+        finding_id: _OptionalString = None,
+        all_findings: _OptionalBool = False,
+        _agno_run_context: Optional[Any] = None,
+    ) -> str:
+        """Clear Findings from shared Attention for everyone. History is preserved.
+        Only use when the user or Routine explicitly asks for acknowledgement.
+
+        Args:
+            goal_id: Goal to update. Null selects only company-wide Findings, or the configured Goal in a Routine.
+            finding_id: ID of one Finding in this scope. Null when acknowledging all.
+            all_findings: True only when asked to acknowledge every Finding in this scope. Otherwise false.
+        """
+        from agno.company.execution import _call
+        from agno.company.findings import _check_acknowledgement, _finding_goal
+
+        await _apermission("findings", "write", _agno_run_context)
+        await _apermission("findings", "read", _agno_run_context)
+        finding_id = _empty_to_none(finding_id)
+        authority = _authority(_agno_run_context)
+        _check_acknowledgement(authority, finding_id, all_findings)
+        goal_id = _finding_goal(_empty_to_none(goal_id), authority)
+        count = await _call(
+            self.db, "acknowledge_goal_findings", goal_id, _identity(_agno_run_context), finding_id=finding_id
+        )
+        return _public_json({"acknowledged": count})
+
+    @requires_permission()
+    async def areport_finding(
+        self,
+        key: str,
+        title: str,
+        finding: str,
+        why_it_matters: str,
+        evidence_links: _OptionalEvidenceLinks = None,
+        uncertainty: _OptionalString = None,
+        recommendation: _OptionalString = None,
+        _agno_run_context: Optional[Any] = None,
+        goal_id: _OptionalString = None,
+        _agno_agent: Optional[Any] = None,
+        _agno_team: Optional[Any] = None,
+    ) -> str:
+        """Share a discovery with the company. Reuse a stable key for the same discovery in the same scope.
+        Report at most three new Findings per run.
+
+        Args:
+            goal_id: Goal for this discovery. Null for a company-wide Finding. Routines always use their configured Goal.
+            evidence_links: Cite complete documents read with read_goal_source in this run. Required on a Goal.
+                For a company-wide observation without a Source, pass null and explain the basis in the finding.
+            uncertainty: What the evidence leaves open. Null if nothing is uncertain.
+            recommendation: A suggested next step without creating a Task. Null if none.
+        """
+        from agno.company.execution import _call
+        from agno.company.findings import _build_finding, _report_result
+
+        await _apermission("findings", "write", _agno_run_context)
+        if evidence_links or goal_id or isinstance(_authority(_agno_run_context), _RoutineAuthorization):
+            await _apermission("sources", "read", _agno_run_context)
+        data = _build_finding(
+            _agno_run_context,
+            _authority(_agno_run_context),
+            evidence_links,
+            goal_id=_empty_to_none(goal_id),
+            agent=_agno_agent,
+            team=_agno_team,
+            key=key,
+            title=title,
+            finding=finding,
+            why_it_matters=why_it_matters,
+            uncertainty=uncertainty,
+            recommendation=recommendation,
+        )
+        return _public_json(_report_result(await _call(self.db, "create_finding", data)))
+
+    @requires_permission()
     async def alist_goal_sources(
         self, goal_id: str, limit: _OptionalInt = 20, page: _OptionalInt = 1, _agno_run_context: Optional[Any] = None
     ) -> str:
@@ -2237,8 +2499,8 @@ class CompanyTools(Toolkit):
         labels, most recently updated first; pattern is a word the title contains, or a glob.
         A Slack channel's index lists the threads started within its window, newest first, each
         with the start of its first message and its reply count; each path is one thread. Read
-        the threads that may hold work. Propose one Task per thread, with that thread as its
-        only evidence link.
+        the threads that may matter to this Goal. A Finding may cite several threads across
+        Sources. For Task proposals, cite one Slack thread per Task.
         Page with offset/limit (1..100) and next_offset. Pass a returned path to
         read one document: max_chars (1..16000) caps content, next_content_offset
         continues it. content_hash identifies the full reader document; compare
@@ -2334,6 +2596,7 @@ class CompanyTools(Toolkit):
         executor_type = _empty_to_none(executor_type)
         executor_id = _empty_to_none(executor_id)
         project_id = _empty_to_none(project_id)
+        _require_proposals(_agno_run_context)
         await _apermission("sources", "read", _agno_run_context)
         await _apermission("tasks", "write", _agno_run_context)
         for resource, action in read_permissions(context):

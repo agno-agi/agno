@@ -29,3 +29,43 @@
 **Result:** `agent.py` returned the cloud market report through `generate_report`. `task_with_input.py` asked "Which quarter should the sales report cover?", and `Q2` returned the Q2 summary.
 
 ---
+
+### team_agent.py
+
+**Status:** PASS
+
+**Description:** A team (`gpt-5.6-luna`) delegates to a Report Analyst member whose `generate_report` tool runs as a task (`enable_tasks=True`, `timeout_seconds=10`, `task_timeout_seconds=120`), then summarizes it. Run on 2026-12-15.
+
+**Result:** The debug log shows "MCP tool 'generate_report' is running as task ..."; the call outlived the 10-second request timeout, and the server's "demand is up 12% quarter over quarter, led by enterprise customers" reached the team's streamed summary. About 1 minute end to end.
+
+---
+
+### team_task_with_input.py
+
+**Status:** PASS
+
+**Description:** A team (`gpt-5.6-luna`) delegates to a Sales Analyst member whose `quarterly_report` task asks which quarter to cover; `elicitation_handler` answers on the console. Answer `Q2` piped on stdin. Run on 2026-12-15.
+
+**Result:** "The task asks: Which quarter should the sales report cover?"; with `Q2` the team returned the Q2 report: revenue $4.2M, up 8% quarter over quarter, top region EMEA.
+
+---
+
+### workflow_agent.py
+
+**Status:** PASS
+
+**Description:** A workflow whose step's Report Analyst (`gpt-5.6-luna`) calls `generate_report` as a task (`enable_tasks=True`, `timeout_seconds=10`, `task_timeout_seconds=120`). Run on 2026-12-15 with `AGNO_DEBUG=true`.
+
+**Result:** The debug log shows "MCP tool 'generate_report' is running as task"; the call outlived the 10-second request timeout and the server's "demand is up 12% quarter over quarter, led by enterprise customers" reached the streamed summary.
+
+---
+
+### workflow_task_with_input.py
+
+**Status:** PASS
+
+**Description:** A workflow whose step's Sales Analyst calls `quarterly_report` as a task; the task asks which quarter, and `elicitation_handler` answers. Answer `Q2` piped on stdin. Run on 2026-12-15.
+
+**Result:** "The task asks: Which quarter should the sales report cover?"; with `Q2` the workflow returned the Q2 summary: revenue $4.2M, up 8% quarter over quarter, top region EMEA.
+
+---

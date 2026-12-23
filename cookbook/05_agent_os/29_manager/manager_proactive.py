@@ -34,7 +34,7 @@ from pathlib import Path
 from agno.company import CompanyManager
 from agno.db.sqlite import SqliteDb
 from agno.models.openai import OpenAIResponses
-from agno.os import AgentOS, CompanyConfig, OSManager
+from agno.os import AgentOS, OSManager
 from agno.os.interfaces.slack import Slack
 
 PORT = 7777
@@ -47,7 +47,6 @@ agent_os = AgentOS(
     db=db,
     # The channel is read from AGENTOS_PROACTIVE_CHANNEL.
     manager=OSManager(model=model, access_docs=False, proactive=True),
-    company=CompanyConfig(model=model),
     scheduler=True,
     telemetry=False,
 )

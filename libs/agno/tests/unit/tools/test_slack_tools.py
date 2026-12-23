@@ -386,6 +386,55 @@ def test_list_users(slack_tools):
     assert json.loads(result)["count"] == 1
 
 
+def test_find_people_by_name_across_pages_before_mentioning(slack_tools):
+    slack_tools.client.users_list.side_effect = [
+        {
+            "members": [
+                {"id": "U1", "profile": {"display_name": "Sam"}},
+                {"id": "U2", "name": "sam", "deleted": True},
+                {"id": "U3", "name": "samantha"},
+            ],
+            "response_metadata": {"next_cursor": "more"},
+        },
+        {"members": [{"id": "U4", "profile": {"real_name": "Sam Jones"}}]},
+    ]
+    matches = json.loads(slack_tools.list_users(name="@SAM"))
+    assert [user["id"] for user in matches["users"]] == ["U1", "U4"]
+    assert slack_tools.client.users_list.call_args.kwargs["cursor"] == "more"
+    instructions = SlackTools._build_instructions(["send_message", "send_message_thread"])
+    assert "list_users" not in instructions
+
+
+@pytest.mark.parametrize("second", ["sam", "pam"])
+def test_limited_name_lookup_checks_for_another_match(slack_tools, second):
+    slack_tools.client.users_list.side_effect = [
+        {"members": [{"id": "U1", "name": "sam"}], "response_metadata": {"next_cursor": "more"}},
+        {"members": [{"id": "U2", "name": second}]},
+    ]
+    result = json.loads(slack_tools.list_users(name="Sam", limit=1))
+    assert result["count"] == 1 and [user["id"] for user in result["users"]] == ["U1"]
+    assert result.get("truncated", False) is (second == "sam")
+    assert slack_tools.client.users_list.call_count == 2
+
+
+@pytest.mark.parametrize("limited_again", [False, True])
+def test_name_lookup_retries_only_the_rate_limited_page_once(slack_tools, limited_again):
+    limited = SlackApiError("rate limited", response=Mock(status_code=429, headers={"Retry-After": "7"}))
+    slack_tools.client.users_list.side_effect = [
+        {"members": [{"id": "U1", "name": "sam"}], "response_metadata": {"next_cursor": "more"}},
+        limited,
+        limited if limited_again else {"members": [{"id": "U2", "name": "sam"}]},
+    ]
+    with patch("time.sleep") as sleep:
+        result = json.loads(slack_tools.list_users(name="sam"))
+    sleep.assert_called_once_with(7)
+    assert [call.kwargs["cursor"] for call in slack_tools.client.users_list.call_args_list] == [None, "more", "more"]
+    if limited_again:
+        assert "error" in result and "users" not in result
+    else:
+        assert [user["id"] for user in result["users"]] == ["U1", "U2"]
+
+
 def test_get_user_info(slack_tools):
     slack_tools.client.users_info.return_value = {"user": {"id": "U1", "name": "user", "profile": {}}}
     result = slack_tools.get_user_info("U1")

@@ -41,6 +41,7 @@ from agno.vectordb.base import (
     embed_before_replace,
     is_rate_limit_error,
     raise_embedding_failures,
+    raise_search_errors,
     retrievable_documents,
 )
 from agno.vectordb.distance import Distance
@@ -203,6 +204,7 @@ class PgVector(VectorDb):
         self.Session: scoped_session = scoped_session(sessionmaker(bind=self.db_engine))
         # Whether the live table has the ``user_id`` column; pre-v3 tables lack it
         self._owner_column_exists: Optional[bool] = None
+        self._has_content_id = True
         # Database table
         self.table: Table = self.get_table()
         log_debug(f"Initialized PgVector with table '{self.schema}.{self.table_name}'", log_level=2)
@@ -292,6 +294,7 @@ class PgVector(VectorDb):
             self.table.create(self.db_engine)
             log_debug(f"Created table {self.table.fullname}")
             self._owner_column_exists = True
+            self._has_content_id = True
 
     async def async_create(self) -> None:
         """Create the table asynchronously by running in a thread."""
@@ -302,6 +305,7 @@ class PgVector(VectorDb):
         if self._owner_column_exists is None:
             try:
                 columns = inspect(self.db_engine).get_columns(self.table_name, schema=self.schema)
+                self._has_content_id = any(col["name"] == "content_id" for col in columns)
                 self._owner_column_exists = any(col["name"] == "user_id" for col in columns)
             except NoSuchTableError:
                 # No live table yet — it will be created with the column.
@@ -956,6 +960,15 @@ class PgVector(VectorDb):
             merged["similarity_score"] = float(score)
         return merged
 
+    def _search_columns(self) -> List[Any]:
+        c = self.table.c
+        columns = [c.id, c.name, c.meta_data, c.content, c.embedding, c.usage, self._recency_column()]
+        # Direct vector, keyword and hybrid searches skip the inspection in search().
+        self._user_id_column_exists()
+        if self._has_content_id and "content_id" in c:
+            columns.append(c.content_id)
+        return columns
+
     def _recency_column(self):
         """The stored last-modified time, for rerankers that weight by recency.
 
@@ -1064,6 +1077,8 @@ class PgVector(VectorDb):
             # Get the embedding for the query string
             query_embedding = self.embedder.get_embedding(query)
             if query_embedding is None:
+                if raise_search_errors.get():
+                    raise RuntimeError("Missing query embedding")
                 log_error(f"Error getting embedding for Query: {query}")
                 return []
 
@@ -1077,16 +1092,7 @@ class PgVector(VectorDb):
                 log_error(f"Unknown distance metric: {self.distance}")
                 return []
 
-            columns = [
-                self.table.c.id,
-                self.table.c.name,
-                self.table.c.meta_data,
-                self.table.c.content,
-                self.table.c.embedding,
-                self.table.c.usage,
-                self._recency_column(),
-                distance_expr.label("distance"),
-            ]
+            columns = [*self._search_columns(), distance_expr.label("distance")]
 
             # Build the base statement
             stmt = select(*columns)
@@ -1136,6 +1142,8 @@ class PgVector(VectorDb):
                             sess.execute(text(f"SET LOCAL hnsw.ef_search = {self.vector_index.ef_search}"))
                     results = sess.execute(stmt).fetchall()
             except Exception as e:
+                if raise_search_errors.get():
+                    raise
                 log_error(f"Error performing semantic search: {str(e)}")
                 log_error(f"Table might not exist, creating for future use: {str(e)}")
                 self.create()
@@ -1152,6 +1160,7 @@ class PgVector(VectorDb):
                 search_results.append(
                     Document(
                         id=result.id,
+                        content_id=getattr(result, "content_id", None),
                         name=result.name,
                         meta_data=meta_data,
                         content=result.content,
@@ -1171,6 +1180,8 @@ class PgVector(VectorDb):
             # of returning an empty result set that looks like "no matches".
             raise
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             log_error(f"Error during vector search: {str(e)}")
             return []
 
@@ -1222,15 +1233,7 @@ class PgVector(VectorDb):
         """
         try:
             # Define the columns to select
-            columns = [
-                self.table.c.id,
-                self.table.c.name,
-                self.table.c.meta_data,
-                self.table.c.content,
-                self.table.c.embedding,
-                self.table.c.usage,
-                self._recency_column(),
-            ]
+            columns = self._search_columns()
 
             # Build the base statement
             stmt = select(*columns)
@@ -1283,6 +1286,8 @@ class PgVector(VectorDb):
                 with self.Session() as sess, sess.begin():
                     results = sess.execute(stmt).fetchall()
             except Exception as e:
+                if raise_search_errors.get():
+                    raise
                 log_error(f"Error performing keyword search: {str(e)}")
                 log_error(f"Table might not exist, creating for future use: {str(e)}")
                 self.create()
@@ -1294,6 +1299,7 @@ class PgVector(VectorDb):
                 search_results.append(
                     Document(
                         id=result.id,
+                        content_id=getattr(result, "content_id", None),
                         name=result.name,
                         meta_data=self._with_scores(result.meta_data, result),
                         content=result.content,
@@ -1306,6 +1312,8 @@ class PgVector(VectorDb):
             log_info(f"Found {len(search_results)} documents")
             return search_results
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             log_error(f"Error during keyword search: {str(e)}")
             return []
 
@@ -1332,19 +1340,13 @@ class PgVector(VectorDb):
             # Get the embedding for the query string
             query_embedding = self.embedder.get_embedding(query)
             if query_embedding is None:
+                if raise_search_errors.get():
+                    raise RuntimeError("Missing query embedding")
                 log_error(f"Error getting embedding for Query: {query}")
                 return []
 
             # Define the columns to select
-            columns = [
-                self.table.c.id,
-                self.table.c.name,
-                self.table.c.meta_data,
-                self.table.c.content,
-                self.table.c.embedding,
-                self.table.c.usage,
-                self._recency_column(),
-            ]
+            columns = self._search_columns()
 
             # === TEXT SEARCH COMPONENT ===
             # Hybrid search combines: (1) text/keyword matching + (2) vector similarity
@@ -1443,6 +1445,8 @@ class PgVector(VectorDb):
                             sess.execute(text(f"SET LOCAL hnsw.ef_search = {self.vector_index.ef_search}"))
                     results = sess.execute(stmt).fetchall()
             except Exception as e:
+                if raise_search_errors.get():
+                    raise
                 log_error(f"Error performing hybrid search: {str(e)}")
                 return []
 
@@ -1454,6 +1458,7 @@ class PgVector(VectorDb):
                 search_results.append(
                     Document(
                         id=result.id,
+                        content_id=getattr(result, "content_id", None),
                         name=result.name,
                         meta_data=meta_data,
                         content=result.content,
@@ -1474,6 +1479,8 @@ class PgVector(VectorDb):
             # of returning an empty result set that looks like "no matches".
             raise
         except Exception as e:
+            if raise_search_errors.get():
+                raise
             log_error(f"Error during hybrid search: {str(e)}")
             return []
 
