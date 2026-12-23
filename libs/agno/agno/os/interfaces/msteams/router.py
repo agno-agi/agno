@@ -1,7 +1,7 @@
 import asyncio
 from contextlib import nullcontext
 from dataclasses import replace
-from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Tuple, Union
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Literal, Optional, Tuple, Union
 
 from fastapi import APIRouter, BackgroundTasks, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -32,8 +32,7 @@ from agno.os.interfaces.msteams.security import (
     verify_bot_framework_token,
 )
 from agno.os.interfaces.msteams.state import (
-    ActivityDeduplicator,
-    MemberCache,
+    MSTeamsState,
     find_chat_session,
     resolve_entity_id,
     resolve_session_config,
@@ -60,6 +59,7 @@ _NEW_IN_GROUP_MESSAGE = "Starting a new conversation isn't available in group ch
 _UNSUPPORTED_MESSAGE = "Sorry, that message type isn't supported yet."
 _GREETING_MESSAGE = "Hi! How can I help?"
 _UNDELIVERED_MESSAGE = "Sorry, I couldn't deliver my reply. Please ask again."
+_BUSY_MESSAGE = "Still working on an earlier message in this chat. Send yours again when I reply."
 _UNREADABLE_FILE_MESSAGE = "I couldn't read that file. Please attach a fresh copy from your device in this chat."
 _ARCHIVE_FILE_MESSAGE = "I can't read ZIP or other archive files. Please send the files inside instead."
 _SHARED_FILE_MESSAGE = (
@@ -71,6 +71,8 @@ _TOO_LARGE_FILE_MESSAGE = (
 )
 # Skipped files named like an archive get the archive notice: a fresh copy of one fails the same way
 _ARCHIVE_SUFFIXES = (".zip", ".rar", ".7z", ".tar", ".gz", ".tgz")
+# How long a personal chat's message waits for the one before it; past this it is not run
+_TURN_WAIT_SECONDS = 3600
 
 # Workflow events whose step name shows as the status while the workflow runs
 _WORKFLOW_STATUS_EVENTS = {
@@ -163,14 +165,14 @@ def _is_member_event(entity: Union[Agent, Team], event: Any) -> bool:
 
 
 async def _stream_run(
-    entity: Union[Agent, Team], message: str, run_kwargs: dict, stream: MSTeamsStream, typing: _Typing
+    entity: Union[Agent, Team], events: AsyncIterator[Any], stream: MSTeamsStream, typing: _Typing
 ) -> Union[RunOutput, TeamRunOutput, None]:
-    """Stream an agent's or team's reply into `stream`; None when the run failed before its output."""
+    """Stream a run's `events`, with its run output, into `stream`; None when the run failed before its output."""
     final: Optional[Union[RunOutput, TeamRunOutput]] = None
     run_error = None
     # Set once the reply has text: Teams then shows no tool status, so typing covers a running tool
     writing = False
-    async for event in entity.arun(message, stream=True, stream_events=True, yield_run_output=True, **run_kwargs):
+    async for event in events:
         if isinstance(event, (RunOutput, TeamRunOutput)):
             final = event
             continue
@@ -265,6 +267,7 @@ def attach_routes(
     max_file_size: int = 1_073_741_824,  # 1GB
     authorize_senders: bool = True,
     resolve_user_identity: bool = False,
+    state: Optional[MSTeamsState] = None,
 ) -> APIRouter:
     if agent is None and team is None and workflow is None:
         raise ValueError("Either agent, team, or workflow must be provided.")
@@ -277,8 +280,10 @@ def attach_routes(
     entity_id = resolve_entity_id(entity, entity_type)
 
     session_config = resolve_session_config(entity, entity_type)
-    deduplicator = ActivityDeduplicator()
-    member_cache = MemberCache()
+    # The interface passes its own state, so routes built again keep the chats' turns and the messages seen
+    if state is None:
+        state = MSTeamsState()
+    deduplicator, member_cache, turns = state.deduplicator, state.member_cache, state.turns
 
     # The interface passes its own config, which holds the cached bot token;
     # built here only when the router is used directly.
@@ -378,6 +383,20 @@ def attach_routes(
             return
         await _end_with_notice(reply, None, _SESSION_RESET_MESSAGE)
 
+    async def _take_turn(session_scope: str) -> Optional[asyncio.Lock]:
+        """Wait for the personal chat's turn; None when an earlier turn holds it past _TURN_WAIT_SECONDS."""
+        lock = turns.get(session_scope)
+        if lock is None:
+            lock = turns[session_scope] = asyncio.Lock()
+        try:
+            # Acquired in this task, so a wait that times out never leaves the lock held; asyncio.timeout
+            # needs Python 3.11, as the Teams extra does
+            async with asyncio.timeout(_TURN_WAIT_SECONDS):  # type: ignore[attr-defined]
+                await lock.acquire()
+        except TimeoutError:
+            return None
+        return lock
+
     async def _finish_reply(
         reply: _Reply, stream: Optional[MSTeamsStream], response: Any, mention_ids: Dict[str, str]
     ) -> None:
@@ -455,7 +474,22 @@ def attach_routes(
             lambda: typing_indicator_async(service_url, conversation_id, config, activity_id, bot_identity=bot_identity)
         )
         stream: Optional[MSTeamsStream] = None
+        turn: Optional[asyncio.Lock] = None
         try:
+            parsed = extract_activity_content(activity)
+            answerable = parsed is not None and bool(
+                parsed.text or parsed.image_attachments or parsed.file_attachments or parsed.has_html_attachment
+            )
+            # Like Slack, everyone in a channel thread or group chat shares its session; a channel thread's
+            # conversation id carries its root message, so each thread has its own
+            session_scope = f"msteams:{entity_id}:{conversation_id}"
+            waited_too_long = False
+            if personal and answerable:
+                # In line before the first await, so replies keep the order the messages arrived in, even when a
+                # later message's sender check ends first; a message sent after /new then runs in the new session
+                turn = await _take_turn(session_scope)
+                waited_too_long = turn is None
+
             authority: Optional[RunAuthorization] = None
             if check_senders:
                 # Before any other reply or typing: a refused sender sees only the reason
@@ -466,17 +500,16 @@ def attach_routes(
                     return
                 user_id, authority = checked
 
-            parsed = extract_activity_content(activity)
+            if waited_too_long:
+                log_warning("MSTeams: message not run: an earlier one in the chat is still running")
+                await _end_with_notice(reply, None, _BUSY_MESSAGE)
+                return
             if parsed is None:
                 await _end_with_notice(reply, None, _UNSUPPORTED_MESSAGE)
                 return
-            if not (parsed.text or parsed.image_attachments or parsed.file_attachments or parsed.has_html_attachment):
+            if not answerable:
                 await _end_with_notice(reply, None, _GREETING_MESSAGE)
                 return
-
-            # Like Slack, everyone in a channel thread or group chat shares its session; a channel thread's
-            # conversation id carries its root message, so each thread has its own
-            session_scope = f"msteams:{entity_id}:{conversation_id}"
             if parsed.text.lower() == "/new":
                 if personal:
                     await _start_new_conversation(reply, session_scope, user_id)
@@ -487,13 +520,18 @@ def attach_routes(
                 return
 
             log_debug("MSTeams: processing message")
-            # Typing shows only while a run writes the reply: an instant reply would be followed by it
+            session_id = session_scope
+            if personal:
+                try:
+                    session_id = await find_chat_session(session_config, entity_id, user_id, session_scope)
+                except Exception as e:
+                    # Never the base session instead: after /new it holds the history the sender cleared
+                    log_warning(f"MSTeams: session lookup failed: {format_exception(e)}")
+                    await _end_with_notice(reply, None, _ERROR_MESSAGE)
+                    return
+            # Typing shows only while a run writes the reply, so not before the lookup: an instant reply, such as a
+            # failed lookup's notice, would be followed by it
             typing.start()
-            session_id = (
-                await find_chat_session(session_config, entity_id, user_id, session_scope)
-                if personal
-                else session_scope
-            )
 
             shared_files: List[str] = []
             if not personal and (parsed.file_attachments or parsed.has_html_attachment):
@@ -567,7 +605,10 @@ def attach_routes(
                     elif isinstance(streaming_entity, Workflow):
                         response = await _stream_workflow(streaming_entity, message, run_kwargs, stream, typing)
                     else:
-                        response = await _stream_run(streaming_entity, message, run_kwargs, stream, typing)
+                        events = streaming_entity.arun(
+                            message, stream=True, stream_events=True, yield_run_output=True, **run_kwargs
+                        )
+                        response = await _stream_run(streaming_entity, events, stream, typing)
             finally:
                 typing.stop()
             if response is None:
@@ -589,8 +630,12 @@ def attach_routes(
         finally:
             # Every way out stops the typing indicator, including a reply that failed before its run started
             typing.stop()
-            if stream is not None:
-                await stream.aclose()
+            try:
+                if stream is not None:
+                    await stream.aclose()
+            finally:
+                if turn is not None:
+                    turn.release()
 
     async def _authorize_sender(
         app: FastAPI, sender: dict, service_url: str, conversation_id: str
@@ -650,9 +695,9 @@ def attach_routes(
         return principal, authority
 
     async def _refuse(reply: _Reply, reason: str, personal: bool, sender: dict) -> None:
-        """Tell a sender who is not run why; in a group chat or channel only they see the reason."""
+        """Tell a sender who is not run why, once; in a group chat or channel only they see the reason."""
         if personal:
-            await reply.send(reason)
+            await _end_with_notice(reply, None, reason)
             return
         try:
             # As with Slack's ephemeral messages: the others in the conversation do not see it
@@ -660,6 +705,9 @@ def attach_routes(
             return
         except Exception as e:
             log_warning(f"MSTeams: private refusal failed: {format_exception(e)}")
+            if maybe_delivered(e):
+                # The sender may have the reason already, and a public one would tell the others they were refused
+                return
         await reply.send(_GENERIC_REFUSAL)
 
     return router

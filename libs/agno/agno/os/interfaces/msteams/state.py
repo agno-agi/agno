@@ -2,15 +2,16 @@ import asyncio
 import inspect
 import time
 from collections import OrderedDict
+from dataclasses import dataclass, field
 from typing import Any, AsyncGenerator, Dict, List, NamedTuple, Optional, Tuple, Type, cast
 from uuid import uuid4
+from weakref import WeakValueDictionary
 
 from agno.db.base import AsyncBaseDb, BaseDb, SessionType
-from agno.os.interfaces.msteams.helpers import TeamsChannelAccount, format_exception
+from agno.os.interfaces.msteams.helpers import TeamsChannelAccount
 from agno.session.agent import AgentSession
 from agno.session.team import TeamSession
 from agno.session.workflow import WorkflowSession
-from agno.utils.log import log_warning
 from agno.utils.string import generate_id_from_name
 
 _SESSION_DISPATCH = {
@@ -74,6 +75,16 @@ class MemberCache:
         self._entries.move_to_end(key)
         while len(self._entries) > self.MAX_ENTRIES:
             self._entries.popitem(last=False)
+
+
+@dataclass
+class MSTeamsState:
+    """What one interface remembers between activities, kept when its routes are built again."""
+
+    deduplicator: ActivityDeduplicator = field(default_factory=ActivityDeduplicator)
+    member_cache: MemberCache = field(default_factory=MemberCache)
+    # One turn at a time per personal chat in this process; an entry goes once no turn holds or waits on it
+    turns: "WeakValueDictionary[str, asyncio.Lock]" = field(default_factory=WeakValueDictionary)
 
 
 class _SessionConfig(NamedTuple):
@@ -148,36 +159,32 @@ async def _session_pages(db: Any, session_filter: Dict[str, Any]) -> AsyncGenera
 
 
 async def find_chat_session(config: _SessionConfig, entity_id: str, user_id: str, scope: str) -> str:
-    """The chat's newest session by creation time: the base `scope` or a `/new` reset of it."""
+    """The chat's newest session by creation time: the base `scope` or a `/new` reset of it; a store error is raised."""
     if not config.has_db:
         return scope
-    try:
-        newest: Optional[Tuple[int, str]] = None
-        async for rows in _session_pages(config.db, _lookup_options(config, entity_id, user_id, scope)):
-            for row in rows:
-                created_at, candidate = row["created_at"], row["session_id"]
-                if newest is not None and created_at < newest[0]:
-                    break
-                # Exact match: a prefix filter ignores case and the chat id's boundary, and some stores have none
-                if candidate == scope or candidate.startswith(scope + ":"):
-                    # Reset IDs sort chronologically among same-second rows, even across pages
-                    newest = max(newest, (created_at, candidate)) if newest else (created_at, candidate)
-            if newest and rows and rows[-1]["created_at"] < newest[0]:
+    newest: Optional[Tuple[int, str]] = None
+    async for rows in _session_pages(config.db, _lookup_options(config, entity_id, user_id, scope)):
+        for row in rows:
+            created_at, candidate = row["created_at"], row["session_id"]
+            if newest is not None and created_at < newest[0]:
                 break
-        if newest is not None:
-            return newest[1]
-        # The base session can belong to an earlier id of this sender, which this one can neither read nor extend
-        lookup = dict(session_id=scope, session_type=config.session_type, deserialize=False, runs_limit=1)
-        if config.is_async_db:
-            base = await config.db.get_session(**lookup)
-        else:
-            base = await asyncio.to_thread(config.db.get_session, **lookup)
-        if base is not None and base.get("user_id") != user_id:
-            return await start_new_session(config, entity_id, user_id, scope)
-        return scope
-    except Exception as e:
-        log_warning(f"MSTeams: session lookup failed, using default: {format_exception(e)}")
-        return scope
+            # Exact match: a prefix filter ignores case and the chat id's boundary, and some stores have none
+            if candidate == scope or candidate.startswith(scope + ":"):
+                # Reset IDs sort chronologically among same-second rows, even across pages
+                newest = max(newest, (created_at, candidate)) if newest else (created_at, candidate)
+        if newest and rows and rows[-1]["created_at"] < newest[0]:
+            break
+    if newest is not None:
+        return newest[1]
+    # The base session can belong to an earlier id of this sender, which this one can neither read nor extend
+    lookup = dict(session_id=scope, session_type=config.session_type, deserialize=False, runs_limit=1)
+    if config.is_async_db:
+        base = await config.db.get_session(**lookup)
+    else:
+        base = await asyncio.to_thread(config.db.get_session, **lookup)
+    if base is not None and base.get("user_id") != user_id:
+        return await start_new_session(config, entity_id, user_id, scope)
+    return scope
 
 
 async def start_new_session(config: _SessionConfig, entity_id: str, user_id: str, scope: str) -> str:
