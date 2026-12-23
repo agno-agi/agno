@@ -27,7 +27,7 @@ from agno.db.base import (
     project_config_identity,
 )
 from agno.db.migrations.manager import MigrationManager
-from agno.db.postgres.engine import _engine_options
+from agno.db.postgres.engine import _serialized_url, create_postgres_engine
 from agno.db.postgres.schemas import default_sandbox_table_name, get_table_schema_definition
 from agno.db.postgres.utils import (
     METRICS_IN_LIST_LIMIT,
@@ -97,6 +97,7 @@ from agno.db.utils import (
     build_metrics_from_aggregate_metrics,
     build_single_run_row,
     calculate_date_component_metrics,
+    component_config_without_credentials,
     component_metrics_rows_to_write,
     database_error_message,
     deserialize_run,
@@ -156,7 +157,7 @@ try:
     from sqlalchemy import cast as sa_cast
     from sqlalchemy.dialects import postgresql
     from sqlalchemy.dialects.postgresql import TIMESTAMP
-    from sqlalchemy.engine import Connection, Engine, create_engine
+    from sqlalchemy.engine import URL, Connection, Engine
     from sqlalchemy.exc import DBAPIError, IntegrityError, ProgrammingError
     from sqlalchemy.orm import scoped_session, sessionmaker
     from sqlalchemy.schema import Column, MetaData, Table
@@ -196,7 +197,7 @@ class PostgresDb(BaseDb):
 
     def __init__(
         self,
-        db_url: Optional[str] = None,
+        db_url: Optional[Union[str, URL]] = None,
         db_engine: Optional[Engine] = None,
         db_schema: Optional[str] = None,
         session_table: Optional[str] = None,
@@ -244,7 +245,7 @@ class PostgresDb(BaseDb):
             3. Raise an error if neither is provided
 
         Args:
-            db_url (Optional[str]): The database URL to connect to.
+            db_url (str or URL): The database URL to connect to.
             db_engine (Optional[Engine]): The SQLAlchemy database engine to use.
             db_schema (Optional[str]): The database schema to use.
             session_table (Optional[str]): Name of the table to store Agent, Team and Workflow sessions.
@@ -288,14 +289,11 @@ class PostgresDb(BaseDb):
         """
         _engine: Optional[Engine] = db_engine
         if _engine is None and db_url is not None:
-            _engine = create_engine(
-                db_url,
-                **_engine_options(),
-            )
+            _engine = create_postgres_engine(db_url)
         if _engine is None:
             raise ValueError("One of db_url or db_engine must be provided")
 
-        self.db_url: Optional[str] = db_url
+        self.db_url: Optional[Union[str, URL]] = db_url
         self.db_engine: Engine = _engine
 
         if id is None:
@@ -365,11 +363,13 @@ class PostgresDb(BaseDb):
 
     # -- Serialization methods --
     def to_dict(self):
+        """Trusted round trip only. The connection URL may contain credentials."""
         base = super().to_dict()
         base.update(
             {
                 "db_url": self.db_url,
                 "db_schema": self.db_schema,
+                "create_schema": self.create_schema,
                 "sandbox_table": self.sandbox_table_name,
                 "type": "postgres",
             }
@@ -379,7 +379,8 @@ class PostgresDb(BaseDb):
     @classmethod
     def from_dict(cls, data):
         return cls(
-            db_url=data.get("db_url"),
+            db_url=_serialized_url(data.get("db_url")),
+            create_schema=data.get("create_schema", True),
             db_schema=data.get("db_schema"),
             session_table=data.get("session_table"),
             runs_table=data.get("runs_table"),
@@ -403,6 +404,13 @@ class PostgresDb(BaseDb):
             projects_table=data.get("projects_table"),
             tasks_table=data.get("tasks_table"),
             schedule_runs_table=data.get("schedule_runs_table"),
+            job_table=data.get("job_table"),
+            auth_tokens_table=data.get("auth_tokens_table"),
+            mcp_oauth_clients_table=data.get("mcp_oauth_clients_table"),
+            mcp_oauth_transactions_table=data.get("mcp_oauth_transactions_table"),
+            mcp_oauth_codes_table=data.get("mcp_oauth_codes_table"),
+            mcp_oauth_refresh_tokens_table=data.get("mcp_oauth_refresh_tokens_table"),
+            mcp_oauth_keys_table=data.get("mcp_oauth_keys_table"),
             sandbox_table=data.get("sandbox_table"),
             approvals_table=data.get("approvals_table"),
             service_accounts_table=data.get("service_accounts_table"),
@@ -4757,6 +4765,7 @@ class PostgresDb(BaseDb):
         eval_type: Optional[List[EvalType]] = None,
         deserialize: Optional[bool] = True,
         user_id: Optional[str] = None,
+        status: Optional[str] = None,
     ) -> Union[List[EvalRunRecord], Tuple[List[Dict[str, Any]], int]]:
         """Get all eval runs from the database.
 
@@ -4773,11 +4782,12 @@ class PostgresDb(BaseDb):
             filter_type (Optional[EvalFilterType]): Filter by component type (agent, team, workflow).
             deserialize (Optional[bool]): Whether to deserialize the eval runs. Defaults to True.
             user_id (Optional[str]): If set, only return runs owned by this user.
+            status (Optional[str]): The suite status to filter by (PASS, FAIL, RUNNING, ERROR or CANCELLED).
 
         Returns:
             Union[List[EvalRunRecord], Tuple[List[Dict[str, Any]], int]]:
                 - When deserialize=True: List of EvalRunRecord objects
-                - When deserialize=False: List of dictionaries
+                - When deserialize=False: List of eval run dictionaries and the total count
 
         Raises:
             Exception: If an error occurs during retrieval.
@@ -4802,6 +4812,8 @@ class PostgresDb(BaseDb):
                     stmt = stmt.where(table.c.workflow_id == workflow_id)
                 if model_id is not None:
                     stmt = stmt.where(table.c.model_id == model_id)
+                if status is not None:
+                    stmt = stmt.where(table.c.eval_data["summary"]["status"].as_string() == status)
                 if eval_type is not None and len(eval_type) > 0:
                     stmt = stmt.where(table.c.eval_type.in_(eval_type))
                 if filter_type is not None:
@@ -4903,6 +4915,70 @@ class PostgresDb(BaseDb):
 
         except Exception as e:
             log_error(f"Error setting owner on eval run {eval_run_id}: {str(e)}")
+            raise e
+
+    def update_eval_run_data(self, eval_run_id: str, eval_data: Dict[str, Any]) -> None:
+        """Replace the eval_data of an existing eval run.
+
+        Args:
+            eval_run_id (str): The ID of the eval run to update.
+            eval_data (Dict[str, Any]): The eval data to store.
+        """
+        try:
+            table = self._get_table(table_type="evals")
+            if table is None:
+                return
+
+            with self.Session() as sess, sess.begin():
+                # Sanitize nested dicts/JSON fields
+                sanitized_eval_data = sanitize_postgres_strings(eval_data)
+                stmt = (
+                    table.update()
+                    .where(table.c.run_id == eval_run_id)
+                    .values(eval_data=sanitized_eval_data, updated_at=int(time.time()))
+                )
+                sess.execute(stmt)
+
+        except Exception as e:
+            log_error(f"Error updating eval data on eval run {eval_run_id}: {str(e)}")
+            raise e
+
+    def update_eval_run_data_in_attempt(
+        self, eval_run_id: str, eval_data: Dict[str, Any], expected_attempt: int
+    ) -> "RunPersistOutcome":
+        """Sync twin of AsyncPostgresDb.update_eval_run_data_in_attempt; see that docstring."""
+        from agno.run.status_persist import RunPersistOutcome
+
+        try:
+            table = self._get_table(table_type="evals")
+            if table is None:
+                return RunPersistOutcome.MISSING
+            with self.Session() as sess, sess.begin():
+                row = sess.execute(
+                    select(table.c.eval_data).where(table.c.run_id == eval_run_id).with_for_update()
+                ).fetchone()
+                if row is None:
+                    return RunPersistOutcome.MISSING
+                stored_attempt = (row[0] or {}).get("queue_attempt")
+                if stored_attempt is not None and stored_attempt > expected_attempt:
+                    return RunPersistOutcome.STALE_ATTEMPT  # zombie writer fenced out
+                stored_status = ((row[0] or {}).get("summary") or {}).get("status")
+                incoming_status = (eval_data.get("summary") or {}).get("status")
+                if (
+                    stored_status in ("PASS", "FAIL", "CANCELLED")
+                    and incoming_status
+                    and incoming_status != stored_status
+                ):
+                    return RunPersistOutcome.TERMINAL_REFUSED  # terminal row wins
+                sanitized_eval_data = sanitize_postgres_strings({**eval_data, "queue_attempt": expected_attempt})
+                sess.execute(
+                    table.update()
+                    .where(table.c.run_id == eval_run_id)
+                    .values(eval_data=sanitized_eval_data, updated_at=int(time.time()))
+                )
+                return RunPersistOutcome.UPDATED
+        except Exception as e:
+            log_error(f"Error updating eval data on eval run {eval_run_id}: {str(e)}")
             raise e
 
     # -- Migrations --
@@ -5819,6 +5895,7 @@ class PostgresDb(BaseDb):
         Raises:
             ValueError: If creating and component_type is not provided.
         """
+        metadata = component_config_without_credentials(metadata)
         try:
             table = self._get_table(table_type="components", create_table_if_not_found=True)
             if table is None:
@@ -6391,6 +6468,8 @@ class PostgresDb(BaseDb):
                 if link.get("child_version") is None:
                     raise ValueError(f"child_version is required for link to {link['child_component_id']}")
 
+        metadata = component_config_without_credentials(metadata)
+        config = component_config_without_credentials(config)
         try:
             components_table = self._get_table(table_type="components", create_table_if_not_found=True)
             configs_table = self._get_table(table_type="component_configs", create_table_if_not_found=True)
@@ -6755,6 +6834,7 @@ class PostgresDb(BaseDb):
         if stage is not None and stage not in {"draft", "published"}:
             raise ValueError(f"Invalid stage: {stage}")
 
+        config = component_config_without_credentials(config)
         try:
             components_table = self._get_table(table_type="components")
             configs_table = self._get_table(table_type="component_configs", create_table_if_not_found=True)
@@ -7042,7 +7122,9 @@ class PostgresDb(BaseDb):
                         ).scalar()
                         published_config = stored if isinstance(stored, dict) else None
                     if isinstance(published_config, dict):
-                        projection.update(project_config_identity(published_config))
+                        projection.update(
+                            component_config_without_credentials(project_config_identity(published_config))
+                        )
                     projection_update = (
                         components_table.update()
                         .where(
@@ -10176,7 +10258,9 @@ class PostgresDb(BaseDb):
                 # Build base query with filters
                 base_query = select(table)
                 if not include_revoked:
-                    base_query = base_query.where(table.c.revoked_at.is_(None))
+                    from agno.db.sql.service_accounts import _not_revoked_or_retired
+
+                    base_query = base_query.where(_not_revoked_or_retired(table))
                 if user_id is not None:
                     base_query = base_query.where(or_(table.c.user_id == user_id, table.c.user_id.is_(None)))
 

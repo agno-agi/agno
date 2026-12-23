@@ -5557,6 +5557,7 @@ def _handle_team_tool_call_updates(
         handle_external_execution_update,
         handle_get_user_input_tool_update,
         handle_user_input_update,
+        refuse_blank_answer,
         reject_tool_call,
         run_tool,
     )
@@ -5594,6 +5595,10 @@ def _handle_team_tool_call_updates(
             _t.requires_user_input = False
             _t.answered = True
 
+        # A required field answered with a blank: the call is refused, not run
+        elif _t.requires_user_input is True and refuse_blank_answer(team, run_messages, _t, functions=_functions):  # type: ignore
+            pass
+
         # Case 4: Handle user input required tools
         elif _t.requires_user_input is not None and _t.requires_user_input is True:
             handle_user_input_update(team, tool=_t)  # type: ignore
@@ -5620,6 +5625,7 @@ def _handle_team_tool_call_updates_stream(
         handle_external_execution_update,
         handle_get_user_input_tool_update,
         handle_user_input_update,
+        refuse_blank_answer,
         reject_tool_call,
         run_tool,
     )
@@ -5665,6 +5671,10 @@ def _handle_team_tool_call_updates_stream(
             _t.requires_user_input = False
             _t.answered = True
 
+        # A required field answered with a blank: the call is refused, not run
+        elif _t.requires_user_input is True and refuse_blank_answer(team, run_messages, _t, functions=_functions):  # type: ignore
+            pass
+
         # Case 4: Handle user input required tools
         elif _t.requires_user_input is not None and _t.requires_user_input is True:
             handle_user_input_update(team, tool=_t)  # type: ignore
@@ -5698,6 +5708,7 @@ async def _ahandle_team_tool_call_updates(
         handle_external_execution_update,
         handle_get_user_input_tool_update,
         handle_user_input_update,
+        refuse_blank_answer,
         reject_tool_call,
     )
 
@@ -5764,6 +5775,10 @@ async def _ahandle_team_tool_call_updates(
             _t.requires_user_input = False
             _t.answered = True
 
+        # A required field answered with a blank: the call is refused, not run
+        elif _t.requires_user_input is True and refuse_blank_answer(team, run_messages, _t, functions=_functions):  # type: ignore
+            pass
+
         elif _t.requires_user_input is not None and _t.requires_user_input is True:
             handle_user_input_update(team, tool=_t)  # type: ignore
             _t.requires_user_input = False
@@ -5791,6 +5806,7 @@ async def _ahandle_team_tool_call_updates_stream(
         handle_external_execution_update,
         handle_get_user_input_tool_update,
         handle_user_input_update,
+        refuse_blank_answer,
         reject_tool_call,
     )
 
@@ -5867,6 +5883,10 @@ async def _ahandle_team_tool_call_updates_stream(
             )
             _t.requires_user_input = False
             _t.answered = True
+
+        # A required field answered with a blank: the call is refused, not run
+        elif _t.requires_user_input is True and refuse_blank_answer(team, run_messages, _t, functions=_functions):  # type: ignore
+            pass
 
         # Case 4: Handle user input required tools
         elif _t.requires_user_input is not None and _t.requires_user_input is True:
@@ -6023,6 +6043,13 @@ def _merge_requirement_decision(stored: Any, wire: Any) -> None:
         for attr in ("confirmed", "confirmation_note"):
             if getattr(wire_te, attr, None) is not None:
                 setattr(stored_te, attr, getattr(wire_te, attr))
+        # A declined form: the call is rejected as a declined confirmation is, and never runs. A question an
+        # MCP tool asked mid-call declines through its own path, which tells the tool's server.
+        if wire_te.confirmed is False and stored_te.requires_user_input and not stored_te.pause_source:
+            stored_te.requires_user_input = False
+            stored_te.requires_confirmation = True
+            stored_te.answered = True
+            stored.confirmation = False
         # Dispatch reads only tool_execution's schema, so answers sent at either
         # level have to reach it.
         _fill_user_input_answers(stored_input_schema, wire_te.user_input_schema)
@@ -6186,7 +6213,16 @@ def _backfill_approval_to_requirements(
 
 
 _REQUIREMENT_DECISION_FIELDS = ("confirmation", "confirmation_note", "external_execution_result")
-_TOOL_EXECUTION_DECISION_FIELDS = ("confirmed", "confirmation_note", "answered", "result", "tool_call_error")
+# A declined form also rewrites its pause flags, so a refusal puts them back too
+_TOOL_EXECUTION_DECISION_FIELDS = (
+    "confirmed",
+    "confirmation_note",
+    "answered",
+    "result",
+    "tool_call_error",
+    "requires_user_input",
+    "requires_confirmation",
+)
 
 
 def _requirement_decision_slots(requirements: Optional[List[Any]]) -> Iterator[Tuple[Any, str]]:
@@ -6255,7 +6291,7 @@ def _apply_requirements_payload(
     # newer question. Its answers are read before binding, which marks stored requirements answered.
     from agno.run.requirement import RunRequirement
 
-    mid_call_tools = [tool for tool in old_tools or [] if tool.result is None and tool.is_paused and tool.pause_source]
+    mid_call_tools = [tool for tool in old_tools or [] if tool.is_paused_mid_call]
     decisions = _snapshot_requirement_decisions(old_requirements) + _snapshot_requirement_decisions(
         [RunRequirement(tool_execution=tool) for tool in mid_call_tools]
     )
@@ -6639,9 +6675,7 @@ def _apply_member_requirements(member_run_output: Any, reqs: List[Any]) -> None:
     own_call = isinstance(member_run_output, RunOutput) or all(
         getattr(req, "member_run_id", None) == member_run_output.run_id for req in reqs
     )
-    if own_call and any(
-        tool.result is None and tool.is_paused and tool.pause_source for tool in member_run_output.tools or []
-    ):
+    if own_call and any(tool.is_paused_mid_call for tool in member_run_output.tools or []):
         from agno.agent._run import _apply_requirement_tools
 
         _apply_requirement_tools(member_run_output, reqs)

@@ -3403,9 +3403,7 @@ def _apply_requirement_tools(run_response: RunOutput, requirements: List[Any]) -
     tool too, and takes only the client's answers (see ``_merge_mid_call_answers``).
     """
     # A call paused mid-call keeps its stored tool even when no other tool comes with the continue
-    kept_mid_call = any(
-        tool.result is None and tool.is_paused and tool.pause_source for tool in run_response.tools or []
-    )
+    kept_mid_call = any(tool.is_paused_mid_call for tool in run_response.tools or [])
     run_requirements, requirements = _merge_mid_call_answers(run_response, requirements)
     run_response.requirements = run_requirements
     updated_tools = [req.tool_execution for req in requirements if req.tool_execution is not None]
@@ -3452,11 +3450,7 @@ def _merge_mid_call_answers(run_response: RunOutput, requirements: List[Any]) ->
         if req.tool_execution is not None and req.tool_execution.pause_source and req.is_resolved()
     ]
     answered_ids = {req.id for req in answered}
-    live = {
-        tool.tool_call_id: tool
-        for tool in run_response.tools or []
-        if tool.result is None and tool.is_paused and tool.pause_source
-    }
+    live = {tool.tool_call_id: tool for tool in run_response.tools or [] if tool.is_paused_mid_call}
     if not live:
         others = [req for req in requirements if req.id not in answered_ids]
         return answered + others, others
