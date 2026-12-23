@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Any,
+    Awaitable,
     Callable,
     Dict,
     List,
@@ -422,6 +423,22 @@ class CaseResult:
             skipped=True,
             error=f"skipped: suite aborted after {'cancelled' if status == 'CANCELLED' else 'failed'} run",
         )
+
+    @classmethod
+    def _from_dict(cls, data: Dict[str, Any]) -> "CaseResult":
+        """Restore a checkpoint without restoring live responses or touching the agent."""
+        fields = {
+            key: value
+            for key, value in data.items()
+            if key in cls.__dataclass_fields__ and key not in ("response", "score", "scorer_results", "metrics")
+        }
+        result = cls(**fields)
+        if data.get("metrics") is not None:
+            result.metrics = RunMetrics.from_dict(data["metrics"])
+        if data.get("score_value") is not None:
+            result.score = Score(data["score_value"], data["score_passed"], data.get("score_reason"))
+        result.scorer_results = [ScorerResult(**item) for item in data.get("scorers", [])]
+        return result
 
     @property
     def passed(self) -> bool:
@@ -1152,6 +1169,8 @@ async def _arun_selected(
     *,
     suite: Optional[EvalSuite] = None,
     sampled: bool = False,
+    results: Optional[List[CaseResult]] = None,
+    checkpoint: Optional[Callable[[], Awaitable[None]]] = None,
     default_timeout: int = 120,
     judge_model: Optional[Model] = None,
     db: Optional[Union[BaseDb, AsyncBaseDb]] = None,
@@ -1159,14 +1178,15 @@ async def _arun_selected(
     on_case_end: Optional[Callable[[Case, CaseResult], None]] = None,
     on_run_event: Optional[Callable[[Case, RunOutputEvent], None]] = None,
 ) -> SuiteResult:
-    """One execution loop for resolved cases."""
+    """One execution loop for resolved cases. Only AgentOS supplies an awaited checkpoint."""
     if isinstance(judge_model, str):
         judge_model = get_model(judge_model)
     for case in selected:
         case._validate_ready()
     manifest = suite_manifest(suite, selected) if suite else None
 
-    results: List[CaseResult] = []
+    if results is None:
+        results = []
     cancelled = False
     for case in selected:
         if cancelled:
@@ -1194,6 +1214,8 @@ async def _arun_selected(
                 _call_presentation_hook(on_case_end, case, result)
             except Exception as exc:
                 _append_error(result, f"hook: on_case_end {type(exc).__name__}: {exc}")
+        if checkpoint is not None and not result.skipped:
+            await checkpoint()
 
     # Some toolkit transports schedule async close work after a case finishes.
     # Yielding once before the loop closes avoids "event loop is closed" noise.

@@ -8,6 +8,7 @@ from agno.db.schemas.evals import EvalType
 from agno.eval import AccuracyResult, AgentAsJudgeResult, PerformanceResult, ReliabilityResult
 from agno.eval.accuracy import AccuracyEval
 from agno.eval.agent_as_judge import AgentAsJudgeEval
+from agno.eval.comparison import SuiteComparison as SuiteComparison
 from agno.eval.performance import PerformanceEval
 from agno.eval.reliability import ReliabilityEval
 from agno.eval.suite import EvalSuite, SuiteResult
@@ -255,6 +256,8 @@ class EvalSuiteCaseInput(BaseModel):
             raise ValueError("Each case requires exactly one of agent_id or team_id")
         if bool(self.judge_model_id) != bool(self.judge_model_provider):
             raise ValueError("judge_model_id and judge_model_provider must be set together")
+        if self.criteria and not self.criteria.strip():
+            raise ValueError("criteria cannot be whitespace")
         if not self.criteria and not self.expected_tool_calls:
             raise ValueError("Each case requires criteria or expected_tool_calls")
         return self
@@ -279,6 +282,9 @@ class EvalSuiteInput(BaseModel):
 
 
 class EvalSuiteRunInput(BaseModel):
+    baseline_run_id: Optional[str] = Field(
+        None, min_length=1, description="Completed run of this registered suite to compare against"
+    )
     # A mistyped selector must not run the whole suite.
     model_config = ConfigDict(extra="forbid")
 
