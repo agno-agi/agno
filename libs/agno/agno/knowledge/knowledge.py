@@ -5505,6 +5505,9 @@ Make sure to pass the filters as [Dict[str: Any]] to the tool. FOLLOW THIS STRUC
                 agent=agent,
             )
 
+        from agno.utils.callables import _run_bound
+
+        _run_bound(tool.entrypoint, run_context, run_response, agent)
         return [tool]
 
     async def aget_tools(
