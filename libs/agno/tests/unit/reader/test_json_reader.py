@@ -369,3 +369,17 @@ async def test_async_scalar_json_roots_are_read_as_single_documents(json_text, e
 
     assert len(documents) == 1
     assert json.loads(documents[0].content) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+async def test_default_chunking_preserves_whitespace_inside_json_strings(use_async):
+    """Default JSONReader chunking must not collapse spaces or newlines inside JSON string values."""
+    data = [{"sku": "AB  12"}, {"sku": "AB 12"}, {"note": "a   b\t\tc"}]
+    stream = BytesIO(json.dumps(data).encode())
+    reader = JSONReader(chunk=True)
+
+    documents = await reader.async_read(stream) if use_async else reader.read(stream)
+
+    assert [json.loads(doc.content) for doc in documents] == data
+
