@@ -79,8 +79,20 @@ External extraction is optional. An explicit `page_fetcher=ParallelPageFetcher()
 
 Repeat the call to refresh the selected pages. A new selection may differ from the last one. To refresh a particular page, pass its original URL with `max_pages=1`. Each page has a stable identity scoped to the knowledge name and owner. Omit `user_id` for shared content. Use `scope="user"` on the toolkit for per-user writes. Keep the collection name and storage configuration stable.
 
-SQLite with LanceDB and PostgreSQL with PgVector support replacing a page's vectors in one commit. A failed download or embedding leaves the prior version available. The catalog is saved separately. Rerun ingestion after an interrupted write. Other stores can add and skip unchanged pages. Agno refuses to replace a changed page unless the store supports safe replacement. LightRAG does not support this API.
+SQLite with LanceDB and PostgreSQL with PgVector support replacing a page's vectors in one commit. A failed download or embedding leaves the prior version available. The catalog is saved separately. With these two storage combinations, rerun ingestion after an interrupted write.
+
+Other stores can add and skip unchanged pages. Agno refuses to replace a changed page unless the store supports safe replacement. LightRAG does not support this API.
 
 You can also use the AgentOS `POST /knowledge/content/{content_id}/refresh` endpoint. It fetches the recorded page directly from its original host and preserves its owner. HTTP 202 acknowledges the request. During refresh the last published version stays available. Check the status endpoint’s `status_message` for the most recent error. Pages loaded with a custom fetcher require that fetcher on refresh. AgentOS leaves them intact and asks you to call `ingest()` again with `page_fetcher`. Refreshing a page preserves its edited name, description and metadata.
 
 Ingestion never prunes other pages. For a complete synchronized Markdown site with managed PostgreSQL storage, see [DocsKnowledge](../06_docs_knowledge/README.md).
+
+## Recover an interrupted first insert in Chroma
+
+If Chroma saved the vectors before the catalog write failed, the page may still appear in search even though its catalog status is `failed`. A retry can report `cannot safely replace an existing page`.
+
+1. Confirm you can still fetch the source. Removing the page deletes its searchable copy.
+2. Find the failed row in `knowledge.get_content()` and verify its source URL and owner.
+3. Call `knowledge.remove_content_by_id(row.id)` for that row only. If it returns `True`, run `knowledge.ingest(url=url, max_pages=1)` with the original URL and fetcher.
+
+For a user-owned page, pass the same `user_id` to all three calls. Keep the rest of the collection intact.

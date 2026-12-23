@@ -180,6 +180,13 @@ async def test_fetch_exact_page_before_canonicalization(serve, suffix):
     assert page.content == "Exact page" and page.url == ROOT + "/docs"
 
 
+async def test_markdown_with_comments_and_example_form_stays_markdown(serve):
+    url = ROOT + "/guide.md"
+    serve({url: '<!-- generated -->\n# Guide\n\n```html\n<form><input type="password"></form>\n```'})
+    page = await site._fetch(site.Candidate(url, fetch_url=url))
+    assert page.ok and page.extractor == "markdown" and "```html" in page.content
+
+
 async def test_same_page_redirect_keeps_the_source(monkeypatch):
     url = ROOT + "/guide"
     monkeypatch.setattr(site, "afetch_public_page", AsyncMock(return_value=(url + "/", b"<main>Welcome</main>")))

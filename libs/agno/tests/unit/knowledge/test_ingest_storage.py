@@ -90,6 +90,30 @@ class _Embedder(Embedder):
 
 
 @pytest.mark.asyncio
+async def test_lance_page_merge_uses_destination_schema(tmp_path, monkeypatch):
+    pytest.importorskip("lancedb")
+    from agno.vectordb.lancedb import LanceDb
+
+    vectors = LanceDb(uri=str(tmp_path / "vectors"), table_name="docs", embedder=_Embedder(dimensions=2))
+    kb = Knowledge(vector_db=vectors, content_db=SqliteDb(db_file=str(tmp_path / "pages.db")))
+    builder = type(vectors.table.merge_insert("id"))
+    execute = builder.execute
+
+    def strict_merge(self, source):
+        # Older LanceDB releases require an exact schema match, even on the first write.
+        assert source.schema == vectors.table.schema
+        return execute(self, source)
+
+    monkeypatch.setattr(builder, "execute", strict_merge)
+    assert await _write(kb) == "indexed"
+    assert await _write(kb, "Private", user_id="alice") == "indexed"
+    assert await _write(kb, "Updated") == "updated"
+    assert sorted(
+        json.loads(row["payload"])["content"].splitlines()[-1] for row in vectors.table.to_arrow().to_pylist()
+    ) == ["Private", "Updated"]
+
+
+@pytest.mark.asyncio
 async def test_lance_failed_refresh_and_interrupted_catalog_commit(tmp_path):
     pytest.importorskip("lancedb")
     from agno.vectordb.lancedb import LanceDb

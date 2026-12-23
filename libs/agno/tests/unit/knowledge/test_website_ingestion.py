@@ -362,11 +362,12 @@ def test_no_matching_pages_does_not_spend_the_embedding_budget(kb, site, vector_
     assert kb.get_content()[1] == 0
 
 
-def test_sign_in_form_at_original_url_preserves_the_page(kb, site, vector_db):
+@pytest.mark.parametrize("prefix", ["", "<!-- gateway -->\n<!DOCTYPE html>", "\ufeff  <!-- build -->\n<!-- login -->"])
+def test_sign_in_form_at_original_url_preserves_the_page(kb, site, vector_db, prefix):
     url = SITE + "/teams/overview.md"
     assert kb.ingest(url=url, max_pages=1).indexed == [url]
     original = site[url]
-    site[url] = '<html><main><form>Sign in<input type="password"></form></main></html>'
+    site[url] = prefix + '<html><main><form>Sign in<input type="password"></form></main></html>'
     assert "sign-in" in kb.ingest(url=url, max_pages=1).failed[url]
     site[url] = original
     assert kb.ingest(url=url, max_pages=1).skipped == [url]

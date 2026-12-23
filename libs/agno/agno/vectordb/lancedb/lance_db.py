@@ -454,7 +454,8 @@ class LanceDb(VectorDb):
             .when_matched_update_all()
             .when_not_matched_insert_all()
             .when_not_matched_by_source_delete(condition)
-            .execute(data)
+            # Older LanceDB versions require the merge source to match the table schema exactly.
+            .execute(pa.Table.from_pylist(data, schema=self.table.schema))
         )
 
     async def async_insert(

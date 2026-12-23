@@ -8,6 +8,7 @@ the indexes linked by robots.txt and llms.txt.
 from __future__ import annotations
 
 import asyncio
+import re
 from collections import deque
 from dataclasses import dataclass, field
 from typing import List, Optional
@@ -242,6 +243,12 @@ async def _discover(url: str, allowed_hosts: Optional[List[str]] = None, *, sing
     return report
 
 
+def _looks_like_html(text: str) -> bool:
+    # Gateways may prepend a BOM or comments to a sign-in page served at a Markdown URL.
+    start = re.sub(r"\A(?:[\s\ufeff]+|<!--.*?-->)+", "", text, flags=re.DOTALL)
+    return re.match(r"<(?:!doctype|html|head|body|main|form)\b", start, re.IGNORECASE) is not None
+
+
 def _html(page: Candidate, text: str) -> FetchedPage:
     from bs4 import BeautifulSoup
 
@@ -279,7 +286,7 @@ async def _fetch(page: Candidate) -> FetchedPage:
         text = raw.decode()
         if "\x00" in text:
             return FetchedPage(page.url, error="binary content")
-        if page.markdown_url and not text.lstrip().lower().startswith(("<!doctype", "<html", "<main", "<form")):
+        if page.markdown_url and not _looks_like_html(text):
             if len(text) > _MAX_CHARS:
                 return FetchedPage(page.url, error="page exceeds character limit")
             content = await asyncio.to_thread(_MARKDOWN, text, path=urlsplit(target).path)

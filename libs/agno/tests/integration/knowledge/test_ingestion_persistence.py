@@ -195,6 +195,40 @@ def test_native_upsert_cannot_destroy_an_ingested_page(backend, tmp_path):
         assert "Original instructions" in knowledge.search("agents")[0].content
 
 
+def test_chroma_interrupted_first_insert_can_be_removed_and_reingested(tmp_path):
+    pytest.importorskip("chromadb")
+    pytest.importorskip("bs4")
+    from agno.db.sqlite import SqliteDb
+    from agno.vectordb.chroma import ChromaDb
+
+    vector = ChromaDb(
+        collection="docs_" + uuid4().hex,
+        embedder=LocalEmbedder(dimensions=3),
+        persistent_client=True,
+        path=str(tmp_path),
+    )
+    knowledge = Knowledge(content_db=SqliteDb(db_file=str(tmp_path / "pages.db")), vector_db=vector)
+    save = knowledge._ainsert_contents_db
+
+    async def interrupt(page, vectors_indexed=None):
+        if vectors_indexed:
+            raise RuntimeError("Interrupted after inserting vectors")
+        await save(page, vectors_indexed=vectors_indexed)
+
+    with patch("agno.knowledge.reader._website_ingest.afetch_public_page") as fetch:
+        fetch.return_value = (TOOLS, b"<main>Other page</main>")
+        assert knowledge.ingest(url=TOOLS, max_pages=1).indexed == [TOOLS]
+        fetch.return_value = (AGENTS, b"<main>Agent guide</main>")
+        with patch.object(knowledge, "_ainsert_contents_db", interrupt):
+            assert AGENTS in knowledge.ingest(url=AGENTS, max_pages=1).failed
+        assert "cannot safely replace" in knowledge.ingest(url=AGENTS, max_pages=1).failed[AGENTS]
+        row = next(r for r in knowledge.get_content()[0] if r.metadata["_agno"]["source_url"] == AGENTS)
+        assert row.status.value == "failed"
+        assert knowledge.remove_content_by_id(row.id)
+        assert knowledge.ingest(url=AGENTS, max_pages=1).indexed == [AGENTS]
+        assert sorted(d.meta_data["url"] for d in knowledge.search("agents")) == [AGENTS, TOOLS]
+
+
 @pytest.mark.parametrize("options", [{}, {"isolation_level": "AUTOCOMMIT"}, {"connect_args": {"autocommit": True}}])
 def test_pgvector_failed_replacement_rolls_back(options):
     pytest.importorskip("pgvector")
