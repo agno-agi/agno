@@ -424,3 +424,55 @@ async def test_learning_tools_cannot_write_as_a_previous_user():
         await Toolkit(tools=[aupdate]).ainvoke(task="remember something")
     store.run_memories_update.assert_not_called()
     store.arun_memories_update.assert_not_called()
+
+
+@pytest.mark.parametrize("async_mode", [False, True])
+async def test_workflow_agent_tool_cannot_rerun_as_the_previous_user(async_mode):
+    from agno.db.in_memory import InMemoryDb
+    from agno.models.base import Model
+    from agno.models.response import ModelResponse
+    from agno.workflow import Step, Workflow, WorkflowAgent
+    from agno.workflow.types import StepOutput
+
+    class CallsWorkflow(Model):
+        def invoke(self, messages, **kwargs):
+            if any(message.role == "tool" for message in messages):
+                return ModelResponse(role="assistant", content="done")
+            function = {"name": "run_workflow", "arguments": '{"query": "first"}'}
+            return ModelResponse(role="assistant", tool_calls=[{"id": "1", "type": "function", "function": function}])
+
+        async def ainvoke(self, messages, **kwargs):
+            return self.invoke(messages, **kwargs)
+
+        invoke_stream = ainvoke_stream = None
+
+        def _parse_provider_response(self, response, **kwargs):
+            return response
+
+        _parse_provider_response_delta = _parse_provider_response
+
+    inputs = []
+
+    def record(step_input):
+        inputs.append(step_input.input)
+        return StepOutput(content=step_input.input)
+
+    workflow = Workflow(
+        name="w",
+        db=InMemoryDb(),
+        agent=WorkflowAgent(model=CallsWorkflow(id="scripted")),
+        steps=[Step(name="record", executor=record)],
+        telemetry=False,
+    )
+    run = dict(input="first", user_id="previous", session_id="s")
+    await workflow.arun(**run) if async_mode else workflow.run(**run)
+    assert inputs == ["first"]
+
+    (leftover,) = workflow.agent.tools
+    with pytest.raises(AgnoError, match="bound to a run"):
+        result = await leftover.ainvoke(query="second") if async_mode else leftover.invoke(query="second")
+        # The unmarked tool is a generator, so it only runs once consumed.
+        [item async for item in result] if async_mode else list(result)
+    assert inputs == ["first"]
+    (stored,) = workflow.get_session(session_id="s").runs
+    assert stored.content == "first"
