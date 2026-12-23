@@ -21,7 +21,7 @@ from __future__ import annotations
 import json
 import tempfile
 from pathlib import Path
-from typing import Any, AsyncIterator, Iterator, List, Optional, Tuple
+from typing import Any, AsyncIterator, Iterator, List, Optional, Tuple, Union
 
 import pytest
 
@@ -416,3 +416,24 @@ async def test_parallel_calls_do_not_share_user_input_schema_async():
     assert quantities[1].value is None
     tool_quantity = [field for field in place_order.user_input_schema if field.name == "quantity"][0]
     assert tool_quantity.value is None
+
+
+@pytest.mark.parametrize(
+    "annotation,loaded",
+    [
+        (int, int),
+        (int | None, int),
+        (Optional[int], int),
+        (Union[int, None], int),
+        (Optional[bool], bool),
+        (float | None, float),
+        (Optional[str], str),
+        # More than one real type, or a type the names do not cover, still reads back as text
+        (Union[int, str], str),
+        (list[str], str),
+    ],
+)
+def test_an_optional_field_reads_back_as_the_type_it_wraps(annotation, loaded):
+    # A paused run reloaded from storage asks for the same type it was declared with
+    field = UserInputField(name="quantity", field_type=annotation)
+    assert UserInputField.from_dict(field.to_dict()).field_type is loaded

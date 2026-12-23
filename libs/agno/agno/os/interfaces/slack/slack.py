@@ -14,6 +14,7 @@ from agno.team import RemoteTeam, Team
 from agno.workflow import RemoteWorkflow, Workflow
 
 if TYPE_CHECKING:
+    from agno.os.interfaces.slack.background import BackgroundDelivery
     from agno.os.interfaces.slack.company import TaskDelivery
     from agno.os.interfaces.slack.delivery import ReplyDelivery
 
@@ -68,6 +69,8 @@ class Slack(BaseInterface):
         users: Optional[Dict[str, str]] = None,
         default_role: Optional[str] = None,
         authorize_senders: bool = False,
+        reply_to_thread_after_mention: bool = False,
+        generated_views: bool = True,
     ):
         """
         Initialize the Slack interface.
@@ -79,6 +82,9 @@ class Slack(BaseInterface):
             prefix: Custom prefix for the router (e.g., "/slack/v1", defaults to "/slack")
             tags: Custom tags for the router (e.g., ["Slack", "Chat"], defaults to ["Slack"])
             reply_to_mentions_only: In channels, answer only messages that mention the bot; DMs are always answered
+            reply_to_thread_after_mention: In channels, follow threads the bot was mentioned or posted in.
+                Local agents and teams can call skip_reply in the same run to ignore side conversations.
+                Direct mentions and DMs always go straight to the agent.
             token: The Slack bot token (defaults to SLACK_TOKEN)
             signing_secret: The Slack signing secret (defaults to SLACK_SIGNING_SECRET)
             streaming: Stream the reply as it is generated
@@ -92,6 +98,7 @@ class Slack(BaseInterface):
             resolve_user_identity: Use the sender's confirmed Slack email as the run's user_id
             respond_to_other_apps: Answer messages posted by other bots
             markdown: Format replies as Slack mrkdwn
+            generated_views: Allow marked replies with native charts, metrics, tables and confirmed choices
             unfurl_links: Let Slack expand link previews in replies
             unfurl_media: Let Slack expand media previews in replies
             approvers: Slack member IDs (e.g., "U0123ABC") who may decide on or stop anyone's run; the owner always can
@@ -110,9 +117,11 @@ class Slack(BaseInterface):
         self.prefix = prefix
         self.tags = tags or ["Slack"]
         self.reply_to_mentions_only = reply_to_mentions_only
+        self.reply_to_thread_after_mention = reply_to_thread_after_mention
         self.token = token
         self.signing_secret = signing_secret
         self.streaming = streaming
+        self.generated_views = generated_views
         self.loading_messages = loading_messages
         self.task_display_mode = task_display_mode
         self.loading_text = loading_text
@@ -134,6 +143,7 @@ class Slack(BaseInterface):
             raise ValueError("Slack requires an agent, team, or workflow")
 
         self.ctx: SlackContext = self._build_context()
+        self._background_delivery: Optional["BackgroundDelivery"] = None
         self._task_delivery: Optional["TaskDelivery"] = None
         self._reply_delivery: Optional["ReplyDelivery"] = None
 
@@ -153,7 +163,9 @@ class Slack(BaseInterface):
             token=self.token,
             signing_secret=self.signing_secret,
             reply_to_mentions_only=self.reply_to_mentions_only,
+            reply_to_thread_after_mention=self.reply_to_thread_after_mention,
             streaming=self.streaming,
+            generated_views=self.generated_views,
             loading_messages=self.loading_messages,
             task_display_mode=self.task_display_mode,
             loading_text=self.loading_text,
@@ -193,20 +205,25 @@ class Slack(BaseInterface):
     async def astart(self) -> None:
         if self.ctx.company is None or not self.ctx.company.deliver or self._task_delivery is not None:
             return
+        from agno.os.interfaces.slack.background import BackgroundDelivery
         from agno.os.interfaces.slack.company import TaskDelivery
         from agno.os.interfaces.slack.delivery import ReplyDelivery
 
+        agent_os = getattr(self.ctx.company, "agent_os", None)
+        if getattr(self.ctx.company, "report_background_runs", False):
+            self._background_delivery = BackgroundDelivery(self.ctx)
+            await self._background_delivery.start()
         self._task_delivery = TaskDelivery(self.ctx)
         await self._task_delivery.start()
         # Only a durable queue runs a turn past the process that accepted it
-        queue = getattr(getattr(self.ctx.company, "agent_os", None), "queue", None)
+        queue = getattr(agent_os, "queue", None)
         if getattr(queue, "durable", False):
             self._reply_delivery = ReplyDelivery(self.ctx)
             await self._reply_delivery.start()
 
     async def aclose(self) -> None:
-        for delivery in (self._task_delivery, self._reply_delivery):
+        for delivery in (self._task_delivery, self._reply_delivery, self._background_delivery):
             if delivery is not None:
                 await delivery.stop()
-        self._task_delivery = self._reply_delivery = None
+        self._task_delivery = self._reply_delivery = self._background_delivery = None
         await aclose_runs(self.ctx)

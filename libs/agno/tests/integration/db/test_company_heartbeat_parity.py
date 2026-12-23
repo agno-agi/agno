@@ -2,19 +2,20 @@
 
 import asyncio
 import inspect
+import sys
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import text
+from sqlalchemy import create_engine, text
 
 from agno.agent import Agent
 from agno.company import Goal, Source
 from agno.company.bootstrap import arehydrate_goal
 from agno.company.manager import AsyncCompanyManager, CompanyManager
-from agno.db.base import AsyncBaseDb
+from agno.db.base import AsyncBaseDb, BaseDb
 from agno.db.postgres import AsyncPostgresDb, PostgresDb
 from agno.db.sqlite import AsyncSqliteDb, SqliteDb
 from agno.registry import Registry
@@ -139,6 +140,239 @@ async def test_evidence_repeat_failure_completion_and_goal_scope(heartbeat, tmp_
             proposal={**proposal, "evidence_links": ["https://unread.test"]},
             project_id=goal_project["id"],
         )
+
+
+@pytest.mark.asyncio
+async def test_source_last_read_tracks_the_current_reader(heartbeat, tmp_path):
+    from agno.company.execution import _call
+
+    db, _, call = heartbeat
+    path = tmp_path / "release.md"
+    path.write_text("New release")
+    goal = await call("create", name="Docs")
+    source = await call("create_source", goal_id=goal["id"], type="markdown", reference=str(path))
+    key = source["id"]
+    assert source["last_read_at"] is None
+    assert (await call("list_sources", goal_id=goal["id"]))[0][0]["last_read_at"] is None
+    with pytest.raises(ValueError):
+        await call("browse_source", key, "scan", path=path.name, content_offset=9999)
+    assert (await call("get_source", key))["last_read_at"] is None
+
+    await call("browse_source", key, "scan")
+    indexed = await call("get_source", key)
+    assert indexed["last_read_at"] >= source["created_at"]
+    assert indexed == {**source, "last_read_at": indexed["last_read_at"]}
+    await call("browse_source", key, "scan", path=path.name, max_chars=3)
+    (read,), _ = await call("list_sources", goal_id=goal["id"])
+    assert read["last_read_at"] >= indexed["last_read_at"]
+    # A delayed write from the original snapshot must not move the stored timestamp backwards.
+    await _call(db, "record_source_read", source, read["last_read_at"] - 1)
+    assert (await call("get_source", key)) == read
+    assert (await call("edit_source", key, reference=str(path))) == read
+
+    replacement = tmp_path / "next.md"
+    replacement.write_text("Another release")
+    edited = await call("edit_source", key, reference=str(replacement))
+    assert edited["last_read_at"] is None
+    # A read that finished after the edit still belongs to the previous reader.
+    await _call(db, "record_source_read", read, read["last_read_at"] + 1)
+    assert (await call("get_source", key))["last_read_at"] is None
+    await call("read_source", key, "next")
+    latest = await call("get_source", key)
+    assert latest["last_read_at"] >= read["last_read_at"]
+    assert latest["config"] == edited["config"] and latest["updated_at"] == edited["updated_at"]
+    changed = await _call(db, "update_source", key, reference=str(path))
+    assert changed["last_read_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_source_reads_without_activity_tracking(heartbeat, tmp_path, monkeypatch):
+    db, _, call = heartbeat
+    # An existing adapter can support Sources without implementing the new activity hook.
+    base = AsyncBaseDb if isinstance(db, AsyncBaseDb) else BaseDb
+    monkeypatch.setattr(type(db), "record_source_read", base.record_source_read)
+    path = tmp_path / "release.md"
+    path.write_text("New release")
+    goal = await call("create", name="Docs")
+    source = await call("create_source", goal_id=goal["id"], type="markdown", reference=str(path))
+    assert (await call("browse_source", source["id"], "scan"))["data"][0]["path"] == path.name
+    assert (await call("read_source", source["id"], "scan"))[0]["content_hash"]
+    assert (await call("get_source", source["id"]))["last_read_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_source_reads_survive_a_locked_goal(heartbeat, tmp_path, monkeypatch):
+    from agno.company.execution import _call
+
+    db, _, call = heartbeat
+    path = tmp_path / "release.md"
+    path.write_text("New release")
+    goal = await call("create", name="Docs")
+    source = await call("create_source", goal_id=goal["id"], type="markdown", reference=str(path))
+    warning = Mock()
+    monkeypatch.setattr("agno.company.manager.log_warning", warning)
+    goals = await _call(db, "_get_table", "goals")
+    driver = "sqlite" if isinstance(db, (SqliteDb, AsyncSqliteDb)) else "postgresql+psycopg"
+    other = create_engine(db.db_engine.url.set(drivername=driver))
+    try:
+        with other.begin() as conn:
+            conn.execute(goals.update().where(goals.c.id == goal["id"]).values(updated_at=goals.c.updated_at))
+            index = await asyncio.wait_for(call("browse_source", source["id"], "scan"), timeout=3)
+            assert index["data"][0]["path"] == path.name
+            docs = await asyncio.wait_for(call("read_source", source["id"], "scan"), timeout=3)
+            assert docs[0]["content_hash"]
+    finally:
+        other.dispose()
+    assert warning.call_count == 2
+    assert (await call("get_source", source["id"]))["last_read_at"] is None
+    await call("read_source", source["id"], "retry")
+    assert (await call("get_source", source["id"]))["last_read_at"] is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("heartbeat", ["postgres", "async_postgres"], indirect=True)
+async def test_postgres_source_reads_share_the_goal_lock(heartbeat):
+    from sqlalchemy.exc import OperationalError
+    from sqlalchemy.orm import Session
+
+    from agno.company.execution import _call
+    from agno.db.sql.company import record_source_read
+
+    db, _, call = heartbeat
+    goal = await call("create", name="Docs")
+    first = await call("create_source", goal_id=goal["id"], type="markdown", reference="first.md")
+    second = await call("create_source", goal_id=goal["id"], type="markdown", reference="second.md")
+    goals = await _call(db, "_get_table", "goals")
+    sources = await _call(db, "_get_table", "sources")
+    other = create_engine(db.db_engine.url.set(drivername="postgresql+psycopg"))
+    try:
+        with Session(other) as sess, sess.begin():
+            # Keep the first activity write open while another Source records its read.
+            record_source_read(sess, goals, sources, first, 100)
+            await _call(db, "record_source_read", second, 200)
+            assert (await call("get_source", second["id"]))["last_read_at"] == 200
+
+            # An archive must still wait for the first reader to finish.
+            with pytest.raises(OperationalError) as blocked, other.begin() as conn:
+                conn.execute(text("SET LOCAL lock_timeout = '100ms'"))
+                conn.execute(goals.update().where(goals.c.id == goal["id"]).values(deleted_at=300))
+            assert blocked.value.orig.sqlstate == "55P03"
+    finally:
+        other.dispose()
+    assert (await call("get_source", first["id"]))["last_read_at"] == 100
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("adapter", [SqliteDb, AsyncSqliteDb])
+async def test_sqlite_source_activity_limits_commit_wait_and_restores_timeout(adapter, tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    from sqlalchemy import event
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from sqlalchemy.pool import StaticPool
+
+    from agno.company.execution import _call
+
+    path = tmp_path / "activity.db"
+    doc = tmp_path / "release.md"
+    doc.write_text("New release")
+    sync = adapter is SqliteDb
+    engine = create_engine if sync else create_async_engine
+    url = f"sqlite:///{path}" if sync else f"sqlite+aiosqlite:///{path}"
+    db = adapter(db_engine=engine(url, poolclass=StaticPool, connect_args={"timeout": 4, "check_same_thread": False}))
+    manager = CompanyManager(db) if sync else AsyncCompanyManager(db)
+
+    @event.listens_for(db.db_engine if sync else db.db_engine.sync_engine, "connect")
+    def rollback_journal(connection, _):
+        cursor = connection.cursor()
+        cursor.execute("PRAGMA journal_mode = DELETE")
+        cursor.close()
+
+    async def busy_timeout():
+        if sync:
+            with db.db_engine.connect() as conn:
+                return conn.exec_driver_sql("PRAGMA busy_timeout").scalar_one()
+        async with db.db_engine.connect() as conn:
+            return (await conn.exec_driver_sql("PRAGMA busy_timeout")).scalar_one()
+
+    try:
+        goal = await _call(manager, "create", name="Docs")
+        source = await _call(manager, "create_source", goal_id=goal["id"], type="markdown", reference=str(doc))
+        assert await busy_timeout() == 4000
+        # A shared reader permits the UPDATE in rollback journal mode but blocks its commit.
+        with closing(sqlite3.connect(path)) as reader:
+            assert reader.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+            reader.execute("BEGIN")
+            reader.execute("SELECT count(*) FROM sqlite_master").fetchone()
+            page = await asyncio.wait_for(_call(manager, "browse_source", source["id"], "scan"), timeout=2)
+            assert page["data"][0]["path"] == doc.name
+        assert await busy_timeout() == 4000
+        assert (await _call(manager, "get_source", source["id"]))["last_read_at"] is None
+        await _call(manager, "read_source", source["id"], "retry")
+        assert (await _call(manager, "get_source", source["id"]))["last_read_at"] is not None
+        assert await busy_timeout() == 4000
+    finally:
+        await _call(db, "close")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("adapter", [SqliteDb, AsyncSqliteDb])
+@pytest.mark.parametrize("writer", ["first_read", "edit"])
+@pytest.mark.parametrize(
+    "driver_transaction",
+    [False, pytest.param(True, marks=pytest.mark.skipif(sys.version_info < (3, 12), reason="sqlite3 autocommit"))],
+)
+async def test_sqlite_source_update_serializes_reader_changes(
+    adapter, writer, driver_transaction, tmp_path, monkeypatch
+):
+    from sqlalchemy.exc import OperationalError
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from agno.company.execution import _call
+    from agno.db.schemas import sources
+
+    path = tmp_path / "sources.db"
+    if driver_transaction:
+        url = f"sqlite:///{path}" if adapter is SqliteDb else f"sqlite+aiosqlite:///{path}"
+        engine = create_engine if adapter is SqliteDb else create_async_engine
+        db = adapter(db_engine=engine(url, connect_args={"autocommit": False}))
+    else:
+        db = adapter(db_file=str(path))
+    # Fail immediately if the other connection holds the write lock.
+    other = SqliteDb(db_url=f"sqlite:///{path}?timeout=0")
+    try:
+        manager = CompanyManager(other)
+        goal = manager.create(name="Docs")
+        source = manager.create_source(goal_id=goal["id"], type="markdown", reference="old")
+        if writer == "edit":
+            other.record_source_read(source, 1)
+
+        def concurrent_write():
+            if writer == "first_read":
+                other.record_source_read(source, 2)
+            else:
+                manager.edit_source(source["id"], config={"paths": ["release.md"]})
+
+        original = sources.source_update_fields
+
+        def update_fields(row, fields):
+            # A read or edit cannot commit between the snapshot and the partial update.
+            with pytest.raises(OperationalError, match="database is locked"):
+                concurrent_write()
+            return original(row, fields)
+
+        monkeypatch.setattr(sources, "source_update_fields", update_fields)
+        await _call(db, "update_source", source["id"], reference="new")
+        concurrent_write()
+        current = manager.get_source(source["id"])
+        assert current["reference"] == "new" and current["last_read_at"] is None
+        if writer == "edit":
+            assert current["config"]["paths"] == ["release.md"]
+            assert current["config"]["metadata"]["revision"]
+    finally:
+        other.close()
+        await _call(db, "close")
 
 
 @pytest.mark.asyncio
@@ -860,8 +1094,12 @@ async def test_agent_website_source_reuse_provenance_conflicts_and_archive(heart
         "agno.knowledge.reader.website_reader.WebsiteReader.read",
         lambda *args, **kwargs: [Document(content="A released capability needs documentation")],
     )
+    await call("browse_source", first["id"], "index")
+    assert (await call("get_source", first["id"]))["last_read_at"] is None
     observed = await call("read_source", first["id"], "observed")
     assert observed[0]["content_hash"]
+    reused = await add()
+    assert reused["last_read_at"] and reused["config"] == first["config"]
     assert (await call("list_sources", goal_id=goal["id"]))[1] == 1
     await call("delete_source", first["id"], user_id="owner")
     with pytest.raises(ValueError, match=first["id"]):
@@ -963,3 +1201,93 @@ async def test_goal_metadata_edits_keep_linked_routines(heartbeat):
     assert cleared["metadata"]["routine_ids"] == ["routine-1"]
     renamed = await call("update", goal["id"], name="Docs site")
     assert renamed["metadata"]["routine_ids"] == ["routine-1"]
+
+
+@pytest.mark.asyncio
+async def test_edit_saved_source_with_evidence(heartbeat, tmp_path):
+    """Upgrade a reader and proposal saved before Sources had an edit revision."""
+    from agno.company.routines import _has_source_evidence
+    from agno.utils.string import hash_string_sha256
+
+    db, manager, call = heartbeat
+    path = tmp_path / "guide.md"
+    path.write_text("# Install\nUse the supported package.")
+    goal = await call("create", name="Docs")
+    source = await call("create_source", goal_id=goal["id"], type="markdown", reference=str(path))
+    source_id = source["id"]
+    before = (await call("read_source", source_id, "observe"))[0]
+    assert before["content_hash"] == hash_string_sha256(before["content"])
+    proposal = dict(
+        title="Fix guide",
+        brief="Correct the example",
+        proposal_key="guide",
+        evidence_links=[before["link"]],
+        evidence_hashes={before["link"]: before["content_hash"]},
+    )
+    original = await call("intake", source_id=source_id, proposal=proposal, run_id="observe")
+
+    # The replacement root covers exactly the same link and identical bytes.
+    edited = await call("edit_source", source_id, reference=str(tmp_path), config={"paths": [path.name]})
+    assert (edited["id"], edited["goal_id"]) == (source_id, goal["id"])
+    assert (await call("get_task", original["id"]))["evidence"] == original["evidence"]
+    replacement = dict(proposal, proposal_key="another-proposal")
+    with pytest.raises(ValueError, match="Proposal evidence changed"):
+        await call("intake", source_id=source_id, proposal=replacement, run_id="observe")
+    # An already-read proposal racing an edit is checked again inside the Task insert transaction.
+    stale = dict(original, id="stale-proposal", dedupe_key="stale")
+    if isinstance(db, AsyncBaseDb):
+        with pytest.raises(ValueError, match="Proposal evidence changed"):
+            await db.create_task(stale, proposal_source=source)
+    else:
+        with pytest.raises(ValueError, match="Proposal evidence changed"):
+            db.create_task(stale, proposal_source=source)
+    after = await call("browse_source", source_id, "observe", path=path.name)
+    assert after["content_hash"] != before["content_hash"]
+    replacement["evidence_hashes"] = {after["link"]: after["content_hash"]}
+    saved = await call("intake", source_id=source_id, proposal=replacement, run_id="observe")
+    assert saved["id"] != original["id"]
+
+    # This proposal already had a revision when it was created. A later filter edit
+    # can confirm its original document without replacing the stored evidence.
+
+    await call("edit_source", source_id, config={})
+    assert not await _has_source_evidence(saved, manager)
+    reread = await call("browse_source", source_id, "recheck", path=path.name)
+    replacement["evidence_hashes"] = {reread["link"]: reread["content_hash"]}
+    repeat = await call("intake", source_id=source_id, proposal=replacement, run_id="recheck")
+    assert repeat["id"] == saved["id"] and repeat["evidence"] == saved["evidence"]
+    assert await _has_source_evidence(repeat, manager)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("archive_peer", [False, True], ids=["active-peer", "archived-peer"])
+async def test_edit_github_source_options_on_a_shared_repository(heartbeat, archive_peer):
+    _, _, call = heartbeat
+    goal = await call("create", name="SDK")
+    source = {"goal_id": goal["id"], "type": "github", "reference": "acme/sdk"}
+    issues = await call("create_source", **source, config={"kinds": ["issues"]})
+    pulls = await call("create_source", **source, config={"kinds": ["pull_requests"]})
+    if archive_peer:
+        assert await call("delete_source", pulls["id"])
+
+    edited = await call("edit_source", issues["id"], config={"kinds": ["issues"], "days": 14})
+    assert (edited["id"], edited["reference"]) == (issues["id"], "acme/sdk")
+    assert edited["config"]["kinds"] == ["issues"] and edited["config"]["days"] == 14
+    peer = await call("get_source", pulls["id"], include_deleted=True)
+    assert peer["config"] == {"kinds": ["pull_requests"]}
+    assert (peer["deleted_at"] is not None) == archive_peer
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("archive_peer", [False, True], ids=["active-peer", "archived-peer"])
+async def test_edit_github_source_to_a_shared_repository(heartbeat, archive_peer):
+    _, _, call = heartbeat
+    goal = await call("create", name="SDK")
+    source = {"goal_id": goal["id"], "type": "github"}
+    issues = await call("create_source", **source, reference="acme/old")
+    peer = await call("create_source", **source, reference="acme/sdk")
+
+    if archive_peer:
+        assert await call("delete_source", peer["id"])
+    edited = await call("edit_source", issues["id"], reference="acme/sdk")
+    assert (edited["id"], edited["reference"]) == (issues["id"], "acme/sdk")

@@ -1,6 +1,6 @@
 import pytest
 
-from agno.models.openai import OpenAIChat
+from agno.models.openai import OpenAIResponses
 from agno.team import Team
 
 
@@ -12,7 +12,7 @@ def team(shared_db):
         return f"The weather in {city} is sunny."
 
     return Team(
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         members=[],
         tools=[get_weather],
         db=shared_db,
@@ -91,7 +91,7 @@ def test_no_filtering(shared_db):
         return f"The weather in {city} is sunny."
 
     team = Team(
-        model=OpenAIChat(id="gpt-5-mini"),
+        model=OpenAIResponses(id="gpt-5.6-luna"),
         members=[],
         tools=[get_weather],
         db=shared_db,

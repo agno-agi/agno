@@ -2,10 +2,13 @@
 
 from typing import TYPE_CHECKING, Any, Dict, List, Literal, Mapping, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
 from agno.db.schemas.sources import validate_source_fields
 from agno.registry._reserved import MINI_AGENT_ID
+
+if TYPE_CHECKING:
+    from agno.os.authz.service_account import ServiceAccount
 
 
 class Source(BaseModel):
@@ -146,10 +149,16 @@ class AutoAccept(BaseModel):
         return policy
 
 
+RoutineSkill = Literal["scan-sources", "report-finding", "propose-task"]
+
+
 class Routine(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1, max_length=255)
     template: Optional[Literal["refresh", "intake", "summary"]] = None
+    skills: List[RoutineSkill] = Field(
+        default_factory=list, description="Built-in skills applied in order alongside the Routine instructions."
+    )
     executor_type: Literal["agent", "team", "workflow"] = "agent"
     executor_id: str = Field(default=MINI_AGENT_ID, min_length=1)
     cron: Optional[str] = Field(default=None, description="Cron expression; omit or null for an on-demand Routine.")
@@ -161,6 +170,23 @@ class Routine(BaseModel):
         description="True is AutoAccept() with every default. Applied when the Routine is first created; "
         "an existing Routine keeps its stored setting.",
     )
+
+    service_account: Optional[str] = Field(default=None, description="Workspace service account for this Routine.")
+
+    @field_validator("service_account", mode="before")
+    @classmethod
+    def account_name(cls, value: Any) -> Any:
+        from agno.db.schemas.service_accounts import is_valid_service_account_name
+
+        name = value
+        if value is not None and not isinstance(value, str):
+            from agno.os.authz.service_account import ServiceAccount
+
+            if isinstance(value, ServiceAccount):
+                name = value.name
+        if name is not None and (not isinstance(name, str) or not is_valid_service_account_name(name)):
+            raise ValueError("Expected a service account name")
+        return name
 
     @model_validator(mode="before")
     @classmethod
@@ -178,6 +204,7 @@ class Routine(BaseModel):
             *,
             name: Any,
             template: Any = None,
+            skills: List[RoutineSkill] = ...,
             executor_type: Any = "agent",
             executor_id: Any = MINI_AGENT_ID,
             cron: Any = None,
@@ -185,6 +212,7 @@ class Routine(BaseModel):
             enabled: Any = True,
             instructions: Any = None,
             auto_accept: Any = False,
+            service_account: Optional[Union[str, "ServiceAccount"]] = None,
             cron_expr: Any = None,
         ) -> None: ...
 
@@ -213,8 +241,10 @@ class Routine(BaseModel):
 
         if self.instructions is not None and not self.instructions.strip():
             raise ValueError("Routine instructions must be nonempty")
-        if self.template is None and not self.instructions:
-            raise ValueError("Routine instructions are required without a template")
+        if len(self.skills) != len(set(self.skills)):
+            raise ValueError("Routine skills must be unique")
+        if self.template is None and not self.instructions and not self.skills:
+            raise ValueError("Routine instructions are required without a template or skills")
         if self.cron and not validate_cron_expr(self.cron):
             raise ValueError("Invalid cron expression")
         if not validate_timezone(self.timezone):
@@ -231,6 +261,7 @@ class Goal(BaseModel):
     metadata: Dict[str, Any] = Field(default_factory=dict)
     sources: List[Source] = Field(default_factory=list)
     routines: List[Routine] = Field(default_factory=list)
+    sync_on_deploy: bool = False
 
     @model_validator(mode="before")
     @classmethod

@@ -2,8 +2,10 @@
 
 import asyncio
 import json
-from typing import Any, Callable, Dict, List
+from contextlib import contextmanager
+from typing import Any, Callable, Dict, Iterator, List
 
+from agno.company.config import GoalsConfig
 from agno.company.execution import _call
 from agno.db.base import AsyncBaseDb
 from agno.exceptions import MigrationRequiredError
@@ -73,7 +75,27 @@ def _company_instructions(db: Any, base: List[str]) -> Callable:
     return _CompanyInstructions(db, base)
 
 
-async def _initialize_company(db: Any, name: str, description: Any) -> Dict[str, Any]:
+async def _afile_details_table(db: Any) -> Any:
+    """Provision before the async driver lends its connection to synchronous file SQL."""
+    if not hasattr(db, "_get_table_on_first_use") or await db.get_company() is not None:
+        return None
+    return await db._get_table_on_first_use("company", db.company_table_name)
+
+
+@contextmanager
+def _company_write_connection(db: Any, config: GoalsConfig, connection: Callable, table: Any) -> Iterator[Any]:
+    """Direct Python writes may precede startup. Commit the file and its ownership together."""
+    if not isinstance(db, AsyncBaseDb) and hasattr(db, "_get_table_on_first_use") and db.get_company() is None:
+        table = db._get_table_on_first_use("company", db.company_table_name)
+    with connection() as conn:
+        yield conn
+        if table is not None:
+            from agno.db.sql.company import insert_company_if_missing
+
+            insert_company_if_missing(conn, table, config.name, config.description)
+
+
+async def _initialize_company(db: Any, name: str, description: Any, *, implicit: bool = False) -> Dict[str, Any]:
     """Keep the company details row, and give a new company its rules page.
 
     A new company gets wiki/rules.md, with nothing in it, so the page is there to open and write.
@@ -82,9 +104,13 @@ async def _initialize_company(db: Any, name: str, description: Any) -> Dict[str,
     the row, so a company that already has it gets no page, and a page that was deleted is not
     created again.
     """
-    new = await _call(db, "get_company") is None
-    row = await _call(db, "initialize_company", name, description)
-    if new:
+    existing = await _call(db, "get_company")
+    if implicit and existing is not None:
+        return existing
+    # An explicit deployment may win the insert between the read and initialization.
+    options = {"update_existing": False} if implicit else {}
+    row = await _call(db, "initialize_company", name, description, **options)
+    if existing is None:
         await _create_rules_page(db)
     return row
 
@@ -114,8 +140,9 @@ async def _create_rules_page(db: Any) -> None:
 async def _seed_company(agent_os: Any) -> None:
     """Apply CompanyConfig at startup; other than a pending migration, failure only leaves out company context."""
     config = agent_os.company
+    implicit = agent_os._implicit_goals
     try:
-        row = await _initialize_company(agent_os._company_db, config.name, config.description)
+        row = await _initialize_company(agent_os._company_db, config.name, config.description, implicit=implicit)
     except NotImplementedError:
         return
     except MigrationRequiredError:
@@ -123,5 +150,5 @@ async def _seed_company(agent_os: Any) -> None:
     except Exception as exc:
         log_warning(f"Company details were not initialized: {exc}")
         return
-    if (row["name"], row["description"]) != (config.name, config.description):
+    if not implicit and (row["name"], row["description"]) != (config.name, config.description):
         log_info("Company details were edited after setup, so CompanyConfig name and description are not applied")

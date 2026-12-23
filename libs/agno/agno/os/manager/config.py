@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, List, Optional, Tuple, Union
 if TYPE_CHECKING:
     from agno.compaction import Compaction
     from agno.fs import FileSystem
+    from agno.models.decision import DecisionModel
     from agno.offload import ResultStore
 
 from agno.registry._reserved import MANAGER_TEAM_ID
@@ -16,17 +17,20 @@ MANAGER_TEAM_NAME = "Super Agent"
 
 @dataclass
 class Proactive:
-    """Have Super Agent post the company's waiting decisions in Slack, without being asked.
+    """Have Super Agent share decisions and Findings in Slack.
 
     OSManager(proactive=True) is this with every default. On a schedule AgentOS reads what waits on
     a person under every active Goal: a proposed Task or Project, a Task in review, a failed Task,
-    a Task whose run asked a question. The items not considered yet go together to one model run
-    with no tools, which raises at most one, and only when something is blocked and it matters
-    now. AgentOS posts it with the one reply that acts on it, and asks about a decision once.
-    Nothing new means no model run and no post. A person who replies in the thread and mentions
-    the bot talks to Super Agent about that item.
+    a Task whose run asked a question. It also considers pending Findings on active Goals. With managed roles,
+    grant findings:read to existing scheduler roles to enable Finding posts.
+    New items go to one model run with no tools. It raises at most one item per check.
+    A Finding includes evidence and needs no approval. Confirmed delivery clears shared
+    Attention and keeps the Finding on the Goal.
+    Each decision is raised once. Nothing new means no model run and no post.
+    Reply in the thread and tag the bot to act on the item. When Slack thread follow-ups are
+    enabled, its opening post also lets people reply without tagging it.
 
-    The channel is the audience. Everyone in it reads the titles and the gist of the decisions
+    The channel is the audience. Everyone in it reads the Findings, evidence links and decisions
     posted there, whether or not they can see those Tasks in AgentOS. A sender's permissions are
     checked when they reply, which is after the post.
 
@@ -71,8 +75,8 @@ class OSManager:
     and delegated work. Ordinary agents retain their existing tool permissions.
     Direct Python calls and bound interfaces are trusted application entry points.
 
-    With Company on, Super Agent reads and writes the company file tree: the wiki, each Goal's
-    pages and each Task's files, which are stored in the Company database.
+    AgentOS enables Goals by default on supported databases. Super Agent can use the shared
+    wiki, Goal pages and Task files. Pass goals=False to AgentOS to disable these capabilities.
 
     Args:
         name: The manager team's display name.
@@ -116,11 +120,16 @@ class OSManager:
             its own budget, not a shared run-wide budget. Offloaded-result read-back
             tools retain their existing exemption from both limits.
         report_finished_work: Tell a conversation when a Task or background run it started has
-            finished, without waiting for the person's next message. Each report is a
-            model run. Enabled by default; pass False to disable.
+            finished, without waiting for the person's next message. Chat reports use a model
+            run. Slack posts background results directly in the originating thread. Enabled by
+            default. Pass False to disable these reports.
         proactive: Post the company's waiting decisions in a Slack channel without being asked. Off by
             default. True posts to the channel in AGENTOS_PROACTIVE_CHANNEL; pass a Proactive to
             name the channel or the schedule. A model runs only when an item is new.
+        decision_model: A decision model asked, before Super Agent runs, whether an untagged reply
+            in a Slack thread it follows needs an answer. Super Agent runs as usual, and can still stay
+            silent itself, unless the model is confident no reply is needed, and whenever the model
+            fails, times out or refuses. Used with Slack(reply_to_thread_after_mention=True).
     """
 
     name: str = MANAGER_TEAM_NAME
@@ -140,6 +149,7 @@ class OSManager:
     member_tool_call_limit: Optional[int] = 96
     report_finished_work: bool = True
     proactive: Union[bool, Proactive, None] = False
+    decision_model: Optional["DecisionModel"] = None
 
     def __post_init__(self) -> None:
         if not self.name or not self.name.strip():
@@ -157,6 +167,12 @@ class OSManager:
             self.proactive = None
         elif not isinstance(self.proactive, Proactive):
             raise TypeError("OSManager.proactive must be True, False or a Proactive")
+
+        if self.decision_model is not None:
+            from agno.models.decision import DecisionModel
+
+            if not isinstance(self.decision_model, DecisionModel):
+                raise TypeError("OSManager.decision_model must be a DecisionModel")
 
         for name in ("tool_call_limit", "member_tool_call_limit"):
             value = getattr(self, name)

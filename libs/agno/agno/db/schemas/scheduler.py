@@ -13,6 +13,7 @@ from agno.utils.dttm import now_epoch_s, to_epoch_s
 # Header the executor stamps with the schedule's owner, so routes scope the call to the owner
 # instead of the caller. Only honoured once the internal service token has authenticated the caller.
 SCHEDULE_OWNER_HEADER: str = "X-Schedule-Owner"
+SCHEDULE_ID_HEADER = "X-Agno-Schedule-Id"
 
 # The user_id the internal scheduler token authenticates as. Reserved: a JWT may never claim it
 # (see ``is_reserved_principal``) and it may not own a schedule.
@@ -42,6 +43,12 @@ def _require_mutable_schedule(schedule_id: str) -> None:
 # Matches a run endpoint and captures resource type + ID. ``\Z`` rather than ``$`` so a trailing
 # newline can't slip past the run-endpoint check.
 RUN_ENDPOINT_RE = re.compile(r"^/(agents|teams|workflows)/([^/]+)/runs/?\Z")
+# Matches a registered eval suite's run endpoint and captures the suite ID.
+# Accepts a query string, such as the run route's db_id and table, which the executor
+# forwards to the poll so both read the same database.
+EVAL_SUITE_RUN_ENDPOINT_RE = re.compile(r"^/eval-suites/([^/?#]+)/runs/?(?:\?[^#\s]*)?\Z")
+# Matches the endpoint that runs the eval suite posted in the request body, with the same query parameters.
+EVAL_SUITE_FROM_BODY_ENDPOINT_RE = re.compile(r"^/eval-suites/?(?:\?[^#\s]*)?\Z")
 
 
 def _schedule_endpoint_targets(managed_by: Optional[str], endpoint: str) -> Dict[str, Optional[str]]:
@@ -193,6 +200,24 @@ SCHEDULE_MUTABLE_COLUMNS = frozenset(
 )
 
 
+def routine_write_condition(row: Dict[str, Any]) -> Dict[str, Any]:
+    """The work, authority and scheduling state a Routine update was based on."""
+    return {
+        key: row.get(key)
+        for key in (
+            "managed_by",
+            "user_id",
+            "name",
+            "method",
+            "endpoint",
+            "payload",
+            "cron_expr",
+            "timezone",
+            "enabled",
+        )
+    }
+
+
 def validate_schedule_update(kwargs: dict) -> None:
     """Refuse update_schedule writes outside the mutable column set."""
     allowed = set(SCHEDULE_MUTABLE_COLUMNS)
@@ -209,6 +234,10 @@ def validate_schedule_update(kwargs: dict) -> None:
             f"update_schedule cannot modify {rejected}: only {sorted(SCHEDULE_MUTABLE_COLUMNS)} are mutable; "
             "ownership, provenance, trigger and lock state move only through their dedicated APIs"
         )
+
+
+class RoutineDispatchChanged(ValueError):
+    """The selected Routine executor changed before its run was reserved."""
 
 
 @dataclass

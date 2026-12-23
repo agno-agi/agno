@@ -109,6 +109,7 @@ def __init__(
     system_message: Optional[Union[str, Callable, Message]] = None,
     system_message_role: str = "system",
     introduction: Optional[str] = None,
+    context: Optional[Union[str, Callable]] = None,
     additional_input: Optional[List[Union[str, Dict, BaseModel, Message]]] = None,
     dependencies: Optional[Dict[str, Any]] = None,
     add_dependencies_to_context: bool = False,
@@ -276,6 +277,7 @@ def __init__(
     team.system_message = system_message
     team.system_message_role = system_message_role
     team.introduction = introduction
+    team.context = context
     team.additional_input = additional_input
 
     team.dependencies = dependencies

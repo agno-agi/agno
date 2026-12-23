@@ -1,9 +1,72 @@
 # Scheduler
 
 AgentOS can persist cron schedules, claim due work, call an AgentOS endpoint,
-and store each execution attempt. This lesson covers the four ways operators
+and store each execution attempt. This lesson covers the five ways operators
 usually meet that surface: natural execution, REST, direct Python management,
-and an agentic `SchedulerTools` path.
+an agentic `SchedulerTools` path, and a scheduled eval suite.
+
+## Scheduler permissions
+
+With managed authorization, `AgentOS(scheduler=True, ...)` provisions the
+`scheduler-worker` service account with the `scheduler` role. Inspect its role
+in the service-account listing and manage its live scopes in the roles API.
+`from agno.os.authz import SCHEDULER` gives you the default scope list.
+
+The default role can dispatch ordinary agents, teams, workflows and Mini Agent,
+poll runs and perform Company's scheduled checks. Session browsing is outside
+the default role.
+
+To limit scheduled dispatch to one component, configure the account alongside
+your other roles. The entrypoint still uses `scheduler=True`.
+
+```python
+from agno.os.authz import Authorization, Role, ServiceAccount
+
+scheduler = Role("scheduler", scopes=["agents:miniagent:read", "agents:miniagent:run"])
+scheduler_worker = ServiceAccount(name="scheduler-worker", role=scheduler)
+authorization = Authorization(roles=[scheduler], scheduler_service_account=scheduler_worker)
+```
+
+Submitting and polling a run each check the scheduler's current role. The
+person or Routine that owns the work must also have the required permission.
+Run history attributes work to that owner. Revoking the scheduler account stops
+subsequent dispatch and polling. Work already submitted can finish.
+
+Company's proactive check needs Goal, Task and Project read scopes. Its
+automation tick also needs Task and Project writes. Automatic Task dispatch
+checks the scheduler's permission for the actual executor and the saved Task
+acceptance. The Mini Agent-only example therefore runs the Routine but cannot
+run those Company-wide checks.
+
+### Upgrading existing schedulers
+
+Upgrade the API replicas before starting the new pollers. An older API replica
+cannot verify the new scheduler credential. If the same replicas serve HTTP
+and poll, pause polling during the rollout. Keep the shared
+`internal_service_token` consistent across replicas.
+
+Grant the scheduler the component-specific read and run scopes before resuming
+existing schedules targeting Super Agent or Platform Builder. Super Agent
+uses `teams:superagent:read` and `teams:superagent:run`. Platform Builder
+uses `agents:platform-builder:read` and `agents:platform-builder:run`.
+The REST API directs new schedules for manager specialists to Super Agent.
+The schedule owner also needs permission. A polling denial records the accepted run ID in schedule
+history so you can inspect the work already started.
+
+If the default scheduler finds a stored user or role named `scheduler`, or
+another stored account named `scheduler-worker`, AgentOS starts and logs a
+warning. To resume scheduled dispatch, select a dedicated role and account
+with `scheduler_service_account=`.
+
+If the schedule database cannot store service accounts (for example, MongoDB),
+the accounts use the configured SQL authorization database. Deployments using a custom
+authorization provider keep their existing scheduler transport.
+
+Administrators can schedule custom FastAPI endpoints on `base_app`, in mounted
+FastAPI apps, and on the app returned by `get_app()`. For an endpoint without a route scope mapping, the scheduler role needs
+`schedules:run`, which the default role includes. Company read and write grants
+apply to the in-process checks. The automatic Task dispatch can also submit
+the Task it is processing to its run endpoint.
 
 ## Files
 
@@ -13,6 +76,7 @@ and an agentic `SchedulerTools` path.
 | `02_rest_api.py` | Use raw HTTP for CRUD, enable/disable, manual trigger, and `{data, meta}` pagination. |
 | `03_manage_with_python.py` | Use sync and async `ScheduleManager` APIs, including `page`, `cron`, validation, retry, and timeout settings. |
 | `04_scheduler_tools_agent.py` | Let an agent create a schedule while preserving a configured default endpoint and payload. |
+| `05_schedule_eval_suite.py` | Schedule a registered eval suite and read the suite's eval run from the schedule run. |
 
 ## Prerequisites
 
@@ -89,6 +153,34 @@ cannot override its execution target. The client reads the stored row back and
 proves that the toolkit used the canonical
 `/agents/scheduler-tools-agent/runs` endpoint and its complete default payload.
 
+## Scheduled eval suites
+
+Stop the other servers, then start the suite example:
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/12_scheduler/05_schedule_eval_suite.py
+```
+
+In another terminal:
+
+```bash
+.venvs/demo/bin/python cookbook/05_agent_os/12_scheduler/05_schedule_eval_suite.py --demo
+```
+
+The schedule calls `POST /eval-suites/{suite_id}/runs`. The executor starts the
+suite as a background run and polls its eval run: PASS records a `success`
+schedule run, FAIL records `failed` with "N of M cases failed", and a
+cancelled suite run records `cancelled`, which is not retried. The schedule
+run's `run_id` is the eval run id, so the observer reads the suite summary from
+`GET /eval-runs/{run_id}`. On an AgentOS with more than one database, put the
+database on the endpoint, for example `/eval-suites/{suite_id}/runs?db_id=...`
+(and `&table=...`): the executor keeps them on the run and on the poll.
+
+A schedule can also run the suite in its payload with `POST /eval-suites`; it
+runs in the background and is polled the same way. The cases name their agent
+or team in the payload, so only an admin can schedule that endpoint, as for any
+endpoint that is not a run endpoint.
+
 ## Deployment notes
 
 - `scheduler_base_url` is the URL the in-process executor calls. It defaults to
@@ -101,7 +193,7 @@ proves that the toolkit used the canonical
   Postgres when multiple AgentOS workers share schedules: its claim uses an
   atomic update around a `FOR UPDATE SKIP LOCKED` selection so workers do not
   execute the same due row.
-- Run endpoints must receive a `message` in their payload. The executor forces
-  scheduled Agent, Team, and Workflow calls to `stream=false` and
-  `background=true`, then polls the persisted run until it reaches a terminal
-  state.
+- Agent, Team, and Workflow run endpoints must receive a `message` in their
+  payload. The executor forces scheduled Agent, Team, and Workflow calls to
+  `stream=false` and `background=true`, then polls the persisted run until it
+  reaches a terminal state.

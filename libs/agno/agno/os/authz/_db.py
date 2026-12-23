@@ -58,7 +58,7 @@ def db_from_url(db_url: str) -> Any:
         return PostgresDb(db_url=db_url)
 
     raise ValueError(
-        f"Unsupported db_url for authorization storage: {db_url!r}. Authorization tables are "
+        "Unsupported db_url for authorization storage. Authorization tables are "
         "implemented for SQLite and PostgreSQL; pass db= built from another agno backend if it "
         "implements the authz methods."
     )
@@ -84,6 +84,14 @@ def supports_authz(db: Any) -> bool:
         # Not an agno database: there is no contract to implement, so this is "unsupported"
         return False
     return type(db).authz_name_is_role is not BaseDb.authz_name_is_role
+
+
+def supports_service_accounts(db: Any) -> bool:
+    from agno.db.base import AsyncBaseDb, BaseDb
+
+    if isinstance(db, AsyncBaseDb):
+        return type(db).get_service_account is not AsyncBaseDb.get_service_account
+    return isinstance(db, BaseDb) and type(db).get_service_account is not BaseDb.get_service_account
 
 
 def is_async_authz_db(db: Any) -> bool:
