@@ -232,6 +232,42 @@ def test_strict_rejects_the_whole_batch(target):
     for row in (run_cases([strict]).results[0], asyncio.run(arun_cases([strict])).results[0]):
         assert "Unexpected unmocked tool: audit" in row.error
         assert row.mocked_tools == ()
+    token = active_mocks.set(ToolMocks({"write": "mock"}, False))
+    try:
+        assert "Unexpected unmocked tool: audit" in agent.run("pay").content
+    finally:
+        active_mocks.reset(token)
+    assert not real
+
+
+@pytest.mark.asyncio
+async def test_async_callable_mock_replaces_a_sync_tool(target):
+    agent, real = target
+    loop = asyncio.get_running_loop()
+
+    class Mock:
+        async def __call__(self, amount):
+            assert asyncio.get_running_loop() is loop
+            return f"mock {amount}"
+
+    row = (await arun_cases([case(agent, mock_tools={"write": Mock()})])).results[0]
+    assert row.output == "mock 7", row.to_dict()
+    assert not real
+
+
+@pytest.mark.asyncio
+async def test_coroutine_returning_mock_with_an_async_hook(target):
+    agent, real = target
+
+    async def hook(function_name, function_call, arguments):
+        return await function_call(**arguments)
+
+    async def respond(amount):
+        return "mock"
+
+    agent.tool_hooks = [hook]
+    results = await arun_cases([case(agent, mock_tools={"write": lambda amount: respond(amount)})])
+    assert results.results[0].passed
     assert not real
 
 
