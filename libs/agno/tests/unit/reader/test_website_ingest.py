@@ -57,7 +57,14 @@ async def test_nested_indexes_require_explicit_subdomain_and_preserve_markdown(s
     discovery = await site._discover(ROOT, hosts)
     assert discovery.sources == [ROOT + "/llms.txt", DOCS + "/llms.txt", DOCS + "/_llms/guides.txt"]
     start, home = discovery.pages
-    assert start == site.Candidate(DOCS + "/start", "First agent", "Getting started", "Setup guide", DOCS + "/start.md")
+    assert start == site.Candidate(
+        DOCS + "/start",
+        "First agent",
+        "Getting started",
+        "Setup guide",
+        DOCS + "/start.md",
+        fallback_url=DOCS + "/start",
+    )
     assert home.url == ROOT
     assert DOCS + "/start.md" not in seen
     (page,) = await site._extract([start], hosts)
@@ -224,3 +231,4 @@ async def test_indexed_section_does_not_invent_a_landing_page(serve):
     serve({ROOT + "/llms.txt": "- [Overview](/teams/overview.md)\n- [Other](/other.md)"})
     result = await site._discover(ROOT + "/teams")
     assert [page.url for page in result.pages] == [ROOT + "/teams/overview.md"]
+    assert not result.warnings

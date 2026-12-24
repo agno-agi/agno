@@ -321,6 +321,11 @@ def test_agentos_refresh_uses_the_indexed_source_and_owner(kb, site, vector_db):
     endpoint = f"/knowledge/content/{row.id}/refresh"
     assert client.post(endpoint).status_code == 202
     assert len(vector_db.writes) == 2
+    site[url + ".md"] = '<div class="login"><form>Sign in<input type=password></form></div>'
+    assert client.post(endpoint).status_code == 202
+    status = client.get(f"/knowledge/content/{row.id}/status").json()
+    assert "sign-in" in status["status_message"]
+    assert len(vector_db.writes) == 2
     site[url + ".md"] = "# Teams\n\nNew instructions."
     assert client.post(endpoint).status_code == 202
     assert vector_db.owners == ["alice"] * 3
@@ -458,6 +463,18 @@ def test_agentos_cannot_replace_custom_extraction_with_raw_html(kb, site, vector
     assert len(vector_db.writes) == 1
 
 
+def test_landing_page_explains_how_to_discover_the_whole_site(kb, site):
+    url = SITE + "/introduction"
+    site[url] = "<main>Welcome</main>"
+    site[SITE + "/llms.txt"] = "- [Introduction](/introduction)\n- [Quickstart](/quickstart)"
+    tools = KnowledgeManagementTools(knowledge=kb, intelligent=True)
+    ctx = RunContext(run_id="r", session_id="s")
+    result = json.loads(tools.ingest_url(ctx, url))
+    assert result["indexed"] == [url]
+    assert any("site root" in warning and SITE in warning for warning in result["warnings"])
+    assert not kb.ingest(url=url, max_pages=1).warnings
+
+
 def test_seed_path_anchors_selection(kb, site):
     paths = ["docs", "docs/agents", "docs/teams", "docs-old", "features/cloud", "products/enterprise", "tutorials"]
     site[SITE + "/llms.txt"] = "- [Outside](/outside.md)"
@@ -578,22 +595,31 @@ def test_transient_rate_limit_recovers_with_one_retry(kb, site, vector_db, retri
     assert len(calls) == 2
 
 
-def test_missing_markdown_uses_rendered_page_only_during_discovery(kb, site, vector_db):
+@pytest.mark.parametrize(
+    "suffix, status, fumadocs", [("", 404, False), ("/", 404, False), ("/index.html", 410, False), ("/", 404, True)]
+)
+def test_missing_markdown_uses_rendered_page_only_during_discovery(kb, site, vector_db, suffix, status, fumadocs):
     import httpx
 
     url = SITE + "/teams/overview"
     md = url + ".md"
     site[md] = "# Guide\n\nUseful content"
-    site[url] = "<main>Rendered instructions</main>"
+    if fumadocs:
+        site[SITE + "/llms.txt"] = "- [Overview](/llms.mdx/teams/overview)"
+    rendered = url + suffix
+    site[SITE + "/sitemap.xml"] = site[SITE + "/sitemap.xml"].replace(url, rendered)
+    site[rendered] = "<main>Rendered instructions</main>"
     assert url in kb.ingest(url=SITE, instructions="teams", max_pages=2).indexed
 
     async def fetch(target, **kwargs):
         if target == md:
-            httpx.Response(404, request=httpx.Request("GET", target)).raise_for_status()
+            httpx.Response(status, request=httpx.Request("GET", target)).raise_for_status()
         return target, site[target].encode()
 
     with patch("agno.knowledge.reader._website_ingest.afetch_public_page", fetch):
-        assert kb.ingest(url=md, max_pages=1).failed[url] == "HTTP 404"
+        assert kb.ingest(url=md, max_pages=1).failed[url] == f"HTTP {status}"
         assert url in kb.ingest(url=SITE, instructions="teams", max_pages=2).updated
         assert "Rendered instructions" in vector_db.upserted_documents[-1].content
-        assert kb.ingest(url=url, max_pages=1).skipped == [url]
+        row = next(r for r in kb.get_content()[0] if r.metadata["_agno"]["source_url"] == url)
+        assert refresh_url(row) == rendered
+        assert kb.ingest(url=rendered, max_pages=1).skipped == [url]

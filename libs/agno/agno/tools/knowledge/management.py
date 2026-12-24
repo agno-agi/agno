@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 
 _INGEST_INSTRUCTIONS = """\
 Use ingest_url to add or refresh public website pages. Pass the operator's focus as instructions.
+Start at the site root for site-wide discovery. A path limits discovery to that section.
 Use max_pages=1 with the refresh_url from list_content to refresh a specific page. Other indexed pages are always kept.
 Use list_content to find indexed URLs and last errors, and ingest_status for a page ID.
 When available, use ingest_text for supplied text and remove_content only for explicit deletion requests.
@@ -613,7 +614,7 @@ class _WebsiteTools:
         """Load or refresh website pages and report per-page failures.
 
         Args:
-            url: Public website or documentation URL.
+            url: Public site root for the whole website, or a path to limit discovery to one section.
             max_pages: Maximum pages to ingest. In intelligent mode, 1 loads just this URL.
             instructions: Topic or goal for page selection in intelligent mode only.
         """
@@ -634,7 +635,7 @@ class _WebsiteTools:
         """Load or refresh website pages and report per-page failures.
 
         Args:
-            url: Public website or documentation URL.
+            url: Public site root for the whole website, or a path to limit discovery to one section.
             max_pages: Maximum pages to ingest. In intelligent mode, 1 loads just this URL.
             instructions: Topic or goal for page selection in intelligent mode only.
         """

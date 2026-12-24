@@ -24,11 +24,13 @@ from agno.knowledge.reader.utils.mdx import DocumentationMarkdown
 from agno.knowledge.reader.utils.public_fetch import PublicFetchError, afetch_public_page, public_url
 from agno.knowledge.reader.utils.url_validation import is_host_allowed, validate_allowed_hosts
 from agno.knowledge.reader.utils.urls import canonical_page_url, is_sitemap_url
+from agno.utils.markdown import advance_code_fence
 
 _MAX_CANDIDATES = 10_000
 _MAX_INDEXES = 16
 _MAX_BYTES = 2 * 1024 * 1024
 _MAX_CHARS = 64_000
+_PASSWORD_FIELD = 'form input[type="password" i]'
 _MARKDOWN = DocumentationMarkdown(profile="fumadocs", strip_esm=False)
 
 
@@ -40,6 +42,7 @@ class Candidate:
     description: str = ""
     fetch_url: Optional[str] = None
     alternate_url: Optional[str] = None
+    fallback_url: Optional[str] = None
 
     @property
     def markdown_url(self) -> Optional[str]:
@@ -152,7 +155,7 @@ async def _discover(url: str, allowed_hosts: Optional[List[str]] = None, *, sing
             if markdown_index and "/llms.mdx/" in page.url:
                 path = page.url.replace("/llms.mdx/", "/").removesuffix(".md")
                 page = _candidate(path + ".md", title, section, description)
-                page.url = _rendered_url(page.url)
+                page.fallback_url = _rendered_url(page.url)
             # Filter before applying the discovery budget and the navigation fallback.
             if (
                 section_url
@@ -160,7 +163,7 @@ async def _discover(url: str, allowed_hosts: Optional[List[str]] = None, *, sing
                 and not page.url.startswith(section_url + "/")
             ):
                 return
-            if markdown_index and page.markdown_url and page.url == canonical_page_url(page.markdown_url):
+            if markdown_index and page.markdown_url:
                 markdown_pages.setdefault(page.url, page)
             pages.setdefault(page.url, page)
 
@@ -229,17 +232,24 @@ async def _discover(url: str, allowed_hosts: Optional[List[str]] = None, *, sing
     if not explicit_index and (not section_url or not pages or url in report.sources):
         if len(pages) < _MAX_CANDIDATES:
             pages.setdefault(seed.url, seed)
-    # Only associate a Markdown index entry with a rendered page when both
-    # are advertised. An arbitrary standalone .md file keeps its own identity.
+    # Prefer the exact rendered URL from discovery over a Fumadocs default.
+    # A standalone .md file keeps its own identity.
     for markdown, page in markdown_pages.items():
         rendered = _rendered_url(markdown)
         if rendered in pages:
+            # The canonical ID drops trailing slashes and index.html. Fetch the advertised URL.
+            page.fallback_url = pages[rendered].fetch_url
             pages.pop(markdown, None)
-            page.url = rendered
             pages[rendered] = page
+        if page.fallback_url:
+            page.url = rendered
+    report.pages = list(pages.values())
     if not pages:
         report.warnings.append("No eligible pages found")
-    report.pages = list(pages.values())
+    elif section_url and len(report.pages) == 1 and report.pages[0].url == section_url:
+        report.warnings.append(
+            f"Only this page was found. To discover the whole site, start at the site root ({root})."
+        )
     return report
 
 
@@ -247,6 +257,19 @@ def _looks_like_html(text: str) -> bool:
     # Gateways may prepend a BOM or comments to a sign-in page served at a Markdown URL.
     start = re.sub(r"\A(?:[\s\ufeff]+|<!--.*?-->)+", "", text, flags=re.DOTALL)
     return re.match(r"<(?:!doctype|html|head|body|main|form)\b", start, re.IGNORECASE) is not None
+
+
+def _markdown_has_sign_in_form(text: str) -> bool:
+    # A login fragment can start with any tag. Ignore example forms inside fenced code.
+    from bs4 import BeautifulSoup
+
+    prose = []
+    fence = None
+    for line in text.splitlines():
+        fence, delimiter = advance_code_fence(line, fence)
+        if fence is None and not delimiter:
+            prose.append(line)
+    return BeautifulSoup("\n".join(prose), "html.parser").select_one(_PASSWORD_FIELD) is not None
 
 
 def _html(page: Candidate, text: str) -> FetchedPage:
@@ -258,7 +281,7 @@ def _html(page: Candidate, text: str) -> FetchedPage:
         element.decompose()
     main = soup.find("main") or soup.find("article") or soup.find(role="main") or soup.body or soup
     # Some sites return the sign-in form with HTTP 200 at the requested URL.
-    if main.select_one('form input[type="password" i]'):
+    if main.select_one(_PASSWORD_FIELD):
         return FetchedPage(page.url, error="Page requires sign-in")
     # Syntax highlighters split tokens across spans. Preserve whitespace inside code.
     for block in main.find_all("pre"):
@@ -276,9 +299,9 @@ async def _fetch(page: Candidate) -> FetchedPage:
         except httpx.HTTPStatusError as exc:
             # A missing Markdown export can still have a working rendered page.
             # Only discovery establishes a fallback. Direct requests stay exact.
-            if exc.response.status_code not in (404, 410) or not page.markdown_url or not page.alternate_url:
+            if exc.response.status_code not in (404, 410) or not page.fallback_url or not page.alternate_url:
                 raise
-            target = _rendered_url(target)
+            target = page.fallback_url
             final, raw = await afetch_public_page(target, max_bytes=_MAX_BYTES, deadline=15)
             page.fetch_url = target
         if canonical_page_url(_validate(final, None)) not in (canonical_page_url(target), page.url):
@@ -289,6 +312,8 @@ async def _fetch(page: Candidate) -> FetchedPage:
         if page.markdown_url and not _looks_like_html(text):
             if len(text) > _MAX_CHARS:
                 return FetchedPage(page.url, error="page exceeds character limit")
+            if "<form" in text.lower() and await asyncio.to_thread(_markdown_has_sign_in_form, text):
+                return FetchedPage(page.url, error="Page requires sign-in")
             content = await asyncio.to_thread(_MARKDOWN, text, path=urlsplit(target).path)
             from agno.knowledge.chunking.page import clean_heading
 
