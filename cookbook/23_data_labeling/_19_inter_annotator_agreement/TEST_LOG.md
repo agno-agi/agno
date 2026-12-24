@@ -30,3 +30,33 @@ Tested 2026-07-18 against `gemini-3.5-flash`, agno 2.7.4.
 **Result:** self_check passed. Vote distribution {'a': 19, 'b': 4}, 83% 'a'. Raw agreement 1.000 on the 6 skewed pairs; on the 2 close pairs terse and persona voted b while rubric voted a, giving raw agreement 0.833 overall vs krippendorff alpha 0.421 and fleiss kappa 0.382 (7/8 complete rows) - the printed line cites 0.833 collapsing to 0.421 under 83% skew. Pairwise Cohen: terse_vs_persona 1.000, terse_vs_rubric 0.000, rubric_vs_persona 0.000 - the rubric juror voted 'a' on all 8 pairs, and a degenerate all-majority marginal yields kappa exactly 0 despite 75% raw agreement with terse. Final summary: 8 pairs x 3 jurors: 23 votes cast, 1 recused, 6 pairs unanimous among sitting jurors. Output was identical across two runs (temperature=0).
 
 ---
+
+### _agreement.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/23_data_labeling/_19_inter_annotator_agreement/_agreement.py` through both entry points in demo and development.
+
+**Result:** Nine focused regression tests passed, including the balanced matrix, incomplete votes, undefined chance correction and mismatched inputs.
+
+---
+
+### basic.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/23_data_labeling/_19_inter_annotator_agreement/basic.py` twice with the sample votes in both environments and exercised --live with simulated Gemini responses.
+
+**Result:** Three of twelve reviews went to the review list. All 36 simulated structured requests used the three intended prompts.
+
+---
+
+### jury_votes.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/23_data_labeling/_19_inter_annotator_agreement/jury_votes.py` twice with the sample votes in both environments and exercised --live with simulated Gemini responses.
+
+**Result:** The sample showed 23 votes, 7 complete rows and alpha 0.304. The simulated live path sent 23 structured requests. No live providers were called.
+
+---

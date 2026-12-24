@@ -1,60 +1,21 @@
-# Inter-Annotator Agreement
+# Compare annotators
 
-Measure whether independent annotators reproduce each other's labels — the
-standard reliability check for any labeling pipeline. Here the "annotators"
-are instruction framings of one judge model at temperature 0, so every
-disagreement traces back to the guideline wording, not sampling noise. The
-metrics — raw agreement, Fleiss' kappa, Krippendorff's alpha (nominal), and
-pairwise Cohen's kappa — are implemented in pure stdlib with the formulas
-written as comments, and each file self-checks the implementations against
-hand-derived values before making a single model call.
-
-## Files
-
-- `basic.py` — three framings of a sentiment guideline (terse, detailed
-  rubric, annotator persona) label 12 texts, 4 of them designed to be
-  ambiguous. Builds the item x rater matrix, computes all four metrics, and
-  routes every non-unanimous item to a review list.
-- `jury_votes.py` — the same metrics over dpo_jury-shaped preference votes.
-  Three juror framings vote a/b/tie on 8 deliberately skewed pairs; one
-  juror recuses on one pair, leaving a missing cell that Krippendorff's
-  alpha handles natively and Fleiss' kappa cannot (computed on complete
-  rows only). Shows raw agreement collapsing toward chance-corrected
-  reality under label skew.
-
-Example output rows from one run (labels can vary run to run):
-
-```text
-Gorgeous screen and superb speakers, but the ...    negative   neutral  negative
-{'raw_agreement': 0.833, 'fleiss_kappa': 0.742, 'krippendorff_alpha': 0.749, ...}
-under label skew (83% of votes are 'a'), raw agreement 0.833 collapses to alpha 0.421 once chance agreement on the majority label is removed
-```
-
-## When to use
-
-Whenever more than one labeler — model, framing, or human — touches the same
-items and you need to know how much of their agreement is signal:
-
-- Auditing whether a guideline rewrite actually changed labels
-- Deciding if a single-model labeler is reliable enough to run alone
-- Vetting jury-vote filters: a high raw-agreement threshold can pass mostly
-  chance agreement when the label distribution is skewed, and a juror that
-  always votes the majority label can show high raw agreement with zero
-  chance-corrected agreement
-
-To generate the preference votes measured here, see
-[`_05_text_pairwise_preference/`](../_05_text_pairwise_preference/) (the
-`dpo_jury.py` pattern). To act on flagged disagreements with a
-reviewer/adjudicator pipeline, see
-[`_18_quality_review/`](../_18_quality_review/). For the single-judge
-scoring these metrics stress-test, see
-[`_17_llm_as_judge/`](../_17_llm_as_judge/).
-
-## Run
+Start with the sample votes. Both commands use only Python 3.10 or later and the [shared formulas](_agreement.py). Run from the repository root.
 
 ```bash
 python cookbook/23_data_labeling/_19_inter_annotator_agreement/basic.py
 python cookbook/23_data_labeling/_19_inter_annotator_agreement/jury_votes.py
 ```
 
-Requires `GOOGLE_API_KEY`.
+- [Review sentiment labels](basic.py) prints a table of 12 reviews and three sets of labels. The sample sends three reviews to a person because the labels differ. Try changing one vote on the last review.
+- [Compare preference votes](jury_votes.py) counts 23 votes on eight answer pairs. One juror sits out the first question. The sample gives answer A 83% of the votes. Compare raw agreement of 0.792 with an alpha of 0.304. The skew in the votes makes agreement more likely by chance.
+
+## Read the scores
+
+Raw agreement averages the fraction of agreeing pairs per item. Cohen’s kappa compares two raters on their shared items. Fleiss’ kappa uses only the rows where every rater voted. Krippendorff’s nominal alpha uses all rows with at least two votes. If everyone always chooses the same category, the chance-corrected scores are undefined and display as `nan`.
+
+## Collect fresh votes
+
+Install `agno google-genai pydantic` and set `GOOGLE_API_KEY`. Add `--live` to either command to send the examples to Gemini. Expect 36 model requests for sentiment or 23 for the jury. Charges may apply.
+
+The three prompts share one model at temperature zero. They measure how the wording of a guideline influences answers. They do not represent independent people. Results can still vary across runs. Compare this with [pairwise judgments](../_05_text_pairwise_preference/) and [quality review](../_18_quality_review/).

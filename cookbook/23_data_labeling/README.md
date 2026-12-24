@@ -4,7 +4,7 @@ Explore 75 scripts in 27 topic folders, from assigning labels to curating traini
 
 ## Start locally
 
-These two examples use Python's standard library and sample data. Run them from the repository root without credentials.
+These examples use Python's standard library and sample data. Run them from the repository root without credentials.
 
 ```bash
 python cookbook/23_data_labeling/_22_dataset_curation/dedup.py
@@ -12,6 +12,8 @@ python cookbook/23_data_labeling/_22_dataset_curation/decontamination.py
 ```
 
 The first groups three duplicates into two clusters. The second flags one training row that repeats text from the sample benchmark.
+
+[Compare sentiment votes](_19_inter_annotator_agreement/) for another offline example.
 
 ## Label your first review
 
