@@ -1,5 +1,15 @@
 # Skills test log
 
+### sample_skills/code-review/scripts/check_style.py
+
+**Status:** PASS (offline, 24 December 2026)
+
+**Description:** Run `python cookbook/17_skills/sample_skills/code-review/scripts/check_style.py`. Pass `'orderTotal = 15'` as an argument or supply it on standard input.
+
+**Result:** Both interpreters reported one naming issue on line 1. Ten checks per interpreter covered clean, malformed, multi-issue and long inputs in both modes. The typed line sort passed mypy.
+
+---
+
 ## 2026-12-24 · Offline verification
 
 Run these checks from the repository root with the development environment active.

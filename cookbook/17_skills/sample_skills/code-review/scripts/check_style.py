@@ -5,11 +5,17 @@ import ast
 import json
 import sys
 from argparse import ArgumentParser
+from typing import TypedDict
+
+
+class Issue(TypedDict):
+    line: int
+    issue: str
 
 
 def check_style(code: str) -> dict:
     """Report whitespace and naming issues with line numbers."""
-    issues = []
+    issues: list[Issue] = []
     for number, line in enumerate(code.splitlines(), 1):
         if len(line) > 100:
             issues.append(
