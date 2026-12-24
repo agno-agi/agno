@@ -48,4 +48,4 @@ python cookbook/90_models/cerebras/knowledge.py
 python cookbook/90_models/cerebras/structured_output.py
 ```
 
-[Retry](retry.py) takes a model ID, for example `python cookbook/90_models/cerebras/retry.py gpt-oss-120b`. Agno can make three more attempts after a retryable error. Add `--no-retries` to disable Agno retries.
+[Retry](retry.py) takes a model ID, for example `python cookbook/90_models/cerebras/retry.py gpt-oss-120b`. Native SDK exceptions can bypass Agno's retry handler. This example sets `max_retries=3` on the Cerebras client, allowing up to three extra attempts after a transient error. Add `--no-retries` to limit the client to one attempt.

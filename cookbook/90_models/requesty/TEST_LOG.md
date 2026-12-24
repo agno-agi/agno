@@ -11,7 +11,7 @@
 - [basic.py](basic.py) sent one request per invocation with all four combinations of sync, async and streaming.
 - [tool_use.py](tool_use.py) streamed a tool call in both sync and async modes and returned simulated search results to the model.
 - [structured_output.py](structured_output.py) parsed valid movie data and surfaced invalid responses.
-- [retry.py](retry.py) checked three retries, disabled retries and a non-retryable HTTP 400.
+- [retry.py](retry.py) reproduced repeated HTTP 503s before the fix. The SDK and Agno together made twelve attempts or three with the flag. After the fix, four attempts exhausted the budget and `--no-retries` made one attempt. A 503 followed by success took two attempts. A 400 stopped immediately. Waits were simulated.
 
 ### 2026-12-24 · `retry.py`
 

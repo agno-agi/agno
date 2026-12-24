@@ -14,7 +14,7 @@
 - [db.py](db.py) reused the meeting details in a second request. Each run started with fresh SQLite storage.
 - [knowledge.py](knowledge.py) indexed and retrieved the recipe twice using temporary LanceDB stores and simulated OpenAI embeddings.
 - [structured_output.py](structured_output.py) parsed valid movie data and surfaced invalid responses.
-- [retry.py](retry.py) checked three retries, disabled retries and a non-retryable HTTP 400.
+- [retry.py](retry.py) reproduced repeated HTTP 503s before the fix. The SDK made three attempts with and without the flag. After the fix, four attempts exhausted the budget and `--no-retries` made one attempt. A 503 followed by success took two attempts. A 400 stopped immediately. Waits were simulated.
 
 ## 2026-12-24 · Offline provider examples
 

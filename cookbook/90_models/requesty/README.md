@@ -28,7 +28,7 @@ python cookbook/90_models/requesty/tool_use.py
 python cookbook/90_models/requesty/structured_output.py
 ```
 
-[Retry](retry.py) takes a provider-qualified ID. A retryable error can trigger up to three additional attempts. Use `--no-retries` to disable Agno retries.
+[Retry](retry.py) takes a provider-qualified ID. Agno can make up to three extra attempts after a transient error. The script disables OpenAI client retries with `max_retries=0` so the two policies do not multiply attempts. Add `--no-retries` to limit the client to one attempt. The gateway can apply its own policies.
 
 ```sh
 python cookbook/90_models/requesty/retry.py openai/gpt-5.6-luna

@@ -10,7 +10,7 @@ if __name__ == "__main__":
         "model_id", help="A model ID available to your account or server."
     )
     parser.add_argument(
-        "--no-retries", action="store_true", help="Disable retries in Agno."
+        "--no-retries", action="store_true", help="Disable retries in the Cerebras SDK."
     )
     args = parser.parse_args()
 
@@ -19,9 +19,8 @@ if __name__ == "__main__":
     agent = Agent(
         model=Cerebras(
             id=args.model_id,
-            retries=0 if args.no_retries else 3,
-            delay_between_retries=1,
-            exponential_backoff=True,
+            # Native SDK errors can bypass Agno's retry policy.
+            max_retries=0 if args.no_retries else 3,
         )
     )
 
