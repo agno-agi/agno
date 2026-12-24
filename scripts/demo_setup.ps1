@@ -4,7 +4,7 @@
 
 .DESCRIPTION
     Usage: .\scripts\demo_setup.ps1
-    Run:   python cookbook/01_demo/run.py
+    Run:   python cookbook/01_examples/wiki/run.py
 #>
 
 $ErrorActionPreference = "Stop"
@@ -74,7 +74,7 @@ Write-Host ""
 Write-Host "    Done." -ForegroundColor White
 Write-Host ""
 Write-Host "    Activate:  $ActivateCmd" -ForegroundColor Gray
-Write-Host "    Run Demo:  python cookbook/01_demo/run.py" -ForegroundColor Gray
+Write-Host "    Run Demo:  python cookbook/01_examples/wiki/run.py" -ForegroundColor Gray
 Write-Host ""
 Write-Host "    (Activation command copied to clipboard. Just paste and hit enter.)" -ForegroundColor Gray
 Write-Host ""

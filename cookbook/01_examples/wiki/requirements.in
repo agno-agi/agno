@@ -1,0 +1,9 @@
+agno[os]>=3.3.6
+google-genai
+fastapi[standard]
+mcp
+openai
+rich
+sqlalchemy
+typer
+notion-client

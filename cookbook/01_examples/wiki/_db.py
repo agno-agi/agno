@@ -1,0 +1,19 @@
+"""
+Database
+========
+
+Local SQLite for agent sessions.
+Stored at ``data/demo.db`` next to this cookbook (gitignored).
+"""
+
+from pathlib import Path
+
+from agno.db.sqlite import SqliteDb
+
+DB_ID = "demo-db"
+DB_FILE = str(Path(__file__).parent / "data" / "demo.db")
+
+
+def get_db() -> SqliteDb:
+    """Local SQLite database for agent sessions."""
+    return SqliteDb(id=DB_ID, db_file=DB_FILE)

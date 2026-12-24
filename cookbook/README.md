@@ -6,9 +6,10 @@ Hundreds of examples. Copy, paste, run.
 
 **New to Agno?** Start with [00_quickstart](./00_quickstart) — it walks you through the fundamentals, with each cookbook building on the last.
 
-**Want to see something real?** Jump to [01_demo](./01_demo) — advanced use cases. Run the examples, break them, learn from them.
-
-**Want to build something complete?** Browse [examples](./examples) — small products you can run and point your AI apps at. Two files per folder: one builds the agent and serves it, `test.py` drives it from the command line.
+**Want to build a complete app?** Browse [01_examples](./01_examples).
+Try the [metrics desk](./01_examples/metrics_desk), give an agent
+[project notes](./01_examples/second_brain), share a
+[decision log](./01_examples/team_brain) or build a [wiki](./01_examples/wiki).
 
 **Following a guide?** Find the [runnable documentation examples](./99_docs) or look up a page in the [example index](./99_docs/INDEX.md).
 

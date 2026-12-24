@@ -8,7 +8,7 @@
 #    separate from the day-to-day development environment in .venv.
 #
 #    Usage: ./scripts/demo_setup.sh
-#    Run:   python cookbook/01_demo/run.py
+#    Run:   python cookbook/01_examples/wiki/run.py
 #
 ############################################################################
 
@@ -84,7 +84,7 @@ echo ""
 echo -e "    ${BOLD}Done.${NC}"
 echo ""
 echo -e "    ${DIM}Activate:${NC}  ${ACTIVATE_CMD}"
-echo -e "    ${DIM}Run Demo:${NC}  python cookbook/01_demo/run.py"
+echo -e "    ${DIM}Run Demo:${NC}  python cookbook/01_examples/wiki/run.py"
 echo ""
 if [[ -n "$CLIPBOARD_MSG" ]]; then
     echo -e "    ${DIM}${CLIPBOARD_MSG}${NC}"
