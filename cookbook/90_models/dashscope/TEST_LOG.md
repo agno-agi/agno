@@ -46,7 +46,7 @@ Each script imported without side effects and ran twice in isolated development 
 
 **Status:** PASS (offline)
 
-**Description:** Imported the script and used scripted replies in isolated development and demo interpreters. Both environments loaded the provider adapter. Intercepted SDK requests in the demo environment confirmed a JSON Schema format. A simulated HTTP 404 propagated.
+**Description:** Imported the script and used scripted replies in isolated development and demo interpreters. Both environments loaded the provider adapter. Intercepted SDK requests in both environments confirmed JSON Object mode with thinking disabled. A simulated HTTP 404 propagated.
 
 **Result:** A valid movie script printed as JSON. Incomplete fields and simulated model failures raised errors. Live model access and provider behavior remain unverified.
 

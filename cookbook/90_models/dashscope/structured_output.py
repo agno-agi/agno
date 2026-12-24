@@ -19,6 +19,7 @@ if __name__ == "__main__":
     agent = Agent(
         model=DashScope(id="qwen-plus"),
         output_schema=MovieScript,
+        use_json_mode=True,
         instructions="Write a movie script and return a JSON object matching the schema.",
     )
 
