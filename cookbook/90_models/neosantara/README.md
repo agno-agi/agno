@@ -1,41 +1,27 @@
-# Neosantara Cookbook
+# Neosantara
 
-> Note: Fork and clone this repository if needed
+Install `agno openai` and set `NEOSANTARA_API_KEY`. Check the model IDs against your account. Model calls can incur charges. Run each example from the repository root.
 
-### 1. Create and activate a virtual environment
+## Ask a question
 
-```shell
-python3 -m venv .venv
-source .venv/bin/activate
-```
+[Basic example](basic.py) asks for a two-sentence ghost story set in a library. Run it once for a complete answer. Add `--stream` to watch the response arrive, `--async` to use the async client, or both.
 
-### 2. Export your `NEOSANTARA_API_KEY`
-
-```shell
-export NEOSANTARA_API_KEY=***
-```
-
-### 3. Install libraries
-
-```shell
-uv pip install -U ddgs agno
-```
-
-### 4. Run basic Agent
-
-```shell
+```bash
 python cookbook/90_models/neosantara/basic.py
 ```
 
-### 5. Run Agent with Tools
+## Search the web
 
-- DuckDuckGo Search
-```shell
-python cookbook/90_models/neosantara/tool_use.py
+Install `ddgs` for [web search](tool_use.py). This sends the query to an external search service. Check that the link goes to the official Python tutorial. The same two flags work here.
+
+```bash
+python cookbook/90_models/neosantara/tool_use.py --async --stream
 ```
 
-### 6. Run Agent that returns structured output
+## Get structured output
 
-```shell
+The [movie script](structured_output.py) example requests JSON and validates it against a Pydantic schema. Look for a mystery set in New York.
+
+```bash
 python cookbook/90_models/neosantara/structured_output.py
 ```
