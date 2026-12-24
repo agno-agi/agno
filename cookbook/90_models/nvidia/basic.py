@@ -1,38 +1,25 @@
-"""
-Nvidia Basic
-============
+"""Write one short story with NVIDIA."""
 
-Cookbook example for `nvidia/basic.py`.
-"""
-
-from agno.agent import Agent, RunOutput  # noqa
-from agno.models.nvidia import Nvidia
 import asyncio
+from argparse import ArgumentParser
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
+from agno.agent import Agent
 
-agent = Agent(model=Nvidia(id="meta/llama-3.3-70b-instruct"), markdown=True)
-
-# Get the response in a variable
-# run: RunOutput = agent.run("Share a 2 sentence horror story")
-# print(run.content)
-
-# Print the response in the terminal
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync ---
-    agent.print_response("Share a 2 sentence horror story")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--async", dest="use_async", action="store_true", help="Use the async client."
+    )
+    parser.add_argument(
+        "--no-stream", action="store_true", help="Wait for the completed reply."
+    )
+    args = parser.parse_args()
 
-    # --- Sync + Streaming ---
-    agent.print_response("Share a 2 sentence horror story", stream=True)
+    from agno.models.nvidia import Nvidia
 
-    # --- Async ---
-    asyncio.run(agent.aprint_response("Share a 2 sentence horror story"))
-
-    # --- Async + Streaming ---
-    asyncio.run(agent.aprint_response("Share a 2 sentence horror story", stream=True))
+    agent = Agent(model=Nvidia(id="mistralai/mistral-nemotron"))
+    prompt = "Write a two-sentence horror story about a clock that stops at noon."
+    if args.use_async:
+        asyncio.run(agent.aprint_response(prompt, stream=not args.no_stream))
+    else:
+        agent.print_response(prompt, stream=not args.no_stream)
