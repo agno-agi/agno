@@ -1,27 +1,31 @@
-"""Run `uv pip install ddgs` to install dependencies."""
+"""Search for news from France through a Requesty route."""
 
 import asyncio
+from argparse import ArgumentParser
 
 from agno.agent import Agent
-from agno.models.requesty import Requesty
-from agno.tools.websearch import WebSearchTools
 
-# ---------------------------------------------------------------------------
-# Create Agent
-# ---------------------------------------------------------------------------
-
-agent = Agent(
-    model=Requesty(id="openai/gpt-5.6-luna"),
-    tools=[WebSearchTools()],
-    markdown=True,
-)
-
-# ---------------------------------------------------------------------------
-# Run Agent
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
-    # --- Sync + Streaming ---
-    agent.print_response("Whats happening in France?", stream=True)
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--async", dest="use_async", action="store_true", help="Use the async client."
+    )
+    args = parser.parse_args()
 
-    # --- Async + Streaming ---
-    asyncio.run(agent.aprint_response("Whats happening in France?", stream=True))
+    from agno.models.requesty import Requesty
+    from agno.tools.websearch import WebSearchTools
+
+    agent = Agent(
+        model=Requesty(id="openai/gpt-5.6-luna"),
+        tools=[WebSearchTools(enable_news=False, fixed_max_results=3)],
+        instructions="""\
+Search for a recent news story about France.
+Summarize it in two sentences. Include the publication date and source URL.
+If the date is unclear, say so.
+""",
+    )
+    question = "What has happened recently in France?"
+    if args.use_async:
+        asyncio.run(agent.aprint_response(question, stream=True))
+    else:
+        agent.print_response(question, stream=True)

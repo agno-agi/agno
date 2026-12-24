@@ -1,5 +1,18 @@
 # TEST_LOG
 
+## 2026-12-24 · Offline request checks
+
+**Status:** PASS in development and demo environments.
+
+**Description:** Imported each script without credentials. Imports wrote no files and printed nothing. Intercepted SDK requests before transmission and returned simulated responses.
+
+**Result:** Checked the Requesty endpoint, model IDs and response handling. Live access, pricing, model availability and answer quality remain unverified.
+
+- [basic.py](basic.py) sent one request per invocation with all four combinations of sync, async and streaming.
+- [tool_use.py](tool_use.py) streamed a tool call in both sync and async modes and returned simulated search results to the model.
+- [structured_output.py](structured_output.py) parsed valid movie data and surfaced invalid responses.
+- [retry.py](retry.py) checked three retries, disabled retries and a non-retryable HTTP 400.
+
 ### 2026-12-24 · `retry.py`
 
 **PASS** for [offline retry checks](../TEST_LOG.md). Import made no request. HTTP 400 and 404 stopped immediately, transient failures recovered, and repeated 503s exhausted three retries. The check used the provider model class with simulated responses. No live calls.
