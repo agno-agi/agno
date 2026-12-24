@@ -1,5 +1,17 @@
 # TEST_LOG
 
+## 2026-12-24 · Offline request checks
+
+**Status:** PASS in development and demo environments.
+
+**Description:** Imported each script without credentials. Imports wrote no files and printed nothing. Intercepted SDK requests before transmission and returned simulated responses. Development checks used the demo LiteLLM package. No proxy was started.
+
+**Result:** Checked the loopback proxy endpoint, model IDs and response handling. Live access, pricing, model availability and answer quality remain unverified.
+
+- [basic.py](basic.py) sent one request per invocation with streaming on and off.
+- [tool_use.py](tool_use.py) streamed a tool call and returned simulated search results to the model.
+- [audio_input_agent.py](audio_input_agent.py) serialized placeholder bytes for the audio route. No recording was read or played.
+
 ## 2026-12-24 · Offline provider examples
 
 Imported each script without credentials and ran it twice with fixtures in both Python environments. No live requests. The OpenAI client serialized requests and received simulated HTTP responses. Development checks supplied stand-ins for the missing LiteLLM SDK imports. No proxy was started.

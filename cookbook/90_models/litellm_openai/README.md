@@ -7,7 +7,7 @@ Activate a virtual environment and run these commands from the repository root. 
 Set `OPENAI_API_KEY` in the first terminal for upstream access. Keep the proxy running on the loopback address.
 
 ```shell
-uv pip install -U agno openai 'litellm[proxy]' ddgs
+uv pip install -U agno openai 'litellm[proxy]>=1.83.0' ddgs
 litellm --model gpt-5.6-luna --host 127.0.0.1 --port 4000
 ```
 
@@ -20,15 +20,15 @@ export LITELLM_API_KEY="local-proxy"
 python cookbook/90_models/litellm_openai/tool_use.py
 ```
 
-The search tool contacts a web search service. Check the dates against the two linked sources. To compare with plain text generation, run the story example on the same proxy. Stop the proxy with Ctrl+C before switching models.
+The [search tool](tool_use.py) sends a query to a web search service and can send results back to the model in another paid request. Check the dates against the two linked sources. For plain text generation, run the [mystery example](basic.py) on the same proxy. Remove `--stream` to wait for both sentences. Stop the proxy with Ctrl+C before switching models.
 
 ```shell
-python cookbook/90_models/litellm_openai/basic.py
+python cookbook/90_models/litellm_openai/basic.py --stream
 ```
 
 ## Transcribe a recording
 
-Run this example against a local proxy serving `gpt-audio` on port 4000. The proxy forwards the sample MP3 to OpenAI and can incur charges. Start it in one terminal with `OPENAI_API_KEY` set.
+Run [audio input](audio_input_agent.py) against a local proxy serving `gpt-audio` on port 4000. The proxy forwards the sample MP3 to OpenAI and can incur charges. Start it in one terminal with `OPENAI_API_KEY` set.
 
 ```shell
 litellm --model gpt-audio --host 127.0.0.1 --port 4000
