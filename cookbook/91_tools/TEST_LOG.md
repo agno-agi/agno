@@ -295,3 +295,13 @@ those require service and model credentials.
 **Description:** Ran twice in development and demo using simulated OpenAI replies and a stand-in for the provider SDK.
 
 **Result:** Only text_to_speech was offered. Each invocation wrote the exact placeholder bytes to a distinct temporary path. Missing keys and empty results stopped the script. No real media or external calls.
+
+### moviepy_video_tools.py
+
+**Status:** PASS (offline, 2026-12-24)
+
+**Description:** Ran `cookbook/91_tools/moviepy_video_tools.py` twice in each environment with MoviePy 2.2.1 from the local cache and FFmpeg. Compared the supplied MP4 and a copy with spaces in the filename with each output.
+
+**Result:** Imports made no calls. Each run preserved the input, saved a distinct file with audio, and changed the bottom of the frame during the cue. Checked built-in cues and a UTF-8 SRT file. Missing input, untimed text, reversed times and nonfinite times produced no output.
+
+---

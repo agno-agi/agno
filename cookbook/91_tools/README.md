@@ -169,3 +169,16 @@ Agno WAV audio artifact. Incompatible audio formats fail explicitly.
 - `tool_decorator/` - Custom tool patterns
 - `tool_hooks/` - Pre/post processing
 - `async/` - Async execution
+
+## Embed timed subtitles
+
+Use the two sample cues or pass `--srt captions.srt` to try your own timed subtitles. This example runs locally without a model.
+
+Use MoviePy 2 and FFmpeg with H.264 and AAC support. Run [moviepy_video_tools.py](moviepy_video_tools.py) from the repository root.
+
+```bash
+uv pip install agno "moviepy>=2.2,<3"
+python cookbook/91_tools/moviepy_video_tools.py
+```
+
+The script uses a [sample video](../11_knowledge/testing_resources/agno_description.mp4). To try your own short MP4, append its path to the command. Check the timing in the new MP4 at the printed path. Set `CAPTION_FONT_PATH` to a local font file if you need more characters. Remove the output when finished.
