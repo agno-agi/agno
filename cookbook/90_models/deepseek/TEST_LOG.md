@@ -57,3 +57,7 @@ Tested against the DeepSeek V4 API (`DEEPSEEK_API_KEY` set) on 2026-05-29.
 - `tool_use.py`, `structured_output.py`, `reasoning_agent.py`, `thinking_tool_calls.py`
   require optional cookbook dependencies (ddgs/yfinance) and were id-refreshed to V4;
   run them via the demo venv with those installed.
+
+### 2026-12-24 · `retry.py`
+
+**PASS** for [offline retry checks](../TEST_LOG.md). Import made no request. HTTP 400 and 404 stopped immediately, transient failures recovered, and repeated 503s exhausted three retries. The check used the provider model class with simulated responses. No live calls.

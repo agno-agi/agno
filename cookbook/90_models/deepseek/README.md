@@ -73,6 +73,6 @@ python cookbook/90_models/deepseek/reasoning_effort.py
 # Toggling thinking mode on/off
 python cookbook/90_models/deepseek/thinking_mode.py
 
-# Retry behavior
+# Intentional invalid model ID. Agno skips retries for HTTP 400 and 404.
 python cookbook/90_models/deepseek/retry.py
 ```

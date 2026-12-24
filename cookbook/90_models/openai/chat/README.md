@@ -21,6 +21,10 @@ export OPENAI_API_KEY=***
 uv pip install -U openai ddgs duckdb yfinance agno
 ```
 
+### Retry examples
+
+The [retry walkthrough](../../README.md#try-a-request-with-retries) uses OpenAI Responses. [Normal requests](with_retries.py) can incur charges. [The invalid model example](retry.py) intentionally triggers a provider error. A 400 or 404 response stops the request immediately.
+
 ### 4. Run basic Agent
 
 ```shell

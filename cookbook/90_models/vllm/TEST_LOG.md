@@ -13,3 +13,7 @@ A Python 3.12 check used `runpy.run_path` to import each file and execute its ma
 | `memory.py` | PASS | Four turns reused the same agent, with memory and summary reads replaced by fixtures. |
 | `retry.py` | PASS | Verified the invalid model ID, three retries and exponential backoff configuration. |
 | `structured_output.py` | PASS | A typed sample movie script printed as JSON. |
+
+### 2026-12-24 · `retry.py`
+
+**PASS** for [offline retry checks](../TEST_LOG.md). Import made no request. HTTP 400 and 404 stopped immediately, transient failures recovered, and repeated 503s exhausted three retries. The check used the provider model class with simulated responses. No live calls.

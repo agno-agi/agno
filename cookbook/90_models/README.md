@@ -1,12 +1,12 @@
 # Model Providers
 
-Examples for all supported LLM providers in Agno.
+Choose a provider, install its client and try a single example. Check the provider's README for required credentials, local services and optional tools.
 
 ## Providers
 
 | Provider | Description | API Key |
 |:---------|:------------|:--------|
-| **OpenAI** | GPT-4, gpt-5.6-luna, o1, o3 | `OPENAI_API_KEY` |
+| **OpenAI** | OpenAI Responses | `OPENAI_API_KEY` |
 | **Anthropic** | Claude 3.5, Claude Opus | `ANTHROPIC_API_KEY` |
 | **Google** | Gemini Pro, Flash | `GOOGLE_API_KEY` |
 | **AWS Bedrock** | Claude, Llama on AWS | AWS credentials |
@@ -22,23 +22,27 @@ Examples for all supported LLM providers in Agno.
 | **Tuning Engines** | Governed OpenAI-compatible endpoint | `TUNING_ENGINES_API_KEY` |
 | **Sarvam** | Sarvam-105B, GLM-5.3, Gemma 4, DeepSeek V4.1 on Token Factory | `SARVAM_API_KEY` |
 
-## Getting Started
+## Try a request with retries
+
+Set `OPENAI_API_KEY` in your environment. Both examples below use OpenAI Responses and can send real requests. Successful requests and retries may incur charges.
 
 ```bash
-# Install provider
 uv pip install agno openai
-
-# Set API key
-export OPENAI_API_KEY=your-key
-
-# Run example
-python cookbook/90_models/openai/chat/basic.py
+python cookbook/90_models/openai/chat/with_retries.py
 ```
 
-## Common Patterns
+The agent should answer the question on the first attempt. If the provider reports temporary failures such as HTTP 429 or 503, Agno can retry three times. With exponential backoff and a one-second starting delay, the waits are one, two and four seconds. Set `retries=0` to disable model retries in Agno.
 
-Each provider folder contains:
-- `basic.py` - Simple completion
-- `streaming.py` - Streaming responses
-- `tool_use.py` - Function calling
-- `structured_output.py` - Pydantic output
+## Try an intentional error
+
+The provider examples named `retry.py` use deliberately invalid model IDs. They illustrate why the type of error matters. Use the example for a provider you have configured.
+
+```bash
+python cookbook/90_models/openai/chat/retry.py
+```
+
+Look for a model error. Agno stops immediately when it receives HTTP 400 or 404. Providers can report the same mistake differently, and some SDKs have their own retry policy. Replace the invalid ID with one your account can access to try a normal request.
+
+## Other examples
+
+Look for `basic.py` for a first response, `tool_use.py` for function calling and `structured_output.py` for typed data. Available examples vary by provider.

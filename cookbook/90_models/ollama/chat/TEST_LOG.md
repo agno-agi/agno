@@ -21,3 +21,7 @@ A Python 3.12 check used `runpy.run_path` to import each file and execute its ma
 | `set_client.py` | PASS | A local client was constructed and the agent received one prompt. |
 | `set_temperature.py` | PASS | The configured Llama agent received a short story prompt. |
 | `structured_output.py` | PASS | A typed sample movie script printed as JSON. |
+
+### 2026-12-24 · `retry.py`
+
+**PASS** for [offline retry checks](../../TEST_LOG.md). Import made no request. HTTP 400 and 404 stopped immediately, transient failures recovered, and repeated 503s exhausted three retries. The check used the provider model class with simulated responses. No live calls.
